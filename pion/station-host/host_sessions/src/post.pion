@@ -163,6 +163,32 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           break
         }
       }
+      Err(why) if why == "PENDING_PREP:ENSURE_TURN_SEQ_COLS" => {
+        if prep_attempts >= 4 {
+          reply_body = Some(text_result("turn sequence columns are not ready", true))
+          break
+        }
+        prep_attempts += 1
+        match sql_db::Db::attach(db_path, wait_ms=wait_ms) {
+          Ok(pdb) => {
+            let ensure_res = station_store::ensure_turn_seq_columns(pdb)
+            pdb.close()
+            match ensure_res {
+              Ok(()) => ()
+              Err(e) if sql_db::is_busy(e) && now_fn() < deadline_at => ()
+              Err(e) => {
+                reply_body = Some(text_result(e.message, true))
+                break
+              }
+            }
+          }
+          Err(e) if sql_db::is_busy(e) && now_fn() < deadline_at => ()
+          Err(e) => {
+            reply_body = Some(text_result(e.message, true))
+            break
+          }
+        }
+      }
       Err(why) if why == "PENDING_PREP:INSTALL_CARD_POSTS" => {
         if prep_attempts >= 4 {
           reply_body = Some(text_result("card lookup is not ready", true))
@@ -329,7 +355,9 @@ fn post_state_core(
   let seq_box : Array[Int64] = []
   let turn_box : Array[String] = []
   let mut result : Result[String, sql_db::SqlError] = Err(reject("state not recorded"))
-  for attempt in 0..<2 {
+  let mut ensured_turn_seq = false
+  let mut prepped_cards = false
+  for _attempt in 0..<3 {
     copied_files.clear()
     seq_box.clear()
     turn_box.clear()
@@ -599,6 +627,23 @@ fn post_state_core(
         for p in copied_files { let _ = station_sys::unlink(p) }
         return Err("SQLITE_BUSY")
       }
+      Err(e) if !allow_sync_prep && is_missing_turn_seq_col_err(e) => {
+        for p in copied_files { let _ = station_sys::unlink(p) }
+        return Err("PENDING_PREP:ENSURE_TURN_SEQ_COLS")
+      }
+      Err(e) if allow_sync_prep && !ensured_turn_seq && is_missing_turn_seq_col_err(e) => {
+        for p in copied_files { let _ = station_sys::unlink(p) }
+        copied_files.clear()
+        ensured_turn_seq = true
+        match station_store::ensure_turn_seq_columns(db) {
+          Ok(()) => ()
+          Err(me) if sql_db::is_busy(me) => return Err("SQLITE_BUSY")
+          Err(me) => {
+            result = Err(me)
+            break
+          }
+        }
+      }
       Err(e) if !allow_sync_prep && e.message.contains("no such table: card_post_meta") => {
         for p in copied_files { let _ = station_sys::unlink(p) }
         return Err("PENDING_PREP:INSTALL_CARD_POSTS")
@@ -607,9 +652,10 @@ fn post_state_core(
         for p in copied_files { let _ = station_sys::unlink(p) }
         return Err("PENDING_PREP:" + e.message)
       }
-      Err(e) if allow_sync_prep && attempt == 0 && e.message.starts_with(readops_core::CARD_POSTS_PENDING) => {
+      Err(e) if allow_sync_prep && !prepped_cards && e.message.starts_with(readops_core::CARD_POSTS_PENDING) => {
         for p in copied_files { let _ = station_sys::unlink(p) }
         copied_files.clear()
+        prepped_cards = true
         let raw_ids = e.message.slice(readops_core::CARD_POSTS_PENDING.length(), e.message.length())
         match base_codec::json_parse(raw_ids) {
           Ok(Arr(xs)) => {

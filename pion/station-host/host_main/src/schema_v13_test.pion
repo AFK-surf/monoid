@@ -161,3 +161,67 @@ test "parity(startup-db-lock): open_schema_db waits out transient WAL exclusive 
   let _ = station_sys::unlink(ready_path)
   let _ = station_sys::rmdir(root)
 }
+
+fn v13_seed_legacy_turns_db(path : String) -> Unit {
+  let db = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create v13 turns db: " + e.message)
+  }
+  debug_assert(db.exec("PRAGMA user_version = 13").is_ok(), "set v13")
+  debug_assert(
+    db.exec(
+      "CREATE TABLE turns (" +
+      "id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
+      "ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
+      "need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
+      "profile TEXT, person TEXT, thread INTEGER)",
+    ).is_ok(),
+    "create legacy v13 turns without state_seq/progress_seq",
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id,session_key,kind,started_at,declared) VALUES('t-v13','chat:c-1','input',1000,'waiting')",
+      [],
+    ).is_ok(),
+    "seed legacy turn",
+  )
+  db.close()
+}
+
+fn v13_has_turn_col(db : sql_db::Db, col : String) -> Bool {
+  match db.first("SELECT 1 AS x FROM pragma_table_info('turns') WHERE name = '" + col + "' LIMIT 1", []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
+test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays non-blocking under write lock" {
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+
+  // Case 1: Unlocked Node/older-Pion v13 DB without state_seq/progress_seq -> open_schema_db adds both columns.
+  let path1 = "/tmp/sf-v13-tseq-open-" + ts + ".sqlite"
+  v13_seed_legacy_turns_db(path1)
+  debug_assert(open_schema_db(path1, 1000L).is_ok(), "open_schema_db migrates unlocked v13 turns")
+  let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13_has_turn_col(db1, "state_seq"), "open_schema_db added turns.state_seq")
+  debug_assert(v13_has_turn_col(db1, "progress_seq"), "open_schema_db added turns.progress_seq")
+  debug_assert(station_store::ensure_turn_seq_columns(db1).is_ok(), "ensure_turn_seq_columns is idempotent")
+  db1.close()
+  v13_cleanup_db(path1)
+
+  // Case 2: Locked legacy v13 DB under BEGIN IMMEDIATE -> open_schema_db succeeds non-blockingly,
+  // and ensure_turn_seq_columns adds both columns cleanly once the lock releases.
+  let path2 = "/tmp/sf-v13-tseq-lock-" + ts + ".sqlite"
+  v13_seed_legacy_turns_db(path2)
+  let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "lock2 BEGIN IMMEDIATE")
+  debug_assert(open_schema_db(path2, 1000L).is_ok(), "open_schema_db succeeds despite locked turn seq migration")
+  let _ = lock2.exec("ROLLBACK")
+  lock2.close()
+  let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(!v13_has_turn_col(db2, "state_seq"), "locked open_schema_db deferred state_seq migration")
+  debug_assert(station_store::ensure_turn_seq_columns(db2).is_ok(), "ensure_turn_seq_columns migrates after lock release")
+  debug_assert(v13_has_turn_col(db2, "state_seq") && v13_has_turn_col(db2, "progress_seq"), "both turn seq columns present")
+  db2.close()
+  v13_cleanup_db(path2)
+}

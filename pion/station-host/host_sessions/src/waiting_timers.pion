@@ -122,13 +122,16 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
     if secs <= 0L || snap_turn == "" { continue }
     match owner.active.get(key) {
       Some(run) if run.turn == snap_turn => {
-        let row = match db.first("SELECT declared, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-          Ok(Some(r)) => r
+        let (row, dseq) = match db.first("SELECT declared, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+          Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
+          Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+            Ok(Some(r)) => (r, 0L)
+            _ => continue
+          }
           _ => continue
         }
         if text_column(row, "declared") != "waiting" { continue }
         let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
-        let dseq = match sql_db::row_val(row, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }
         let sk = carry_slot_key(owner.data, key)
         let eff_left = if left_ms > 0L { left_ms } else { 0L }
         MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {

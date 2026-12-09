@@ -828,7 +828,7 @@ fn persist_weixin_partial_outbound(
   match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
     Err(_) => 0L
     Ok(wdb) => {
-      let tx_res = wdb.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+      let tx_res = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
         let msg = station_store::NewMessage::{
           thread: job.existing_tid,
           ts: optional(outcome.last_id),
@@ -955,7 +955,7 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                   let db_res : Result[ConnectPostCommitted, String] = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) {
                     Err(e) => Err(e.message)
                     Ok(wdb) => {
-                      let tx_out = wdb.tx(fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+                      let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
                         connect_post_commit_in_tx(t, job, parsed_args, posted_ts, posted_attachments, now, require_pending_card=eff_saw_card)
                       })
                       wdb.close()

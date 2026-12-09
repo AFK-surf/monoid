@@ -212,6 +212,21 @@ struct ConnectPostCommitted {
   state_recorded : Bool
 }
 
+fn is_missing_turn_seq_col_err(e : sql_db::SqlError) -> Bool {
+  e.message.contains("no such column: state_seq") || e.message.contains("no such column: progress_seq")
+}
+
+fn with_turn_seq_tx[T](wdb : sql_db::Db, f : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> Result[T, sql_db::SqlError] {
+  match wdb.tx(f) {
+    Ok(v) => Ok(v)
+    Err(e) if is_missing_turn_seq_col_err(e) => {
+      station_store::ensure_turn_seq_columns(wdb)?
+      wdb.tx(f)
+    }
+    Err(e) => Err(e)
+  }
+}
+
 fn bump_turn_progress_seq_in_tx(t : sql_db::Db, turn_id : String) -> Result[Int64, sql_db::SqlError] {
   if turn_id == "" {
     return Ok(0L)
