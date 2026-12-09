@@ -316,6 +316,7 @@ test "workspace profiles list: a row's state is a tag on its tone's ground, apar
   let o = fn(a : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(a)) }
   let s = fn(x : String) -> codec::Json { codec::Json::String(x) }
   let st : codec::Json = o([("station", s("ws1/g1")), ("name", s("g1")), ("emoji", s("")), ("icon", s("")), ("online", codec::Json::True)])
+  let st_b : codec::Json = o([("station", s("ws1/b1")), ("name", s("build-01")), ("emoji", s("")), ("icon", s("")), ("online", codec::Json::True)])
   let item = fn(key : String, station : String, name : String, usable : Bool, state : String, tone : String) -> codec::Json {
     o([
       ("key", s(key)),
@@ -334,6 +335,9 @@ test "workspace profiles list: a row's state is a tag on its tone's ground, apar
     item("t2", "ws1/g1", "bea@example.com", true, "需要登录", "amber"),
     // (its station not among the workspace's: its state alone on its line, words with no ground in the row's corner)
     item("t3", "ws1/gone", "cal@example.com", true, "不可用", "red"),
+    // (long enough to fill its line after its station's name, no quota under it: its tag on the row's last line, cut
+    // short, clear of the row's corner at its foot)
+    item("t4", "ws1/b1", "dan@example.com", true, "ChatGPT sign-in is no longer valid. Sign in again.", "red"),
   ]
   for cfg in [(390.0, 1.0), (320.0, 1.0), (390.0, 1.3)] {
     let (w, scale) = cfg
@@ -347,7 +351,7 @@ test "workspace profiles list: a row's state is a tag on its tone's ground, apar
     let src = sfbase::made_source(topic=fn(name, _) {
       match name {
         "profiles" => Some(o([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
-        "stations" => Some(codec::Json::Array([st]))
+        "stations" => Some(codec::Json::Array([st, st_b]))
         _ => Option::None
       }
     })
@@ -380,6 +384,14 @@ test "workspace profiles list: a row's state is a tag on its tone's ground, apar
     }
     let off = tag_of("对此 workspace 停用", p.neutral_bg)
     let login = tag_of("需要登录", p.amber_bg)
+    // (the long state's words cut short, found by how they begin: on its tone's ground, no wider than they are and the
+    // tag's ends)
+    let long = collections::arr_filter(t.words(), fn(x) { x.0.starts_with("ChatGPT ") })
+    if long.length() != 1 { panic("the long state not shown at \{at}") }
+    let (_, lx, ly, lw, lh, _) = long[0]
+    if collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == p.red_bg && r.0 <= lx + 0.5 && r.1 <= ly + 0.5 && r.0 + r.2 >= lx + lw - 0.5 && r.1 + r.3 >= ly + lh - 0.5 && r.2 < lw + 16.0 }).length() != 1 {
+      panic("the long state wants one tag on its tone's ground at \{at}")
+    }
     let (bx, by, bw, bh) = match t.rect_of("不可用") {
       Some(r) => r
       Option::None => panic("不可用 not shown at \{at}")
