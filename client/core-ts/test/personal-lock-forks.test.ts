@@ -11,6 +11,7 @@ import { Effect } from "effect";
 import { CoreError } from "../src/error.ts";
 import { type Entry, entryHash, signedBytes } from "../src/lock.ts";
 import { PersonalLock, personRules } from "../src/personal-lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
@@ -344,3 +345,13 @@ test("a cloud answer whose branch a device taken off signed from before its remo
   assert.equal(a.lock.standing(SUB), "member");
 });
 
+
+test("the pinned chain never goes by two steps to a branch without a removal it made (shared/revocations.ts, as `#chosen` reads it)", () => {
+  const g = signed([], "a", "genesis", { sub: SUB, device: { key: `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(97)))}`, id: "61".repeat(32), label: "a" } });
+  const addB = signed([g], "a", "device", other("22"));
+  const removeB = signed([g, addB], "a", "device.remove", { key: other("22").key });
+  const addC = signed([g], "a", "device", other("33"));
+  const c0 = [g, addB, removeB];
+  assert.equal(preservesRevocations(c0, [g, addC], entryHash), false);
+  assert.equal(preservesRevocations(c0, [...c0, signed(c0, "a", "device", other("22"))], entryHash), true);
+});

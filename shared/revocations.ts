@@ -55,27 +55,32 @@ function standing(chain: readonly RevocationEntry[]) {
   return { devices, webs, removedKeys, removedSignKeys, removedWebs };
 }
 
-/// True where `next` goes on from `kept` (nothing of it left), or, branching off it, brings back no device or `sign_key`
-/// `kept` took off and is not on again, still says taken off every web page `kept` says so (its `removed_webs`), and
-/// holds no entry after the fork signed by a device taken off.
+/// What a chain says taken off and not on again: device keys, `sign_key`s no device on it says, web page ids.
+function revoked(st: ReturnType<typeof standing>) {
+  const liveSign = new Set([...st.devices.values()].flatMap((d) => [...d.signKeys]));
+  return {
+    keys: new Set([...st.removedKeys].filter((k) => !st.devices.has(k))),
+    signKeys: new Set([...st.removedSignKeys].filter((k) => !liveSign.has(k))),
+    webs: st.removedWebs,
+  };
+}
+
+/// True where `next` goes on from `kept` (nothing of it left), or, branching off it, still says taken off every device
+/// key, `sign_key` and web page `kept` says so, and holds no entry after the fork signed by a device taken off. As each
+/// change of branch keeps all `kept` took off, so does any run of them: nothing taken off comes back by steps.
 export function preservesRevocations<E extends RevocationEntry>(kept: readonly E[], next: readonly E[], hashOf: (e: E) => string): boolean {
   let fork = 0;
   while (fork < kept.length && fork < next.length && hashOf(kept[fork]!) === hashOf(next[fork]!)) fork++;
   if (fork >= kept.length) return true;
-  const was = standing(kept);
-  const now = standing(next);
-  const revokedKeys = new Set([...was.removedKeys].filter((k) => !was.devices.has(k)));
-  const liveSignKeys = new Set([...was.devices.values()].flatMap((d) => [...d.signKeys]));
-  const revokedSignKeys = new Set([...was.removedSignKeys].filter((k) => !liveSignKeys.has(k)));
-  for (const [key, d] of now.devices) {
-    if (revokedKeys.has(key)) return false;
-    for (const sk of d.signKeys) if (revokedSignKeys.has(sk)) return false;
-  }
-  // (every web page the kept chain says taken off still said so: a workspace binding the person goes by it, `linear.mbt`)
-  for (const id of was.removedWebs) if (!now.removedWebs.has(id)) return false;
+  const was = revoked(standing(kept));
+  const now = revoked(standing(next));
+  for (const k of was.keys) if (!now.keys.has(k)) return false;
+  for (const sk of was.signKeys) if (!now.signKeys.has(sk)) return false;
+  // (a workspace binding the person goes by the pages taken off, `linear.mbt`)
+  for (const id of was.webs) if (!now.webs.has(id)) return false;
   for (const e of next.slice(fork)) {
     const by = str(field(e.sig, "key"));
-    if (by !== null && revokedKeys.has(by)) return false;
+    if (by !== null && was.keys.has(by)) return false;
   }
   return true;
 }

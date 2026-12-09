@@ -289,3 +289,25 @@ test("a cloud branch dropping a web page's `web.remove` (the workspace's project
   await chains.durableWritten();
   assert.deepEqual(keptOf(s, h(g)), kept.map(h), "still the chain saying the page taken off");
 });
+
+test("nothing taken off comes back by two changes of branch: the first, dropping a removal, refused; the station still held to it at the second, also after a restart", async () => {
+  const a = ed(), b = ed(), c = ed();
+  const g = entry(0, null, "genesis", { sub: SUB, device: dev(a) }, a);
+  const addB = entry(1, h(g), "device", dev(b), a);
+  const removeB = entry(2, h(addB), "device.remove", { key: b.id }, a);
+  const c0 = [g, addB, removeB];
+  const addC = entry(1, h(g), "device", dev(c), a);
+  const evil = entry(2, h(addB), "device.remove", { key: c.id }, b);
+  const s = station();
+  const chains = personChainsOf(s);
+  chains.take(h(g), SUB, c0, WS, true);
+  await chains.written();
+  await wire(s).reply(addC, [g, addC], h(g));
+  await chains.durableWritten();
+  assert.deepEqual(keptOf(s, h(g)), c0.map(h), "the first step refused");
+  const again = new Cloud(s.data!, false);
+  await wire(again).reply(evil, [g, addB, evil], h(g));
+  await personChainsOf(again).durableWritten();
+  assert.deepEqual(keptOf(again, h(g)), c0.map(h), "the second, read back after a restart, refused too");
+  again.close();
+});

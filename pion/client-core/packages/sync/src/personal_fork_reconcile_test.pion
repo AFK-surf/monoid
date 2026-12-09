@@ -137,3 +137,20 @@ test "personal fork: a branch dropping a web page's web.remove is never pinned o
   pr_must(!personal_preserves_revocations([genesis, second, web, off], [genesis, second, rm], c), "the tombstone dropped")
   pr_must(personal_preserves_revocations([genesis, second, web, off], [genesis, second, web, off, rm], c), "going on from it")
 }
+
+test "personal fork: nothing taken off comes back by two changes of branch" {
+  let seed = lw_seed(191)
+  let other = lw_seed(192)
+  let third = lw_seed(193)
+  let genesis = pl_genesis(seed, None)
+  let add_b = pr_device(seed, "u-alice", 1, lw_hash(genesis), other, 194)
+  let remove_b = pr_device_entry(seed, 2, lw_hash(add_b), "device.remove", other)
+  let c0 = [genesis, add_b, remove_b]
+  let add_c = pr_device(seed, "u-alice", 1, lw_hash(genesis), third, 195)
+  let c = native_lock_crypto()
+  pr_must(!personal_preserves_revocations(c0, [genesis, add_c], c), "the first step drops the removal")
+  let evil = pr_device_entry(other, 2, lw_hash(add_b), "device.remove", third)
+  pr_must(!personal_preserves_revocations(c0, [genesis, add_b, evil], c), "the second step held to what is kept")
+  let back = pr_device(seed, "u-alice", 3, lw_hash(remove_b), other, 194)
+  pr_must(personal_preserves_revocations(c0, [genesis, add_b, remove_b, back], c), "put on again on the chain itself")
+}

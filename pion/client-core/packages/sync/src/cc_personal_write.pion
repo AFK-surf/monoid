@@ -717,9 +717,9 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
   st
 }
 
-/// shared/revocations.ts `preservesRevocations`: true where `next` goes on from `kept`, or, branching off it, brings
-/// back no device, `sign_key` or web page `kept` took off and is not on again, and holds no entry after the fork signed
-/// by such a device. The chain pinned never goes over to a branch that fails it (`personal_chosen`).
+/// shared/revocations.ts `preservesRevocations`: true where `next` goes on from `kept`, or, branching off it, still
+/// says taken off every device key, `sign_key` and web page `kept` says so, and holds no entry after the fork signed by
+/// a device taken off (so no run of changes of branch brings one back either). The chain pinned never goes over to a branch that fails it (`personal_chosen`).
 fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::Json], c : lock::Crypto) -> Bool {
   let mut fork = 0
   while fork < kept.length() && fork < next.length() && lock_entry_hash(kept[fork], c) == lock_entry_hash(next[fork], c) {
@@ -730,30 +730,34 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
   }
   let was = personal_standing(kept)
   let now = personal_standing(next)
-  let live_sign : Map[String, Bool] = Map::new()
-  for key in was.devices.keys() {
-    match was.devices.get(key) {
-      Some((_, sks)) => { for sk in sks.keys() { live_sign.set(sk, true) } }
-      None => ()
+  // (what each says taken off and not on again: device keys, `sign_key`s no device on it says, web pages)
+  let rev_sign = fn(x : PersonalStanding) -> Map[String, Bool] {
+    let live : Map[String, Bool] = Map::new()
+    for key in x.devices.keys() {
+      match x.devices.get(key) {
+        Some((_, sks)) => { for sk in sks.keys() { live.set(sk, true) } }
+        None => ()
+      }
     }
+    let out : Map[String, Bool] = Map::new()
+    for sk in x.removed_sign_keys.keys() {
+      if !live.contains(sk) { out.set(sk, true) }
+    }
+    out
   }
   let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
-  for key in now.devices.keys() {
-    if revoked(key) {
+  for key in was.removed_keys.keys() {
+    if revoked(key) && !(now.removed_keys.contains(key) && !now.devices.contains(key)) {
       return false
     }
-    match now.devices.get(key) {
-      Some((_, sks)) => {
-        for sk in sks.keys() {
-          if was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) {
-            return false
-          }
-        }
-      }
-      None => ()
+  }
+  let now_sign = rev_sign(now)
+  for sk in rev_sign(was).keys() {
+    if !now_sign.contains(sk) {
+      return false
     }
   }
-  // (every web page the kept chain says taken off still said so: a workspace binding the person goes by it, `linear.mbt`)
+  // (a workspace binding the person goes by the pages taken off, `linear.mbt`)
   for id in was.removed_webs.keys() {
     if !now.removed_webs.contains(id) {
       return false

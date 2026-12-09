@@ -1281,3 +1281,19 @@ test "person_sync: a branch dropping a web page's web.remove is refused; put on 
   let again = by1(4.0, hash_of_entry(off), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
   assert_true(preserves_revocations([g, add_b, web, off, again], [g, add_b, remove_b]))
 }
+
+test "person_sync: nothing taken off comes back by two changes of branch; the person putting it on again goes on" {
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev2_pub)
+  let c0 = [g, add_b, remove_b]
+  let add_c = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000003.0, dev3_pub, "dev-3")
+  assert_true(!preserves_revocations(c0, [g, add_c]))
+  let evil = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000004.0, dev3_pub)
+  assert_true(!preserves_revocations(c0, [g, add_b, evil]))
+  let back = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(remove_b), 1700000005.0, dev2_pub, "dev-2")
+  assert_true(preserves_revocations(c0, [g, add_b, remove_b, back]))
+}

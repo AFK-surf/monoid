@@ -193,3 +193,23 @@ test("every web page the kept chain says taken off stays said so: a branch that 
   const again = entry(a, 4, hashOf(off), "web", { id: w1, label: "w", exp: 1000 });
   assert.equal(preservesRevocations([...kept, again], [g, addB, removeB], hashOf), true);
 });
+
+test("nothing taken off comes back by two changes of branch: a branch that drops a removal is refused, so the next one is held to it still; the person putting the device on again later goes on", () => {
+  const a = key(), b = key(), c = key();
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
+  const addB = entry(a, 1, hashOf(g), "device", device(b, "bb".repeat(32)));
+  const removeB = entry(a, 2, hashOf(addB), "device.remove", { key: b.id });
+  const c0 = [g, addB, removeB];
+  const addC = entry(a, 1, hashOf(g), "device", device(c, "cc".repeat(32)));
+  const c1 = [g, addC];
+  assert.equal(preservesRevocations(c0, c1, hashOf), false, "the first step drops b's removal");
+  assert.throws(() => coordinatePersonal(SUB, { entries: c0, strict: true }, [addC], { cas: true, reconcile: true }), (e: unknown) => e instanceof PersonalLockRefused && e.status === 409);
+  // so the chain kept is still c0, and the second step is held to it
+  const evil = entry(b, 2, hashOf(addB), "device.remove", { key: c.id });
+  assert.equal(preservesRevocations(c0, [g, addB, evil], hashOf), false, "the second step from what is kept");
+  assert.throws(() => coordinatePersonal(SUB, { entries: c0, strict: true }, [evil], { cas: true, reconcile: true }), (e: unknown) => e instanceof PersonalLockRefused && e.status === 409);
+  // the person puts b on again on the chain itself: linear, as ever
+  const back = entry(a, 3, hashOf(removeB), "device", device(b, "bb".repeat(32)));
+  assert.equal(preservesRevocations(c0, [...c0, back], hashOf), true);
+  assert.equal(coordinatePersonal(SUB, { entries: c0, strict: true }, [back], { cas: true }).entries.length, 4);
+});
