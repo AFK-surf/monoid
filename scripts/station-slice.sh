@@ -63,7 +63,10 @@ fi
 long="test/rules-fork.test.ts:170 test/rules-fork-person-a.test.ts:130 test/lock-roster4.test.ts:120"
 long="$long test/rules-fork-person-c.test.ts:109"
 long="$long test/rules-fork-person-b.test.ts:106 test/memory-sync-random.test.ts:95"
-long="$long test/builders-replica.test.ts:89"
+# builders-replica.test.ts (2026-12-09): cut from 31.7s -> 12.2s (-61.5%) via emptyStoreDb template copy, fixture
+# PRAGMA synchronous=OFF, deduplicating identical [pion, pion] twin passes, and 4-way concurrent CLI flag checks
+# (scaled 89 -> 35 proportionally).
+long="$long test/builders-replica.test.ts:35"
 long="$long test/replica-heap-bounded.test.ts:72"
 long="$long test/replica-retire.test.ts:71 test/mb-dirsync.test.ts:66 test/chat-handover-back.test.ts:65"
 long="$long test/agy.test.ts:64 test/hub-tools.test.ts:62"
