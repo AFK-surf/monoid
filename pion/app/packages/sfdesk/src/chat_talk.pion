@@ -51,8 +51,9 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
   // services and jobs, ⌘⇧D its station's own display; what it cannot do now passes the key on
   // (its head alone: sfbase's chat_view_now)
   let chat_view = fn() { sfbase::chat_view_now(src, r) }
+  // (its station offline too: the core holds the archive till the station is reached, as the bar's button does)
   v.on_action("chat.archive", fn(_) {
-    guard chat_view() is Some(cv) && !cv.archived && !cv.offline else { return false }
+    guard chat_view() is Some(cv) && !cv.archived else { return false }
     guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
     archive_asked(src, w, r, cv, sfbase::chat_head_json(src, r))
     true
