@@ -148,6 +148,8 @@ struct MemoryEdit {
   resolve_from : signals::Signal[String]
   // What the copy changes of the SKILL.md, shown over the field while merging it.
   resolve_diff : signals::Signal[Array[MemoryDiffLine]]
+  // Whether that change is shown whole, past six lines (memory_collapsible_diff_node).
+  resolve_diff_open : signals::Signal[Bool]
 }
 
 ///|
@@ -167,6 +169,7 @@ fn MemoryEdit::new() -> MemoryEdit {
     resolve: signals::signal(""),
     resolve_from: signals::signal(""),
     resolve_diff: signals::signal([]),
+    resolve_diff_open: signals::signal(false),
   }
 }
 
@@ -181,6 +184,7 @@ fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
   self.changed.set(false)
   self.conflict.set(false)
   self.failed.set("")
+  self.resolve_diff_open.set(false)
   self.editing.set(true)
 }
 
@@ -200,6 +204,7 @@ fn MemoryEdit::stop(self : MemoryEdit) -> Unit {
   self.resolve.set("")
   self.resolve_from.set("")
   self.resolve_diff.set([])
+  self.resolve_diff_open.set(false)
   self.editing.set(false)
   self.saving.set(false)
   self.reloading.set(false)
@@ -339,7 +344,7 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
     col.show(fn() { edit.resolve.get() != "" }, fn(w) {
       sf::style_node(w, fn() { me_conflict() }, loc="src/sfpages/memory_edit.pion@stillfail")
       sf::words_node(w, fn() { sf::t("web-main.memory.conflict.merging", args=[("station", edit.resolve_from.get())]) }, fn() { me_warn }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
-      w.show(fn() { edit.resolve_diff.get().length() > 0 }, fn(d) { memory_diff_node(d, fn() { edit.resolve_diff.get() }) }, loc="src/sfpages/memory_edit.pion@stillfail")
+      w.show(fn() { edit.resolve_diff.get().length() > 0 }, fn(d) { memory_collapsible_diff_node(d, fn() { edit.resolve_diff.get() }, edit.resolve_diff_open) }, loc="src/sfpages/memory_edit.pion@stillfail")
     }, loc="src/sfpages/memory_edit.pion@stillfail")
     col.show(fn() { !over() && edit.path.get() == "MEMORY.md" && edit.bytes.get() > memory_injected_most }, fn(w) { sf::words_node(w, fn() { sf::t("web-main.memory.edit.big") }, fn() { me_warn }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore }, loc="src/sfpages/memory_edit.pion@stillfail")
     col.show(fn() { edit.conflict.get() }, fn(cf) {

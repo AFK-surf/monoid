@@ -22,11 +22,13 @@ struct MemoryConflicts {
   at : signals::Signal[Int]
   open : signals::Signal[Bool]
   busy : signals::Signal[Bool]
+  // Whether the change of the one in view is shown whole, past six lines (memory_collapsible_diff_node).
+  diff_open : signals::Signal[Bool]
 }
 
 ///|
 fn MemoryConflicts::new() -> MemoryConflicts {
-  MemoryConflicts::{ at: signals::signal(0), open: signals::signal(false), busy: signals::signal(false) }
+  MemoryConflicts::{ at: signals::signal(0), open: signals::signal(false), busy: signals::signal(false), diff_open: signals::signal(false) }
 }
 
 ///|
@@ -68,6 +70,7 @@ fn memory_conflict_settle(core : settings::Core, address : String, skill : Strin
       Ok(_) => {
         state.at.set(0)
         state.open.set(false)
+        state.diff_open.set(false)
         (core.say)(sf::t(if how == "take" { "web-main.memory.conflict.taken" } else { "web-main.memory.conflict.kept" }))
       }
       Err(e) =>
@@ -120,6 +123,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
             sf::tab_bar_node(chips, fn() { sf::t("web-main.memory.conflict.title") }, fn() { collections::arr_makei(all().length(), fn(n) { n.to_string() }) }, fn() { state.at.get().to_string() }, fn(key) {
               state.at.set(md_page_at(key))
               state.open.set(false)
+              state.diff_open.set(false)
             }, source_of, fn(chip, key, on) {
               sf::words_node(chip, fn() { source_of(key) }, fn() { if on.front() { md_chip_words_on } else { md_chip_words } }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             }, look=.Chip, loc="src/sfpages/memory_conflict.pion@stillfail")
@@ -139,7 +143,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
               d.box(fn(dd) {
                 sf::style_node(dd, fn() { md_when_box() }, loc="src/sfpages/memory_conflict.pion@stillfail")
                 sf::words_node(dd, fn() { sf::t("web-main.memory.conflict.diff") }, fn() { md_when_head }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
-                memory_diff_node(dd, diff)
+                memory_collapsible_diff_node(dd, diff, state.diff_open)
               }, loc="src/sfpages/memory_conflict.pion@stillfail")
               |> ignore
             } else {

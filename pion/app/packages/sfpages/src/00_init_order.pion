@@ -19000,3 +19000,8 @@ fn mm_badge() -> ui::Style {
 
 // origin: memory_conflict.pion: its words, one compact line in the warning's ink
 let mm_badge_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.Font, weight=ui::Weight::Medium, color=.WarnInk, wrap=false)
+
+// origin: memory.pion: 展开全部改动 under a change cut softly, 8 under it
+fn mc_more() -> ui::Style {
+  css_kept(1633, "row w=Full pt=S2")
+}
