@@ -648,14 +648,14 @@ test "station.file keep: a cached prefix stays counted when the resumed range he
   for i in 0..<evs.length() {
     match base_codec::json_parse(evs[i].0) {
       Ok(root) =>
-        match base_codec::json_get(root, "value") {
-          Some(v) =>
-            match base_codec::json_get(v, "loaded") {
-              Some(Num(n, _)) => loaded.push(n.to_int64())
-              _ => ()
-            }
-          None => ()
+      match base_codec::json_get(root, "value") {
+        Some(v) =>
+        match base_codec::json_get(v, "loaded") {
+          Some(Num(n, _)) => loaded.push(n.to_int64())
+          _ => ()
         }
+        None => ()
+      }
       Err(_) => ()
     }
   }
