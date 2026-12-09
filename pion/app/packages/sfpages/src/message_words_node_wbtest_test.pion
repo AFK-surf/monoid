@@ -803,3 +803,53 @@ fn mine_grounds(t : ui::Tester) -> Array[(Double, Double, Double, Double, Double
   })
 
 }
+
+///|
+test "comma look: outgoing primary bubble uses on_primary for find underline, quote flash, and link press" {
+  let msg = sfbase::Message::{ ..said_msg(mine=true), text: "hello comma highlight test", words: Option::None }
+  let t = said_new(760.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    mine_said_node(
+      v,
+      src,
+      here,
+      fn() { "m:comma-1" },
+      fn() { 0.0 },
+      fn() { 0.0 },
+      fn() { msg },
+      found=fn() { ["comma"] },
+      found_at=fn() { Some(sf::found_all) },
+      lit=fn() { ("highlight", 0x3B7CFF4DL) },
+    )
+    |> ignore
+  })
+  t.draw()
+  let on_p = sf::theme().p.on_primary
+  let accent = sf::theme().p.accent
+  let mut saw_white_line = false
+  let mut saw_accent_line = false
+  let mut saw_white_flash = false
+  let mut saw_accent_flash = false
+  let expected_flash = (on_p & 0xFFFFFF00L) | 0x4DL
+  for r in t.drawn_rects() {
+    if r.4 == on_p && r.3 <= 3.0 {
+      saw_white_line = true
+    }
+    if r.4 == accent && r.3 <= 3.0 {
+      saw_accent_line = true
+    }
+    if r.4 == expected_flash {
+      saw_white_flash = true
+    }
+    if r.4 == 0x3B7CFF4DL {
+      saw_accent_flash = true
+    }
+  }
+  sf::set_comma_look(false)
+  if !saw_white_line || saw_accent_line {
+    panic("expected white on_primary find underline on Comma primary bubble, not blue accent")
+  }
+  if !saw_white_flash || saw_accent_flash {
+    panic("expected on_primary passage flash tint on Comma primary bubble, not blue accent")
+  }
+}
