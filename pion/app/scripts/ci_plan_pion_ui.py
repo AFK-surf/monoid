@@ -17,7 +17,7 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
-  fullstack            pion-app-pages-test's full-stack step (`pion/fullstack`: the app over the real core
+  fullstack            pion-app-sfapp-smoke's full-stack step (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to

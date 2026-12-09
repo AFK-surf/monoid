@@ -12,4 +12,4 @@ seeded `effect::Runtime`. A workspace of its own, so the app's and the station's
   test sets (`DstHub`'s, `FsP2p`'s), never drawn; a socket's frames and the app's messages keep their order whatever
   the runtime runs first.
 - Verify with `pionc fmt --check pion/fullstack` and `pionc test --release pion/fullstack` (`pion-ui.yml`'s
-  `pion-app-pages-test`, planned by `ci_plan_pion_ui.py`'s `fullstack`).
+  `pion-app-sfapp-smoke`, planned by `ci_plan_pion_ui.py`'s `fullstack`).
