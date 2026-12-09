@@ -81,9 +81,7 @@ fn BarSwitchTracker::finish(self : BarSwitchTracker, cut : Bool, decode_ms : Dou
   }
   if s.decode_start_ms >= 0.0 && decode_ms >= s.decode_start_ms {
     let delta = decode_ms - s.decode_start_ms
-    if delta <= hang_outlier_ms {
-      obj.set("core_decode_ms", codec::Json::Number(bar_round2(delta), Option::None))
-    }
+    obj.set("core_decode_ms", codec::Json::Number(bar_round2(delta), Option::None))
   }
   obj.set("composed_ms", if s.built_at >= 0.0 {
     codec::Json::Number(bar_round2(s.built_at - s.placed_at), Option::None)

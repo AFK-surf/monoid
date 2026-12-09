@@ -147,7 +147,7 @@ final class BarTiming {
     }
 
     static void setDecodeMs(double ms) {
-        if (ms < 0.0 || ms > 60_000.0) return;
+        if (ms < 0.0 || ms > 20_000_000.0) return;
         synchronized (lock) {
             if (on != null && !on.done) on.decodeMs = Math.round(ms * 100.0) / 100.0;
         }
