@@ -15,6 +15,9 @@ struct HubStream {
   mut read_granted_total : Int64
   mut read_decoded_total : Int64
   mut read_wire_credit : Int
+  mut pending_win_decoded : Int64
+  mut pending_win_wire : Int
+  mut win_flushing : Bool
   mut send_wakeup : effect::Deferred[Unit]
   stopped : effect::Deferred[effect::Exit[Unit]]
   head_arrived : effect::Deferred[Unit]
@@ -373,55 +376,46 @@ fn HubRead::body_k(
         if (flags & HUB_FIN) != 0 {
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
-        } else if !st.remote_ended && st.lane == 0 && consumed > 0L {
-          let win_done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
-          let stop_watch = self.link.sh.rt.fork_quiet_named("hub-win-stop", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-            st.stopped.wait_k(fn(ex : effect::Exit[effect::Exit[Unit]]) -> Unit {
-              match ex {
-                effect::Exit::Succeeded(inner) => { let _ = win_done.succeed(inner) }
-                effect::Exit::Failed(e) => { let _ = win_done.succeed(effect::Exit::Failed(e)) }
-                effect::Exit::Interrupted => { let _ = win_done.succeed(effect::Exit::Interrupted) }
-              }
-              done(effect::Exit::Succeeded(()))
-            })
-          })
-          let _ = self.link.sh.rt.fork_quiet_named("hub-win-send", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-            self.link.send_binary_k(HubFrame::{
-              kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed, 4),
-            }, fn() -> Bool {
-              if st.error.is_some() || !self.may_send() {
-                return false
-              }
-              // WIN replenishes the peer's window in decoded bytes.
-              st.read_granted_total += consumed
-              st.read_wire_credit += body.length()
-              true
-            }, fn(sent : effect::Exit[Unit]) -> Unit {
-              let _ = win_done.succeed(sent)
-              done(effect::Exit::Succeeded(()))
-            })
-          })
-          win_done.wait_k(fn(waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
-            stop_watch.interrupt()
-            let sent = match waited {
-              effect::Exit::Succeeded(inner) => inner
-              effect::Exit::Failed(e) => effect::Exit::Failed(e)
-              effect::Exit::Interrupted => effect::Exit::Interrupted
-            }
-            if st.remote_ended && st.error.is_none() {
-              self.next_k(k)
-            } else {
-              match sent {
-                effect::Exit::Succeeded(_) => self.next_k(k)
-                other => k(other)
-              }
-            }
-          })
         } else {
+          // Replenish receive credit asynchronously without blocking consumption of already-authorized
+          // frames sitting in `st.inbox` (including DATA + FIN within the initial window).
+          if !st.remote_ended && st.lane == 0 && consumed > 0L {
+            st.pending_win_decoded += consumed
+            st.pending_win_wire += body.length()
+            self.flush_win()
+          }
           self.next_k(k)
         }
       }
     }
+  })
+}
+
+fn HubRead::flush_win(self : HubRead) -> Unit {
+  let st = self.stream
+  if st.win_flushing || st.pending_win_decoded <= 0L || st.remote_ended || st.received_fin || st.error.is_some() {
+    return
+  }
+  st.win_flushing = true
+  let _ = self.link.sh.rt.fork_quiet_named("hub-win-send", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.link.send_binary_made_k(fn() -> Result[HubFrame, effect::EffectError] {
+      let dec = st.pending_win_decoded
+      let wire = st.pending_win_wire
+      st.pending_win_decoded = 0L
+      st.pending_win_wire = 0
+      // WIN replenishes the peer's window in decoded bytes at send time, preserving `granted_at_arrival` checks.
+      st.read_granted_total += dec
+      st.read_wire_credit += wire
+      Ok(HubFrame::{ kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(dec, 4) })
+    }, fn() -> Bool {
+      !st.remote_ended && !st.received_fin && st.error.is_none() && self.may_send() && st.pending_win_decoded > 0L
+    }, fn(sent : effect::Exit[Unit]) -> Unit {
+      st.win_flushing = false
+      if sent is effect::Exit::Succeeded(_) && st.pending_win_decoded > 0L && !st.received_fin && !st.remote_ended && st.error.is_none() {
+        self.flush_win()
+      }
+      done(effect::Exit::Succeeded(()))
+    })
   })
 }
 
@@ -572,6 +566,9 @@ fn SharedHubLink::exchange_k(
     read_granted_total: HUB_WINDOW.to_int64(),
     read_decoded_total: 0L,
     read_wire_credit: HUB_WINDOW,
+    pending_win_decoded: 0L,
+    pending_win_wire: 0,
+    win_flushing: false,
     send_wakeup: effect::Deferred::new(),
     stopped: effect::Deferred::new(),
     head_arrived: effect::Deferred::new(),

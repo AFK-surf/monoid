@@ -2556,3 +2556,49 @@ test "review R17 complete job response with normal local ack" { review_r17_peer_
 test "review R17 complete job response with omitted local ack" { review_r17_peer_answer(true, false) }
 test "review R17 event preamble with normal local ack" { review_r17_peer_answer(false, true) }
 test "review R17 event preamble with omitted local ack" { review_r17_peer_answer(true, true) }
+
+fn review_r18_fragmented_job(hold_credit_ack : Bool) -> Unit {
+  let h = FakeHub::new()
+  let replies : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/jobs", replies)
+  h.welcome()
+  let sid = h.last_open_sid
+  h.frame(hub_test_res(sid, 0, "{\"status\":201,\"headers\":[]}", Bytes::new(0)))
+  h.hold_sends = hold_credit_ack
+  h.frame(hub_test_frame(HUB_DATA, sid, 0, Bytes::new(HUB_CHUNK)))
+  let grant = h.sent[h.sent.length() - 1]
+  hub_must(grant.kind == HUB_WIN && grant.sid == sid, "credit sent for first DATA")
+  h.hold_sends = false
+  h.frame(hub_test_frame(HUB_DATA, sid, 0, "z".to_bytes()))
+  h.frame(hub_test_frame(HUB_DATA, sid, HUB_FIN, Bytes::new(0)))
+  let mut ping = ""
+  let mut pongs = 0
+  for _ in 0..<90 {
+    h.rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      if j_str(last, "type") == "ping" && j_str(last, "id") != ping {
+        ping = j_str(last, "id")
+        h.control("{\"type\":\"pong\",\"id\":\"" + ping + "\"}")
+        pongs += 1
+      }
+    }
+  }
+  hub_must(hub_test_status(replies, 0) == 201 && replies.length() == 1,
+    "201 and full body with FIN already received: caller status=" + hub_test_status(replies, 0).to_string()
+    + " replies=" + replies.length().to_string() + " pongs=" + pongs.to_string() + " mesh=" + h.fallback.join(","))
+  match replies[0] {
+    effect::Exit::Succeeded(reply) => hub_must(reply.body.length() == HUB_CHUNK + 1 && reply.body[HUB_CHUNK] == "z".to_bytes()[0], "caller gets the complete response")
+    _ => hub_must(false, "job response failed")
+  }
+  h.stop()
+}
+
+test "review R18 a completed fragmented job reaches the caller with normal credit acknowledgement" {
+  review_r18_fragmented_job(false)
+}
+
+test "review R18 a completed fragmented job reaches the caller without a local credit acknowledgement" {
+  review_r18_fragmented_job(true)
+}
