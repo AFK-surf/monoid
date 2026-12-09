@@ -208,7 +208,7 @@ fn ds_open_station(
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new() }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
   let db = match engine.app.gen().resources.db {
     Some(d) => d
     None => panic("db missing for " + id)
