@@ -188,7 +188,7 @@ test "a clear asked while a turn waits with no context, or while the turn is bei
   debug_assert(stops == 0 && !owner.clearing.contains(key), "nothing stopped or kept")
 }
 
-test "a turn's state written is told as its session's change" {
+test "a turn's wait written or left is told as its session's change, other states are not" {
   let dir = scratch("context-state-told")
   let (_engine, db) = clear_engine(dir)
   let told : Array[String] = []
@@ -196,12 +196,21 @@ test "a turn's state written is told as its session's change" {
     for i in 0..<rows.length() { told.push(base_codec::json_stringify(rows[i])) }
   }))
   let key = "chat:c1"
-  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
+  debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-wait',?1,'input',100)", [base_codec::json_str(key)]).is_ok(), "a turn")
   owner.active.set(key, waiting_run("t-wait", host_runtime::CancelToken::new()))
-  apply_state_write_post_commit(owner, key, "t-wait", "waiting", 600L, false, 100L, false, false, db=Some(db))
-  let mut seen = false
-  for i in 0..<told.length() {
-    if told[i] == "{\"type\":\"session\",\"key\":\"chat:c1\"}" { seen = true }
+  let written = fn(kind : String) -> Bool {
+    let before = told.length()
+    apply_state_write_post_commit(owner, key, "t-wait", kind, if kind == "waiting" { 600L } else { 0L }, false, 100L, false, false, db=Some(db))
+    let mut seen = false
+    for i in before..<told.length() {
+      if told[i] == "{\"type\":\"session\",\"key\":\"chat:c1\"}" { seen = true }
+    }
+    seen
   }
-  debug_assert(seen, "the session is told changed: " + told.length().to_string())
+  debug_assert(!written("all_done"), "a state with no wait before: told as the turn ends")
+  debug_assert(written("waiting"), "a wait written")
+  debug_assert(written("all_done"), "waiting, then all_done")
+  debug_assert(!written("need_human"), "nothing more once out of its wait")
+  debug_assert(written("waiting"), "a wait written again")
+  debug_assert(written("need_human"), "waiting, then need_human")
 }

@@ -3641,7 +3641,7 @@ pub fn ActorsGen::called_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         // (a turn that said it waits but goes on, as an Antigravity CLI one often does: stopped as by `stop`, its
-        // context cleared once that same turn ends stopped, `on_turn_ended_record_k`)
+        // context cleared once that same turn ends stopped, `on_turn_ended_notices_k`)
         match a.turn {
           Some(t) if opt_str_is(kind_of(t.declared), "waiting") && !is_some(a.codex_update) && !a.compacting => {
             let turn_id = t.id

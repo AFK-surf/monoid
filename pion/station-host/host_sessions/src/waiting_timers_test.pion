@@ -41,7 +41,7 @@ fn wt_test_owner(d : String, told : Option[(Array[base_codec::Json]) -> Unit] = 
     box: req_box,
     data: d,
     port: 0,
-    nudging: Map::new(), stopping: Map::new(),clearing: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
+    nudging: Map::new(), stopping: Map::new(),clearing: Map::new(),waited: Map::new(), suspending: Map::new(), progress_reminded: Map::new(), active_progress: Map::new(), interrupted: Map::new(), read_back: Map::new(), long_chat_pending: Map::new(), hooks: None,
     waiting: Map::new(),
     archived: [],
     borrow: Borrowing::new(None),

@@ -5263,66 +5263,40 @@ fn ActorsGen::on_turn_ended_record_k(
               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
               effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
               effect::Exit::Succeeded(_) => {
-                let go_on = fn() -> Unit {
-                  if kind == "completed" && opt_str_is(kind_of(ends), "waiting") && !is_some(retry) {
-                    match turn {
-                      Some(t) => {
-                        if t.wait_watch {
-                          self.clear_silent_wait(a)
-                        } else {
-                          self.track_silent_wait(a, t)
-                        }
+                if kind == "completed" && opt_str_is(kind_of(ends), "waiting") && !is_some(retry) {
+                  match turn {
+                    Some(t) => {
+                      if t.wait_watch {
+                        self.clear_silent_wait(a)
+                      } else {
+                        self.track_silent_wait(a, t)
                       }
-                      None => ()
                     }
-                  } else if kind != "completed" || is_some(kind_of(ends)) {
-                    self.clear_silent_wait(a)
+                    None => ()
                   }
-                  self.on_turn_ended_tools_and_auth_k(
-                    a,
-                    turn,
-                    outcome,
-                    kind,
-                    reason,
-                    message,
-                    lent_expired,
-                    ran_out,
-                    limit,
-                    stop_requested,
-                    refused,
-                    kept_wait,
-                    warm,
-                    overloaded,
-                    retry,
-                    ends,
-                    recorded,
-                    finish,
-                  )
+                } else if kind != "completed" || is_some(kind_of(ends)) {
+                  self.clear_silent_wait(a)
                 }
-                // (a clear asked while this turn waited, done now it ended stopped and before anything starts the next
-                // turn in its old context: `called_k` `clear`)
-                let clear = match (a.clear_after, recorded) {
-                  (Some(c), Some(id)) => if c.turn == id && stop_requested { Some(c) } else { None }
-                  _ => None
-                }
-                a.clear_after = None
-                match clear {
-                  Some(c) => {
-                    self.clear_by_hand_k(a, c.say, c.read_back, fn(_ : String) -> Unit { }, fn(ex_c : effect::Exit[Unit]) -> Unit {
-                      match ex_c {
-                        effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                        effect::Exit::Failed(e) => {
-                          self.log(a, "warn", "could not clear its context after its waiting turn stopped", [
-                            ("why", sessions_core::jstr(sessions_core::error_message(e))),
-                          ])
-                          go_on()
-                        }
-                        effect::Exit::Succeeded(_) => go_on()
-                      }
-                    })
-                  }
-                  None => go_on()
-                }
+                self.on_turn_ended_tools_and_auth_k(
+                  a,
+                  turn,
+                  outcome,
+                  kind,
+                  reason,
+                  message,
+                  lent_expired,
+                  ran_out,
+                  limit,
+                  stop_requested,
+                  refused,
+                  kept_wait,
+                  warm,
+                  overloaded,
+                  retry,
+                  ends,
+                  recorded,
+                  finish,
+                )
               }
             }
           }
@@ -6259,21 +6233,47 @@ fn ActorsGen::on_turn_ended_notices_k(
       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
       effect::Exit::Succeeded(_) => {
-        self.on_turn_ended_finalize_k(
-          a,
-          turn,
-          kind,
-          message,
-          stop_requested,
-          kept_wait,
-          warm,
-          retry,
-          ends,
-          recorded,
-          lost_bool,
-          unheard_tools,
-          finish,
-        )
+        let go_on = fn() -> Unit {
+          self.on_turn_ended_finalize_k(
+            a,
+            turn,
+            kind,
+            message,
+            stop_requested,
+            kept_wait,
+            warm,
+            retry,
+            ends,
+            recorded,
+            lost_bool,
+            unheard_tools,
+            finish,
+          )
+        }
+        // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
+        // next turn in its old context: `called_k` `clear`)
+        let clear = match (a.clear_after, recorded) {
+          (Some(c), Some(id)) => if c.turn == id && stop_requested { Some(c) } else { None }
+          _ => None
+        }
+        a.clear_after = None
+        match clear {
+          Some(c) => {
+            self.clear_by_hand_k(a, c.say, c.read_back, fn(_ : String) -> Unit { }, fn(ex_c : effect::Exit[Unit]) -> Unit {
+              match ex_c {
+                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => {
+                  self.log(a, "warn", "could not clear its context after its waiting turn stopped", [
+                    ("why", sessions_core::jstr(sessions_core::error_message(e))),
+                  ])
+                  go_on()
+                }
+                effect::Exit::Succeeded(_) => go_on()
+              }
+            })
+          }
+          None => go_on()
+        }
       }
     }
   }

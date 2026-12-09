@@ -230,6 +230,7 @@ fn poll_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, 
         match res {
           Ok(changed) => {
             if changed > 0 {
+              let _ = owner.waited.remove(key)
               told_session(owner, key)
               let eff_wall = if now_wall_ms > 0L {
                 now_wall_ms
