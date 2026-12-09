@@ -3122,3 +3122,42 @@ test "大屏: right click on a field inside ⌘K switcher opens edit menu above 
   let (_, words, _, _) = t.ime()
   if !(words == "签名") { panic("assert_eq failed at wide_wbtest.mbt:3176") }
 }
+
+///|
+test "wide Android & Web system_bars bottom inset: composer clears bottom system bar" {
+  let cases : Array[(String, Double, Double, Int)] = [
+    ("large-android", 1600.0, 1000.0, 2),
+    ("large-web", 1600.0, 1000.0, 4),
+  ]
+  let known_baseline = fn(f : String) -> Bool {
+    (f.contains("edge_node.mbt") && f.contains("pane_view.pion")) ||
+    (f.contains("sfdesk/rail_node.pion") && f.contains("under 44"))
+  }
+  for item in cases {
+    let (label, w, h, plat) = item
+    new_run()
+    let src = sffixture::fixture("chat")
+    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+    sfbase::open_chat(r)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=plat, pointing=.Finger, loc="src/sfapp/wide_wbtest_test.pion:3173:13-3173:119@stillfail")
+    t.run_for(ui::move_most_ms)
+    let before_n = t.audit().length()
+    let base_send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+    let limit = h - 56.0
+    if !(base_send.1 + base_send.3 > limit) { panic("assertion failed (\{label}): baseline composer already above \{dmath::format_double_shortest(limit)}") }
+    t.post(hostapi::system_channel, "{\"bars\":{\"top\":24,\"bottom\":56,\"left\":0,\"right\":0}}")
+    t.run_for(ui::move_most_ms)
+    let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
+    let bottom = send.1 + send.3
+    if !(bottom <= limit) { panic("assertion failed (\{label}): composer send bottom \{dmath::format_double_shortest(bottom)} exceeds safe bottom \{dmath::format_double_shortest(limit)}") }
+    let (_, new_chat_y) = collections::opt_unwrap(t.find("新建对话"))
+    if !(new_chat_y >= 24.0) { panic("assertion failed (\{label}): sidebar new-chat y \{dmath::format_double_shortest(new_chat_y)} intrudes into status bar 24") }
+    let settings_btn = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.settings.title"))).rect
+    let settings_bottom = settings_btn.1 + settings_btn.3
+    if !(settings_bottom <= limit) { panic("assertion failed (\{label}): rail settings bottom \{dmath::format_double_shortest(settings_bottom)} exceeds safe bottom \{dmath::format_double_shortest(limit)}") }
+    let after = t.audit()
+    let unexpected = collections::arr_filter(after, fn(f) { !known_baseline(f) })
+    if !(unexpected == [] && after.length() <= before_n) { panic("assertion failed (\{label}): unexpected audit faults: \{repr_array(collections::arr_map(unexpected, fn(x) { utf16::debug_quote(x) }))}") }
+    t.assert_idle()
+  }
+}
