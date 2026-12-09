@@ -300,9 +300,9 @@ test("a message kept with no workspace is answered again to a joined workspace's
 });
 
 /// A station of workspace w1 with one Claude account, ready, and its member door opened by an owner.
-async function oneStation(recording = false, agy = false) {
+async function oneStation(recording = false, agy = false, subscription = false) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }] });
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy || subscription ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
   const p = await plane(() => ({ ...membership, workspaces: [] }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
@@ -419,6 +419,31 @@ test("a recording says its made-up machine on GET /host and on a host=1 stream a
     assert.ok(typeof reading.hostname === "string" && reading.hostname !== "", JSON.stringify(reading));
     assert.ok(reading.memory.usedBytes >= 0 && reading.memory.usedBytes <= reading.memory.totalBytes, JSON.stringify(reading.memory));
   } finally {
+    await ep.close();
+  }
+});
+
+test("a new chat on a model its account's check found is made while its allowance cannot be read", { skip, timeout: 60000 }, async () => {
+  const { a, conn, ep } = await oneStation(false, false, true);
+  const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+  try {
+    const configured = "claude-opus-5-5";
+    const discovered = "claude-sonnet-4-6";
+    const checkedAt = Date.now();
+    const check = { state: "ok", models: [configured, discovered], detail: "verified", checkedAt };
+    db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES ('p', ?, ?)").run(JSON.stringify(check), checkedAt);
+    const create = async (key: string) => ask(conn, "POST", "/sessions", {}, {
+      runtime: "claude", profile: "p", model: discovered, clientKey: key,
+    });
+    const before = await create("quota-before");
+    assert.equal(before.status, 200, before.text);
+    const quota = { state: "unavailable", windows: [], detail: "quota lookup timed out", checkedAt };
+    db.prepare("UPDATE profile_status SET quota_json = ?, quota_at = ? WHERE profile = 'p'").run(JSON.stringify(quota), checkedAt);
+    const after = await create("quota-after");
+    assert.equal(after.status, 200, after.text);
+    assert.equal(db.prepare("SELECT model FROM sessions WHERE key = ?").get(after.json.key)?.model, discovered);
+  } finally {
+    db.close();
     await ep.close();
   }
 });
