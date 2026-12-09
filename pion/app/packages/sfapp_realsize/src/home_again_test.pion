@@ -372,8 +372,9 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         // block its list's end_room, no block of it; -3 laid from seg_fill_node delegating to liquid_segmented_node;
         // +17 made/+27 laid (487→504 +3.5% made, 393→420 +6.9% laid): moving live output rates to the tail block brings
         // the workload card into the tall phone (412×915) initial viewport ahead of rates;
-        // +1 made/+0 laid (508→509): conditional show anchor for the auto-to-owner switch in usage_ranks_node)
-        (509, 0, 423)
+        // +1 made/+0 laid (508→509): conditional show anchor for the auto-to-owner switch in usage_ranks_node;
+        // +3 made/+2 laid (509→512, 423→425): Export CSV icon button in usage actions bar + conditional costSplit show anchor)
+        (512, 0, 425)
       }
       if !(home_again_peak.v == first) { panic("assert_eq failed at home_again_test.mbt:388: \{tag} home→\{place}") }
       t.run_for(sfapptest::kept_switch_over_ms)

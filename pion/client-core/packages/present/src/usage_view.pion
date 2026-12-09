@@ -405,6 +405,9 @@ pub fn usage_view(
   let notes : Array[String] = []
   let mut since : Option[Int64] = None
   let total = uv_new_sum()
+  let api_sum = uv_new_sum()
+  let sub_sum = uv_new_sum()
+  let other_sum = uv_new_sum()
   let earlier = uv_new_sum()
   let mut compared = true
   let chat_who : Map[String, UsageWeightMap] = Map::new()
@@ -646,7 +649,7 @@ pub fn usage_view(
     }
     let station_profiles_seen : Map[String, Bool] = Map::new()
     let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
-    let profile_cache : Map[String, (Option[base_codec::Json], String)] = Map::new()
+    let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()
     let station_prefix = s.address + "/"
     for row in cj_arr(v_doc, "rows") {
       let day = match cj_get(row, "day") { Some(base_codec::Json::Str(ds)) => ds; _ => "" }
@@ -751,7 +754,7 @@ pub fn usage_view(
       }
       let chat_key = if titled { own_chat_key } else if managed { USAGE_CMFT_MANAGED } else { USAGE_DELETED_CHATS }
       let prof_id = cj_string(row, "profile").unwrap_or("")
-      let (account_opt, profile_key) = match profile_cache.get(prof_id) {
+      let (account_opt, profile_key, billing) = match profile_cache.get(prof_id) {
         Some(hit) => hit
         None => {
           let local_key = station_prefix + prof_id
@@ -760,7 +763,7 @@ pub fn usage_view(
             Some(acc) => cj_text(acc, "key").unwrap_or(local_key)
             None => local_key
           }
-          let found = (account, key)
+          let found = (account, key, usage_profile_billing(account, cj_at(station_profiles, prof_id)))
           profile_cache.set(prof_id, found)
           found
         }
@@ -814,6 +817,8 @@ pub fn usage_view(
         continue
       }
       uv_sum_add_values(total, cost, calls, input, cache_read, cache_write, output)
+      let bill_sum = if billing == "api" { api_sum } else if billing == "subscription" { sub_sum } else { other_sum }
+      uv_sum_add_values(bill_sum, cost, calls, input, cache_read, cache_write, output)
       let weight = if row_cost > 0.0 { row_cost } else { calls * 1.0e-9 }
       uv_bump(chat_who, chat_key, person_name, weight)
       if own.is_none() {
@@ -911,7 +916,7 @@ pub fn usage_view(
             }
             None => None
           }
-          let fresh_pr = UsageItem::{ key: profile_key, title: pr_title, sub: place, plan: plan_opt, deleted: false, extra: [], sum: uv_new_sum() }
+          let fresh_pr = UsageItem::{ key: profile_key, title: pr_title, sub: place, plan: plan_opt, deleted: false, extra: [("billing", base_codec::json_str(billing))], sum: uv_new_sum() }
           profiles_map.set(profile_key, fresh_pr)
           profiles_order.push(profile_key)
           fresh_pr
@@ -1275,11 +1280,12 @@ pub fn usage_view(
   let (calls_chg, calls_tr) = vs(total.calls, earlier.calls)
   let (in_chg, in_tr) = vs(input_tok, earlier.input + earlier.cache_read + earlier.cache_write)
   let (out_chg, out_tr) = vs(total.output, earlier.output)
+  let (cost_sub, basis_text, cost_split_opt) = uv_cost_split_texts(api_sum, sub_sum, other_sum, total, lang)
   let tiles = [
     base_codec::json_obj([
       ("label", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.cost"))),
       ("value", base_codec::json_str(uv_sum_cost_text(total, lang))),
-      ("sub", base_codec::json_str(if total.unpriced > 0.0 { i18n::tr(lang, "core-views.usage.tile.cost_sub_unpriced", [("n", usage_count_in(lang, total.unpriced))]) } else { i18n::tr(lang, "core-views.usage.tile.cost_sub") })),
+      ("sub", base_codec::json_str(cost_sub)),
       ("change", cost_chg),
       ("trend", base_codec::json_str(cost_tr)),
     ]),
@@ -1467,9 +1473,8 @@ pub fn usage_view(
   if details_preparing {
     out.push(("detailsPreparing", base_codec::json_bool(true)))
   }
-  if has_auto_owner {
-    out.push(("hasAutoOwner", base_codec::json_bool(true)))
-  }
+  if has_auto_owner { out.push(("hasAutoOwner", base_codec::json_bool(true))) }
+  match cost_split_opt { Some(cs) => out.push(("costSplit", cs)); None => () }
   out.push(("tiles", base_codec::json_arr(tiles)))
   out.push(("versus", base_codec::json_str(i18n::tr(lang, "core-views.usage.tile.versus", [("n", days.to_string())]))))
   out.push(("period", base_codec::json_str(match day_shown { Some(ds) => ds; None => i18n::tr(lang, "core-views.usage.period", [("n", days.to_string())]) })))
@@ -1481,6 +1486,6 @@ pub fn usage_view(
   out.push(("ticks", base_codec::json_arr(ticks)))
   out.push(("lists", base_codec::json_arr(lists)))
   out.push(("notes", base_codec::json_arr(final_notes)))
-  out.push(("basis", base_codec::json_str(i18n::tr(lang, "core-views.usage.basis"))))
+  out.push(("basis", base_codec::json_str(basis_text)))
   base_codec::json_obj(out)
 }

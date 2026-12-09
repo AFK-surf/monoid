@@ -35,7 +35,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
   json: { count: 1358875, bytes: 67730560, backing: 27430772, rc: 8074934 },
-  shape: { count: 663029, bytes: 28173040, backing: 5929928, rc: 6624825 },
+  shape: { count: 663029, bytes: 28173040, backing: 4825144, rc: 5576929 },
   share: { count: 195237, bytes: 9243264, backing: 2584048, rc: 6611329 },
   present: { count: 258294, bytes: 11518664, backing: 2133378, rc: 3220578 },
 };

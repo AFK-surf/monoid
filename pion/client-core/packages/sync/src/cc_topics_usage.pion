@@ -493,6 +493,61 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
   Some(protocol::CoreEvent::Value(id, present::as_shaped(shape, value), None))
 }
 
+/// The local read-only `usage.csv` RPC (`station/calls.ts` `handlers.usageCsv` + `usage-csv.ts` `usageCsv`).
+fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let ws_scope = match present::cj_string(params, "scope") {
+    Some(s) if s.length() > 0 => s
+    _ => self.workspace
+  }
+  let days = match present::cj_num(params, "days") {
+    Some(n) => n.to_int()
+    None => 7
+  }
+  let only = base_codec::json_get(params, "only")
+  let day = match present::cj_string(params, "day") {
+    Some(s) if s.length() > 0 => Some(s)
+    _ => None
+  }
+  let auto_to_owner = present::cj_true(params, "autoToOwner")
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
+  let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
+  let raw_now = self.rt.now()
+  let offset = self.utc_offset_min
+  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  let now_ms = match max_day_ms {
+    Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
+    None => raw_now
+  }
+  let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
+  let members = present::cj_arr(ws_doc, "members")
+  let accounts = if scope_ok {
+    match self.page_stations(0L, ws_scope) {
+      Ok(infos) =>
+      match self.profile_rows_listed(ws_scope, infos) {
+        Ok((_, listed)) => present::cj_arr(listed, "items")
+        Err(_) => []
+      }
+      Err(_) => []
+    }
+  } else {
+    []
+  }
+  let res = present::usage_csv(
+    sources,
+    ws_scope,
+    days,
+    now_ms,
+    offset,
+    self.viewer_me_json(),
+    members,
+    pick=present::UsagePick::{ split: None, only, day, all: true, prices: false, auto_to_owner },
+    accounts=accounts,
+    lang=self.lang,
+  )
+  Some(protocol::CoreEvent::Ok(id, res, None))
+}
+
 /// The `usageWorkload` topic.
 fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = match topic.param("scope") {

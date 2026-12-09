@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage, tr } from "../src/i18n.ts";
-import { count, countIn, localDay, money, priceTables, scale, usageView, type Source } from "../src/views/usage.ts";
+import { count, countIn, localDay, money, priceTables, profileBilling, scale, usageView, type Source } from "../src/views/usage.ts";
+import { csvText, usageCsv } from "../src/views/usage-csv.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -561,4 +562,182 @@ test("usage_view_caps_lists_and_omits_prices_by_default_until_requested", () => 
   const withPrices = usageView([src], 7, NOW, 480, {}, [], { prices: true });
   assert.equal(withPrices.prices.length, 1);
   assert.equal(withPrices.prices[0].rows[0].model, "claude-opus-5-5");
+});
+
+test("cost_split_separates_real_api_subscription_and_other_with_exact_identity", () => {
+  const accounts = [
+    {
+      key: "api-anthropic",
+      title: "Anthropic Prod Key",
+      group: "key",
+      profile: { access: { kind: "anthropic-api", key: "sk-ant-1234" } },
+      members: [{ station: "ws/st", profileId: "api1" }],
+    },
+    {
+      key: "api-openrouter",
+      title: "OpenRouter API",
+      group: "key",
+      profile: { access: { kind: "api-provider", provider: "openrouter", key: "sk-or-1234" } },
+      members: [{ station: "ws/st", profileId: "api2" }],
+    },
+    {
+      key: "sub-claude",
+      title: "lin@example.com",
+      group: "claude",
+      profile: { access: { kind: "subscription" }, planText: "Max 20x" },
+      members: [{ station: "ws/st", profileId: "sub1" }],
+    },
+    {
+      key: "sub-kimi",
+      title: "kimi@example.com",
+      group: "kimi",
+      profile: { access: { kind: "api-provider", provider: "kimi-code", login: true } },
+      members: [{ station: "ws/st", profileId: "sub2" }],
+    },
+    {
+      key: "local-ollama",
+      title: "Ollama Local",
+      group: "local",
+      profile: { access: { kind: "api-provider", provider: "ollama-local" } },
+      members: [{ station: "ws/st", profileId: "loc1" }],
+    },
+    {
+      key: "svc-colab",
+      title: "colab@example.com",
+      group: "colab",
+      profile: { access: { kind: "service", service: "colab" } },
+      members: [{ station: "ws/st", profileId: "svc1" }],
+    },
+  ];
+  assert.equal(profileBilling(accounts[0], undefined), "api");
+  assert.equal(profileBilling(accounts[1], undefined), "api");
+  assert.equal(profileBilling(accounts[2], undefined), "subscription");
+  assert.equal(profileBilling(accounts[3], undefined), "subscription");
+  assert.equal(profileBilling(accounts[4], undefined), "other");
+  assert.equal(profileBilling(accounts[5], undefined), "other");
+  assert.equal(profileBilling(undefined, undefined), "other");
+
+  // 1. Pure API
+  const apiSrc: Source = {
+    address: "ws/st",
+    name: "studio",
+    online: true,
+    value: ok(station([row("2026-10-02", "lin@example.com", 7, "api1", "claude-opus-5-5", 3, 12.5)])),
+  };
+  const pureApi = usageView([apiSrc], 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(pureApi.costSplit.api.cost, 12.5);
+  assert.equal(pureApi.costSplit.api.costText, "$12.50");
+  assert.equal(pureApi.costSplit.subscription.cost, 0);
+  assert.equal(pureApi.costSplit.other, undefined);
+  assert.equal(pureApi.tiles[0].sub, "全部为按量付费 API 实际费用");
+  assert.equal(pureApi.lists[2].items[0].billing, "api");
+
+  // 2. Pure subscription (subscription + login:true)
+  const subSrc: Source = {
+    address: "ws/st",
+    name: "studio",
+    online: true,
+    value: ok(
+      station([
+        row("2026-10-02", "lin@example.com", 7, "sub1", "claude-opus-5-5", 4, 20),
+        row("2026-10-02", "lin@example.com", 7, "sub2", "kimi-k2", 2, 5),
+      ]),
+    ),
+  };
+  const pureSub = usageView([subSrc], 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(pureSub.costSplit.api.cost, 0);
+  assert.equal(pureSub.costSplit.subscription.cost, 25);
+  assert.equal(pureSub.costSplit.other, undefined);
+  assert.equal(pureSub.tiles[0].sub, "按 API 公开单价估算，订阅账号不实际扣费");
+  assert.deepEqual(
+    pureSub.lists[2].items.map((p: J) => p.billing),
+    ["subscription", "subscription"],
+  );
+
+  // 3. Mixed (API + Subscription + Local + Service + Deleted/Unknown)
+  const mixedSrc: Source = {
+    address: "ws/st",
+    name: "studio",
+    online: true,
+    value: ok(
+      station([
+        row("2026-10-02", "lin@example.com", 7, "api1", "claude-opus-5-5", 3, 12.5),
+        row("2026-10-01", "lin@example.com", 7, "api2", "gpt-6", 2, 7.5),
+        row("2026-10-02", "ana@example.com", 7, "sub1", "claude-opus-5-5", 5, 40),
+        row("2026-10-02", "ana@example.com", 7, "loc1", "qwen-local", 1, 1.25),
+        row("2026-10-02", "ana@example.com", 7, "svc1", "colab-gpu", 1, 2.75),
+        row("2026-10-01", "ana@example.com", 7, "gone-id", "gpt-6", 2, 6),
+      ]),
+    ),
+  };
+  const mixed = usageView([mixedSrc], 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(mixed.costSplit.api.cost, 20);
+  assert.equal(mixed.costSplit.subscription.cost, 40);
+  assert.equal(mixed.costSplit.other.cost, 10);
+  assert.equal(mixed.costSplit.api.cost + mixed.costSplit.subscription.cost + mixed.costSplit.other.cost, 70);
+  assert.equal(mixed.tiles[0].value, "$70.00");
+  assert.equal(mixed.tiles[0].sub, "含真实 API 费用与订阅折算估算，订阅账号不实际扣费");
+  const billingByKey = Object.fromEntries(mixed.lists[2].items.map((p: J) => [p.key, p.billing]));
+  assert.equal(billingByKey["api-anthropic"], "api");
+  assert.equal(billingByKey["api-openrouter"], "api");
+  assert.equal(billingByKey["sub-claude"], "subscription");
+  assert.equal(billingByKey["local-ollama"], "other");
+  assert.equal(billingByKey["svc-colab"], "other");
+  assert.equal(billingByKey["ws/st/gone-id"], "other");
+
+  // 4. Filtered by day and only preserves costSplit identity
+  const day1 = usageView([mixedSrc], 7, NOW, 480, {}, [], { day: "2026-10-01" }, accounts);
+  assert.equal(day1.costSplit.api.cost, 7.5);
+  assert.equal(day1.costSplit.subscription.cost, 0);
+  assert.equal(day1.costSplit.other.cost, 6);
+  assert.equal(day1.tiles[0].value, "$13.50");
+
+  const onlyApi = usageView([mixedSrc], 7, NOW, 480, {}, [], { only: { list: "profiles", key: "api-anthropic" } }, accounts);
+  assert.equal(onlyApi.costSplit.api.cost, 12.5);
+  assert.equal(onlyApi.costSplit.subscription.cost, 0);
+  assert.equal(onlyApi.costSplit.other, undefined);
+  assert.equal(onlyApi.tiles[0].sub, "全部为按量付费 API 实际费用");
+});
+
+test("usage_csv_exports_untruncated_rows_with_bom_rfc4180_and_formula_defense", () => {
+  // Formula injection & RFC-4180 escaping unit checks
+  assert.equal(csvText("=CMD|'/C calc'!A0"), "'=CMD|'/C calc'!A0");
+  assert.equal(csvText("+1+1"), "'+1+1");
+  assert.equal(csvText("-2+3"), "'-2+3");
+  assert.equal(csvText("@SUM(A1:A2)"), "'@SUM(A1:A2)");
+  assert.equal(csvText("\t=1"), "'\t=1");
+  assert.equal(csvText("a,b\"c\nd"), "\"a,b\"\"c\nd\"");
+  assert.equal(csvText("=1,2"), "\"'=1,2\"");
+
+  const rows: J[] = [];
+  const threads: Record<string, J> = {};
+  const accounts: J[] = [];
+  for (let i = 1; i <= 25; i++) {
+    const pid = `p-${i}`;
+    rows.push(row("2026-10-02", "lin@example.com", i, pid, "claude-opus-5-5", 1, i));
+    threads[String(i)] = { title: i === 1 ? "=CMD|'calc'!A0, \"quoted\"" : `Chat ${i}` };
+    accounts.push({
+      key: `acc-${i}`,
+      title: i === 2 ? "@SUM(1,2)" : `Account ${i}`,
+      group: i % 2 === 0 ? "key" : "claude",
+      profile: { access: i % 2 === 0 ? { kind: "anthropic-api", key: `sk-${i}` } : { kind: "subscription" } },
+      members: [{ station: "ws/st", profileId: pid }],
+    });
+  }
+  const src: Source = { address: "ws/st", name: "studio", online: true, value: ok({ ...station(rows), threads }) };
+  const out = usageCsv([src], "ws/1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(out.filename, "usage-ws_1-7d-2026-10-02.csv");
+  assert.ok(out.csv.startsWith("\uFEFFsection,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd\r\n"));
+  const lines = out.csv.slice(1).trimEnd().split("\r\n");
+  const profileLines = lines.filter((l) => l.startsWith("profiles,"));
+  const chatLines = lines.filter((l) => l.startsWith("chats,"));
+  // Untruncated: all 25 profiles and 25 chats exported
+  assert.equal(profileLines.length, 25);
+  assert.equal(chatLines.length, 25);
+  // Formula-injected chat and account names are neutralized with leading quote
+  assert.ok(out.csv.includes("\"'=CMD|'calc'!A0, \"\"quoted\"\"\""));
+  assert.ok(out.csv.includes("\"'@SUM(1,2)\""));
+  // Summary row matches exact total (sum 1..25 = 325: even 2+4+..+24 = 156 API, odd 1+3+..+25 = 169 subscription)
+  const summaryLine = lines.find((l) => l.startsWith("summary,"))!;
+  assert.ok(summaryLine.endsWith(",325.000000,156.000000,169.000000,0.000000"));
 });

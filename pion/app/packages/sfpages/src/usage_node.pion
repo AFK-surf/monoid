@@ -7,6 +7,7 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 // 用量 made once (usage_page's, narrow: a small screen's) as nodes of the window's tree: its title with the days and
@@ -214,6 +215,19 @@ fn usage_rank_row_node(parent : view::View, core : settings::Core, rank_key : ()
         ui::style_words(if lit() { ug_row_title_lit } else if is_deleted() { ug_row_sub } else { ug_row_title })
       }), loc="src/sfpages/usage_node.pion@stillfail").ink(.By(fn() { ui::style_ink(if lit() { ug_row_title_lit } else if is_deleted() { ug_row_sub } else { ug_row_title }) }), loc="src/sfpages/usage_node.pion@stillfail")
       |> ignore
+      if signals::untracked(rank_key) == "profiles" {
+        l.show(fn() { settings::text(it(), "billing") != "" }, fn(p) {
+          p.shrink(.Is(0.0), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+          let is_api = fn() { settings::text(it(), "billing") == "api" }
+          ug_cost_split_pill_node(p, fn() {
+            match settings::text(it(), "billing") {
+              "api" => sf::t("web-main.usage.billing.api")
+              "subscription" => sf::t("web-main.usage.billing.subscription")
+              _ => sf::t("web-main.usage.billing.other")
+            }
+          }, is_api)
+        }, loc="src/sfpages/usage_node.pion@stillfail")
+      }
       l.box(fn(nums) {
         nums.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         sf::words_node(nums, fn() { settings::text(it(), "shareText") }, fn() { ug_line_end }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
@@ -287,6 +301,27 @@ fn usage_track_node(parent : view::View, share : () -> Double) -> Unit {
 }
 
 ///|
+/// Compact rounded pill for billing category / cost split display.
+fn ug_cost_split_pill_node(parent : view::View, label : () -> String, accent : () -> Bool) -> Unit {
+  parent.box(fn(p) {
+    p
+    .padding(.Is((7.0, 2.0, 7.0, 2.0)), loc="src/sfpages/usage_node.pion@stillfail")
+    .radius(.By(fn() { ui::tree_theme().corner(.Sm) }), loc="src/sfpages/usage_node.pion@stillfail")
+    .ground(.By(fn() {
+      let t = sf::theme()
+      if accent() {
+        sf::alpha(t.p.accent, if t.dark { 0.18 } else { 0.10 })
+      } else {
+        ui::tree_theme().color(.Tint)
+      }
+    }), loc="src/sfpages/usage_node.pion@stillfail")
+    |> ignore
+    sf::words_node(p, label, fn() { if accent() { ug_legend_lit } else { ug_legend_words } }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+  }, loc="src/sfpages/usage_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 fn ug_overview_card_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
   parent.box(fn(k) {
     k
@@ -347,6 +382,51 @@ fn usage_overview_node(parent : view::View, core : settings::Core, v : () -> Opt
             }, loc="src/sfpages/usage_node.pion@stillfail")
           }, loc="src/sfpages/usage_node.pion@stillfail")
           |> ignore
+          // (real API spend vs subscription estimate breakdown pills, when reported by the core)
+          left.show(fn() { v() is Some(_) && settings::field(v(), "costSplit") is Some(codec::Json::Object(_)) }, fn(sp) {
+            sp.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail").wraps(.Is(Some(6.0)), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail").padding(.Is((0.0, 2.0, 0.0, 2.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+            let cs = fn() { settings::field(v(), "costSplit") }
+            let api_b = fn() { settings::field(cs(), "api") }
+            let sub_b = fn() { settings::field(cs(), "subscription") }
+            let oth_b = fn() { settings::field(cs(), "other") }
+            let has_api = fn() { settings::number(api_b(), "calls") > 0.0 || settings::number(api_b(), "cost") > 0.0 }
+            let has_sub = fn() { settings::number(sub_b(), "calls") > 0.0 || settings::number(sub_b(), "cost") > 0.0 }
+            let has_oth = fn() { settings::number(oth_b(), "calls") > 0.0 || settings::number(oth_b(), "cost") > 0.0 }
+            let multi = fn() {
+              let mut n = 0
+              if has_api() { n += 1 }
+              if has_sub() { n += 1 }
+              if has_oth() { n += 1 }
+              n > 1
+            }
+            sp.show(has_api, fn(p) {
+              ug_cost_split_pill_node(p, fn() {
+                if multi() {
+                  sf::t("web-main.usage.costSplit.api", args=[("cost", settings::text(api_b(), "costText"))])
+                } else {
+                  sf::t("web-main.usage.billing.apiFull")
+                }
+              }, fn() { true })
+            }, loc="src/sfpages/usage_node.pion@stillfail")
+            sp.show(has_sub, fn(p) {
+              ug_cost_split_pill_node(p, fn() {
+                if multi() {
+                  sf::t("web-main.usage.costSplit.subscription", args=[("cost", settings::text(sub_b(), "costText"))])
+                } else {
+                  sf::t("web-main.usage.billing.subscription")
+                }
+              }, fn() { false })
+            }, loc="src/sfpages/usage_node.pion@stillfail")
+            sp.show(has_oth, fn(p) {
+              ug_cost_split_pill_node(p, fn() {
+                if multi() {
+                  sf::t("web-main.usage.costSplit.other", args=[("cost", settings::text(oth_b(), "costText"))])
+                } else {
+                  sf::t("web-main.usage.billing.other")
+                }
+              }, fn() { false })
+            }, loc="src/sfpages/usage_node.pion@stillfail")
+          }, loc="src/sfpages/usage_node.pion@stillfail")
           // (what the core says of it under it: an estimate at list prices, and the calls it leaves out)
           left.show(fn() { v() is Some(_) && settings::text(cost(), "sub") != "" }, fn(u) {
             sf::words_node(u, fn() { settings::text(cost(), "sub") }, fn() { ug_row_sub_lines }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
@@ -1960,11 +2040,56 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
       press(usage_days_choices[k], usage_pick.split.untracked())
     }
   }
+  let exporting : signals::Signal[Bool] = signals::signal(false)
+  let export_csv = fn() {
+    signals::untracked(fn() {
+      if exporting.get() {
+        return
+      }
+      exporting.set(true)
+      let args : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+        ("scope", settings::str(here().workspace)),
+        ("days", codec::Json::Number(usage_pick.days.get().to_double(), Option::None)),
+      ])
+      let only = usage_pick.only.get()
+      if only.0 != "" {
+        args.set("only", codec::Json::Object(collections::ordered_map_from_array([("list", settings::str(only.0)), ("key", settings::str(only.1))])))
+      }
+      let day = usage_pick.day.get()
+      if day != "" {
+        args.set("day", settings::str(day))
+      }
+      if usage_pick.auto_to_owner.get() {
+        args.set("autoToOwner", codec::Json::True)
+      }
+      (core.call)("usage.csv", codec::Json::Object(args), fn(res) {
+        exporting.set(false)
+        match res {
+          Ok(doc) => {
+            let csv = settings::text(Some(doc), "csv")
+            let fname = settings::text(Some(doc), "filename")
+            if csv == "" {
+              sfbase::toast_later(sf::t("web-main.usage.exportCsvFailed"))
+            } else {
+              let out_name = if fname != "" { fname } else { "usage.csv" }
+              sfbase::keep_bytes_now(out_name, "text/csv;charset=utf-8", utf16::encode_utf8(csv), way=.Downloads)
+            }
+          }
+          Err(e) => {
+            let msg = settings::error_text(e)
+            sfbase::toast_later(if msg != "" { msg } else { sf::t("web-main.usage.exportCsvFailed") })
+          }
+        }
+      })
+    })
+  }
   // (at its title's line's end; where a frame's bar names it, in that bar, as tall as its days' choice stands there;
-  // on a pushed narrow sub-page, the floating glass top bar holds share alone and the range selector sits full-width above the cards)
+  // on a pushed narrow sub-page, the floating glass top bar holds export + share and the range selector sits full-width above the cards)
   let actions = fn(l : view::View) {
-    // (the card to share of the agents' week, once something was spent, before the days)
+    // (CSV export and the card to share of the agents' week, once something was spent, before the days)
     l.show(fn() { value() is Some(_) && !settings::flag(value(), "empty") }, fn(s) {
+      s.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/usage_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+      sf::icon_button_node(s, "download", fn() { sf::t("web-main.usage.exportCsv") }, export_csv, tips=tips, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
       sf::icon_button_node(s, "share", fn() { sf::t("web-main.stations.shareCard") }, fn() { (core.share_card)() }, tips=tips, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/usage_node.pion@stillfail")
     sf::segmented_node(l, head=true, range_labels, range_chosen, range_choose, loc="src/sfpages/usage_node.pion@stillfail")

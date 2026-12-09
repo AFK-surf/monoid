@@ -1,0 +1,751 @@
+// Account billing classification (`usage.ts` `profileBilling`) and full untruncated CSV export
+// (`usage-csv.ts` `usageCsv`), 1:1 with `client/core-ts/src/views/usage.ts` and `usage-csv.ts`.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+
+/// Classify an account's billing category (`"api"` | `"subscription"` | `"other"`),
+/// 1:1 with `client/core-ts/src/views/usage.ts` `profileBilling`.
+pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile : base_codec::Json) -> String {
+  let acc_access = match account {
+    Some(acc) => cj_at(cj_at(acc, "profile"), "access")
+    None => base_codec::Json::Null
+  }
+  let st_access = cj_at(station_profile, "access")
+  let access = if cj_is_obj(acc_access) {
+    acc_access
+  } else if cj_is_obj(st_access) {
+    st_access
+  } else {
+    base_codec::Json::Null
+  }
+  if cj_is_obj(access) && (cj_string(access, "kind").is_some() || cj_true(access, "login")) {
+    let kind = cj_string(access, "kind").unwrap_or("")
+    if kind == "subscription" || cj_true(access, "login") {
+      return "subscription"
+    }
+    if kind == "service" {
+      return "other"
+    }
+    if kind == "api-provider" && fm_served(cj_string(access, "provider").unwrap_or("")) {
+      return "other"
+    }
+    return "api"
+  }
+  match account {
+    Some(acc) => {
+      match cj_text(acc, "group") {
+        Some(grp) => {
+          if grp == "key" {
+            return "api"
+          }
+          if grp == "local" || grp == "service" || grp == "colab" {
+            return "other"
+          }
+          return "subscription"
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  "other"
+}
+
+fn uv_cost_split_bucket(s : UsageSum, lang : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("cost", pt_num(s.cost)),
+    ("costText", base_codec::json_str(uv_sum_cost_text(s, lang))),
+    ("calls", pt_num(s.calls)),
+  ])
+}
+
+/// Compute `(tile0_sub, basis, cost_split_opt)` from the billing sums,
+/// 1:1 with `client/core-ts/src/views/usage.ts`.
+fn uv_cost_split_texts(
+  api_sum : UsageSum,
+  sub_sum : UsageSum,
+  other_sum : UsageSum,
+  total : UsageSum,
+  lang : String,
+) -> (String, String, Option[base_codec::Json]) {
+  let has_api = api_sum.calls > 0.0 || api_sum.cost > 0.0
+  let has_sub = sub_sum.calls > 0.0 || sub_sum.cost > 0.0
+  let has_other = other_sum.calls > 0.0 || other_sum.cost > 0.0
+  let unpriced_n = usage_count_in(lang, total.unpriced)
+  let cost_sub = if has_api && !has_sub && !has_other {
+    if total.unpriced > 0.0 {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api")
+    }
+  } else if has_api && (has_sub || has_other) {
+    if total.unpriced > 0.0 {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed")
+    }
+  } else if total.unpriced > 0.0 {
+    i18n::tr(lang, "core-views.usage.tile.cost_sub_unpriced", [("n", unpriced_n)])
+  } else {
+    i18n::tr(lang, "core-views.usage.tile.cost_sub")
+  }
+  let basis_text = if has_api && !has_sub && !has_other {
+    i18n::tr(lang, "core-views.usage.basis_api")
+  } else if has_api && (has_sub || has_other) {
+    i18n::tr(lang, "core-views.usage.basis_mixed")
+  } else {
+    i18n::tr(lang, "core-views.usage.basis")
+  }
+  let split_opt = if total.calls > 0.0 {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("api", uv_cost_split_bucket(api_sum, lang)),
+      ("subscription", uv_cost_split_bucket(sub_sum, lang)),
+    ]
+    if has_other {
+      fields.push(("other", uv_cost_split_bucket(other_sum, lang)))
+    }
+    Some(base_codec::json_obj(fields))
+  } else {
+    None
+  }
+  (cost_sub, basis_text, split_opt)
+}
+
+/// Sanitize a workspace scope string into a safe filename token (`usage-csv.ts` `sanitizeCsvScope`).
+pub fn usage_csv_sanitize_scope(ws_scope : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<ws_scope.length() {
+    let c = ws_scope[i].to_int()
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    if ok {
+      sb.write_string(ws_scope.slice(i, i + 1))
+    } else {
+      sb.write_string("_")
+    }
+  }
+  let out = sb.to_string()
+  if out == "" { "workspace" } else { out }
+}
+
+/// RFC-4180 CSV text cell escaping with spreadsheet formula injection defense (`usage-csv.ts` `csvText`).
+pub fn usage_csv_text(raw : String) -> String {
+  let s = if raw.length() > 0 {
+    let c = raw[0].to_int()
+    if c == 61 || c == 43 || c == 45 || c == 64 || c == 9 || c == 13 {
+      "'" + raw
+    } else {
+      raw
+    }
+  } else {
+    raw
+  }
+  let mut needs_quote = false
+  for i in 0..<s.length() {
+    let c = s[i].to_int()
+    if c == 44 || c == 34 || c == 10 || c == 13 {
+      needs_quote = true
+      break
+    }
+  }
+  if !needs_quote {
+    return s
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("\"")
+  for i in 0..<s.length() {
+    let ch = s.slice(i, i + 1)
+    if ch == "\"" {
+      sb.write_string("\"\"")
+    } else {
+      sb.write_string(ch)
+    }
+  }
+  sb.write_string("\"")
+  sb.to_string()
+}
+
+fn ucsv_int(n : Double) -> String {
+  let r = js_round(n)
+  if r == 0.0 { "0" } else { ch_num_text(r) }
+}
+
+fn ucsv_usd(n : Double) -> String {
+  let abs_n = if n < 0.0 { 0.0 - n } else { n }
+  if abs_n < 1.0e-12 {
+    return "0.000000"
+  }
+  let neg = n < 0.0
+  let v = if neg { 0.0 - n } else { n }
+  let scaled = js_round(v * 1000000.0).to_int64()
+  let whole = scaled / 1000000L
+  let frac = (scaled % 1000000L).to_int()
+  let frac_raw = frac.to_string()
+  let sb = StringBuilder::new()
+  if neg {
+    sb.write_string("-")
+  }
+  sb.write_string(whole.to_string())
+  sb.write_string(".")
+  let mut pad = 6 - frac_raw.length()
+  while pad > 0 {
+    sb.write_string("0")
+    pad -= 1
+  }
+  sb.write_string(frac_raw)
+  sb.to_string()
+}
+
+struct CsvBucket {
+  mut calls : Double
+  mut unpriced : Double
+  mut input : Double
+  mut cache_read : Double
+  mut cache_write : Double
+  mut output : Double
+  mut total_cost : Double
+  mut api_cost : Double
+  mut sub_cost : Double
+  mut other_cost : Double
+}
+
+fn ucsv_new_bucket() -> CsvBucket {
+  CsvBucket::{
+    calls: 0.0,
+    unpriced: 0.0,
+    input: 0.0,
+    cache_read: 0.0,
+    cache_write: 0.0,
+    output: 0.0,
+    total_cost: 0.0,
+    api_cost: 0.0,
+    sub_cost: 0.0,
+    other_cost: 0.0,
+  }
+}
+
+fn ucsv_add(
+  b : CsvBucket,
+  cost : Option[Double],
+  calls : Double,
+  input : Double,
+  cache_read : Double,
+  cache_write : Double,
+  output : Double,
+  billing : String,
+) -> Unit {
+  match cost {
+    Some(c) => {
+      b.total_cost += c
+      if billing == "api" {
+        b.api_cost += c
+      } else if billing == "subscription" {
+        b.sub_cost += c
+      } else {
+        b.other_cost += c
+      }
+    }
+    None => b.unpriced += calls
+  }
+  b.calls += calls
+  b.input += input
+  b.cache_read += cache_read
+  b.cache_write += cache_write
+  b.output += output
+}
+
+struct CsvRowItem {
+  key : String
+  title : String
+  billing : String
+  deleted : Bool
+  bucket : CsvBucket
+}
+
+fn ucsv_format_row(section : String, key : String, name : String, billing : String, b : CsvBucket) -> String {
+  let tokens = b.input + b.cache_read + b.cache_write + b.output
+  [
+    usage_csv_text(section),
+    usage_csv_text(key),
+    usage_csv_text(name),
+    usage_csv_text(billing),
+    ucsv_int(b.calls),
+    ucsv_int(b.unpriced),
+    ucsv_int(b.input),
+    ucsv_int(b.cache_read),
+    ucsv_int(b.cache_write),
+    ucsv_int(b.output),
+    ucsv_int(tokens),
+    ucsv_usd(b.total_cost),
+    ucsv_usd(b.api_cost),
+    ucsv_usd(b.sub_cost),
+    ucsv_usd(b.other_cost),
+  ].join(",")
+}
+
+fn ucsv_sort_items(m : Map[String, CsvRowItem], order : Array[String]) -> Array[CsvRowItem] {
+  let items : Array[CsvRowItem] = []
+  for k in order {
+    match m.get(k) {
+      Some(it) => items.push(it)
+      None => ()
+    }
+  }
+  for i in 1..<items.length() {
+    let cur = items[i]
+    let mut j = i - 1
+    while j >= 0 {
+      let prev = items[j]
+      let pd = if prev.deleted { 1 } else { 0 }
+      let cd = if cur.deleted { 1 } else { 0 }
+      let cmp = if pd != cd {
+        pd - cd
+      } else if prev.bucket.total_cost != cur.bucket.total_cost {
+        if prev.bucket.total_cost < cur.bucket.total_cost { 1 } else { -1 }
+      } else if prev.bucket.calls != cur.bucket.calls {
+        if prev.bucket.calls < cur.bucket.calls { 1 } else { -1 }
+      } else {
+        protocol::compare_utf16(prev.title, cur.title)
+      }
+      if cmp > 0 {
+        items[j + 1] = prev
+        j -= 1
+      } else {
+        break
+      }
+    }
+    items[j + 1] = cur
+  }
+  items
+}
+
+let UCSV_HEADER : String = "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd"
+
+/// Generate a complete, untruncated UTF-8 BOM CSV export matching the current usage filter
+/// (`usage-csv.ts` `usageCsv`).
+pub fn usage_csv(
+  sources : Array[UsageSource],
+  ws_scope : String,
+  days_asked : Int,
+  now_ms : Int64,
+  offset_min : Int,
+  me : base_codec::Json,
+  members : Array[base_codec::Json],
+  pick : UsagePick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false },
+  accounts : Array[base_codec::Json] = [],
+  lang : String = "zh",
+) -> base_codec::Json {
+  let days = if days_asked < 1 { 1 } else if days_asked > 30 { 30 } else { days_asked }
+  let day_list : Array[String] = []
+  let mut di = days - 1
+  while di >= 0 {
+    day_list.push(usage_local_day(now_ms - di.to_int64() * USAGE_DAY_MS, offset_min))
+    di -= 1
+  }
+  let first = day_list[0]
+  let today = usage_local_day(now_ms, offset_min)
+  let only : Option[(String, String)] = match pick.only {
+    Some(oj) => match (cj_get(oj, "list"), cj_get(oj, "key")) {
+      (Some(base_codec::Json::Str(ol)), Some(base_codec::Json::Str(ok_k))) =>
+      if ol == "people" || ol == "profiles" || ol == "models" { Some((ol, ok_k)) } else { None }
+      _ => None
+    }
+    None => None
+  }
+  let day_only : Option[String] = match pick.day {
+    Some(ds) => if ch_has(day_list, ds) { Some(ds) } else { None }
+    None => None
+  }
+
+  let summary = ucsv_new_bucket()
+  let by_day : Map[String, CsvBucket] = Map::new()
+  for d in day_list {
+    by_day.set(d, ucsv_new_bucket())
+  }
+  let people_map : Map[String, CsvRowItem] = Map::new()
+  let people_order : Array[String] = []
+  let chats_map : Map[String, CsvRowItem] = Map::new()
+  let chats_order : Array[String] = []
+  let profiles_map : Map[String, CsvRowItem] = Map::new()
+  let profiles_order : Array[String] = []
+  let models_map : Map[String, CsvRowItem] = Map::new()
+  let models_order : Array[String] = []
+
+  let heard : Map[String, base_codec::Json] = Map::new()
+  let person_score = fn(x : base_codec::Json) -> Int {
+    let has_em = match cj_text(x, "email") { Some(_) => 4; None => 0 }
+    let has_nm = match cj_text(x, "name") {
+      Some(nm) => if nm != cj_text(x, "id").unwrap_or("") { 2 } else { 0 }
+      None => 0
+    }
+    let has_pic = match cj_text(x, "picture") { Some(_) => 1; None => 0 }
+    has_em + has_nm + has_pic
+  }
+  for s in sources {
+    if !uv_counted(s) {
+      continue
+    }
+    match uv_ok_of(s.value) {
+      Some(v_doc) => {
+        match cj_get(v_doc, "people") {
+          Some(base_codec::Json::Obj(ps)) => {
+            for pair in ps {
+              let (ref_k, p) = pair
+              if cj_is_obj(p) {
+                let pk = usage_person_ref(ref_k)
+                match heard.get(pk) {
+                  None => heard.set(pk, p)
+                  Some(was) => {
+                    if person_score(p) > person_score(was) {
+                      heard.set(pk, p)
+                    }
+                  }
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let person_of = fn(station_people : base_codec::Json, ref_opt : Option[String]) -> Option[base_codec::Json] {
+    let ref_s = match ref_opt {
+      Some(r) => r
+      None => return None
+    }
+    let here_opt = match cj_get(station_people, ref_s) {
+      Some(h) => if cj_is_obj(h) { Some(h) } else { None }
+      None => None
+    }
+    let there_opt = heard.get(usage_person_ref(ref_s))
+    match (here_opt, there_opt) {
+      (None, t) => t
+      (Some(here), None) => Some(here)
+      (Some(here), Some(there)) => {
+        if cj_text(here, "email").is_some() {
+          Some(here)
+        } else {
+          let merged : Array[(String, base_codec::Json)] = []
+          let seen_f : Map[String, Bool] = Map::new()
+          match here {
+            base_codec::Json::Obj(hfs) => {
+              for f in hfs {
+                if f.0 != "email" && f.0 != "picture" {
+                  seen_f.set(f.0, true)
+                  merged.push(f)
+                }
+              }
+            }
+            _ => ()
+          }
+          match there {
+            base_codec::Json::Obj(tfs) => {
+              for f in tfs {
+                if f.0 != "email" && f.0 != "picture" && seen_f.get(f.0).is_none() {
+                  merged.push(f)
+                }
+              }
+            }
+            _ => ()
+          }
+          merged.push(("email", match cj_get(there, "email") { Some(base_codec::Json::Str(em)) => base_codec::json_str(em); _ => base_codec::Json::Null }))
+          match cj_get(here, "picture") {
+            Some(base_codec::Json::Str(hp)) => merged.push(("picture", base_codec::json_str(hp)))
+            _ => {
+              match cj_get(there, "picture") {
+                Some(base_codec::Json::Str(tp)) => merged.push(("picture", base_codec::json_str(tp)))
+                _ => ()
+              }
+            }
+          }
+          Some(base_codec::json_obj(merged))
+        }
+      }
+    }
+  }
+
+  let account_of : Map[String, base_codec::Json] = Map::new()
+  for a in accounts {
+    for m in cj_arr(a, "members") {
+      let st_s = cj_string(m, "station").unwrap_or("")
+      let pid_s = cj_string(m, "profileId").unwrap_or("")
+      account_of.set(st_s + "/" + pid_s, a)
+    }
+  }
+  let model_cache : Map[String, (String, String)] = Map::new()
+  let cmft_managed_name = i18n::tr(lang, "core-views.usage.cmft_managed")
+  let automated_name = i18n::tr(lang, "core-views.usage.automated")
+  let unknown_person = i18n::tr(lang, "core-views.usage.unknown_person")
+
+  for s in sources {
+    if !s.online && uv_held_offline(s).is_none() {
+      continue
+    }
+    let v_doc = match s.value {
+      UsageRead::Said(v) => v
+      _ => continue
+    }
+    if cj_true(v_doc, "detailsPreparing") {
+      continue
+    }
+    let threads = cj_at(v_doc, "threads")
+    let station_people = cj_at(v_doc, "people")
+    let station_profiles = cj_at(v_doc, "profiles")
+    let station_owners = cj_at(v_doc, "owners")
+    let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
+      Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
+      None => None
+    }
+    let people_cache : Map[String, (Bool, String, String)] = Map::new()
+    let mut no_reference : Option[(Bool, String, String)] = None
+    let resolve_person = fn(reference : Option[String]) -> (Bool, String, String) {
+      let known = person_of(station_people, reference)
+      let raw = match known {
+        Some(p) => p
+        None => base_codec::json_obj([
+          ("id", base_codec::json_str(reference.unwrap_or(""))),
+          ("name", base_codec::json_str(unknown_person)),
+          ("email", base_codec::Json::Null),
+        ])
+      }
+      let person = uv_person_shown(raw, me, members, lang)
+      let key = match cj_text(person, "email") {
+        Some(em) => em
+        None => match reference {
+          Some(r) => usage_person_ref(r)
+          None => cj_text(person, "id").unwrap_or("")
+        }
+      }
+      (known.is_some(), mn_lower(key), cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+    }
+    let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
+    let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()
+    let station_prefix = s.address + "/"
+    for row in cj_arr(v_doc, "rows") {
+      let day = match cj_get(row, "day") { Some(base_codec::Json::Str(ds)) => ds; _ => "" }
+      match first_detail_day {
+        Some(fdd) if protocol::compare_utf16(day, fdd) < 0 => continue
+        _ => ()
+      }
+      let day_bucket = match by_day.get(day) {
+        Some(b) => b
+        None => continue
+      }
+      match day_only {
+        Some(d_only) if day != d_only => continue
+        _ => ()
+      }
+      let raw_ref = match cj_get(row, "person") { Some(base_codec::Json::Str(ps)) => Some(ps); _ => None }
+      let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
+      let managed = session.starts_with(USAGE_CMFT_SESSION)
+      let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed && session != "" {
+        match cj_get(station_owners, session) {
+          Some(base_codec::Json::Str(o)) if o != "" && o != USAGE_AUTOMATED => Some(o)
+          _ => None
+        }
+      } else {
+        None
+      }
+      let model_raw = match cj_get(row, "model") { Some(base_codec::Json::Str(ms)) => ms; _ => "" }
+      let (m_key, m_name) = match model_cache.get(model_raw) {
+        Some(hit) => hit
+        None => {
+          let found = (model_key(model_raw), if model_raw == "" { "" } else { model_name(model_raw, lang) })
+          model_cache.set(model_raw, found)
+          found
+        }
+      }
+      match only {
+        Some(("models", key)) if m_key != key => continue
+        _ => ()
+      }
+      let reference = if pick.auto_to_owner && resolved_owner.is_some() { resolved_owner } else { raw_ref }
+      let automated = reference == Some(USAGE_AUTOMATED)
+      let (person_key, person_name) = if automated {
+        if managed { (USAGE_CMFT_MANAGED, cmft_managed_name) } else { (USAGE_AUTOMATED, automated_name) }
+      } else {
+        let (known_person, key, name) = match reference {
+          Some(r) => match people_cache.get(r) {
+            Some(hit) => hit
+            None => {
+              let found = resolve_person(reference)
+              people_cache.set(r, found)
+              found
+            }
+          }
+          None => match no_reference {
+            Some(hit) => hit
+            None => {
+              let found = resolve_person(None)
+              no_reference = Some(found)
+              found
+            }
+          }
+        }
+        if managed && !known_person { (USAGE_CMFT_MANAGED, cmft_managed_name) } else { (key, name) }
+      }
+      let thread_opt : Option[Int64] = match cj_num(row, "thread") {
+        Some(tn) => if pt_safe_int(tn) && tn >= 0.0 { Some(tn.to_int64()) } else { None }
+        None => None
+      }
+      let (known, own_chat_key, titled) = match thread_opt {
+        Some(th) => match thread_cache.get(th) {
+          Some(hit) => hit
+          None => {
+            let id = th.to_string()
+            let doc = cj_at(threads, id)
+            let found = (doc, station_prefix + id, cj_string(doc, "title").is_some())
+            thread_cache.set(th, found)
+            found
+          }
+        }
+        None => (base_codec::Json::Null, station_prefix + session, false)
+      }
+      let chat_key = if titled { own_chat_key } else if managed { USAGE_CMFT_MANAGED } else { USAGE_DELETED_CHATS }
+      let prof_id = cj_string(row, "profile").unwrap_or("")
+      let (account_opt, profile_key, billing) = match profile_cache.get(prof_id) {
+        Some(hit) => hit
+        None => {
+          let local_key = station_prefix + prof_id
+          let account = account_of.get(local_key)
+          let key = match account {
+            Some(acc) => cj_text(acc, "key").unwrap_or(local_key)
+            None => local_key
+          }
+          let bill = usage_profile_billing(account, cj_at(station_profiles, prof_id))
+          let found = (account, key, bill)
+          profile_cache.set(prof_id, found)
+          found
+        }
+      }
+      let mut skip_only = false
+      match only {
+        Some((ol, ok_k)) => {
+          let chosen_k = if ol == "people" { person_key } else if ol == "profiles" { profile_key } else { m_key }
+          if chosen_k != ok_k {
+            skip_only = true
+          }
+        }
+        None => ()
+      }
+      if skip_only {
+        continue
+      }
+      let (cost, _, calls, input, cache_read, cache_write, output) = uv_row_values(row)
+      ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing)
+
+      let p_item = match people_map.get(person_key) {
+        Some(pi) => pi
+        None => {
+          let fresh = CsvRowItem::{ key: person_key, title: person_name, billing: "", deleted: false, bucket: ucsv_new_bucket() }
+          people_map.set(person_key, fresh)
+          people_order.push(person_key)
+          fresh
+        }
+      }
+      ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+
+      let c_item = match chats_map.get(chat_key) {
+        Some(ci) => ci
+        None => {
+          let fresh_c = if chat_key == USAGE_DELETED_CHATS {
+            CsvRowItem::{ key: chat_key, title: i18n::tr(lang, "core-views.usage.deleted_chat"), billing: "", deleted: true, bucket: ucsv_new_bucket() }
+          } else if chat_key == USAGE_CMFT_MANAGED {
+            CsvRowItem::{ key: chat_key, title: cmft_managed_name, billing: "", deleted: false, bucket: ucsv_new_bucket() }
+          } else {
+            let kt = cj_string(known, "title").unwrap_or("")
+            let ctitle = if kt != "" { kt } else { i18n::tr(lang, "core-views.new_chat") }
+            CsvRowItem::{ key: chat_key, title: ctitle, billing: "", deleted: false, bucket: ucsv_new_bucket() }
+          }
+          chats_map.set(chat_key, fresh_c)
+          chats_order.push(chat_key)
+          fresh_c
+        }
+      }
+      ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+
+      let pr_item = match profiles_map.get(profile_key) {
+        Some(pri) => pri
+        None => {
+          let pname = cj_text(cj_at(station_profiles, prof_id), "name")
+          let atitle = match account_opt { Some(acc) => cj_text(acc, "title"); None => None }
+          let pr_title = match atitle {
+            Some(at_s) => at_s
+            None => match pname {
+              Some(pn) => pn
+              None => if prof_id == "" { i18n::tr(lang, "core-views.usage.unknown_account") } else { i18n::tr(lang, "core-views.usage.deleted_account", [("profile", prof_id)]) }
+            }
+          }
+          let fresh_pr = CsvRowItem::{ key: profile_key, title: pr_title, billing, deleted: false, bucket: ucsv_new_bucket() }
+          profiles_map.set(profile_key, fresh_pr)
+          profiles_order.push(profile_key)
+          fresh_pr
+        }
+      }
+      ucsv_add(pr_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+
+      let md_item = match models_map.get(m_key) {
+        Some(mdi) => mdi
+        None => {
+          let fresh_m = CsvRowItem::{
+            key: m_key,
+            title: if model_raw == "" { i18n::tr(lang, "core-views.usage.unknown_which_model") } else { m_name },
+            billing: "",
+            deleted: false,
+            bucket: ucsv_new_bucket(),
+          }
+          models_map.set(m_key, fresh_m)
+          models_order.push(m_key)
+          fresh_m
+        }
+      }
+      ucsv_add(md_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+    }
+  }
+
+  let lines : Array[String] = [UCSV_HEADER]
+  let day_shown : Option[String] = match day_only {
+    Some(do_s) => Some(if do_s == today { i18n::tr(lang, "core-views.usage.today") } else { uv_day_label(do_s) })
+    None => None
+  }
+  let period_key = match day_only { Some(do_s) => do_s; None => first + ".." + today }
+  let period_name = match day_shown { Some(ds) => ds; None => i18n::tr(lang, "core-views.usage.period", [("n", days.to_string())]) }
+  lines.push(ucsv_format_row("summary", period_key, period_name, "", summary))
+
+  for d in day_list {
+    match day_only {
+      Some(do_s) if d != do_s => continue
+      _ => ()
+    }
+    match by_day.get(d) {
+      Some(b) => lines.push(ucsv_format_row("daily", d, uv_day_label(d), "", b))
+      None => ()
+    }
+  }
+  for it in ucsv_sort_items(profiles_map, profiles_order) {
+    lines.push(ucsv_format_row("profiles", it.key, it.title, it.billing, it.bucket))
+  }
+  for it in ucsv_sort_items(people_map, people_order) {
+    lines.push(ucsv_format_row("people", it.key, it.title, "", it.bucket))
+  }
+  for it in ucsv_sort_items(models_map, models_order) {
+    lines.push(ucsv_format_row("models", it.key, it.title, "", it.bucket))
+  }
+  for it in ucsv_sort_items(chats_map, chats_order) {
+    lines.push(ucsv_format_row("chats", it.key, it.title, "", it.bucket))
+  }
+
+  let safe_scope = usage_csv_sanitize_scope(ws_scope)
+  let filename = match day_only {
+    Some(do_s) => "usage-" + safe_scope + "-" + do_s + ".csv"
+    None => "usage-" + safe_scope + "-" + days.to_string() + "d-" + today + ".csv"
+  }
+  base_codec::json_obj([
+    ("filename", base_codec::json_str(filename)),
+    ("csv", base_codec::json_str("\u{FEFF}" + lines.join("\r\n") + "\r\n")),
+  ])
+}

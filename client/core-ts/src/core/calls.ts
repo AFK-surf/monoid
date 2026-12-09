@@ -133,6 +133,8 @@ export type Call =
   | { kind: "machineLoginOpen"; station: string; id: string; here: boolean }
   | { kind: "drivePlace"; station: string; root: string; path: string; at: number; of: number | null }
   | { kind: "cacheUsage" }
+  /// Local read-only untruncated CSV export of usage data matching the current usage filter.
+  | { kind: "usageCsv"; scope: string; days: number; day?: string; only?: unknown; autoToOwner: boolean }
   /// The colours of code a client holds itself (highlight.ts): code in Markdown it read, a tool's, a file's.
   | { kind: "codeInk"; code: string; lang: string }
   /// Markdown a client holds itself read by the core (markdown.ts): a file's, a memory's.
@@ -1461,6 +1463,23 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     case "cache.usage":
       return { kind: "cacheUsage" };
+    case "usage.csv": {
+      const p = read(params, [
+        ["scope", S, "req"],
+        ["days", "u64", "opt"],
+        ["day", S, "opt"],
+        ["only", "value", "opt"],
+        ["autoToOwner", "bool", "default"],
+      ]);
+      return {
+        kind: "usageCsv",
+        scope: p.scope as string,
+        days: (p.days as number | undefined) ?? 7,
+        day: p.day as string | undefined,
+        only: p.only,
+        autoToOwner: p.autoToOwner as boolean,
+      };
+    }
     case "code.ink": {
       const p = read(params, [
         ["code", S, "req"],

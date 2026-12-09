@@ -302,6 +302,10 @@ export function install(): void {
     const c = call as Extract<Call, { kind: "archiveFilters" }>;
     return Effect.sync(() => inner.views.archiveFilters(c.scope, c.q, c.limit, c.offset, c.version));
   };
+  handlers.usageCsv = (inner, call) => {
+    const c = call as Extract<Call, { kind: "usageCsv" }>;
+    return Effect.sync(() => inner.views.usageCsv(c.scope, c.days, c.day, c.only, c.autoToOwner));
+  };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;
     // (what is older than the log holds whole read onto the device a page at a time, till some of the viewer's is found
