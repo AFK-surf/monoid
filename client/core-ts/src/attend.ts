@@ -14,7 +14,6 @@ import { ofAddress } from "./workspace.ts";
 // deno-lint-ignore no-explicit-any
 type J = any;
 
-/// Sorted disjoint closed integer intervals `[lo, hi]` capped at 512 intervals: keeps O(1) memory for
 /// Sorted disjoint inclusive `[lo, hi]` ranges of sequence numbers for one open visit (O(1) append/merge at monotonic tail, O(log k) lookup, O(k) mid-array insert; exact fidelity for sparse sequences, cleared on visit end).
 class SeqRanges {
   readonly #ranges: [number, number][] = [];
@@ -448,7 +447,7 @@ export class Attend {
         read: known,
         session,
         top: newest,
-        openTop: Math.max(newest, ...(Array.isArray(value.told) ? value.told.filter((x: unknown): x is number => typeof x === "number") : [])),
+        openTop: Math.max(newest, typeof value.thread?.last === "number" ? value.thread.last : 0, typeof value.lastEntry === "number" ? value.lastEntry : 0, ...(Array.isArray(value.told) ? value.told.filter((x: unknown): x is number => typeof x === "number") : [])),
         said: new Set(),
         liveSeen: new SeqRanges(),
         visible: shown.some((f) => f.visible),
@@ -472,6 +471,13 @@ export class Attend {
     const prevTop = visit.top;
     const caught = typeof value.caught === "number" ? value.caught : 0;
     const told: Set<number> | null = Array.isArray(value.told) ? new Set(value.told) : null;
+    if (told !== null && value.newer === true) {
+      for (const n of told) {
+        if (n > caught && n > visit.openTop && n > newest) {
+          visit.liveSeen.add(n);
+        }
+      }
+    }
     let anyLiveMessage = false;
     for (const m of messages) {
       const n = seq(m);

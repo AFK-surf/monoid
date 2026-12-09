@@ -701,3 +701,40 @@ test "review R23 selecting a mounted secondary account's other workspace links i
 test "review R23 restoring a mounted secondary account's other workspace links its station" {
   review_r23_secondary_workspace(true)
 }
+
+fn review_r24_company_roster(roster_first : Bool) -> Unit {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let dev = sl_session(h, p, [p, c])
+  let company = sl_open(h, dev, c.sub)
+  sl_me_came(h, dev, p, [SL_WP], [SL_STP])
+  sl_me_came(h, company, c, [SL_WC], [SL_STC])
+  let _ = store::put_account_doc(company.db, "prefs", "{\"workspace\":\"" + SL_WC + "\",\"otherWorkspaces\":\"off\"}")
+  dev.prefs_unread[0] = true
+  let _ = reconcile_station_autodial(company)
+  sl_must(linked(company, SL_WC, SL_STC), "cached workspace is connected")
+  let roster = fn() -> Unit {
+    sl_me_came(h, company, c, [SL_WC, SL_WS], [SL_STC, SL_STS])
+  }
+  if roster_first { roster() }
+  let boot = start_boot_reads(h.sh, p.sub)
+  boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(dev, got) })
+  let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("missing prefs read") }
+  h.rt.advance(2100)
+  h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(("{\"device\":{\"workspace\":\"" + SL_WS + "\",\"otherWorkspaces\":\"off\"}}").to_bytes()))
+  let _ = h.rt.run_ready()
+  if !roster_first { roster() }
+  sl_must(slot_owns_workspace(company.db, SL_WS), "account owns restored workspace after roster refresh")
+  sl_must(match dev.prefs.get("workspace") { Some(base_codec::Json::Str(ws)) => ws == SL_WS; _ => false }, "host workspace selection")
+  sl_must(company.core.links_workspace_now(SL_WS) && !company.core.links_workspace_now(SL_WC),
+    "company workspace after both reads: " + company.core.workspace + ", wants B1=" + company.core.links_workspace_now(SL_WC).to_string() + " B2=" + company.core.links_workspace_now(SL_WS).to_string())
+}
+
+test "review R24 restoring a saved company workspace after the roster arrives" {
+  review_r24_company_roster(true)
+}
+
+test "review R24 restoring a saved company workspace before the roster arrives" {
+  review_r24_company_roster(false)
+}

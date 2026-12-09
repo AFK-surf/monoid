@@ -116,6 +116,7 @@ fn wire_live_cloud_sync(
       match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
           keep_account_profile(sess, me)
+          reapply_device_workspace_on_me(sess)
           emit_me_changes(sess)
           let _ = reconcile_station_autodial(sess)
           read_linked_workspaces(sess, missing_only=true)
@@ -136,6 +137,7 @@ fn wire_live_cloud_sync(
       match sess.core.accept_account_me(me, session_now(sess, me.sub).unwrap_or(""), req_seq=req_seq, now_ms=pion_core_wall_now_ms()) {
         Ok(true) => {
           keep_account_profile(sess, me)
+          reapply_device_workspace_on_me(sess)
           emit_me_changes(sess)
           let _ = reconcile_station_autodial(sess)
           sess.ws_detail_fetched.clear()
@@ -800,6 +802,36 @@ fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Unit {
       emit_me_changes(sess)
       let _ = reconcile_station_autodial(sess)
       login_sessions_me_came(sess)
+    }
+    _ => ()
+  }
+}
+
+/// When `/v1/me` confirms ownership of the device's still-active `workspace` selection
+/// (e.g., `device/prefs` arrived before this account's roster included that workspace),
+/// re-sync `slot_dev(sess).prefs` into `sess.db` and rebind default station before autodial runs,
+/// while preserving any manual switch made in between (which already updated `slot_dev(sess).prefs`).
+fn reapply_device_workspace_on_me(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  if dev.prefs_unread[0] || sess.core.membership.is_unauthenticated() {
+    return
+  }
+  match dev.prefs.get("workspace") {
+    Some(base_codec::Json::Str(dev_ws)) => {
+      if dev_ws.length() > 0 && slot_owns_workspace(sess.db, dev_ws) {
+        let _ = sync_device_prefs_into_account_db(
+          sess.db,
+          dev.prefs,
+          core_opt=Some(sess.core),
+          preserve_unmentioned_ws=true,
+        )
+        let next_ws = resolve_account_default_workspace(sess.db, dev.prefs, core_opt=Some(sess.core))
+        if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
+          let next_st = resolve_default_station_for_ws(sess.db, next_ws)
+          sess.core.rebind_default_station(next_st, next_ws, preserve_prev=true)
+        }
+        sess.core.refresh_prefs_topic()
+      }
     }
     _ => ()
   }
