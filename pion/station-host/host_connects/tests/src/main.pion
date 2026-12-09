@@ -7,6 +7,7 @@ import "drive_io_proto"
 import "group_proto"
 import "host_connects"
 import "host_runtime"
+import "host_upkeep"
 import "net"
 import "screens_proto"
 import "signin_proto"
@@ -331,6 +332,7 @@ fn run_interop_emit(w : World) -> Int {
     }
     edit_ev_id = host_connects::group_event_id(edit_frame)
   })
+  let _ = host_upkeep::remove_tree_under_root("/tmp", base)
   match err_msg {
     Some(e) => return fail(w, e)
     None => ()
@@ -420,8 +422,18 @@ pub fn main(w : World) -> Int {
       Err(e) => return fail(w, e)
     }
   }
-  let base = station_sys::tmpdir() + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
+  let mut tmp_root = station_sys::tmpdir()
+  while tmp_root.length() > 1 && tmp_root.ends_with("/") {
+    tmp_root = tmp_root.slice(0, tmp_root.length() - 1)
+  }
+  let base = tmp_root + "/host_connects_int_" + getpid().to_string() + "_" + clock_monotonic_us().to_string()
   if !fs_mkdir_p(w, base) { return fail(w, "mkdir base") }
+  let rc = run_main_with_base(w, args, base)
+  let _ = host_upkeep::remove_tree_under_root(tmp_root, base)
+  rc
+}
+
+fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
   if args.length() >= 2 && args[1] == "--platform-places-perms" {
     if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
     io_println(w, "PASS: platform_places_perms_e2e")
@@ -501,9 +513,11 @@ pub fn main(w : World) -> Int {
     }
   }
   if args.length() >= 2 && args[1] == "--wave7b" {
-    let base = "/tmp/host-connects-w7b-" + getpid().to_string()
-    let _ = fs_mkdir_p(w, base)
-    match test_wave7b_cc_feishu_failover_e2e(w, base) {
+    let w7b_base = "/tmp/host-connects-w7b-" + getpid().to_string()
+    let _ = fs_mkdir_p(w, w7b_base)
+    let res = test_wave7b_cc_feishu_failover_e2e(w, w7b_base)
+    let _ = host_upkeep::remove_tree_under_root("/tmp", w7b_base)
+    match res {
       Ok(_) => { io_println(w, "PASS: wave7b_cc_feishu_failover_e2e"); return 0 }
       Err(e) => return fail(w, e)
     }
