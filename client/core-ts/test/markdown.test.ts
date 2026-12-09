@@ -523,3 +523,9 @@ test("unclosed display math cannot consume text outside its quote or list", () =
   assert.deepEqual(read("> \\[\n> x\n\\]"), [["quote", [["p", ["[\nx\n]"]]]]]);
   assert.deepEqual(read("- \\[\n  x\n\\]"), [["list", [["li", ["[\nx\n]"]]]]]);
 });
+
+test("fenced math code blocks render as math when valid TeX and fall back to code otherwise", () => {
+  assert.deepEqual(read("```math\nx^2\n```"), [["pre", { code: "x^2", math: true }]]);
+  assert.ok((parse("```math\nx^2\n```")[0] as any)[1].drawing, "fenced math carries drawing");
+  assert.deepEqual(read("```math\n\\documentclass{article}\n```"), [["pre", { code: "\\documentclass{article}", lang: "math", ink: "a14ca7c" }]]);
+});

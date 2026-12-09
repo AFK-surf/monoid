@@ -283,6 +283,10 @@ function block(n: Node, cx: Cx): MdNode[] {
       // Existing code nodes keep TeX readable on clients without a formula renderer.
       if (n.type !== "code") return [["pre", { code, math: true, drawing: mathDrawing(value, true) }]];
       if (!n.lang) return [["pre", { code }]];
+      if (n.lang.toLowerCase() === "math") {
+        const drawing = mathDrawing(value, true);
+        if (drawing !== null) return [["pre", { code, math: true, drawing }]];
+      }
       const colours = ink(value, n.lang);
       return [["pre", colours === null ? { code, lang: n.lang } : { code, lang: n.lang, ink: colours }]];
     }

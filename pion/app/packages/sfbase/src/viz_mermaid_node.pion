@@ -33,6 +33,22 @@ impl Eq for MermaidNow {
 }
 
 ///|
+/// A `markdown_node` / `reader_node` `code` renderer that draws ```` ```mermaid ```` blocks via `viz_mermaid_node`.
+pub fn viz_mermaid_code(src : Source, station : String, subtle : () -> Int64, tips : sf::TipLayer) -> (String) -> Option[(view::View, () -> String) -> Unit] {
+  fn(lang) {
+    let tag = utf16::to_lower((match utf16::find(lang, " ") {
+      Some(i) => utf16::clamped_view(lang, end=i)
+      None => lang
+    }))
+    if tag == "mermaid" {
+      Some(fn(b, code) { viz_mermaid_node(b, src, station, code, subtle, tips) })
+    } else {
+      Option::None
+    }
+  }
+}
+
+///|
 /// A ```mermaid block (viz_mermaid_block's) in `v`, its code as `code` says it as it changes: its chart, drawn as a
 /// picture, with a way under it to the whole screen (in `subtle`, its tip in `tips`; the viewer's on `station`); while
 /// the core makes it, its place breathing; refused, its code.
