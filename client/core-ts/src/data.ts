@@ -36,6 +36,7 @@ import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
+import { connectPlatforms } from "./present.ts";
 import { glanced } from "./work.ts";
 
 export { frozen };
@@ -3198,9 +3199,9 @@ export class Data {
     if (!this.#overlaid(station)) return this.of(station)?.overviewConnects(station);
     const shown = this.shown({ topic: "overview", station });
     if (shown === undefined) return undefined;
-    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [] });
+    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [], platforms: ["slack"] });
     const list = (v: unknown) => (Array.isArray(v) ? v : []);
-    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory) });
+    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory), platforms: connectPlatforms(shown) });
   }
 
   /// What the settings' automatic decisions and archiving read of a station's overview (account.ts overviewSettings,

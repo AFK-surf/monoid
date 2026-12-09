@@ -293,6 +293,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["wait", "ListNote", { doc: "What it still waits on, as every list's first read is drawn (looks.ts waitNote): the stations not read yet, those that could not be." }],
     ["slackApps", vec("WaitingSlackApp"), { default: true, doc: "The Slack apps the viewer made that no connect has taken yet, each on its station: in the stations' order,\nthen each one's (its overview's `slackApps`). The same whatever `mine` is." }],
     ["noProfile", "bool", { default: true, doc: "The scope has stations, each one's overview is read, and none has a profile: a connect runs a profile's\nmodel, so the first step is a profile. The same whatever `mine` is." }],
+    ["stationPlatforms", opt(map(vec("String"))), { skipNone: true, doc: "The platforms each station up offers a new connect on, by its address, in the order its wizard lists\nthem (present.ts connectPlatforms): those whose overview is read alone, and of them only those offering other\nthan Slack's and Feishu's, which a station not said here is taken to offer. Where a new connect may go once its\nplatform is chosen first." }],
   ], { keepNone: true }),
   WaitingSlackApp: struct([
     ["station", "String", { doc: "Its station (address)." }],

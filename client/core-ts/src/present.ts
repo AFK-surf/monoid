@@ -960,6 +960,19 @@ export function maker(m: string | null | undefined, said?: J): J {
   return found ? { id: found[0], name: found[1] } : null;
 }
 
+/// The platforms a station's overview offers a connect on (`overview`): Slack's always; Feishu's where it says
+/// `feishuRegistrations` (a station from before the Feishu connect says none), WeChat's where it says `weixin` or
+/// `weixinRegistrations`, Comma's where it says `comma`, the group's where it says `group`.
+export function connectPlatforms(overview: J): string[] {
+  return [
+    "slack",
+    ...(Array.isArray(get(overview, "feishuRegistrations")) ? ["feishu"] : []),
+    ...(get(overview, "weixin") === true || Array.isArray(get(overview, "weixinRegistrations")) ? ["weixin"] : []),
+    ...(get(overview, "comma") === true ? ["comma"] : []),
+    ...(get(overview, "group") === true ? ["group"] : []),
+  ];
+}
+
 /// A connect with its state and how it runs in words.
 export function connect(c: J): J {
   if (!isObject(c)) return c;

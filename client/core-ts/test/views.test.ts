@@ -2147,6 +2147,28 @@ test("connects_say_the_slack_apps_waiting_and_whether_the_first_step_is_a_profil
   assert.deepEqual([all.value.noProfile, mine.value.noProfile], [false, false]);
 });
 
+test("connects_say_the_platforms_each_up_station_offers_a_new_connect_on", async () => {
+  // Where a new connect may go once its platform is chosen first: each station up whose overview is read, in its
+  // wizard's order; none of a station whose overview is not read yet or could not be.
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, { topic: "connects", scope: "ws" });
+  t.set(workspace(), stations(t.nowS()));
+  for (const st of ["ws/a", "ws/b", "ws/c"]) t.set(link(st), { state: "online" });
+  t.set(overview("ws/a"), { ...overviewOf([], []), group: true, comma: true, weixinRegistrations: [], feishuRegistrations: [] });
+  t.fail(overview("ws/c"), new CoreError("offline", "连不上"));
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"] });
+  t.set(overview("ws/b"), { ...overviewOf([], []), weixin: true });
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"], "ws/b": ["slack", "weixin"] });
+  // (Slack's and Feishu's alone, what a station not said is taken to offer: not said)
+  t.set(overview("ws/b"), { ...overviewOf([], []), feishuRegistrations: [] });
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"] });
+  assert.ok("ok" in conformTy("ConnectsView", u.value));
+});
+
 test("a_stopped_view_lets_its_topics_go", async () => {
   const t = setup();
   const u = ui();
@@ -2288,7 +2310,7 @@ test("connects_lists_every_online_stations_connects", async () => {
   sameTopics(t.started(), [workspace(), ...each("ws/a"), ...each("ws/b"), ...each("ws/c")]);
   t.set(link("ws/c"), { state: "offline" });
   const me = { id: "Me@x.com", email: "Me@x.com" };
-  assert.deepEqual(u.value as J, { me, items: [], wait: { reading: true, text: "正在从 3 台 station 读取", failing: [], empty: false }, slackApps: [], noProfile: false });
+  assert.deepEqual(u.value as J, { me, items: [], wait: { reading: true, text: "正在从 3 台 station 读取", failing: [], empty: false }, slackApps: [], noProfile: false, stationPlatforms: {} });
   const c1 = { ...connect("c1", "one"), createdBy: { id: "me@x.com", name: "我" } };
   const c2 = connect("c2", "two");
   t.set(overview("ws/a"), overviewOf([c1, c2], []));
