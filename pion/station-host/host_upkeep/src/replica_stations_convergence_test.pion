@@ -31,7 +31,7 @@ fn rsc_make_copies(data : String, here : String, ws : String, roster : Array[Str
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
     accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L,
-    hand_at: -1L, hand_tries: 0,
+    hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(),
   }
 }
 
@@ -575,4 +575,245 @@ test "parity(replica-stations): handover fails closed on corrupt/missing head, n
   debug_assert(sent_head_body.contains("transcriptFiles") && sent_head_body.contains(chunk_hash), "D72a: outgoing wire head inlines transcriptFiles: " + sent_head_body)
 
   let _ = remove_tree_under_root(parent, base)
+}
+
+test "replica handover parity: unfinished_gen_covered approves folded same-gen head and skips redundant replica.held" {
+  let ws = "wshome"
+  let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let st_d = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let st_e = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let roster = [st_a, st_b, st_c, st_d, st_e]
+  let ks = keepers_for_origin(ws, st_a, roster)
+  let mut displaced = ""
+  for p in roster {
+    if p != st_a && !station_common::str_array_contains(ks, p) { displaced = p; break }
+  }
+  debug_assert(displaced != "" && ks.length() == 2, "found displaced keeper")
+
+  let parent = "/tmp/stillfail-rsc-unfinished-" + clock_monotonic_us().to_string()
+  let base = parent + "/case"
+  let d_disp = base + "/disp"
+  let d_k0 = base + "/k0"
+  let d_k1 = base + "/k1"
+  debug_assert(station_sys::mkdir_p(d_disp) && station_sys::mkdir_p(d_k0) && station_sys::mkdir_p(d_k1), "mkdir")
+  let disp_root = kept_root(d_disp)
+  let k0_root = kept_root(d_k0)
+  let k1_root = kept_root(d_k1)
+  let gen = "1000-11223344"
+  let orphan = "0000000001-0000000020-aabbccdd.ndjson.zst"
+  let same_range_diff_hash = "0000000001-0000000020-11223344.ndjson.zst"
+  let other_batch = "0000000001-0000000010-55667788.ndjson.zst"
+  debug_assert(kept_put(disp_root, ws, st_a, gen, "batch", orphan, "orphan-bytes".to_bytes()).is_ok(), "put orphan")
+
+  // Negative checks on unfinished_gen_covered:
+  // (a) unreferenced orphan batch on disk at target (not in head.batches) -> false
+  let g_unf = station_replica::Holding::{ gen: gen, head: None, batches: [orphan] }
+  let head_other = station_replica::Head::{
+    v: 1, origin: st_a, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+    made: 10L, to: 10L, batches: [other_batch], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: 10, bytes: 100L, runs: [],
+  }
+  let held_unreferenced = station_replica::Held::{
+    gens: [station_replica::Holding::{ gen: gen, head: Some(head_other), batches: [other_batch, orphan] }],
+    files: [], has_unverified_head: false, unverified_gens: [],
+  }
+  debug_assert(!unfinished_gen_covered(g_unf, held_unreferenced), "unreferenced orphan batch on target must not satisfy coverage")
+
+  // (b) partial head referencing exact batch -> false
+  let head_partial = station_replica::Head::{
+    v: 1, origin: st_a, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+    made: 20L, to: 20L, batches: [orphan], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: true, chats: 1, messages: 20, bytes: 200L, runs: [],
+  }
+  let held_partial = station_replica::Held::{
+    gens: [station_replica::Holding::{ gen: gen, head: Some(head_partial), batches: [orphan] }],
+    files: [], has_unverified_head: false, unverified_gens: [],
+  }
+  debug_assert(!unfinished_gen_covered(g_unf, held_partial), "partial head must not satisfy coverage")
+
+  // (c) same-range different-hash batch -> false
+  let head_diff_hash = station_replica::Head::{
+    v: 1, origin: st_a, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+    made: 20L, to: 20L, batches: [same_range_diff_hash], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
+  }
+  let held_diff_hash = station_replica::Held::{
+    gens: [station_replica::Holding::{ gen: gen, head: Some(head_diff_hash), batches: [same_range_diff_hash] }],
+    files: [], has_unverified_head: false, unverified_gens: [],
+  }
+  debug_assert(!unfinished_gen_covered(g_unf, held_diff_hash), "same-range different-hash batch must not satisfy coverage")
+
+  // (d) positive: target keepers hold a complete non-partial head directly referencing the exact batch.
+  let head = station_replica::Head::{
+    v: 1, origin: st_a, workspace: ws, gen: gen, name: "a", data_dir: "/d",
+    made: 20L, to: 20L, batches: [orphan], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: 20, bytes: 200L, runs: [],
+  }
+  for r in [k0_root, k1_root] {
+    debug_assert(kept_put(r, ws, st_a, gen, "batch", orphan, "orphan-bytes".to_bytes()).is_ok(), "put exact batch")
+    debug_assert(kept_put(r, ws, st_a, gen, "head", "head.json", station_replica::head_to_bytes(head)).is_ok(), "put head")
+  }
+
+  let disp_cp = rsc_make_copies(d_disp, displaced, ws, roster)
+  let roots : Map[String, String] = Map::new()
+  roots.set(ks[0], k0_root)
+  roots.set(ks[1], k1_root)
+  let online : Map[String, Bool] = Map::new()
+  online.set(ks[0], true)
+  online.set(ks[1], true)
+  let asks : Array[Int] = [0]
+  let base_ask = rsc_mesh_ask(roots, online, asks)
+  let held_counts : Map[String, Int] = Map::new()
+  let counting_ask = fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    if jstr(r, "method") == "replica.held" && jstr(r, "origin") == st_a {
+      held_counts.set(p2, held_counts.get(p2).unwrap_or(0) + 1)
+    }
+    base_ask(w2, p2, r, b)
+  }
+
+  let left = disp_cp.run_hand_over_on(counting_ask, fn() -> Int64 { 100000L })
+  debug_assert(!left, "directly-referenced unfinished gen hands over and drops cleanly")
+  debug_assert(station_sys::stat_raw(disp_root + "/" + ws + "/" + st_a).is_none(), "displaced copy removed")
+  debug_assert(held_counts.get(ks[0]).unwrap_or(0) == 1, "exactly 1 replica.held to keeper 0")
+  debug_assert(held_counts.get(ks[1]).unwrap_or(0) == 1, "exactly 1 replica.held to keeper 1")
+
+  let _ = remove_tree_under_root(parent, base)
+}
+
+test "replica level parity: large head coalesces burst pushes to PEER_LEVEL_MIN_MS" {
+  let ws = "wshome"
+  let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let parent = "/tmp/stillfail-rsc-coalesce-" + clock_monotonic_us().to_string()
+  let d_a = parent + "/a"
+  let d_b = parent + "/b"
+  debug_assert(station_sys::mkdir_p(d_a) && station_sys::mkdir_p(d_b), "mkdir")
+  let cp_a = rsc_make_copies(d_a, st_a, ws, [st_a, st_b])
+  let files : Map[String, Int64] = Map::new()
+  for i in 0..<250 {
+    files.set(crypto::sha256_hex(("f-" + i.to_string()).to_bytes()), 100L)
+  }
+  let h1 = station_replica::Head::{
+    v: 1, origin: st_a, workspace: ws, gen: "1000-11223344", name: "a", data_dir: d_a,
+    made: 10L, to: 10L, batches: ["0000000001-0000000010-aabbccdd.ndjson.zst"], files: files,
+    transcript_files: None, transcript_manifest: None, partial: false, chats: 1, messages: 10, bytes: 25000L, runs: [],
+  }
+  debug_assert(estimated_peer_head_bytes(h1) >= PEER_LEVEL_COALESCE_BYTES, "head qualifies for coalescing")
+  let known_batches : Map[String, Bool] = Map::new()
+  known_batches.set("0000000001-0000000010-aabbccdd.ndjson.zst", true)
+  let known_files : Map[String, Bool] = Map::new()
+  for f in files.keys() { known_files.set(f, true) }
+  let k = cp_a.keeping_of(ws + "\n" + st_b)
+  k.known = Some(Known::{ gen: h1.gen, batches: known_batches, files: known_files, others: Map::new(), unverified: false, unverified_gens: Map::new(), to: 9L, made: 9L, kept: Map::new(), manifest: None })
+  k.head = "old"
+  k.at = 100000L
+  cp_a.heads.set(ws, h1)
+  cp_a.peer_zstd.set(st_b, true)
+  let mut held_calls = 0
+  let mut put_head_calls = 0
+  let put_encodings : Array[String] = []
+  let mut reject_zstd = false
+  let ask = fn(_w : String, _p : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    let m = jstr(r, "method")
+    if m == "replica.held" {
+      held_calls += 1
+      return Err(Failed::{ why: "unexpected replica.held on coalesced timer expiry", unreached: false })
+    }
+    if m == "replica.put" && jstr(r, "kind") == "head" {
+      let enc = jstr(r, "encoding")
+      put_encodings.push(enc)
+      if reject_zstd && enc == "zstd" {
+        return Err(Failed::{ why: "unsupported replica encoding", unreached: false })
+      }
+      if enc == "zstd" {
+        match b {
+          Some(comp) => match replica_zstd_decompress_bounded(comp, PLACE_MOST) {
+            Ok(plain) => debug_assert(plain.length() > comp.length(), "zstd head must be smaller than raw")
+            Err(e) => return Err(Failed::{ why: e, unreached: false })
+          }
+          None => return Err(Failed::{ why: "missing zstd body", unreached: false })
+        }
+      }
+      put_head_calls += 1
+      return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+    }
+    Err(Failed::{ why: "unexpected rpc: " + m, unreached: false })
+  }
+  rsc_level(cp_a, ws, st_b, false, false, ask, fn() -> Int64 { 105000L })
+  debug_assert(held_calls == 0 && put_head_calls == 0, "burst within PEER_LEVEL_MIN_MS does not push immediately")
+  debug_assert(k.again_at == 100000L + PEER_LEVEL_MIN_MS, "coalesced timer scheduled at k.at + PEER_LEVEL_MIN_MS")
+  debug_assert(!k.again_fresh, "coalesced timer preserves known (again_fresh == false)")
+
+  // Exercise production timer-expiry path (`fire_due_keeping_on`): MUST send 1 zstd put(head) and 0 replica.held!
+  cp_a.fire_due_keeping_on(
+    ask,
+    fn(_hs : Array[String]) -> Result[Map[String, String], String] { Ok(Map::new()) },
+    fn() -> Int64 { 100000L + PEER_LEVEL_MIN_MS },
+    fn(_m : String) -> Unit { () },
+    fn(_w2 : String, p2 : String) -> String { p2 },
+    fn() -> Option[Array[String]] { None },
+    fn(_p2 : String, _w2 : String, _f : Failed, _was_away : Bool) -> (String, Bool) { ("error", true) },
+  )
+  debug_assert(held_calls == 0, "coalesced timer expiry must NOT trigger full replica.held")
+  debug_assert(put_head_calls == 1, "coalesced timer expiry must push exactly 1 head")
+  debug_assert(put_encodings.length() == 1 && put_encodings[0] == "zstd", "head pushed with zstd encoding")
+
+  // Rollback fallback on Pion: warm Known + cached peer_zstd=true, remote rejects zstd -> clears peer_zstd and retries raw once with 0 replica.held!
+  reject_zstd = true
+  let h2 = station_replica::Head::{ ..h1, made: 11L, to: 11L }
+  cp_a.heads.set(ws, h2)
+  rsc_level(cp_a, ws, st_b, true, false, ask, fn() -> Int64 { 200000L })
+  debug_assert(held_calls == 0, "rollback fallback must not lose Known or trigger replica.held")
+  debug_assert(put_head_calls == 2, "rollback fallback succeeds on raw retry")
+  debug_assert(put_encodings.length() == 3 && put_encodings[1] == "zstd" && put_encodings[2] == "", "retried raw once after zstd refusal")
+  debug_assert(cp_a.peer_zstd.get(st_b) == Some(false), "peer_zstd cleared on rollback refusal")
+
+  let _ = remove_tree_under_root(parent, parent)
+}
+
+test "replica zstd parity: small held preserves zstd capability via encodings, handover compresses heads, and decoder rejects oversized window or trailing bytes" {
+  // 1) Small uncompressed held response with encodings: ["zstd"] preserves capability; legacy (no encodings) clears it.
+  let mut zstd_seen = false
+  let small_held_json = base_codec::json_stringify(base_codec::json_obj([("gens", base_codec::json_arr([])), ("files", base_codec::json_arr([]))])).to_bytes()
+  let ok_small = place_held_with(
+    fn(_r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("encodings", strs_json(["zstd"]))]), Some(small_held_json)))
+    },
+    "wshome",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    on_zstd=fn(z : Bool) -> Unit { zstd_seen = z },
+  )
+  debug_assert(ok_small.is_ok() && zstd_seen, "small held with encodings:[zstd] preserves peer zstd capability")
+  let ok_legacy = place_held_with(
+    fn(_r : base_codec::Json, _b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+      Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(small_held_json)))
+    },
+    "wshome",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    on_zstd=fn(z : Bool) -> Unit { zstd_seen = z },
+  )
+  debug_assert(ok_legacy.is_ok() && !zstd_seen, "legacy held without encodings clears peer zstd capability")
+
+  // 2) Decoder rejects oversized zstd window descriptor (> 4 MiB / windowLog > 22) and trailing bytes after a valid frame.
+  let bad_window = Bytes::new(9)
+  bad_window[0] = (0x28).to_byte()
+  bad_window[1] = (0xB5).to_byte()
+  bad_window[2] = (0x2F).to_byte()
+  bad_window[3] = (0xFD).to_byte()
+  bad_window[4] = (0x00).to_byte()
+  bad_window[5] = (0x80).to_byte()
+  debug_assert(replica_zstd_decompress_bounded(bad_window, PLACE_MOST).is_err(), "oversized zstd window must be rejected")
+
+  let sb = StringBuilder::new()
+  for _ in 0..<2000 { sb.write_string("hello-zstd-") }
+  let raw = sb.to_bytes()
+  let (comp, compressed) = replica_zstd_compress_if_worth(raw)
+  debug_assert(compressed && comp.length() < raw.length(), "large payload compresses")
+  debug_assert(replica_zstd_decompress_bounded(comp, PLACE_MOST).is_ok(), "valid compressed frame decodes cleanly")
+  // Append >64 KiB of trailing bytes after a complete frame so loop observes done=true before EOF.
+  let pad = Bytes::new(REPLICA_ZSTD_PIECE + 16)
+  let with_trailing = bytes_concat([comp, pad], comp.length() + pad.length())
+  debug_assert(replica_zstd_decompress_bounded(with_trailing, PLACE_MOST).is_err(), "trailing bytes after zstd frame must be rejected")
 }

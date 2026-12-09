@@ -28,11 +28,11 @@ export type HubRouting = {
   mirror?: PeerCall;
 };
 
-/// Whether `request` goes by iroh whatever the hub: bytes with it, a file asked whole, a method of streams.
+/// Whether `request` goes by iroh whatever the hub: bytes with it, a file asked whole, `replica.*`, a method of streams.
 export function irohOnly(station: string, request: Json): boolean {
   if (station === "" || request === null || typeof request !== "object") return true;
   const method = typeof request.method === "string" ? request.method : "";
-  return method === "peers" || bytesOf(request) !== null || request.whole === true || STREAM_ONLY_METHODS.has(method) || (request as any)[BYTES] !== undefined;
+  return method === "peers" || method.startsWith("replica.") || bytesOf(request) !== null || request.whole === true || STREAM_ONLY_METHODS.has(method) || (request as any)[BYTES] !== undefined;
 }
 
 /// `iroh` with every request to the workspace's stations it can carry going through `hub` instead.
