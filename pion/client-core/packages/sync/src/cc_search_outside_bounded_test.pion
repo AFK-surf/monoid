@@ -69,7 +69,7 @@ test "P2-4 whitebox: outside search filters non-title station-name hits (>256 ch
   }
 }
 
-test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidates on archive add, reclassify, and restore" {
+test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidates projects and tags independently" {
   let rt = effect::Runtime::new()
   let st = XsStation::new()
   let core = xs_core(rt, st)
@@ -77,10 +77,11 @@ test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidat
   let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
   xs_must(briefs.length() == 1, "expected 1 station brief")
 
-  // In-memory SQL responder simulating SQLite's two archive filter GROUP BY queries and counting executions.
+  // In-memory SQL responder simulating SQLite's two archive filter GROUP BY queries and counting each independently.
   let state_projects : Array[(String, Int)] = [("alpha", 1)]
   let state_tags : Array[(String, Int)] = [("t1", 1)]
-  let mut group_by_calls = 0
+  let mut proj_group_by = 0
+  let mut tag_group_by = 0
   let sh = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -91,7 +92,7 @@ test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidat
       if op == "sql.all" {
         let q = j_str(args, "sql")
         if q.contains("GROUP BY coalesce(c.project, '')") {
-          group_by_calls += 1
+          proj_group_by += 1
           let rows : Array[base_codec::Json] = []
           for p in state_projects {
             rows.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_int(p.1)]))
@@ -99,7 +100,7 @@ test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidat
           return shell::AskResult::Ok(base_codec::json_arr(rows))
         }
         if q.contains("GROUP BY g.tag") {
-          group_by_calls += 1
+          tag_group_by += 1
           let rows : Array[base_codec::Json] = []
           for tg in state_tags {
             rows.push(base_codec::json_arr([base_codec::json_str(tg.0), base_codec::json_int(tg.1)]))
@@ -117,59 +118,218 @@ test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidat
     sql::SqlResult::Err(_) => panic("open failed")
   }
 
-  // First read populates rows_memo.archive_filters (2 GROUP BY queries).
+  // First read populates both projects and tags in rows_memo.archive_filters (1 project + 1 tag GROUP BY).
   let f1 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  xs_must(group_by_calls == 2, "first read runs 2 GROUP BY queries")
+  xs_must(proj_group_by == 1 && tag_group_by == 1, "first read runs 1 project + 1 tag GROUP BY")
   xs_must(present::cj_arr(f1, "items").length() == 2, "expected 1 project + 1 tag")
 
   // Subsequent pagination/search/filter reads execute 0 GROUP BY queries.
-  group_by_calls = 0
+  proj_group_by = 0
+  tag_group_by = 0
   let _ = views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), query="alpha", limit=10)
   let _ = views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), limit=20, offset=0)
-  xs_must(group_by_calls == 0, "cached reads must execute 0 GROUP BY queries")
+  xs_must(proj_group_by == 0 && tag_group_by == 0, "cached reads must execute 0 GROUP BY queries")
 
-  // Adding a new archived chat + forget_drawn_chats_pages invalidates and refreshes counts.
+  // Adding a new untagged archived chat invalidates ONLY projects: 1 project GROUP BY, 0 tag GROUP BY!
   state_projects.push(("beta", 1))
-  state_tags.push(("t2", 1))
-  let _ = core.forget_drawn_chats_pages(addr, ["a2"])
-  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on archive add")
+  let untagged_new = base_codec::json_obj([
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(5000))])),
+    ("project", base_codec::json_str("beta")),
+  ])
+  core.rows_memo.row_told(addr, "a2", None, Some(untagged_new))
   let f2 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  xs_must(group_by_calls == 2 && present::cj_arr(f2, "items").length() == 4, "expected refreshed 2 projects + 2 tags after add")
+  xs_must(proj_group_by == 1 && tag_group_by == 0, "untagged archive add must run 0 tag GROUP BY")
+  xs_must(present::cj_arr(f2, "items").length() == 3, "expected 2 projects + 1 cached tag after untagged add")
 
-  // Reclassifying an archived chat + row_told invalidates and refreshes counts.
-  state_projects.clear()
-  state_projects.push(("alpha", 2))
-  state_tags.clear()
-  state_tags.push(("t1", 2))
-  let before_doc = base_codec::json_obj([("archived", base_codec::json_obj([("at", base_codec::json_int(5000))]))])
-  core.rows_memo.row_told(addr, "a2", Some(before_doc), Some(before_doc))
-  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on archived row_told")
+  // Adding a tag to that archived chat (same project) invalidates ONLY tags: 0 project GROUP BY, 1 tag GROUP BY!
+  proj_group_by = 0
+  tag_group_by = 0
+  state_tags.push(("t2", 1))
+  let tagged_after = base_codec::json_obj([
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(5000))])),
+    ("project", base_codec::json_str("beta")),
+    ("tags", base_codec::json_arr([base_codec::json_str("t2")])),
+  ])
+  core.rows_memo.row_told(addr, "a2", Some(untagged_new), Some(tagged_after))
   let f3 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  let items3 = present::cj_arr(f3, "items")
-  xs_must(items3.length() == 2 && j_int(items3[0], "count") == 2, "reclassified count updated to 2")
+  xs_must(proj_group_by == 0 && tag_group_by == 1, "tag-only add must run 0 project GROUP BY and 1 tag GROUP BY")
+  xs_must(present::cj_arr(f3, "items").length() == 4, "expected 2 projects + 2 tags after tag add")
 
-  // Restoring + invalidate_station refreshes counts.
-  state_projects.clear()
-  state_projects.push(("alpha", 1))
+  // Removing that tag invalidates ONLY tags and refreshes counts back to 1 tag.
+  proj_group_by = 0
+  tag_group_by = 0
   state_tags.clear()
   state_tags.push(("t1", 1))
-  core.rows_memo.invalidate_station(addr)
-  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on restore invalidate_station")
+  core.rows_memo.row_told(addr, "a2", Some(tagged_after), Some(untagged_new))
   let f4 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
     sql::SqlResult::Ok(j) => j
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
-  let items4 = present::cj_arr(f4, "items")
-  xs_must(items4.length() == 2 && j_int(items4[0], "count") == 1, "restored count updated back to 1")
+  xs_must(proj_group_by == 0 && tag_group_by == 1, "tag removal must run 0 project GROUP BY and 1 tag GROUP BY")
+  xs_must(present::cj_arr(f4, "items").length() == 3, "expected 2 projects + 1 tag after tag removal")
+
+  // Station-wide invalidate_station clears both dimensions.
+  proj_group_by = 0
+  tag_group_by = 0
+  state_projects.clear()
+  state_projects.push(("alpha", 1))
+  core.rows_memo.invalidate_station(addr)
+  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on restore invalidate_station")
+  let f5 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 1 && tag_group_by == 1 && present::cj_arr(f5, "items").length() == 2, "restored counts refreshed")
+}
+
+test "R7 P2 whitebox: archive_page_put second batch of untagged rows keeps tags cached (0 tag GROUP BY)" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let addr = OPS_WS + "/st1"
+  let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
+
+  // Simulated SQLite rows + GROUP BY counters for real archive_page_put -> archive_filters invalidation flow.
+  let stored : Map[String, String] = Map::new()
+  let state_projects : Array[(String, Int)] = [("alpha", 1)]
+  let state_tags : Array[(String, Int)] = [("t1", 1)]
+  let mut proj_group_by = 0
+  let mut tag_group_by = 0
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.run" {
+        let q = j_str(args, "sql")
+        let ps = present::cj_arr(args, "params")
+        if q.contains("INSERT INTO chat") && ps.length() >= 16 {
+          let id = match ps[1] { base_codec::Json::Str(s) => s; _ => "" }
+          let raw = match ps[15] { base_codec::Json::Str(s) => s; _ => "{}" }
+          stored.set(id, raw)
+          return shell::AskResult::Ok(base_codec::json_int(1))
+        }
+        return shell::AskResult::Ok(base_codec::json_int(0))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        let ps = present::cj_arr(args, "params")
+        if q.contains("GROUP BY coalesce(c.project, '')") {
+          proj_group_by += 1
+          let rows : Array[base_codec::Json] = []
+          for p in state_projects {
+            rows.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_int(p.1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        if q.contains("GROUP BY g.tag") {
+          tag_group_by += 1
+          let rows : Array[base_codec::Json] = []
+          for tg in state_tags {
+            rows.push(base_codec::json_arr([base_codec::json_str(tg.0), base_codec::json_int(tg.1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        if q.contains("SELECT ord, unread, mine, pinned_at") && ps.length() >= 3 {
+          let id = match ps[2] { base_codec::Json::Str(s) => s; _ => "" }
+          match stored.get(id) {
+            Some(raw) => return shell::AskResult::Ok(base_codec::json_arr([
+              base_codec::json_arr([
+                base_codec::json_num(1.0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_null(),
+                base_codec::json_int(0), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+                base_codec::json_str(raw),
+              ]),
+            ]))
+            None => return shell::AskResult::Ok(base_codec::json_arr([]))
+          }
+        }
+        if q.contains("SELECT archived_mark FROM chat") {
+          return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(1)])]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "r7-p2-split") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+
+  // Warm the archive_filters cache (1 project + 1 tag GROUP BY).
+  let _ = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 1 && tag_group_by == 1, "warm cache runs 1 project + 1 tag GROUP BY")
+  proj_group_by = 0
+  tag_group_by = 0
+
+  // Batch 2 arrives (page.clear = false) with a new untagged archived chat in project "beta".
+  let row_untagged = base_codec::json_obj([
+    ("id", base_codec::json_str("a2")),
+    ("session", base_codec::json_str("a2")),
+    ("title", base_codec::json_str("Untagged archived")),
+    ("project", base_codec::json_str("beta")),
+    ("tags", base_codec::json_arr([])),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(4000)), ("by", base_codec::json_str("manual"))])),
+  ])
+  let seen : Map[String, Bool] = Map::new()
+  seen.set("a1", true)
+  let page2 = ArchivedPage::{ rows: [row_untagged], seen, prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
+  let put2 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page2, 10000L) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(put2.changed && put2.projects_changed && !put2.tags_changed, "untagged batch 2 must set projects_changed=true and tags_changed=false")
+  if put2.projects_changed { core.rows_memo.archive_filters.invalidate_projects(addr) }
+  if put2.tags_changed { core.rows_memo.archive_filters.invalidate_tags(addr) }
+  state_projects.push(("beta", 1))
+  let f2 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 1 && tag_group_by == 0, "after untagged batch 2, tag GROUP BY must execute 0 times")
+  xs_must(present::cj_arr(f2, "items").length() == 3, "project beta added while tag t1 served from cache")
+
+  // Batch 3 updates a2 to add tag "t2" (project unchanged): tags_changed=true, projects_changed=false!
+  proj_group_by = 0
+  tag_group_by = 0
+  let row_tagged = base_codec::json_obj([
+    ("id", base_codec::json_str("a2")),
+    ("session", base_codec::json_str("a2")),
+    ("title", base_codec::json_str("Untagged archived")),
+    ("project", base_codec::json_str("beta")),
+    ("tags", base_codec::json_arr([base_codec::json_str("t2")])),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(4000)), ("by", base_codec::json_str("manual"))])),
+  ])
+  let page3 = ArchivedPage::{ rows: [row_tagged], seen: Map::new(), prev_ord: Some(0.0), upper: Some(5000L), lower: None, clear: false, done: true }
+  let put3 = match sql::Burst::new(fdb).in_tx(fn(b : sql::Burst) { archive_page_put(b, addr, page3, 11000L) }) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(put3.changed && !put3.projects_changed && put3.tags_changed, "tag-only update must set tags_changed=true and projects_changed=false")
+  if put3.projects_changed { core.rows_memo.archive_filters.invalidate_projects(addr) }
+  if put3.tags_changed { core.rows_memo.archive_filters.invalidate_tags(addr) }
+  state_tags.push(("t2", 1))
+  let f3 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(proj_group_by == 0 && tag_group_by == 1, "tag-only batch 3 must run 0 project GROUP BY and 1 tag GROUP BY")
+  xs_must(present::cj_arr(f3, "items").length() == 4, "tag t2 refreshed accurately")
 }
 
 test "R3 P2-1 whitebox: archive.filters version resets pagination when second batch lifts P51 to #1" {

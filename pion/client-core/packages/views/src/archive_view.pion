@@ -112,46 +112,63 @@ pub let ARCHIVE_FILTERS_SHOWN : Int = 4
 pub let ARCHIVE_FILTERS_PAGE_DEFAULT : Int = 50
 pub let ARCHIVE_FILTERS_PAGE_MAX : Int = 100
 
-/// Per-station archived project & tag counts, cached in `cache` when supplied so pagination (`limit`) and search (`q`)
-/// edits execute 0 repeated `GROUP BY` queries.
+/// Per-station archived project & tag counts, cached per dimension in `cache` when supplied so pagination (`limit`),
+/// search (`q`) edits, and untagged archive writes execute 0 repeated `GROUP BY` queries for untouched dimensions.
 fn station_archive_filters_ssv(
   db : sql::Sql,
   station : String,
   cache : Option[ArchiveFiltersCache],
-) -> sql::SqlResult[ArchiveStationFilters] {
-  match cache {
-    Some(c) => match c.get(station) {
-      Some(hit) => return sql::SqlResult::Ok(hit)
-      None => ()
-    }
-    None => ()
+) -> sql::SqlResult[(Array[(String, Int)], Array[(String, Int)])] {
+  let cached_projects : Option[Array[(String, Int)]] = match cache {
+    Some(c) => match c.get(station) { Some(hit) => hit.projects; None => None }
+    None => None
   }
-  let projects : Array[(String, Int)] = []
-  let tags : Array[(String, Int)] = []
-  match db.all(sql_archived_projects_ssv(), params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for r in rs {
-        projects.push((sql::col_opt_text(r, 0).unwrap_or(""), sql::col_int(r, 1)))
-      }
-    }
+  let cached_tags : Option[Array[(String, Int)]] = match cache {
+    Some(c) => match c.get(station) { Some(hit) => hit.tags; None => None }
+    None => None
   }
-  match db.all(sql_archived_tags_ssv(), params=[base_codec::json_str(station)]) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rs) => {
-      for r in rs {
-        let name = sql::col_opt_text(r, 0).unwrap_or("")
-        if name.length() > 0 {
-          tags.push((name, sql::col_int(r, 1)))
+  match (cached_projects, cached_tags) {
+    (Some(ps), Some(ts)) => return sql::SqlResult::Ok((ps, ts))
+    _ => ()
+  }
+  let projects : Array[(String, Int)] = match cached_projects {
+    Some(ps) => ps
+    None => {
+      let out : Array[(String, Int)] = []
+      match db.all(sql_archived_projects_ssv(), params=[base_codec::json_str(station)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => {
+          for r in rs {
+            out.push((sql::col_opt_text(r, 0).unwrap_or(""), sql::col_int(r, 1)))
+          }
         }
       }
+      out
     }
   }
-  let entry = match cache {
-    Some(c) => c.put(station, projects, tags)
-    None => ArchiveStationFilters::{ rev: 0, projects, tags }
+  let tags : Array[(String, Int)] = match cached_tags {
+    Some(ts) => ts
+    None => {
+      let out : Array[(String, Int)] = []
+      match db.all(sql_archived_tags_ssv(), params=[base_codec::json_str(station)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rs) => {
+          for r in rs {
+            let name = sql::col_opt_text(r, 0).unwrap_or("")
+            if name.length() > 0 {
+              out.push((name, sql::col_int(r, 1)))
+            }
+          }
+        }
+      }
+      out
+    }
   }
-  sql::SqlResult::Ok(entry)
+  match cache {
+    Some(c) => { let _ = c.put(station, projects, tags) }
+    None => ()
+  }
+  sql::SqlResult::Ok((projects, tags))
 }
 
 fn hex8_ssv(v : Int64) -> String {
@@ -233,16 +250,16 @@ fn collect_archive_filters_ssv(
   let tags : Map[String, Int] = Map::new()
   let tag_order : Array[String] = []
   for b in read {
-    let st = match station_archive_filters_ssv(db, b.address, cache) {
+    let (st_projects, st_tags) = match station_archive_filters_ssv(db, b.address, cache) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(s) => s
     }
-    for pair in st.projects {
+    for pair in st_projects {
       let (name, n) = pair
       if projects.get(name).is_none() { project_order.push(name) }
       projects.set(name, projects.get(name).unwrap_or(0) + n)
     }
-    for pair in st.tags {
+    for pair in st_tags {
       let (name, n) = pair
       if name.length() > 0 {
         if tags.get(name).is_none() { tag_order.push(name) }

@@ -369,6 +369,8 @@ fn StationEvents::apply_sse_session_removed(
     sql::SqlResult::Ok(_) => {
       self.rows_told_chat_writes += 1L
       self.rows_told_archived_touched = true
+      self.rows_told_archived_projects = true
+      self.rows_told_archived_tags = true
     }
   }
   // (`closeSessionJobs`: each open job of it over, written anew so it is among the latest kept, `store::jobs_kept`)
@@ -449,6 +451,8 @@ fn StationEvents::apply_sse_thread_removed(
     sql::SqlResult::Ok(_) => {
       self.rows_told_chat_writes += 1L
       self.rows_told_archived_touched = true
+      self.rows_told_archived_projects = true
+      self.rows_told_archived_tags = true
     }
   }
   sql::SqlResult::Ok(1)

@@ -151,6 +151,9 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
   self.rows_told_chat_writes += put.chat_writes.to_int64()
   if put.archived && (put.changed || put.chat_writes > 0) {
     self.rows_told_archived_touched = true
+    let (pc, tc) = views::archive_filter_delta(put.before, Some(put.after))
+    if pc { self.rows_told_archived_projects = true }
+    if tc { self.rows_told_archived_tags = true }
   }
   if put.changed && !put.archived {
     self.tell_row(put.id, put.before, Some(put.after))
@@ -174,6 +177,8 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_at.clear()
   self.rows_told_untracked = false
   self.rows_told_archived_touched = false
+  self.rows_told_archived_projects = false
+  self.rows_told_archived_tags = false
   self.rows_told_chat_writes = 0L
   self.rows_told_chat_gen = match self.chat_gen_of {
     Some(f) => f()
@@ -215,6 +220,8 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let gen_before = self.rows_told_chat_gen
   let untracked = self.rows_told_untracked
   let archived_touched = self.rows_told_archived_touched
+  let archived_projects = self.rows_told_archived_projects
+  let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
   let gen_after = match self.chat_gen_of {
     Some(f) => f()
@@ -240,7 +247,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   if bad_writes {
     (self.on_rows_untracked)(self.station)
   } else if archived_touched {
-    (self.on_rows_archived)()
+    (self.on_rows_archived)(self.station, archived_projects, archived_tags)
   }
 }
 
