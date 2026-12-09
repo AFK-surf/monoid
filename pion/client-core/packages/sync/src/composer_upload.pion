@@ -860,7 +860,7 @@ fn ClientCore::composer_upload(
             }
             UploadOut::Unreached => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
           }
-        }, stands=stands, request_wrote_k=self.station_upload_writers.get(st))
+        }, stands=stands, request_wrote_k=self.station_upload_writer_of(st))
       }
       if wait_size {
         self.composer_measure_once_k(id, fenced, type_, name, fn(_sz : Option[(Int, Int)]) -> Unit { go_parts() })

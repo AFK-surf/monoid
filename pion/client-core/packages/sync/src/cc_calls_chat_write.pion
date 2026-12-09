@@ -56,7 +56,7 @@ fn ClientCore::write_refused(self : ClientCore, station : String) -> Option[prot
   }
   let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
-    return Some(ClientCore::pending_confirm_err())
+    return Some(ClientCore::pending_confirm_err(lang=self.lang))
   }
   None
 }

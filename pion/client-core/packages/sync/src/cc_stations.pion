@@ -112,6 +112,7 @@ pub fn ClientCore::attach_station_transport(
   match upload_wrote_k {
     Some(writer) => {
       let own = self.build_said
+      let stream_k = transport.stream_k
       self.station_upload_writers.set(station, fn(
         method_name : String,
         path : String,
@@ -120,12 +121,14 @@ pub fn ClientCore::attach_station_transport(
         wrote : (Int) -> Unit,
         k : (effect::Exit[HttpReply]) -> Unit,
       ) -> Unit {
-        writer(method_name, path, with_station_headers(headers, path, own.build, lang=own.lang), body, wrote, fn(ex : effect::Exit[HttpReply]) -> Unit {
-          match ex {
-            effect::Exit::Succeeded(r) => if station_too_old(r.headers, path) { k(effect::Exit::Succeeded(station_too_old_reply())) } else { k(ex) }
-            _ => k(ex)
-          }
-        })
+        let single_tr = StationTransport::{
+          request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k2 : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+            writer(m, p, h, b, wrote, k2)
+          },
+          stream_k: stream_k,
+        }
+        let wrapped = self.with_station_contact(station, single_tr.with_build(own), on_request_done=on_request_done)
+        (wrapped.request_k)(method_name, path, headers, body, k)
       })
     }
     None => self.station_upload_writers.remove(station)

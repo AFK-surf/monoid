@@ -281,3 +281,129 @@ test "P2-6 (Pion): Bitwarden password.sync 401 clears cached access token and re
   pra_must(h.fetched("GET " + PWT_SERVER + "/api/sync") == syncs_before + 2, "sync retried once")
   core.stop()
 }
+
+test "P2-2 (Pion R2): interrupted overlay stays queued without premature failure and resolves Ok on retry" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let s = ch_st("st1")
+  let mut attempts = 0
+  let held_ks : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if p.contains("/threads/7") {
+        attempts += 1
+        held_ks.push(k)
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _on_chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  core.attach_station_transport(s, tr, workspace=CH_WS)
+  let imm = ch_call(core, 61, "chat.rename", "{\"station\":\"" + s + "\",\"thread\":7,\"title\":\"Renamed\"}")
+  pra_must(imm.is_none(), "chat.rename waits asynchronously for station reply")
+  let _ = rt.run_ready()
+  pra_must(attempts == 1 && held_ks.length() == 1, "first PATCH dispatched")
+  // Interrupt the first in-flight request: overlay stays queued, caller must NOT receive premature error.
+  (held_ks[0])(effect::Exit::Interrupted)
+  let _ = rt.run_ready()
+  let drained = core.drain_pending_wire_events()
+  let mut got_early_reply = false
+  for i in 0..<drained.length() {
+    if drained[i].0.contains("\"id\":61") {
+      got_early_reply = true
+    }
+  }
+  pra_must(!got_early_reply, "interrupted queued overlay must not emit premature error to caller")
+  // Trigger outbox flush: second PATCH goes out and succeeds -> caller receives Ok.
+  core.local_outbox.flush_station_offline(rt, s)
+  let _ = rt.run_ready()
+  pra_must(attempts == 2 && held_ks.length() == 2, "queued overlay retried on flush")
+  (held_ks[1])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"rev\":12,\"title\":\"Renamed\"}".to_bytes() }))
+  let _ = rt.run_ready()
+  let ans = ch_later(core, 61)
+  pra_must(base_codec::json_get(ans, "ok").is_some(), "retried overlay resolved Ok: " + base_codec::json_stringify(ans))
+  core.stop()
+}
+
+test "P2-3 (Pion R2): station upload writer flows through with_station_contact, Cloud Trace, on_request_done, and alias canonicalization" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let s = ch_st("st1")
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  let done_paths : Array[String] = []
+  let seen_traceparent : Array[String] = []
+  let wrote_calls : Array[Int] = []
+  let raw_writer = fn(
+    _m : String,
+    _p : String,
+    headers : Array[(String, String)],
+    body : Bytes,
+    wrote : (Int) -> Unit,
+    k : (effect::Exit[HttpReply]) -> Unit,
+  ) -> Unit {
+    for h in headers {
+      if h.0 == "traceparent" || h.0 == "Traceparent" {
+        seen_traceparent.push(h.1)
+      }
+    }
+    wrote(body.length())
+    k(effect::Exit::Succeeded(HttpReply::{
+      status: 200,
+      headers: [],
+      body: "{\"file\":{\"id\":\"f-obs\"}}".to_bytes(),
+    }))
+  }
+  core.attach_station_transport(
+    s,
+    st.transport(),
+    workspace=CH_WS,
+    on_request_done=Some(fn(_m : String, p : String, _r : HttpReply, _ms : Int64) -> Unit { done_paths.push(p) }),
+    upload_wrote_k=Some(raw_writer),
+  )
+  // Resolve via bare station alias ("st1") rather than canonical "ws/st1".
+  let writer = match core.station_upload_writer_of("st1") {
+    Some(w) => w
+    None => panic("station_upload_writer_of must canonicalize bare station alias")
+  }
+  let got : Array[Int] = []
+  writer("POST", "/uploads/parts", [], "hello-part".to_bytes(), fn(n : Int) -> Unit { wrote_calls.push(n) }, fn(ex : effect::Exit[HttpReply]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(r) => got.push(r.status)
+      _ => ()
+    }
+  })
+  let _ = rt.run_ready()
+  pra_must(got.length() == 1 && got[0] == 200, "upload writer reply delivered")
+  pra_must(wrote_calls.length() == 1 && wrote_calls[0] == 10, "wrote byte progress delivered")
+  pra_must(seen_traceparent.length() == 1 && seen_traceparent[0].starts_with("00-"), "Cloud Trace traceparent injected on upload writer")
+  pra_must(done_paths.length() == 1 && done_paths[0] == "/uploads/parts", "on_request_done invoked for upload writer")
+  let mut has_span = false
+  for sp in core.client_reports.spans {
+    if base_codec::json_stringify(sp).contains("/uploads/parts") {
+      has_span = true
+    }
+  }
+  pra_must(has_span, "Cloud Trace station span recorded for upload writer")
+  pra_must(core.station_contact(s).last.is_some(), "station_contact.heard recorded on 200 upload")
+  core.stop()
+}
+
+test "P3-2 (Pion R2): pending_confirm_err localizes via i18n catalog for core language" {
+  let rt = effect::Runtime::new()
+  let st = ChStation::new()
+  let core = ch_core(rt, st)
+  let s = ch_st("st1")
+  core.lang = "zh"
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let (code, msg) = ch_refused(core, 71, "job.stop", "{\"station\":\"" + s + "\",\"id\":\"j-i18n\"}")
+  pra_must(code == "auth_confirm_pending", "code is auth_confirm_pending: " + code)
+  pra_must(msg.contains("重新确认"), "zh message localized via i18n: " + msg)
+  core.stop()
+}

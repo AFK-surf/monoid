@@ -26,6 +26,18 @@ fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[St
   }
 }
 
+/// The progress-reporting upload writer of station `st` as mounted here (by its canonical address, else as named).
+fn ClientCore::station_upload_writer_of(
+  self : ClientCore,
+  st : String,
+) -> Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  match self.station_upload_writers.get(canon) {
+    Some(w) => Some(w)
+    None => self.station_upload_writers.get(st)
+  }
+}
+
 /// What station `st`'s transport carries beside whole answers: as attached, else its whole answers handed on as
 /// they come (a transport attached without them); none where no transport is mounted.
 fn ClientCore::station_streams_of(self : ClientCore, st : String, on_wire_bytes : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Option[StationStreams] {

@@ -152,16 +152,9 @@ pub fn Mesh::fast_bulk_links(self : Mesh, peer : String, link_scope : String = "
   fast_bulk_ways(self.bulk_ways(Place::{ link_scope, peer }))
 }
 
-/// Whether a bulk transfer recently used or explored ways for `peer` (within `bulk_explore_ms`).
-pub fn Mesh::bulk_active(self : Mesh, peer : String, link_scope : String = "") -> Bool {
-  let ws = self.ways_at(Place::{ link_scope, peer })
-  self.since(ws.bulk_explored_at) < bulk_explore_ms || self.since(ws.bulk_used_at) < bulk_explore_ms
-}
-
 /// Select a lane from an already admitted peer's links. A retry can use a way outside the proven set.
 pub fn Mesh::bulk_link_at(self : Mesh, current : Link, lane : Option[Int]) -> Link {
   let place = Place::{ link_scope: current.link_scope, peer: current.peer }
-  self.ways_at(place).bulk_used_at = Some(self.now_ms())
   let ways = self.bulk_ways(place)
   let best = if ways.length() > 0 { ways[0].link } else { current }
   self.maybe_explore_bulk(place, best)

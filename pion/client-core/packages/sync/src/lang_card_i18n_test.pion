@@ -261,8 +261,11 @@ test "decision.answer refuses an option the card does not have, a `need`'s text 
   for t in [50, 51, 52] {
     lang_card_i18n_must(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
   }
-  for r in lc_asked(station, 53) {
+  let asked53 = lc_asked(station, 53)
+  lang_card_i18n_must(asked53.length() == 1, "one close sent for thread 53, got " + asked53.length().to_string())
+  for r in asked53 {
     lang_card_i18n_must(r.0 == "PUT /threads/53/closed-card", "only the close went: " + r.0)
+    lang_card_i18n_must(r.1.contains("\"option\":\"Stop\"") && r.1.contains("\"optionId\":\"stop\"") && r.1.contains("\"n\":7"), "close carries option/id/seq: " + r.1)
   }
 }
 

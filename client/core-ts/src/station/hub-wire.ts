@@ -822,16 +822,18 @@ class SharedHubLink {
   }
 
   /// Tells an active Hub socket about a device wake or network switch (`hub_wire.pion` `note_wake`).
+  /// Only explicit network changes or user-requested retries (`suspect`) tear down the socket immediately;
+  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone.
   noteWake(suspect: boolean, checks: boolean): void {
     if (this.#retired) return;
     if (suspect) {
       const wasActive = this.#socket !== null || this.#ready !== null || this.#fiber !== null || this.#retry !== null;
       const fiber = this.#fiber;
-      this.#stopRetry();
       if (this.#socket !== null || this.#ready !== null || fiber !== null) {
         this.#closed(new CoreError("hub_down", "hub websocket reset on wake"));
         if (fiber !== null) this.#runner.fork(Fiber.interrupt(fiber));
       }
+      this.#stopRetry();
       if (wasActive && this.#workspaces.length > 0) {
         this.#runner.fork(Effect.ignore(this.#connect()));
       }

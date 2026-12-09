@@ -465,7 +465,7 @@ export class StationsSync {
     // Ignore targeted background wakes (e.g. iOS push fetch for one station) so they do not clobber a global look.
     if (wake.target !== null) return;
     this.#fresh.onWake(wake.away, wake.network, wake.retry, this.#core.host.monotonicMs(), this.#core.host.nowMs());
-    this.requests.wire.noteWake?.(wake.suspectsConnections(), wake.checksConnections());
+    this.requests.wire.noteWake?.(wake.network || wake.retry, wake.checksConnections() || wake.suspectsConnections());
   }
 
   areActiveStationsFresh(): boolean {

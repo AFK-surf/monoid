@@ -367,7 +367,7 @@ fn ClientCore::station_op_fence_err(self : ClientCore, st : String, ws : String,
     }
   }
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) && self.can_read_station(st) {
-    ClientCore::pending_confirm_err()
+    ClientCore::pending_confirm_err(lang=self.lang)
   } else {
     self.gate_err()
   }
@@ -394,7 +394,7 @@ fn ClientCore::call_station_read(
   }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
-    return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+    return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err(lang=self.lang)))
   }
   let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
   let transport = match self.local_outbox.transport_for(canon) {

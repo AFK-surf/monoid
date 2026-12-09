@@ -206,10 +206,10 @@ pub fn HubClientPool::retire(self : HubClientPool) -> Unit {
 }
 
 /// Tells active Hub links about a device wake or network switch (`wake.pion` `runtime_wake`).
-/// On a suspected connection drop (network switch, retry, long sleep), active sockets are closed
-/// and probe backoffs cleared so the Hub reconnects immediately on the new network; on a brief
-/// away (`checks`), welcomed sockets send an immediate liveness probe instead of waiting a full
-/// heartbeat interval.
+/// On an explicit network change or user-requested retry (`suspect`), active sockets are closed
+/// and probe backoffs cleared so the Hub reconnects immediately on the new network; when returning
+/// after being away (`checks`, including long sleeps), welcomed sockets send an immediate liveness
+/// probe instead of closing on silence alone or waiting a full heartbeat interval.
 pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : Bool) -> Unit {
   if suspect {
     let redial : Array[String] = []

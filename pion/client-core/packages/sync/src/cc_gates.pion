@@ -1,6 +1,7 @@
 // Read gates: workspace/station/key confirmation and consistent chat target resolution.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "sql"
 import "store"
@@ -48,10 +49,10 @@ pub fn ClientCore::can_read_station_key(
   self.membership.is_auth_key_confirmed(ws, resource_key, cur_gen)
 }
 
-fn ClientCore::pending_confirm_err() -> protocol::CoreError {
+fn ClientCore::pending_confirm_err(lang : String = "en") -> protocol::CoreError {
   protocol::CoreError::{
     code: "auth_confirm_pending",
-    message: "Workspace permissions changed and are being re-confirmed. Wait for confirmation to finish, or refresh the workspace and retry.",
+    message: i18n::tr(lang, "core-misc.call.auth_confirm_pending"),
   }
 }
 

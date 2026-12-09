@@ -401,7 +401,7 @@ pub fn LocalOutbox::clear_station(self : LocalOutbox, station : String) -> Unit 
     if self.queued_overlays[i].station != station {
       kept_ovs.push(self.queued_overlays[i])
     } else {
-      finish_overlay_done(self.queued_overlays[i], Err(protocol::CoreError::{ code: "interrupted", message: "interrupted" }))
+      finish_overlay_done(self.queued_overlays[i], Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
     }
   }
   self.queued_overlays.clear()

@@ -888,7 +888,7 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
     req_fn(ov.http_method, ov.http_path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
       if self.station_epoch(ov.station) != send_epoch {
         let _ = self.release_overlay_lane(lane_key, send_epoch, ov.op_id)
-        finish_overlay_done(ov, Err(protocol::CoreError::{ code: "interrupted", message: "interrupted" }))
+        finish_overlay_done(ov, Err(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
         k(effect::Exit::Succeeded(()))
         return
       }
@@ -897,8 +897,6 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
           if self.release_overlay_lane(lane_key, send_epoch, ov.op_id) && restore_message_key(ov).is_some() {
             self.finish_overlay_network_error(rt, ov)
             self.pump_overlay_lane(rt, lane_key)
-          } else {
-            finish_overlay_done(ov, Err(protocol::CoreError::{ code: "interrupted", message: "interrupted" }))
           }
           k(effect::Exit::Interrupted)
         }
@@ -931,8 +929,6 @@ fn LocalOutbox::pump_overlay_lane(self : LocalOutbox, rt : effect::Runtime, lane
                       if restore_message_key(ov).is_some() {
                         self.finish_overlay_network_error(rt, ov)
                         self.pump_overlay_lane(rt, lane_key)
-                      } else {
-                        finish_overlay_done(ov, Err(protocol::CoreError::{ code: "interrupted", message: "interrupted" }))
                       }
                       k(effect::Exit::Interrupted)
                     }

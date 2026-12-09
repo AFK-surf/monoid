@@ -52,10 +52,7 @@ pub fn Mesh::wake(
     self.forget_speeds()
     for key in self.ways_of.keys() {
       match self.ways_of.get(key) {
-        Some(ways) => {
-          ways.bulk_explored_at = None
-          ways.bulk_used_at = None
-        }
+        Some(ways) => ways.bulk_explored_at = None
         None => ()
       }
     }

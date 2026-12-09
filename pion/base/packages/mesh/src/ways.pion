@@ -172,7 +172,6 @@ struct Pinned {
 struct Ways {
   dial_history : DialHistory
   mut bulk_explored_at : Option[Int64]
-  mut bulk_used_at : Option[Int64]
   mut all : Array[Way]
   mut theirs : Array[String]
   mut off : Array[String]
@@ -226,7 +225,6 @@ fn Mesh::ways_at(self : Mesh, place : Place) -> Ways {
       let ws = Ways::{
         dial_history: DialHistory::{ active: -1, shown: None },
         bulk_explored_at: None,
-        bulk_used_at: None,
         all: [],
         theirs: [],
         off: [],
