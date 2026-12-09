@@ -364,14 +364,18 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   }
 
   protected override heardHosted(heard: Heard): void | Promise<void> {
-    this.#proxyRearms = 0;
+    const meaningful = heard.events.length > 0 || (heard.lines?.length ?? 0) > 0;
+    if (meaningful) this.#proxyRearms = 0;
     const out = super.heardHosted(heard);
     if (this.#resendFrom !== null) {
       const prev = this.#resendFrom;
       this.#resendFrom = null;
       this.resendPrompt(prev);
     }
-    // (something heard: its deadline starts again, once what it said is taken)
+    // (something heard: its deadline starts again, once what it said is taken; an empty offset-ack batch from an
+    // ignored frame like `user_message_chunk` carries no turn progress and must not reset the stall watchdog based on
+    // whether the previous batch's ack arrived first)
+    if (!meaningful) return out;
     this.#armStall();
     if (out instanceof Promise) return out.then(() => this.#armStall());
     return out;
