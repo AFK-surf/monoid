@@ -215,19 +215,15 @@ class Cloud {
 }
 
 async function relayUp(): Promise<string> {
-  const port = await new Promise<number>((resolve) => {
-    const s = http.createServer();
-    s.listen(0, "127.0.0.1", () => { const n = (s.address() as any).port; s.close(() => resolve(n)); });
-  });
   const dir = fresh("relay");
-  fs.writeFileSync(path.join(dir, "relay.toml"), `enable_relay = true\nhttp_bind_addr = "127.0.0.1:${port}"\nenable_metrics = false\nenable_quic_addr_discovery = false\n`);
+  fs.writeFileSync(path.join(dir, "relay.toml"), `enable_relay = true\nhttp_bind_addr = "127.0.0.1:0"\nenable_metrics = false\nenable_quic_addr_discovery = false\n`);
   const child = spawn(RELAY, ["--dev", "--config-path", path.join(dir, "relay.toml")], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } });
   children.push(child);
   let log = "";
   child.stdout!.on("data", (d) => (log += d));
   child.stderr!.on("data", (d) => (log += d));
-  await given("the relay serving", () => log.includes(`127.0.0.1:${port}`), () => log.slice(-2000));
-  return `http://127.0.0.1:${port}`;
+  const address = await given("the relay serving", () => /relay: serving on (127\.0\.0\.1:[1-9]\d*)/.exec(log)?.[1], () => log.slice(-2000));
+  return `http://${address}`;
 }
 
 export type World = { station: Launched; data: string; id: string; door: Connection; core: Core; cloud: Cloud; st: string };
