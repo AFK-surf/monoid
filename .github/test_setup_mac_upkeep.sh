@@ -67,17 +67,31 @@ touch -t 202001010000 \
   "$fake_home/Library/Caches/stillfail-build/station-ts/node/old.bin"
 
 # 3. Timed-out /tmp/sft-* behind a Darwin-style symlink root (UPKEEP_TMP_ROOT -> private-tmp) and $TMPDIR temp dirs.
+#    Live station runtime dirs (sf-adb-*, sf-ssh-*, stillfail-terminals) and any dir with recent inner activity (< 60m)
+#    must NEVER be deleted even when their top-level mtime is old.
 mkdir -p "$fake_systmp_real/sft-old" "$fake_systmp_real/sft-fresh" \
          "$fake_tmpdir/selfhost-side-old" "$fake_tmpdir/selfhost-side-fresh" \
+         "$fake_tmpdir/sf-empty-db-old" "$fake_tmpdir/sf-empty-db-fresh" \
          "$fake_tmpdir/station-host-build-darwin-arm64.old" "$fake_tmpdir/station-host-build-darwin-arm64.fresh" \
          "$fake_tmpdir/host-upkeep-old" "$fake_tmpdir/host-upkeep-fresh" \
-         "$fake_tmpdir/launcher-test-old" "$fake_tmpdir/launcher-test-fresh"
+         "$fake_tmpdir/host-upkeep-active/sub" \
+         "$fake_tmpdir/launcher-test-old" "$fake_tmpdir/launcher-test-fresh" \
+         "$fake_tmpdir/sf-adb-live" "$fake_tmpdir/sf-ssh-live" "$fake_tmpdir/stillfail-terminals/run"
+: > "$fake_tmpdir/host-upkeep-active/sub/live.txt"
+: > "$fake_tmpdir/sf-adb-live/s"
+: > "$fake_tmpdir/sf-ssh-live/agent"
+: > "$fake_tmpdir/stillfail-terminals/run/pty"
 touch -t 202001010000 \
   "$fake_systmp_real/sft-old" \
   "$fake_tmpdir/selfhost-side-old" \
+  "$fake_tmpdir/sf-empty-db-old" \
   "$fake_tmpdir/station-host-build-darwin-arm64.old" \
   "$fake_tmpdir/host-upkeep-old" \
-  "$fake_tmpdir/launcher-test-old"
+  "$fake_tmpdir/host-upkeep-active" \
+  "$fake_tmpdir/launcher-test-old" \
+  "$fake_tmpdir/sf-adb-live/s" "$fake_tmpdir/sf-adb-live" \
+  "$fake_tmpdir/sf-ssh-live/agent" "$fake_tmpdir/sf-ssh-live" \
+  "$fake_tmpdir/stillfail-terminals/run/pty" "$fake_tmpdir/stillfail-terminals/run" "$fake_tmpdir/stillfail-terminals"
 
 HOME="$fake_home" \
 TMPDIR="$fake_tmpdir" \
@@ -143,12 +157,18 @@ grep -qxF "lock:<unset>|1280|512|cache prune" "$lock_log" || fail "upkeep must d
 [ -e "$fake_systmp_real/sft-fresh" ] || fail "fresh sft-* should be kept"
 [ ! -e "$fake_tmpdir/selfhost-side-old" ] || fail "old selfhost-side-* should be removed"
 [ -e "$fake_tmpdir/selfhost-side-fresh" ] || fail "fresh selfhost-side-* should be kept"
+[ ! -e "$fake_tmpdir/sf-empty-db-old" ] || fail "old sf-empty-db-* should be removed"
+[ -e "$fake_tmpdir/sf-empty-db-fresh" ] || fail "fresh sf-empty-db-* should be kept"
 [ ! -e "$fake_tmpdir/station-host-build-darwin-arm64.old" ] || fail "old station-host-build-* should be removed"
 [ -e "$fake_tmpdir/station-host-build-darwin-arm64.fresh" ] || fail "fresh station-host-build-* should be kept"
 [ ! -e "$fake_tmpdir/host-upkeep-old" ] || fail "old host-upkeep-* should be removed"
 [ -e "$fake_tmpdir/host-upkeep-fresh" ] || fail "fresh host-upkeep-* should be kept"
+[ -f "$fake_tmpdir/host-upkeep-active/sub/live.txt" ] || fail "dir with old top-level mtime but fresh inner file must be kept"
 [ ! -e "$fake_tmpdir/launcher-test-old" ] || fail "old launcher-test-* should be removed"
 [ -e "$fake_tmpdir/launcher-test-fresh" ] || fail "fresh launcher-test-* should be kept"
+[ -f "$fake_tmpdir/sf-adb-live/s" ] || fail "live station sf-adb-* must never be removed by upkeep"
+[ -f "$fake_tmpdir/sf-ssh-live/agent" ] || fail "live station sf-ssh-* must never be removed by upkeep"
+[ -f "$fake_tmpdir/stillfail-terminals/run/pty" ] || fail "live station stillfail-terminals must never be removed by upkeep"
 
 # 5a. Kernel file lock (lockf/flock): a live holder is NEVER stolen even if the lockfile mtime is 20+ minutes old.
 #     Contender uses non-blocking fake_pionc and holder is always released before asserting, so a lock regression fails fast without hanging.
@@ -206,6 +226,7 @@ rm -f "$fake_home/stillfail-ci/.upkeep-diag"
 out_diag1=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" UPKEEP_FREE_KB=10000000 sh "$upkeep" "$fake_checkout")
 echo "$out_diag1" | grep -q "upkeep low-disk breakdown:" || fail "first low-disk run must emit breakdown"
 echo "$out_diag1" | grep -q "TMPDIR=" || fail "low-disk breakdown must include TMPDIR size: $out_diag1"
+echo "$out_diag1" | grep -q "sys_tmp=" || fail "low-disk breakdown must include sys_tmp size: $out_diag1"
 [ -f "$fake_home/stillfail-ci/.upkeep-diag" ] || fail "low-disk diagnostic run must touch .upkeep-diag stamp"
 out_diag2=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" UPKEEP_FREE_KB=10000000 sh "$upkeep" "$fake_checkout")
 if echo "$out_diag2" | grep -q "upkeep low-disk breakdown:"; then fail "fresh .upkeep-diag must suppress repeated low-disk du breakdown"; fi

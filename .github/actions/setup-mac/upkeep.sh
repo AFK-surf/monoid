@@ -157,11 +157,15 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
   [ -d "$tmp_root" ] || continue
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sft-*' -o \
-    -name 'sf-*' -o \
+    -name 'sf-empty-db-*' -o \
     -name 'selfhost-side-*' -o \
     -name 'release-delta-old-*' -o \
-    -name 'stillfail-*' -o \
-    -name 'station-host-*' -o \
+    -name 'stillfail-native-*' -o \
+    -name 'stillfail-prebuild-*' -o \
+    -name 'stillfail-store-sync-*' -o \
+    -name 'stillfail-deploy.*' -o \
+    -name 'stillfail-release.*' -o \
+    -name 'station-host-build-*' -o \
     -name 'host-upkeep-*' -o \
     -name 'host_connects_int_*' -o \
     -name 'host_sessions_*' -o \
@@ -170,7 +174,12 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     -name 'pion-comma-e2e-*' -o \
     -name 'test-setup-mac-upkeep.*' -o \
     -name 'download-artifact.*' \
-  \) -mmin +240 -exec rm -rf {} + 2>/dev/null || true
+  \) -mmin +240 2>/dev/null |
+    while IFS= read -r stale; do
+      [ -n "$stale" ] || continue
+      if [ -n "$(find "$stale" -mmin -60 2>/dev/null)" ]; then continue; fi
+      rm -rf "$stale" 2>/dev/null || true
+    done
   [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
 done
 
@@ -239,6 +248,9 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
   sub_summary=""
   for d in "$HOME/stillfail-ci"/* "$HOME/.cache/pion"/* "$HOME/Library/Caches"/*; do
     [ -d "$d" ] || continue
+    case "$d" in
+      "$HOME/Library/Caches/stillfail-native"|"$HOME/Library/Caches/stillfail-build") continue ;;
+    esac
     mb=$(du -sm "$d" 2>/dev/null | awk '{print $1}')
     [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
   done
