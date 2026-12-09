@@ -108,23 +108,6 @@ fn suite_wave7_stats_reads_live(w : World) -> Unit {
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-fn take_virtual_steer(w : World, rig : HubTestRig, t : FakeTurn, msg : String) -> String {
-  match t.take_steer(w, timeout_ms=200L) {
-    Some(txt) => return txt
-    None => ()
-  }
-  // If a background DB writer caused a transient SQLITE_BUSY in `poll_mid_turn_waits`, the timer
-  // backs off 50ms on the monotonic clock; nudge the virtual clock in 50ms steps (<= 500ms total).
-  for _ in 0..<10 {
-    rig.advance_ms(50L)
-    match t.take_steer(w, timeout_ms=200L) {
-      Some(txt) => return txt
-      None => ()
-    }
-  }
-  panic(msg)
-}
-
 fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = HubTestRig::start(w, s, initial_mono_ms=1000000000000L)
@@ -142,7 +125,10 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     rig.advance_ms(59000L)
     rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "must not steer before 60s wait")
     rig.advance_ms(2000L)
-    let s1 = take_virtual_steer(w, rig, t1, "expected mid-turn waitOver steer after 61s")
+    let s1 = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected mid-turn waitOver steer after 61s")
+    }
     rig_assert(s1.contains("waiting on work you started (60 seconds)"), "steer 1 text: " + s1)
 
     // 2. Re-declaring waiting (30s) while still in the same open turn arms a fresh timer.
@@ -152,7 +138,10 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       ("seconds", base_codec::json_int(30)),
     ])).status == 200, "mid-turn waiting 30s")
     rig.advance_ms(31000L)
-    let s2 = take_virtual_steer(w, rig, t1, "expected second mid-turn waitOver steer after 31s")
+    let s2 = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected second mid-turn waitOver steer after 31s")
+    }
     rig_assert(s2.contains("waiting on work you started (30 seconds)"), "steer 2 text: " + s2)
 
     // 2b. Live tool-call event slides the mid-turn waiting timer (`waiting-progress.test.ts:51-76`).
@@ -168,7 +157,10 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     rig.advance_ms(25000L)
     rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "live tool-call event slides mid-turn wait timer")
     rig.advance_ms(40000L)
-    let s_slid = take_virtual_steer(w, rig, t1, "expected slid mid-turn waitOver steer after 65s post-tool")
+    let s_slid = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected slid mid-turn waitOver steer after 65s post-tool")
+    }
     rig_assert(s_slid.contains("waiting on work you started (60 seconds)"), "slid steer text: " + s_slid)
 
     // 2c. Live 10-minute silent progress reminder on mid-turn wait (`waiting-progress.test.ts:492-508`).
@@ -178,7 +170,10 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       ("seconds", base_codec::json_int(600)),
     ])).status == 200, "mid-turn waiting 600s")
     rig.advance_ms(601000L)
-    let s_rem = take_virtual_steer(w, rig, t1, "expected 600s mid-turn steer with silent progress reminder")
+    let s_rem = match t1.take_steer(w, timeout_ms=2000L) {
+      Some(txt) => txt
+      None => panic("expected 600s mid-turn steer with silent progress reminder")
+    }
     rig_assert(s_rem.contains("waiting on work you started (600 seconds)"), "600s steer text: " + s_rem)
     rig_assert(s_rem.contains("You have not posted in the chat for"), "600s steer carries silent progress reminder: " + s_rem)
 
@@ -204,7 +199,7 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       rig_assert(rig.box.send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + t1.credential, req_body), host_http::Pending::waiting(ch_busy))), "dispatch chat_state under write lock")
       host_sessions::wake()
       // Synchronous on-actor ListJobs ensures the actor has handled the MCP request and handed it to StateWriteRetryJob.
-      let _ = rig.http(host_sessions::Command::ListJobs)
+      rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs FIFO barrier must return 200 while write lock held")
       rig_assert(!(ch_busy.try_recv() is Ok(Some(_))), "chat_state stays pending while DB write lock is held")
       rig_assert(lock_db.exec("COMMIT").is_ok(), "release write lock for StateWriteRetryJob")
       lock_db.close()
@@ -216,8 +211,37 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
       rig.advance_ms(59000L)
       rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "busy-retried waiting must not steer at 59s")
       rig.advance_ms(2000L)
-      let s_busy = take_virtual_steer(w, rig, t1, "expected busy-retried mid-turn waitOver steer after 61s")
+      let s_busy = match t1.take_steer(w, timeout_ms=2000L) {
+        Some(txt) => txt
+        None => panic("expected busy-retried mid-turn waitOver steer after 61s")
+      }
       rig_assert(s_busy.contains("waiting on work you started (60 seconds)"), "busy-retried steer text: " + s_busy)
+    }
+
+    // 2e. Explicit SQLITE_BUSY during poll_mid_turn_waits expiry: holding BEGIN IMMEDIATE defers the
+    //     timer by exactly 50ms (waiting_timers.pion:218) without dropping it; after COMMIT and
+    //     advancing exactly 50ms, the waitOver steer fires on the original timeout budget.
+    {
+      rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
+        ("kind", base_codec::json_str("waiting")),
+        ("for", base_codec::json_str("poll busy backoff wait")),
+        ("seconds", base_codec::json_int(60)),
+      ])).status == 200, "mid-turn waiting 60s for poll busy backoff")
+      let lock_db = rig.db()
+      rig_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock across poll_mid_turn_waits expiry")
+      rig.advance_ms(61000L)
+      // Synchronous ListJobs guarantees the actor ran fire_due_waiting -> poll_mid_turn_waits while
+      // BEGIN IMMEDIATE was held and re-armed due_mono_ms to now + 50ms.
+      rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs barrier after busy poll must return 200")
+      rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "must not steer while DB write lock blocks poll_mid_turn_waits")
+      rig_assert(lock_db.exec("COMMIT").is_ok(), "release write lock after busy poll")
+      lock_db.close()
+      rig.advance_ms(50L)
+      let s_backoff = match t1.take_steer(w, timeout_ms=2000L) {
+        Some(txt) => txt
+        None => panic("expected mid-turn waitOver steer after releasing lock and advancing exact 50ms backoff")
+      }
+      rig_assert(s_backoff.contains("waiting on work you started (60 seconds)"), "poll busy backoff steer text: " + s_backoff)
     }
 
     // 3. Declaring all_done and completing cancels any pending mid-turn wait.
@@ -320,21 +344,9 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     rig2.advance_ms(30000L)
     rig_assert(!(steer_rx.try_recv() is Ok(Some(_))), "must not steer before remaining 35s elapses across restart")
     rig2.advance_ms(6000L)
-    let mut got_ho_opt : Option[String] = match steer_rx.recv_timeout(200L) {
-      Ok(Some(txt)) => Some(txt)
-      _ => None
-    }
-    for _ in 0..<10 {
-      if got_ho_opt is Some(_) { break }
-      rig2.advance_ms(50L)
-      got_ho_opt = match steer_rx.recv_timeout(200L) {
-        Ok(Some(txt)) => Some(txt)
-        _ => None
-      }
-    }
-    let got_ho = match got_ho_opt {
-      Some(txt) => txt
-      None => panic("expected waitOver steer on adopted active runner after restart handover")
+    let got_ho = match steer_rx.recv_timeout(3000L) {
+      Ok(Some(txt)) => txt
+      _ => panic("expected waitOver steer on adopted active runner after restart handover")
     }
     rig_assert(got_ho.contains("waiting on work you started (60 seconds)"), "adopted steer text: " + got_ho)
 

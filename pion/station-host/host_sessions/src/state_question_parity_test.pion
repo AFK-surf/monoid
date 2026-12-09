@@ -976,6 +976,60 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
   let ext_cnt = match db.first("SELECT COUNT(*) AS n FROM entries WHERE thread=2 AND text='ext legacy ok'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
   debug_assert(ext_cnt == 1L, "external commit rolled back before retry and inserted exactly 1 entry: " + ext_cnt.to_string())
 
+  // 5. External chat_post(waiting) causal reply ordering: `notify_connect_post_committed` withholds
+  //    HTTP 200 until the actor processes `StateWriteDone` and arms `MID_TURN_WAITS`, and falls back
+  //    to direct reply when the actor mailbox is stopped.
+  {
+    debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,declared,wait_seconds,state_seq) VALUES('turn-ext-wait','" + key + "',2,'input',50000,'waiting',60,1)").is_ok(), "seed turn-ext-wait")
+    let ext_steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+    let ext_steer = match ext_steer_r { Ok(m) => m; Err(e) => panic(e) }
+    owner.active.set(key, Running::{
+      progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "cc", prompt: "", steerable: true,
+      input: ext_steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
+      stop: host_runtime::CancelToken::new(), turn: "turn-ext-wait", thread_id: 2L, trigger_ts: "", opening: false,
+    })
+    let ext_wait_ch : Channel[host_http::Reply] = Channel::new(1)
+    let ext_wait_job = ConnectPostJob::{
+      ..ext_job,
+      kind: "waiting",
+      state: "waiting",
+      turn_id: "turn-ext-wait",
+      args_str: "{\"kind\":\"waiting\",\"seconds\":60}",
+      done: host_http::Pending::waiting(ext_wait_ch),
+    }
+    let ext_wait_committed = ConnectPostCommitted::{
+      text: "Posted to C123/200.1; recorded state waiting.",
+      state_recorded: true,
+      decl_seq: 1L,
+      progress_seq: 1L,
+    }
+    let ext_rep = reply(200, "{\"ok\":\"ext-wait\"}")
+    notify_connect_post_committed(ext_wait_job, ext_wait_committed, done_rep=Some((ext_wait_job.done, ext_rep)))
+    // While actor has not yet drained `StateWriteDone`, HTTP 200 must stay withheld.
+    debug_assert(!(ext_wait_ch.try_recv() is Ok(Some(_))), "external chat_post(waiting) must withhold HTTP 200 until actor processes StateWriteDone")
+    match owner.box.receive() {
+      Some(Request::StateWriteDone(k, tid, kd, ws, iw, sp, dseq, pseq, Some((done, rep_out)))) => {
+        apply_state_write_post_commit(owner, k, tid, kd, ws, iw, 500000L, sp, kd == "", decl_seq=dseq, progress_seq=pseq, db=Some(db))
+        let _ = done.send(rep_out)
+      }
+      _ => panic("expected StateWriteDone with pending reply for external chat_post(waiting)")
+    }
+    let got_ext = match ext_wait_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("missing external chat_post(waiting) reply") }
+    debug_assert(got_ext.status == 200 && got_ext.body == "{\"ok\":\"ext-wait\"}", "external chat_post(waiting) delivered reply after post-commit: " + got_ext.body)
+    debug_assert(poll_mid_turn_waits(db, owner, 559000L) == 0, "external chat_post(waiting) must not steer at 59s")
+    debug_assert(poll_mid_turn_waits(db, owner, 561000L) == 1 && ext_steer.try_recv() is Ok(Some(_)), "external chat_post(waiting) steers once at 61s")
+
+    // Stopped mailbox fallback on external chat_post(waiting).
+    let ext_stopped_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+    let ext_stopped_box = match ext_stopped_box_r { Ok(b) => b; Err(e) => panic(e) }
+    ext_stopped_box.stop()
+    let ext_fb_ch : Channel[host_http::Reply] = Channel::new(1)
+    let ext_fb_job = ConnectPostJob::{ ..ext_wait_job, box: ext_stopped_box, done: host_http::Pending::waiting(ext_fb_ch) }
+    notify_connect_post_committed(ext_fb_job, ext_wait_committed, done_rep=Some((ext_fb_job.done, reply(200, "{\"ok\":\"ext-fb\"}"))))
+    let got_fb = match ext_fb_ch.recv_timeout(1000L) { Ok(Some(r)) => r; _ => panic("stopped mailbox must fall back to direct reply for external post") }
+    debug_assert(got_fb.status == 200 && got_fb.body == "{\"ok\":\"ext-fb\"}", "external stopped-mailbox fallback delivered reply: " + got_fb.body)
+  }
+
   db.close()
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

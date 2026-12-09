@@ -114,9 +114,12 @@ fn snapshot_mid_turn_waits(data : String, now_mono_ms : Int64) -> Map[String, (I
 }
 
 // Restore handed-over mid-turn wait timers onto turns adopted by `adopt_left_turns`.
-// Verifies the adopted turn id matches the snapshot's turn id and `turns.declared = 'waiting'`.
+// Verifies the adopted turn id matches the snapshot's turn id and `turns.declared = 'waiting'`,
+// and falls back to the persisted turn row for any adopted active turn whose `declared = 'waiting'`
+// committed after `handover.json` snapshotted `MID_TURN_WAITS`.
 fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[String, (String, Int64, Int64)], now_mono_ms : Int64) -> Unit {
   let clk = match owner.hooks { Some(h) => h.clock; None => None }
+  let restored : Map[String, Bool] = Map::new()
   for key in handed_mid.keys() {
     let (snap_turn, left_ms, secs) = handed_mid[key]
     if secs <= 0L || snap_turn == "" { continue }
@@ -137,9 +140,31 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
         MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
           m.set(sk, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_left, seconds: secs, watch: is_watch, clock: clk, decl_seq: dseq })
         })
+        restored.set(key, true)
       }
       _ => ()
     }
+  }
+  for key in owner.active.keys() {
+    if restored.contains(key) { continue }
+    let run = owner.active[key]
+    let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+      Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
+      Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
+        Ok(Some(r)) => (r, 0L)
+        _ => continue
+      }
+      _ => continue
+    }
+    if text_column(row, "declared") != "waiting" { continue }
+    let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
+    let db_secs = wait_seconds_of(row)
+    let eff_secs = if db_secs > 0L { db_secs } else if is_watch { WATCH_WAIT_SECONDS } else { 0L }
+    if eff_secs <= 0L { continue }
+    let sk = carry_slot_key(owner.data, key)
+    MID_TURN_WAITS.with_lock(fn(m : Map[String, MidTurnWait]) -> Unit {
+      m.set(sk, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_secs * 1000L, seconds: eff_secs, watch: is_watch, clock: clk, decl_seq: dseq })
+    })
   }
 }
 

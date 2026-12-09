@@ -7,7 +7,9 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
+import "readops_core"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
@@ -195,7 +197,8 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     rig_assert(decl == "waiting", "original waiting declaration preserved: " + decl)
   }
 
-  // (4) SQLite write-lock barrier: unprepare card_post_scopes for thread 910 so the off-actor
+  // (4) SQLite write-lock barrier: seed a real card in thread 910 and clear card_post_scopes so
+  //     readops_core::state_pending_card returns CARD_POSTS_PENDING and the off-actor
   //     connect_post_check_about_off_actor path must run prepare_card_posts_off_actor (a write tx
   //     that genuinely blocks on BEGIN IMMEDIATE in WAL mode, unlike read-only WAL SELECTs) ->
   //     end turn & commit -> off-actor re-check observes ended_at != NULL with 0 Slack HTTP calls!
@@ -203,7 +206,22 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     let posts_before = post_calls.load()
     let d_fix3 = rig.db()
     rig_assert(d_fix3.exec("UPDATE thread_sessions SET connect='slack-a' WHERE thread=910 AND session='" + key + "'").is_ok(), "restore slack-a for (4)")
+    rig_assert(
+      d_fix3.exec(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(910,9,'message','1700.9','agent','" + key + "','Barrier card?','{\"type\":\"options\",\"options\":[{\"label\":\"Go\"}]}',1009);",
+      ).is_ok(),
+      "seed real card in thread 910 so has_cards is true",
+    )
     rig_assert(d_fix3.exec("DELETE FROM card_post_scopes WHERE thread=910").is_ok(), "unprepare card_post_scopes for deterministic write-lock barrier")
+    let _ = station_store::install_card_post_index(d_fix3)
+    let pending_check = readops_core::state_pending_card(d_fix3, base_codec::json_obj([("threads", base_codec::json_arr([sql_db::int64_to_json(910L)]))]))
+    rig_assert(
+      match pending_check {
+        Err(readops_core::ReadError::Refused(_, m)) => m.starts_with(readops_core::CARD_POSTS_PENDING)
+        _ => false
+      },
+      "deleting card_post_scopes on a thread with a real card must trigger CARD_POSTS_PENDING",
+    )
     d_fix3.close()
     let d_end = rig.db()
     rig_assert(d_end.exec("BEGIN IMMEDIATE").is_ok(), "acquire SQLite write lock before dispatch")
@@ -219,7 +237,7 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     host_sessions::wake()
     // Synchronous read-only ListJobs guarantees the actor accepted b4 while ended_at IS NULL and
     // dispatched ConnectPostJob off-actor (which blocks in prepare_card_posts_off_actor on BEGIN IMMEDIATE).
-    let _ = rig.http(host_sessions::Command::ListJobs)
+    rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs FIFO barrier must return 200 while write lock held")
     rig_assert(!(ch4.try_recv() is Ok(Some(_))), "ConnectPostJob stays blocked on SQLite write lock before Slack send")
     // End the captured turn and release the SQLite write lock so the off-actor pre-send check observes ended_at != NULL.
     rig_assert(d_end.exec("UPDATE turns SET ended_at=999999, outcome='completed' WHERE id='" + t1.turn + "'").is_ok(), "end captured turn under SQLite lock")
@@ -228,9 +246,11 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     let rep4 = match ch4.recv_timeout(15000L) { Ok(Some(r)) => r; _ => panic("timeout ended-turn check") }
     rig_assert(rep4.body.contains("turn ended before the message was posted"), "ended turn refused off-actor before platform send: " + rep4.body)
     rig_assert(post_calls.load() == posts_before, "0 fake Slack calls when captured turn ended before final check")
-    // Restore ended_at=NULL so t1.complete() finishes cleanly.
+    // Restore ended_at=NULL and remove temporary barrier card so (5) and t1.complete() start cleanly.
     let d_rest = rig.db()
     rig_assert(d_rest.exec("UPDATE turns SET ended_at=NULL, outcome=NULL WHERE id='" + t1.turn + "'").is_ok(), "restore turn for clean shutdown")
+    rig_assert(d_rest.exec("DELETE FROM entries WHERE thread=910 AND n=9").is_ok(), "clean temporary barrier card")
+    rig_assert(d_rest.exec("DELETE FROM card_post_scopes WHERE thread=910").is_ok(), "reset card_post_scopes after barrier cleanup")
     d_rest.close()
   }
 

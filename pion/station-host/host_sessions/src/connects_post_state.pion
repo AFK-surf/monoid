@@ -240,8 +240,16 @@ fn bump_turn_progress_seq_in_tx(t : sql_db::Db, turn_id : String) -> Result[Int6
   }
 }
 
-fn notify_connect_post_committed(job : ConnectPostJob, out : ConnectPostCommitted) -> Unit {
+fn notify_connect_post_committed(
+  job : ConnectPostJob,
+  out : ConnectPostCommitted,
+  done_rep~ : Option[(host_http::Pending, host_http::Reply)] = None,
+) -> Unit {
   if job.turn_id == "" {
+    match done_rep {
+      Some((done, rep)) => { let _ = done.send(rep) }
+      None => ()
+    }
     return
   }
   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
@@ -251,8 +259,13 @@ fn notify_connect_post_committed(job : ConnectPostJob, out : ConnectPostCommitte
     Num(n, _) if n > 0.0 => clamp_wait_seconds(n)
     _ => if is_watch { WATCH_WAIT_SECONDS } else { 0L }
   }
-  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, None)) {
+  if job.box.send(Request::StateWriteDone(job.session, job.turn_id, eff_kind, raw_secs, is_watch, true, out.decl_seq, out.progress_seq, done_rep)) {
     wake()
+    return
+  }
+  match done_rep {
+    Some((done, rep)) => { let _ = done.send(rep) }
+    None => ()
   }
 }
 
