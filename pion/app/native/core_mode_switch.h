@@ -21,8 +21,8 @@
  * hang. A clean stop clears `pending`, so a push's short run or a quick exit never falls back.
  *
  * `core_mode_switch.c` is pure C on the system's headers; `core_mode_switch_test.c` runs every transition on a test
- * clock. The process-wide part (`core_mode_rt_*`: the choice kept, the watchdog's thread) is POSIX; a Windows host
- * would drive `core_mode_rt_tick` from its own timer. */
+ * clock, on POSIX and Windows alike. The process-wide part (`core_mode_rt_*`: the choice kept, the watchdog's thread)
+ * runs on pthreads or on Windows' own SRW lock, condition variable and thread: the same code over both. */
 #ifndef STILLFAIL_CORE_MODE_SWITCH_H
 #define STILLFAIL_CORE_MODE_SWITCH_H
 
@@ -85,7 +85,6 @@ int core_mode_store(const char *dir, const core_mode_state *s);
  * `env_override` chose. */
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced);
 
-#ifndef _WIN32
 /* ── The process's choice and watchdog (one a process; every call takes one lock, every write is under it) ── */
 
 /* The monotonic clock in ms, and whether the app is in front (a hang is counted only then; NULL: always). */
@@ -124,7 +123,6 @@ int64_t core_mode_rt_tick(int64_t now);
 /* Tests: the clock and no thread of its own (`core_mode_rt_tick` driven by hand), and everything forgotten. */
 void core_mode_rt_test_clock(core_mode_clock_fn clock);
 void core_mode_rt_reset(void);
-#endif
 
 #ifdef __cplusplus
 }

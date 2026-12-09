@@ -518,7 +518,7 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      # (the device's engine, core.sh's libmbui_core.a for aarch64-apple-ios, keyed by all it is made of, as
+      # (the device's engine, core.sh's libmbui_core_dual.a (STILLFAIL_CORE=dual's) for aarch64-apple-ios, keyed by all it is made of, as
       # pipeline.yml's desktop-build keeps the Mac's: its sources and the headers they include, core.sh, the compiler,
       # the iOS it is for and Hermes; only that exact key is taken. Saved by main alone, below; mbui-testflight.yml takes
       # it by the same key)
@@ -533,15 +533,15 @@ jobs:
             client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
-          echo "key=mbui-ios-engine-$key" >> "$GITHUB_OUTPUT"
+          echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: ios-engine
         with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
           key: ${{ steps.ios-engine-key.outputs.key }}
       # (newer than every source and than core.sh, as engine() asks)
       - if: steps.ios-engine.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
       # (link-stillfail-ts.sh ios: pionc's ios_arm64), main's kept as mbui-testflight.yml's release's seed
       - id: pion-ui
@@ -565,7 +565,7 @@ jobs:
         run: |
           export MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
           MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=fail.still.mbui SF_SRC=$PWD bash scripts/with-timeout.sh @$((JOB_END - 36)) bash -ec '
-            bash pion/app/scripts/core.sh apple-native aarch64-apple-ios
+            bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-ios
             touch "$RUNNER_TEMP/ios-engine-made"
             H=$RUNNER_TEMP/ios-hermes
             if [ -f "$H/pid" ]; then
@@ -642,7 +642,7 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           room=12; [ "${{ steps.build.outcome }}" != success ] || room=18
-          if [ -f "$RUNNER_TEMP/ios-engine-made" ] && [ -s pion/app/out/core/aarch64-apple-ios/libmbui_core.a ] && [ "$left" -gt "$room" ]; then
+          if [ -f "$RUNNER_TEMP/ios-engine-made" ] && [ -s pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a ] && [ "$left" -gt "$room" ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
             echo "the iOS engine not saved (${left} s left, ${room} needed)"
@@ -652,7 +652,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
           key: ${{ steps.ios-engine-key.outputs.key }}
 
   windows:

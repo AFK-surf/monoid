@@ -50,15 +50,15 @@ REPO=$(cd "$A/../.." && pwd)
 C=${MBUI_CACHE:-$HOME/stillfail-ci/mbui}
 WORK=$A
 RELEASE_DIR=${RELEASE_DIR:-$C/release}
-# Which core the apps run (STILLFAIL_CORE): ts, the Hermes core's, what every feed has; pion, the Pion core's, made apart
-# (RELEASE_DIR's -pion beside it, each platform script's own out/*-pion) and put on no feed: publish refuses it, and
-# refuses an archive or installer of the other core than the one asked. Android's feeds carry both cores in one APK
-# (ANDROID_CORE: dual, android-pion.sh's STILLFAIL_CORE=dual, under ts; each process runs one, a beta's the Pion core
-# with Hermes to fall back to: pion/app/native/core_mode_switch.h); STILLFAIL_CORE=dual names that APK alone (build).
-CORE=${STILLFAIL_CORE:-ts}
+# Which core the apps run (STILLFAIL_CORE): dual, both cores in one app (each process runs one, Hermes unless the person
+# turns 纯 Pion 核心 on, falling back to it by itself: pion/app/native/core_mode_switch.h), what every feed has; ts, the
+# Hermes core's alone, which a feed may carry too; pion, the Pion core's alone, made apart (RELEASE_DIR's -pion beside
+# it, each platform script's own out/*-pion) and put on no feed: publish refuses it, and refuses an archive of it.
+# Android's APK carries both cores but for pion (ANDROID_CORE, android-pion.sh's STILLFAIL_CORE).
+CORE=${STILLFAIL_CORE:-dual}
 case $CORE in ts | pion | dual) ;; *) echo "beta: STILLFAIL_CORE is ts, pion or dual, not $CORE" >&2; exit 1 ;; esac
-# (and what the APK is packed with: tools)
-case "$CORE:${1:-}" in dual:build | dual:tools | ts:* | pion:*) ;; *) echo "beta: STILLFAIL_CORE=dual is Android's alone (build, tools), not ${1:-nothing}" >&2; exit 1 ;; esac
+# (the platform scripts this runs build the core asked)
+export STILLFAIL_CORE=$CORE
 ANDROID_CORE=dual
 [ "$CORE" != pion ] || ANDROID_CORE=pion
 [ "$CORE" != pion ] || RELEASE_DIR=${RELEASE_DIR%/}-pion
@@ -257,7 +257,7 @@ mac() {
   MBUI_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
   # (mac-app.sh's for the core asked: out/mac, or the Pion core's out/mac-pion, never the other's)
   local macout=$WORK/out/mac
-  [ "$CORE" = ts ] || macout=$WORK/out/mac-pion
+  [ "$CORE" != pion ] || macout=$WORK/out/mac-pion
   case $variant in
     stable) zip=$macout/stillfail-$n-arm64-mac.zip ;;
     beta) zip=$macout/stillfail-beta-$n-arm64-mac.zip ;;
@@ -284,12 +284,12 @@ win() {
   local t0=$(now) n setup exe name arch=${MBUI_WIN_ARCH:-x64} part=win out=$A/out/setup
   case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: MBUI_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
   # (win.sh setup's for the core asked: out/setup[-arm64], or the Pion core's out/setup-pion[-arm64])
-  [ "$CORE" = ts ] || out=${out/out\/setup/out\/setup-pion}
+  [ "$CORE" != pion ] || out=${out/out\/setup/out\/setup-pion}
   n=$(build_number)
   setup=$out/stillfail-setup-0.1.$n.exe
   [ -f "$setup" ] || { echo "beta: no $setup (win.sh setup)" >&2; exit 1; }
-  # (what it packed, beside it: the Hermes core's core.hbc, or none and nothing of Hermes for the Pion core's)
-  if [ "$CORE" = ts ]; then
+  # (what it packed, beside it: the Hermes core's core.hbc (ts, dual), or none and nothing of Hermes for the Pion core's)
+  if [ "$CORE" != pion ]; then
     [ -f "$out/files/core.hbc" ] || { echo "beta: $setup packs no core.hbc: no installer of the Hermes core's" >&2; exit 1; }
   else
     sh "$WORK/scripts/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || exit 1
@@ -328,7 +328,7 @@ linux() {
   # (linux.sh's program, out/pion-ui/linux/stillfail, with what is beside it; STILLFAIL_CORE=pion's in linux-pion, with
   # no core.hbc, held by check-zero-hermes.sh, its CORE saying so to install.sh)
   local exe core=$CORE dir=$A/out/pion-ui/linux
-  [ "$core" = ts ] || dir=$A/out/pion-ui/linux-pion
+  [ "$core" != pion ] || dir=$A/out/pion-ui/linux-pion
   exe=$dir/stillfail
   [ -f "$exe" ] || { echo "beta: no $exe (linux.sh build, put)" >&2; exit 1; }
   icon=$A/linux/AppIcon-$(sha256sum "$A/scripts/mac-icon.swift" | cut -c1-12).png
@@ -364,7 +364,7 @@ linux() {
   chmod +x "$stage/stillfail-updater"
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
-  [ "$core" = ts ] || sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1
+  [ "$core" != pion ] || sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/linux"
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
@@ -435,17 +435,17 @@ deltas_deadline() {
 publish() {
   local part=${1:-} t0=$(now) name n dir dl
   # (the Pion core's apps go on no feed yet: an installed app updates to what its feed says)
-  [ "$CORE" = ts ] || { echo "beta: publish: STILLFAIL_CORE=pion has no feed: nothing of it is put" >&2; exit 1; }
+  [ "$CORE" != pion ] || { echo "beta: publish: STILLFAIL_CORE=pion has no feed: nothing of it is put" >&2; exit 1; }
   dir=$RELEASE_DIR/$part
   n=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["versionCode"])' "$dir/$part/mbui/latest.json")
   name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["file"])' "$dir/$part/mbui/latest.json")
   cp "$dir/$name" "$C/last-$part"
-  # (a Linux archive says its core: the Hermes core's alone goes on, CORE ts or, from before, none)
+  # (a Linux archive says its core: one carrying Hermes goes on, CORE dual or ts or, from before, none)
   case $name in
     *.tar.gz)
       local core
       core=$(tar -xzOf "$dir/$name" still.fail-mbui/CORE 2>/dev/null || echo ts)
-      [ "$core" = ts ] || { echo "beta: publish: $name runs the $core core, not ts" >&2; exit 1; } ;;
+      case $core in ts | dual) ;; *) echo "beta: publish: $name runs the $core core, not dual or ts" >&2; exit 1 ;; esac ;;
   esac
   # (wrangler's, when Cloudflare's API cannot be used: without the token)
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || (cd "$REPO/cloud" && pnpm install --frozen-lockfile --prefer-offline > /dev/null)

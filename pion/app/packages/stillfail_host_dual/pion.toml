@@ -1,10 +1,11 @@
-# The pure-Pion still.fail UI on Android carrying both cores (`STILLFAIL_CORE=dual`): `stillfail_host`'s native sources
-# compiled with `-DSTILLFAIL_CORE_DUAL`, with `pion/client-core` (`core_runtime`, `core_pion.c`) and `pion/base`'s shell
-# as `stillfail_host` links them, and `pion/app/native/core_mode_switch.c`, which chooses once a process which core runs
-# and falls back to Hermes for the next start where the Pion core does not come up. The Hermes core,
-# `client/hermes-host/android_core.c` built with `-DSTILLFAIL_CORE_DUAL` (its names `hermes_mb_core_*`,
-# `hermes_android_*`), and the engine are linked beside it by `scripts/android-pion.sh` (`link-stillfail.sh android`).
-# Android alone: the other platforms build `stillfail_host` (pion) or `stillfail_host_ts` (ts).
+# The pure-Pion still.fail UI carrying both cores (`STILLFAIL_CORE=dual`) on every native platform: `stillfail_host`'s
+# native sources compiled with `-DSTILLFAIL_CORE_DUAL`, with `pion/client-core` (`core_runtime`, `core_pion.c`) and
+# `pion/base`'s shell as `stillfail_host` links them, and `pion/app/native/core_mode_switch.c`, which chooses once a
+# process which core runs and falls back to Hermes for the next start where the Pion core does not come up. The Hermes
+# core, built with `-DSTILLFAIL_CORE_DUAL` (its names `hermes_mb_core_*`: `client/hermes-host/android_core.c`, whose
+# JNI natives are `hermes_android_*`, `apple_core.mm`, `linux_core.c`, `win_core.c`), and its engine are linked beside
+# it by the platform's script (`link-stillfail.sh`: `android-pion.sh`, `mac-app.sh`, `ios.sh`, `linux.sh`, `win.sh`).
+# Which core runs, and every call to it: `stillfail_host_android.c` on Android, `stillfail_host_dual.c` elsewhere.
 [package]
 name = "stillfail_host_dual"
 version = "0.1.0"
@@ -15,6 +16,136 @@ host = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
 stillfail = { path = "../stillfail" }
+
+[link.macos]
+c_sources = [
+  "../stillfail_host/native/stillfail_host_glue.c",
+  "../stillfail_host/native/stillfail_host_dual.c",
+  "../stillfail_host/native/stillfail_host_apple.m",
+  "../stillfail_host/native/stillfail_reports_apple.m",
+  "../stillfail_host/native/stillfail_station_apple.m",
+  "../stillfail_host/native/stillfail_move_applications_mac.m",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
+  "../../native/core_mode_switch.c",
+]
+cc_flags = [
+  "-O2",
+  "-fobjc-arc",
+  "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_CORE_DUAL",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
+  "-I../core/native",
+]
+frameworks = [
+  "Foundation",
+  "AppKit",
+  "AuthenticationServices",
+  "MetricKit",
+  "SystemConfiguration",
+  "Security",
+  "LocalAuthentication",
+  "CoreFoundation",
+]
+libs = ["iconv", "resolv", "pthread"]
+
+[link.ios]
+c_sources = [
+  "../stillfail_host/native/stillfail_host_glue.c",
+  "../stillfail_host/native/stillfail_host_dual.c",
+  "../stillfail_host/native/stillfail_host_apple.m",
+  "../stillfail_host/native/stillfail_host_pushed_apple.m",
+  "../stillfail_host/native/stillfail_reports_apple.m",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
+  "../../native/core_mode_switch.c",
+]
+cc_flags = [
+  "-O2",
+  "-fobjc-arc",
+  "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_CORE_DUAL",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
+  "-I../core/native",
+]
+frameworks = [
+  "Foundation",
+  "UIKit",
+  "AuthenticationServices",
+  "MetricKit",
+  "Security",
+  "LocalAuthentication",
+  "CoreFoundation",
+]
+libs = ["iconv", "resolv", "pthread"]
+
+[link.linux]
+c_sources = [
+  "../stillfail_host/native/stillfail_host_glue.c",
+  "../stillfail_host/native/stillfail_host_dual.c",
+  "../stillfail_host/native/stillfail_station_linux.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
+  "../../native/core_mode_switch.c",
+]
+cc_flags = [
+  "-O2",
+  "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_CORE_DUAL",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
+  "-I../core/native",
+  "-I/usr/include/gtk-4.0",
+  "-I/usr/include/pango-1.0",
+  "-I/usr/include/glib-2.0",
+  "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+  "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include",
+  "-I/usr/include/harfbuzz",
+  "-I/usr/include/freetype2",
+  "-I/usr/include/libpng16",
+  "-I/usr/include/fribidi",
+  "-I/usr/include/cairo",
+  "-I/usr/include/pixman-1",
+  "-I/usr/include/gdk-pixbuf-2.0",
+  "-I/usr/include/graphene-1.0",
+  "-I/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
+  "-I/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
+  "-pthread",
+]
+libs = ["pthread", "dl", "m"]
+
+[link.windows]
+c_sources = [
+  "../stillfail_host/native/stillfail_host_glue.c",
+  "../stillfail_host/native/stillfail_host_dual.c",
+  "../stillfail_host/native/stillfail_reports_win.c",
+  "../stillfail_host/native/stillfail_station_win.c",
+  "../../../base/packages/shell/native/shell_pion.c",
+  "../../../client-core/packages/core_abi/native/core_pion.c",
+  "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_win.c",
+  "../../native/core_mode_switch.c",
+]
+cc_flags = [
+  "-O2",
+  "-DPION_CORE_IN_PION_APP",
+  "-DSTILLFAIL_CORE_DUAL",
+  # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
+  "-D_CRT_SECURE_NO_WARNINGS",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
+  "-I../core/native",
+  "-I../../../base/packages/shell/native",
+]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32", "winhttp", "user32"]
 
 [link.android]
 c_sources = [

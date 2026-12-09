@@ -28,11 +28,12 @@ case "$build" in
 esac
 [ -x "$from/stillfail-updater" ] || { echo "install.sh: missing stillfail-updater in $from" >&2; exit 1; }
 # Which core the archive's app runs (its CORE, beta.sh linux's; none: ts, as every archive from before): the Hermes
-# core's with its core.hbc, or the Pion core's (STILLFAIL_CORE=pion) with none, either refused otherwise.
+# core's with its core.hbc (ts, or dual, which carries both cores), or the Pion core's (STILLFAIL_CORE=pion) with none,
+# either refused otherwise.
 core=ts
 [ ! -f "$from/CORE" ] || core=$(tr -d ' \t\r\n' < "$from/CORE")
 case "$core" in
-  ts) [ -f "$from/core.hbc" ] || { echo "install.sh: missing core.hbc in $from" >&2; exit 1; }; hbc="$from/core.hbc" ;;
+  ts | dual) [ -f "$from/core.hbc" ] || { echo "install.sh: missing core.hbc in $from" >&2; exit 1; }; hbc="$from/core.hbc" ;;
   pion) [ ! -e "$from/core.hbc" ] || { echo "install.sh: core.hbc in $from, whose app runs the Pion core" >&2; exit 1; }; hbc= ;;
   *) echo "install.sh: invalid CORE '$core'" >&2; exit 1 ;;
 esac

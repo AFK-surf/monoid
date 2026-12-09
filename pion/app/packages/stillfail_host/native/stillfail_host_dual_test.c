@@ -1,0 +1,425 @@
+/* `stillfail_host_dual.c` over stand-in cores (the Pion one's `mb_core_*`, the Hermes one's `hermes_mb_core_*`, each
+ * counting what it is asked), Pion's runtime (`pion_enter_mt`, `mb_core_attach_pion_runtime`) and a platform of the
+ * test's own, with the real `core_mode_switch.c` on a test clock in a directory of its own, process after process:
+ *
+ *   - the default: Hermes, every call to it, Pion never entered; the switch says it is there and off;
+ *   - the switch turned on (`core_mode_set`): the next process runs Pion, MT mode and its driver once, every call to it,
+ *     `pending` kept; `boot_ready` heard (and handed on to the platform's own: the updater's health) and 10 s later
+ *     healthy, `pending` cleared;
+ *   - a process that died before healthy: the next runs Hermes, says so once (`core_mode_status`'s notice,
+ *     `core_mode_fallback`'s reason and build), told seen;
+ *   - `fatal` from the Pion core (the app hears it too), and no `boot_ready` within 8 s in front: Hermes next;
+ *   - time behind is no hang; a clean stop is no crash;
+ *   - STILLFAIL_CORE_RUNTIME chooses alone, and the switch still keeps the next start's choice;
+ *   - `host_detail` and `host_tell` the switch does not take go to the platform's own;
+ *   - a build's name as a platform reads it (trimmed, refused where it is not one, MBUI_BUILD, else "0").
+ *
+ *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
+ *     pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o /tmp/dual_test && /tmp/dual_test
+ * (Windows: clang -std=c11 -D_CRT_SECURE_NO_WARNINGS, the same includes, no -lpthread.) */
+#define STILLFAIL_HOST_DUAL_TEST 1
+#ifndef _WIN32
+#define _GNU_SOURCE
+#endif
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#include "../../../native/core_mode_switch.c"
+
+/* ── the platform ── */
+
+static char g_dir[512];
+static const char *g_build = "100";
+static int g_front = 1;
+static int test_front(void) { return g_front; }
+static const char *dual_platform_dir(void) { return g_dir; }
+static char *dual_platform_build(void) { return g_build ? strdup(g_build) : NULL; }
+static int dual_platform_beta(void) { return 1; }
+static core_mode_front_fn dual_platform_front(void) { return test_front; }
+
+#include "stillfail_host_dual.c"
+
+#ifdef _WIN32
+#include <direct.h>
+#define test_mkdir(p) _mkdir(p)
+#define test_setenv(k, v) _putenv_s(k, v)
+#define test_unsetenv(k) _putenv_s(k, "")
+#else
+#define test_mkdir(p) mkdir(p, 0700)
+#define test_setenv(k, v) setenv(k, v, 1)
+#define test_unsetenv(k) unsetenv(k)
+#endif
+
+static int bad;
+#define CHECK(c, ...)                                      \
+  do {                                                     \
+    if (!(c)) {                                            \
+      fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
+      fprintf(stderr, __VA_ARGS__);                        \
+      fputc('\n', stderr);                                 \
+      bad++;                                               \
+    }                                                      \
+  } while (0)
+
+/* ── Pion's runtime and the two cores ── */
+
+static int mt_entered, pion_attached;
+void pion_enter_mt(void) { mt_entered++; }
+void mb_core_attach_pion_runtime(void) { pion_attached++; }
+
+typedef struct {
+  int starts, sends, stops, acks, acks_wait, inputs, media;
+  mb_core_message_fn said;
+  void *ctx;
+  int fatal_at_start;
+} fake_core;
+static fake_core P, H;
+
+void mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message, void *ctx) {
+  (void)data_dir, (void)cloud_origin, (void)beta;
+  P.starts++;
+  P.said = on_message;
+  P.ctx = ctx;
+  if (P.fatal_at_start) {
+    static const char fatal[] = "{\"fatal\":\"did not start\"}";
+    on_message(fatal, sizeof fatal - 1, NULL, 0, ctx);
+  }
+}
+void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  (void)json, (void)len, (void)bytes, (void)blen;
+  P.sends++;
+}
+void mb_core_stop(void) { P.stops++; }
+int mb_core_screen_ack(double call, double ts) {
+  (void)call, (void)ts;
+  return ++P.acks;
+}
+int mb_core_screen_ack_wait(double call, double ts, uint32_t wait_us) {
+  (void)call, (void)ts, (void)wait_us;
+  return ++P.acks_wait;
+}
+int mb_core_screen_input(double call, const uint8_t *json, size_t len) {
+  (void)call, (void)json, (void)len;
+  return ++P.inputs;
+}
+void mb_core_route_media(mb_core_media_fn take) {
+  (void)take;
+  P.media++;
+}
+
+void hermes_mb_core_start(const char *data_dir, const char *cloud_origin, int beta, mb_core_message_fn on_message,
+                          void *ctx) {
+  (void)data_dir, (void)cloud_origin, (void)beta;
+  H.starts++;
+  H.said = on_message;
+  H.ctx = ctx;
+}
+void hermes_mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
+  (void)json, (void)len, (void)bytes, (void)blen;
+  H.sends++;
+}
+void hermes_mb_core_stop(void) { H.stops++; }
+int hermes_mb_core_screen_ack(double call, double ts) {
+  (void)call, (void)ts;
+  return ++H.acks;
+}
+int hermes_mb_core_screen_ack_wait(double call, double ts, uint32_t wait_us) {
+  (void)call, (void)ts, (void)wait_us;
+  return ++H.acks_wait;
+}
+int hermes_mb_core_screen_input(double call, const uint8_t *json, size_t len) {
+  (void)call, (void)json, (void)len;
+  return ++H.inputs;
+}
+void hermes_mb_core_route_media(mb_core_media_fn take) {
+  (void)take;
+  H.media++;
+}
+
+/* ── the app and the platform's own reports ── */
+
+static int app_heard, app_fatal;
+static void app_said(const char *json, size_t len, const uint8_t *bytes, size_t blen, void *ctx) {
+  (void)bytes, (void)blen;
+  CHECK(ctx == (void *)&app_heard, "the app's own context handed back");
+  app_heard++;
+  if (len >= 8 && memcmp(json, "{\"fatal\"", 8) == 0) app_fatal++;
+}
+
+static int base_boot_ready, base_other, base_detail_asked;
+static int64_t base_tell(const void *what, int64_t what_len, const void *a, int64_t a_len, const void *b, int64_t b_len,
+                         int64_t n, int64_t m) {
+  (void)a, (void)a_len, (void)b, (void)b_len, (void)n, (void)m;
+  if (dual_is(what, what_len, "boot_ready")) base_boot_ready++;
+  else base_other++;
+  return 7;
+}
+static char *base_detail(const void *what, int64_t what_len) {
+  (void)what, (void)what_len;
+  base_detail_asked++;
+  return strdup("{\"crash\":1}");
+}
+
+static int64_t say(const char *what, int64_t n) {
+  return stillfail_host_dual_tell(what, (int64_t)strlen(what), "", 0, "", 0, n, 0);
+}
+
+static char *detail(const char *what) { return stillfail_host_dual_detail(what, (int64_t)strlen(what)); }
+
+/* ── processes ── */
+
+static int64_t g_now;
+static int64_t test_clock(void) { return g_now; }
+
+/* A new process: nothing chosen, the cores and the runtime as new, the test's clock at 0, the app in front. */
+static void new_process(void) {
+  core_mode_rt_reset();
+  core_mode_rt_test_clock(test_clock);
+  memset(&P, 0, sizeof P);
+  memset(&H, 0, sizeof H);
+  mt_entered = pion_attached = 0;
+  g_dual_pion_ready = 0;
+  dual_set_app(NULL, NULL);
+  app_heard = app_fatal = 0;
+  base_boot_ready = base_other = base_detail_asked = 0;
+  g_now = 0;
+  g_front = 1;
+}
+
+/* What the app does as it starts (`stillfail_host_glue.c`): the engine chosen and readied, the core started. */
+static void app_starts(void) {
+  stillfail_host_dual_pion_ready();
+  stillfail_host_dual_core_start(g_dir, "https://app.still.fail", 1, app_said, &app_heard);
+}
+
+static core_mode_state kept(void) {
+  core_mode_state s;
+  CHECK(core_mode_load(g_dir, &s) >= 0, "the switch's file read");
+  return s;
+}
+
+static void test_build_of(void) {
+  char out[CORE_MODE_VER_MAX];
+  CHECK(stillfail_host_dual_build_of(" 8123\n", 6, out, sizeof out) && strcmp(out, "8123") == 0, "trimmed: %s", out);
+  CHECK(stillfail_host_dual_build_of("0.1.5-beta_2", 12, out, sizeof out) && strcmp(out, "0.1.5-beta_2") == 0, "a name");
+  CHECK(!stillfail_host_dual_build_of("81 23", 5, out, sizeof out) && out[0] == '\0', "a space inside: none");
+  CHECK(!stillfail_host_dual_build_of("../x", 4, out, sizeof out), "a path: none");
+  CHECK(!stillfail_host_dual_build_of("\n\t ", 3, out, sizeof out), "blank: none");
+  CHECK(!stillfail_host_dual_build_of(NULL, 0, out, sizeof out), "nothing: none");
+  char longer[CORE_MODE_VER_MAX + 4];
+  memset(longer, '7', sizeof longer);
+  CHECK(!stillfail_host_dual_build_of(longer, sizeof longer, out, sizeof out), "too long: none");
+  /* (within its bytes alone: no NUL after them) */
+  static const char text[] = "42x";
+  CHECK(stillfail_host_dual_build_of(text, 2, out, sizeof out) && strcmp(out, "42") == 0, "within n: %s", out);
+  test_unsetenv("MBUI_BUILD");
+  char *b = dual_build_or("bad build", 9);
+  CHECK(b && strcmp(b, "0") == 0, "none read, no MBUI_BUILD: 0 (%s)", b ? b : "(null)");
+  free(b);
+  test_setenv("MBUI_BUILD", "777");
+  b = dual_build_or(NULL, 0);
+  CHECK(b && strcmp(b, "777") == 0, "MBUI_BUILD: %s", b ? b : "(null)");
+  free(b);
+  b = dual_build_or("8123", 4);
+  CHECK(b && strcmp(b, "8123") == 0, "the platform's first: %s", b ? b : "(null)");
+  free(b);
+  test_unsetenv("MBUI_BUILD");
+}
+
+static void test_default_hermes(void) {
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS, "the default: Hermes");
+  CHECK(mt_entered == 0 && pion_attached == 0, "Pion never entered over Hermes: %d %d", mt_entered, pion_attached);
+  CHECK(H.starts == 1 && P.starts == 0 && H.said == app_said && H.ctx == (void *)&app_heard, "Hermes started for the app");
+  stillfail_host_dual_core_send("{}", 2, NULL, 0);
+  CHECK(H.sends == 1 && P.sends == 0, "sent to Hermes");
+  CHECK(stillfail_host_dual_screen_ack(1, 2) == 1 && stillfail_host_dual_screen_ack_wait(1, 2, 3) == 1 &&
+            stillfail_host_dual_screen_input(1, (const uint8_t *)"{}", 2) == 1 && P.acks + P.acks_wait + P.inputs == 0,
+        "screen calls to Hermes");
+  stillfail_host_dual_route_media(NULL);
+  CHECK(H.media == 1 && P.media == 0, "media routed to Hermes");
+  CHECK(say("core_mode_supported", 0) == 1, "the switch is there");
+  CHECK(say("core_mode_status", 0) == CORE_MODE_SUPPORTED, "off, Hermes: %lld", (long long)say("core_mode_status", 0));
+  CHECK(say("boot_ready", 0) == 7 && base_boot_ready == 1, "boot_ready handed on to the platform's (the updater's)");
+  CHECK(say("hang", 0) == 7 && base_other == 1, "what the switch does not take: the platform's");
+  char *d = detail("crash_detail");
+  CHECK(d && strcmp(d, "{\"crash\":1}") == 0 && base_detail_asked == 1, "the platform's detail");
+  free(d);
+  CHECK(detail("core_mode_fallback") == NULL, "no fallback");
+  stillfail_host_dual_core_stop();
+  CHECK(H.stops == 1 && P.stops == 0, "Hermes stopped");
+  CHECK(kept().pending == 0, "nothing pending over Hermes");
+}
+
+static void test_switch_on_healthy(void) {
+  new_process();
+  CHECK(core_mode_rt_choose(g_dir, "100", 1, NULL) == CORE_ENGINE_TS, "Hermes until turned on");
+  CHECK(say("core_mode_set", 1) == 1, "turned on");
+  CHECK(kept().want == CORE_WANT_PION, "kept: want=pion");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ON), "on from the next start");
+
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "the next process: Pion");
+  CHECK(mt_entered == 1 && pion_attached == 1, "MT mode and the driver: %d %d", mt_entered, pion_attached);
+  stillfail_host_dual_pion_ready();
+  CHECK(mt_entered == 1 && pion_attached == 1, "...once");
+  CHECK(P.starts == 1 && H.starts == 0 && P.said == dual_pion_said, "the Pion core started, its words watched");
+  CHECK(kept().pending == 1, "pending until healthy");
+  static const char ok[] = "{\"id\":1,\"ok\":{}}";
+  P.said(ok, sizeof ok - 1, NULL, 0, P.ctx);
+  CHECK(app_heard == 1, "the app hears its core");
+  stillfail_host_dual_core_send("{}", 2, NULL, 0);
+  CHECK(P.sends == 1 && H.sends == 0, "sent to Pion");
+  CHECK(stillfail_host_dual_screen_ack(1, 2) == 1 && stillfail_host_dual_screen_ack_wait(1, 2, 3) == 1 &&
+            stillfail_host_dual_screen_input(1, (const uint8_t *)"{}", 2) == 1 && H.acks + H.acks_wait + H.inputs == 0,
+        "screen calls to Pion");
+  stillfail_host_dual_route_media(NULL);
+  CHECK(P.media == 1 && H.media == 0, "media routed to Pion");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_ON), "running Pion");
+  g_now = 2000;
+  CHECK(say("boot_ready", 0) == 7 && base_boot_ready == 1, "boot_ready heard and handed on");
+  CHECK(core_mode_rt_tick(11999) == 12000, "healthy 10 s after boot_ready");
+  CHECK(kept().pending == 1, "not yet");
+  CHECK(core_mode_rt_tick(12000) == -1 && kept().pending == 0 && kept().fallback_ver[0] == '\0', "healthy: kept");
+  /* (a fatal after health falls back no more) */
+  static const char fatal[] = "{\"fatal\":\"later\"}";
+  P.said(fatal, sizeof fatal - 1, NULL, 0, P.ctx);
+  CHECK(app_fatal == 1 && kept().fallback_reason == CORE_REASON_NONE, "fatal after health: the app's to restart");
+  stillfail_host_dual_core_stop();
+  CHECK(P.stops == 1 && H.stops == 0, "Pion stopped");
+}
+
+static void test_crash_falls_back(void) {
+  /* (the last process: Pion, pending, died before healthy) */
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && kept().pending == 1, "Pion, pending");
+
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && H.starts == 1 && P.starts == 0 && mt_entered == 0, "a crash: Hermes");
+  core_mode_state s = kept();
+  CHECK(s.fallback_reason == CORE_REASON_CRASH && strcmp(s.fallback_ver, "100") == 0 && s.want == CORE_WANT_TS,
+        "kept: crash, build 100, the switch shown off");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK | CORE_MODE_NOTICE), "to be told");
+  char *d = detail("core_mode_fallback");
+  CHECK(d && strcmp(d, "{\"reason\":\"crash\",\"build\":\"100\"}") == 0, "its reason and build: %s", d ? d : "(null)");
+  free(d);
+  CHECK(say("core_mode_notice_seen", 0) == 1, "told");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK), "told once");
+
+  /* another build tries again; turned on again here, this build tries again too */
+  new_process();
+  g_build = "101";
+  CHECK(say("core_mode_set", 1) == 1, "turned on again");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "tried again");
+  stillfail_host_dual_core_stop();
+  CHECK(kept().pending == 0, "a clean stop: no crash");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "a clean stop then a start: Pion still");
+  stillfail_host_dual_core_stop();
+}
+
+static void test_fatal_and_hang(void) {
+  /* fatal as it starts */
+  new_process();
+  P.fatal_at_start = 1;
+  app_starts();
+  CHECK(app_fatal == 1, "the app hears its fatal");
+  CHECK(kept().fallback_reason == CORE_REASON_FATAL, "fatal: fallen back");
+  CHECK(say("core_mode_status", 0) == (CORE_MODE_SUPPORTED | CORE_MODE_ACTIVE_PION | CORE_MODE_FELL_BACK),
+        "runs on till restarted, nothing said yet");
+  stillfail_host_dual_core_stop();
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS, "Hermes next");
+  CHECK(say("core_mode_set", 1) == 1, "turned on again");
+
+  /* no boot_ready within 8 s in front: a hang; the time behind not counted */
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "Pion");
+  g_front = 0;
+  CHECK(core_mode_rt_tick(0) == CORE_MODE_BEHIND_LOOK_MS, "behind: looked at again later");
+  CHECK(core_mode_rt_tick(60000) > 60000 && kept().fallback_reason == CORE_REASON_NONE, "a minute behind: no hang");
+  g_front = 1;
+  core_mode_rt_tick(60000);
+  core_mode_rt_tick(64000);
+  CHECK(kept().fallback_reason == CORE_REASON_NONE, "4 s in front: not yet");
+  CHECK(core_mode_rt_tick(68000) == -1 && kept().fallback_reason == CORE_REASON_HANG, "8 s in front: a hang");
+  stillfail_host_dual_core_stop();
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS, "Hermes next");
+}
+
+static void test_runtime_override(void) {
+  test_setenv("STILLFAIL_CORE_RUNTIME", "pion");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION && mt_entered == 1 && P.starts == 1, "STILLFAIL_CORE_RUNTIME=pion");
+  int st = (int)say("core_mode_status", 0);
+  CHECK((st & CORE_MODE_FORCED) && (st & CORE_MODE_ACTIVE_PION), "forced: %d", st);
+  /* (its fatal is no fallback: nothing of it is kept) */
+  static const char fatal[] = "{\"fatal\":\"x\"}";
+  P.said(fatal, sizeof fatal - 1, NULL, 0, P.ctx);
+  core_mode_state s = kept();
+  CHECK(s.fallback_reason == CORE_REASON_HANG, "what was kept untouched: %s", core_mode_reason_name(s.fallback_reason));
+  /* the switch still keeps the next start's choice (its place found as it is asked) */
+  CHECK(say("core_mode_set", 1) == 1 && kept().want == CORE_WANT_PION && kept().fallback_ver[0] == '\0', "kept");
+  stillfail_host_dual_core_stop();
+  test_setenv("STILLFAIL_CORE_RUNTIME", "ts");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_TS && mt_entered == 0 && H.starts == 1, "STILLFAIL_CORE_RUNTIME=ts");
+  stillfail_host_dual_core_stop();
+  test_unsetenv("STILLFAIL_CORE_RUNTIME");
+  new_process();
+  app_starts();
+  CHECK(core_mode_rt_engine() == CORE_ENGINE_PION, "unset: the switch's");
+  stillfail_host_dual_core_stop();
+}
+
+int main(void) {
+#ifdef _WIN32
+  char tmp[MAX_PATH];
+  DWORD tn = GetTempPathA(sizeof tmp, tmp);
+  snprintf(g_dir, sizeof g_dir, "%sstillfail-dual-test-%lu", tn > 0 ? tmp : ".\\", (unsigned long)GetCurrentProcessId());
+#else
+  const char *tmp = getenv("TMPDIR");
+  snprintf(g_dir, sizeof g_dir, "%s/stillfail-dual-test-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid());
+#endif
+  test_mkdir(g_dir);
+  test_unsetenv("STILLFAIL_CORE_RUNTIME");
+  stillfail_host_dual_set_base(base_tell, base_detail);
+  test_build_of();
+  test_default_hermes();
+  test_switch_on_healthy();
+  test_crash_falls_back();
+  test_fatal_and_hang();
+  test_runtime_override();
+  core_mode_rt_reset();
+  char path[600];
+  snprintf(path, sizeof path, "%s/%s", g_dir, CORE_MODE_FILE);
+  remove(path);
+#ifdef _WIN32
+  _rmdir(g_dir);
+#else
+  rmdir(g_dir);
+#endif
+  if (bad) {
+    fprintf(stderr, "stillfail_host_dual_test: %d failed\n", bad);
+    return 1;
+  }
+  printf("stillfail_host_dual_test: all cases passed\n");
+  return 0;
+}

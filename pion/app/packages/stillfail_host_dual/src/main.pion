@@ -1,9 +1,10 @@
-// Pure-Pion + Invar Android still.fail carrying both cores (`STILLFAIL_CORE=dual`): `stillfail_host`'s startup, its
-// native host compiled with `-DSTILLFAIL_CORE_DUAL` (`pion.toml`), which runs the Pion core or the Hermes one as this
-// process chose (`stillfail_host_android.c`, `pion/app/native/core_mode_switch.h`).
+// Pure-Pion + Invar still.fail carrying both cores (`STILLFAIL_CORE=dual`), on every native platform:
+// `stillfail_host`'s startup, its native host compiled with `-DSTILLFAIL_CORE_DUAL` (`pion.toml`), which runs the
+// Pion core or the Hermes one as this process chose (`stillfail_host_android.c` on Android, `stillfail_host_dual.c`
+// elsewhere, `pion/app/native/core_mode_switch.h`).
 //
 // Startup sequence (as `stillfail_host`'s):
-//   1. `host::install()` installs `invar/packages/host` (Android).
+//   1. `host::install()` installs `invar/packages/host`.
 //   2. `sf_assets_native` + `sfapp_assets_native` register embedded icons & fonts.
 //   3. `pion_stillfail_host_attach()` binds `pion/app/packages/core` to the chosen core (MT mode only over Pion's),
 //      marks `stillfail`'s `core_linked() == 1`, and wires the reports, the core's switch and routed media/acks.

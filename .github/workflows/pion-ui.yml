@@ -247,6 +247,15 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
               pion/app/native/core_mode_switch_test.c -lpthread -o "$RUNNER_TEMP/core_mode_switch_test"
             "$RUNNER_TEMP/core_mode_switch_test"
+            # STILLFAIL_CORE=dual on macOS, iOS, Linux and Windows: the one choice of core and every call to it over
+            # stand-in cores (stillfail_host_dual.c), and the glue and dispatch as Linux compiles them
+            cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_dual_test"
+            "$RUNNER_TEMP/stillfail_host_dual_test"
+            for f in stillfail_host_glue stillfail_host_dual; do
+              cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -Iclient/hermes-host \
+                -Ipion/app/native -Ipion/app/packages/core/native "pion/app/packages/stillfail_host/native/$f.c"
+            done
             # the Pion core's place on Windows, win_core.c's for every variant (pure logic)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_host_win_dir_test.c -o "$RUNNER_TEMP/stillfail_host_win_dir_test"
             "$RUNNER_TEMP/stillfail_host_win_dir_test"
@@ -2171,6 +2180,17 @@ jobs:
           STILLFAIL_UI_LIB="$RUNNER_TEMP/libstillfail_ui_ts_linux.a" \
             sh pion/app/scripts/link-stillfail-ts.sh linux "$RUNNER_TEMP/ui-ts-link/stillfail" "$RUNNER_TEMP/ui-ts-link/core_api_stub.o"
           echo "Phase STILLFAIL_UI=pion Linux link: $(( $(date +%s) - TL0 ))s"
+          # STILLFAIL_CORE=dual: the UI with the Pion core (stillfail_host_dual's library), linked as linux.sh links it
+          # beside a stand-in for the Hermes core built -DSTILLFAIL_CORE_DUAL (hermes_mb_core_*) and the shell's stub:
+          # no symbol left unresolved, both cores and the switch in the program.
+          TD0="$(date +%s)"
+          mkdir -p "$RUNNER_TEMP/ui-dual-link"
+          cc -O2 -c pion/app/packages/stillfail_host/native/hermes_core_stub_test.c -o "$RUNNER_TEMP/ui-dual-link/hermes_core_stub.o"
+          STILLFAIL_CORE=dual STILLFAIL_UI_WORK="$RUNNER_TEMP/ui-dual-link" \
+            sh pion/app/scripts/link-stillfail.sh linux "$RUNNER_TEMP/ui-dual-link/stillfail" "$RUNNER_TEMP/ui-dual-link/hermes_core_stub.o" \
+            -L"$RUNNER_TEMP" -lstillfail_shell
+          sh pion/app/scripts/check-dual-symbols.sh "$RUNNER_TEMP/ui-dual-link/stillfail" nm
+          echo "Phase STILLFAIL_CORE=dual Linux staticlib and link: $(( $(date +%s) - TD0 ))s"
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"
@@ -2516,6 +2536,25 @@ jobs:
             # the host glue as Windows compiles it, the Pion core's place among it, at -Wall -Wextra -Werror
             clang -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
               -c pion/app/packages/stillfail_host/native/stillfail_host_glue.c -o "$RUNNER_TEMP/stillfail_host_glue.obj"
+            # STILLFAIL_CORE=dual on Windows: the switch's watchdog on Windows' own lock, condition and thread, the
+            # dual host's dispatch over stand-in cores, and the C the app carrying both compiles (its glue, its
+            # dispatch, win_core.c under hermes_mb_core_*) at -Wall -Wextra -Werror
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+              pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test.exe"
+            "$RUNNER_TEMP/core_mode_switch_test.exe"
+            clang -std=c11 -O2 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Ipion/app/native \
+              pion/app/packages/stillfail_host/native/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            "$RUNNER_TEMP/stillfail_host_dual_test.exe"
+            for f in stillfail_host_glue stillfail_host_dual; do
+              clang -O2 -Wall -Wextra -Werror -DPION_CORE_IN_PION_APP -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS \
+                -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native \
+                -c "pion/app/packages/stillfail_host/native/$f.c" -o "$RUNNER_TEMP/${f}_dual.obj"
+            done
+            clang -O2 -DSTILLFAIL_CORE_DUAL -D_CRT_SECURE_NO_WARNINGS -Iclient/hermes-host -Iclient/hermes-host/engine -Ipion/app/native \
+              -c client/hermes-host/win_core.c -o "$RUNNER_TEMP/win_core_dual.obj"
+            llvm-nm -g --defined-only "$RUNNER_TEMP/win_core_dual.obj" > "$RUNNER_TEMP/win_core_dual.syms"
+            grep -q ' hermes_mb_core_start$' "$RUNNER_TEMP/win_core_dual.syms"
+            if grep -q ' mb_core_start$' "$RUNNER_TEMP/win_core_dual.syms"; then echo "win_core.c -DSTILLFAIL_CORE_DUAL defines mb_core_start" >&2; exit 1; fi
           ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
           PID_NATIVE_TESTS=$!
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4

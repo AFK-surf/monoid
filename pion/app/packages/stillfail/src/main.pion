@@ -387,7 +387,7 @@ fn main() -> Unit {
     // built in still.fail's desktop app's place: the station that app ran here carried on (sfbase local_station.mbt)
     sfbase::local_station_carry_on()
   }
-  // which of its two cores an app carrying both runs, and its fallback told (core_mode.pion: Android's dual);
+  // which of its two cores an app carrying both runs, and its fallback told (core_mode.pion: STILLFAIL_CORE=dual);
   // installed before `reports_start()` so `active_core_kind()` resolves dual-core fallback truthfully on frame 0
   core_mode_start()
   // crash reports and the bar's timing, where the host has them (reports.mbt: Android)

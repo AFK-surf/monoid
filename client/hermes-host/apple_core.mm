@@ -45,6 +45,23 @@
 #include <hermes/hermes.h>
 #include <jsi/jsi.h>
 
+#ifdef STILLFAIL_CORE_DUAL
+// Built for an app carrying both cores (`STILLFAIL_CORE=dual`, pion/app/packages/stillfail_host_dual), beside the Pion
+// core in one program: this core answers core_api.h (and iOS's silent push: start_alone, stop_alone, ask, pushed) under
+// names of its own, as android_core.c does, named so before the header declares them so every call here takes them
+// too (stop_at_exit's mb_core_stop stops this core, never the Pion one). The app's host chooses which runs a process.
+#define mb_core_start hermes_mb_core_start
+#define mb_core_send hermes_mb_core_send
+#define mb_core_stop hermes_mb_core_stop
+#define mb_core_screen_ack hermes_mb_core_screen_ack
+#define mb_core_screen_ack_wait hermes_mb_core_screen_ack_wait
+#define mb_core_screen_input hermes_mb_core_screen_input
+#define mb_core_route_media hermes_mb_core_route_media
+#define mb_core_start_alone hermes_mb_core_start_alone
+#define mb_core_stop_alone hermes_mb_core_stop_alone
+#define mb_core_ask hermes_mb_core_ask
+#define mb_core_pushed hermes_mb_core_pushed
+#endif
 #include "core_api.h"
 #include "listen_api.h"
 #include "electron_sealed.h"

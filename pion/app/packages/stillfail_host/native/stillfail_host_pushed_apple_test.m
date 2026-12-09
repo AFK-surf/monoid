@@ -15,12 +15,50 @@
 // - an id read within the bytes the core handed alone (a buffer with no NUL after it: ASan reads past none);
 // - a push's core that said `fatal` after it started: the next push stops it, starts one anew and brings;
 // - a push begun after the last one ended but before that one's stop ran: the stop sees it counted, the core stays.
+// Built `-DSTILLFAIL_CORE_DUAL` too (an app carrying both cores, over the real `core_mode_switch.c` in a directory of
+// its own), every case above runs over the Pion core the switch chose, and then:
+// - a push's core that answered, the app behind: `pending` cleared, no fallback; the app's start keeps it again;
+// - a push's core that said `fatal`: this build falls back to Hermes;
+// - a process that runs Hermes: the push is apple_core.mm's (`hermes_mb_core_pushed`), Pion's never started or entered.
 // cc -Wall -Wextra -Werror -fobjc-arc -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC \
-//   stillfail_host_pushed_apple_test.m -framework Foundation [-fsanitize=address,undefined | -fsanitize=thread]
+//   [-DSTILLFAIL_CORE_DUAL -I../../../native] stillfail_host_pushed_apple_test.m -framework Foundation \
+//   [-fsanitize=address,undefined | -fsanitize=thread]
 #include "stillfail_host_pushed_apple.m"
 
 #include <stdio.h>
 #include <sys/stat.h>
+
+#ifdef STILLFAIL_CORE_DUAL
+#include "core_mode_switch.c"
+
+// ── the app's switch: the real one, its directory the test's own ──
+
+static char mode_dir[256];
+static int pion_readies, hermes_pushes;
+core_engine stillfail_host_dual_engine(void) { return core_mode_rt_choose(mode_dir, "100", 0, NULL); }
+void stillfail_host_dual_pion_ready(void) { pion_readies++; }
+void hermes_mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
+                           void (^finish)(BOOL)) {
+  (void)workspace, (void)station, (void)session, (void)seq, (void)away;
+  hermes_pushes++;
+  finish(YES);
+}
+
+static core_mode_state mode_kept(void) {
+  core_mode_state st;
+  core_mode_load(mode_dir, &st);
+  return st;
+}
+
+// A new process whose switch is on (`want=pion`), nothing pending: it runs the Pion core.
+static void mode_fresh(core_want want) {
+  core_mode_rt_reset();
+  core_mode_state st;
+  core_mode_state_default(&st);
+  st.want = want;
+  core_mode_store(mode_dir, &st);
+}
+#endif
 
 static int bad;
 #define CHECK(c, ...)                                         \
@@ -156,6 +194,12 @@ int main(void) {
   @autoreleasepool {
     snprintf(data_dir, sizeof data_dir, "/tmp/stillfail_pushed_test.%d", getpid());
     mkdir(data_dir, 0700);
+#ifdef STILLFAIL_CORE_DUAL
+    snprintf(mode_dir, sizeof mode_dir, "/tmp/stillfail_pushed_mode.%d", getpid());
+    mkdir(mode_dir, 0700);
+    mode_fresh(CORE_WANT_PION);
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && mode_kept().pending == 1, "the switch on: Pion, pending");
+#endif
     char kept[300];
     snprintf(kept, sizeof kept, "%s/accounts", data_dir);
 
@@ -292,6 +336,55 @@ int main(void) {
     pushed_bring_end();
     CHECK(!core_up && core_stops == 1, "stopped after B");
 
+#ifdef STILLFAIL_CORE_DUAL
+    CHECK(pion_readies > 0 && hermes_pushes == 0, "every push over the Pion core: %d %d", pion_readies, hermes_pushes);
+
+    // a push's core that answered, the app behind: pending cleared, nothing fallen back
+    reset();
+    mode_fresh(CORE_WANT_PION);
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION && mode_kept().pending == 1, "a new process: Pion, pending");
+    finished = 0;
+    mb_core_pushed(@"ws", @"st", @"d1", @"1", -1, ^(BOOL x) { finished++, brought = x; });
+    run_until(^BOOL { return finished > 0; });
+    CHECK(finished == 1 && brought, "brought over the Pion core");
+    CHECK(mode_kept().pending == 0 && mode_kept().fallback_ver[0] == '\0',
+          "a push's answer: pending cleared, no fallback");
+    CHECK(core_mode_rt_status() & CORE_MODE_ACTIVE_PION, "this process runs Pion");
+    // ...the app's start after it: pending kept again, its own 8 s counted
+    stillfail_host_ios_core_start(data_dir, "https://app.still.fail", 0, app_said, NULL);
+    CHECK(core_up && mode_kept().pending == 1, "the app's start: pending again (%d)", mode_kept().pending);
+    stillfail_host_ios_core_stop();
+    CHECK(mode_kept().pending == 0, "a clean stop clears it");
+
+    // a push's core that said `fatal`: this build falls back to Hermes from the next start
+    reset();
+    mode_fresh(CORE_WANT_PION);
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_PION, "Pion again");
+    core_quiet = 1;
+    finished = 0;
+    mb_core_pushed(@"ws", @"st", @"d2", @"1", -1, ^(BOOL x) { (void)x, finished++; });
+    static const char late[] = "{\"fatal\":\"boom\"}";
+    core_say(late, sizeof late - 1, NULL, 0, core_ctx);
+    run_until(^BOOL { return finished > 0; });
+    CHECK(mode_kept().fallback_reason == CORE_REASON_FATAL && strcmp(mode_kept().fallback_ver, "100") == 0,
+          "fatal: fallen back (%s)", core_mode_reason_name(mode_kept().fallback_reason));
+    core_mode_rt_reset();
+    CHECK(stillfail_host_dual_engine() == CORE_ENGINE_TS, "the next start: Hermes");
+
+    // a process that runs Hermes: the push is apple_core.mm's, the Pion core never started or entered
+    reset();
+    mode_fresh(CORE_WANT_DEFAULT);
+    int readies = pion_readies;
+    finished = 0;
+    mb_core_pushed(@"ws", @"st", @"d3", @"1", 10, ^(BOOL x) { finished++, brought = x; });
+    CHECK(finished == 1 && brought && hermes_pushes == 1, "Hermes's push: %d %d", finished, hermes_pushes);
+    CHECK(core_starts == 0 && pion_readies == readies, "no Pion core started, no MT mode: %d", core_starts);
+    core_mode_rt_reset();
+    char mode_file[300];
+    snprintf(mode_file, sizeof mode_file, "%s/%s", mode_dir, CORE_MODE_FILE);
+    unlink(mode_file);
+    rmdir(mode_dir);
+#endif
     unlink(kept);
     rmdir(data_dir);
   }
