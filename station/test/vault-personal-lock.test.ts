@@ -1274,6 +1274,8 @@ test("chosen() breaks vault/box ties only by cryptographic supersede and stays f
 
   // 4. Three-root competition `[stale, forgedOnStale, active]` (and other orders where `stale` or `active` leads):
   //    advancing along strict supersede edges from `matched[0]` must pick `active` and NEVER jump to unrelated `forgedOnStale`.
+  //    (Note: when an unrelated forged/old root is already at `matched[0]` with no supersede edge out of it, `main`'s
+  //    existing storage-order fallback keeps `matched[0]`.)
   const forged3Log = ed(), forged3AttackerBase = ed(), forged3AttackerSigner = ed();
   const f3g0: Omit<Entry, "sig"> = {
     v: 1, ws: "person:alice", seq: 0, prev: null, at: 9999, kind: "genesis",
@@ -1347,4 +1349,93 @@ test("chosen() breaks vault/box ties only by cryptographic supersede and stays f
   const lockAfterRevoke = personalVaultLock({}, WS, sources([curChain, oldChain], { alice: "alice@x.com" }), held([d1Vault], []));
   assert.equal(lockAfterRevoke.persons.get("alice"), curChain.genesis, "revoking D2 on curChain must not silently roll back to oldChain");
   assert.equal(lockAfterRevoke.devices.has(d2Base.hex), false, "revoked compromised device D2 must not be re-admitted");
+
+  // 6. Multi-hop revocation non-rollback (`curChain` [revokes D2] -> `hopB` [no D2, supersedes curChain]
+  //    -> `hopC` [has D2 active, supersedes hopB]): accumulating removedLogKeys along the path must block `hopC`
+  //    so `D2` is never resurrected.
+  const bLog = ed(), bBase = ed(), bSigner = ed(), bBox = newBoxPair();
+  const hb0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 3000, kind: "genesis",
+    body: { sub: "alice", device: { key: bLog.id, id: bBase.hex, label: "b-dev", sign_key: bSigner.id } },
+  };
+  const hbs0 = { ...hb0, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hb0 as Entry))) } } as Entry;
+  const hb1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(hbs0), at: 3100, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-b", sign_key: d1Signer.id },
+  };
+  const hbs1 = { ...hb1, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hb1 as Entry))) } } as Entry;
+  const hb2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(hbs1), at: 3200, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-b-signed", sign_key: d1Signer.id },
+  };
+  const hbs2 = { ...hb2, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(hb2 as Entry))) } } as Entry;
+  const hopB: Person = {
+    sub: "alice", log: bLog, base: bBase, signer: bSigner, box: bBox,
+    chain: [hbs0, hbs1, hbs2], genesis: entryHash(hbs0),
+    cert: (boxAt = 3000): BoxCert => signed({ v: 1 as const, ws: WS, device: bBase.hex, box: bBox.pub, at: boxAt }, TAG.box, bSigner),
+  };
+
+  const cLog = ed(), cBase = ed(), cSigner = ed(), cBox = newBoxPair();
+  const hc0: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 0, prev: null, at: 4000, kind: "genesis",
+    body: { sub: "alice", device: { key: cLog.id, id: cBase.hex, label: "c-dev", sign_key: cSigner.id } },
+  };
+  const hcs0 = { ...hc0, sig: { key: cLog.id, alg: "Ed25519" as const, sig: cLog.sign(lockBytes(entryHash(hc0 as Entry))) } } as Entry;
+  const hc1: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(hcs0), at: 4100, kind: "device",
+    body: { key: bLog.id, id: bBase.hex, label: "b-on-c", sign_key: bSigner.id },
+  };
+  const hcs1 = { ...hc1, sig: { key: cLog.id, alg: "Ed25519" as const, sig: cLog.sign(lockBytes(entryHash(hc1 as Entry))) } } as Entry;
+  const hc2: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(hcs1), at: 4200, kind: "device",
+    body: { key: d1Log.id, id: d1Base.hex, label: "d1-on-c", sign_key: d1Signer.id },
+  };
+  const hcs2 = { ...hc2, sig: { key: bLog.id, alg: "Ed25519" as const, sig: bLog.sign(lockBytes(entryHash(hc2 as Entry))) } } as Entry;
+  const hc3: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 3, prev: entryHash(hcs2), at: 4300, kind: "device",
+    body: { key: d2Log.id, id: d2Base.hex, label: "d2-resurrected", sign_key: d2Signer.id },
+  };
+  const hcs3 = { ...hc3, sig: { key: d1Log.id, alg: "Ed25519" as const, sig: d1Log.sign(lockBytes(entryHash(hc3 as Entry))) } } as Entry;
+  const hopC: Person = {
+    sub: "alice", log: cLog, base: cBase, signer: cSigner, box: cBox,
+    chain: [hcs0, hcs1, hcs2, hcs3], genesis: entryHash(hcs0),
+    cert: (boxAt = 4000): BoxCert => signed({ v: 1 as const, ws: WS, device: cBase.hex, box: cBox.pub, at: boxAt }, TAG.box, cSigner),
+  };
+  const lockMultiHop = personalVaultLock({}, WS, sources([curChain, hopB, hopC], { alice: "alice@x.com" }), held([d1Vault], []));
+  assert.equal(lockMultiHop.persons.get("alice"), hopB.genesis, "multi-hop supersede must stop at hopB and reject hopC that resurrects D2");
+  assert.equal(lockMultiHop.devices.has(d2Base.hex), false, "D2 revoked on curChain must not be resurrected via hopB -> hopC");
+
+  // 7. Incomparable strict successors: `branch1` and `branch2` both strictly supersede `stale`, and neither
+  //    supersedes the other. Both `[stale, branch1, branch2]` and `[stale, branch2, branch1]` must stay fail-closed on `stale`.
+  const makeBranch = (label: string, at: number): Person => {
+    const bL = ed(), bB = ed(), bS = ed(), bBx = newBoxPair();
+    const g0: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at, kind: "genesis",
+      body: { sub: "alice", device: { key: bL.id, id: bB.hex, label, sign_key: bS.id } },
+    };
+    const s0 = { ...g0, sig: { key: bL.id, alg: "Ed25519" as const, sig: bL.sign(lockBytes(entryHash(g0 as Entry))) } } as Entry;
+    const g1: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 1, prev: entryHash(s0), at: at + 100, kind: "device",
+      body: { key: stale.log.id, id: stale.base.hex, label: "stale-on-" + label, sign_key: stale.signer.id },
+    };
+    const s1 = { ...g1, sig: { key: bL.id, alg: "Ed25519" as const, sig: bL.sign(lockBytes(entryHash(g1 as Entry))) } } as Entry;
+    const g2: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 2, prev: entryHash(s1), at: at + 200, kind: "device",
+      body: { key: stale.log.id, id: stale.base.hex, label: "stale-signed-" + label, sign_key: stale.signer.id },
+    };
+    const s2 = { ...g2, sig: { key: stale.log.id, alg: "Ed25519" as const, sig: stale.log.sign(lockBytes(entryHash(g2 as Entry))) } } as Entry;
+    return {
+      sub: "alice", log: bL, base: bB, signer: bS, box: bBx,
+      chain: [s0, s1, s2], genesis: entryHash(s0),
+      cert: (boxAt = at): BoxCert => signed({ v: 1 as const, ws: WS, device: bB.hex, box: bBx.pub, at: boxAt }, TAG.box, bS),
+    };
+  };
+  const branch1 = makeBranch("branch1", 2500);
+  const branch2 = makeBranch("branch2", 2600);
+  for (const order of [[stale, branch1, branch2], [stale, branch2, branch1]]) {
+    const lockFork = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lockFork.persons.get("alice"), stale.genesis, "incomparable strict successors must fail-closed on cur regardless of order");
+    assert.equal(lockFork.devices.has(branch1.base.hex), false);
+    assert.equal(lockFork.devices.has(branch2.base.hex), false);
+  }
 });

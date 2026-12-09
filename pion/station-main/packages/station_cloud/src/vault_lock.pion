@@ -580,20 +580,72 @@ fn pick_matched_person_log(matched : Array[FoldedPerson]) -> FoldedPerson {
     return cur
   }
   let visited : Array[String] = [cur.genesis]
+  let accumulated_removed : Array[String] = []
+  let mut ri = 0
+  while ri < cur.removed_log_keys.length() {
+    if !accumulated_removed.contains(cur.removed_log_keys[ri]) {
+      accumulated_removed.push(cur.removed_log_keys[ri])
+    }
+    ri = ri + 1
+  }
   while true {
-    let mut found : Option[FoldedPerson] = None
+    let nexts : Array[FoldedPerson] = []
     let mut i = 0
     while i < matched.length() {
       let cand = matched[i]
       if !visited.contains(cand.genesis) && person_supersedes(cand, cur) && !person_supersedes(cur, cand) {
-        found = Some(cand)
-        break
+        let mut resurrects = false
+        let mut ar = 0
+        while ar < accumulated_removed.length() {
+          if cand.active_log_keys.contains(accumulated_removed[ar]) {
+            resurrects = true
+            break
+          }
+          ar = ar + 1
+        }
+        if !resurrects {
+          nexts.push(cand)
+        }
       }
       i = i + 1
     }
-    match found {
+    if nexts.length() == 0 {
+      break
+    }
+    let chosen_next : Option[FoldedPerson] = if nexts.length() == 1 {
+      Some(nexts[0])
+    } else {
+      let dominators : Array[FoldedPerson] = []
+      let mut ui = 0
+      while ui < nexts.length() {
+        let u = nexts[ui]
+        let mut dom_all = true
+        let mut vi = 0
+        while vi < nexts.length() {
+          let v = nexts[vi]
+          if v.genesis != u.genesis && !(person_supersedes(u, v) && !person_supersedes(v, u)) {
+            dom_all = false
+            break
+          }
+          vi = vi + 1
+        }
+        if dom_all {
+          dominators.push(u)
+        }
+        ui = ui + 1
+      }
+      if dominators.length() == 1 { Some(dominators[0]) } else { None }
+    }
+    match chosen_next {
       Some(next) => {
         visited.push(next.genesis)
+        let mut nr = 0
+        while nr < next.removed_log_keys.length() {
+          if !accumulated_removed.contains(next.removed_log_keys[nr]) {
+            accumulated_removed.push(next.removed_log_keys[nr])
+          }
+          nr = nr + 1
+        }
         cur = next
       }
       None => break

@@ -1206,6 +1206,8 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
 
   // 4. Three-root competition `[stale, forged, active]` (and other orders where `stale` or `active` leads):
   //    advancing along strict supersede edges from `matched[0]` picks `active` and never jumps to unrelated `forged`.
+  //    (Note: when an unrelated forged/old root is already at `matched[0]` with no supersede edge out of it, `main`'s
+  //    existing storage-order fallback keeps `matched[0]`.)
   let c_forged = (g_forged, [forged0, forged1])
   for three in [
     [c_stale, c_forged, c_active],
@@ -1248,4 +1250,141 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
   let st_revoke = personal_vault_lock(ws, src_revoke)
   assert_true(st_revoke.persons.get("alice") == Some(g_cur))
   assert_true(!st_revoke.devices.contains(dev2_pub))
+
+  // 6. Multi-hop revocation non-rollback: `cur_c` (revokes `dev2`) -> `hop_b` (no `dev2`, supersedes `cur_c`)
+  //    -> `hop_c` (contains `dev2` active, supersedes `hop_b`). Accumulating `removed_log_keys` along the path
+  //    must block `hop_c` so `dev2` is never resurrected.
+  let b_seed = "4444444444444444444444444444444444444444444444444444444444444444"
+  let b_pub = ps_pub_of(b_seed)
+  let c_seed = "5555555555555555555555555555555555555555555555555555555555555555"
+  let c_pub = ps_pub_of(c_seed)
+  let hb0 = ps_make_genesis("alice", b_seed, 3000.0, "b-dev")
+  let g_hb = hash_of_entry(hb0)
+  let hb1 = make_signed_entry(b_seed, b_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_hb)),
+    ("at", form::Json::Num(3100.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + dev1_pub)),
+      ("id", form::Json::Str(dev1_pub)),
+      ("label", form::Json::Str("d1-on-b")),
+      ("sign_key", form::Json::Str(sk_dev1)),
+    ])),
+  ])
+  let hb2 = make_signed_entry(ps_dev1_seed, dev1_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(hash_of_entry(hb1))),
+    ("at", form::Json::Num(3200.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + dev1_pub)),
+      ("id", form::Json::Str(dev1_pub)),
+      ("label", form::Json::Str("d1-on-b-signed")),
+      ("sign_key", form::Json::Str(sk_dev1)),
+    ])),
+  ])
+
+  let hc0 = ps_make_genesis("alice", c_seed, 4000.0, "c-dev")
+  let g_hc = hash_of_entry(hc0)
+  let hc1 = make_signed_entry(c_seed, c_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_hc)),
+    ("at", form::Json::Num(4100.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + b_pub)),
+      ("id", form::Json::Str(b_pub)),
+      ("label", form::Json::Str("b-on-c")),
+      ("sign_key", form::Json::Str("ed25519:" + b_pub)),
+    ])),
+  ])
+  let hc2 = make_signed_entry(b_seed, b_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:alice")),
+    ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(hash_of_entry(hc1))),
+    ("at", form::Json::Num(4200.0)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + dev1_pub)),
+      ("id", form::Json::Str(dev1_pub)),
+      ("label", form::Json::Str("d1-on-c")),
+      ("sign_key", form::Json::Str(sk_dev1)),
+    ])),
+  ])
+  let hc3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(hc2), 4300.0, dev2_pub, "d2-resurrected")
+  let src_multihop = PersonalLockSources::{
+    chains: [(g_cur, [cur0, cur1, cur2]), (g_hb, [hb0, hb1, hb2]), (g_hc, [hc0, hc1, hc2, hc3])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [real_vault],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let st_multihop = personal_vault_lock(ws, src_multihop)
+  assert_true(st_multihop.persons.get("alice") == Some(g_hb))
+  assert_true(!st_multihop.devices.contains(dev2_pub))
+
+  // 7. Incomparable strict successors: `branch1` and `branch2` both strictly supersede `stale`, and neither
+  //    supersedes the other. Both `[stale, branch1, branch2]` and `[stale, branch2, branch1]` must stay fail-closed on `stale`.
+  let br1_seed = "6666666666666666666666666666666666666666666666666666666666666666"
+  let br1_pub = ps_pub_of(br1_seed)
+  let br2_seed = "7777777777777777777777777777777777777777777777777777777777777777"
+  let br2_pub = ps_pub_of(br2_seed)
+  let make_br = fn(seed : String, pub_hex : String, label : String, at : Double) -> (String, Array[form::Json]) {
+    let g0 = ps_make_genesis("alice", seed, at, label)
+    let g_id = hash_of_entry(g0)
+    let g1 = make_signed_entry(seed, pub_hex, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:alice")),
+      ("seq", form::Json::Num(1.0)),
+      ("prev", form::Json::Str(g_id)),
+      ("at", form::Json::Num(at + 100.0)),
+      ("kind", form::Json::Str("device")),
+      ("body", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev1_pub)),
+        ("id", form::Json::Str(dev1_pub)),
+        ("label", form::Json::Str("d1-on-" + label)),
+        ("sign_key", form::Json::Str(sk_dev1)),
+      ])),
+    ])
+    let g2 = make_signed_entry(ps_dev1_seed, dev1_pub, [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str("person:alice")),
+      ("seq", form::Json::Num(2.0)),
+      ("prev", form::Json::Str(hash_of_entry(g1))),
+      ("at", form::Json::Num(at + 200.0)),
+      ("kind", form::Json::Str("device")),
+      ("body", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + dev1_pub)),
+        ("id", form::Json::Str(dev1_pub)),
+        ("label", form::Json::Str("d1-signed-" + label)),
+        ("sign_key", form::Json::Str(sk_dev1)),
+      ])),
+    ])
+    (g_id, [g0, g1, g2])
+  }
+  let c_br1 = make_br(br1_seed, br1_pub, "branch1", 2500.0)
+  let c_br2 = make_br(br2_seed, br2_pub, "branch2", 2600.0)
+  for fork_chains in [[c_stale, c_br1, c_br2], [c_stale, c_br2, c_br1]] {
+    let src_fork = PersonalLockSources::{
+      chains: fork_chains,
+      member_emails: members,
+      member_roles: roles,
+      vaults: [real_vault],
+      boxes: [],
+      cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+    }
+    let st_fork = personal_vault_lock(ws, src_fork)
+    assert_true(st_fork.persons.get("alice") == Some(g_stale))
+    assert_true(!st_fork.devices.contains(br1_pub))
+    assert_true(!st_fork.devices.contains(br2_pub))
+  }
 }

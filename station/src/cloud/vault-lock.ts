@@ -266,17 +266,44 @@ function supersedes(x: Folded, y: Folded): boolean {
 }
 
 /// Resolve ties among candidate logs that matched a vault or box certificate:
-/// starting from `matched[0]` (the existing storage-order fallback when no supersede relation exists),
-/// advance only along strict cryptographic supersede edges so an unrelated forged root in `matched`
-/// can never be jumped to when a real root is superseded by its successor.
+/// starting from `matched[0]` (preserving `main`'s existing storage-order fallback when no supersede relation exists),
+/// advance only along strict cryptographic supersede edges while:
+/// - accumulating every `removedLogKeys` seen along the path (so multi-hop `A -> B -> C` cannot resurrect a key
+///   revoked on `A`), and
+/// - stopping fail-closed on `cur` whenever multiple incomparable strict successors exist (no unique dominator).
 function pickMatched(matched: readonly Folded[]): Folded {
   let cur = matched[0]!;
   if (matched.length === 1) return cur;
   const visited = new Set<string>([cur.genesis]);
+  const accumulatedRemoved = new Set<string>(cur.removedLogKeys);
+  const resurrectsRemoved = (cand: Folded): boolean => {
+    for (const r of accumulatedRemoved) {
+      if (cand.activeLogKeys.has(r)) return true;
+    }
+    return false;
+  };
   for (;;) {
-    const next = matched.find((cand) => !visited.has(cand.genesis) && supersedes(cand, cur) && !supersedes(cur, cand));
+    const nexts = matched.filter(
+      (cand) =>
+        !visited.has(cand.genesis) &&
+        !resurrectsRemoved(cand) &&
+        supersedes(cand, cur) &&
+        !supersedes(cur, cand),
+    );
+    if (nexts.length === 0) break;
+    let next: Folded | undefined;
+    if (nexts.length === 1) {
+      next = nexts[0];
+    } else {
+      const dominators = nexts.filter((u) =>
+        nexts.every((v) => v.genesis === u.genesis || (supersedes(u, v) && !supersedes(v, u))),
+      );
+      if (dominators.length !== 1) break;
+      next = dominators[0];
+    }
     if (!next) break;
     visited.add(next.genesis);
+    for (const r of next.removedLogKeys) accumulatedRemoved.add(r);
     cur = next;
   }
   return cur;
