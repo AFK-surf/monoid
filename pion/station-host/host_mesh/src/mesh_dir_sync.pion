@@ -157,17 +157,13 @@ fn MeshDir::take_registrations(self : MeshDir, sid : String, records : Array[Sig
   Ok(())
 }
 
-/// scope-directory.ts `take`: announcements of `sid` checked whole, then kept where newer.
+/// scope-directory.ts `take`: announcements of `sid` checked whole, then kept where newer in one batched transaction.
 fn MeshDir::take_announcements(self : MeshDir, sid : String, records : Array[SignedRecord]) -> Result[Unit, String] {
   let s = match self.scopes.get(sid) { Some(s) => s; None => return Err("invalid mesh directory exchange") }
   if records.length() > 256 { return Err("invalid mesh directory exchange") }
-  for r in records {
-    let v = announcement_of(r, sid, s.nodes)?
-    if v.generation < s.generations.get(v.node).unwrap_or(0L) { return Err("stale mesh binding generation") }
-  }
-  let mut changed = false
-  for r in records { if announcement_take_cached(self.cache, self.db, r, sid, s.nodes, 0L)? { changed = true } }
-  if changed { self.changed(sid); self.reconcile() }
+  let (changed, cache_updated) = announcement_take_many_cached(self.cache, self.db, records, sid, s.nodes, 0L, min_generations=Some(s.generations))?
+  if changed { self.changed(sid) }
+  if changed || cache_updated { self.reconcile() }
   Ok(())
 }
 
