@@ -288,7 +288,12 @@ fn ManagedMcp::relist(self : ManagedMcp, w : World, workers : Scope, name : Stri
 }
 
 fn ManagedMcp::effective_entries(self : ManagedMcp, w : World) -> Array[(String, Option[String], station_tools::ManagedServerConfig)] {
-  let static_cfg = managed_mcp_config(config_of(w, self.data))
+  self.effective_entries_of(managed_mcp_config(config_of(w, self.data)))
+}
+
+// config.json's servers (`static_cfg`) and then the connects' (`setDynamicServer`), each under the name it runs by: one
+// of a name config.json has is left out, one of a name another connect's took told apart by its source's hash.
+fn ManagedMcp::effective_entries_of(self : ManagedMcp, static_cfg : Array[(String, station_tools::ManagedServerConfig)]) -> Array[(String, Option[String], station_tools::ManagedServerConfig)] {
   let out : Array[(String, Option[String], station_tools::ManagedServerConfig)] = []
   let static_names : Map[String, Bool] = Map::new()
   let used_names : Map[String, Bool] = Map::new()
@@ -400,7 +405,11 @@ fn ManagedMcp::retry_due(self : ManagedMcp, w : World, workers : Scope) -> Unit 
 
 // `view`: config.json's servers, masked, with how each is now (`GET /mcp-servers`, the overview's).
 pub fn ManagedMcp::view(self : ManagedMcp, w : World) -> Array[base_codec::Json] {
-  let cfg = managed_mcp_config(config_of(w, self.data))
+  self.view_of(managed_mcp_config(config_of(w, self.data)))
+}
+
+// config.json's servers `cfg` alone, never a connect's, with how each runs now.
+fn ManagedMcp::view_of(self : ManagedMcp, cfg : Array[(String, station_tools::ManagedServerConfig)]) -> Array[base_codec::Json] {
   let names : Array[String] = []
   for kv in cfg { names.push(kv.0) }
   names.sort()
@@ -552,6 +561,16 @@ pub fn ManagedMcp::shared_list(self : ManagedMcp, ws : Option[String] = None) ->
   base_codec::json_obj([("servers", base_codec::json_arr(servers))])
 }
 
+// `handlePeer`'s `mcp.list` as asked in `auth_ws` (the mesh's word on the asking station): none where the request's
+// `workspace` says another.
+fn ManagedMcp::peer_list(self : ManagedMcp, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
+  let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
+  match (auth_ws, body_ws) {
+    (Some(aws), Some(bws)) if bws != aws => base_codec::json_obj([("servers", base_codec::json_arr([]))])
+    _ => self.shared_list(ws=auth_ws)
+  }
+}
+
 // Validates `mcp.call` workspace isolation against `auth_ws` (authenticated by the mesh layer);
 // a body `workspace` field that disagrees with `auth_ws` is rejected.
 fn ManagedMcp::validate_shared_call(
@@ -591,12 +610,7 @@ fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Uni
     match req.method() {
       "mcp.list" => {
         let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-        let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
-        let body = match (authed_ws, body_ws) {
-          (Some(aws), Some(bws)) if bws != aws => base_codec::json_obj([("servers", base_codec::json_arr([]))])
-          _ => self.shared_list(ws=authed_ws)
-        }
-        req.answer(Ok(host_mesh::PeerAnswer::of(body, None)))
+        req.answer(Ok(host_mesh::PeerAnswer::of(self.peer_list(request, authed_ws), None)))
       }
       "mcp.call" => {
         if self.calls.fetch_add(1) >= PEER_CALLS_MOST {

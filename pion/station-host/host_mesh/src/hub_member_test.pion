@@ -780,6 +780,18 @@ test "Plane::hub_result sets content-length on uncompressed whole responses, pre
     }
     _ => panic("expected explicit RES frame")
   }
+  // 3b) An explicit header in another case (`Content-Length`, as hub-stream-content-length.test.ts gives it) is kept, not doubled
+  let p3b = hub_test_plane()
+  let st3b = hub_test_member(p3b, 14L, 200L, "GET")
+  p3b.hub_result(st3b, 200, "{\"content-type\":\"image/png\",\"Content-Length\":\"99\"}", "abcd", true, true)
+  match hub_test_last(p3b).payload {
+    Res(meta, _) => {
+      let mut n = 0
+      for h in meta.headers { if station_common::ascii_lower(h.0) == "content-length" { n = n + 1 } }
+      debug_assert(n == 1 && hub_meta_header(meta, "content-length") == Some("99"), "explicit Content-Length kept once")
+    }
+    _ => panic("expected explicit RES frame")
+  }
   // 4) Pre-compressed response with content-encoding omits auto content-length
   let p4 = hub_test_plane()
   let st4 = hub_test_member(p4, 13L, 200L, "GET")

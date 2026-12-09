@@ -323,6 +323,9 @@ struct ShareState {
   unclean : Map[String,Bool]
   // What it keeps of moves and hand-overs (`moved`, `taken`), kept as it came.
   rest : Array[(String,base_codec::Json)]
+  // The bytes state.json is known to hold ("": not known): a state saved as it is is not written again (index.ts
+  // `writeState`). The actor writes it synchronously, so no write is ever in flight to race a newer one.
+  mut written : String
 }
 
 fn section(j : base_codec::Json) -> Map[String,Array[(String,base_codec::Json)]] {
@@ -332,7 +335,9 @@ fn section(j : base_codec::Json) -> Map[String,Array[(String,base_codec::Json)]]
 }
 
 fn load_state(w : Option[World], data : String) -> ShareState {
-  let j = match sh_read_json(w,data + "/share/state.json") { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+  let path = data + "/share/state.json"
+  let raw = if sh_exists(w,path) { sh_read(w,path).unwrap_or("") } else { "" }
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let rest : Array[(String,base_codec::Json)] = []
   for k in ["moved","taken"] {
     match base_codec::json_get(j,k) { Some(Obj(f)) => rest.push((k,base_codec::json_obj(f))); _ => if k == "moved" { rest.push((k,base_codec::json_obj([]))) } }
@@ -341,7 +346,10 @@ fn load_state(w : Option[World], data : String) -> ShareState {
   for kv in obj_fields(jget(j,"autoPeers")) { let (k,v) = kv; match v { Bool(b) => auto.set(k,b); _ => () } }
   let unclean : Map[String,Bool] = Map::new()
   for kv in obj_fields(jget(j,"unclean")) { let (k,v) = kv; match v { Bool(true) => unclean.set(k,true); _ => () } }
-  ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),auto_peers:auto,unclean:unclean,rest:rest}
+  let state = ShareState::{hosted:section(jget(j,"hosted")),borrowed:section(jget(j,"borrowed")),auto_peers:auto,unclean:unclean,rest:rest,written:""}
+  // (known only where the file is what saving it now would write: one written by Node, or another, is written over once)
+  if raw != "" && raw == state.text() { state.written = raw }
+  state
 }
 
 fn sorted_section(m : Map[String,Array[(String,base_codec::Json)]]) -> base_codec::Json {
@@ -372,9 +380,18 @@ fn ShareState::to_json(self : ShareState) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+fn ShareState::text(self : ShareState) -> String { base_codec::json_stringify(self.to_json()) + "\n" }
+
+// state.json written as the state is now, unless it already holds just that: a pass that changed nothing writes
+// nothing, so a full disk is not asked again at every pass. One not written is not known, and written next time.
 fn ShareState::save(self : ShareState, w : Option[World], data : String) -> Result[Unit,String] {
+  let text = self.text()
+  if self.written != "" && text == self.written { return Ok(()) }
+  self.written = ""
   if !sh_mkdir_p(w,data + "/share") { return Err("cannot create share directory") }
-  write_private(data + "/share/state.json",base_codec::json_stringify(self.to_json()) + "\n")
+  write_private(data + "/share/state.json",text)?
+  self.written = text
+  Ok(())
 }
 
 pub fn share_state_json(w : World, data : String) -> base_codec::Json {

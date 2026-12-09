@@ -575,7 +575,7 @@ fn VaultActor::recheck_locked(
   for k in entries.keys() { keys.push(k) }
   for k in keys {
     match entries.get(k) {
-      Some(Granted(g, until, _)) => {
+      Some(Granted(g, until, uses)) => {
         let (ws, _) = split_held_key(k)
         match ws_filter {
           Some(w) if w != ws && w != g.cross_ws => continue
@@ -594,6 +594,8 @@ fn VaultActor::recheck_locked(
                     Ok(vb) => {
                       if base_codec::json_get(vb, "deleted") is Some(Bool(true)) || !arr(vb, "members").contains(g.signer) || reused_ended(db, ws, g) {
                         keep = false
+                      } else if mine_lapses(db, ws, g) {
+                        self.store_held_grant(entries, k, mine_lapsed(g), until, uses)
                       }
                     }
                     Err(_) => keep = false
