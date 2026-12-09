@@ -86,18 +86,15 @@ fn mif_core(rt : effect::Runtime, name : String, links : Array[(String, StationT
   let kept = KeptSim::new(rt)
   core.drive_kept = kept.drive_kept(rt)
   for l in links {
-    core.attach_station_transport(l.0, l.1, workspace="ws", event_stream=Some(chaos_pages_stream(l.2, 0)))
+    core.attach_station_transport(l.0, l.1, workspace="ws", event_stream=Some(chaos_pages_stream(l.2)))
   }
   core
 }
 
 fn mif_station(rt : effect::Runtime, seed : Int) -> ChaosStation {
-  let st = chaos_new(rt, seed)
+  let st = chaos_new(rt)
   st.ws = "ws"
-  st.max_reply_ms = 40
-  st.p_drop = 0
-  st.p_lost = 0
-  st.p_500 = 0
+  st.lag = 40
   st
 }
 
@@ -287,7 +284,7 @@ fn mif_mount_again(core : ClientCore, rt : effect::Runtime, links : Array[(Strin
   core.rebind_default_station("ws/s1", "ws")
   for l in links {
     chaos_drop_stream(l.2)
-    core.attach_station_transport(l.0, l.1, workspace="ws", event_stream=Some(chaos_pages_stream(l.2, 0)))
+    core.attach_station_transport(l.0, l.1, workspace="ws", event_stream=Some(chaos_pages_stream(l.2)))
   }
   let _ = core.auth.bump_all()
   core.start()
