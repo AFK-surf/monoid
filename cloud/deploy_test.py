@@ -95,4 +95,10 @@ class StatusPage(unittest.TestCase):
     def test_still_fail_deploys_its_page_as_it_is(self):
         self.assertEqual(deploy.status_site(''), Path(deploy.__file__).resolve().parent / 'status')
 
+    def test_monoid_cloud_allows_pool_oauth_callback_origin(self):
+        template = deploy.read_template('wrangler.jsonc')
+        self.assertNotIn('OAUTH_EXTRA_ORIGINS', template.get('vars', {}))
+        monoid_cfg = deploy.for_cloud(json.loads(json.dumps(template)), 'monoid')
+        self.assertEqual(monoid_cfg['vars'].get('OAUTH_EXTRA_ORIGINS'), 'https://pool.monoid.build')
+
 if __name__ == '__main__': unittest.main()
