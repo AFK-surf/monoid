@@ -2024,11 +2024,12 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       _ => Some(-1)
     } }
   }
-  // (whether the chat has 戳一下's notes in a margin its rows leave at their right: made with that room and what holds
-  // their notes only then, so that a row pays nothing for them in a chat with none (intent_note_room, intent_notes_node);
-  // its rows made again as its first note comes or its last goes)
+  // (whether the chat has 戳一下's notes in a margin at its rows' right: made with what holds their notes, and the
+  // room they take of the column where the rows' own side is not enough, only then, so that a row pays nothing for them
+  // in a chat with none (intent_notes_shown, intent_note_room, intent_notes_node); its rows made again as its first
+  // note comes or its last goes)
   let notes_of = here.station + ":" + here.session
-  let noted = fn() { intent_note_room(notes_of, (here.width)()) > 0.0 }
+  let noted = fn() { intent_notes_shown(notes_of, (here.width)()) }
   slot.pick(fn() { (chat_body_made_as(row(), piece_now()), noted()) }, fn(p, made_noted) {
     let (made_as, with_notes) = made_noted
     let kind = made_as.0
