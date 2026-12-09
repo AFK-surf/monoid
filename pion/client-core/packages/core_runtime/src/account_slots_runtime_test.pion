@@ -662,3 +662,42 @@ test "multi-account: secondary slot terminal.view cancel survives >256 subsequen
   send(h, sess, "{\"id\":5000,\"cancel\":true}")
   sl_must(!cs.core.has_open_call(5000L) && emitted("\"id\":5000,\"error\":{\"code\":\"cancelled\"") == 1, "secondary terminal.view cancelled cleanly: " + emitted_text())
 }
+
+fn review_r23_secondary_workspace(late : Bool) -> Unit {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let dev = sl_session(h, p, [p, c])
+  let company = sl_open(h, dev, c.sub)
+  sl_me_came(h, dev, p, [SL_WP], [SL_STP])
+  sl_me_came(h, company, c, [SL_WC, SL_WS], [SL_STC, SL_STS])
+  let _ = store::put_account_doc(company.db, "prefs", "{\"workspace\":\"" + SL_WC + "\",\"otherWorkspaces\":\"off\"}")
+  let _ = store::put_account_doc(dev.db, "prefs", "{\"workspace\":\"" + SL_WP + "\",\"otherWorkspaces\":\"off\"}")
+  dev.prefs_unread[0] = late
+  let _ = reconcile_station_autodial(company)
+  sl_must(linked(company, SL_WC, SL_STC) && !linked(company, SL_WS, SL_STS), "cached company workspace linked")
+  if late {
+    let boot = start_boot_reads(h.sh, p.sub)
+    boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(dev, got) })
+    let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("no storage read") }
+    h.rt.advance(2100)
+    h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(("{\"device\":{\"workspace\":\"" + SL_WS + "\",\"otherWorkspaces\":\"off\"}}").to_bytes()))
+  } else {
+    send(h, dev, "{\"id\":2301,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + SL_WS + "\",\"otherWorkspaces\":\"off\"}}")
+    sl_must(emitted("\"id\":2301,\"ok\"") == 1, emitted_text())
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(company)
+  sl_must(company.core.links_workspace_now(SL_WS) && !company.core.links_workspace_now(SL_WC), "company preference now selects its second workspace")
+  send(h, dev, "{\"id\":2302,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + SL_WS + "/" + SL_STS + "\",\"id\":\"restored-job\"}}")
+  sl_must(!linked(company, SL_WC, SL_STC) && linked(company, SL_WS, SL_STS),
+    "company routes after selecting B2: B1=" + linked(company, SL_WC, SL_STC).to_string() + " B2=" + linked(company, SL_WS, SL_STS).to_string() + " frames: " + emitted_text())
+}
+
+test "review R23 selecting a mounted secondary account's other workspace links its station" {
+  review_r23_secondary_workspace(false)
+}
+
+test "review R23 restoring a mounted secondary account's other workspace links its station" {
+  review_r23_secondary_workspace(true)
+}
