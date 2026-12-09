@@ -3254,7 +3254,14 @@ export class Data {
       if (tracking()) this.#trackKey(stationResetKey(station));
       return EMPTY_MARKED;
     }
-    if (!tracking()) return db.marked([station]).map(([, r]) => r);
+    if (!tracking()) {
+      const rows = new Map<string, any>();
+      for (const [, rec] of db.marked([station])) {
+        const id = typeof rec?.id === "string" ? rec.id : String(rec?.id ?? "");
+        if (id !== "") rows.set(id, rec);
+      }
+      return rebuildMarkedList(rows);
+    }
     const key = `${db.name}${SEP}${station}`;
     let entry = this.#markedStations.get(key);
     if (entry === undefined || entry.db !== db) {

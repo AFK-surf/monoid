@@ -709,6 +709,7 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
   fake.workspaces.push(("ws-b", "{\"id\":\"ws-b\",\"name\":\"Beta\"}"))
   fake.stations.push(("ws-a/st-0", "overview", "{\"id\":\"st-0\",\"name\":\"Zero\"}"))
   fake.stations.push(("ws-a/st-1", "overview", "{\"id\":\"st-1\",\"name\":\"One\"}"))
+  fake.stations.push(("ws-a/st-3", "overview", "{\"id\":\"st-3\",\"name\":\"Three\"}"))
   fake.stations.push(("ws-b/st-2", "overview", "{\"id\":\"st-2\",\"name\":\"Two\"}"))
   let now = 1795460000000L
   // Failed chat on st-0
@@ -749,8 +750,9 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
     pinned_at: None, last_active: now, unread: Some(1), mine: 1, hidden: 0, led: 1, watched: 0,
     json: base_codec::json_stringify(led_chat),
   })
-  // Unread chat on st-1 and st-2 + failed outbox on st-1
+  // Unread chat on st-1 (with failed outbox), st-3 (NO failed outbox), and st-2
   add_fake_chat(fake, "ws-a/st-1", "u1", 11, "Unread 1", now - 500L, None, true)
+  add_fake_chat(fake, "ws-a/st-3", "u3", 13, "Unread 3", now - 600L, None, true)
   add_fake_chat(fake, "ws-b/st-2", "u2", 21, "Unread 2", now - 300L, None, true)
   fake.outbox.set("ws-a/st-1:99", "[{\"state\":\"failed\",\"text\":\"oops\",\"at\":1795459999500}]")
 
@@ -761,17 +763,19 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
   }
   let wsa1 = base_codec::json_get(base_codec::json_get(m1, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
   let items1 = j_arr(wsa1, "items")
-  // f0 (alert), outbox thread:99 (alert), u1 (done); led-0 excluded!
-  assert_eq(items1.length(), 3)
+  // f0 (alert), outbox thread:99 (alert), u1 (done), u3 (done); led-0 excluded!
+  assert_eq(items1.length(), 4)
   assert_eq(j_str(items1[0], "session"), "thread:99")
   assert_eq(j_str(items1[1], "session"), "f0")
   assert_eq(j_str(items1[2], "session"), "u1")
+  assert_eq(j_str(items1[3], "session"), "u3")
   let st1_item_before = items1[2]
   let st1_unsent_before = items1[0]
+  let st3_no_outbox_item_before = items1[3]
   let f0_key = j_str(items1[1], "failure")
   assert_eq(f0_key, "ws-a/st-0/f0@100")
 
-  // Dismiss f0 via failsGone: st-1 items must reuse exact same Json object pointers (physical_equal)!
+  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact Json pointers (physical_equal)!
   let prefs_dismiss = base_codec::json_obj([
     ("failsGone", base_codec::json_obj([("ws-a", base_codec::json_arr([base_codec::json_str(f0_key)]))])),
   ])
@@ -781,9 +785,10 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
   }
   let wsa2 = base_codec::json_get(base_codec::json_get(m2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
   let items2 = j_arr(wsa2, "items")
-  assert_eq(items2.length(), 2)
+  assert_eq(items2.length(), 3)
   assert(physical_equal(items2[0], st1_unsent_before))
   assert(physical_equal(items2[1], st1_item_before))
+  assert(physical_equal(items2[2], st3_no_outbox_item_before))
 
   // Verify stable O(N log N) merge sort preserves relative order on identical (urgency, at) ties
   let tie_items : Array[(Int, Int64, base_codec::Json)] = []

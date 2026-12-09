@@ -123,6 +123,7 @@ pub struct MarksMemo {
   slices : Map[String, MarksStationSlice]
   workspaces : Map[String, MarksWorkspace]
   outbox_by_station : Map[String, Array[(Int, base_codec::Json)]]
+  empty_unsent : Array[(Int, base_codec::Json)]
   mut db_id : Int
   mut outbox_gen : Int64
   mut outbox_loaded : Bool
@@ -140,6 +141,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     slices: Map::new(),
     workspaces: Map::new(),
     outbox_by_station: Map::new(),
+    empty_unsent: [],
     db_id: -1,
     outbox_gen: -1L,
     outbox_loaded: false,

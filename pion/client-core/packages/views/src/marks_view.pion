@@ -524,7 +524,6 @@ pub fn project_workspace_marks(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
-  let empty_unsent : Array[(Int, base_codec::Json)] = []
   let ws_built : Array[(String, MarksWorkspace)] = []
   let active : Map[String, Bool] = Map::new()
   let mut total_badge = 0
@@ -582,7 +581,7 @@ pub fn project_workspace_marks(
     for st in st_addrs {
       let name = st_names.get(st).unwrap_or(st)
       inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_str(name)]))
-      let st_unsent = outbox_map.get(st).unwrap_or(empty_unsent)
+      let st_unsent = outbox_map.get(st).unwrap_or(kept.empty_unsent)
       st_unsent_all.push(st_unsent)
       for pair in st_unsent {
         inputs.push(base_codec::json_arr([base_codec::json_str(st), base_codec::json_int(pair.0), pair.1]))
@@ -656,7 +655,7 @@ pub fn project_workspace_marks(
       let slice = match kept.slices.get(slice_key) {
         Some(prev) if physical_equal(prev.rows, marked) && prev.station_name == sname &&
         marks_bk_eq(prev.bk, bk) && marks_strings_eq(prev.fails_gone, st_fg) &&
-        physical_equal(prev.unsent, st_unsent) && marks_logins_eq(prev.logins, st_logins) => prev
+        ((prev.unsent.length() == 0 && st_unsent.length() == 0) || physical_equal(prev.unsent, st_unsent)) && marks_logins_eq(prev.logins, st_logins) => prev
         _ => {
           let built_slice = build_station_mark_slice(ws_id, st_addr, sname, marked, bk, st_fg, st_unsent, st_logins, lang)
           kept.slices.set(slice_key, built_slice)

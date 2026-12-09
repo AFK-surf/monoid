@@ -4,7 +4,7 @@
 //   and invalidates cleanly on SQLite rollback / station reset.
 // - Per-workspace metadata isolation, per-station slice memoization, frozen `MarkItem` identity + `shapedBeside`.
 // - `NO_TICK` includes `workspaceMarks` (zero minute-clock wakeups).
-// - Differential fuzz against an uncached reference across 80 randomized mutations.
+// - True live-vs-fresh differential fuzz comparing cached reactive `workspaceMarks` against untracked `marks.workspaceMark`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -14,6 +14,8 @@ import { NodeSql } from "../src/hosts/node-sql.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import * as present from "../src/present.ts";
 import { parseTopic, type Topic } from "../src/protocol.ts";
+import { untracked } from "../src/reactive.ts";
+import * as marks from "../src/views/marks.ts";
 import { work, workSince } from "../src/work.ts";
 import { link, prefs, rows, setup, ui } from "./views-rig.ts";
 
@@ -187,90 +189,124 @@ test("workspaceMarks_is_in_NO_TICK_and_ignores_led_and_other_workspace_meta_and_
   t.store.runner.shutdown();
 });
 
-test("workspaceMarks_differential_fuzz_matches_uncached_reference_across_80_mutations", async () => {
-  const t = setup();
-  const now = t.host.nowMs();
-  const a = ui();
-  t.subscribe(1, marksTopic());
-  await t.readAll([[a, 1]]);
-
+test("workspaceMarks_live_vs_fresh_differential_fuzz_across_15_seeds", async () => {
   const stations = ["ws/st0", "ws/st1", "ws/st2"];
-  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws", name: "FuzzWS" }] }]);
-  t.set({ topic: "workspace", workspace: "ws" }, {
-    id: "ws",
-    stations: [
-      { id: "st0", name: "S0", last_seen: null, version: null },
-      { id: "st1", name: "S1", last_seen: null, version: null },
-      { id: "st2", name: "S2", last_seen: null, version: null },
-    ],
-  });
-  t.set(prefs(), { workspace: "ws" });
-  for (const st of stations) {
-    t.set(link(st), { state: "online" });
-    t.set(rows(st), []);
-  }
-  await t.readAll([[a, 1]]);
 
-  let seed = 0x5eed1234;
-  const nextRand = () => {
-    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return seed;
-  };
-  const pick = <T>(xs: readonly T[]): T => xs[nextRand() % xs.length]!;
-  let failsGone: string[] = [];
-  let badgeKinds = { on: true, wait: true, failed: true, done: true, message: true, services: true };
+  for (let seedIdx = 0; seedIdx < 15; seedIdx++) {
+    const t = setup();
+    const now = t.host.nowMs();
+    const a = ui();
+    t.subscribe(1, marksTopic());
+    await t.readAll([[a, 1]]);
 
-  for (let step = 0; step < 80; step++) {
-    const op = nextRand() % 8;
-    const st = pick(stations);
-    const id = `c-${nextRand() % 12}`;
-    const thread = (nextRand() % 12) + 1;
-    const at = now + step * 1000;
-    if (op === 0) {
-      t.data.putChat(st, mkFailed(id, thread, at, 100 + (nextRand() % 3), { muted: (nextRand() % 4) === 0 }));
-    } else if (op === 1) {
-      t.data.putChat(st, mkWaiting(id, thread, (nextRand() % 5) + 1, at, { muted: (nextRand() % 4) === 0 }));
-    } else if (op === 2) {
-      t.data.putChat(st, mkUnread(id, thread, at, (nextRand() % 2) === 0 ? "person" : "agent", { muted: (nextRand() % 4) === 0 }));
-    } else if (op === 3) {
-      t.data.putChat(st, mkRow(id, thread, at, { opener: { led: true, chat: "root" }, unread: true }));
-    } else if (op === 4) {
-      t.data.putChat(st, mkRow(id, thread, at));
-    } else if (op === 5) {
-      t.data.dropChat(st, id);
-    } else if (op === 6) {
-      const curItems: J[] = a.value?.workspaces?.ws?.items ?? [];
-      const failKeys = curItems.map((it: J) => it.failure).filter((k: unknown): k is string => typeof k === "string");
-      if (failKeys.length > 0 && (nextRand() % 2) === 0) {
-        failsGone = [...new Set([...failsGone, pick(failKeys)])];
-      } else {
-        failsGone = failsGone.slice(1);
-      }
-      t.set(prefs(), { workspace: "ws", badgeKinds, failsGone: { ws: failsGone } });
-    } else {
-      badgeKinds = {
-        on: (nextRand() % 5) !== 0,
-        wait: (nextRand() % 3) !== 0,
-        failed: (nextRand() % 3) !== 0,
-        done: (nextRand() % 3) !== 0,
-        message: (nextRand() % 3) !== 0,
-        services: true,
-      };
-      t.set(prefs(), { workspace: "ws", badgeKinds, failsGone: { ws: failsGone } });
+    let stNames = ["S0", "S1", "S2"];
+    const setWs = () => {
+      t.set({ topic: "workspace", workspace: "ws" }, {
+        id: "ws",
+        stations: [
+          { id: "st0", name: stNames[0], last_seen: null, version: null },
+          { id: "st1", name: stNames[1], last_seen: null, version: null },
+          { id: "st2", name: stNames[2], last_seen: null, version: null },
+        ],
+      });
+    };
+    t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws", name: "FuzzWS" }] }]);
+    setWs();
+    t.set(prefs(), { workspace: "ws" });
+    for (const st of stations) {
+      t.set(link(st), { state: "online" });
+      t.set(rows(st), []);
     }
     await t.readAll([[a, 1]]);
 
-    // Compare live `Data.markedOf(st)` against direct SQLite `db.marked([st])` for every station!
-    for (const s of stations) {
-      const db = t.data.of(s)!;
-      const expectedIds = db.marked([s]).map(([, r]) => String(r.id)).sort();
-      const cachedIds = t.data.markedOf(s).map((r) => String(r.id)).sort();
-      assert.deepEqual(cachedIds, expectedIds, `step ${step} station ${s}: markedOf must match SQLite marked()`);
+    let rng = (0x5eed1234 ^ Math.imul(seedIdx + 1, 0x9e3779b1)) >>> 0;
+    const nextRand = () => {
+      rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+      return rng;
+    };
+    const pick = <T>(xs: readonly T[]): T => xs[nextRand() % xs.length]!;
+    let failsGone: string[] = [];
+    let badgeKinds = { on: true, wait: true, failed: true, done: true, message: true, services: true };
+
+    const makeVariant = (id: string, thread: number, at: number, variant: number): J => {
+      const muted = (nextRand() % 4) === 0;
+      const mine = (nextRand() % 5) !== 0;
+      const led = (nextRand() % 6) === 0;
+      const extra: Record<string, unknown> = { muted, mine, ...(led ? { opener: { led: true, chat: "root" } } : {}) };
+      if (variant === 0) return mkFailed(id, thread, at, 100 + (nextRand() % 3), extra);
+      if (variant === 1) return mkWaiting(id, thread, (nextRand() % 5) + 1, at, extra);
+      if (variant === 2) return mkUnread(id, thread, at, (nextRand() % 2) === 0 ? "person" : "agent", extra);
+      if (variant === 3) return mkRow(id, thread, at, { ...extra, opener: { led: true, chat: "root" }, unread: true });
+      return mkRow(id, thread, at, extra);
+    };
+
+    for (let step = 0; step < 100; step++) {
+      const op = nextRand() % 10;
+      const st = pick(stations);
+      const id = `c-${nextRand() % 10}`;
+      const thread = (nextRand() % 10) + 1;
+      // Include occasional equal `at` ties (`step >> 1`) to exercise deterministic tie ordering.
+      const at = now + (step >> 1) * 1000;
+      if (op <= 4) {
+        t.data.putChat(st, makeVariant(id, thread, at, op));
+      } else if (op === 5) {
+        // Burst: multiple writes in a single flush (including toggling led on/off on the same id).
+        const count = 2 + (nextRand() % 3);
+        for (let b = 0; b < count; b++) {
+          const bid = `c-${nextRand() % 10}`;
+          const bth = (nextRand() % 10) + 1;
+          t.data.putChat(st, makeVariant(bid, bth, at, nextRand() % 5));
+        }
+      } else if (op === 6) {
+        t.data.dropChat(st, id);
+      } else if (op === 7) {
+        // Full `rows` list replace for one station.
+        const n = nextRand() % 6;
+        const batch: J[] = [];
+        for (let j = 0; j < n; j++) batch.push(makeVariant(`c-${j}`, j + 1, at, nextRand() % 5));
+        t.set(rows(st), batch);
+      } else if (op === 8) {
+        // Station rename or failsGone toggle.
+        if ((nextRand() % 2) === 0) {
+          const idx = nextRand() % 3;
+          stNames[idx] = `S${idx}-r${step}`;
+          setWs();
+        } else {
+          const curItems: J[] = a.value?.workspaces?.ws?.items ?? [];
+          const failKeys = curItems.map((it: J) => it.failure).filter((k: unknown): k is string => typeof k === "string");
+          if (failKeys.length > 0 && (nextRand() % 2) === 0) {
+            failsGone = [...new Set([...failsGone, pick(failKeys)])];
+          } else {
+            failsGone = failsGone.slice(1);
+          }
+          t.set(prefs(), { workspace: "ws", badgeKinds, failsGone: { ws: failsGone } });
+        }
+      } else {
+        badgeKinds = {
+          on: (nextRand() % 5) !== 0,
+          wait: (nextRand() % 3) !== 0,
+          failed: (nextRand() % 3) !== 0,
+          done: (nextRand() % 3) !== 0,
+          message: (nextRand() % 3) !== 0,
+          services: true,
+        };
+        t.set(prefs(), { workspace: "ws", badgeKinds, failsGone: { ws: failsGone } });
+      }
+      await t.readAll([[a, 1]]);
+
+      // True differential check: live cached reactive WorkspaceMark vs fresh untracked computation without `byStation`
+      // (calling `markedOf` outside `tracking()` reads SQLite `db.marked()` directly, bypassing `#markedStations`).
+      const liveFull = (t.store.value(marksTopic()) as J).ok;
+      const liveWs = liveFull.workspaces.ws;
+      const freshWs = untracked(() =>
+        marks.workspaceMark(t.views, t.views.local, "ws", marks.prefsOf("ws")(t.store.value(prefs()))),
+      );
+      assert.deepEqual(liveWs, freshWs, `seed ${seedIdx} step ${step}: live cached WorkspaceMark must match fresh uncached recompute`);
+
+      const shaped = conform("WorkspaceMarksView", liveFull);
+      assert.ok("ok" in shaped, `seed ${seedIdx} step ${step}: WorkspaceMarksView must conform`);
+      assert.deepEqual(a.value, shaped.ok, `seed ${seedIdx} step ${step}: emitted WorkspaceMarksView must match fresh conform`);
     }
-    // Verify wire value conforms 1:1 to WorkspaceMarksView shape
-    const shaped = conform("WorkspaceMarksView", (t.store.value(marksTopic()) as J).ok);
-    assert.ok("ok" in shaped, `step ${step}: WorkspaceMarksView must conform`);
-    assert.deepEqual(a.value, shaped.ok, `step ${step}: emitted WorkspaceMarksView must match fresh conform`);
+    t.store.runner.shutdown();
   }
-  t.store.runner.shutdown();
 });
