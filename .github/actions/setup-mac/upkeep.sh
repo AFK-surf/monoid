@@ -4,11 +4,68 @@
 # logs, timed-out temp directories (including /tmp/sft-*), old Xcode/Homebrew caches, and Shutdown iOS Simulator
 # wallpaper caches. Shared versioned toolchains/checkouts/Hermes frameworks are not deleted from job-start upkeep so
 # concurrent runners sharing HOME can never lose a read-only dependency mid-job.
-# setup-mac runs it once an hour, or at each job start below 25 GiB free.
+# setup-mac runs it once an hour, or at most every 10 minutes below 25 GiB free.
 # Mini1 ran out of space in a burst of merges (ENOSPC, 44253499545 and 44252522547, 2026-11-18).
 #   upkeep.sh [checkout]      (default: the current directory; its scripts/native.ts trims the native cache)
 set -u
 checkout=${1:-.}
+
+# Single-flight non-blocking lock: concurrent Mini1 runners starting on the same push skip immediately
+# rather than running duplicate pionc/native prunes and `du -sm` metadata scans simultaneously.
+upkeep_dir="$HOME/stillfail-ci"
+mkdir -p "$upkeep_dir" 2>/dev/null || true
+upkeep_lock="${UPKEEP_LOCK_DIR:-$upkeep_dir/.upkeep.lock}"
+mkdir -p "$(dirname "$upkeep_lock")" 2>/dev/null || true
+if ! mkdir "$upkeep_lock" 2>/dev/null; then
+  lock_pid=""
+  [ -f "$upkeep_lock/pid" ] && lock_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
+  reap_lock="${upkeep_lock}.reap"
+  # Re-check staleness under a short-lived reap lock so two contenders cannot delete each other's new lock.
+  if [ -n "$(find "$reap_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+    rm -rf "$reap_lock" 2>/dev/null || true
+  fi
+  acquired=0
+  if mkdir "$reap_lock" 2>/dev/null; then
+    lock_pid=""
+    [ -f "$upkeep_lock/pid" ] && lock_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
+    lock_stale=0
+    if [ -n "$lock_pid" ]; then
+      if ! kill -0 "$lock_pid" 2>/dev/null; then
+        lock_stale=1
+      elif [ -n "$(find "$upkeep_lock" -maxdepth 0 -mmin +15 2>/dev/null)" ]; then
+        lock_stale=1
+      fi
+    elif [ -n "$(find "$upkeep_lock" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      lock_stale=1
+    fi
+    if [ "$lock_stale" = 1 ]; then
+      rm -rf "$upkeep_lock" 2>/dev/null || true
+      if mkdir "$upkeep_lock" 2>/dev/null; then
+        printf '%s\n' "$$" > "$upkeep_lock/pid" 2>/dev/null || true
+        acquired=1
+      fi
+    fi
+    rmdir "$reap_lock" 2>/dev/null || true
+  fi
+  if [ "$acquired" != 1 ]; then
+    echo "upkeep: skipped (already running${lock_pid:+ pid=$lock_pid})"
+    exit 0
+  fi
+else
+  printf '%s\n' "$$" > "$upkeep_lock/pid" 2>/dev/null || true
+fi
+release_upkeep_lock() {
+  cur_pid=""
+  [ -f "$upkeep_lock/pid" ] && cur_pid=$(tr -dc '0-9' < "$upkeep_lock/pid" 2>/dev/null || true)
+  if [ -z "$cur_pid" ] || [ "$cur_pid" = "$$" ]; then
+    rm -rf "$upkeep_lock" 2>/dev/null || true
+  fi
+}
+trap 'release_upkeep_lock' EXIT
+trap 'release_upkeep_lock; exit 130' INT
+trap 'release_upkeep_lock; exit 143' TERM
+touch "${UPKEEP_STAMP:-$upkeep_dir/.upkeep}" 2>/dev/null || true
+
 echo "disk before upkeep: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
 
 # Old Cargo targets (target-*, check-*, linux-*): no job reads them now.
@@ -29,7 +86,7 @@ find "$HOME/Library/Caches/stillfail-native" -mindepth 2 -maxdepth 2 -type d -na
 if [ -f "$checkout/scripts/native.ts" ]; then
   node="$(sh "$checkout/scripts/node-here.sh" 2>/dev/null)/node"
   if [ -x "$node" ]; then
-    STILLFAIL_NATIVE_CACHE_MAX_BYTES=${STILLFAIL_NATIVE_CACHE_MAX_BYTES:-5368709120} "$node" "$checkout/scripts/native.ts" trim || true
+    STILLFAIL_NATIVE_CACHE_MAX_BYTES=${STILLFAIL_NATIVE_CACHE_MAX_BYTES:-3221225472} "$node" "$checkout/scripts/native.ts" trim || true
   fi
 fi
 
@@ -70,7 +127,10 @@ if [ -d "$HOME/.cache/pion" ]; then
     fi
   fi
   if [ -n "$pionc_bin" ] && [ -x "$pionc_bin" ]; then
-    env -u PION_CACHE_DIR PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-2048}" "$pionc_bin" cache prune >/dev/null 2>&1 || true
+    env -u PION_CACHE_DIR \
+      PION_CACHE_MAX_MB="${UPKEEP_PION_CACHE_MAX_MB:-1536}" \
+      PION_GIT_CACHE_MAX_MB="${UPKEEP_PION_GIT_CACHE_MAX_MB:-1024}" \
+      "$pionc_bin" cache prune >/dev/null 2>&1 || true
   fi
 fi
 
@@ -153,8 +213,10 @@ if [ "${UPKEEP_SKIP_SIMCTL:-0}" != 1 ] && mkdir "$lock" 2>/dev/null; then
 fi
 
 echo "disk after upkeep: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')"
-free_kb=$(df -Pk / | awk 'NR==2 {print $4}')
-if [ "${free_kb:-0}" -lt 26214400 ]; then
+free_kb=${UPKEEP_FREE_KB:-$(df -Pk / | awk 'NR==2 {print $4}')}
+diag_stamp="${UPKEEP_DIAG_STAMP:-$upkeep_dir/.upkeep-diag}"
+if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ -z "$(find "$diag_stamp" -mmin -30 2>/dev/null)" ]; }; then
+  touch "$diag_stamp" 2>/dev/null || true
   summary=""
   for d in \
     "$HOME/stillfail-ci" \

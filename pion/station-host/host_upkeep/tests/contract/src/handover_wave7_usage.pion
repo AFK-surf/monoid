@@ -110,7 +110,7 @@ fn w7u_run_handover(
     o,
     w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      let ans = ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes)?
+      let ans = ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))?
       if strip_usage_cap && (match base_codec::json_get(req, "method") { Some(Str("handover.begin")) => true; _ => false }) {
         match ans {
           Obj(fs) => {
@@ -124,7 +124,7 @@ fn w7u_run_handover(
       Ok(ans)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f))
+      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=Some(contract_noop_flush))
     },
   )
   ins.release_all_update_holds()
@@ -293,7 +293,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   let r_p1 = host_upkeep::hand_over(
     w, o_p1, w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      let ans = ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
+      let ans = ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))?
       let m = match base_codec::json_get(req, "method") { Some(Str(s)) => s; _ => "" }
       if m == "handover.begin" {
         match ans {
@@ -311,7 +311,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
       Ok(ans)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f))
+      ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=Some(contract_noop_flush))
     },
   )
   ins_p1.release_all_update_holds()
@@ -320,7 +320,7 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
   fs_write(w, synced_a3, "{\"B\":\"chat:~\"}")?
   host_upkeep::settle_outs(w, a3, "A", "B", w7b_mk_hooks(), fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)
+      ins_p1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))
     }
   })
   host_upkeep::sync_handed_usage(w, a3, "A", "w1", "B", fn(_to : String, ws : String) -> ((base_codec::Json) -> Result[base_codec::Json, String]) {
@@ -445,10 +445,10 @@ fn w7_handover_usage_case(w : World, root : String) -> Result[Unit, String] {
         saw_file_changed = mid_files != b5_files_before
         return Err("injected counts-stage failure")
       }
-      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)
+      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=Some(contract_noop_flush))
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b5, f))
+      ins_rb.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b5, f), flushing=Some(contract_noop_flush))
     },
   )
   ins_rb.release_all_update_holds()

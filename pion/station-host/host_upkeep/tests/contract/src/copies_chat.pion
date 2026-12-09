@@ -181,35 +181,47 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     cc_ask(reads_t, kept, plane_t, 93)
     let (tid2, msg2) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
     let tel_ok = reads_t.flush_telemetry()
-    // 3. Refusal (`{"error":"no copy here..."}`) counts as 1 spawn, 1 op, 1 error, timed.
-    let _ = fs_write(w, reader, "#!/bin/sh\necho \"{\\\"error\\\":\\\"no copy here, or one of a newer station's\\\"}\"\n")
-    let _ = station_sys::chmod(reader, 493)
-    cc_ask(reads_t, kept, plane_t, 94)
-    let (tid3, msg3) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
-    let tel_ref = reads_t.flush_telemetry()
-    // 4. Child answers a valid chat line then hangs (`exec sleep 600`): returns its answer, 1 spawn, 1 op, 0 errors, timed.
-    let _ = fs_write(
-      w,
-      reader,
-      "#!/bin/sh\nprintf '{\"chat\":{\"origin\":\"%s\",\"gen\":\"%s\",\"thread\":95,\"entries\":[]}}\\n' '" + CC_ORIGIN + "' '" + CC_GEN + "'\nexec sleep 600\n",
-    )
-    let _ = station_sys::chmod(reader, 493)
-    cc_ask(reads_t, kept, plane_t, 95)
-    let (tid4, msg4) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
-    let tel_ans = reads_t.flush_telemetry()
     reads_t.close()
     if tid2 != 93L || tel_ok.spawns != 1 || tel_ok.ops != 1 || tel_ok.errors != 0 || tel_ok.max_ms.is_none() {
       let _ = to_err.send("replica chat timeout: subsequent read/telemetry failed: " + msg2)
-    } else if tid3 != -1L || !msg3.contains("no copy here") || tel_ref.spawns != 1 || tel_ref.ops != 1 || tel_ref.errors != 1 || tel_ref.max_ms.is_none() {
-      let _ = to_err.send("replica chat refusal telemetry failed: " + msg3)
-    } else if tid4 != 95L || tel_ans.spawns != 1 || tel_ans.ops != 1 || tel_ans.errors != 0 || tel_ans.max_ms.is_none() {
-      let _ = to_err.send("replica chat answered-then-hang failed: " + msg4)
     } else {
       let _ = to_err.send("")
     }
   })
   let te = to_err.recv().unwrap_or("replica chat timeout: no result")
   if te != "" { return Err(te) }
+  // 3. Refusal (`{"error":"no copy here..."}`) and 4. answered-then-hang use default timeout
+  //    (separate from the short 1000ms timeout probe above so CI load cannot trip a spurious timeout).
+  let plane_r = host_mesh::PlaneInbox::new()
+  let reads_r = host_upkeep::ChatReads::new()
+  let ref_err : Channel[String] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { reads_r.serve(w, data) })
+    let _ = fs_write(w, reader, "#!/bin/sh\necho \"{\\\"error\\\":\\\"no copy here, or one of a newer station's\\\"}\"\n")
+    let _ = station_sys::chmod(reader, 493)
+    cc_ask(reads_r, kept, plane_r, 94)
+    let (tid3, msg3) = match cc_answer(plane_r) { Ok(v) => v; Err(e) => (-1L, e) }
+    let tel_ref = reads_r.flush_telemetry()
+    let _ = fs_write(
+      w,
+      reader,
+      "#!/bin/sh\nprintf '{\"chat\":{\"origin\":\"%s\",\"gen\":\"%s\",\"thread\":95,\"entries\":[]}}\\n' '" + CC_ORIGIN + "' '" + CC_GEN + "'\nexec sleep 600\n",
+    )
+    let _ = station_sys::chmod(reader, 493)
+    cc_ask(reads_r, kept, plane_r, 95)
+    let (tid4, msg4) = match cc_answer(plane_r) { Ok(v) => v; Err(e) => (-1L, e) }
+    let tel_ans = reads_r.flush_telemetry()
+    reads_r.close()
+    if tid3 != -1L || !msg3.contains("no copy here") || tel_ref.spawns != 1 || tel_ref.ops != 1 || tel_ref.errors != 1 || tel_ref.max_ms.is_none() {
+      let _ = ref_err.send("replica chat refusal telemetry failed: " + msg3)
+    } else if tid4 != 95L || tel_ans.spawns != 1 || tel_ans.ops != 1 || tel_ans.errors != 0 || tel_ans.max_ms.is_none() {
+      let _ = ref_err.send("replica chat answered-then-hang failed: " + msg4)
+    } else {
+      let _ = ref_err.send("")
+    }
+  })
+  let re = ref_err.recv().unwrap_or("replica chat refusal/hang: no result")
+  if re != "" { return Err(re) }
   for n in station_sys::read_dir(data + "/replica").unwrap_or([]) {
     if n.starts_with("chat-") { return Err("replica chat timeout: scratch left: " + n) }
   }

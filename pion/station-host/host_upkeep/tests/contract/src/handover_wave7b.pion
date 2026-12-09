@@ -49,7 +49,7 @@ fn w7b_run_handover(
   hid : String,
   keys : Array[String],
   no_history : Bool,
-  flushing : Option[(String) -> Result[Unit, String]] = None,
+  flushing : Option[(String) -> Result[Unit, String]] = Some(contract_noop_flush),
 ) -> Result[Unit, String] {
   let ins = w7b_mk_ins(w, to_dir, to_id)
   let o = host_upkeep::HandOut::{
