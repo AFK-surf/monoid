@@ -453,19 +453,15 @@ fn succession_result(
   }
   // Compute terminal nodes (out-degree 0) over the FULL directed component BEFORE filtering retired roots:
   // a superseded predecessor `A` (`A -> B`) has out-degree >= 1 in `comp`, so retiring `B` MUST NEVER fall back to
-  // re-authorizing `A` (Astra R3 P1-1). Only non-superseded active terminals can win; retired terminals fail closed.
-  let full_terms : Array[String] = []
+  // re-authorizing `A` (Astra R3 P1-1), and a mutual cycle with no terminal sink fails closed (`winner = None`,
+  // Astra R4 P2) while `component` retains all nodes for historical verification.
   let active_terms : Array[String] = []
-  let active_comp : Array[String] = []
   let mut aci = 0
   while aci < n {
     let g = comp_list[aci]
     let is_active = match by_gen.get(g) {
       Some(f) => !f.retired
       None => false
-    }
-    if is_active {
-      active_comp.push(g)
     }
     let mut has_out = false
     match out_edges.get(g) {
@@ -481,21 +477,12 @@ fn succession_result(
       }
       None => ()
     }
-    if !has_out {
-      full_terms.push(g)
-      if is_active {
-        active_terms.push(g)
-      }
+    if !has_out && is_active {
+      active_terms.push(g)
     }
     aci = aci + 1
   }
-  let pick_list = if active_terms.length() > 0 {
-    active_terms
-  } else if full_terms.length() == 0 {
-    active_comp
-  } else {
-    []
-  }
+  let pick_list = active_terms
   let mut winner_opt : Option[FoldedPerson] = None
   if pick_list.length() > 0 {
     let mut best_opt : Option[FoldedPerson] = by_gen.get(pick_list[0])

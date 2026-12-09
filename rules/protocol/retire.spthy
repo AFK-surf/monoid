@@ -6,8 +6,8 @@
 //   (`stillfail-person-recovery-genesis/1`), and post-retirement non-admission (`PersonCanAdmit -> PersonAdmitted -> !PersonRetired`)
 //   for both device-signed and recovery-signed retirements.
 // - Single-device cardinality (`devices.length() == 1` for `by: "device"`) and multi-branch global recovery dominance
-//   (`person_chain` picking the unique smallest `(seq, hash)` valid recovery retirement regardless of fork depth or
-//   arrival order) are enforced in `rules/src/lock/{person,chain}.mbt` + `pion/rules/packages/lock/src/{person,chain}.pion`
+//   (`person_chain` picking the unique valid recovery retirement maximizing `(ws_count, seq)` then minimizing `hash`
+//   regardless of fork depth or arrival order) are enforced in `rules/src/lock/{person,chain}.mbt` + `pion/rules/packages/lock/src/{person,chain}.pion`
 //   and verified by cross-runtime parity & station/cloud/client tests.
 
 theory stillfail_retire

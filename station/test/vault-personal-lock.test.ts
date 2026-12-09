@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
+import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, personChain, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
+import { preservesRevocations } from "../../shared/revocations.ts";
 import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form.ts";
 import { addRefusal } from "../src/rigs/adds.ts";
 import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
@@ -1851,4 +1852,58 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
   const stBRetAnchoredA = personalVaultLock({}, WS, srcOf(chainsBRet), held([vByARec], []));
   assert.equal(stBRetAnchoredA.persons.has("alice"), false, "retiring terminal successor B must fail closed even when vault was signed by A");
   assert.equal(stBRetAnchoredA.devices.size, 0);
+
+  // 2e. Astra R4 P2: mutual cyclic succession `A <-> B` where `B` is retired (no terminal sink in component) MUST fail closed!
+  const aBackSucU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(aPin), at: 1150, kind: "device",
+    body: {
+      key: soloARec.log.id, id: soloARec.base.hex, label: "A-rec", sign_key: soloARec.signer.id,
+      recovery_succeeds: { t, roots: [{ root: soloB.genesis, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest("alice", t, soloB.genesis, soloARec.genesis)) }] },
+    },
+  };
+  const aBackSuc = { ...aBackSucU, sig: { key: soloARec.log.id, alg: "Ed25519" as const, sig: soloARec.log.sign(lockBytes(entryHash(aBackSucU as Entry))) } } as Entry;
+  const chainsCycle: [string, unknown[]][] = [
+    [soloARec.genesis, [soloARec.g0, aPin, aBackSuc]],
+    [soloB.genesis, [soloB.g0, bSuc, bRet]],
+  ];
+  const stCycle = personalVaultLock({}, WS, srcOf(chainsCycle), held([vByB], []));
+  assert.equal(stCycle.persons.has("alice"), false, "cyclic succession A <-> B_retired must fail closed (0 devices)");
+  assert.equal(stCycle.devices.size, 0);
+
+  // 3. Astra R4 P1-2: moved-workspace `ws {t, h}` commitments are preserved across recovery retirement:
+  //    earlier-fork recovery retire dropping `ws` is refused by preservesRevocations; head-attached recovery retire
+  //    preserving `ws` is accepted AND beats the earlier-fork retire in personChain so stations converge!
+  const wsSolo = mkSolo("eve", "E1", 2000, rec);
+  const wsD2 = ed();
+  const wsEntryU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 1, prev: wsSolo.genesis, at: 2010, kind: "ws",
+    body: { t: "ab".repeat(32), h: "cd".repeat(32) },
+  };
+  const wsEntry = { ...wsEntryU, sig: { key: wsSolo.log.id, alg: "Ed25519" as const, sig: wsSolo.log.sign(lockBytes(entryHash(wsEntryU as Entry))) } } as Entry;
+  const wsAdd2U: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 2, prev: entryHash(wsEntry), at: 2020, kind: "device",
+    body: { key: wsD2.id, id: ed().hex, label: "E2" },
+  };
+  const wsAdd2 = { ...wsAdd2U, sig: { key: wsSolo.log.id, alg: "Ed25519" as const, sig: wsSolo.log.sign(lockBytes(entryHash(wsAdd2U as Entry))) } } as Entry;
+  const retDropWsU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 1, prev: wsSolo.genesis, at: 2030, kind: "chain.retire",
+    body: { by: "recovery" },
+  };
+  const retDropWs = { ...retDropWsU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(retDropWsU as Entry))) } } as Entry;
+  const retKeepWsU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:eve", seq: 3, prev: entryHash(wsAdd2), at: 2040, kind: "chain.retire",
+    body: { by: "recovery" },
+  };
+  const retKeepWs = { ...retKeepWsU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(retKeepWsU as Entry))) } } as Entry;
+  const keptWithWs = [wsSolo.g0, wsEntry, wsAdd2];
+  const retiredDropWs = [wsSolo.g0, retDropWs];
+  const retiredKeepWs = [wsSolo.g0, wsEntry, wsAdd2, retKeepWs];
+  assert.equal(preservesRevocations(keptWithWs, retiredDropWs, entryHash), false, "earlier-fork recovery retire must NOT drop moved-workspace ws commitment");
+  assert.equal(preservesRevocations(keptWithWs, retiredKeepWs, entryHash), true, "head-attached recovery retire preserving ws is accepted");
+  assert.equal(preservesRevocations(retiredDropWs, retiredKeepWs, entryHash), true, "station holding earlier retire converges to ws-preserving retire");
+  const wsPool = [wsSolo.g0, retDropWs, wsEntry, wsAdd2, retKeepWs];
+  const mergedWs = personChain(wsPool, wsSolo.genesis).at.map((i) => wsPool[i]!);
+  assert.equal(mergedWs.length, 4, "personChain picks ws-preserving recovery retire over earlier-fork one");
+  assert.equal(mergedWs[1]!.kind, "ws");
+  assert.equal(mergedWs[3]!.kind, "chain.retire");
 });

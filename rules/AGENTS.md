@@ -111,8 +111,9 @@
   `rules/protocol/retire.spthy` models terminal signed personal-chain retirement (`chain.retire`: `by: "device"`
   restricted to single-device chains with fork-choice weight 0 so concurrent device entries win; `by: "recovery"`
   authorized exclusively by the immutable `recovery_pub: {pub, sig}` bound directly inside `genesis` (`seq == 0`,
-  `stillfail-person-recovery-genesis/1`), with global DAG dominance in `person_chain` — smallest `(seq, hash)` wins
-  over all non-recovery branches regardless of fork depth or arrival order — and 1:1 matching `preservesRevocations`;
+  `stillfail-person-recovery-genesis/1`), with global DAG dominance in `person_chain` — maximizing `(ws_count, seq)`
+  then minimizing `hash` over all non-recovery branches regardless of fork depth or arrival order — and 1:1 matching
+  `preservesRevocations` (preserving moved-workspace `ws {t, h}` commitments);
   per-workspace `recovery_pub` on `seq >= 1` remains strictly immutable and cannot authorize `chain.retire`;
   `admit_person`/`linear`/`state4`/`roster` emit zero devices on retired chains while preserving historical
   `by == "device"` + `successor` rebinds in `linear.mbt`) under the untrusted-cloud coordinator model, with

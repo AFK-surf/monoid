@@ -233,4 +233,24 @@ test("chain.retire Phase 1 reconcile (Opus R3 P1): genesis recovery retire overr
     () => coordinatePersonal(SUB, { entries: won.entries, strict: true }, [stolenRmD1], { cas: true, reconcile: true }),
     (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
   );
+
+  // Astra R4 P1-3: extendReplacedRevoke reconciles a shorter recovery-signed retirement fork onto an archived root
+  // (e.g. archived [g, addD2, addD3] reconciled by shorter [g, retAt1]), while refusing non-recovery forks!
+  const retAt1 = entry(rec, 1, gH, "chain.retire", { by: "recovery" });
+  const archived = [g, addD2, addD3];
+  assert.throws(
+    () => extendReplacedRevoke(SUB, archived, [g, retAt1]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+  const recArch = extendReplacedRevoke(SUB, archived, [g, retAt1], { reconcile: true });
+  assert.equal(recArch.changed, true);
+  assert.equal(recArch.reconciled, true);
+  assert.equal(recArch.entries.length, 2);
+  assert.equal(personFold(recArch.entries, SUB).retired, true);
+  assert.equal(personFold(recArch.entries, SUB).retired_by, "recovery");
+  // Non-recovery fork (device.remove) on archived root with reconcile: true is still refused
+  assert.throws(
+    () => extendReplacedRevoke(SUB, archived, [stolenRmD1], { reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
 });

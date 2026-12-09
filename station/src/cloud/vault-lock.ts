@@ -223,13 +223,13 @@ function successionResult(ws: string, sub: string, logs: Folded[], base: Folded)
   }
   // Compute terminal nodes (out-degree 0) over the FULL directed component BEFORE filtering retired roots:
   // a superseded predecessor `A` (`A -> B`) has out-degree >= 1 in `comp`, so retiring `B` MUST NEVER fall back to
-  // re-authorizing `A` (Astra R3 P1-1). Only non-superseded active terminals can win; retired terminals fail closed.
+  // re-authorizing `A` (Astra R3 P1-1), and a mutual cycle with no terminal sink fails closed (`winner = null`,
+  // Astra R4 P2) while `component` retains all nodes for historical verification.
   const fullTerms = [...comp].filter((g) => !(outEdges.get(g) ?? []).some((e) => comp.has(e.to)));
   const activeTerms = fullTerms.filter((g) => !byGen.get(g)!.retired);
-  const pickPool = activeTerms.length > 0 ? activeTerms : (fullTerms.length === 0 ? [...comp].filter((g) => !byGen.get(g)!.retired) : []);
   let winner: Folded | null = null;
-  if (pickPool.length > 0) {
-    const candidates = pickPool.map((g) => byGen.get(g)!);
+  if (activeTerms.length > 0) {
+    const candidates = activeTerms.map((g) => byGen.get(g)!);
     candidates.sort((a, b) => {
       const dd = (depth.get(b.genesis) ?? 0) - (depth.get(a.genesis) ?? 0);
       if (dd !== 0) return dd;

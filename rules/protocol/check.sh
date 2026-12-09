@@ -100,13 +100,13 @@ plantr "a station accepts an unsigned device chain.retire" retire_by_device_is_a
   "rule Station_Retires_Device:
     [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
       In(<'pretire_dev', root, succ, pk(d)>) ]"
-plantr "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
+plantr "a station accepts a device chain.retire with tampered successor" retire_by_device_is_authorized \
   "rule Station_Retires_Device:
     [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
       In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, succ>, d)>) ]" \
   "rule Station_Retires_Device:
     [ PersonCanAdmit(st, root), !PersonOn(st, root, pk(d)),
-      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', otherRoot, succ>, d)>) ]"
+      In(<'pretire_dev', root, succ, pk(d), sign(<'pretire_dev', root, otherSucc>, d)>) ]"
 plantr "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
   "rule Station_Retires_Recovery:
     [ PersonCanAdmit(st, root), !GenesisRecovery(st, root, pk(rk)),

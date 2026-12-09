@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, fold, lockResetMessage, signedBytes, type Entry } from "../../shared/lock.ts";
+import { PERSON_RECOVERY_GENESIS_TAG, entryHash, fold, lockResetMessage, personRecoveryGenesisDigest, signedBytes, type Entry } from "../../shared/lock.ts";
 import type { PersonalEntry } from "../src/personal-lock.ts";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -1151,6 +1151,41 @@ test("Account DO external retired tombstones: accepts up to 16 unseen retired ro
     assert.equal(afterMove0.head.genesis, extRoots[0]);
     const afterMove15 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[15]}`)).json()) as any;
     assert.equal(afterMove15.head.genesis, extRoots[15]);
+
+    // Astra R4 P1-3: archived replaced root A (len 3) reconciled by shorter 2-entry recovery retirement fork
+    // via `{ root: rootA, cas: true, reconcile: true }` -> persists 2-entry retired chain without touching active B!
+    const kOld1 = edKey(), kOld2 = edKey(), kOld3 = edKey(), kRec = edKey(), kNew = edKey();
+    const bobTok = await h.login("bob");
+    const bob = h.as(bobTok);
+    const bobSub = bobTok.subject;
+    const recDigest = personRecoveryGenesisDigest(bobSub, kOld1.id, kRec.id);
+    const recPopSig = sign(null, Buffer.concat([Buffer.from(`${PERSON_RECOVERY_GENESIS_TAG}\0`), Buffer.from(recDigest, "hex")]), kRec.privateKey).toString("hex");
+    const gOld = pEntry(bobSub, kOld1, 0, null, "genesis", {
+      sub: bobSub,
+      device: pDevice(kOld1, "aa".repeat(32)),
+      recovery_pub: { pub: kRec.id, sig: recPopSig },
+    }, 1700001000);
+    const oldRoot = pHash(gOld);
+    const oldAdd2 = pEntry(bobSub, kOld1, 1, oldRoot, "device", pDevice(kOld2, "bb".repeat(32)), 1700001001);
+    const oldAdd3 = pEntry(bobSub, kOld1, 2, pHash(oldAdd2), "device", pDevice(kOld3, "cc".repeat(32)), 1700001002);
+    assert.equal((await bob("POST", "/v1/me/personal-lock", { entries: [gOld, oldAdd2, oldAdd3], cas: true })).status, 200);
+    // Replace active root with gNew -> archives oldRoot at len 3
+    const gNew = pEntry(bobSub, kNew, 0, null, "genesis", { sub: bobSub, device: pDevice(kNew, "dd".repeat(32)) }, 1700001100);
+    const newRoot = pHash(gNew);
+    assert.equal((await bob("POST", "/v1/me/personal-lock", { entries: [gNew], cas: true, replace: oldRoot })).status, 200);
+    // Reconcile shorter 2-entry recovery retirement onto archived oldRoot
+    const oldRetRec = pEntry(bobSub, kRec, 1, oldRoot, "chain.retire", { by: "recovery", successor: newRoot }, 1700001200);
+    const recRes = await bob("POST", "/v1/me/personal-lock", { entries: [gOld, oldRetRec], cas: true, root: oldRoot, reconcile: true });
+    assert.equal(recRes.status, 200, await recRes.clone().text());
+    const recBody = (await recRes.json()) as any;
+    assert.equal(recBody.entries.length, 2);
+    assert.equal(recBody.entries[1].kind, "chain.retire");
+    // Persisted in Account DO (not blocked by prev.length > entries.length) and active newRoot untouched
+    const archivedAfter = (await (await bob("GET", `/v1/me/personal-lock?root=${oldRoot}`)).json()) as any;
+    assert.equal(archivedAfter.entries.length, 2);
+    assert.equal(archivedAfter.entries[1].kind, "chain.retire");
+    const activeAfter = (await (await bob("GET", "/v1/me/personal-lock")).json()) as any;
+    assert.equal(activeAfter.head.genesis, newRoot);
   } finally {
     await h.close();
   }

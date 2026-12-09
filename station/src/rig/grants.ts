@@ -14,7 +14,8 @@ import {
   type AddBody, type DeviceBody, type Device, type GrantBody, type JoinBody, type RevokeBody, type SettingsBody, type Signed, type Kind, TIMEOUT_MAX, signedBytes, wellFormed,
   FULL_FOR, type FullBody,
 } from "../../../client/core-ts/src/rig-form.ts";
-import { type Entry, entryHash, personFold, signatureOk } from "../../../shared/lock.ts";
+import { type Entry, entryHash, personChain, personFold, signatureOk } from "../../../shared/lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -250,7 +251,8 @@ export class RigGrants {
   }
 
   /// The person's own lock as brought (`chain`, the longest a station has): taken when it is the lock pinned for
-  /// `workspace` and goes on from the one kept.
+  /// `workspace` and goes on from the one kept, or reconciles via `personChain` + `preservesRevocations` (e.g. a
+  /// valid recovery-signed `chain.retire` fork).
   takeChain(workspace: string, chain: unknown): void {
     if (!Array.isArray(chain) || chain.length === 0) return;
     const self = this.#selfFor(workspace);
@@ -263,17 +265,43 @@ export class RigGrants {
       throw new Refusal("the lock brought is malformed");
     }
     if (genesis !== self.person) throw new Refusal("the lock brought is not the one this rig's person pinned on it");
-    if (brought.length <= kept.length) {
-      if (!brought.every((e, i) => same(e, kept[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person");
+    const common = Math.min(brought.length, kept.length);
+    let diverges = false;
+    for (let i = 0; i < common; i++) {
+      if (!same(brought[i], kept[i])) {
+        diverges = true;
+        break;
+      }
+    }
+    if (!diverges) {
+      if (brought.length <= kept.length) return;
+      try {
+        personFold(brought, self.owner);
+      } catch (error) {
+        throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`);
+      }
+      this.#kept.chains[self.person] = brought;
+      this.#save();
       return;
     }
-    if (!kept.every((e, i) => same(e, brought[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person");
     try {
       personFold(brought, self.owner);
     } catch (error) {
       throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`);
     }
-    this.#kept.chains[self.person] = brought;
+    let chosen: Entry[];
+    try {
+      const combined = [...kept, ...brought];
+      chosen = personChain(combined, self.person).at.map((i) => combined[i]!);
+      personFold(chosen, self.owner);
+    } catch (error) {
+      throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`);
+    }
+    const sameAsKept = chosen.length === kept.length && chosen.every((e, i) => same(e, kept[i]));
+    if (sameAsKept || !preservesRevocations(kept, chosen, entryHash)) {
+      throw new Refusal("the lock brought is at odds with the one this rig has of its person");
+    }
+    this.#kept.chains[self.person] = chosen;
     this.#save();
   }
 
@@ -281,7 +309,9 @@ export class RigGrants {
     const chain = this.#kept.chains[self.person];
     if (chain === undefined || chain.length === 0) return new Set();
     try {
-      return new Set(personFold(chain, self.owner).devices.map((d) => d.key));
+      const folded = personFold(chain, self.owner);
+      if (folded.retired) return new Set();
+      return new Set(folded.devices.map((d) => d.key));
     } catch {
       return new Set();
     }

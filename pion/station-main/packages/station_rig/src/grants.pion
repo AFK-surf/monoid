@@ -204,22 +204,56 @@ pub fn RigGrants::take_chain(
     return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought is not the one this rig's person pinned on it"))
   }
   let common = if brought.length() < kept.length() { brought.length() } else { kept.length() }
+  let mut diverges = false
   for i in 0..<common {
     if !same_entry(brought[i], kept[i], lc) {
-      return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought is at odds with the one this rig has of its person"))
+      diverges = true
+      break
     }
   }
-  if brought.length() <= kept.length() {
-    return if self.dirty { self.save() } else { Ok(()) }
-  }
-  match lock::fold_person(brought, self_ws.owner, lc) {
-    Ok(_) => ()
-    Err(err) => return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
+  let next_chain : Array[form::Json] = if !diverges {
+    if brought.length() <= kept.length() {
+      return if self.dirty { self.save() } else { Ok(()) }
+    }
+    match lock::fold_person(brought, self_ws.owner, lc) {
+      Ok(_) => ()
+      Err(err) => return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
+    }
+    let copy : Array[form::Json] = []
+    for bi in 0..<brought.length() { copy.push(brought[bi]) }
+    copy
+  } else {
+    match lock::fold_person(brought, self_ws.owner, lc) {
+      Ok(_) => ()
+      Err(err) => return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
+    }
+    let combined : Array[form::Json] = []
+    for ki in 0..<kept.length() { combined.push(kept[ki]) }
+    for bi in 0..<brought.length() { combined.push(brought[bi]) }
+    let chosen = match lock::person_chain(combined, self_ws.person, lc) {
+      Ok(ch) => ch.entries
+      Err(err) => return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
+    }
+    match lock::fold_person(chosen, self_ws.owner, lc) {
+      Ok(_) => ()
+      Err(err) => return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought does not hold: " + lock::error_msg(err)))
+    }
+    let mut same_as_kept = chosen.length() == kept.length()
+    if same_as_kept {
+      for ci in 0..<chosen.length() {
+        if !same_entry(chosen[ci], kept[ci], lc) {
+          same_as_kept = false
+          break
+        }
+      }
+    }
+    if same_as_kept || !rig_preserves_revocations(kept, chosen, lc) {
+      return Err(refusal_err(RefusalCode::LockChainInvalid, "the lock brought is at odds with the one this rig has of its person"))
+    }
+    chosen
   }
   let prev_chain = self.kept.chains.get(self_ws.person)
-  let brought_copy : Array[form::Json] = []
-  for bi in 0..<brought.length() { brought_copy.push(brought[bi]) }
-  self.kept.chains.set(self_ws.person, brought_copy)
+  self.kept.chains.set(self_ws.person, next_chain)
   self.folded_person_cache.clear()
   // Collect all workspaces sharing `self_ws.person` so removing a device purges & stops EVERY sibling workspace.
   let target_seen : Map[String, Bool] = Map::new()
@@ -290,8 +324,10 @@ fn RigGrants::person_has_key(self : RigGrants, self_ws : RigWs, key_id : String)
   match lock::fold_person(chain, self_ws.owner, lc) {
     Ok(person) => {
       let dev_set : Map[String, Bool] = Map::new()
-      let ks = person.devices.keys()
-      for i in 0..<ks.length() { dev_set.set(ks[i], true) }
+      if !person.retired {
+        let ks = person.devices.keys()
+        for i in 0..<ks.length() { dev_set.set(ks[i], true) }
+      }
       self.folded_person_cache.set(ck, (chain.length(), tip_hash, dev_set))
       dev_set.contains(key_id)
     }
@@ -1365,3 +1401,140 @@ pub fn RigGrants::look(self : RigGrants) -> Unit {
 pub fn RigGrants::deadline(self : RigGrants) -> Option[Int64] { self.next_deadline }
 
 pub fn RigGrants::tick(self : RigGrants) -> Unit { self.look() }
+
+struct RigPersonStanding {
+  devices : Map[String, (String, Map[String, Bool])]
+  removed_keys : Map[String, Bool]
+  removed_sign_keys : Map[String, Bool]
+  removed_webs : Map[String, Bool]
+  ws_entries : Map[String, Bool]
+  mut retired_recovery : Bool
+}
+
+fn rig_person_standing(chain : Array[form::Json]) -> RigPersonStanding {
+  let st = RigPersonStanding::{
+    devices: Map::new(),
+    removed_keys: Map::new(),
+    removed_sign_keys: Map::new(),
+    removed_webs: Map::new(),
+    ws_entries: Map::new(),
+    retired_recovery: false,
+  }
+  for e in chain {
+    let kind = match form::json_field(Some(e), "kind") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
+    }
+    let body = form::json_field(Some(e), "body")
+    if kind == "genesis" || kind == "device" {
+      let d = if kind == "genesis" { form::json_field(body, "device") } else { body }
+      match form::json_field(d, "key") {
+        Some(form::Json::Str(key)) => {
+          let id = match form::json_field(d, "id") { Some(form::Json::Str(x)) => x; _ => "" }
+          let sks : Map[String, Bool] = Map::new()
+          match st.devices.get(key) {
+            Some((was, had)) if was == id => { for k in had.keys() { sks.set(k, true) } }
+            _ => ()
+          }
+          match form::json_field(d, "sign_key") {
+            Some(form::Json::Str(sk)) => sks.set(sk, true)
+            _ => ()
+          }
+          st.devices.set(key, (id, sks))
+        }
+        _ => ()
+      }
+    } else if kind == "device.remove" {
+      match form::json_field(body, "key") {
+        Some(form::Json::Str(key)) => {
+          st.removed_keys.set(key, true)
+          match st.devices.get(key) {
+            Some((_, sks)) => { for sk in sks.keys() { st.removed_sign_keys.set(sk, true) } }
+            None => ()
+          }
+          let _ = st.devices.remove(key)
+        }
+        _ => ()
+      }
+    } else if kind == "web" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => { let _ = st.removed_webs.remove(id) }
+        _ => ()
+      }
+    } else if kind == "web.remove" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => st.removed_webs.set(id, true)
+        _ => ()
+      }
+    } else if kind == "ws" {
+      match (form::json_field(body, "t"), form::json_field(body, "h")) {
+        (Some(form::Json::Str(t)), Some(form::Json::Str(h))) => st.ws_entries.set(t + ":" + h, true)
+        _ => ()
+      }
+    } else if kind == "chain.retire" {
+      match form::json_field(body, "by") {
+        Some(form::Json::Str("recovery")) => st.retired_recovery = true
+        _ => ()
+      }
+    }
+  }
+  st
+}
+
+fn rig_preserves_revocations(kept : Array[form::Json], next : Array[form::Json], lc : lock::Crypto) -> Bool {
+  let mut fork = 0
+  while fork < kept.length() && fork < next.length() && same_entry(kept[fork], next[fork], lc) {
+    fork = fork + 1
+  }
+  if fork >= kept.length() {
+    return true
+  }
+  let was = rig_person_standing(kept)
+  let now = rig_person_standing(next)
+  if was.retired_recovery && !now.retired_recovery {
+    return false
+  }
+  if now.retired_recovery {
+    for w in was.ws_entries.keys() {
+      if !now.ws_entries.contains(w) {
+        return false
+      }
+    }
+    return true
+  }
+  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
+  let live_sign : Map[String, Bool] = Map::new()
+  for key in was.devices.keys() {
+    match was.devices.get(key) {
+      Some((_, sks)) => { for sk in sks.keys() { live_sign.set(sk, true) } }
+      None => ()
+    }
+  }
+  for key in now.devices.keys() {
+    if revoked(key) {
+      return false
+    }
+    match now.devices.get(key) {
+      Some((_, sks)) => {
+        for sk in sks.keys() {
+          if was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) {
+            return false
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for id in was.removed_webs.keys() {
+    if !now.removed_webs.contains(id) {
+      return false
+    }
+  }
+  for i in fork..<next.length() {
+    match form::json_field(form::json_field(Some(next[i]), "sig"), "key") {
+      Some(form::Json::Str(by)) if revoked(by) => return false
+      _ => ()
+    }
+  }
+  true
+}

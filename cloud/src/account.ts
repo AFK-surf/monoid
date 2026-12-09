@@ -208,9 +208,9 @@ export class Account extends DurableObject<Env> {
     return Array.isArray(legacy) && legacy.length > 0 ? legacy : null;
   }
 
-  #putReplacedPersonalLock(root: string, entries: PersonalEntry[]): void {
+  #putReplacedPersonalLock(root: string, entries: PersonalEntry[], force = false): void {
     const prev = this.#getReplacedPersonalLock(root);
-    if (prev !== null && prev.length > entries.length) return;
+    if (!force && prev !== null && prev.length > entries.length) return;
     this.ctx.storage.kv.put(`${REPLACED_ROOT_PREFIX}${root}`, entries);
   }
 
@@ -278,10 +278,10 @@ export class Account extends DurableObject<Env> {
         }
       }
       try {
-        const next = extendReplacedRevoke(sub, archived, entries);
+        const next = extendReplacedRevoke(sub, archived, entries, { reconcile: opts.reconcile });
         const head = personalHead(next.entries);
         if (next.changed) {
-          this.#putReplacedPersonalLock(opts.root, next.entries);
+          this.#putReplacedPersonalLock(opts.root, next.entries, next.reconciled === true);
           this.#broadcastEvent({ type: "personal_lock", head });
         }
         return { head, entries: next.entries, changed: next.changed, replacedRoot: true };
