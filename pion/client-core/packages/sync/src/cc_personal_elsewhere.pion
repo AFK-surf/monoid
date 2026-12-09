@@ -29,13 +29,23 @@ fn ClientCore::personal_heard_of(
   unanswered : Array[String] = [],
   store_fresh : Option[Bool] = None,
 ) -> LockRead {
+  let sub = self.membership.effective_sub()
   let rd = self.lock_writes.personal.read
+  let retired_roots : Map[String, Bool] = Map::new()
+  for i in 0..<chains.length() {
+    if chains[i].length() > 0 && personal_valid_retired(chains[i], sub) {
+      retired_roots.set(personal_root_of(chains[i]), true)
+    }
+  }
   let roots : Array[String] = []
   for i in 0..<chains.length() {
     if chains[i].length() == 0 || self.personal_is_left(chains[i]) {
       continue
     }
     let r = personal_root_of(chains[i])
+    if retired_roots.contains(r) {
+      continue
+    }
     if !roots.contains(r) {
       roots.push(r)
     }
@@ -172,7 +182,7 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
     }
     now.set(g, (key, chain))
     match chain {
-      Some(c) => out.push(c)
+      Some(c) => if !personal_is_retired(c) { out.push(c) }
       None => ()
     }
   }
@@ -255,7 +265,7 @@ fn ClientCore::personal_elsewhere_devices(self : ClientCore, read : Option[LockR
   match self.personal_elsewhere(read) {
     Some(cs) => {
       for i in 0..<cs.length() {
-        match personal_check(cs[i], sub) {
+        match personal_check_active(cs[i], sub) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -303,7 +313,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     Some(several) => {
       let ids : Map[String, Bool] = Map::new()
       for i in 0..<several.length() {
-        match personal_check(several[i], sub) {
+        match personal_check_active(several[i], sub) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -326,7 +336,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     seen.push(codec_to_form(st.seen[i]))
   }
   let entries = if seen.length() > 0 && !st.read.not_mine.contains(personal_root_of(seen)) { seen } else { self.personal_pinned() }
-  match personal_check(entries, sub) {
+  match personal_check_active(entries, sub) {
     Some(devs) => {
       let vs = devs.values()
       for j in 0..<vs.length() {

@@ -107,8 +107,9 @@
   `reset_receipt_is_stations`) against an untrusted cloud and cross-protocol station signatures (any new signature made
   with a station's `secret.key` must start with a fixed constant domain tag distinct from `stillfail-lock-reset-v1:`);
   `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval,
-  and Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`)
-  under the untrusted-cloud coordinator model, with corresponding planted negative checks (including cross-root
-  `pdevice` replay and separate reset-receipt unsigned / ws / genesis / wrong-key / tag-confusion checks) in
-  `rules/protocol/check.sh` (Tamarin lemmas for the `recovery_pub` / `recovery_succeeds` personal-lock recovery
-  extensions are tracked as a follow-up).
+  Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`), and
+  terminal signed personal-chain retirement (`chain.retire`: `by: "device"` restricted to single-device chains with
+  fork-choice weight 0 so concurrent multi-device/add entries win; `by: "recovery"` signed by a pinned `recovery_pubs[recovery_t]`
+  key with weight 2 + removal=true so recovery beats concurrent device entries; `admit_person`/`linear`/`state4`/`roster`
+  emit zero devices on retired chains while preserving historical `by == "device"` + `successor` rebinds in `linear.mbt`)
+  under the untrusted-cloud coordinator model, with corresponding planted negative checks in `rules/protocol/check.sh`.

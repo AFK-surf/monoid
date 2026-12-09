@@ -65,12 +65,33 @@ function parseAdding(raw: unknown): PersonalEntry[] {
   return adding;
 }
 
-function checkPersonFold(entries: PersonalEntry[], sub: string): void {
+function checkPersonFold(entries: PersonalEntry[], sub: string): ReturnType<typeof personFold> {
   try {
-    personFold(entries, sub);
+    return personFold(entries, sub);
   } catch {
     throw new PersonalLockRefused(409, "lock_refused");
   }
+}
+
+/** Whether a validated personal-lock chain is terminally retired. */
+export function isRetiredPersonal(entries: readonly PersonalEntry[]): boolean {
+  return entries.length > 0 && entries[entries.length - 1]!.kind === "chain.retire";
+}
+
+/** Validates a complete retired personal-lock chain submitted as an external tombstone for an unseen root. */
+export function validateExternalRetired(sub: string, root: string, raw: unknown): PersonalEntry[] {
+  const adding = parseAdding(raw);
+  if (adding[0]!.seq !== 0) throw new PersonalLockRefused(409, "lock_refused");
+  let inRoot: string;
+  try {
+    inRoot = hashOf(adding[0]!);
+  } catch {
+    throw new PersonalLockRefused(409, "lock_refused");
+  }
+  if (inRoot !== root) throw new PersonalLockRefused(409, "lock_conflict", true);
+  const folded = checkPersonFold(adding, sub);
+  if (folded.retired !== true) throw new PersonalLockRefused(409, "lock_refused");
+  return adding;
 }
 
 /**
@@ -180,7 +201,9 @@ export function coordinatePersonal(
       throw new PersonalLockRefused(409, "lock_refused");
     }
     if (keptRoot === null) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict, changed: true, replaced: false };
     }
     if (keptRoot === inRoot) {
@@ -193,11 +216,16 @@ export function coordinatePersonal(
       throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
     }
     if (!strict) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: false, changed: true, replaced: true };
     }
-    if (typeof opts.replace === "string" && opts.replace === keptRoot) {
-      checkPersonFold(adding, sub);
+    const keptRetired = isRetiredPersonal(kept);
+    if ((typeof opts.replace === "string" && opts.replace === keptRoot) || (keptRetired && (opts.replace === undefined || opts.replace === keptRoot))) {
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: true, changed: true, replaced: true };
     }
     throw new PersonalLockRefused(409, "lock_exists", true);
@@ -231,7 +259,7 @@ export function extendReplacedRevoke(sub: string, archived: PersonalEntry[], raw
   }
   const freshStart = Math.max(0, archived.length - baseSeq);
   const fresh = adding.slice(freshStart);
-  if (fresh.some((e) => e.kind !== "device.remove")) {
+  if (fresh.some((e) => e.kind !== "device.remove" && e.kind !== "chain.retire")) {
     throw new PersonalLockRefused(409, "lock_refused", true);
   }
   const linear = tryLinearAppend(sub, archived, adding);

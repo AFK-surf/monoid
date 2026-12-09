@@ -1092,3 +1092,60 @@ test("a person's lock write of more than 256 KiB is taken whole (the personal lo
     await h.close();
   }
 });
+
+test("Account DO external retired tombstones: accepts up to 16 unseen retired roots, caps 17th without evicting, preserves across moveExport/moveImport (Refs #11352)", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+
+    // Active root A
+    const kA = edKey();
+    const gA = pEntry(sub, kA, 0, null, "genesis", { sub, device: pDevice(kA, "aa".repeat(32)) }, 1700000000);
+    const rootA = pHash(gA);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [gA], cas: true })).status, 200);
+
+    // Submit 16 external retired roots via `{ root, entries }`
+    const extRoots: string[] = [];
+    for (let i = 0; i < 16; i++) {
+      const k = edKey();
+      const hexId = i.toString(16).padStart(2, "0").repeat(32);
+      const g = pEntry(sub, k, 0, null, "genesis", { sub, device: pDevice(k, hexId) }, 1700000100 + i);
+      const r = pEntry(sub, k, 1, pHash(g), "chain.retire", { by: "device" }, 1700000200 + i);
+      const root = pHash(g);
+      extRoots.push(root);
+      const res = await alice("POST", "/v1/me/personal-lock", { entries: [g, r], cas: true, root });
+      assert.equal(res.status, 200, `external retired #${i} accepted`);
+      // Idempotent re-submission stays 200 without consuming extra cap
+      const idem = await alice("POST", "/v1/me/personal-lock", { entries: [g, r], cas: true, root });
+      assert.equal(idem.status, 200, `external retired #${i} idempotent`);
+    }
+
+    // 17th external retired root is refused 409 lock_refused (cap = 16)
+    const k17 = edKey();
+    const g17 = pEntry(sub, k17, 0, null, "genesis", { sub, device: pDevice(k17, "17".repeat(32)) }, 1700000900);
+    const r17 = pEntry(sub, k17, 1, pHash(g17), "chain.retire", { by: "device" }, 1700000901);
+    const res17 = await alice("POST", "/v1/me/personal-lock", { entries: [g17, r17], cas: true, root: pHash(g17) });
+    assert.equal(res17.status, 409);
+    assert.equal(((await res17.json()) as any).error, "lock_refused");
+
+    // Active root A is untouched, and all 16 external retired roots remain readable via `?root=...`
+    const curActive = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
+    assert.equal(curActive.head.genesis, rootA);
+    const firstExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
+    assert.equal(firstExt.head.genesis, extRoots[0]);
+    assert.equal(firstExt.entries.length, 2);
+    assert.equal(firstExt.entries[1].kind, "chain.retire");
+
+    // moveExport / moveImport preserves both the retired roots and the cap
+    const acct = await h.object("ACCOUNTS", sub);
+    const exported = await acct.moveExport();
+    await acct.moveImport(exported);
+    const afterMove = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
+    assert.equal(afterMove.head.genesis, extRoots[0]);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g17, r17], cas: true, root: pHash(g17) })).status, 409);
+  } finally {
+    await h.close();
+  }
+});

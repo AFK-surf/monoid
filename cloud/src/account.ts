@@ -3,15 +3,17 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
-import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "./personal-lock";
+import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "./personal-lock";
 import type { LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "personal-lock-external-retired", "beta"];
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
+/** Cap on external (never-active-in-Cloud) retired roots stored per account to bound KV growth without evicting existing tombstones. */
+const MAX_EXTERNAL_RETIRED_ROOTS = 16;
 /** The minutes requests are counted in (`charge`). */
 type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
@@ -238,11 +240,42 @@ export class Account extends DurableObject<Env> {
     if (typeof opts?.root === "string" && opts.root.length > 0 && activeHead?.genesis !== opts.root) {
       const archived = this.#getReplacedPersonalLock(opts.root);
       if (archived === null) {
-        return {
-          refused: "lock_conflict",
-          status: 409,
-          current: { head: activeHead, entries: state.entries },
-        };
+        const rawArr = Array.isArray(entries) ? entries : [];
+        const looksExternalRetired =
+          rawArr.length > 0
+          && (rawArr[0] as { seq?: unknown } | undefined)?.seq === 0
+          && (rawArr[rawArr.length - 1] as { kind?: unknown } | undefined)?.kind === "chain.retire";
+        if (!looksExternalRetired) {
+          return {
+            refused: "lock_conflict",
+            status: 409,
+            current: { head: activeHead, entries: state.entries },
+          };
+        }
+        const external = this.ctx.storage.kv.get<string[]>("personal-lock-external-retired") ?? [];
+        if (external.length >= MAX_EXTERNAL_RETIRED_ROOTS) {
+          return {
+            refused: "lock_refused",
+            status: 409,
+          };
+        }
+        try {
+          const validated = validateExternalRetired(sub, opts.root, entries);
+          const head = personalHead(validated);
+          this.#putReplacedPersonalLock(opts.root, validated);
+          this.ctx.storage.kv.put("personal-lock-external-retired", [...external, opts.root]);
+          this.#broadcastEvent({ type: "personal_lock", head });
+          return { head, entries: validated, changed: true, replacedRoot: true };
+        } catch (error) {
+          if (error instanceof PersonalLockRefused) {
+            return {
+              refused: error.code,
+              status: error.status,
+              ...(error.conflict ? { current: { head: activeHead, entries: state.entries } } : {}),
+            };
+          }
+          return { refused: (error as Error).message, status: 409 };
+        }
       }
       try {
         const next = extendReplacedRevoke(sub, archived, entries);

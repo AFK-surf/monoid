@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import { entryHash, personFold, signedBytes, type Entry } from "../../shared/lock.ts";
-import { coordinatePersonal, extendPersonal, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
+import { coordinatePersonal, extendPersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
 
 const SUB = "s1";
 
@@ -161,4 +161,44 @@ test("a chain with web devices and a workspace's commitments is kept as it is; o
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 4, hashOf(gone), "ws.member", { ws: "w1", sub: "dan", lock: "ee".repeat(32), role: "member" })]), /lock_refused/);
   // Past its bounds: refused.
   assert.throws(() => extendPersonal(SUB, today, [entry(a, 1, hashOf(first), "web", { id: "bb".repeat(32), label: "x", exp: 1 + 31 * 86400 + 1 })]), /lock_refused/);
+});
+
+test("chain.retire Phase 1 (Refs #11352): retiring active lock allows fresh genesis without replace; new genesis cannot start retired; archived roots accept chain.retire", () => {
+  const a = key(), b = key(), c = key();
+  const gA = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
+  const rA = entry(a, 1, hashOf(gA), "chain.retire", { by: "device" });
+  const gB = entry(b, 0, null, "genesis", { sub: SUB, device: device(b) });
+  const rB = entry(b, 1, hashOf(gB), "chain.retire", { by: "device" });
+
+  // 1. Brand-new genesis cannot start already retired
+  assert.throws(() => coordinatePersonal(SUB, { entries: [], strict: true }, [gA, rA], { cas: true }), /lock_refused/);
+
+  // 2. Active chain can be retired via linear append
+  const s1 = coordinatePersonal(SUB, { entries: [], strict: true }, [gA], { cas: true });
+  const s2 = coordinatePersonal(SUB, { entries: s1.entries, strict: true }, [rA], { cas: true });
+  assert.equal(s2.changed, true);
+  assert.equal(personFold(s2.entries, SUB).retired, true);
+
+  // 3. Once active chain is retired, a fresh active genesis succeeds without `replace` (archiving retired gA),
+  //    while a mismatched explicit `replace` is still refused, and an already-retired new genesis is refused.
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true, replace: "00".repeat(32) }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists",
+  );
+  assert.throws(() => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB, rB], { cas: true }), /lock_refused/);
+  const s3 = coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true });
+  assert.equal(s3.replaced, true);
+  assert.equal(hashOf(s3.entries[0]!), hashOf(gB));
+
+  // 4. Archived replaced root accepts `chain.retire` in `extendReplacedRevoke`
+  const gC = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
+  const rC = entry(c, 1, hashOf(gC), "chain.retire", { by: "device" });
+  const ext = extendReplacedRevoke(SUB, [gC], [rC]);
+  assert.equal(ext.changed, true);
+  assert.equal(personFold(ext.entries, SUB).retired, true);
+
+  // 5. validateExternalRetired accepts complete valid retired chain and rejects active or mismatched root
+  assert.equal(validateExternalRetired(SUB, hashOf(gC), [gC, rC]).length, 2);
+  assert.throws(() => validateExternalRetired(SUB, hashOf(gC), [gC]), /lock_refused/);
+  assert.throws(() => validateExternalRetired(SUB, "00".repeat(32), [gC, rC]), /lock_conflict/);
 });

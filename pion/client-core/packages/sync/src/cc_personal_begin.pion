@@ -156,7 +156,7 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
 fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Json]] {
   let sub = self.membership.effective_sub()
   let words = self.personal_words()
-  let out : Array[Array[form::Json]] = []
+  let retired_roots : Map[String, Bool] = Map::new()
   let ids = words.said.keys()
   for i in 0..<ids.length() {
     if !words.listed.contains(ids[i]) {
@@ -164,7 +164,21 @@ fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Js
     }
     match words.said.get(ids[i]) {
       Some(cs) => { for j in 0..<cs.length() {
-        if cs[j].length() > 0 && !self.personal_is_left(cs[j]) && personal_check(cs[j], sub).is_some() {
+        if cs[j].length() > 0 && personal_valid_retired(cs[j], sub) {
+          retired_roots.set(personal_root_of(cs[j]), true)
+        }
+      } }
+      None => ()
+    }
+  }
+  let out : Array[Array[form::Json]] = []
+  for i in 0..<ids.length() {
+    if !words.listed.contains(ids[i]) {
+      continue
+    }
+    match words.said.get(ids[i]) {
+      Some(cs) => { for j in 0..<cs.length() {
+        if cs[j].length() > 0 && !self.personal_is_left(cs[j]) && !retired_roots.contains(personal_root_of(cs[j])) && personal_check_active(cs[j], sub).is_some() {
           out.push(cs[j])
         }
       } }

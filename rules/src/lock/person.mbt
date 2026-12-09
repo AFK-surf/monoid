@@ -53,6 +53,12 @@ pub(all) struct Person {
   /// The web pages this log took off (`web.remove`) and has not put on again since, by id: a copy of one a workspace's
   /// chain still names counts there no more (`linear.mbt`).
   removed_webs : Map[String, Unit]
+  /// Whether this personal lock has been permanently retired by a terminal `chain.retire` entry.
+  retired : Bool
+  /// Optional successor personal-lock genesis hash named by `chain.retire`.
+  successor : String?
+  /// Who signed `chain.retire` (`"device"` or `"recovery"`), none while active.
+  retired_by : String?
 }
 
 let person_recovery_pub_tag : String = "stillfail-person-recovery-pub/1"
@@ -171,6 +177,18 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     None => Map([])
     Some(w) => w.recovery_succeeds
   }
+  let mut retired = match was {
+    None => false
+    Some(w) => w.retired
+  }
+  let mut successor : String? = match was {
+    None => None
+    Some(w) => w.successor
+  }
+  let mut retired_by : String? = match was {
+    None => None
+    Some(w) => w.retired_by
+  }
   let at = safe_int(field(v, "at")).unwrap()
   match was {
     None => {
@@ -182,7 +200,10 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
       guard first.key == key else { raise Refused("the genesis is signed by the device it names") }
       devices[first.key] = first
     }
-    Some(w) =>
+    Some(w) => {
+      if w.retired {
+        raise Refused("lock is retired")
+      }
       match kind {
         "device" => {
           guard @role.person_changes(devices.contains(key), false) else { raise Refused("not signed by a device on the lock") }
@@ -311,15 +332,60 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             removed_webs[text_of(field(b, "id")).unwrap()] = ()
           }
         }
+        "chain.retire" => {
+          guard obj_keys(b) is Some(bks) else {
+            raise Refused("chain.retire body must be an object")
+          }
+          for k in bks {
+            if k != "by" && k != "recovery_t" && k != "successor" && k != "reason" {
+              raise Refused("chain.retire has an unknown field")
+            }
+          }
+          guard text_of(field(b, "by")) is Some(by) && (by == "device" || by == "recovery") else {
+            raise Refused("chain.retire by must be device or recovery")
+          }
+          if by == "device" {
+            if bks.contains("recovery_t") {
+              raise Refused("chain.retire by device does not take recovery_t")
+            }
+            guard devices.contains(key) else {
+              raise Refused("not signed by a device on the lock")
+            }
+            guard devices.length() == 1 else {
+              raise Refused("retire by device requires a single active device on the lock")
+            }
+          } else {
+            guard text_of(field(b, "recovery_t")) is Some(rt) && is_hex32(rt) else {
+              raise Refused("chain.retire by recovery requires a 32-byte hex recovery_t")
+            }
+            guard recovery_pubs.get(rt) is Some(rpub) && rpub.has_prefix("ed25519:") && rpub == key else {
+              raise Refused("not signed by the pinned recovery key for recovery_t")
+            }
+          }
+          if bks.contains("successor") {
+            guard text_of(field(b, "successor")) is Some(succ) && is_hex32(succ) && succ != w.genesis else {
+              raise Refused("chain.retire successor must be another 32-byte hex genesis")
+            }
+            successor = Some(succ)
+          }
+          if bks.contains("reason") {
+            guard text_of(field(b, "reason")) is Some(reason) && reason.length() <= 120 else {
+              raise Refused("chain.retire reason must be a short string")
+            }
+          }
+          retired = true
+          retired_by = Some(by)
+        }
         _ => raise Refused("unknown entry kind " + kind)
       }
+    }
   }
   if !c.sig_valid(sig_of(e), hash, [], "", false) {
     raise Refused("signature invalid")
   }
   match was {
-    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs }
-    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs }
+    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
+    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs, retired, successor, retired_by }
   }
 }
 
@@ -331,6 +397,9 @@ pub fn admit_person(s : LockState, sub : String, endpoint : String, base : Strin
   let person = fold_person(entries, sub, c) catch {
     Refused(why) | Refusal(why) => raise Refusal(why)
     e => raise e
+  }
+  if person.retired {
+    raise Refusal("this personal lock has been retired")
   }
   let pinned = s.persons.get(sub) == Some(person.genesis)
   let base = base.unwrap_or("")

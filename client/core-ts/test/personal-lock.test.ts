@@ -3222,3 +3222,96 @@ test("persist-before-publish durability: genesis write failure blocks Cloud POST
     }
   }
 });
+
+test("chain.retire Phase 1 client reader (Refs #11352): standing outside, approvers empty, ADB stops lending, unpinned ignores retired, seenBeside transitions to replaced", async () => {
+  const mkRetireChain = (sub: string, label: string, at: number, retireAt: number, successor?: string) => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const hexKey = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("hex");
+    const key = `ed25519:${hexKey}`;
+    const signE = (e: Omit<Entry, "sig">): Entry => ({
+      ...e,
+      sig: { key, alg: "Ed25519", sig: nodeSign(null, Buffer.from(signedBytes(entryHash(e as Entry))), privateKey).toString("hex") },
+    } as Entry);
+    const g0 = signE({ v: 1, ws: `person:${sub}`, seq: 0, prev: null, at, kind: "genesis", body: { sub, device: { key, id: hexKey, label, sign_key: key } } });
+    const r1 = signE({ v: 1, ws: `person:${sub}`, seq: 1, prev: entryHash(g0), at: retireAt, kind: "chain.retire", body: { by: "device", ...(successor ? { successor } : {}) } });
+    return { privateKey, key, hexKey, g0, r1, root: entryHash(g0) };
+  };
+
+  // 1. checkChain exposes retired/retiredBy/successor
+  const ext = mkRetireChain(SUB, "ext", 1000, 1050, "bb".repeat(32));
+  const folded = checkChain([ext.g0, ext.r1], SUB);
+  assert.notEqual(folded, null);
+  assert.equal(folded!.retired, true);
+  assert.equal(folded!.retiredBy, "device");
+  assert.equal(folded!.successor, "bb".repeat(32));
+
+  // 2. Unpinned device ignores retired chain from stations & cloud (standing stays "none", approvers empty, heardNone true)
+  {
+    const c = cloud();
+    c.kept.entries = [ext.g0, ext.r1];
+    const st = stations();
+    st.kept.set(JSON.stringify(ext.g0), [ext.g0, ext.r1]);
+    const fresh = device(c, "fresh", st);
+    try {
+      const r = await fresh.runner.run(fresh.lock.refresh(SUB));
+      assert.equal(fresh.lock.standing(SUB), "none", "unpinned device ignores retired chain");
+      assert.deepEqual(fresh.lock.approvers(SUB), []);
+      assert.equal(r?.heardNone, true, "retired chain does not block heardNone");
+    } finally {
+      fresh.runner.shutdown();
+    }
+  }
+
+  // 3. Pinned device learns its chain was retired -> standing becomes "outside", approvers empty, ADB stops lending,
+  //    and once stations hold active successor B (while pinned A is retired on all stations), standing becomes "replaced"!
+  {
+    const c = cloud();
+    const st = stations();
+    const a = device(c, "a", st);
+    const b = device(cloud(), "b");
+    const p = phone({ personal: a.lock, subOf: () => SUB, subs: () => [{ sub: SUB, email: "a@x" }] });
+    try {
+      const signed = await a.runner.run(a.lock.signGrant(SUB, body({ request: "g-ret", exp: 4_000_000_000 }), "why"));
+      p.adb.heard(STATION, { ...grantOf(signed), id: "g-ret", exp: 4_000_000_000 });
+      assert.deepEqual(p.adb.wanted(), [STATION], "phone lends while pinned chain is active");
+
+      // Sign a valid chain.retire using device a's sealed personal-signer seed (simulating Phase 2 writer)
+      const aEntries = a.lock.entries(SUB);
+      const aSeed = (await a.runner.run(a.host.secureGet!("personal-signer", { user: false })))!;
+      const aPubHex = (aEntries[0]!.body as { device: { key: string } }).device.key.slice("ed25519:".length);
+      const pkcs8Prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+      const { createPrivateKey } = await import("node:crypto");
+      const aPriv = createPrivateKey({ key: Buffer.concat([pkcs8Prefix, Buffer.from(aSeed)]), format: "der", type: "pkcs8" });
+      const retU: Omit<Entry, "sig"> = {
+        v: 1, ws: `person:${SUB}`, seq: aEntries.length, prev: entryHash(aEntries[aEntries.length - 1]!),
+        at: 2000, kind: "chain.retire", body: { by: "device" },
+      };
+      const retE: Entry = {
+        ...retU,
+        sig: { key: `ed25519:${aPubHex}`, alg: "Ed25519", sig: nodeSign(null, Buffer.from(signedBytes(entryHash(retU as Entry))), aPriv).toString("hex") },
+      } as Entry;
+      const retiredA = [...aEntries, retE];
+      st.kept.set(JSON.stringify(aEntries[0]!), retiredA);
+      c.kept.entries = retiredA;
+
+      await a.runner.run(a.lock.refresh(SUB));
+      assert.equal(a.lock.chain(SUB)?.retired, true, "pinned device learns retirement");
+      assert.equal(a.lock.standing(SUB), "outside", "retired pinned chain has standing outside");
+      assert.deepEqual(a.lock.approvers(SUB), [], "retired pinned chain has 0 approvers");
+      // ADB stops lending immediately once rechecked
+      p.adb.heard(STATION, { ...grantOf(signed), id: "g-ret", exp: 4_000_000_000 });
+      assert.deepEqual(p.adb.wanted(), [], "ADB stops lending on retired pinned chain");
+
+      // Now an active successor chain B exists on all stations alongside retired A -> #seenBeside sets standing="replaced"!
+      await b.runner.run(b.lock.open(SUB, "why"));
+      const activeB = b.lock.entries(SUB);
+      st.kept.set(JSON.stringify(activeB[0]!), activeB);
+      await a.runner.run(a.lock.refresh(SUB));
+      assert.equal(a.lock.standing(SUB), "replaced", "retired A + active B on all stations transitions to replaced");
+    } finally {
+      p.runner.shutdown();
+      a.runner.shutdown();
+      b.runner.shutdown();
+    }
+  }
+});

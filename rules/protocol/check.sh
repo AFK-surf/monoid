@@ -83,5 +83,16 @@ plantp "B confirms compared root without verifying B's approval entry on that ro
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
 plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
   "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
+plantp "a station accepts an unsigned device chain.retire" retire_by_device_is_authorized \
+  "In(<'pretire_dev', root, succ, pk(s), sign(<'pretire_dev', root, succ>, s)>)" "In(<'pretire_dev', root, succ, pk(s)>)"
+plantp "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
+  "sign(<'pretire_dev', root, succ>, s)" "sign(<'pretire_dev', otherRoot, succ>, s)"
+plantp "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
+  "In(<'pretire_rec', root, \$t, succ, pk(rk), sign(<'pretire_rec', root, \$t, succ>, rk)>)" "In(<'pretire_rec', root, \$t, succ, pk(rk)>)"
+plantp "a station accepts a recovery chain.retire replayed across roots" retire_by_recovery_is_authorized \
+  "sign(<'pretire_rec', root, \$t, succ>, rk)" "sign(<'pretire_rec', otherRoot, \$t, succ>, rk)"
+plantp "a station pins a recovery key without checking its PoP signature" retire_recovery_was_pinned \
+  "sign(<'rec_pub', \$t, root, pk(rk)>, rk),
+          sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]" "sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]"
 rm -rf "$work"
 exit $bad

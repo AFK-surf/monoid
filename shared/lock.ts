@@ -352,6 +352,9 @@ export type Person = {
   devices: PersonDevice[];
   recovery_pubs?: Record<string, string>;
   recovery_succeeds?: Record<string, PersonSucceed[]>;
+  retired?: boolean;
+  successor?: string;
+  retired_by?: "device" | "recovery";
 };
 
 export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
@@ -360,6 +363,11 @@ export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
 /// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` (omits literal workspace ID; Cloud still knows `(sub, ws)` membership).
 export function recoveryWsTag(sub: string, ws: string): string {
   return createHash("sha256").update(`stillfail-person-recovery-ws/1:${sub}:${ws}`).digest("hex");
+}
+
+/// Account-level recovery tag (`t`, 64-hex) stored on `person:<sub>` for workspace-independent recovery retirement.
+export function recoveryAccountTag(sub: string): string {
+  return createHash("sha256").update(`stillfail-person-recovery-account/1:${sub}`).digest("hex");
 }
 
 export function personRecoveryPubDigest(sub: string, t: string, genesis: string, pub: string): string {

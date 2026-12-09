@@ -628,6 +628,7 @@ fn person_device_ids(store : station_cloud::CloudStore, sub : String) -> Map[Str
     if !is_mine { continue }
     match station_rules_bridge::person_fold(entries, sub, verify_fn=store.verify_fn) {
       Ok(pf) => {
+        if pf.retired { continue }
         for dk in pf.devices.keys() {
           match pf.devices.get(dk) {
             Some(d) => if d.id.length() > 0 { out.set(d.id, true) }

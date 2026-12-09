@@ -118,7 +118,14 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
   for i in 0..<chains.length() {
     add(chains[i])
   }
-  rd.candidates = by.values()
+  let kept_vals = by.values()
+  let active_vals : Array[Array[form::Json]] = []
+  for i in 0..<kept_vals.length() {
+    if !personal_is_retired(kept_vals[i]) {
+      active_vals.push(kept_vals[i])
+    }
+  }
+  rd.candidates = active_vals
   // (a first vault's candidate made of them: the pages showing the vaults told, `tofuCandidate`)
   self.vault_vaults_touched()
 }
@@ -129,7 +136,7 @@ fn ClientCore::personal_competing(self : ClientCore, own : String) -> Bool {
   let cs = self.lock_writes.personal.read.candidates
   for i in 0..<cs.length() {
     let ch = cs[i]
-    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub).is_none() {
+    if ch.length() == 0 || self.personal_is_left(ch) || personal_check_active(ch, sub).is_none() {
       continue
     }
     if personal_root_of(ch) != own {
@@ -200,7 +207,7 @@ fn ClientCore::personal_best(self : ClientCore, chains : Array[Array[form::Json]
   }
   let mut last : Array[form::Json] = []
   for i in 0..<chains.length() {
-    if chains[i].length() > 0 && !self.personal_is_left(chains[i]) && personal_check(chains[i], sub, c).is_some() {
+    if chains[i].length() > 0 && !self.personal_is_left(chains[i]) && personal_check_active(chains[i], sub, c).is_some() {
       last = chains[i]
     }
   }
@@ -308,6 +315,7 @@ fn ClientCore::personal_heard_now_k(
   let was = self.personal_stands()
   let pinned = self.personal_pinned()
   let holds = personal_same_signed_chain(entries, pinned) || personal_check(entries, sub, self.verified_person_crypto()).is_some()
+  let holds_active = holds && !personal_is_retired(entries)
   let grows = pinned.length() > 0 && holds && entries.length() >= pinned.length() && personal_same_prefix(entries, pinned, pinned.length())
   let behind = entries.length() > 0 && entries.length() < pinned.length() && personal_same_prefix(entries, pinned, entries.length())
   let of_pinned = pinned.length() > 0 && entries.length() > 0 && personal_root_of(entries) == personal_root_of(pinned)
@@ -351,8 +359,9 @@ fn ClientCore::personal_heard_now_k(
     }
     let after = fn() -> Unit {
       self.personal_seen_beside(fence, from)
-      if behind || entries.length() == 0 {
-        bring(self.personal_pinned(), end)
+      let now = self.personal_pinned()
+      if behind || (entries.length() == 0 && !personal_is_retired(now)) {
+        bring(now, end)
       } else {
         end()
       }
@@ -387,20 +396,20 @@ fn ClientCore::personal_heard_now_k(
   } else if pinned.length() > 0 {
     // (none of it, behind on it, or a chain of another genesis: told as `#seenBeside` says)
     self.personal_seen_beside(fence, from)
-    if entries.length() == 0 || behind {
+    if behind || (entries.length() == 0 && !personal_is_retired(pinned)) {
       bring(pinned, end)
     } else {
       end()
     }
-  } else if holds && stations && entries.length() > 0 && self.personal_wal_heard(entries) {
+  } else if holds_active && stations && entries.length() > 0 && self.personal_wal_heard(entries) {
     // A set-up of an app from before signed this root (`#tofuWal`): pinned only where this read of the stations proves
     // its whole batch (or a removal after it), no other root seen; the set-up's own record left as it is (the vault's).
     self.personal_wal_heard_in_turn_k(fence, entries, match from.chains { Some(cs) => cs; None => [] }, from.n, end, pin_failed)
-  } else if holds && entries.length() > 0 && stations && st.prereg_claimed.is_some() {
+  } else if holds_active && entries.length() > 0 && stations && st.prereg_claimed.is_some() {
     // A pre-registration claimed for a root (`#prereg`'s) and not pinned, cut short between the two: only a chain of
     // that root put together with the one claimed and checked as a candidate is pinned (`cc_vault_accept.pion`).
     self.prereg_heard_in_turn_k(fence, entries, from.n, end, pin_failed=pin_failed)
-  } else if holds && entries.length() > 0 && self.personal_own_genesis_heard(entries) {
+  } else if holds_active && entries.length() > 0 && self.personal_own_genesis_heard(entries) {
     // (this device's own genesis kept to be sent again, the stations keeping it, or none to ask: pinned)
     if (stations || self.personal_no_stations()) && self.person_lock_entries.length() == 0 && st.beginning.is_none() {
       self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -416,7 +425,7 @@ fn ClientCore::personal_heard_now_k(
     } else {
       end()
     }
-  } else if holds && entries.length() > 0 && stations && self.personal_put_on_by(entries) {
+  } else if holds_active && entries.length() > 0 && stations && self.personal_put_on_by(entries) {
     // (pinned meanwhile, by a read or an act, or begun anew here: that decides)
     if self.person_lock_entries.length() == 0 && st.beginning.is_none() {
       self.personal_pin_k(fence, entries, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -432,7 +441,7 @@ fn ClientCore::personal_heard_now_k(
     } else {
       end()
     }
-  } else if holds && entries.length() > 0 {
+  } else if holds_active && entries.length() > 0 {
     st.cloud_seen = []
     self.personal_put_seen(entries, Some(from.n))
     end()
@@ -560,7 +569,7 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
     }
     let mut keeps = false
     for j in 0..<said.length() {
-      if said[j].length() > 0 && !self.personal_is_left(said[j]) && personal_root_of(said[j]) == root {
+      if said[j].length() > 0 && !self.personal_is_left(said[j]) && personal_root_of(said[j]) == root && !personal_valid_retired(said[j], sub) {
         keeps = true
       }
     }
@@ -595,7 +604,7 @@ fn ClientCore::personal_seen_beside(self : ClientCore, fence : PersonalFence, fr
         continue
       }
       let r = personal_root_of(ch)
-      if r != root && !rd.rejected.contains(r) && personal_check(ch, sub).is_some() {
+      if r != root && !rd.rejected.contains(r) && personal_check_active(ch, sub).is_some() {
         theirs = true
         other = Some(ch)
       }

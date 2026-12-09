@@ -640,6 +640,17 @@ fn person_json(p : lock::Person) -> form::Json {
     }
     out.push(("recovery_succeeds", form::Json::Obj(rss)))
   }
+  if p.retired {
+    out.push(("retired", form::Json::Bool(true)))
+    match p.retired_by {
+      Some(by) => out.push(("retired_by", form::Json::Str(by)))
+      None => ()
+    }
+    match p.successor {
+      Some(succ) => out.push(("successor", form::Json::Str(succ)))
+      None => ()
+    }
+  }
   form::Json::Obj(out)
 }
 

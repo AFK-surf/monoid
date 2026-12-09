@@ -1056,10 +1056,11 @@ struct PersonStanding {
   removed_keys : Map[String, Bool]
   removed_sign_keys : Map[String, Bool]
   removed_webs : Map[String, Bool]
+  mut retired : Bool
 }
 
 fn person_standing(chain : Array[form::Json]) -> PersonStanding {
-  let st = PersonStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new() }
+  let st = PersonStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new(), retired: false }
   for e in chain {
     let kind = entry_kind(e)
     let body = form::json_field(Some(e), "body")
@@ -1110,6 +1111,8 @@ fn person_standing(chain : Array[form::Json]) -> PersonStanding {
         }
         _ => ()
       }
+    } else if kind == "chain.retire" {
+      st.retired = true
     }
   }
   st
@@ -1128,6 +1131,9 @@ pub fn preserves_revocations(kept : Array[form::Json], next : Array[form::Json])
   }
   let was = person_standing(kept)
   let now = person_standing(next)
+  if was.retired && !now.retired {
+    return false
+  }
   let live_sign : Map[String, Bool] = Map::new()
   for key in was.devices.keys() {
     match was.devices.get(key) {

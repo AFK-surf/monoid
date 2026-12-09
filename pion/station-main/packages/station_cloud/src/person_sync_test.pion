@@ -1761,3 +1761,51 @@ test "person_sync: nothing taken off comes back by two changes of branch; the pe
   let back = ps_make_add_device("alice", ps_dev1_seed, 4.0, hash_of_entry(remove_b), 1700000007.0, dev2_pub, "dev-2")
   assert_true(preserves_revocations(c0, [g, add_b, add_d, remove_b, back]))
 }
+
+test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-closed and fallback to active chain" {
+  let ws = "01HRETIRE00000000000000001"
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "alice@example.com")
+  let roles : Map[String, String] = Map::new()
+
+  let d1_pub = ps_pub_of(ps_dev1_seed)
+  let d2_pub = ps_pub_of(ps_dev2_seed)
+  let sk_d1 = "ed25519:" + d1_pub
+
+  let a0 = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "dev1")
+  let g_a = hash_of_entry(a0)
+  let a_ret = make_signed_entry(ps_dev1_seed, d1_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_a)), ("at", form::Json::Num(1050.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device"))])),
+  ])
+  let b0 = ps_make_genesis("alice", ps_dev2_seed, 1100.0, "dev2")
+  let g_b = hash_of_entry(b0)
+
+  // 1. All chains retired -> fail closed (0 devices, omitted from persons & personal_vault_chains),
+  //    while personal_own_vault_chains still returns retired chain for pre-replace vault verification.
+  let src_all_ret = PersonalLockSources::{
+    chains: [(g_a, [a0, a_ret])],
+    member_emails: members, member_roles: roles, vaults: [], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_all_ret = personal_vault_lock(ws, src_all_ret)
+  assert_true(lock_all_ret.persons.get("alice") is None)
+  assert_true(lock_all_ret.devices.length() == 0)
+  assert_true(personal_vault_chains(ws, src_all_ret).get("alice") is None)
+  assert_true(personal_own_vault_chains(src_all_ret, "alice").length() == 1)
+
+  // 2. Old chain A signed vault and is retired; independent active chain B -> converges to B!
+  let v_by_a = VaultRecordSummary::{
+    owner: "alice", deleted: false, sig_key: sk_d1, members: ["alice"],
+  }
+  let src_fallback = PersonalLockSources::{
+    chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_fb = personal_vault_lock(ws, src_fallback)
+  assert_true(lock_fb.persons.get("alice") == Some(g_b))
+  assert_true(lock_fb.devices.contains(d2_pub))
+  assert_true(!lock_fb.devices.contains(d1_pub))
+}

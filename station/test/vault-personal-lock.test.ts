@@ -1603,3 +1603,134 @@ test("PersonChains preserves first-seen order on take() and takeDurable() update
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-retired ignore, and personalVaultLock selection", async () => {
+  const { PERSON_RECOVERY_PUB_TAG, PERSON_RECOVERY_SUCCEED_TAG, personRecoveryPubDigest, personRecoverySucceedDigest, recoveryWsTag } = await import("../../shared/lock.ts");
+  const { personalOwnVaultChains, personalVaultChainPaths, personalVaultChains } = await import("../src/cloud/vault-lock.ts");
+  const { CHAINS_A_PERSON, PersonChains, PersonFull } = await import("../src/mesh/person-chains.ts");
+
+  const mkSolo = (sub: string, label: string, at: number) => {
+    const log = ed(), base = ed(), signer = ed(), box = newBoxPair();
+    const g0u: Omit<Entry, "sig"> = {
+      v: 1, ws: `person:${sub}`, seq: 0, prev: null, at, kind: "genesis",
+      body: { sub, device: { key: log.id, id: base.hex, label, sign_key: signer.id } },
+    };
+    const g0 = { ...g0u, sig: { key: log.id, alg: "Ed25519" as const, sig: log.sign(lockBytes(entryHash(g0u as Entry))) } } as Entry;
+    return { log, base, signer, box, g0, genesis: entryHash(g0) };
+  };
+  const signRetireDev = (sub: string, prev: Entry, logKey: ReturnType<typeof ed>, at: number, successor?: string): Entry => {
+    const u: Omit<Entry, "sig"> = {
+      v: 1, ws: `person:${sub}`, seq: prev.seq + 1, prev: entryHash(prev), at, kind: "chain.retire",
+      body: { by: "device", ...(successor !== undefined ? { successor } : {}) },
+    };
+    return { ...u, sig: { key: logKey.id, alg: "Ed25519" as const, sig: logKey.sign(lockBytes(entryHash(u as Entry))) } } as Entry;
+  };
+  const signTagged = (k: ReturnType<typeof ed>, tag: string, digest: string) =>
+    k.sign(Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]));
+
+  // 1. Quota exclusion & unseen-retired ignore in PersonChains
+  const pc = new PersonChains(null);
+  const created: ReturnType<typeof mkSolo>[] = [];
+  for (let i = 0; i < CHAINS_A_PERSON; i++) {
+    const c = mkSolo("alice", `d-${i}`, 1000 + i * 10);
+    created.push(c);
+    pc.take(c.genesis, "alice", [c.g0], WS);
+  }
+  // At cap: a 9th active chain throws PersonFull
+  const extra1 = mkSolo("alice", "extra-1", 2000);
+  assert.throws(() => pc.take(extra1.genesis, "alice", [extra1.g0], WS), PersonFull);
+
+  // Unseen already-retired chain at cap is silently ignored (not persisted, on=true, no PersonFull)
+  const unseen = mkSolo("alice", "unseen", 2050);
+  const unseenRet = signRetireDev("alice", unseen.g0, unseen.log, 2060);
+  const resIgnore = pc.take(unseen.genesis, "alice", [unseen.g0, unseenRet], WS, true);
+  assert.equal(resIgnore.on, true);
+  assert.equal(resIgnore.taken, 0);
+  assert.equal(pc.kept(unseen.genesis), null, "unseen retired chain must not be persisted");
+
+  // Retiring an ALREADY-KEPT chain succeeds past cap and frees a quota slot
+  const ret0 = signRetireDev("alice", created[0]!.g0, created[0]!.log, 2100);
+  const resRet = pc.take(created[0]!.genesis, "alice", [created[0]!.g0, ret0], WS);
+  assert.equal(resRet.on, true);
+  assert.equal(pc.kept(created[0]!.genesis)?.length, 2);
+  // Now the 9th active chain fits cleanly without PersonFull!
+  const resExtra = pc.take(extra1.genesis, "alice", [extra1.g0], WS);
+  assert.equal(resExtra.on, true);
+  assert.equal(pc.kept(extra1.genesis)?.length, 1);
+
+  // Workspace-bound unseen retired chain IS still kept (so linear/state4 doesn't loop on needs)
+  const boundUnseen = mkSolo("alice", "bound-retired", 2200);
+  const boundRet = signRetireDev("alice", boundUnseen.g0, boundUnseen.log, 2210);
+  pc.boundIn = (_ws, g, sub) => sub === "alice" && g === boundUnseen.genesis;
+  pc.take(boundUnseen.genesis, "alice", [boundUnseen.g0, boundRet], WS);
+  assert.equal(pc.kept(boundUnseen.genesis)?.length, 2, "workspace-bound unseen retired chain must be kept");
+
+  // 2. personalVaultLock selection with retired chains
+  const known = new Map([["alice", "alice@example.com"]]);
+  const srcOf = (chains: [string, unknown[]][]) => ({
+    chains: { version: () => 1, every: () => chains },
+    members: { version: () => 1, members: () => known },
+  });
+
+  // 2a. All chains retired -> fail closed (0 devices, omitted from personalVaultChains)
+  const soloA = mkSolo("alice", "A", 1000);
+  const soloARet = [soloA.g0, signRetireDev("alice", soloA.g0, soloA.log, 1050)];
+  const stAllRet = personalVaultLock({}, WS, srcOf([[soloA.genesis, soloARet]]));
+  assert.equal(stAllRet.persons.has("alice"), false, "all-retired omits member from persons");
+  assert.equal(stAllRet.devices.size, 0, "all-retired emits 0 devices");
+  assert.deepEqual(personalVaultChains(WS, srcOf([[soloA.genesis, soloARet]])), {});
+  assert.equal(personalOwnVaultChains(WS, srcOf([[soloA.genesis, soloARet]]), "alice").length, 1, "ownChains still returns retired chain for historical verification");
+
+  // 2b. Old chain A signed the vault and is now retired; independent active chain B (no 24-word edge) -> converges to B!
+  const soloB = mkSolo("alice", "B", 1100);
+  const vByA: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: signed({ v: 1 as const, ws: WS, device: soloA.base.hex, box: soloA.box.pub, at: 1010 }, TAG.box, soloA.signer), wrapped: seal(soloA.box.pub, fill(21), keyContext(WS, VAULT, 0)) }],
+      at: 1020,
+    },
+    TAG.vault, soloA.signer,
+  );
+  const stIndep = personalVaultLock({}, WS, srcOf([[soloA.genesis, soloARet], [soloB.genesis, [soloB.g0]]]), held([vByA], []));
+  assert.equal(stIndep.persons.get("alice"), soloB.genesis, "retired vault signer falls back to independent active B");
+  assert.equal(stIndep.devices.has(soloB.base.hex), true);
+  assert.equal(stIndep.devices.has(soloA.base.hex), false);
+
+  // 2c. Old chain A signed the vault and is retired; 24-word successor B (active) MUST beat newer rogue active chain C!
+  const rec = ed();
+  const t = recoveryWsTag("alice", WS);
+  const aPinU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: soloA.genesis, at: 1010, kind: "device",
+    body: {
+      key: soloA.log.id, id: soloA.base.hex, label: "A", sign_key: soloA.signer.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest("alice", t, soloA.genesis, rec.id)) },
+    },
+  };
+  const aPin = { ...aPinU, sig: { key: soloA.log.id, alg: "Ed25519" as const, sig: soloA.log.sign(lockBytes(entryHash(aPinU as Entry))) } } as Entry;
+  const aRetRecU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(aPin), at: 1050, kind: "chain.retire",
+    body: { by: "recovery", recovery_t: t, successor: soloB.genesis },
+  };
+  const aRetRec = { ...aRetRecU, sig: { key: rec.id, alg: "Ed25519" as const, sig: rec.sign(lockBytes(entryHash(aRetRecU as Entry))) } } as Entry;
+  const bSucU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: soloB.genesis, at: 1110, kind: "device",
+    body: {
+      key: soloB.log.id, id: soloB.base.hex, label: "B", sign_key: soloB.signer.id,
+      recovery_pub: { t, pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest("alice", t, soloB.genesis, rec.id)) },
+      recovery_succeeds: { t, roots: [{ root: soloA.genesis, sig: signTagged(rec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest("alice", t, soloA.genesis, soloB.genesis)) }] },
+    },
+  };
+  const bSuc = { ...bSucU, sig: { key: soloB.log.id, alg: "Ed25519" as const, sig: soloB.log.sign(lockBytes(entryHash(bSucU as Entry))) } } as Entry;
+  const rogueC = mkSolo("alice", "C-rogue", 9999);
+  const chainsRec: [string, unknown[]][] = [
+    [soloA.genesis, [soloA.g0, aPin, aRetRec]],
+    [soloB.genesis, [soloB.g0, bSuc]],
+    [rogueC.genesis, [rogueC.g0]],
+  ];
+  const stRec = personalVaultLock({}, WS, srcOf(chainsRec), held([vByA], []));
+  assert.equal(stRec.persons.get("alice"), soloB.genesis, "24-word succession through retired A must pick B over newer rogue C");
+  assert.equal(stRec.devices.has(rogueC.base.hex), false);
+  const paths = personalVaultChainPaths(WS, srcOf(chainsRec), held([vByA], []));
+  assert.equal(paths.alice?.length, 1, "chainPaths still carries retired predecessor A for A -> B verification");
+  assert.equal(entryHash(paths.alice![0]![0] as Entry), soloA.genesis);
+});

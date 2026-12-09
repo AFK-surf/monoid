@@ -294,6 +294,60 @@ test "P1-6: personal chain quota enforces 8 chains per person and person-resets 
   }
 }
 
+test "chain.retire Phase 1 (Refs #11352): retired chains excluded from quota and unseen retired chains ignored" {
+  let fs = FaultFs::new()
+  let st_id = lp_pub_hex(lp_seed(210))
+  let ws = "ws-retire-quota"
+  fs.files.set("/d/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_id + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"s1\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  let seeds : Array[Bytes] = []
+  let gens : Array[form::Json] = []
+  for i in 0..<8 {
+    let s = lp_seed(220 + i)
+    seeds.push(s)
+    let g = lp_person_genesis("alice", s, "dev-" + i.to_string())
+    gens.push(g)
+    match take_person_chain(store, "alice", ws, [g], false, 1700000030.0) {
+      Ok(_) => ()
+      Err((_, e)) => panic("chain " + i.to_string() + " should succeed: " + e)
+    }
+  }
+  // Unseen already-retired chain at cap: ignored cleanly (not persisted, on=true, no PERSON_FULL)
+  let unseen_seed = lp_seed(230)
+  let unseen_g = lp_person_genesis("alice", unseen_seed, "unseen")
+  let unseen_gh = station_cloud::hash_of_entry(unseen_g)
+  let (_, unseen_ret_raw) = match sign_lock_entry_json("person:alice", 1L, Some(unseen_gh), "chain.retire", "{\"by\":\"device\"}", unseen_seed) {
+    Ok(p) => p
+    Err(e) => panic("sign unseen retire: " + e)
+  }
+  let unseen_ret = match form::parse_json(unseen_ret_raw) { Ok(j) => j; Err(_) => panic("parse unseen retire") }
+  match take_person_chain(store, "alice", ws, [unseen_g, unseen_ret], true, 1700000031.0) {
+    Ok((_, chosen, on, _)) => {
+      if !on || chosen.length() != 0 { panic("unseen retired chain should be ignored with on=true and empty chosen") }
+    }
+    Err((_, e)) => panic("unseen retired chain must not fail with PERSON_FULL: " + e)
+  }
+  if find_person_chain(store, unseen_gh).is_some() { panic("unseen retired chain must not be persisted") }
+
+  // Retiring an already-kept chain succeeds past cap and frees a quota slot
+  let g0_h = station_cloud::hash_of_entry(gens[0])
+  let (_, ret0_raw) = match sign_lock_entry_json("person:alice", 1L, Some(g0_h), "chain.retire", "{\"by\":\"device\"}", seeds[0]) {
+    Ok(p) => p
+    Err(e) => panic("sign ret0: " + e)
+  }
+  let ret0 = match form::parse_json(ret0_raw) { Ok(j) => j; Err(_) => panic("parse ret0") }
+  match take_person_chain(store, "alice", ws, [gens[0], ret0], false, 1700000032.0) {
+    Ok((_, chosen, on, _)) => if !on || chosen.length() != 2 { panic("retire kept chain failed") }
+    Err((_, e)) => panic("retiring kept chain must succeed at cap: " + e)
+  }
+  // Now a 9th active chain fits cleanly without PERSON_FULL!
+  let g9 = lp_person_genesis("alice", lp_seed(231), "dev-9")
+  match take_person_chain(store, "alice", ws, [g9], false, 1700000033.0) {
+    Ok((_, chosen, on, _)) => if !on || chosen.length() != 1 { panic("9th active chain after retire failed") }
+    Err((_, e)) => panic("9th active chain must succeed after retiring slot 0: " + e)
+  }
+}
+
 test "P1-5: offline peer sync arms exponential backoff retry and catches up on reconnect" {
   let fs = FaultFs::new()
   let st_a = lp_pub_hex(lp_seed(50))

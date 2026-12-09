@@ -60,8 +60,11 @@
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
   lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
-  conflicting writes return 409 with `{ head, entries }`, and replacing an existing genesis requires explicit
-  `replace: <currentGenesis>`. A write with `reconcile: true` that does not extend the kept chain replaces it only with
+  conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
+  `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
+  genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
+  and `chain.retire`, and `Account` accepts up to 16 external retired tombstones in `personal-lock-external-retired`
+  without ever evicting existing `personal-lock-root:*` entries). A write with `reconcile: true` that does not extend the kept chain replaces it only with
   the chain `personChain` chooses among both, where that holds every entry written, hangs off the kept genesis or an
   entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
