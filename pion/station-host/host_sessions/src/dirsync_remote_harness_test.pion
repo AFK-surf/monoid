@@ -678,7 +678,8 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
     self.b.remoting.fire(self.clock[0])
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
-    if self.pump_shell_events(if progress { 0L } else { 2L }) {
+    let has_shell = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0
+    if self.pump_shell_events(if progress { 0L } else if has_shell { 100L } else { 2L }) {
       progress = true
     }
     if !progress { break }
