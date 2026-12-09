@@ -52,9 +52,6 @@ let receive_hook : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::N
 // origin: core.mbt:49:1:44:61
 let wall_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 
-// Test hook overriding `ffi_web_auth_take_pending()` for cold-start OAuth recovery tests.
-pub let pending_web_auth_override : signals::Ref[Option[() -> String]] = signals::ref_new(Option::None)
-
 // origin: core.mbt:53:1:31:43
 let served_count : signals::Ref[Int] = signals::ref_new(0)
 

@@ -307,8 +307,7 @@ fn persist_pending_login(
 }
 
 fn clear_persisted_login(sess : RuntimeSession) -> Unit {
-  sess.device_writes.drop(LOGIN_STORAGE_KEY)
-  kept_storage_delete_k(sess.sh, LOGIN_STORAGE_KEY, fn(_ : Result[Unit, String]) -> Unit {})
+  sess.device_writes.queue_delete(sess.sh, LOGIN_STORAGE_KEY)
 }
 
 fn restore_pending_login_doc(sess : RuntimeSession, doc : base_codec::Json) -> Unit {

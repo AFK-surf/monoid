@@ -393,6 +393,9 @@ fn share_open(src : sfbase::Source, scope_ : String, station : String, id : Opti
   }
   (src.call)("shareIn.open", codec::Json::Object(params), fn(r) {
     share_in.opening.set(Option::None)
+    if share_in.shared.get() is Option::None || share_sinking.v {
+      return
+    }
     match r {
       Ok(a) => {
         let key = settings::text(Some(a), "key")

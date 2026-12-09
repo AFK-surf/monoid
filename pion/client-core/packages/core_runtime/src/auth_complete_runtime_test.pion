@@ -283,11 +283,30 @@ test "R2-G2 runtime: auth.begin persists PKCE login state to host storage and co
   ac_must(emitted(ver) == 0 && emitted("cold-code-1") == 0 && emitted("acc-b1") == 0 && emitted("ref-b1") == 0, "zero secret leak")
 }
 
-test "R2-G2 runtime: auth.cancel deletes persisted PKCE login state" {
+test "R2-G2 runtime: auth.cancel serializes deletion of persisted PKCE login state after in-flight set" {
   let h = Harness::new()
   let sess = signed_in_session(h)
   send(h, sess, "{\"id\":310,\"call\":\"auth.begin\",\"params\":{\"redirect_uri\":\"stillfail://auth/callback\",\"return_to\":\"/\"}}")
   send(h, sess, "{\"id\":311,\"call\":\"auth.cancel\",\"params\":{}}")
+  // While the in-flight storage.set("login") has not answered yet, delete must wait (strict serialization).
+  let mut premature_delete = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.delete" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      premature_delete = true
+    }
+  }
+  ac_must(!premature_delete, "storage.delete(login) must wait for in-flight storage.set(login)")
+  // Answer storage.set("login") -> queued storage.delete("login") fires immediately.
+  let mut answered_set = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.set" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
+      c.taken = true
+      answered_set = true
+      h.sh.answer(c.id, base_codec::json_obj([]))
+      let _ = h.rt.run_ready()
+    }
+  }
+  ac_must(answered_set, "expected in-flight storage.set(login)")
   let mut deleted = false
   for c in h.held {
     if !c.taken && c.op == "storage.delete" && base_codec::json_stringify(c.args).contains("\"key\":\"login\"") {
@@ -297,5 +316,5 @@ test "R2-G2 runtime: auth.cancel deletes persisted PKCE login state" {
       let _ = h.rt.run_ready()
     }
   }
-  ac_must(deleted, "auth.cancel must delete persisted login state")
+  ac_must(deleted, "auth.cancel must delete persisted login state once in-flight set finishes")
 }

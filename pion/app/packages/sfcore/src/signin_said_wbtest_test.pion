@@ -43,26 +43,13 @@ test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logg
   h.log = fn(msg) { logs.push(msg) }
   let _ = core::serve(fn(json) { sent.push(json) })
   // 1. Vault OAuth callback (`://auth/vault?...`) must NOT be routed to `auth.complete`.
-  let mut vault_url = core::app_scheme() + "://auth/vault?state=v1&code=VAULT_CODE_1"
-  core::pending_web_auth_override.v = Some(fn() {
-    let u = vault_url
-    vault_url = ""
-    u
-  })
-  pending_web_auth_back()
+  pending_web_auth_back_with(core::app_scheme() + "://auth/vault?state=v1&code=VAULT_CODE_1")
   if !sent.is_empty() { panic("vault callback must not invoke auth.complete") }
 
   // 2. Account OAuth callback (`://auth/callback?...`) invokes `auth.complete`, suppresses auto sign-in, and never logs `code`.
   state.auto = true
   state.web_auto = true
-  let mut cb_url = core::app_scheme() + "://auth/callback?state=st-cold-1&code=SECRET_OAUTH_CODE_999"
-  core::pending_web_auth_override.v = Some(fn() {
-    let u = cb_url
-    cb_url = ""
-    u
-  })
-  pending_web_auth_back()
-  core::pending_web_auth_override.v = Option::None
+  pending_web_auth_back_with(core::app_scheme() + "://auth/callback?state=st-cold-1&code=SECRET_OAUTH_CODE_999")
   if state.auto || state.web_auto { panic("pending_web_auth_back must suppress competing auto sign-in") }
   if !state.busy || !state.verifying { panic("pending_web_auth_back must enter verifying state") }
   if sent.length() != 1 || !sent[0].contains("\"call\":\"auth.complete\"") || !sent[0].contains("state=st-cold-1&code=SECRET_OAUTH_CODE_999") {
@@ -73,6 +60,10 @@ test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logg
       panic("OAuth code leaked to host log: " + line)
     }
   }
+  // 3. pending_web_auth_back() checks the host at most once per launch (zero per-frame polling).
+  pending_web_auth_checked.v = false
+  pending_web_auth_back()
+  if !pending_web_auth_checked.v { panic("pending_web_auth_checked must latch true after first check") }
   ended(Ok("lin@example.com"))
   core::serve_end()
 }

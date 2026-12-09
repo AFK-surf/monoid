@@ -394,10 +394,17 @@ fn loopback_sign_in(done : (Result[String, String]) -> Unit) -> Unit {
 
 ///|
 /// Consumes a cold-start OAuth callback URL buffered by the host before `core::start` (e.g. Android
-/// `MainActivity.onCreate` after OS process death during Custom Tab sign-in) and completes sign-in
-/// via `auth.complete` without logging the callback URL or `code`.
+/// `MainActivity.onCreate` after OS process death during Custom Tab sign-in) once per launch, and
+/// completes sign-in via `auth.complete` without logging the callback URL or `code`.
 fn pending_web_auth_back() -> Unit {
-  let url = core::take_pending_web_auth()
+  if pending_web_auth_checked.v {
+    return
+  }
+  pending_web_auth_checked.v = true
+  pending_web_auth_back_with(core::take_pending_web_auth())
+}
+
+fn pending_web_auth_back_with(url : String) -> Unit {
   if url == "" {
     return
   }

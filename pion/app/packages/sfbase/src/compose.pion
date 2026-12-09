@@ -742,6 +742,7 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
   // (the same file picked again, where the host has it: one tile, one upload)
   let seed = held_seed(station, f)
   if writing_has(w, seed) {
+    release_held_file(src, f.held, f.name, f.size)
     return
   }
   writing_n.v += 1

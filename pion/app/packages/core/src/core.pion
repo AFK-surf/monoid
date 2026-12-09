@@ -751,10 +751,7 @@ pub fn app_scheme() -> String {
 /// (Android `MainActivity.onCreate` -> `WebAuth.takePending()`). Returns `""` when none is pending.
 /// Callers MUST NOT log the returned URL because it carries the one-time OAuth `code`.
 pub fn take_pending_web_auth() -> String {
-  match pending_web_auth_override.v {
-    Some(f) => f()
-    Option::None => ffi_web_auth_take_pending()
-  }
+  ffi_web_auth_take_pending()
 }
 
 ///|
