@@ -39,6 +39,22 @@ enum ArchiveLine {
 /// 已归档 (ArchiveRows) of workspace `ws` in lane `l` of the sidebar's track, standing `at`: under the room `top` says
 /// (the band's), over the room `foot` says, on `ground` (a row's face's), tips in `tips`, pictures asked on `stint`.
 fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, top : () -> Double, foot : () -> Double, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
+  // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
+  let sync_ws = fn(cur : String) -> Bool {
+    guard cur != "" else { return false }
+    let switched = archive_side.filter_ws != "" && archive_side.filter_ws != cur
+    if switched {
+      archive_side.project.set(Option::None)
+      archive_side.tag.set(Option::None)
+      archive_side.limit.set(archive_side_page)
+      archive_side.last = Option::None
+      archive_side.last_ws = ""
+      archive_side.note.set("")
+    }
+    archive_side.filter_ws = cur
+    switched
+  }
+  sync_ws(signals::untracked(ws)) |> ignore
   let asked = fn() -> collections::OrderedMap[String, codec::Json] {
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws())), ("limit", codec::Json::Number(archive_side.limit.get().to_double(), Option::None))])
     if archive_side.q.get() != "" {
@@ -61,6 +77,11 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
   // (another workspace's last answer is none of this one's)
   let kept = if archive_side.last_ws == signals::untracked(ws) { archive_side.last } else { None }
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(kept, same=fn(a, b) { physical_equal(a, b) })
+  l.reacts(ws, fn(cur) {
+    if sync_ws(cur) {
+      last.set(Option::None)
+    }
+  }, at_start=false)
   // what came, went or moved in it makes its way only as the core tells it changed (watched): not its answer first come
   // here (made again, back from 设置 or another workspace: what showed till then was the last answer kept), nor one to
   // other words looked for or of another workspace, each its list anew at once

@@ -91,7 +91,7 @@ export const SEARCH_SHAPES: Record<string, Shape> = {
     ["total", opt("u32"), { doc: "How many archived chats there are (with `q`, that have it), shown or not." }],
     ["more", opt("bool"), { doc: "Older ones past the topic's `limit` are left out." }],
     ["projects", opt(vec("String")), { doc: "The projects its archived chats are of (of every one, whatever `project`/`tag` filter it now), the most chats first: what its filter offers. Absent with none." }],
-    ["unclassified", opt("bool"), { doc: "With `projects`: some of its archived chats are of none (the filter's 未分类)." }],
+    ["unclassified", opt("bool"), { doc: "With `projects`: some of its archived chats are of none (the filter's unclassified)." }],
     ["tags", opt(vec("String")), { doc: "The tags its archived chats have (of every one), the most chats first: what its filter offers. Absent with none." }],
   ], { doc: "The archive of a scope's stations online (the `archive` topic): chats archived by hand or by their station once\nidle, newest first by the day they were archived; what could not be read of it; and what the page says in place\nof rows (reading, none), if anything. Restored (`chat.archive` with `archived` false) or deleted (`session.delete`),\na chat leaves it." }),
   ArchiveDay: struct([

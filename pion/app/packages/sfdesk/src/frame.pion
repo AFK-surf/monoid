@@ -113,6 +113,8 @@ pub struct ArchiveSide {
   /// The project ("" the unclassified) and the tag its list is filtered by (its filter's chips); none, any.
   pub mut project : signals::Signal[Option[String]]
   pub mut tag : signals::Signal[Option[String]]
+  /// The workspace `project`, `tag` and `limit` belong to: switching to another clears them; returning to the same keeps them.
+  pub mut filter_ws : String
   pub mut last : Option[codec::Json]
   pub mut last_ws : String
   pub mut note : signals::Signal[String]
@@ -133,6 +135,7 @@ fn wide_reset() -> Unit {
   archive_side.limit.set(archive_side_page)
   archive_side.project.set(Option::None)
   archive_side.tag.set(Option::None)
+  archive_side.filter_ws = ""
   archive_side.last = Option::None
   archive_side.last_ws = ""
   archive_side.note.set("")

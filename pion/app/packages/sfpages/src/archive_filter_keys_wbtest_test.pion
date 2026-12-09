@@ -1,6 +1,10 @@
 import "codec"
 import "collections"
+import "settings"
+import "sf"
+import "sfbase"
 import "signals"
+import "ui"
 
 // The archive's filter's chips (archive_node.pion `archive_filter_keys`, `archive_filter_all`): the first few of its
 // projects and of its tags, then 更多… where it has more, every one of them in it, the one picked kept.
@@ -50,4 +54,116 @@ test "one picked from 更多… is its filter's, a chip of its own first, and le
   if project.untracked() is Some(_) { panic("let go") }
   // (picked but no longer offered, a tag whose last chat was put back: still a chip, to be let go)
   if !archive_filter_keys(filter_value(1, 0), Option::None, Some("gone")).contains("t:gone") { panic("kept to be let go") }
+}
+
+///|
+test "archive_node clears filter and resets limit when workspace switches to another non-empty workspace" {
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" {
+      asked.push(params)
+      let ws = match collections::ordered_map_get_mapkey(params, "scope") {
+        Some(codec::Json::String(s)) => s
+        _ => ""
+      }
+      let project = match collections::ordered_map_get_mapkey(params, "project") {
+        Some(codec::Json::String(p)) => Some(p)
+        _ => Option::None
+      }
+      let tag = match collections::ordered_map_get_mapkey(params, "tag") {
+        Some(codec::Json::String(tg)) => Some(tg)
+        _ => Option::None
+      }
+      if ws == "ws-b" {
+        let items : Array[codec::Json] = []
+        if project is Option::None && tag is Option::None {
+          items.push(obj([("station", codec::Json::String("ws-b/st")), ("id", codec::Json::String("b1")), ("session", codec::Json::String("b1")), ("thread", codec::Json::Null), ("title", codec::Json::String("工作区B页面归档")), ("last", codec::Json::String("")), ("clock", codec::Json::String("11:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+        }
+        Some(obj([
+          ("days", codec::Json::Array([obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+          ("errors", codec::Json::Array([])),
+          ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+          ("total", codec::Json::Number(items.length().to_double(), Option::None)),
+          ("more", codec::Json::False),
+          ("projects", codec::Json::Array([codec::Json::String("other")])),
+          ("unclassified", codec::Json::False),
+          ("tags", codec::Json::Array([])),
+        ]))
+      } else {
+        let items : Array[codec::Json] = []
+        if project is Option::None || project == Some("monoid") {
+          items.push(obj([("station", codec::Json::String("ws-a/st")), ("id", codec::Json::String("a1")), ("session", codec::Json::String("a1")), ("thread", codec::Json::Null), ("title", codec::Json::String("工作区A页面归档")), ("last", codec::Json::String("")), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]))
+        }
+        Some(obj([
+          ("days", codec::Json::Array([obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+          ("errors", codec::Json::Array([])),
+          ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+          ("total", codec::Json::Number(items.length().to_double(), Option::None)),
+          ("more", codec::Json::False),
+          ("projects", codec::Json::Array([codec::Json::String("monoid")])),
+          ("unclassified", codec::Json::False),
+          ("tags", codec::Json::Array([codec::Json::String("ops")])),
+        ]))
+      }
+    } else {
+      Option::None
+    }
+  })
+  let ws_sig : signals::Signal[String] = signals::signal("ws-a")
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/archive_filter_keys_wbtest.pion:113@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws-a", name: "A", emoji: "", icon: "", email: "" })
+      let here = fn() { settings::here_of(core, ws_sig.get(), ws_sig.get()) }
+      p.grow(.Is(1.0), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail") |> ignore
+      let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+      archive_node(p, core, here, on_back=core.pop, frame=frame, width=fn() { 390.0 })
+    }, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
+    |> ignore
+  })
+  t.draw()
+  t.tap_text("monoid")
+  t.draw()
+  t.tap_text("#ops")
+  t.draw()
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("ws-a page filter not set") }
+    Option::None => panic("never asked")
+  }
+  // Transient empty workspace then back to ws-a keeps the filter.
+  ws_sig.set("")
+  t.draw()
+  ws_sig.set("ws-a")
+  t.draw()
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("returning to ws-a cleared page filter") }
+    Option::None => panic("never asked")
+  }
+  // Switching to ws-b clears project, tag and resets limit.
+  let before_switch = asked.length()
+  ws_sig.set("ws-b")
+  t.draw()
+  let mut saw_ws_b = false
+  for i in before_switch..<asked.length() {
+    let p = asked[i]
+    if collections::ordered_map_get_mapkey(p, "scope") == Some(codec::Json::String("ws-b")) {
+      saw_ws_b = true
+      if collections::ordered_map_get_mapkey(p, "project") is Some(_) || collections::ordered_map_get_mapkey(p, "tag") is Some(_) {
+        panic("asked ws-b page with stale filter")
+      }
+      if collections::ordered_map_get_mapkey(p, "limit") != Some(codec::Json::Number(archive_page_size.to_double(), Option::None)) {
+        panic("asked ws-b page with stale limit")
+      }
+    }
+  }
+  if !saw_ws_b { panic("never asked ws-b page") }
+  if t.find("工作区B页面归档") is Option::None { panic("ws-b archive page chat not drawn") }
 }

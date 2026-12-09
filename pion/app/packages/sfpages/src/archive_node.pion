@@ -45,6 +45,18 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (what the core last answered: shown while what is asked now (other words, a page more) has not come)
   // (the core's value, a new JSON each time it changes: told by its object)
   let last : signals::Signal[Option[codec::Json]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
+  // (another workspace's filter and page size are none of this one's; returning to the same workspace keeps them)
+  let seen_ws : signals::Ref[String] = signals::ref_new(signals::untracked(fn() { here().workspace }))
+  v.reacts(fn() { here().workspace }, fn(cur) {
+    guard cur != "" else { return }
+    if seen_ws.v != "" && seen_ws.v != cur {
+      project.set(Option::None)
+      tag.set(Option::None)
+      limit.set(archive_page_size)
+      last.set(Option::None)
+    }
+    seen_ws.v = cur
+  }, at_start=false)
   v.reacts(read, fn(r) {
     { let subject = (r.value); match subject {
       Option::Some(_) => { let now = subject; last.set(now) }
