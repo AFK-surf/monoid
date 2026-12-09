@@ -10,6 +10,7 @@ import type { HttpRequest } from "../src/host.ts";
 import type { StationAddr } from "../src/station/addr.ts";
 import { HostWire, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
 import { jsonResponse, type FakeHost } from "../src/testing.ts";
+import { work, workSince } from "../src/work.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { base, chatsOf, started, stationReplies, status, threadView } from "./station-fixture.ts";
 
@@ -362,6 +363,7 @@ test("the_search_offers_the_one_of_101_found_in_another_workspace_shared_with_th
   wire.served.add("wc/c1");
   const ui = core.connect();
   const values = new Map<number, unknown>();
+  const before = { ...work };
   subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "部署", kind: "chat", limit: 200 });
   await host.settle();
   await host.time.pass(2500);
@@ -369,7 +371,108 @@ test("the_search_offers_the_one_of_101_found_in_another_workspace_shared_with_th
   apply(host, values);
   const offered = v(values, 1).items.filter((i: J) => i.outsideWorkspace === "wc").map((i: J) => i.id);
   assert.deepEqual([offered.length, offered[0]], [3, "k101"], JSON.stringify(offered));
+  // Only final chosen outside rows are copied, never all 101 matching rows.
+  assert.ok(workSince(before).outsideCopied <= 6, `outsideCopied=${workSince(before).outsideCopied}`);
   core.close();
+});
+
+test("the_search_skips_ranking_and_copying_3000_outside_rows_when_only_station_or_metadata_matches", async () => {
+  // Astra R11 repro: external station named C1 with 3,000 cached chats whose titles do not contain "C".
+  const chats = Array.from({ length: 3000 }, (_, i) => row({
+    id: `c${i + 1}`,
+    session: `c${i + 1}`,
+    thread: 1000 + i,
+    title: `对话 ${i + 1}`,
+    project: "C1",
+    tags: ["C1"],
+    last: { text: "C1 摘要", at: 5000 - i },
+    lastActiveAt: 5000 - i,
+  }));
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), chats);
+  wire.served.add("wc/c1");
+  // Wait for wc/c1's 3,000 chats to sync and settle in cache before measuring search keystrokes.
+  await host.settle();
+  await host.time.pass(2500);
+  await host.settle();
+  const ui = core.connect();
+  const values = new Map<number, unknown>();
+  for (const [subId, query] of [[1, "C"], [2, "C1"]] as const) {
+    const before = { ...work };
+    subscribe(core, ui, subId, { topic: "search", scope: "ws", query, kind: "chat" });
+    await host.settle();
+    apply(host, values);
+    const delta = workSince(before);
+    const outside = v(values, subId).items.filter((i: J) => i.outside !== undefined);
+    assert.deepEqual(outside, [], `query=${query} must yield 0 outside items`);
+    assert.equal(delta.outsideRanked, 0, `query=${query} must rank 0 outside rows`);
+    assert.equal(delta.outsideCopied, 0, `query=${query} must copy 0 outside rows`);
+  }
+  core.close();
+});
+
+test("the_search_keeps_cross_workspace_order_opened_recency_and_early_stop_bounded", async () => {
+  // wa (甲) precedes wc (丙) in /v1/me; both stations carry chats matching "发布".
+  const sharedAndRest = [
+    row({ id: "u1", session: "u1", thread: 201, title: "发布 普通一", lastActiveAt: 100 }),
+    row({ id: "u2", session: "u2", thread: 202, title: "发布 普通二", lastActiveAt: 300 }),
+    row({ id: "u3", session: "u3", thread: 203, title: "发布 普通三", lastActiveAt: 200 }),
+    row({ id: "s1", session: "s1", thread: 204, title: "发布 共享一", lastActiveAt: 50, xshare: { to: ["ws"], write: false } }),
+  ];
+  {
+    const { host, core, wire } = await setUp("admin", threadView(7, 3), sharedAndRest);
+    wire.served.add("wa/a1").add("wc/c1");
+    const ui = core.connect();
+    // Mark u1 (oldest lastActiveAt) as most recently opened in wa so opened recency beats lastActiveAt.
+    call(core, ui, 9, "client.focus", { visible: true, focused: true, chat: { station: "wa/a1", session: "u1" } });
+    await host.settle();
+    await host.time.pass(2500);
+    await host.settle();
+    const values = new Map<number, unknown>();
+    const before = { ...work };
+    subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "发布", kind: "chat" });
+    await host.settle();
+    apply(host, values);
+    const delta = workSince(before);
+    const outside = v(values, 1).items.filter((i: J) => i.outside !== undefined);
+    assert.deepEqual(
+      outside.map((i: J) => [i.outsideWorkspace, i.id]),
+      [["wa", "s1"], ["wc", "s1"], ["wa", "u1"]],
+      JSON.stringify(outside),
+    );
+    assert.equal(delta.outsideCopied, 3, "only the 3 final outside items are copied");
+    core.close();
+  }
+  // When wa alone fills all 3 shared slots, wc is skipped early without ranking its rows.
+  const threeShared = [
+    row({ id: "s1", session: "s1", thread: 301, title: "发布 共享1", lastActiveAt: 100, xshare: { to: ["ws"], write: false } }),
+    row({ id: "s2", session: "s2", thread: 302, title: "发布 共享2", lastActiveAt: 300, xshare: { to: ["ws"], write: false } }),
+    row({ id: "s3", session: "s3", thread: 303, title: "发布 共享3", lastActiveAt: 200, xshare: { to: ["ws"], write: false } }),
+    row({ id: "s4", session: "s4", thread: 304, title: "发布 共享4", lastActiveAt: 50, xshare: { to: ["ws"], write: false } }),
+  ];
+  {
+    const { host, core, wire } = await setUp("admin", threadView(7, 3), threeShared);
+    wire.served.add("wa/a1").add("wc/c1");
+    const ui = core.connect();
+    call(core, ui, 9, "client.focus", { visible: true, focused: true, chat: { station: "wa/a1", session: "s4" } });
+    await host.settle();
+    await host.time.pass(2500);
+    await host.settle();
+    const values = new Map<number, unknown>();
+    const before = { ...work };
+    subscribe(core, ui, 1, { topic: "search", scope: "ws", query: "发布", kind: "chat" });
+    await host.settle();
+    apply(host, values);
+    const delta = workSince(before);
+    const outside = v(values, 1).items.filter((i: J) => i.outside !== undefined);
+    assert.deepEqual(
+      outside.map((i: J) => [i.outsideWorkspace, i.id]),
+      [["wa", "s4"], ["wa", "s2"], ["wa", "s3"]],
+      JSON.stringify(outside),
+    );
+    assert.equal(delta.outsideRanked, 4, "stops after wa's 4 shared rows without ranking wc");
+    assert.equal(delta.outsideCopied, 3, "copies only the 3 chosen items");
+    core.close();
+  }
 });
 
 test("a_chat_already_shared_with_the_workspace_written_in_asks_nothing", async () => {

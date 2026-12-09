@@ -3390,19 +3390,40 @@ export class Views implements Owner {
   /// The chats of the viewer's other workspaces than `scope` that `query` finds (`elsewhere`: chatSearch's `@` menu and
   /// the search's ⌘K), each saying whose (`outside`, its mark, `outsideWorkspace` to switch to before it is opened), of
   /// their lists as this device keeps them: a workspace whose stations are not dialed (`prefs.otherWorkspaces` off)
-  /// gives what was kept of it, none asked (rule 4). refs.withOutside ranks them so as not to crowd the scope's own.
+  /// gives what was kept of it, none asked (rule 4). Only title-matching rows enter bounded ranking (at most
+  /// `OUTSIDE_SHOWN` shared + unshared in workspace order), and only the final chosen rows are decorated/copied.
   #outsideFound(scope: string, query: string): J[] {
-    const others: J[] = [];
+    if (refs.terms(query).length === 0) return [];
+    type Picked = { row: J; place: xshare.Place; theirRows: J };
+    const sharedOut: Picked[] = [];
+    const restOut: Picked[] = [];
     for (const place of this.#core.places?.() ?? []) {
       if (place.id === scope) continue;
+      const needShared = refs.OUTSIDE_SHOWN - sharedOut.length;
+      if (needShared <= 0) break;
+      const needRest = Math.max(0, refs.OUTSIDE_SHOWN - sharedOut.length - restOut.length);
       const theirs = this.#chatsWhole(place.id, false, false, "all");
       if (theirs === undefined || !("ok" in theirs)) continue;
       const theirRows = wholeRows(theirs.ok);
-      for (const item of arr(foundOn(theirRows, refs.search(theirRows, query, undefined, undefined, undefined, refs.openedIn(this.#core.data, place.id))).items)) {
-        others.push({ ...item, outside: place.name, outsideWorkspace: place.id, ...xshare.markOf(place, "outside") });
-      }
+      const { shared, rest } = refs.searchOutside(theirRows, query, scope, () => refs.openedIn(this.#core.data, place.id), needShared, needRest);
+      for (const row of shared) sharedOut.push({ row, place, theirRows });
+      const takeRest = Math.max(0, refs.OUTSIDE_SHOWN - sharedOut.length - restOut.length);
+      for (let i = 0; i < rest.length && i < takeRest; i++) restOut.push({ row: rest[i]!, place, theirRows });
+      if (sharedOut.length >= refs.OUTSIDE_SHOWN) break;
     }
-    return others;
+    const chosen = [...sharedOut, ...restOut].slice(0, refs.OUTSIDE_SHOWN);
+    if (chosen.length === 0) return [];
+    const wordsBy = new Map<J, Map<string, J> | null>();
+    return chosen.map(({ row, place, theirRows }) => {
+      let words = wordsBy.get(theirRows);
+      if (words === undefined) {
+        words = stationStateMap(theirRows);
+        wordsBy.set(theirRows, words);
+      }
+      const item = words === null ? row : stationOn(row, words.get(str(get(row, "station")) ?? ""));
+      work.outsideCopied++;
+      return { ...item, outside: place.name, outsideWorkspace: place.id, ...xshare.markOf(place, "outside") };
+    });
   }
 
   /// A scope's chat list whole, every row of it: what search, chatSearch and a share's choice read till each chat has
