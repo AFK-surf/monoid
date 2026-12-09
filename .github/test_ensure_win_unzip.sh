@@ -13,7 +13,7 @@ mkdir -p "$TMP/src/build/native/include"
 printf '/* WebView2 test header */\n' > "$TMP/src/build/native/include/WebView2.h"
 (cd "$TMP/src" && "$PY" -m zipfile -c "$TMP/test.nupkg" build)
 
-# Build a restricted bin dir with sh, mkdir, cat, chmod, python3, and NO unzip.
+# Build a restricted bin dir with sh, mkdir, cat, chmod, grep, python3, and NO unzip.
 NO_UNZIP_BIN="$TMP/no-unzip-bin"
 mkdir -p "$NO_UNZIP_BIN"
 for cmd in sh mkdir cat chmod grep; do
@@ -22,7 +22,7 @@ done
 ln -s "$PY" "$NO_UNZIP_BIN/python3"
 
 # 1. When unzip is absent, sourcing helper installs shim into RUNNER_TEMP/shim, updates PATH & GITHUB_PATH,
-#    and extracts relative archive with `unzip -q` (exact fetch-webview2.sh invocation), `-d`, and `--`.
+#    and extracts archives with `unzip -q` (fetch-webview2.sh), `-qo` (download-artifact.sh), `-oq`, `-d`, and `--`.
 RUNNER_TEMP="$TMP/rt1"
 GITHUB_PATH="$TMP/gh_path_1"
 mkdir -p "$RUNNER_TEMP"
@@ -32,6 +32,7 @@ mkdir -p "$RUNNER_TEMP"
   export RUNNER_TEMP GITHUB_PATH
   ! command -v unzip >/dev/null 2>&1 || { echo "FAIL: unzip unexpectedly present in stripped PATH" >&2; exit 1; }
   . "$HELPER"
+  [ "$ENSURE_WIN_UNZIP_INSTALLED" = "1" ] || { echo "FAIL: expected ENSURE_WIN_UNZIP_INSTALLED=1" >&2; exit 1; }
   [ "$(command -v unzip)" = "$RUNNER_TEMP/shim/unzip" ] || { echo "FAIL: shim not first in PATH" >&2; exit 1; }
   grep -qx "$RUNNER_TEMP/shim" "$GITHUB_PATH" || { echo "FAIL: GITHUB_PATH missing shim dir" >&2; exit 1; }
 
@@ -40,23 +41,27 @@ mkdir -p "$RUNNER_TEMP"
   (cd "$TMP/out1/1.0" && unzip -q "$TMP/test.nupkg")
   grep -q "WebView2 test header" "$TMP/out1/1.0/build/native/include/WebView2.h"
 
-  # -o -q -d <dir>
+  # Exact download-artifact.sh pattern: unzip -qo "$zip" -d "$out_dir"
   mkdir -p "$TMP/out2"
-  unzip -o -q "$TMP/test.nupkg" -d "$TMP/out2"
+  unzip -qo "$TMP/test.nupkg" -d "$TMP/out2"
   grep -q "WebView2 test header" "$TMP/out2/build/native/include/WebView2.h"
+
+  # Combined -oq and separate -o -q -d
+  mkdir -p "$TMP/out2b"
+  unzip -oq "$TMP/test.nupkg" -d "$TMP/out2b"
+  grep -q "WebView2 test header" "$TMP/out2b/build/native/include/WebView2.h"
 
   # -- separator
   mkdir -p "$TMP/out3"
   (cd "$TMP/out3" && unzip -- "$TMP/test.nupkg")
   grep -q "WebView2 test header" "$TMP/out3/build/native/include/WebView2.h"
 
-  # Fail-closed on unsupported options and member filters
-  if unzip -Z1 "$TMP/test.nupkg" 2>/dev/null; then
-    echo "FAIL: -Z1 should fail closed" >&2; exit 1
-  fi
-  if unzip -p "$TMP/test.nupkg" build/native/include/WebView2.h 2>/dev/null; then
-    echo "FAIL: -p should fail closed" >&2; exit 1
-  fi
+  # Fail-closed on unsupported options (-n, -qn, -Z1, -p, bare -) and member filters
+  for bad in "-n" "-qn" "-Z1" "-p" "-"; do
+    if unzip "$bad" "$TMP/test.nupkg" 2>/dev/null; then
+      echo "FAIL: $bad should fail closed" >&2; exit 1
+    fi
+  done
   if unzip -q "$TMP/test.nupkg" "build/*" 2>/dev/null; then
     echo "FAIL: member filter should fail closed" >&2; exit 1
   fi
@@ -65,7 +70,7 @@ mkdir -p "$RUNNER_TEMP"
 # 2. When real unzip is already on PATH, sourcing helper is a no-op.
 WITH_UNZIP_BIN="$TMP/with-unzip-bin"
 mkdir -p "$WITH_UNZIP_BIN"
-for cmd in sh mkdir cat chmod; do
+for cmd in sh mkdir cat chmod grep; do
   ln -s "$(command -v "$cmd")" "$WITH_UNZIP_BIN/$cmd"
 done
 printf '#!/bin/sh\nexit 0\n' > "$WITH_UNZIP_BIN/unzip"
@@ -78,6 +83,7 @@ mkdir -p "$RUNNER_TEMP"
   export PATH="$WITH_UNZIP_BIN"
   export RUNNER_TEMP GITHUB_PATH
   . "$HELPER"
+  [ "$ENSURE_WIN_UNZIP_INSTALLED" = "0" ] || { echo "FAIL: expected ENSURE_WIN_UNZIP_INSTALLED=0" >&2; exit 1; }
   [ ! -e "$RUNNER_TEMP/shim/unzip" ] || { echo "FAIL: should not create shim when unzip exists" >&2; exit 1; }
   [ ! -s "$GITHUB_PATH" ] || { echo "FAIL: should not touch GITHUB_PATH when unzip exists" >&2; exit 1; }
 )

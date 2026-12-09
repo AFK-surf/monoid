@@ -530,41 +530,15 @@ jobs:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-store-m-
-      # The pure-Pion UI's pionc, its checkouts and the CAS the beta's desktop-win keeps (.github/actions/pion-ui; its
-      # CAS read alone: no save step here), and Visual Studio's own clang, whose MSVC STL alone it takes, for the UI's C and C++
-      # and lld-link (win.sh's link), as pipeline.yml's desktop-win has them
       - name: Ensure unzip shim on Windows runner images without unzip.exe
         if: env.STILLFAIL_UI == 'pion'
         run: |
-          if [ -f .github/ensure-win-unzip.sh ]; then
-            . .github/ensure-win-unzip.sh
-          elif ! command -v unzip >/dev/null 2>&1; then
-            shim_dir="$(cygpath -u "$RUNNER_TEMP")/shim"
-            mkdir -p "$shim_dir"
-            cat > "$shim_dir/unzip" <<'EOF'
-          #!/bin/sh
-          set -eu
-          dest="."
-          zipfile=""
-          while [ $# -gt 0 ]; do
-            case "$1" in
-              -q|-o|-n) shift ;;
-              -d) [ $# -ge 2 ] || { echo "unzip shim: -d requires a directory" >&2; exit 2; }; dest="$2"; shift 2 ;;
-              --) shift; break ;;
-              -*) echo "unzip shim: unsupported option $1" >&2; exit 2 ;;
-              *) [ -z "$zipfile" ] || { echo "unzip shim: member filters are unsupported ($1)" >&2; exit 2; }; zipfile="$1"; shift ;;
-            esac
-          done
-          if [ -z "$zipfile" ] && [ $# -gt 0 ]; then zipfile="$1"; shift; fi
-          [ $# -eq 0 ] || { echo "unzip shim: member filters are unsupported ($1)" >&2; exit 2; }
-          [ -n "$zipfile" ] || { echo "unzip shim: missing archive path" >&2; exit 2; }
-          PY="$(command -v python || command -v python3 || true)"
-          [ -n "$PY" ] || { echo "unzip shim: python not found" >&2; exit 1; }
-          exec "$PY" -m zipfile -e "$zipfile" "$dest"
-          EOF
-            chmod +x "$shim_dir/unzip"
-            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
-          fi
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
+      # The pure-Pion UI's pionc, its checkouts and the CAS the beta's desktop-win keeps (.github/actions/pion-ui; its
+      # CAS read alone: no save step here), and Visual Studio's own clang, whose MSVC STL alone it takes, for the UI's C and C++
+      # and lld-link (win.sh's link), as pipeline.yml's desktop-win has them
       - if: env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
@@ -772,35 +746,9 @@ jobs:
       - name: Ensure unzip shim on Windows runner images without unzip.exe
         if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
         run: |
-          if [ -f .github/ensure-win-unzip.sh ]; then
-            . .github/ensure-win-unzip.sh
-          elif ! command -v unzip >/dev/null 2>&1; then
-            shim_dir="$(cygpath -u "$RUNNER_TEMP")/shim"
-            mkdir -p "$shim_dir"
-            cat > "$shim_dir/unzip" <<'EOF'
-          #!/bin/sh
-          set -eu
-          dest="."
-          zipfile=""
-          while [ $# -gt 0 ]; do
-            case "$1" in
-              -q|-o|-n) shift ;;
-              -d) [ $# -ge 2 ] || { echo "unzip shim: -d requires a directory" >&2; exit 2; }; dest="$2"; shift 2 ;;
-              --) shift; break ;;
-              -*) echo "unzip shim: unsupported option $1" >&2; exit 2 ;;
-              *) [ -z "$zipfile" ] || { echo "unzip shim: member filters are unsupported ($1)" >&2; exit 2; }; zipfile="$1"; shift ;;
-            esac
-          done
-          if [ -z "$zipfile" ] && [ $# -gt 0 ]; then zipfile="$1"; shift; fi
-          [ $# -eq 0 ] || { echo "unzip shim: member filters are unsupported ($1)" >&2; exit 2; }
-          [ -n "$zipfile" ] || { echo "unzip shim: missing archive path" >&2; exit 2; }
-          PY="$(command -v python || command -v python3 || true)"
-          [ -n "$PY" ] || { echo "unzip shim: python not found" >&2; exit 1; }
-          exec "$PY" -m zipfile -e "$zipfile" "$dest"
-          EOF
-            chmod +x "$shim_dir/unzip"
-            cygpath -w "$shim_dir" >> "$GITHUB_PATH"
-          fi
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
       - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }

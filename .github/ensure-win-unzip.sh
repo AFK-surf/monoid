@@ -2,6 +2,8 @@
 # windows-2025/2022 images from 20261207+), installs a minimal Python-backed `unzip`
 # shim into $RUNNER_TEMP/shim, prepends it to PATH for the current step, and appends
 # it to $GITHUB_PATH for subsequent steps. No-op when `unzip` is already available.
+# Sets ENSURE_WIN_UNZIP_INSTALLED=1 if the shim was installed, else 0.
+ENSURE_WIN_UNZIP_INSTALLED=0
 if ! command -v unzip >/dev/null 2>&1; then
   if command -v cygpath >/dev/null 2>&1; then
     _ensure_unzip_shim="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/shim"
@@ -16,16 +18,27 @@ dest="."
 zipfile=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -q|-o|-n) shift ;;
+    --) shift; break ;;
     -d)
       [ $# -ge 2 ] || { echo "unzip shim: -d requires a directory" >&2; exit 2; }
       dest="$2"
       shift 2
       ;;
-    --) shift; break ;;
     -*)
-      echo "unzip shim: unsupported option $1" >&2
-      exit 2
+      # Accept -q, -o, and combined short flags made solely of q/o (e.g. -qo, -oq).
+      # Fail closed on -n (zipfile always overwrites), listing (-Z/-l/-t), -p, or unknown flags.
+      _flags="${1#-}"
+      if [ -z "$_flags" ]; then
+        echo "unzip shim: unsupported option $1" >&2
+        exit 2
+      fi
+      case "$_flags" in
+        *[!qo]*)
+          echo "unzip shim: unsupported option $1" >&2
+          exit 2
+          ;;
+      esac
+      shift
       ;;
     *)
       if [ -z "$zipfile" ]; then
@@ -60,5 +73,6 @@ __ENSURE_WIN_UNZIP_EOF__
     fi
   fi
   export PATH="$_ensure_unzip_shim:$PATH"
+  ENSURE_WIN_UNZIP_INSTALLED=1
   unset _ensure_unzip_shim
 fi
