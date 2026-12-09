@@ -713,9 +713,8 @@ fn ShellClient::sleep_draining_stdin(self : ShellClient, ms : Int) -> Unit {
       return
     }
     match host_shim::wait(rem) {
-      Some(host_shim::HostEvent::StdinData(chunk)) => self.queue.enqueue_chunk(chunk)
-      Some(host_shim::HostEvent::StdinEof) => self.queue.stdin_eof = true
-      _ => ()
+      Some(ev) => self.take_other(ev)
+      None => ()
     }
   }
 }

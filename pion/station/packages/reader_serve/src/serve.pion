@@ -2911,8 +2911,11 @@ pub fn run_serve(data : String, sep : String, socket : String) -> Int {
     let _ = host_shim::write_stderr_line("serve: shell start failed")
     return 1
   }
-  let mux = builders_core::ShellMux::host(start_stdin=true)
-  let client = builders_core::ShellClient::new()
+  // The reader's waits (a put-away transcript's zstd calls) take events off the same host queue as the
+  // loop: they hold every one not their own for the loop, so no accept, read or stdin line is lost.
+  let held = builders_core::HeldEvents::new()
+  let mux = builders_core::ShellMux::new(builders_core::MuxTransport::host_after(held), start_stdin=true)
+  let client = builders_core::ShellClient::holding(held)
   let reader = reader_data::Reader::new(client, data, sep)
   let runner = ServeRunner::new(
     mux,
