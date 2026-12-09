@@ -565,7 +565,7 @@ fn desk_controls_foot(width : Double, embedded : Bool) -> Double {
   if embedded {
     media_bar_h() + said + pane_corner
   } else {
-    media_bar_h() + said + media_bar_in + (viewer_host().room)().1
+    media_bar_h() + said + media_bar_in + viewer_room_at(width).1
   }
 }
 

@@ -677,7 +677,7 @@ fn publish_native(said : Option[PublishNative]) -> Unit {
 /// own bar none), else @sf.viewer_act_head's (the bar on a wide screen, the status bar on a small one).
 fn publish_head_w(w : Double) -> Double {
   if sf::native_on() {
-    (sf::viewer_host().room)().0
+    sf::viewer_room_at(w).0
   } else {
     sf::viewer_act_head(w)
   }
@@ -688,7 +688,7 @@ fn publish_head_w(w : Double) -> Double {
 /// (no band of its own), else @sf.viewer_act_foot's (the band of a small screen; none on a wide one).
 fn publish_foot_w(w : Double) -> Double {
   if sf::native_on() {
-    (sf::viewer_host().room)().1
+    sf::viewer_room_at(w).1
   } else {
     sf::viewer_act_foot(w)
   }

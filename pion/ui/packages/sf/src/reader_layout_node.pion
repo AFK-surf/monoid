@@ -36,7 +36,7 @@ fn reader_layout_nodes(root : view::View, loc~ : String = "") -> Unit {
     // (clear of the column of the system's bars down the window's trailing edge, an iPhone Duo's on its side, as the
     // reader under it is: native_clear)
     o.over(.Is(true), loc="src/controls/reader_layout_node.pion@ui").stacked(.Is(0), loc="src/controls/reader_layout_node.pion@ui").padding(.By(fn() { (0.0, 0.0, native_clear(), 0.0) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore
-    o.box(fn(top) { top.height(.By(fn() { Some(viewer_bar_under()) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
+    o.box(fn(top) { top.height(.By(fn() { Some(viewer_bar_under_of(o)) }), loc="src/controls/reader_layout_node.pion@ui") |> ignore }, loc="src/controls/reader_layout_node.pion@ui") |> ignore
     reader_layout_docked(o, close(r), loc="src/controls/reader_layout_node.pion@ui")
   }, loc="src/controls/reader_layout_node.pion@ui")
   // a sheet from the window's foot on 小屏, half of it tall, its title as the host's reader sheet heads it

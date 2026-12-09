@@ -643,7 +643,7 @@ fn viz_full_shown(n : view::View, src : Source, full : VizFull, html : String, s
     }
   })
   let width = fn() { n.window_w() }
-  let room = fn() { (sf::viewer_host().room)() }
+  let room = fn() { sf::viewer_room_of(n) }
   n.box(fn(page) {
     sf::style_node(page, fn() { viz_ground }, loc="src/sfbase/viz_page.pion@stillfail")
     // under the bar, as a file's page is (viewer_stage_node's): beside the system's bars, under their room alone

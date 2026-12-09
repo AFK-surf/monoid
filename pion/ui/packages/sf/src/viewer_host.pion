@@ -1,4 +1,5 @@
 import "codec"
+import "view"
 
 // What a viewer (reader.mbt, player.mbt) asks of the page it is drawn on, told once as the app starts (web/ui
 // viewer/host.ts setViewerHost): how far its bars reach in, a phone's sheets, what a
@@ -29,7 +30,7 @@ pub struct ReadBook {
 ///|
 /// What the viewer asks of the page (ViewerHost).
 pub struct ViewerHost {
-  pub room : () -> (Double, Double)
+  pub room : (Double) -> (Double, Double)
   pub on_link : (String) -> Unit
   pub reader_style : () -> ReaderStyle
   pub set_reader_style : (ReaderStyleChange) -> Unit
@@ -49,7 +50,7 @@ pub struct ViewerHost {
 /// The host with none told.
 fn viewer_host_default() -> ViewerHost {
   ViewerHost::{
-    room: fn() { (0.0, 0.0) },
+    room: fn(_) { (0.0, 0.0) },
     on_link: fn(_) { },
     reader_style: fn() { style_here.get() },
     set_reader_style: fn(change) { style_here.set(style_here.untracked().changed(change)) },
@@ -78,6 +79,20 @@ pub fn viewer_host() -> ViewerHost {
     Some(h) => h
     Option::None => viewer_host_default()
   }
+}
+
+///|
+/// Top and bottom window insets for a viewer laid out at window width `w`, delegated directly to the host's
+/// width-parameterized `ViewerHost.room` so every window (main or detached, narrow or wide) computes its own
+/// title-bar band from its own width without duplicating app inset rules.
+pub fn viewer_room_at(w : Double) -> (Double, Double) {
+  (viewer_host().room)(w)
+}
+
+///|
+/// Window-local top and bottom insets for viewer node `v`, computed from `v.window_w()`.
+pub fn viewer_room_of(v : view::View) -> (Double, Double) {
+  (viewer_host().room)(v.window_w())
 }
 
 ///|
