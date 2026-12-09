@@ -23,13 +23,21 @@ fn filter_value(projects : Int, tags : Int) -> Option[codec::Json] {
 }
 
 ///|
-test "past the chips it shows, every project and tag is offered by 更多…, the 7th and the last among them" {
+test "past the chips it shows, every project and tag is offered by 更多…, the 5th and the last among them" {
   let v = filter_value(9, 8)
   let keys = archive_filter_keys(v, Option::None, Option::None)
-  if keys != ["p:p0", "p:p1", "p:p2", "p:p3", "p:p4", "p:p5", "u", "t:t0", "t:t1", "t:t2", "t:t3", "t:t4", "t:t5", "m"] { panic("chips: \{keys.length()}") }
+  if keys != ["p:p0", "p:p1", "p:p2", "p:p3", "u", "t:t0", "t:t1", "t:t2", "t:t3", "m"] { panic("chips: \{keys.length()}") }
   let all = archive_filter_all(v, Option::None, Option::None)
   if all.length() != 9 + 1 + 8 { panic("all: \{all.length()}") }
   if !all.contains("p:p6") || !all.contains("p:p8") || !all.contains("t:t6") || !all.contains("t:t7") { panic("the 7th and the last are offered") }
+  // (`moreFilters: true` shows 更多… even when the archive topic carries only the top 4 chips)
+  let top4 = Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("projects", codec::Json::Array([codec::Json::String("p0"), codec::Json::String("p1"), codec::Json::String("p2"), codec::Json::String("p3")])),
+    ("unclassified", codec::Json::True),
+    ("tags", codec::Json::Array([codec::Json::String("t0"), codec::Json::String("t1"), codec::Json::String("t2"), codec::Json::String("t3")])),
+    ("moreFilters", codec::Json::True),
+  ])))
+  if !archive_filter_keys(top4, Option::None, Option::None).contains("m") { panic("moreFilters must show 更多…") }
   // (none past the chips: no 更多…)
   if archive_filter_keys(filter_value(2, 1), Option::None, Option::None).contains("m") { panic("no more to offer") }
   // (nothing archived of a project or a tag: no filter)
@@ -166,4 +174,73 @@ test "archive_node clears filter and resets limit when workspace switches to ano
   }
   if !saw_ws_b { panic("never asked ws-b page") }
   if t.find("工作区B页面归档") is Option::None { panic("ws-b archive page chat not drawn") }
+}
+
+///|
+test "archive_node 更多… picker queries archive.filters on demand and selects item #201" {
+  reset()
+  settings::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let asked : Array[collections::OrderedMap[String, codec::Json]] = []
+  let filter_calls : Array[codec::Json] = []
+  let obj = fn(pairs : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let src = sfbase::made_source(topic=fn(name, params) {
+    if name == "archive" {
+      asked.push(params)
+      Some(obj([
+        ("days", codec::Json::Array([])),
+        ("errors", codec::Json::Array([])),
+        ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::True)])),
+        ("total", codec::Json::Number(0.0, Option::None)),
+        ("more", codec::Json::False),
+        ("projects", codec::Json::Array([codec::Json::String("p1"), codec::Json::String("p2"), codec::Json::String("p3"), codec::Json::String("p4")])),
+        ("unclassified", codec::Json::True),
+        ("tags", codec::Json::Array([codec::Json::String("t1"), codec::Json::String("t2"), codec::Json::String("t3"), codec::Json::String("t4")])),
+        ("moreFilters", codec::Json::True),
+      ]))
+    } else {
+      Option::None
+    }
+  }, call=fn(name, params, done) {
+    if name == "archive.filters" {
+      filter_calls.push(params)
+      let q = settings::text(Some(params), "q")
+      let items : Array[codec::Json] = if q.contains("201") {
+        [obj([("kind", codec::Json::String("project")), ("name", codec::Json::String("proj-201")), ("count", codec::Json::Number(1.0, Option::None))])]
+      } else {
+        [obj([("kind", codec::Json::String("project")), ("name", codec::Json::String("proj-201")), ("count", codec::Json::Number(1.0, Option::None))]), obj([("kind", codec::Json::String("tag")), ("name", codec::Json::String("tag-201")), ("count", codec::Json::Number(1.0, Option::None))])]
+      }
+      done(Ok(obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(items.length().to_double(), Option::None)), ("more", codec::Json::False)])))
+    } else {
+      done(Ok(obj([])))
+    }
+  })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=900.0, h=800.0, platform=0, pointing=.Mouse, finish=false, loc="src/sfpages/archive_filter_keys_wbtest.pion:205@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(p) {
+      let core = sfbase::settings_core(src, sfbase::Workspace::{ id: "ws-a", name: "A", emoji: "", icon: "", email: "" })
+      let here = fn() { settings::here_of(core, "ws-a", "A") }
+      p.grow(.Is(1.0), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail") |> ignore
+      let frame = fn() -> sf::PageFrame { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }
+      archive_node(p, core, here, on_back=core.pop, frame=frame, width=fn() { 900.0 })
+    }, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
+  })
+  t.draw()
+  // Open 更多… picker via on-demand archive.filters call
+  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  t.run_for(ui::move_most_ms)
+  if filter_calls.length() != 1 { panic("archive.filters not called on 更多… open: \{filter_calls.length()}") }
+  if t.find("proj-201") is Option::None || t.find("#tag-201") is Option::None { panic("item #201 not listed in 更多… panel") }
+  t.tap_text("proj-201")
+  t.run_for(ui::move_most_ms)
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("proj-201")) { panic("archive not asked with proj-201") }
+    Option::None => panic("never asked")
+  }
 }

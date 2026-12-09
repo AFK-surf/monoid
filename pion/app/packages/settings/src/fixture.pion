@@ -2474,12 +2474,13 @@ fn fx_station(address : String) -> codec::Json {
 
 ///|
 fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], offers? : Bool, many? : Bool) -> codec::Json {
-  // (`offers`: what its filter offers said, as the core says it (`projects`, `unclassified`, `tags`): archived-filter's;
-  // `many`, more than its chips show, archived-filter-many's: 更多…)
+  // (`offers`: what its filter offers said, as the core says it (`projects`, `unclassified`, `tags`, `moreFilters`):
+  // archived-filter's; `many`, more than its 4 quick chips show, archived-filter-many's: 更多… loads the rest via
+  // `archive.filters`)
   let offers = offers.unwrap_or(false)
   let many = many.unwrap_or(false)
-  let offered_projects = if many { ["monoid", "farview", "invar", "pion", "board", "tern", "winnow", "shelf"] } else { ["monoid"] }
-  let offered_tags = if many { ["ui-review", "ios", "perf", "bug", "release", "docs", "infra", "design"] } else { ["ui-review", "ios"] }
+  let offered_projects = if many { ["monoid", "farview", "invar", "pion"] } else { ["monoid"] }
+  let offered_tags = if many { ["ui-review", "ios", "perf", "bug"] } else { ["ui-review", "ios"] }
   let q = match q { Some(v) => v, None => "" }
   let project = match project { Some(v) => v, None => Option::None }
   let tag = match tag { Some(v) => v, None => Option::None }
@@ -2525,7 +2526,42 @@ fn fx_archive(q? : String, project? : Option[String], tag? : Option[String], off
       Option::None => days.push((a.4, [row]))
     }
   }
-  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null }), ("projects", if offers { codec::Json::Array(collections::arr_map(offered_projects, fn(p) { str(p) })) } else { codec::Json::Null }), ("unclassified", if offers { codec::Json::True } else { codec::Json::Null }), ("tags", if offers { codec::Json::Array(collections::arr_map(offered_tags, fn(t) { str(t) })) } else { codec::Json::Null })])
+  obj([("days", codec::Json::Array(collections::arr_map(days, fn(d) { obj([("label", str(d.0)), ("items", codec::Json::Array(d.1))]) }))), ("errors", codec::Json::Array([])), ("wait", obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", (if (days.length() == 0) { codec::Json::True } else { codec::Json::False }))])), ("total", codec::Json::Number(days.length().to_double(), Option::None)), ("more", codec::Json::False), ("note", if days.length() == 0 && (project is Some(_) || tag is Some(_)) { str("这个筛选下没有归档对话") } else { codec::Json::Null }), ("projects", if offers { codec::Json::Array(collections::arr_map(offered_projects, fn(p) { str(p) })) } else { codec::Json::Null }), ("unclassified", if offers { codec::Json::True } else { codec::Json::Null }), ("tags", if offers { codec::Json::Array(collections::arr_map(offered_tags, fn(t) { str(t) })) } else { codec::Json::Null }), ("moreFilters", if offers && many { codec::Json::True } else { codec::Json::Null })])
+}
+
+///|
+fn fx_archive_filters(q : String, offset : Int, limit : Int, many : Bool) -> codec::Json {
+  let all : Array[(String, String, Int)] = []
+  let ps = if many { [("monoid", 12), ("farview", 9), ("invar", 7), ("pion", 6), ("board", 5), ("tern", 4), ("winnow", 3), ("shelf", 2)] } else { [("monoid", 2)] }
+  let ts = if many { [("ui-review", 8), ("ios", 6), ("perf", 5), ("bug", 4), ("release", 3), ("docs", 2), ("infra", 2), ("design", 1)] } else { [("ui-review", 1), ("ios", 1)] }
+  for p in ps { all.push(("project", p.0, p.1)) }
+  all.push(("unclassified", "", 2))
+  for t in ts { all.push(("tag", t.0, t.1)) }
+  let ql = utf16::to_lower(q)
+  let matched : Array[(String, String, Int)] = []
+  for it in all {
+    let ok = if ql == "" {
+      true
+    } else if it.0 == "tag" {
+      let clean = if ql.starts_with("#") { utf16::exact_view(ql, start=1) } else { ql }
+      clean == "" || utf16::to_lower(it.1).contains(clean)
+    } else if it.0 == "project" {
+      utf16::to_lower(it.1).contains(ql)
+    } else {
+      "unclassified".contains(ql)
+    }
+    if ok { matched.push(it) }
+  }
+  let lim = if limit < 1 { 50 } else { limit }
+  let off = if offset < 0 { 0 } else { offset }
+  let items : Array[codec::Json] = []
+  let mut i = off
+  while i < matched.length() && items.length() < lim {
+    let it = matched[i]
+    items.push(obj([("kind", str(it.0)), ("name", str(it.1)), ("count", codec::Json::Number(it.2.to_double(), Option::None))]))
+    i += 1
+  }
+  obj([("items", codec::Json::Array(items)), ("total", codec::Json::Number(matched.length().to_double(), Option::None)), ("more", if off + items.length() < matched.length() { codec::Json::True } else { codec::Json::False })])
 }
 
 ///|
@@ -3615,6 +3651,8 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_changed()
       Some(Ok(obj([])))
     }
+    "archive.filters" =>
+    Some(Ok(fx_archive_filters(text(p, "q"), number(p, "offset").to_int(), number(p, "limit").to_int(), true)))
     // still.fail's buddies a Slack app can wear (the core's own list, web/public/avatars/index.json: three of it)
     // still.fail's buddies a Slack app can wear (the core's own list, web/public/avatars/index.json: three of it)
     "buddies" =>

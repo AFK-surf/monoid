@@ -103,8 +103,12 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
     } }
   })
   let view = fn() { last.get() }
-  // (its filter's chips: the projects and tags of its archived chats, as the core says them)
-  let filter_keys = fn() { sfpages::archive_filter_keys(view(), archive_side.project.get(), archive_side.tag.get()) }
+  // (its filter's chips: the projects and tags of its archived chats, as the core says them; memoized so archive/down
+  // does not re-run filter bar bindings when the chips themselves did not change)
+  let filter_keys_c : signals::Computed[Array[String]] = signals::computed(fn(_) {
+    sfpages::archive_filter_keys(view(), archive_side.project.get(), archive_side.tag.get())
+  }, same=fn(a, b) { a == b }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+  let filter_keys = fn() { filter_keys_c.get() }
   // its lines, by their keys, and what each is: worked out once as what is shown changes
   let lines : signals::Computed[(Array[String], collections::OrderedMap[String, ArchiveLine])] = signals::computed(fn(_) {
     let keys = ["top", "search"]
@@ -209,7 +213,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           }
         })
         Some(ArchiveLine::Filter) =>
-        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() })
+        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() }, call_filters=fn(q, off, lim, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, done) })
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {

@@ -134,6 +134,7 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
 
 /// Drop cached list reads for `station` after untracked SQL mutations, viewer mark updates, or incoming moves.
 pub fn RowsMemo::invalidate_station(self : RowsMemo, station : String) -> Unit {
+  self.archive_filters.remove(station)
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) => {
@@ -172,6 +173,15 @@ pub fn RowsMemo::invalidate_openers(self : RowsMemo) -> Unit {
 }
 
 pub fn RowsMemo::row_told(self : RowsMemo, station : String, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+  let archived_of = fn(doc : Option[base_codec::Json]) -> Bool {
+    match doc {
+      Some(d) => match base_codec::json_get(d, "archived") { Some(base_codec::Json::Obj(_)) => true; _ => false }
+      None => false
+    }
+  }
+  if before.is_none() || after.is_none() || archived_of(before) || archived_of(after) {
+    self.archive_filters.remove(station)
+  }
   for key in self.list_keys {
     match self.lists.get(key) {
       Some(list) => list.row_told(station, id, before, after)

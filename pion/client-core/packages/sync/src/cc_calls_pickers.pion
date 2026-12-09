@@ -68,7 +68,7 @@ pub let OUTLINE_WORDS : Int = 64
 pub fn is_picker_call(name : String) -> Bool {
   name == "chat.find.go" || name == "chat.relayView" || name == "chat.relayMentions" || name == "commands.find" ||
   name.starts_with("chat.tabs.") || name == "reader.book" || name == "reader.text" || name == "reader.search" ||
-  name == "chat.outline.rows" || name == "chat.bring"
+  name == "chat.outline.rows" || name == "chat.bring" || name == "archive.filters"
 }
 
 fn pk_bad(lang : String, what : String) -> protocol::CoreError {
@@ -90,6 +90,7 @@ fn ClientCore::call_picker(self : ClientCore, id : Int64, name : String, params 
     "reader.search" => self.reader_search_of(params)
     "chat.outline.rows" => return self.call_outline_rows(id, params)
     "chat.bring" => return self.call_chat_bring(id, params)
+    "archive.filters" => self.picker_archive_filters(params)
     _ => self.call_chat_tabs(name.slice(10, name.length()), params)
   }
   Some(match r {
@@ -102,6 +103,48 @@ fn pk_num_of(v : Option[base_codec::Json]) -> Option[Double] {
   match v {
     Some(base_codec::Json::Num(n, _)) => Some(n)
     _ => None
+  }
+}
+
+/// `archive.filters {scope, q?, limit?, offset?}`: on-demand bounded query over cached per-station archived
+/// project & tag counts (`archive.ts` `archiveFiltersQuery`).
+fn ClientCore::picker_archive_filters(self : ClientCore, params : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+  let p = read_params(self.lang, params, [
+    param("scope", ParamKind::Str, ParamMode::Req),
+    param("q", ParamKind::Str, ParamMode::Opt),
+    param("limit", ParamKind::U64, ParamMode::Opt),
+    param("offset", ParamKind::U64, ParamMode::Opt),
+  ])?
+  let ws_scope = match p.get("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return Err(pk_missing(self.lang, "scope"))
+  }
+  let q = match p.get("q") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let limit = match p.get("limit") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => views::ARCHIVE_FILTERS_PAGE_DEFAULT
+  }
+  let offset = match p.get("offset") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  let briefs = self.confirmed_station_briefs(ws_scope, is_online=self.choose.online)
+  let read : Array[views::StationBrief] = []
+  for b in briefs {
+    if b.online {
+      if self.archive_rows_confirmed(b.address) && self.archive_listed(b.address) {
+        read.push(b)
+      }
+    } else if self.archive_listed(b.address) {
+      read.push(b)
+    }
+  }
+  match views::project_archive_filters(self.db, read, filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=limit, offset=offset) {
+    sql::SqlResult::Ok(j) => Ok(j)
+    sql::SqlResult::Err(e) => Err(protocol::CoreError::{ code: "sql_error", message: e.to_string() })
   }
 }
 

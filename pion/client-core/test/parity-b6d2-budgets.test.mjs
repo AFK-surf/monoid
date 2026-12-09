@@ -1883,10 +1883,11 @@ test("the archive filtered by a project or a tag lists and counts those alone, w
     sql.exec("COMMIT");
     const filtered = [];
     const host = { ...sql, all(q, args) {
-      if (/^SELECT id, thread, archived_at/.test(q) && /chat_tag|coalesce\(project/.test(q)) {
+      if (/^SELECT (?:c\.)?id, (?:c\.)?thread, (?:c\.)?archived_at/.test(q) && /chat_tag|coalesce\(c\.project/.test(q)) {
         const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
         assert.doesNotMatch(plan, /TEMP B-TREE/i, plan);
-        if (q.includes("coalesce(project, '') = ?")) assert.match(plan, /\bchat_station_archive_project\b/, plan);
+        if (q.includes("chat_tag_archive")) assert.match(plan, /\bchat_tag_archive\b/, plan);
+        else if (q.includes("coalesce(c.project, '') = ?")) assert.match(plan, /\bchat_station_archive_project\b/, plan);
         filtered.push(args);
       }
       return sql.all(q, args);
@@ -1928,13 +1929,173 @@ test("the archive filtered with no words reads its newest window alone and count
       const gave = [];
       const host = { ...sql, all(q, args) {
         const rows = sql.all(q, args);
-        if (/^SELECT id, thread, archived_at/.test(q)) gave.push(rows.length);
+        if (/^SELECT (?:c\.)?id, (?:c\.)?thread, (?:c\.)?archived_at/.test(q)) gave.push(rows.length);
         return rows;
       } };
       const { ok } = await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "archive", scope: workspace, limit: 40, ...sub } } });
       assert.deepEqual([listItems(ok.value).length, listItems(ok.value)[0]?.id, ok.value?.total, ok.value?.more], [40, "k0", many, true], JSON.stringify(sub));
       assert.ok(gave.length > 0 && gave.every((n) => n <= 40), `${JSON.stringify(sub)} read its window alone: ${JSON.stringify(gave)}`);
     }
+  } finally { sql.close(); }
+});
+
+test("P2-1: Pion archive(limit=1) stays < 32KB with 201 long filters and archive.filters reaches item #201", async () => {
+  const { sql } = await listFixture("archive-filter-201", ["maple"], 0, 10);
+  try {
+    const n = 201;
+    const projOf = (i) => `project-${String(i).padStart(3, "0")}-${"x".repeat(31)}`;
+    const tagOf = (i) => `tagname-${String(i).padStart(3, "0")}-${"y".repeat(31)}`;
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= n; i++) {
+      const id = "k" + i;
+      put.run(station, id, i, 20_000 + i, id, "Chat " + i, now - i * 1000, projOf(i),
+        JSON.stringify({ title: "Chat " + i, project: projOf(i), tags: [tagOf(i)], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    const { ok } = await pion.call(sql, "core.wire", { msg: { id: 81, subscribe: { topic: "archive", scope: workspace, limit: 1 } } });
+    const bytes = Buffer.byteLength(JSON.stringify(ok.value), "utf8");
+    assert.ok(bytes < 32768, `Pion archive(limit=1) must stay < 32768 B, got ${bytes}`);
+    assert.equal(ok.value?.moreFilters, true);
+    assert.equal(ok.value?.projects?.length, 4);
+    assert.equal(ok.value?.tags?.length, 4);
+
+    // Search via archive.filters reaches the 201st project and 201st tag.
+    const proj201 = projOf(201);
+    const tag201 = tagOf(201);
+    const rProj = await pion.call(sql, "core.wire", { msg: { id: 82, call: "archive.filters", params: { scope: workspace, q: "project-201", limit: 50 } } });
+    const rTag = await pion.call(sql, "core.wire", { msg: { id: 83, call: "archive.filters", params: { scope: workspace, q: "#tagname-201", limit: 50 } } });
+    assert.deepEqual(rProj.ok?.ok?.items, [{ kind: "project", name: proj201, count: 1 }]);
+    assert.deepEqual(rTag.ok?.ok?.items, [{ kind: "tag", name: tag201, count: 1 }]);
+
+    // Pagination visits all 402 items including #201 of each.
+    const all = [];
+    let off = 0;
+    let cid = 90;
+    for (;;) {
+      const page = (await pion.call(sql, "core.wire", { msg: { id: cid++, call: "archive.filters", params: { scope: workspace, limit: 50, offset: off } } })).ok.ok;
+      assert.equal(page.total, 402);
+      all.push(...page.items);
+      if (!page.more) break;
+      off += page.items.length;
+    }
+    assert.equal(all.length, 402);
+    assert.ok(all.some((it) => it.kind === "project" && it.name === proj201));
+    assert.ok(all.some((it) => it.kind === "tag" && it.name === tag201));
+
+    // Selecting the 201st project / tag filters to that exact archived chat.
+    const fProj = (await pion.call(sql, "core.wire", { msg: { id: 120, subscribe: { topic: "archive", scope: workspace, project: proj201, limit: 10 } } })).ok.value;
+    const fTag = (await pion.call(sql, "core.wire", { msg: { id: 121, subscribe: { topic: "archive", scope: workspace, tag: tag201, limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(fProj).map((r) => r.id), ["k201"]);
+    assert.deepEqual(listItems(fTag).map((r) => r.id), ["k201"]);
+  } finally { sql.close(); }
+});
+
+test("P2-2: Pion rare-tag and project+rare-tag archive queries take constant SQLite VM steps at 1000 vs 10000 rows", async () => {
+  const runSteps = (dbPath, q, args) => JSON.parse(execFileSync("python3", ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+q, args = json.load(sys.stdin)
+db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+steps = 0
+def tick():
+    global steps
+    steps += 1
+    return 0
+db.set_progress_handler(tick, 1)
+rows = db.execute(q, args).fetchall()
+print(json.dumps({"steps": steps, "rows": len(rows)}))
+`, dbPath], { input: JSON.stringify([q, args]), encoding: "utf8" }));
+
+  const results = {};
+  for (const total of [1000, 10000]) {
+    const label = "archive-rare-tag-" + total;
+    const { sql } = await listFixture(label, ["maple"], 0, 10);
+    try {
+      const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+      sql.exec("BEGIN");
+      for (let i = 0; i < total; i++) {
+        const id = "r" + i;
+        const isOldest = i === total - 1;
+        put.run(station, id, i, 30_000 + i, id, id, now - i * 1000, "monoid",
+          JSON.stringify({ title: id, project: "monoid", tags: isOldest ? ["rare-tag"] : ["common"], archived: { at: now - i * 1000, by: "manual" } }));
+      }
+      sql.exec("COMMIT");
+      const captured = {};
+      let active = null;
+      const host = { ...sql, all(q, args) {
+        if (active && q.includes("chat_tag_archive") && q.includes("LIMIT")) captured[active] = [q, args];
+        return sql.all(q, args);
+      } };
+      active = "tagOnly";
+      const r1 = (await pion.call(host, "core.wire", { msg: { id: 131, subscribe: { topic: "archive", scope: workspace, tag: "rare-tag", limit: 1 } } })).ok.value;
+      active = "projTag";
+      const r2 = (await pion.call(host, "core.wire", { msg: { id: 132, subscribe: { topic: "archive", scope: workspace, project: "monoid", tag: "rare-tag", limit: 1 } } })).ok.value;
+      active = null;
+      assert.deepEqual([listItems(r1).map((r) => r.id), r1.total], [["r" + (total - 1)], 1]);
+      assert.deepEqual([listItems(r2).map((r) => r.id), r2.total], [["r" + (total - 1)], 1]);
+      const dbPath = path.join(dir, label + ".sqlite");
+      const m1 = runSteps(dbPath, ...captured.tagOnly);
+      const m2 = runSteps(dbPath, ...captured.projTag);
+      assert.equal(m1.rows, 1);
+      assert.equal(m2.rows, 1);
+      results[total] = { tagOnly: m1.steps, projTag: m2.steps };
+    } finally { sql.close(); }
+  }
+  assert.ok(results[10000].tagOnly < 500, `Pion rare-tag 10k steps: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].projTag < 500, `Pion project+rare-tag 10k steps: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].tagOnly <= results[1000].tagOnly * 2, `must not grow linearly: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].projTag <= results[1000].projTag * 2, `must not grow linearly: ${JSON.stringify(results)}`);
+});
+
+test("P2-3: Pion reuses per-station archive filter stats with 0 GROUP BY queries on pagination, search, and archive.filters", async () => {
+  const { sql } = await listFixture("archive-filter-cache", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 40; i++) {
+      const id = "f" + i;
+      put.run(station, id, i, 40_000 + i, id, "Hello " + i, now - i * 1000, i % 2 === 0 ? "monoid" : "invar",
+        JSON.stringify({ title: "Hello " + i, project: i % 2 === 0 ? "monoid" : "invar", tags: ["ops"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    let groupBys = 0;
+    const host = { ...sql, all(q, args) {
+      if (/GROUP BY\s+(?:coalesce\(c\.project, ''\)|g\.tag)/i.test(q)) groupBys++;
+      return sql.all(q, args);
+    } };
+    // First subscription populates the per-station cache (2 GROUP BY queries).
+    const first = (await pion.call(host, "core.wire", { msg: { id: 141, subscribe: { topic: "archive", scope: workspace, limit: 10 } } })).ok.value;
+    assert.deepEqual(first.projects, ["invar", "monoid"]);
+    assert.equal(groupBys, 2, "first projection runs both GROUP BY queries once");
+
+    // Pagination (limit change), search (q change), and archive.filters all run 0 GROUP BY queries.
+    groupBys = 0;
+    await pion.call(host, "core.wire", { msg: { id: 142, subscribe: { topic: "archive", scope: workspace, limit: 20 } } });
+    await pion.call(host, "core.wire", { msg: { id: 143, subscribe: { topic: "archive", scope: workspace, limit: 20, q: "Hello 1" } } });
+    const fCall = (await pion.call(host, "core.wire", { msg: { id: 144, call: "archive.filters", params: { scope: workspace, q: "monoid" } } })).ok.ok;
+    assert.equal(groupBys, 0, `expected 0 repeated GROUP BY queries, got ${groupBys}`);
+    assert.deepEqual(fCall.items, [{ kind: "project", name: "monoid", count: 20 }]);
+  } finally { sql.close(); }
+});
+
+test("P2-4: Pion outside search filters non-title station-name hits (>256 chats) before queuing and returns 0", async () => {
+  const { sql } = await listFixture("outside-station-name-300", ["maple"], 0, 10);
+  try {
+    sql.run("INSERT OR REPLACE INTO account_doc(name,json,confirmed) VALUES ('workspaces',?,1)", [JSON.stringify([{ id: workspace, name: "甲" }, { id: "wc", name: "丙" }])]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES (?,?,1)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES (?,?,1)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oakstation" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 300; i++) {
+      const id = "s" + i;
+      put.run("wc/oak", id, i, i, id, "普通对话 " + i, now - i * 60000,
+        JSON.stringify({ id, thread: i, session: id, title: "普通对话 " + i, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000 }));
+    }
+    sql.exec("COMMIT");
+    const res = (await pion.call(sql, "core.wire", { msg: { id: 151, subscribe: { topic: "search", scope: workspace, query: "oakstation" } } })).ok.value;
+    const outsideItems = (res.items ?? []).filter((it) => it.outsideWorkspace === "wc");
+    assert.deepEqual(outsideItems, [], "station-name-only matches must not be offered from outside workspaces");
   } finally { sql.close(); }
 });
 

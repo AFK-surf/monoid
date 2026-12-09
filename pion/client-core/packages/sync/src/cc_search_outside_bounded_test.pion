@@ -1,0 +1,173 @@
+// Whitebox regression tests for P2-4 (bounded outside-workspace search with pre-ranking title filter and safe
+// narrowing cache) and P2-3 (per-station archive filter stats cache invalidation on archive mutations).
+
+import "base_codec"
+import "effect"
+import "present"
+import "shell"
+import "sql"
+import "views"
+
+test "P2-4 whitebox: outside search filters non-title station-name hits (>256 chats) and keeps O(1) bounded top-3 cache" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let other_st = XS_B + "/sb1" // station name is "Birch"
+
+  // 1) 300 chats (> 2 pages of 128) on station "Birch" whose titles do NOT contain "Birch".
+  let _ = core.db.exec("BEGIN")
+  for i in 1..<301 {
+    let id = "nb-" + i.to_string()
+    let title = "Regular chat " + i.to_string()
+    let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\",\"mine\":true,\"unread\":false,\"agents\":[],\"lastActiveAt\":" + (1000000 - i).to_string() + "}"
+    sc_put_chat(core, other_st, id, i.to_double(), id, doc)
+  }
+  let _ = core.db.exec("COMMIT")
+
+  let res_station = core.outside_found(OPS_WS, "Birch", ["birch"], Map::new())
+  xs_must(res_station.length() == 0, "station-name-only matches must return 0 outside hits")
+  match core.station_searches.outside.get(XS_B) {
+    Some(entry) => {
+      xs_must(entry.shared.length() == 0 && entry.rest.length() == 0, "non-title hits must not be cached")
+      xs_must(entry.complete, "0 matches is complete")
+    }
+    None => xs_must(false, "expected outside cache slot")
+  }
+
+  // 2) Add 101 title-matching chats: c1..c100 unshared, c101 shared with OPS_WS.
+  let _ = core.db.exec("BEGIN")
+  for i in 1..<102 {
+    let id = "dep-" + i.to_string()
+    let title = "Deploy plan " + i.to_string()
+    let xshare = if i == 101 { ",\"xshare\":{\"to\":[\"" + OPS_WS + "\"],\"write\":false}" } else { "" }
+    let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + (1000 + i).to_string() + ",\"title\":\"" + title + "\",\"mine\":true,\"unread\":false,\"agents\":[],\"lastActiveAt\":" + (900000 - i).to_string() + xshare + "}"
+    sc_put_chat(core, other_st, id, (1000 + i).to_double(), id, doc)
+  }
+  let _ = core.db.exec("COMMIT")
+  core.station_searches.chat_table_gen.gen += 1L
+
+  let res_dep = core.outside_found(OPS_WS, "Deploy", ["deploy"], Map::new())
+  xs_must(res_dep.length() == 3, "expected 3 outside hits, got " + res_dep.length().to_string())
+  xs_must(j_str(res_dep[0], "id") == "dep-101", "101st shared chat must rank first")
+
+  // Cache holds strictly <= 3 shared + <= 3 unshared (<= 6 total) and marks complete=false when truncated.
+  match core.station_searches.outside.get(XS_B) {
+    Some(entry) => {
+      xs_must(entry.shared.length() == 1, "expected 1 shared cached")
+      xs_must(entry.rest.length() == 3, "expected at most 3 unshared cached, got " + entry.rest.length().to_string())
+      xs_must(!entry.complete, "truncated bucket must mark complete=false")
+    }
+    None => xs_must(false, "expected outside cache slot")
+  }
+
+  // 3) Narrowing query to "Deploy 100" (outside the cached top-3 unshared) must NOT miss because complete=false.
+  let res_narrow = core.outside_found(OPS_WS, "Deploy 100", ["deploy", "100"], Map::new())
+  xs_must(res_narrow.length() == 1 && j_str(res_narrow[0], "id") == "dep-100", "truncated cache must not miss narrowed hit dep-100")
+  match core.station_searches.outside.get(XS_B) {
+    Some(entry) => xs_must(entry.complete && entry.rest.length() == 1, "exact narrow scan is complete with 1 item")
+    None => xs_must(false, "expected outside cache slot")
+  }
+}
+
+test "P2-3 whitebox: archive_filters cache skips repeated GROUP BY and invalidates on archive add, reclassify, and restore" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let addr = OPS_WS + "/st1"
+  let briefs = core.confirmed_station_briefs(OPS_WS, is_online=Some(fn(_ : String) -> Bool { true }))
+  xs_must(briefs.length() == 1, "expected 1 station brief")
+
+  // In-memory SQL responder simulating SQLite's two archive filter GROUP BY queries and counting executions.
+  let state_projects : Array[(String, Int)] = [("alpha", 1)]
+  let state_tags : Array[(String, Int)] = [("t1", 1)]
+  let mut group_by_calls = 0
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.all" {
+        let q = j_str(args, "sql")
+        if q.contains("GROUP BY coalesce(c.project, '')") {
+          group_by_calls += 1
+          let rows : Array[base_codec::Json] = []
+          for p in state_projects {
+            rows.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_int(p.1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        if q.contains("GROUP BY g.tag") {
+          group_by_calls += 1
+          let rows : Array[base_codec::Json] = []
+          for tg in state_tags {
+            rows.push(base_codec::json_arr([base_codec::json_str(tg.0), base_codec::json_int(tg.1)]))
+          }
+          return shell::AskResult::Ok(base_codec::json_arr(rows))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let fdb = match sql::Sql::open(sh, "p2-3-cache") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+
+  // First read populates rows_memo.archive_filters (2 GROUP BY queries).
+  let f1 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(group_by_calls == 2, "first read runs 2 GROUP BY queries")
+  xs_must(present::cj_arr(f1, "items").length() == 2, "expected 1 project + 1 tag")
+
+  // Subsequent pagination/search/filter reads execute 0 GROUP BY queries.
+  group_by_calls = 0
+  let _ = views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), query="alpha", limit=10)
+  let _ = views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters), limit=20, offset=0)
+  xs_must(group_by_calls == 0, "cached reads must execute 0 GROUP BY queries")
+
+  // Adding a new archived chat + forget_drawn_chats_pages invalidates and refreshes counts.
+  state_projects.push(("beta", 1))
+  state_tags.push(("t2", 1))
+  let _ = core.forget_drawn_chats_pages(addr, ["a2"])
+  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on archive add")
+  let f2 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  xs_must(group_by_calls == 2 && present::cj_arr(f2, "items").length() == 4, "expected refreshed 2 projects + 2 tags after add")
+
+  // Reclassifying an archived chat + row_told invalidates and refreshes counts.
+  state_projects.clear()
+  state_projects.push(("alpha", 2))
+  state_tags.clear()
+  state_tags.push(("t1", 2))
+  let before_doc = base_codec::json_obj([("archived", base_codec::json_obj([("at", base_codec::json_int(5000))]))])
+  core.rows_memo.row_told(addr, "a2", Some(before_doc), Some(before_doc))
+  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on archived row_told")
+  let f3 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let items3 = present::cj_arr(f3, "items")
+  xs_must(items3.length() == 2 && j_int(items3[0], "count") == 2, "reclassified count updated to 2")
+
+  // Restoring + invalidate_station refreshes counts.
+  state_projects.clear()
+  state_projects.push(("alpha", 1))
+  state_tags.clear()
+  state_tags.push(("t1", 1))
+  core.rows_memo.invalidate_station(addr)
+  xs_must(core.rows_memo.archive_filters.get(addr).is_none(), "cache cleared on restore invalidate_station")
+  let f4 = match views::project_archive_filters(fdb, briefs, filters_cache=Some(core.rows_memo.archive_filters)) {
+    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let items4 = present::cj_arr(f4, "items")
+  xs_must(items4.length() == 2 && j_int(items4[0], "count") == 1, "restored count updated back to 1")
+}

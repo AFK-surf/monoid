@@ -200,7 +200,7 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
       const each = limit <= 0 ? -1 : limit;
       for (const station of read) {
         const p = { station, threads, sessions, project: filter.project, tag: filter.tag, limit: each };
-        const rows = filter.project !== undefined ? data.chatCounted(CHAT_READS.stationArchivedProject, p) : data.chatCounted(CHAT_READS.stationArchivedTag, p);
+        const rows = filter.tag !== undefined ? data.chatCounted(CHAT_READS.stationArchivedTag, p) : data.chatCounted(CHAT_READS.stationArchivedProject, p);
         for (const f of rows) {
           const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
           put(String(st), String(id), Number(at), text(session), thread, text(title), text(lastLine), by, alone === 1, Number(ord));
@@ -215,9 +215,9 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
         const seenThreads = new Set<number>();
         const rows = !filtered
           ? data.chatCounted(CHAT_READS.stationArchivedSearch, { station, threads, sessions, p1, p2, p3, limit: -1 })
-          : filter.project !== undefined
-            ? data.chatCounted(CHAT_READS.stationArchivedProject, { station, threads, sessions, project: filter.project, tag: filter.tag, limit: -1 })
-            : data.chatCounted(CHAT_READS.stationArchivedTag, { station, threads, sessions, tag: filter.tag, limit: -1 });
+          : filter.tag !== undefined
+            ? data.chatCounted(CHAT_READS.stationArchivedTag, { station, threads, sessions, project: filter.project, tag: filter.tag, limit: -1 })
+            : data.chatCounted(CHAT_READS.stationArchivedProject, { station, threads, sessions, project: filter.project, limit: -1 });
         for (const f of rows) {
           const [st, , id, at, session, thread, title, lastLine, by, alone, ord] = f;
           const sid = String(id);
@@ -327,13 +327,18 @@ export function archive(views: Views, local: Local, scope: string, host: Host, q
   return { ok: { days: days.map(([label, list]) => ({ label, items: list })), errors, note, total, more: shown.length < total, wait: waitNote(waiting, failing, total === 0), ...of } };
 }
 
-/// How many of the projects, and of the tags, the archive's filter is offered at most (its topic's room).
-export const ARCHIVE_FILTERS_MOST = 200;
+/// How many top projects and top tags the `archive` topic carries directly as quick chips: keeps the topic value well
+/// within the 32 KB wire cap even with hundreds of long names. All remaining items are read on demand via `archive.filters`.
+export const ARCHIVE_FILTERS_SHOWN = 4;
 
-/// What the archive's filter offers (`projects`, `unclassified`, `tags`): the projects and tags the archived chats of
-/// the stations read are of, whatever the page is filtered by now (a tag whose last chat was archived stays to be
-/// picked), the most chats first, then by name; nothing where they are all unclassified and untagged.
-export function archiveFilters(views: Views, read: readonly string[]): { projects?: string[]; unclassified?: boolean; tags?: string[] } {
+/// Default and max page sizes for on-demand `archive.filters` queries.
+export const ARCHIVE_FILTERS_PAGE_DEFAULT = 50;
+export const ARCHIVE_FILTERS_PAGE_MAX = 100;
+
+export type ArchiveFilterItem = { kind: "project" | "unclassified" | "tag"; name: string; count: number };
+
+/// Collect ranked archived projects, unclassified count, and tags across `read` stations using per-station cached counts.
+function collectArchiveFilters(views: Views, read: readonly string[]): { projects: [string, number][]; unclassified: number; tags: [string, number][] } {
   const projects = new Map<string, number>();
   const tags = new Map<string, number>();
   for (const station of read) {
@@ -346,12 +351,78 @@ export function archiveFilters(views: Views, read: readonly string[]): { project
       if (name !== "") tags.set(name, (tags.get(name) ?? 0) + Number(r[1]));
     }
   }
-  const ranked = (m: Map<string, number>) =>
-    [...m.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)).slice(0, ARCHIVE_FILTERS_MOST).map(([name]) => name);
-  const named = ranked(new Map([...projects].filter(([name]) => name !== "")));
-  const tagged = ranked(tags);
+  const byRank = (a: [string, number], b: [string, number]) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  const unclassified = projects.get("") ?? 0;
+  const named = [...projects.entries()].filter(([name]) => name !== "").sort(byRank);
+  const tagged = [...tags.entries()].sort(byRank);
+  return { projects: named, unclassified, tags: tagged };
+}
+
+/// What the archive's filter offers on the `archive` topic (`projects`, `unclassified`, `tags`, `moreFilters`): only
+/// the top ARCHIVE_FILTERS_SHOWN projects and tags (whatever the page is filtered by now), the most chats first, then
+/// by name; `moreFilters: true` when more exist for the on-demand `archive.filters` picker.
+export function archiveFilters(views: Views, read: readonly string[]): { projects?: string[]; unclassified?: boolean; tags?: string[]; moreFilters?: boolean } {
+  const { projects: named, unclassified, tags: tagged } = collectArchiveFilters(views, read);
   if (named.length === 0 && tagged.length === 0) return {};
-  return { ...(named.length > 0 ? { projects: named } : {}), ...(named.length > 0 && projects.has("") ? { unclassified: true } : {}), ...(tagged.length > 0 ? { tags: tagged } : {}) };
+  const topProjects = named.slice(0, ARCHIVE_FILTERS_SHOWN).map(([name]) => name);
+  const topTags = tagged.slice(0, ARCHIVE_FILTERS_SHOWN).map(([name]) => name);
+  const moreFilters = named.length > ARCHIVE_FILTERS_SHOWN || tagged.length > ARCHIVE_FILTERS_SHOWN;
+  return {
+    ...(topProjects.length > 0 ? { projects: topProjects } : {}),
+    ...(topProjects.length > 0 && unclassified > 0 ? { unclassified: true } : {}),
+    ...(topTags.length > 0 ? { tags: topTags } : {}),
+    ...(moreFilters ? { moreFilters: true } : {}),
+  };
+}
+
+/// On-demand bounded query (`archive.filters { scope, q?, limit?, offset? }`) over the workspace's cached per-station
+/// archived project/tag counts: supports live search and pagination so pickers can reach item #201+ without inflating
+/// the `archive` topic payload.
+export function archiveFiltersQuery(
+  views: Views,
+  scope: string,
+  q = "",
+  limit = ARCHIVE_FILTERS_PAGE_DEFAULT,
+  offset = 0,
+): { items: ArchiveFilterItem[]; total: number; more: boolean } {
+  const stations = views.stations(scope) ?? [];
+  const read: string[] = [];
+  for (const s of stations) {
+    if (s.online) {
+      const v = views.listKnown(s.address, "archived");
+      if (v !== undefined && !("err" in v)) read.push(s.address);
+    } else if (views.data.listed(s.address, "archived")) {
+      read.push(s.address);
+    }
+  }
+  const { projects: named, unclassified, tags: tagged } = collectArchiveFilters(views, read);
+  const all: ArchiveFilterItem[] = [];
+  for (const [name, count] of named) all.push({ kind: "project", name, count });
+  if (named.length > 0 && unclassified > 0) all.push({ kind: "unclassified", name: "", count: unclassified });
+  for (const [name, count] of tagged) all.push({ kind: "tag", name, count });
+  const words = q.trim().toLowerCase().split(/\s+/).filter((w) => w !== "");
+  const matched =
+    words.length === 0
+      ? all
+      : all.filter((it) => {
+          if (it.kind === "project") {
+            const lower = it.name.toLowerCase();
+            return words.every((w) => lower.includes(w));
+          }
+          if (it.kind === "tag") {
+            const lower = it.name.toLowerCase();
+            const hash = "#" + lower;
+            return words.every((w) => {
+              const stripped = w.startsWith("#") ? w.slice(1) : w;
+              return stripped === "" || lower.includes(stripped) || hash.includes(w);
+            });
+          }
+          return words.every((w) => "unclassified".includes(w));
+        });
+  const lim = Math.max(1, Math.min(ARCHIVE_FILTERS_PAGE_MAX, Math.floor(limit)));
+  const off = Math.max(0, Math.floor(offset));
+  const items = matched.slice(off, off + lim);
+  return { items, total: matched.length, more: off + items.length < matched.length };
 }
 
 /// What the archive page says over its list: of an empty or still coming list first (no station reached and none

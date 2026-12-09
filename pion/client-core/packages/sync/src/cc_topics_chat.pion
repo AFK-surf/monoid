@@ -880,7 +880,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   let hits = self.archive_hits(topic, q, addresses, search_failed)
   match views::project_archive(
     self.db, ws_scope, briefs, self.choose_now(),
-    counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search), query=q, limit=lim,
+    counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search), filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=lim,
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
     archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },

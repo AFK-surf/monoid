@@ -2,6 +2,7 @@
 // read into records by its sync, and its topics read only those). The Rust tests drove the station
 // module with a fake wire and sink; these drive a core over the host's fetch (station-fixture.ts).
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ import { SseParser } from "../src/sse.ts";
 import { run } from "./run.ts";
 import { Raw, base, chatsOf, entries, entry, overview, session, started, status, stationLater, stationReplies, threadView } from "./station-fixture.ts";
 import { merge } from "../src/entries.ts";
-import { apply, call, readsOf, subscribe, v } from "./helpers.ts";
+import { answers as callAnswer, apply, call, readsOf, subscribe, v } from "./helpers.ts";
 import { COALESCE_MS, EVICT_AFTER_MS } from "../src/store.ts";
 import { dayOf, usageHistoryRange } from "../src/station/usage-part.ts";
 import { LAST_SEEN } from "../src/station/link.ts";
@@ -3447,6 +3448,181 @@ test("the_archive_filtered_with_no_words_reads_its_window_and_counts_the_rest_of
   }
   data.chatCounted = counted;
   s.core.close();
+});
+
+test("the_archive_first_payload_stays_under_32KB_with_201_long_filters_and_archive_filters_reaches_item_201", async () => {
+  const n = 201;
+  const projOf = (i: number) => `project-${String(i).padStart(3, "0")}-${"x".repeat(31)}`; // 43 chars
+  const tagOf = (i: number) => `tagname-${String(i).padStart(3, "0")}-${"y".repeat(31)}`; // 43 chars
+  assert.equal(projOf(1).length, 43);
+  assert.equal(tagOf(1).length, 43);
+  const rows = Array.from({ length: n }, (_, idx) => {
+    const i = idx + 1;
+    return {
+      id: `k${i}`, session: `k${i}`, thread: null, title: `Chat ${i}`, last: null,
+      lastActiveAt: 100_000 - i, archived: { at: 100_000 - i, by: "manual", alone: false },
+      project: projOf(i), tags: [tagOf(i)],
+    };
+  });
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } });
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 1 });
+    await s.read();
+    const first = v(s.values, 1);
+    const bytes = Buffer.byteLength(JSON.stringify(first), "utf8");
+    assert.ok(bytes < 32768, `archive(limit=1) payload must stay < 32768 B, got ${bytes}`);
+    assert.equal(first.moreFilters, true);
+    assert.equal(first.projects.length, 4);
+    assert.equal(first.tags.length, 4);
+
+    // Search via archive.filters reaches the 201st project and 201st tag directly.
+    const proj201 = projOf(201);
+    const tag201 = tagOf(201);
+    call(s.core, s.ui, 10, "archive.filters", { scope: "ws", q: "project-201", limit: 50 });
+    call(s.core, s.ui, 11, "archive.filters", { scope: "ws", q: "#tagname-201", limit: 50 });
+    await s.host.settle();
+    const emitted1 = s.host.takeEmitted();
+    const rProj = callAnswer(emitted1, 10)?.ok as J;
+    const rTag = callAnswer(emitted1, 11)?.ok as J;
+    assert.deepEqual(rProj?.items, [{ kind: "project", name: proj201, count: 1 }]);
+    assert.deepEqual(rTag?.items, [{ kind: "tag", name: tag201, count: 1 }]);
+
+    // Paginating archive.filters with no query visits all 402 items including #201 of each.
+    const all: { kind: string; name: string; count: number }[] = [];
+    let off = 0;
+    let cid = 20;
+    for (;;) {
+      const myId = cid++;
+      call(s.core, s.ui, myId, "archive.filters", { scope: "ws", limit: 50, offset: off });
+      await s.host.settle();
+      const page = callAnswer(s.host.takeEmitted(), myId)?.ok as J;
+      assert.equal(page.total, 402);
+      all.push(...page.items);
+      if (!page.more) break;
+      off += page.items.length;
+    }
+    assert.equal(all.length, 402);
+    assert.ok(all.some((it) => it.kind === "project" && it.name === proj201));
+    assert.ok(all.some((it) => it.kind === "tag" && it.name === tag201));
+
+    // Selecting the 201st project / tag filters to that exact archived chat.
+    subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: proj201, limit: 10 });
+    subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", tag: tag201, limit: 10 });
+    await s.read();
+    const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids(2), ["k201"]);
+    assert.deepEqual(ids(3), ["k201"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("the_archive_rare_tag_query_takes_constant_sqlite_steps_at_1000_vs_10000_rows", async () => {
+  const measureSteps = (dbPath: string, sqlStr: string, params: unknown[]) =>
+    Number(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+q, args = json.load(sys.stdin)
+db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+steps = 0
+def tick():
+    global steps
+    steps += 1
+    return 0
+db.set_progress_handler(tick, 1)
+rows = db.execute(q, args).fetchall()
+print(json.dumps({"steps": steps, "rows": len(rows)}))`,
+          dbPath,
+        ],
+        { input: JSON.stringify([sqlStr, params]), encoding: "utf8" },
+      ),
+    );
+  // (parse JSON output helper)
+  const runSqlSteps = (dbPath: string, sqlStr: string, params: unknown[]): { steps: number; rows: number } =>
+    JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+q, args = json.load(sys.stdin)
+db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+steps = 0
+def tick():
+    global steps
+    steps += 1
+    return 0
+db.set_progress_handler(tick, 1)
+rows = db.execute(q, args).fetchall()
+print(json.dumps({"steps": steps, "rows": len(rows)}))`,
+          dbPath,
+        ],
+        { input: JSON.stringify([sqlStr, params]), encoding: "utf8" },
+      ),
+    );
+  void measureSteps;
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-rare-tag-ts-"));
+  const stepsBySize: Record<number, { tagOnly: number; projTag: number }> = {};
+  try {
+    for (const total of [1000, 10000]) {
+      const dbPath = join(dir, `rare-${total}.sqlite`);
+      const db = new DatabaseSync(dbPath);
+      const nodeSql = new NodeSql(db, true);
+      const rows = Array.from({ length: total }, (_, idx) => {
+        const isOldest = idx === total - 1;
+        return {
+          id: `r${idx}`, session: `r${idx}`, thread: null, title: `r${idx}`, last: null,
+          lastActiveAt: 1_000_000 - idx, archived: { at: 1_000_000 - idx, by: "manual", alone: false },
+          project: "monoid", tags: isOldest ? ["rare-tag"] : ["common"],
+        };
+      });
+      const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } }, (st) => {
+        st.host.openDbHook = (name: string) => (name === dbName("s1") ? nodeSql : null);
+      });
+      try {
+        const captured: { tagOnly?: [string, unknown[]]; projTag?: [string, unknown[]] } = {};
+        const origAll = nodeSql.all.bind(nodeSql);
+        let activeCase: "tagOnly" | "projTag" | null = null;
+        nodeSql.all = (q: string, p?: readonly unknown[]) => {
+          if (activeCase && q.includes("chat_tag_archive") && q.includes("LIMIT")) {
+            captured[activeCase] = [q, [...(p ?? [])]];
+          }
+          return origAll(q, p as J);
+        };
+        activeCase = "tagOnly";
+        subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", tag: "rare-tag", limit: 1 });
+        await s.read();
+        activeCase = "projTag";
+        subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: "monoid", tag: "rare-tag", limit: 1 });
+        await s.read();
+        activeCase = null;
+        nodeSql.all = origAll;
+        const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+        assert.deepEqual([ids(1), v(s.values, 1).total], [[`r${total - 1}`], 1]);
+        assert.deepEqual([ids(2), v(s.values, 2).total], [[`r${total - 1}`], 1]);
+        assert.ok(captured.tagOnly && captured.projTag, "captured stationArchivedTag queries");
+        s.core.close();
+        const mTag = runSqlSteps(dbPath, captured.tagOnly[0], captured.tagOnly[1]);
+        const mProjTag = runSqlSteps(dbPath, captured.projTag[0], captured.projTag[1]);
+        assert.equal(mTag.rows, 1);
+        assert.equal(mProjTag.rows, 1);
+        stepsBySize[total] = { tagOnly: mTag.steps, projTag: mProjTag.steps };
+      } finally {
+        try { s.core.close(); } catch { /* already closed */ }
+      }
+    }
+    assert.ok(stepsBySize[10000].tagOnly < 500, `rare tag steps at 10k must be constant O(log N): ${JSON.stringify(stepsBySize)}`);
+    assert.ok(stepsBySize[10000].projTag < 500, `project+rare tag steps at 10k must be constant O(log N): ${JSON.stringify(stepsBySize)}`);
+    assert.ok(stepsBySize[10000].tagOnly <= stepsBySize[1000].tagOnly * 2, `steps must not grow linearly 1k->10k: ${JSON.stringify(stepsBySize)}`);
+    assert.ok(stepsBySize[10000].projTag <= stepsBySize[1000].projTag * 2, `project+tag steps must not grow linearly 1k->10k: ${JSON.stringify(stepsBySize)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the_archive_is_read_only_while_a_page_shows_it", async () => {

@@ -80,8 +80,12 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
     }
     out
   }, fn(e) { e.0 }, same=archive_entry_same)
-  // (the projects and tags of the archive, as the core says them: those of its archived chats, whatever it is filtered by)
-  let filters = fn() { archive_filter_keys(view(), project.get(), tag.get()) }
+  // (the projects and tags of the archive, as the core says them: those of its archived chats, whatever it is filtered
+  // by; memoized so archive/down does not re-run filter bar bindings when the chips themselves did not change)
+  let filters_c : signals::Computed[Array[String]] = signals::computed(fn(_) {
+    archive_filter_keys(view(), project.get(), tag.get())
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/archive_node.pion@stillfail")
+  let filters = fn() { filters_c.get() }
   let blocks = fn() {
     let out = ["search"]
     if !filters().is_empty() {
@@ -135,7 +139,7 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
       "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
-      "filter" => archive_filter_node(b, filters, view, project, tag, fn() { limit.set(archive_page_size) })
+      "filter" => archive_filter_node(b, filters, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters=fn(q, off, lim, done) { archive_filters_ask(core.call, signals::untracked(fn() { here().workspace }), q, off, lim, done) })
       "wait" =>
       sf::waiting_node(b, fn(s) { archive_sample_node(s, core) }, error=fn() {
         match (view(), read().error) {
@@ -293,7 +297,7 @@ pub fn archive_filter_keys(v : Option[codec::Json], project : Option[String], ta
       out.push(k)
     }
   }
-  if out.length() < all.length() {
+  if settings::flag(v, "moreFilters") || out.length() < all.length() {
     out.push("m")
   }
   out
@@ -343,12 +347,176 @@ fn archive_filter_on(k : String, project : Option[String], tag : Option[String])
 }
 
 ///|
+/// Ask the core's on-demand `archive.filters` call for a workspace's archived projects & tags (`q` search, `offset`/`limit`
+/// pagination), so the 更多… picker reaches item #201+ without inflating the `archive` topic payload.
+pub fn archive_filters_ask(
+  call : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+  ws : String,
+  q : String,
+  offset : Int,
+  limit : Int,
+  done : (Result[codec::Json, codec::Json]) -> Unit,
+) -> Unit {
+  let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("scope", codec::Json::String(ws)),
+    ("offset", codec::Json::Number(offset.to_double(), Option::None)),
+    ("limit", codec::Json::Number(limit.to_double(), Option::None)),
+  ])
+  if q != "" {
+    p.set("q", codec::Json::String(q))
+  }
+  call("archive.filters", codec::Json::Object(p), done)
+}
+
+///|
+/// Parse one `archive.filters` response's `items` into `(key, label, count)` tuples (`p:<name>`, `u`, `t:<name>`).
+fn archive_filter_items_of(j : codec::Json) -> Array[(String, String, Int)] {
+  let out : Array[(String, String, Int)] = []
+  for it in settings::items(Some(j), "items") {
+    let kind = settings::text(Some(it), "kind")
+    let name = settings::text(Some(it), "name")
+    let count = settings::number(Some(it), "count").to_int()
+    let k = if kind == "unclassified" {
+      "u"
+    } else if kind == "tag" {
+      "t:" + name
+    } else if kind == "project" && name != "" {
+      "p:" + name
+    } else {
+      ""
+    }
+    if k != "" {
+      out.push((k, archive_filter_label(k), count))
+    }
+  }
+  out
+}
+
+///|
+/// The 更多… picker panel backed by `archive.filters`: live search on input and automatic pagination on scroll near
+/// foot, falling back to `archive_filter_all` if the source does not serve `archive.filters`.
+fn archive_filter_more_panel(
+  slot : view::View,
+  v : () -> Option[codec::Json],
+  project : signals::Signal[Option[String]],
+  tag : signals::Signal[Option[String]],
+  asked_again : () -> Unit,
+  call_filters : (String, Int, Int, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+) -> Unit {
+  sf::panel_nodes(sf::t("web-pages.archive.filterTitle"), w=280.0, from=.Node(slot), fn(panel, close) {
+    let line = ui::Field::new()
+    let rows : signals::Signal[Array[(String, String, Int)]] = signals::signal([])
+    let has_more : signals::Signal[Bool] = signals::signal(false)
+    let loading : signals::Signal[Bool] = signals::signal(true)
+    let req_seq : signals::Ref[Int] = signals::ref_new(0)
+    let fallback = fn(q : String) -> Array[(String, String, Int)] {
+      let ql = utf16::to_lower(q)
+      let out : Array[(String, String, Int)] = []
+      for k in archive_filter_all(signals::untracked(v), project.untracked(), tag.untracked()) {
+        let lbl = archive_filter_label(k)
+        if ql == "" || utf16::to_lower(lbl).contains(ql) {
+          out.push((k, lbl, 0))
+        }
+      }
+      out
+    }
+    let load = fn(q : String, off : Int, append : Bool) {
+      req_seq.v += 1
+      let seq = req_seq.v
+      loading.set(true)
+      call_filters(q, off, 50, fn(res) {
+        if req_seq.v != seq { return }
+        match res {
+          Ok(j) => {
+            let page = archive_filter_items_of(j)
+            if append {
+              let next = rows.untracked().copy()
+              let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+              for e in next { seen.set(e.0, true) }
+              for e in page {
+                if !collections::ordered_map_contains_mapkey(seen, e.0) {
+                  seen.set(e.0, true)
+                  next.push(e)
+                }
+              }
+              rows.set(next)
+            } else {
+              rows.set(page)
+            }
+            has_more.set(settings::flag(Some(j), "more"))
+            loading.set(false)
+          }
+          Err(_) => {
+            if !append { rows.set(fallback(q)) }
+            has_more.set(false)
+            loading.set(false)
+          }
+        }
+      })
+    }
+    load("", 0, false)
+    panel.box(fn(col) {
+      sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/archive_node.pion@stillfail")
+      sf::input_node(col, line, placeholder_by=fn() { sf::t("common.search") }, small=true, edited=fn(w) {
+        load(utf16::trim(w, chars=" \t\n"), 0, false)
+      })
+      |> ignore
+      col.show(fn() { !loading.get() && rows.get().is_empty() }, at_once=true, fn(e) {
+        e.padding(.Is((ui::Space::px(.S2), ui::Space::px(.S2), ui::Space::px(.S2), ui::Space::px(.S2))), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+        sf::words_node(e, fn() { sf::t("common.noMatch") }, fn() { archive_when }, loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/archive_node.pion@stillfail")
+      col.show(fn() { !rows.get().is_empty() }, at_once=true, fn(d) { proj_rule_node(d) }, loc="src/sfpages/archive_node.pion@stillfail")
+      col.box(fn(list_col) {
+        sf::style_node(list_col, fn() { proj_picker_list() }, loc="src/sfpages/archive_node.pion@stillfail")
+        list_col.each(fn() { rows.get() }, fn(r) { r.0 }, fn(row_slot, r_sig) {
+          let k = signals::untracked(fn() { r_sig.get().0 })
+          let label = fn() { r_sig.get().1 }
+          let count_text = fn() {
+            let n = r_sig.get().2
+            if n > 0 { n.to_string() } else { "" }
+          }
+          let active = fn() { archive_filter_on(k, project.get(), tag.get()) }
+          sf::panel_content_row_node(row_slot, label, fn(_) {
+            archive_filter_press(k, project, tag, asked_again)
+            close()
+          }, highlighted=sf::lit_node, fn(b) {
+            sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/archive_node.pion@stillfail")
+            b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/archive_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+            sf::focus_ring_node(b)
+            b.box(fn(w) {
+              w.grow(.Is(1.0), loc="src/sfpages/archive_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/archive_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+              sf::words_node(w, label, fn() { proj_picker_row_words }, loc="src/sfpages/archive_node.pion@stillfail")
+              .allow_ellipsis(.Is(true), loc="src/sfpages/archive_node.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/archive_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/archive_node.pion@stillfail")
+            |> ignore
+            b.show(fn() { count_text() != "" }, at_once=true, fn(c) {
+              sf::words_node(c, count_text, fn() { archive_when }, loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/archive_node.pion@stillfail")
+            b.show(active, at_once=true, fn(chk) {
+              sf::icon_node(chk, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/archive_node.pion@stillfail")
+          }, loc="src/sfpages/archive_node.pion@stillfail")
+        }, loc="src/sfpages/archive_node.pion@stillfail")
+        list_col.show(fn() { has_more.get() && !loading.get() }, at_once=true, fn(more_slot) {
+          proj_picker_action_row(more_slot, "", fn() { sf::t("web-pages.projects.load_more") }, fn() {
+            load(utf16::trim(line.text(), chars=" \t\n"), rows.untracked().length(), true)
+          })
+        }, loc="src/sfpages/archive_node.pion@stillfail")
+      }, loc="src/sfpages/archive_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/archive_node.pion@stillfail")
+    |> ignore
+  })
+}
+
+///|
 /// The archive's filter in `parent`: a line of chips (`keys`: archive_filter_keys's), scrolled across where it is wider
 /// than the page, as the list's filter's quick picks are (@sf.filter_toggle_chip_node): its projects then 未分类, then
-/// its tags, the one picked of each lit; pressed again it is let go. 更多… where it has more than it shows: every one of
-/// them (`v`, the archive's value) in a pick to look through, lit while one only it shows is picked. Each change asks for
-/// the first page again (`asked_again`).
-pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : () -> Option[codec::Json], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit, style? : () -> ui::Style) -> Unit {
+/// its tags, the one picked of each lit; pressed again it is let go. 更多… where it has more than it shows: opens an
+/// on-demand searchable, paginated picker (`archive.filters`) when `call_filters` is given, else `sf::pick`.
+pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : () -> Option[codec::Json], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit, style? : () -> ui::Style, call_filters? : (String, Int, Int, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
   // (`style`: its box's, where it stands not on the page's: the sidebar's list's line)
   let style = match style { Some(f) => f, None => fn() { archive_search_page() } }
   parent.box(fn(page) {
@@ -363,28 +531,35 @@ pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : 
         let k = signals::untracked(fn() { ksig.get() })
         slot.shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
         if k == "m" {
-          // (lit while what is picked is one of those only it shows)
+          // (lit while what is picked is one of those only it shows; reads only keys/project/tag, never v())
           let hidden_on = fn() {
             let shown = keys()
-            let mut on = false
-            for o in archive_filter_all(v(), project.get(), tag.get()) {
-              if !shown.contains(o) && archive_filter_on(o, project.get(), tag.get()) {
-                on = true
-              }
+            let p_hidden = match project.get() {
+              Some(p) => !shown.contains(if p == "" { "u" } else { "p:" + p })
+              Option::None => false
             }
-            on
+            let t_hidden = match tag.get() {
+              Some(t) => !shown.contains("t:" + t)
+              Option::None => false
+            }
+            p_hidden || t_hidden
           }
           sf::filter_toggle_chip_node(slot, fn() { sf::t("web-pages.archive.filterMore") }, hidden_on, fn() {
-            let all = archive_filter_all(signals::untracked(v), project.untracked(), tag.untracked())
-            let choices = collections::arr_map(all, fn(o) { sf::choice(o, archive_filter_label(o)) })
-            // (the one picked shown so: the project's, else the tag's)
-            let mut chosen = ""
-            for o in all {
-              if chosen == "" && archive_filter_on(o, project.untracked(), tag.untracked()) {
-                chosen = o
+            match call_filters {
+              Some(ask) => archive_filter_more_panel(slot, v, project, tag, asked_again, ask)
+              Option::None => {
+                let all = archive_filter_all(signals::untracked(v), project.untracked(), tag.untracked())
+                let choices = collections::arr_map(all, fn(o) { sf::choice(o, archive_filter_label(o)) })
+                // (the one picked shown so: the project's, else the tag's)
+                let mut chosen = ""
+                for o in all {
+                  if chosen == "" && archive_filter_on(o, project.untracked(), tag.untracked()) {
+                    chosen = o
+                  }
+                }
+                sf::pick(sf::t("web-pages.archive.filterTitle"), choices, chosen, fn(o) { archive_filter_press(o, project, tag, asked_again) }, from=.Node(slot))
               }
             }
-            sf::pick(sf::t("web-pages.archive.filterTitle"), choices, chosen, fn(o) { archive_filter_press(o, project, tag, asked_again) }, from=.Node(slot))
           }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
           |> ignore
         } else {

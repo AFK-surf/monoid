@@ -140,6 +140,13 @@ struct MemoEntry {
   client_key : Option[String]
 }
 
+/// Per-station cached archived project & tag counts (`archive_view.pion` `station_archive_filters_ssv`), invalidated
+/// only when a station's archived rows change so pagination and search query edits run 0 repeated `GROUP BY` queries.
+pub struct ArchiveStationFilters {
+  pub projects : Array[(String, Int)]
+  pub tags : Array[(String, Int)]
+}
+
 /// Incremental row memoization keyed by `(scope, station, id)` with bounded LRU eviction (`rows-made.ts RowsMemo`).
 /// Unchanged rows reuse their immutable projected `ListedChat` JSON without re-reading
 /// or re-projecting, keeping single-chat updates at 1–2 rows regardless of total chats
@@ -147,6 +154,7 @@ struct MemoEntry {
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
   pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
+  pub archive_filters : Map[String, ArchiveStationFilters]
   lists : Map[String, ListReads]
   list_keys : Array[String]
   mut next_list : Int
@@ -165,7 +173,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: Map::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),

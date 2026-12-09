@@ -812,39 +812,38 @@ export const CHAT_READS = {
     of: (c: ChatKeys): ReadKey[] => (c.archived && c.thread !== null ? [[c.station, c.thread]] : []),
     by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true] : null),
   } satisfies ChatRead<StationArchivedByThreads>,
-  /// Per-station archive of one project (`project`: "" the unclassified, as the list's filter: null or "" alike), and
-  /// of one tag besides where `tag` is given (its station's rows of the tag, of `chat_tag`'s primary key), walking
-  /// `chat_station_archive_project` in archive order (no temp B-tree): its newest `limit` alone where no words are looked
-  /// for (counted by `stationArchivedProjectCount`), whole (`limit` -1) where some are, found among what it reads
-  /// (archive.ts).
+  /// Per-station archive of one project (`project`: "" the unclassified, as the list's filter: null or "" alike),
+  /// walking `chat_station_archive_project` in archive order (no temp B-tree): its newest `limit` alone where no words
+  /// are looked for (counted by `stationArchivedProjectCount`), whole (`limit` -1) where some are (archive.ts).
   stationArchivedProject: {
     name: "$chat-station-archived-project", bound: "first", records: false,
     sql: `SELECT ${COLS}
       FROM chat AS c INDEXED BY chat_station_archive_project
       WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1 AND coalesce(c.project, '') = ?2
-        AND (?3 = '' OR +c.id IN (SELECT g.id FROM chat_tag AS g WHERE g.tag = ?3 AND g.archived = 1 AND g.station = ?1))
-        AND (?4 = '' OR c.thread IS NULL OR instr(?4, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
-        AND (?5 = '' OR c.session IS NULL OR instr(?5, char(1) || c.station || char(2) || c.session || char(1)) = 0)
-      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?6`,
-    params: (p: StationArchivedFiltered) => [p.station, p.project ?? "", p.tag ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
+        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
+        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)
+      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?5`,
+    params: (p: StationArchivedFiltered) => [p.station, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
     // (told by a row of its project, as it was and as it is: `of` of both)
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.project ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? [[c.station, c.project ?? ""]] : []),
     // (whether it is in it, what it shows of it, and what it is filtered by)
-    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project, c.tags] : null),
+    by: (c) => (c.archivedMark ? [c.ord, c.archivedAt, c.session, c.thread, c.title, typeof c.record?.last?.text === "string" ? c.record.last.text : null, typeof c.record?.archived?.by === "string" ? c.record.archived.by : null, c.record?.archived?.alone === true, c.project] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
-  /// Per-station archive of one tag (any project), walking `chat_station_archive` in archive order, each row's tag
-  /// looked up by `chat_tag`'s primary key; read as `stationArchivedProject`.
+  /// Per-station archive of one tag (and of one project too where `project` is given), walking `chat_tag_archive` in
+  /// archive order (no temp B-tree, no scan of untagged archived rows) and fetching only the matching `limit` rows from
+  /// `chat` via `chat_named_id`.
   stationArchivedTag: {
     name: "$chat-station-archived-tag", bound: "first", records: false,
     sql: `SELECT ${COLS}
-      FROM chat AS c INDEXED BY chat_station_archive
-      WHERE c.station = ?1 AND c.archived = 1 AND c.archived_mark = 1
-        AND +c.id IN (SELECT g.id FROM chat_tag AS g WHERE g.tag = ?2 AND g.archived = 1 AND g.station = ?1)
-        AND (?3 = '' OR c.thread IS NULL OR instr(?3, char(1) || c.station || char(2) || c.thread || char(1)) = 0)
-        AND (?4 = '' OR c.session IS NULL OR instr(?4, char(1) || c.station || char(2) || c.session || char(1)) = 0)
-      ORDER BY coalesce(c.archived_at, 0) DESC, c.ord, c.id LIMIT ?5`,
-    params: (p: StationArchivedFiltered) => [p.station, p.tag ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
+      FROM chat_tag AS g INDEXED BY chat_tag_archive
+      CROSS JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id
+      WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1 AND g.tag = ?2
+        AND (?3 = 0 OR coalesce(g.project, '') = ?4)
+        AND (?5 = '' OR g.thread IS NULL OR instr(?5, char(1) || g.station || char(2) || g.thread || char(1)) = 0)
+        AND (?6 = '' OR g.session IS NULL OR instr(?6, char(1) || g.station || char(2) || g.session || char(1)) = 0)
+      ORDER BY coalesce(g.archived_at, 0) DESC, g.ord, g.id LIMIT ?7`,
+    params: (p: StationArchivedFiltered) => [p.station, p.tag ?? "", p.project === undefined ? 0 : 1, p.project ?? "", keyed(ofStation(p.threads, p.station)), keyed(ofStation(p.sessions, p.station)), p.limit],
     // (told by a row of its tag, as it was and as it is)
     keys: (p: StationArchivedFiltered): ReadKey[] => [[p.station, p.tag ?? ""]],
     of: (c: ChatKeys): ReadKey[] => (c.archived ? c.tags.map((tag) => [c.station, tag] as ReadKey) : []),
@@ -867,13 +866,12 @@ export const CHAT_READS = {
     by: (c) => (c.archivedMark ? [c.thread, c.session, c.project] : null),
   } satisfies ChatRead<StationArchivedFiltered>,
   /// How many of a station's archived chats have one tag (and are of one project too, where `project` is given), those
-  /// read apart left out as `stationArchivedTag` leaves them: of `chat_tag_archive` and `chat_named_id` alone.
+  /// read apart left out as `stationArchivedTag` leaves them: of `chat_tag_archive` alone.
   stationArchivedTagCount: {
     name: "$chat-station-archived-tag-count", bound: "count", records: false,
     sql: `SELECT count(*)
       FROM chat_tag AS g INDEXED BY chat_tag_archive
-      JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id
-      WHERE g.station = ?1 AND g.archived = 1 AND g.tag = ?2 AND c.archived_mark = 1
+      WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1 AND g.tag = ?2
         AND (?3 = 0 OR coalesce(g.project, '') = ?4)
         AND (?5 = '' OR g.thread IS NULL OR instr(?5, char(1) || g.station || char(2) || g.thread || char(1)) = 0)
         AND (?6 = '' OR g.session IS NULL OR instr(?6, char(1) || g.station || char(2) || g.session || char(1)) = 0)`,
@@ -898,13 +896,12 @@ export const CHAT_READS = {
     by: (c) => (c.archivedMark ? [c.project ?? ""] : null),
   } satisfies ChatRead<{ station: string }>,
   /// The tags a station's archived chats have, each with how many, in their order: what the archive's filter offers
-  /// (`chat_tag_archive` and `chat_named_id` alone).
+  /// (`chat_tag_archive` alone).
   stationArchivedTags: {
     name: "$chat-station-archived-tags", bound: "count", records: false,
     sql: `SELECT g.tag, count(*)
       FROM chat_tag AS g INDEXED BY chat_tag_archive
-      JOIN chat AS c INDEXED BY chat_named_id ON c.station = g.station AND c.archived = 1 AND c.id = g.id
-      WHERE g.station = ?1 AND g.archived = 1 AND c.archived_mark = 1
+      WHERE g.station = ?1 AND g.archived = 1 AND g.archived_mark = 1
       GROUP BY g.tag`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],

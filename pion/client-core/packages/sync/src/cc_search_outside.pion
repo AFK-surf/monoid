@@ -13,15 +13,17 @@ import "views"
 let OUTSIDE_SHOWN : Int = 3
 
 /// What a search of another workspace's chats found last (`outside_hits`), kept while its chats are as they were
-/// (`chat_gen`, `session_gen`) and it is asked of the same stations, words and opened chats (`context`): asked again of
-/// it, it is what is offered at once; asked of words that narrow those (each word before in one now, as a word is typed
-/// on), what it found ranked again by the words now, not its every chat read again.
+/// (`chat_gen`, `session_gen`) and it is asked of the same scope, stations, words and opened chats (`context`):
+/// retains at most `OUTSIDE_SHOWN` shared + `OUTSIDE_SHOWN` unshared title-matching hits (O(1) <= 6 items).
+/// Narrowing-query reuse happens only when `complete` is true (neither bucket truncated any matching row).
 struct OutsideHits {
   chat_gen : Int64
   session_gen : Int64
   context : String
   words : Array[String]
-  ranked : Array[(Int, Int, store::SearchChatHit)]
+  complete : Bool
+  shared : Array[(Int, Int, store::SearchChatHit)]
+  rest : Array[(Int, Int, store::SearchChatHit)]
 }
 
 /// Whether every word of `before` is in one of `now`: what `now` finds is among what `before` found.
@@ -75,16 +77,11 @@ fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope
   if briefs.length() == 0 {
     return out
   }
-  // (every one the words find, as `refs.ts` `search` finds them with no limit: cut short before `with_outside` puts
-  // those shared with the scope first, one shared past the cut would be left out)
-  let hits = match self.outside_hits(place.id, briefs, words) {
+  let hits = match self.outside_hits(place.id, ws_scope, briefs, words) {
     sql::SqlResult::Ok(h) => h
     // (a workspace whose chats cannot be read here offers none: the scope's own are listed all the same)
     sql::SqlResult::Err(_) => return out
   }
-  // (of them, what `with_outside` can offer alone made into rows: those whose title has the words, the ones shared
-  // with the scope first, OUTSIDE_SHOWN of them)
-  let hits = outside_offerable(hits, words, ws_scope)
   if hits.length() == 0 {
     return out
   }
@@ -121,19 +118,50 @@ fn ClientCore::outside_found_in(self : ClientCore, place : XsharePlace, ws_scope
   out
 }
 
-/// The chats of workspace `ws` (of its stations `briefs`) that `words` find, ranked as a chat search ranks them, none
-/// left out: kept (`StationSearches.outside`) while its chats are as they were, ranked again of what was found for words
-/// these narrow (`outside_narrows`).
-fn ClientCore::outside_hits(self : ClientCore, ws : String, briefs : Array[views::StationBrief], words : Array[String]) -> sql::SqlResult[Array[store::SearchChatHit]] {
+/// Combine bounded `shared` (first) and `rest` buckets into at most `OUTSIDE_SHOWN` offerable hits.
+fn outside_take_bounded(
+  shared : Array[(Int, Int, store::SearchChatHit)],
+  rest : Array[(Int, Int, store::SearchChatHit)],
+) -> Array[store::SearchChatHit] {
+  let out : Array[store::SearchChatHit] = []
+  for r in shared {
+    if out.length() < OUTSIDE_SHOWN { out.push(r.2) }
+  }
+  for r in rest {
+    if out.length() < OUTSIDE_SHOWN { out.push(r.2) }
+  }
+  out
+}
+
+/// Whether chat `doc`'s `xshare.to` includes `ws_scope`.
+fn outside_doc_shared(doc : base_codec::Json, ws_scope : String) -> Bool {
+  for w in present::cj_arr(present::cj_at(doc, "xshare"), "to") {
+    match w {
+      base_codec::Json::Str(s) if s == ws_scope => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// The top `OUTSIDE_SHOWN` title-matching chats of workspace `ws` (of its stations `briefs`) that `words` find,
+/// shared with `ws_scope` first: scanned with O(1) bounded top-3 shared + top-3 unshared buckets (no full-list sorting
+/// or caching of non-title hits) and cached in `StationSearches.outside`; narrowing-query reuse runs only when
+/// `complete` is true (neither bucket truncated any matching row).
+fn ClientCore::outside_hits(
+  self : ClientCore,
+  ws : String,
+  ws_scope : String,
+  briefs : Array[views::StationBrief],
+  words : Array[String],
+) -> sql::SqlResult[Array[store::SearchChatHit]] {
   self.ensure_search_chat_observer()
   let chat_gen = self.station_searches.chat_table_gen.gen
   let session_gen = self.station_searches.session_table_gen.gen
   let opened = self.refs_opened_in(ws)
-  let parts : Array[base_codec::Json] = [base_codec::json_str(self.lang)]
+  let parts : Array[base_codec::Json] = [base_codec::json_str(self.lang), base_codec::json_str(ws_scope)]
   let names : Map[String, String] = Map::new()
-  let stations : Array[String] = []
   for b in briefs {
-    stations.push(b.address)
     names.set(b.address, b.name)
     parts.push(base_codec::json_str(b.address))
     parts.push(base_codec::json_str(b.name))
@@ -143,88 +171,50 @@ fn ClientCore::outside_hits(self : ClientCore, ws : String, briefs : Array[views
     parts.push(base_codec::json_str(pair.1))
   }
   let context = base_codec::json_stringify(base_codec::json_arr(parts))
-  let hits_of = fn(ranked : Array[(Int, Int, store::SearchChatHit)]) -> Array[store::SearchChatHit] {
-    let out : Array[store::SearchChatHit] = []
-    for r in ranked {
-      out.push(r.2)
-    }
-    out
-  }
   let kept = match self.station_searches.outside.get(ws) {
     Some(k) if k.chat_gen == chat_gen && k.session_gen == session_gen && k.context == context => Some(k)
     _ => None
   }
-  let ranked = match kept {
-    Some(k) if k.words == words => return sql::SqlResult::Ok(hits_of(k.ranked))
-    Some(k) if outside_narrows(k.words, words) => {
-      let again : Array[(Int, Int, store::SearchChatHit)] = []
-      for r in k.ranked {
-        let doc = match base_codec::json_parse(r.2.json) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  let (shared, rest, complete) = match kept {
+    Some(k) if k.words == words => return sql::SqlResult::Ok(outside_take_bounded(k.shared, k.rest))
+    Some(k) if k.complete && outside_narrows(k.words, words) => {
+      let rerank = fn(bucket : Array[(Int, Int, store::SearchChatHit)]) -> Array[(Int, Int, store::SearchChatHit)] {
+        let again : Array[(Int, Int, store::SearchChatHit)] = []
+        for r in bucket {
+          let doc = match base_codec::json_parse(r.2.json) {
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+          }
+          if !search_titled(doc, words) {
+            continue
+          }
+          let rank = views::listed_search_rank(doc, names.get(r.2.station).unwrap_or(""), words, self.lang)
+          if rank > 0 {
+            again.push((rank, r.1, r.2))
+          }
         }
-        let rank = views::listed_search_rank(doc, names.get(r.2.station).unwrap_or(""), words, self.lang)
-        if rank > 0 {
-          again.push((rank, r.1, r.2))
-        }
+        views::js_sort(again, views::listed_search_cmp)
       }
-      views::js_sort(again, views::listed_search_cmp)
+      (rerank(k.shared), rerank(k.rest), true)
     }
     _ => {
       let eligible = fn(doc : base_codec::Json) -> Bool {
-        match base_codec::json_get(doc, "opener") {
+        let not_led = match base_codec::json_get(doc, "opener") {
           Some(op) => !present::cj_true(op, "led")
           None => true
         }
+        not_led && search_titled(doc, words)
       }
-      match views::listed_search_ranked_hits(self.db, briefs, stations, words, "", OUTSIDE_ALL, self.lang, eligible=eligible, opened=opened, filter_empty_eligible=true) {
-        sql::SqlResult::Ok((r, _)) => r
+      let is_shared = fn(doc : base_codec::Json) -> Bool { outside_doc_shared(doc, ws_scope) }
+      match views::listed_search_outside_bounded(self.db, briefs, words, OUTSIDE_SHOWN, self.lang, eligible, is_shared, opened=opened) {
+        sql::SqlResult::Ok(res) => res
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }
     }
   }
-  self.station_searches.outside.set(ws, OutsideHits::{ chat_gen, session_gen, context, words, ranked })
-  sql::SqlResult::Ok(hits_of(ranked))
+  self.station_searches.outside.set(ws, OutsideHits::{ chat_gen, session_gen, context, words, complete, shared, rest })
+  sql::SqlResult::Ok(outside_take_bounded(shared, rest))
 }
-
-/// Of `hits` (another workspace's chats the words find, in their order), those `with_outside` may offer: whose title
-/// has every word, those shared with `ws_scope` first, at most OUTSIDE_SHOWN.
-fn outside_offerable(hits : Array[store::SearchChatHit], words : Array[String], ws_scope : String) -> Array[store::SearchChatHit] {
-  let firsts : Array[store::SearchChatHit] = []
-  let rest : Array[store::SearchChatHit] = []
-  for h in hits {
-    let doc = match base_codec::json_parse(h.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-    }
-    if !search_titled(doc, words) {
-      continue
-    }
-    let mut shared = false
-    for w in present::cj_arr(present::cj_at(doc, "xshare"), "to") {
-      match w {
-        base_codec::Json::Str(s) if s == ws_scope => shared = true
-        _ => ()
-      }
-    }
-    if shared {
-      if firsts.length() < OUTSIDE_SHOWN { firsts.push(h) }
-    } else if rest.length() < OUTSIDE_SHOWN {
-      rest.push(h)
-    }
-  }
-  let out : Array[store::SearchChatHit] = []
-  for h in firsts {
-    out.push(h)
-  }
-  for h in rest {
-    if out.length() < OUTSIDE_SHOWN { out.push(h) }
-  }
-  out
-}
-
-/// As many chats of another workspace as its search may find: every one (`refs.ts` `search` with no limit).
-let OUTSIDE_ALL : Int = 2147483647
 
 /// `refs.ts` `withOutside`: none of `outside` until words are typed; then those whose title has them, after the scope's
 /// own whose title has them and before the rest of its own, those shared with `scope` already first, at most

@@ -96,6 +96,7 @@ fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
 
 fn ClientCore::archive_forget(self : ClientCore, st : String) -> Unit {
   self.rows_memo.archive_search.remove(st)
+  self.rows_memo.archive_filters.remove(st)
   match self.archives.get(st) {
     Some(slot) => {
       self.archives.remove(st)
@@ -340,6 +341,7 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
       }
       if changed || page.clear {
         self.rows_memo.archive_search.remove(r.station)
+        self.rows_memo.archive_filters.remove(r.station)
       }
       changed
     }

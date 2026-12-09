@@ -50,7 +50,7 @@ import { heardFiles, isExternalBot, type Said } from "../elsewhere.ts";
 import { isImage, near, placeFiles } from "../placed.ts";
 import { type HostCollate, makeCollator, projectDetailView, projectsView, tagsView } from "./projects.ts";
 import { KINDS as THING_KINDS, OUTLINE_FOUND, isVideo, mediaDays, thingsHaving, thingsOf, wordsOf } from "../things.ts";
-import { archive, archiveSearch } from "./archive.ts";
+import { archive, archiveFiltersQuery, archiveSearch } from "./archive.ts";
 import { Local, PENDING_PREFIX } from "./local.ts";
 import { askAnswers } from "./vault.ts";
 import { passwordCardAnswer } from "./passwords.ts";
@@ -7015,6 +7015,10 @@ export class Views implements Owner {
   /// The rows of a chat's outline for `seqs` and external `keys` (`chat.outline.rows`): each a person's message as the
   /// outline shows it (who, when, its first words on a line cut to `OUTLINE_WORDS`, plus `place` for external items),
   /// read from what the device holds (it asks nothing).
+  archiveFilters(scope: string, q = "", limit = 50, offset = 0): J {
+    return archiveFiltersQuery(this, scope, q, limit, offset);
+  }
+
   outlineRows(station: string, id: number, seqs: readonly number[], keys: readonly string[] = []): J {
     const of = this.#core.held?.(station, id).of ?? this.#core.data.logSpan("entry", station, String(id))?.max ?? 0;
     // `#outlineMade` WeakMap reuse relies on `#logCache` keeping parsed entry objects stable so `merge()` hits its
