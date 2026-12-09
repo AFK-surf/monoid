@@ -51,6 +51,9 @@ struct SimStream {
   flows : Array[SimFlow]
   finished : Array[Bool]
   mut announced : Bool
+  // what each side sent while its way was down, waiting in order to be sent again (`retransmit`)
+  queued : Array[Array[Option[Bytes]]]
+  pumping : Array[Bool]
 }
 
 struct SimConn {
@@ -486,20 +489,47 @@ fn SimNet::deliver_at(self : SimNet, conn : SimConn, role : Int, n : Int) -> Int
 /// A chunk (or the end, `None`) sent on its stream's way: lost while the way is down, or with `retransmit` sent again
 /// as the way comes back (QUIC's own retransmission), while the connection lasts.
 fn SimNet::send_chunk(self : SimNet, st : SimStream, role : Int, chunk : Option[Bytes]) -> Unit {
-  if !st.conn.way.down {
-    let n = match chunk {
-      Some(b) => b.length()
-      None => 0
-    }
-    let delay = self.deliver_at(st.conn, role, n)
-    self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, chunk) })
+  if st.queued[role].length() == 0 && !st.conn.way.down {
+    self.put_chunk(st, role, chunk)
   } else if self.retransmit {
-    self.rt.after(100, fn() -> Unit {
-      if st.conn.ended[0].is_none() && st.conn.ended[1].is_none() {
-        self.send_chunk(st, role, chunk)
-      }
-    })
+    // (behind what waits already, in order, the end too)
+    st.queued[role].push(chunk)
+    self.pump_later(st, role)
   }
+}
+
+fn SimNet::put_chunk(self : SimNet, st : SimStream, role : Int, chunk : Option[Bytes]) -> Unit {
+  let n = match chunk {
+    Some(b) => b.length()
+    None => 0
+  }
+  let delay = self.deliver_at(st.conn, role, n)
+  self.later(delay, fn() -> Unit { self.deliver_stream_chunk(st, role, chunk) })
+}
+
+/// What waits to be sent on `st` from `role` sent in order once its way is back; dropped as its connection ends or the
+/// stream is reset.
+fn SimNet::pump_later(self : SimNet, st : SimStream, role : Int) -> Unit {
+  if st.pumping[role] {
+    return
+  }
+  st.pumping[role] = true
+  self.rt.after(100, fn() -> Unit {
+    st.pumping[role] = false
+    if st.conn.ended[0].is_some() || st.conn.ended[1].is_some() || st.flows[role].reset {
+      st.queued[role].clear()
+      return
+    }
+    if st.conn.way.down {
+      self.pump_later(st, role)
+      return
+    }
+    let waiting = st.queued[role].copy()
+    st.queued[role].clear()
+    for chunk in waiting {
+      self.put_chunk(st, role, chunk)
+    }
+  })
 }
 
 fn SimNet::end_conn_side(self : SimNet, conn : SimConn, role : Int, why : base_codec::Json) -> Unit {
@@ -908,6 +938,8 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
           ],
           finished: [false, false],
           announced: false,
+          queued: [[], []],
+          pumping: [false, false],
         }
         let shid = self.give(side, SimHandle::Stream(st, role))
         st.handles[role] = shid
@@ -1169,6 +1201,44 @@ fn read_all_inbound_k(inb : Inbound, acc : Array[Bytes], len : Int, k : (effect:
   })
 }
 
+/// The answer to a control line read (`ok` and the addresses, or the refusal), then the next line served.
+fn SimDoor::answer_line_k(self : SimDoor, ctrl : Inbound, carry : wire::Carry, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  let reply_json = match self.refuse_cred {
+    Some(why) => base_codec::json_obj([("error", base_codec::json_str(why))])
+    None => {
+      let fs : Array[(String, base_codec::Json)] = [("ok", base_codec::json_bool(true))]
+      if self.lan_addrs.length() > 0 {
+        fs.push(("lan", json_strings(self.lan_addrs)))
+      }
+      if self.tailnet_addrs.length() > 0 {
+        fs.push(("tailnet", json_strings(self.tailnet_addrs)))
+      }
+      base_codec::json_obj(fs)
+    }
+  }
+  let out_line = (base_codec::json_stringify(reply_json) + "\n").to_bytes()
+  ctrl.out.write_k(out_line, fn(wex : effect::Exit[Unit]) -> Unit {
+    match wex {
+      effect::Exit::Succeeded(_) => self.serve_control_k(ctrl, carry, k)
+      _ => k(effect::Exit::Succeeded(()))
+    }
+  })
+}
+
+/// A control line read while quiet holds it: answered as the door is quiet no more.
+fn SimDoor::answer_when_back_k(self : SimDoor, ctrl : Inbound, carry : wire::Carry, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if !self.quiet {
+    self.answer_line_k(ctrl, carry, k)
+    return
+  }
+  effect::sleep_k(100, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(_) => self.answer_when_back_k(ctrl, carry, k)
+      other => k(other)
+    }
+  })
+}
+
 fn SimDoor::serve_control_k(self : SimDoor, ctrl : Inbound, carry : wire::Carry, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   match carry.line() {
     Some(line) => {
@@ -1181,42 +1251,15 @@ fn SimDoor::serve_control_k(self : SimDoor, ctrl : Inbound, carry : wire::Carry,
         _ => ()
       }
       if self.quiet && self.quiet_holds {
-        // (a station stalled, not one that forgets: the line answered once it is back)
-        let again = wire::Carry::new()
-        again.push((line + "\n").to_bytes())
-        again.push(carry.take())
-        effect::sleep_k(100, fn(ex : effect::Exit[Unit]) -> Unit {
-          match ex {
-            effect::Exit::Succeeded(_) => self.serve_control_k(ctrl, again, k)
-            other => k(other)
-          }
-        })
+        // (a station stalled, not one that forgets: the line, read and counted once, answered once it is back)
+        self.answer_when_back_k(ctrl, carry, k)
         return
       }
       if self.quiet {
         self.serve_control_k(ctrl, carry, k)
         return
       }
-      let reply_json = match self.refuse_cred {
-        Some(why) => base_codec::json_obj([("error", base_codec::json_str(why))])
-        None => {
-          let fs : Array[(String, base_codec::Json)] = [("ok", base_codec::json_bool(true))]
-          if self.lan_addrs.length() > 0 {
-            fs.push(("lan", json_strings(self.lan_addrs)))
-          }
-          if self.tailnet_addrs.length() > 0 {
-            fs.push(("tailnet", json_strings(self.tailnet_addrs)))
-          }
-          base_codec::json_obj(fs)
-        }
-      }
-      let out_line = (base_codec::json_stringify(reply_json) + "\n").to_bytes()
-      ctrl.out.write_k(out_line, fn(wex : effect::Exit[Unit]) -> Unit {
-        match wex {
-          effect::Exit::Succeeded(_) => self.serve_control_k(ctrl, carry, k)
-          _ => k(effect::Exit::Succeeded(()))
-        }
-      })
+      self.answer_line_k(ctrl, carry, k)
       return
     }
     None => ()

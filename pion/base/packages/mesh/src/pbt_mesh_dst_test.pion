@@ -1158,3 +1158,26 @@ test "pbt mesh dst: a failed opening takes a way still open and answering" {
     prop::replay_commands("mesh_dst_failed_opening_takes_a_way", steps, dst_run, dst_show)
   }
 }
+
+// A race for a link whose station refused meanwhile, neither link answering: the place's link was dropped and its
+// other ways left behind with no link to steer them, a LAN way among them pinged no more (one ping missed) and keeping
+// every dial from trying LAN again, so with only LAN allowed the station was never reached (seed 4208163). The place is
+// let go of whole now, as `mesh.ts` `#dropIf` drops the link.
+test "pbt mesh dst: a race neither link wins lets the place go whole, no way left behind" {
+  prop::replay_commands(
+    "mesh_dst_race_neither",
+    [
+      DstCmd::Link(5),
+      DstCmd::Advance(12000),
+      DstCmd::Wake(1),
+      DstCmd::Switch,
+      DstCmd::Advance(10),
+      DstCmd::Ways(1),
+      DstCmd::Refuse(true),
+      DstCmd::Advance(12000),
+      DstCmd::Recover(6, 2, false),
+    ],
+    dst_run,
+    dst_show,
+  )
+}
