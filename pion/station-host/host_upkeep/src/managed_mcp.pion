@@ -552,14 +552,17 @@ pub fn ManagedMcp::shared_list(self : ManagedMcp, ws : Option[String] = None) ->
   base_codec::json_obj([("servers", base_codec::json_arr(servers))])
 }
 
-// `handlePeer`'s `mcp.call`: a shared server's tool run for another station.
-// Workspace isolation is bound strictly to `auth_ws` (authenticated by the mesh layer);
+// Validates `mcp.call` workspace isolation against `auth_ws` (authenticated by the mesh layer);
 // a body `workspace` field that disagrees with `auth_ws` is rejected.
-pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_codec::Json, auth_ws : Option[String] = None) -> base_codec::Json {
+fn ManagedMcp::validate_shared_call(
+  self : ManagedMcp,
+  request : base_codec::Json,
+  auth_ws : Option[String],
+) -> Result[(String, String, base_codec::Json), base_codec::Json] {
   let authed_ws = match auth_ws { Some(s) if s != "" => Some(s); _ => None }
   let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
   match (authed_ws, body_ws) {
-    (Some(aws), Some(bws)) if bws != aws => return error_reply_json("MCP workspace mismatch with authenticated mesh peer.")
+    (Some(aws), Some(bws)) if bws != aws => return Err(error_reply_json("MCP workspace mismatch with authenticated mesh peer."))
     _ => ()
   }
   let server = station_common::json_str_field(request, "server").unwrap_or("")
@@ -568,8 +571,16 @@ pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_code
   let held = self.slots.lock()
   let ok = match held.get(server) { Some(slot) => slot_visible_in_ws(slot, authed_ws) && slot.enabled && slot.shared && slot.status == "ready" && (slot.stdio.is_some() || slot.http.is_some() || slot.sse.is_some()); None => false }
   self.slots.unlock()
-  if !ok { return error_reply_json("MCP server " + server + " is not shared or not ready on this station.") }
-  self.call_tool(w, server, tool, args)
+  if !ok { return Err(error_reply_json("MCP server " + server + " is not shared or not ready on this station.")) }
+  Ok((server, tool, args))
+}
+
+// `handlePeer`'s `mcp.call`: a shared server's tool run for another station.
+pub fn ManagedMcp::shared_call(self : ManagedMcp, w : World, request : base_codec::Json, auth_ws : Option[String] = None) -> base_codec::Json {
+  match self.validate_shared_call(request, auth_ws) {
+    Ok((server, tool, args)) => self.call_tool(w, server, tool, args)
+    Err(err_json) => err_json
+  }
 }
 
 fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Unit {
