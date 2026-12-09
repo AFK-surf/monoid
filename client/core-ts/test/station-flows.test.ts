@@ -3880,6 +3880,90 @@ test("r3_p3_5_and_p3_6_archive_filters_localized_unclassified_and_codepoint_tie_
   }
 });
 
+test("r4_p2_1_archive_like_prefilter_matches_unicode_dotted_i_and_kelvin_without_remote_hits", async () => {
+  const rows = [
+    {
+      id: "tr1", session: "tr1", thread: null, title: "TAKSİM Square", last: null,
+      lastActiveAt: 10_000, archived: { at: 10_000, by: "manual", alone: false },
+      project: "monoid", tags: ["travel"],
+    },
+    {
+      id: "k1", session: "k1", thread: null, title: "KELVIN Scale", last: null,
+      lastActiveAt: 9_000, archived: { at: 9_000, by: "manual", alone: false },
+      project: "monoid", tags: ["science"],
+    },
+    {
+      id: "other1", session: "other1", thread: null, title: "Unrelated chat", last: null,
+      lastActiveAt: 8_000, archived: { at: 8_000, by: "manual", alone: false },
+      project: "monoid", tags: ["travel"],
+    },
+  ];
+  // Remote stationSearch returns empty so local SQLite LIKE prefilter must not drop TAKSİM / KELVIN.
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } }, (st) => {
+    stationReplies(st.host, (req) => (req.url.includes("/search?") ? { groups: [] } : undefined));
+  });
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", q: "taksi", limit: 10 });
+    subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: "monoid", q: "taksi", limit: 10 });
+    subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", project: "monoid", q: "kelvin", limit: 10 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids(1), ["tr1"]);
+    assert.deepEqual(ids(2), ["tr1"]);
+    assert.deepEqual(ids(3), ["k1"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("r4_p2_2_archive_filtered_search_ignores_project_and_tag_json_metadata", async () => {
+  const db = new DatabaseSync(":memory:");
+  const nodeSql = new NodeSql(db, true);
+  const rows: J[] = [];
+  for (let i = 0; i < 3000; i++) {
+    rows.push({
+      id: `b${i}`, session: `b${i}`, thread: 20000 + i,
+      title: i === 2500 ? "One big match here" : `Ordinary archived chat ${i}`,
+      last: null, lastActiveAt: 500_000 - i,
+      archived: { at: 500_000 - i, by: "manual", alone: false },
+      project: "big", tags: ["big"],
+    });
+  }
+  const s = await ui({ ...base(), "GET /chats?archived=1&page=": { rows, next: null } }, (st) => {
+    st.host.openDbHook = (name: string) => (name === dbName("s1") ? nodeSql : null);
+    stationReplies(st.host, (req) => (req.url.includes("/search?") ? { groups: [] } : undefined));
+  });
+  try {
+    subscribe(s.core, s.ui, 1, { topic: "archive", scope: "ws", limit: 1 });
+    await s.read();
+
+    const projSqlRows: number[] = [];
+    const tagSqlRows: number[] = [];
+    const origAll = nodeSql.all.bind(nodeSql);
+    nodeSql.all = (q: string, p?: readonly unknown[]) => {
+      const out = origAll(q, p as J);
+      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projSqlRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagSqlRows.push(out.length);
+      return out;
+    };
+
+    subscribe(s.core, s.ui, 2, { topic: "archive", scope: "ws", project: "big", q: "big", limit: 1 });
+    subscribe(s.core, s.ui, 3, { topic: "archive", scope: "ws", tag: "big", q: "big", limit: 1 });
+    await s.host.time.pass(500, 100);
+    await s.read();
+    nodeSql.all = origAll;
+
+    assert.ok(projSqlRows.length >= 1 && projSqlRows.every((n) => n === 1), `project="big" q="big" must return 1 row from SQLite, got ${JSON.stringify(projSqlRows)}`);
+    assert.ok(tagSqlRows.length >= 1 && tagSqlRows.every((n) => n === 1), `tag="big" q="big" must return 1 row from SQLite, got ${JSON.stringify(tagSqlRows)}`);
+    const ids = (id: number) => (v(s.values, id).days as J[]).flatMap((d) => d.items).map((i: J) => i.id);
+    assert.deepEqual(ids(2), ["b2500"]);
+    assert.deepEqual(ids(3), ["b2500"]);
+  } finally {
+    s.core.close();
+  }
+});
+
 test("the_archive_is_read_only_while_a_page_shows_it", async () => {
   const s = await ui({ ...base(), "POST /threads/7/archive": { ok: true } });
   // Its stream comes back told what it missed, as in the test before.

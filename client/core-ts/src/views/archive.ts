@@ -25,14 +25,19 @@ const FOUND = 200;
 export const archiveSearch = (station: string, q: string): Topic => ({ topic: "stationSearch", station, q: q.trim(), kind: "chat,message", limit: FOUND, archived: true });
 
 /// Whether `word` (already lowercased) can be safely pushed as a SQLite ASCII-case-insensitive `LIKE` prefilter
-/// against raw `title` and `json` columns without ever missing a match due to JSON escaping, Unicode case-folding,
-/// or SQLite's 50,000-byte LIKE pattern complexity limit.
+/// against `title` and `last.text` without ever missing a match due to JSON escaping, Unicode case-folding,
+/// or SQLite's 50,000-byte LIKE pattern complexity limit. Requires at least one literal character remaining after
+/// wildcarding ASCII chars that non-ASCII code points can fold to (`i` from U+0130 `İ`, `k` from U+212A `K`).
 function isLikeSafeWord(word: string): boolean {
   if (word.length === 0 || word.length > 256) return false;
+  let hasLiteral = false;
   for (let i = 0; i < word.length; i++) {
     const code = word.charCodeAt(i);
     if (code < 0x20 || code === 0x22 || code === 0x5c) return false;
-    if (code < 0x80) continue;
+    if (code < 0x80) {
+      if (code !== 0x69 && code !== 0x6b) hasLiteral = true; // 'i' / 'k' become '_' wildcard
+      continue;
+    }
     // Caseless CJK/Kana/Hangul BMP ranges: never JSON-escaped and invariant under case-folding.
     const caselessCjk =
       (code >= 0x3000 && code <= 0x9fff) ||
@@ -41,8 +46,22 @@ function isLikeSafeWord(word: string): boolean {
       (code >= 0xff00 && code <= 0xff20) ||
       (code >= 0xff5b && code <= 0xffef);
     if (!caselessCjk) return false;
+    hasLiteral = true;
   }
-  return true;
+  return hasLiteral;
+}
+
+/// Encode a LIKE-safe lowercased word as `%...%` for SQLite `LIKE ... ESCAPE '\'`, turning `i` and `k` into `_` so
+/// Unicode case-foldings (`İ` U+0130 → `i\u0307`, `K` U+212A → `k`) never produce false negatives in SQLite.
+function encodeLikePattern(word: string): string {
+  let out = "%";
+  for (let i = 0; i < word.length; i++) {
+    const ch = word[i]!;
+    if (ch === "%" || ch === "_") out += "\\" + ch;
+    else if (ch === "i" || ch === "k") out += "_";
+    else out += ch;
+  }
+  return out + "%";
 }
 
 /// Up to 3 longest LIKE-safe words encoded as `%escaped%` patterns for SQLite `LIKE ... ESCAPE '\'`.
@@ -52,7 +71,7 @@ function archiveLikePatterns(words: readonly string[]): [string, string, string]
     if (isLikeSafeWord(w) && !safe.includes(w)) safe.push(w);
   }
   safe.sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
-  const pat = (w: string | undefined) => (w === undefined ? "" : `%${w.replace(/[%_]/g, "\\$&")}%`);
+  const pat = (w: string | undefined) => (w === undefined ? "" : encodeLikePattern(w));
   return [pat(safe[0]), pat(safe[1]), pat(safe[2])];
 }
 

@@ -30,7 +30,7 @@ fn swt_walk_before(fs : Array[(String, base_codec::Json)], fields : Array[SchFie
   for i in 0..<keys.length() {
     for j in 0..<fields.length() {
       if fields[j].name == keys[i] {
-        match sh_walk(base_codec::json_get(obj, keys[i]), fields[j].ty, tolerant) {
+        match sh_walk(base_codec::json_get(obj, keys[i]).unwrap_or(base_codec::Json::Null), fields[j].ty, tolerant) {
           Walked::Fits(y) => read.push((keys[i], y))
           other => return other
         }

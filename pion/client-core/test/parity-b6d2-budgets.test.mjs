@@ -2167,6 +2167,58 @@ test("R3 P3-5 & P3-6: Pion matches localized unclassified in zh and agrees with 
   } finally { sql.close(); }
 });
 
+test("R4 P2-1: Pion SQLite LIKE prefilter matches TAKSİM (q='taksi') and KELVIN (q='kelvin') unfiltered and filtered", async () => {
+  const { sql } = await listFixture("archive-r4-p2-1", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    put.run(station, "tr1", 1, 70_001, "tr1", "TAKSİM Square", now - 1000, "monoid",
+      JSON.stringify({ title: "TAKSİM Square", project: "monoid", tags: ["travel"], archived: { at: now - 1000, by: "manual" } }));
+    put.run(station, "k1", 2, 70_002, "k1", "KELVIN Scale", now - 2000, "monoid",
+      JSON.stringify({ title: "KELVIN Scale", project: "monoid", tags: ["science"], archived: { at: now - 2000, by: "manual" } }));
+    put.run(station, "other1", 3, 70_003, "other1", "Unrelated chat", now - 3000, "monoid",
+      JSON.stringify({ title: "Unrelated chat", project: "monoid", tags: ["travel"], archived: { at: now - 3000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const rUnf = (await pion.call(sql, "core.wire", { msg: { id: 181, subscribe: { topic: "archive", scope: workspace, q: "taksi", limit: 10 } } })).ok.value;
+    const rProj = (await pion.call(sql, "core.wire", { msg: { id: 182, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "taksi", limit: 10 } } })).ok.value;
+    const rKelv = (await pion.call(sql, "core.wire", { msg: { id: 183, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "kelvin", limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(rUnf).map((r) => r.id), ["tr1"]);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["tr1"]);
+    assert.deepEqual(listItems(rKelv).map((r) => r.id), ["k1"]);
+  } finally { sql.close(); }
+});
+
+test("R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big') returns 1 row of 3000 from SQLite", async () => {
+  const { sql } = await listFixture("archive-r4-p2-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 3000; i++) {
+      const id = "b" + i;
+      const title = i === 2500 ? "One big match here" : "Ordinary archived chat " + i;
+      put.run(station, id, i, 80_000 + i, id, title, now - i * 1000, "big",
+        JSON.stringify({ title, project: "big", tags: ["big"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+
+    const projRows = [];
+    const tagRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_station_archive_project") && q.includes("LIKE")) projRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("LIKE")) tagRows.push(out.length);
+      return out;
+    } };
+    const rProj = (await pion.call(host, "core.wire", { msg: { id: 191, subscribe: { topic: "archive", scope: workspace, project: "big", q: "big", limit: 1 } } })).ok.value;
+    const rTag = (await pion.call(host, "core.wire", { msg: { id: 192, subscribe: { topic: "archive", scope: workspace, tag: "big", q: "big", limit: 1 } } })).ok.value;
+    assert.ok(projRows.length >= 1 && projRows.every((n) => n === 1), `project='big' q='big' must return 1 row, got ${JSON.stringify(projRows)}`);
+    assert.ok(tagRows.length >= 1 && tagRows.every((n) => n === 1), `tag='big' q='big' must return 1 row, got ${JSON.stringify(tagRows)}`);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["b2500"]);
+    assert.deepEqual(listItems(rTag).map((r) => r.id), ["b2500"]);
+  } finally { sql.close(); }
+});
+
 test("ten archived chats take the same SQLite work with 1000 or 2000 newer chats on another station", async () => {
   const steps = [];
   const expected = Array.from({ length: 10 }, (_, i) => "k" + (i + 1));

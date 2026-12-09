@@ -426,12 +426,12 @@ fn archive_filter_more_panel(
       }
       out
     }
-    let load = fn(q : String, off : Int, append : Bool) {
+    let load = fn(q : String, off : Int, append : Bool, lim : Int) {
       req_seq.v += 1
       let seq = req_seq.v
       loading.set(true)
       let send_ver = if append { snap_ver.v } else { "" }
-      call_filters(q, off, 50, send_ver, fn(res) {
+      call_filters(q, off, lim, send_ver, fn(res) {
         if req_seq.v != seq { return }
         match res {
           Ok(j) => {
@@ -466,11 +466,23 @@ fn archive_filter_more_panel(
         }
       })
     }
-    load("", 0, false)
+    load("", 0, false, 50)
+    // (react to incremental archive sync updating `v` while the panel stays open, including after reaching `more: false`)
+    let sync_sig = fn() -> String {
+      let cur = v()
+      let total = settings::number(cur, "total").to_int().to_string()
+      let more = if settings::flag(cur, "moreFilters") { "1" } else { "0" }
+      total + "\u{2}" + more + "\u{2}" + archive_filter_all(cur, Option::None, Option::None).join("\u{1}")
+    }
+    panel.reacts(sync_sig, fn(_) {
+      let loaded = rows.untracked().length()
+      let lim = if loaded > 100 { 100 } else if loaded > 50 { loaded } else { 50 }
+      load(utf16::trim(line.text(), chars=" \t\n"), 0, false, lim)
+    }, at_start=false)
     panel.box(fn(col) {
       sf::style_node(col, fn() { proj_picker_pad() }, loc="src/sfpages/archive_node.pion@stillfail")
       sf::input_node(col, line, placeholder_by=fn() { sf::t("common.search") }, small=true, edited=fn(w) {
-        load(utf16::trim(w, chars=" \t\n"), 0, false)
+        load(utf16::trim(w, chars=" \t\n"), 0, false, 50)
       })
       |> ignore
       col.show(fn() { !loading.get() && rows.get().is_empty() }, at_once=true, fn(e) {
@@ -513,7 +525,7 @@ fn archive_filter_more_panel(
         }, loc="src/sfpages/archive_node.pion@stillfail")
         list_col.show(fn() { has_more.get() && !loading.get() }, at_once=true, fn(more_slot) {
           proj_picker_action_row(more_slot, "", fn() { sf::t("web-pages.projects.load_more") }, fn() {
-            load(utf16::trim(line.text(), chars=" \t\n"), rows.untracked().length(), true)
+            load(utf16::trim(line.text(), chars=" \t\n"), rows.untracked().length(), true, 50)
           })
         }, loc="src/sfpages/archive_node.pion@stillfail")
       }, loc="src/sfpages/archive_node.pion@stillfail")
