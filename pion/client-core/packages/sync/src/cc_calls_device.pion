@@ -55,15 +55,17 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
-    Some((told_obj, eff_lang)) => {
+    Some((told_obj, _)) => {
       let with_dev = j_set_field(next_prefs, "device", told_obj)
-      match base_codec::json_get(with_dev, "language") {
-        Some(base_codec::Json::Str(s)) if s.length() > 0 => with_dev
-        _ => {
-          applied_lang = Some(eff_lang)
-          j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
+      let next_lang = match proto_str(with_dev, "language") {
+        Some(chosen) => store::from_locale_lang(chosen)
+        None => match proto_str(told_obj, "locale") {
+          Some(dev_locale) => store::from_locale_lang(dev_locale)
+          None => self.lang
         }
       }
+      applied_lang = Some(next_lang)
+      j_set_field(with_dev, "lang", base_codec::json_str(next_lang))
     }
     None => next_prefs
   }
@@ -719,26 +721,15 @@ pub fn ClientCore::copy_pending_device_meta_from(self : ClientCore, other : Clie
 }
 
 pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
-  match self.pending_device_meta {
-    None => ()
-    Some((told_obj, eff_lang)) => {
-      match self.current_prefs_doc() {
-        sql::SqlResult::Ok(cur_prefs) => {
-          let with_dev = j_set_field(cur_prefs, "device", told_obj)
-          let next_prefs = match base_codec::json_get(with_dev, "language") {
-            Some(base_codec::Json::Str(s)) if s.length() > 0 => with_dev
-            _ => j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
-          }
-          match self.commit_prefs_doc(next_prefs) {
-            Ok(_) => {
-              self.pending_device_meta = None
-              self.device_touch("prefs")
-            }
-            Err(_) => ()
-          }
-        }
-        sql::SqlResult::Err(_) => ()
-      }
+  if self.pending_device_meta is None {
+    return
+  }
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(cur_prefs) =>
+    match self.commit_prefs_doc(cur_prefs) {
+      Ok(_) => self.device_touch("prefs")
+      Err(_) => ()
     }
+    sql::SqlResult::Err(_) => ()
   }
 }

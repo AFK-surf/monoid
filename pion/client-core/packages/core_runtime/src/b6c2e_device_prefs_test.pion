@@ -1357,3 +1357,61 @@ test "review R15 the next ordinary edit preserves a local default whose initial 
   rat_must(resolved == "a2", "default after reopening: " + resolved + ", mirror: " + base_codec::json_stringify(kept))
   rat_must(base_codec::json_get(kept, "workspace") is Some(base_codec::Json::Str("a2")), "lost saved A2: " + base_codec::json_stringify(kept))
 }
+
+fn review_r28_follow_system(host_first : Bool, clear_language : Bool) -> Unit {
+  let first = Harness::new()
+  let prev = signed_in_session(first)
+  wire_places_and_prefs(prev.core, first.sh, prev.prefs, prev.device_writes, StorageRead::Absent)
+  send(first, prev, "{\"id\":2801,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"en-US\"}}")
+  send(first, prev, "{\"id\":2802,\"call\":\"prefs.set\",\"params\":{\"language\":\"zh\"}}")
+  if clear_language {
+    first.fail_sql.push(store::sql_account_doc_put())
+    send(first, prev, "{\"id\":2803,\"call\":\"prefs.set\",\"params\":{\"language\":null}}")
+    first.fail_sql.clear()
+    rat_must(emitted("\"id\":2803,\"ok\"") == 1, "system language accepted: " + emitted_text())
+  }
+  let disk : Map[String, Bytes] = Map::new()
+  for _ in 0..<40 {
+    let _ = first.rt.run_ready()
+    rat_storage_one(first, disk)
+  }
+  let host = rv_text(disk, "device/prefs")
+  let mirror = match store::get_device_prefs(prev.db) { sql::SqlResult::Ok(j) => j; _ => panic("mirror unavailable") }
+  rat_must(base_codec::json_get(mirror, "language") is Some(base_codec::Json::Str("zh")), "last SQLite language")
+  let wanted = if clear_language { "en" } else { "zh" }
+  rat_must(host.contains("\"lang\":\"" + wanted + "\""), "previous host write: " + host)
+
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = store::put_account_doc(sess.db, "prefs", base_codec::json_stringify(mirror))
+  sess.prefs_unread[0] = true
+  wire_places_and_prefs(sess.core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent, prefs_unread=sess.prefs_unread)
+  let boot = start_boot_reads(h.sh, "u1")
+  boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(sess, got) })
+  let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("no prefs read") }
+  h.rt.advance(2100)
+  let answer = fn() -> Unit {
+    h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(host.to_bytes()))
+    let _ = h.rt.run_ready()
+  }
+  if host_first { answer() }
+  send(h, sess, "{\"id\":2804,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"en-US\"}}")
+  rat_must(emitted("\"id\":2804,\"ok\"") == 1, emitted_text())
+  if !host_first { answer() }
+  for _ in 0..<40 {
+    let _ = h.rt.run_ready()
+    rat_storage_one(h, disk)
+  }
+  let raw = rv_text(disk, "device/prefs")
+  rat_must(sess.core.lang == wanted && raw.contains("\"lang\":\"" + wanted + "\""), "rendered=" + sess.core.lang + " before=" + host + " after=" + raw)
+}
+
+test "review R28 following Android locale survives a stale mirror when host answers before identification" {
+  review_r28_follow_system(true, true)
+}
+test "review R28 following Android locale survives a stale mirror when host answers after identification" {
+  review_r28_follow_system(false, true)
+}
+test "review R28 an explicit language remains selected when host answers after identification" {
+  review_r28_follow_system(false, false)
+}
