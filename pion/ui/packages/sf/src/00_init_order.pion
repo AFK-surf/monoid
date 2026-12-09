@@ -5968,6 +5968,14 @@ let badge_kind : TagKind = TagKind::{
   kept: signals::ref_new(Option::None),
 }
 
+// A state's tag on a row's line (state_tag_node): the line's meta words, medium, as high as a tag is (their line).
+let state_tag_kind : TagKind = TagKind::{
+  box: ui::css("row h=S4_5 px=S1_25 gap=S1 align=ACenter radius=Base"),
+  h: tag_h,
+  words: pill_words,
+  kept: signals::ref_new(Option::None),
+}
+
 // origin: text_action_node.mbt:156:1:41:41
 let text_action_words : ui::TextStyle = ui::text_style(size=.Meta, color=ui::Color::Link, wrap=false)
 

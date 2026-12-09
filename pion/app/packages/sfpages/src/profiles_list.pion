@@ -634,10 +634,31 @@ fn pl_station_slot_node(parent : view::View, st_info : () -> Option[PlStationInf
 }
 
 ///|
+/// What an account's row says of its state after its station's name, as a tag in `parent` (their line): `words` in
+/// their tone's ink on their tone's ground (`tone`: 2 red, 1 amber, else neutral), so a state reads apart from the name
+/// before it; cut short where the line has not the room. Nothing where `words` is "". Only after a name: a ground
+/// alone at the line's start lies in the row's corner at its foot, where the corner rule lets no tag stand.
+fn pl_state_tag_node(parent : view::View, words : () -> String, tone : () -> Int) -> Unit {
+  parent.show(at_once=true, fn() { words() != "" }, fn(st) {
+    st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
+    // (its tone as the state has it now: the tag made again in it)
+    st.pick(at_once=true, tone, fn(k, n) {
+      sf::state_tag_node(k, words, tone=match n {
+        2 => .Red
+        1 => .Amber
+        _ => .Neutral
+      }, loc="src/sfpages/profiles_list.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/profiles_list.pion@stillfail")
+  }, loc="src/sfpages/profiles_list.pion@stillfail")
+}
+
+///|
 /// Compact workspace account row (`only == ""`):
 /// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
 ///   and a silent compact state dot at the right end only when abnormal or unusable.
-/// - Line 2 (flush left under the mark, full width): station mark + name, with optional inline abnormal/status text.
+/// - Line 2 (flush left under the mark, full width): station mark + name, then its abnormal state or pool role as a tag
+///   (plain words in its tone's colour where no station comes before it).
 /// - Line 3 (flush left under the mark, full width): compact quota slots, credits + detail, or non-window explanation.
 fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[codec::Json], tips : sf::TipLayer, sample? : Bool, group? : () -> sfbase::QuotaCompactGroup, station_of? : (String) -> Option[PlStationInfo], lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
   let sample = match sample { Some(v) => v, None => false }
@@ -830,15 +851,25 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
       }
     }, loc="src/sfpages/profiles_list.pion@stillfail")
     |> ignore
-    // Line 2: station mark + name, with optional inline state/trouble text (matching wide sidebar)
+    // Line 2: station mark + name, then its state/trouble (or pool role) as a tag
     row.show(at_once=true, fn() { has_station() || state_text() != "" || role().0 != "" }, fn(meta) {
       sf::style_node(meta, fn() { pl_sub_row() }, loc="src/sfpages/profiles_list.pion@stillfail")
       pl_station_slot_node(meta, st_info)
-      meta.show(at_once=true, fn() { state_text() != "" }, fn(st) {
+      // (after the station's name, a tag; with no station before it, words in its tone's colour as they were)
+      pl_state_tag_node(meta, fn() {
+        if !has_station() {
+          ""
+        } else if state_text() != "" {
+          state_text()
+        } else {
+          role().0
+        }
+      }, fn() { if state_text() != "" { state_tone() } else { role().1 } })
+      meta.show(at_once=true, fn() { !has_station() && state_text() != "" }, fn(st) {
         st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         sf::words_node(st, state_text, state_style, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_list.pion@stillfail")
-      meta.show(at_once=true, fn() { state_text() == "" && role().0 != "" }, fn(st) {
+      meta.show(at_once=true, fn() { !has_station() && state_text() == "" && role().0 != "" }, fn(st) {
         st.shrink(.Is(1.0), loc="src/sfpages/profiles_list.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
         sf::words_node(st, fn() { role().0 }, fn() { if role().1 == 1 { pl_meta_amber_cut } else { pl_meta_muted_cut } }, loc="src/sfpages/profiles_list.pion@stillfail") |> ignore
       }, loc="src/sfpages/profiles_list.pion@stillfail")

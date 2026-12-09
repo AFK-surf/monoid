@@ -725,7 +725,30 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
         r.show(at_once=true, fn() { trouble() != "" }, fn(tr) {
           tr.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
-          sf::nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+          // (after the station's name, a tag on its tone's ground, so it reads apart from the name; with no station
+          // before it, words in its tone's colour: made again as either changes)
+          tr.pick(at_once=true, fn() {
+            if st_name() == "" {
+              ""
+            } else {
+              match tone() {
+                "red" => "red"
+                "neutral" => "neutral"
+                _ => "amber"
+              }
+            }
+          }, fn(k, tag) {
+            if tag == "" {
+              sf::nav_meta_node(k, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            } else {
+              sf::state_tag_node(k, trouble, tone=match tag {
+                "red" => .Red
+                "neutral" => .Neutral
+                _ => .Amber
+              }, loc="src/sfdesk/places_side_node.pion@stillfail")
+              |> ignore
+            }
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
