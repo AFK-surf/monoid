@@ -1069,241 +1069,6 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
   assert_true(personal_vault_lock(ws, src_from_b).persons.get("alice") == Some(ge))
 }
 
-fn ps_reply(sub : String, head_seq : Double, head_hash : String, genesis : String, entries : Array[form::Json]) -> String {
-  form::json_stringify(form::Json::Obj([
-    ("type", form::Json::Str("person_lock")),
-    ("sub", form::Json::Str(sub)),
-    ("head", form::Json::Obj([("seq", form::Json::Num(head_seq)), ("hash", form::Json::Str(head_hash)), ("genesis", form::Json::Str(genesis))])),
-    ("entries", form::Json::Arr(entries)),
-  ]))
-}
-
-fn ps_kept_hashes(store : CloudStore, genesis : String) -> Array[String] {
-  let out : Array[String] = []
-  match store.person_chain_by_genesis(genesis) {
-    Some(ch) => { for e in ch { out.push(hash_of_entry(e)) } }
-    None => ()
-  }
-  out
-}
-
-test "person_sync: a station on the losing branch of a fork from before the cloud's CAS asks the whole once and goes over to the winning branch; a lying head asks once for each pair of heads, never in a loop" {
-  let mem = MemCloudFs::new()
-  let fs = mem.as_fs()
-  let _ = write_state("/d", sample_cloud_state("ws_fork"), fs)
-  let store = CloudStore::open("/d", fs)
-  let retries = PersonLockRetries::new()
-  // dev1 begins alice's log and adds dev2; at seq 2 dev1 takes dev2 off (`win2`, a removal: the branch the rules
-  // prefer) while dev2 adds dev3 (`lose2`); `win3` goes on from `win2`.
-  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
-  let gh = hash_of_entry(g)
-  let dev2_pub = ps_pub_of(ps_dev2_seed)
-  let dev3_pub = ps_pub_of(ps_dev3_seed)
-  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
-  let add_h = hash_of_entry(add_b)
-  let win2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, add_h, 1700000020.0, dev2_pub)
-  let win3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(win2), 1700000030.0, dev3_pub, "dev-3")
-  let lose2 = ps_make_add_device("alice", ps_dev2_seed, 2.0, add_h, 1700000021.0, dev3_pub, "dev-3")
-  store.set_person_chains([(gh, [g, add_b, lose2])])
-  let _ = store.save_person_chains()
-
-  // Asked after its head, the cloud says nothing more, its head `win2`: the whole asked, once.
-  let r1 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000100L)
-  assert_true(r1.person_changed.length() == 0)
-  let ask = retries.whole_ask(r1.person_whole, 0L)
-  match ask {
-    Some(f) => {
-      let t = base_codec::json_stringify(f)
-      assert_true(t.contains("\"type\":\"person_lock.get\"") && t.contains("\"after\":-1") && t.contains(gh))
-    }
-    None => assert_true(false)
-  }
-  let r1b = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000101L)
-  assert_true(retries.whole_ask(r1b.person_whole, 0L) is None)
-
-  // A delta it cannot join (`win3`, its parent not here): nothing taken, the whole still wanted but asked no more.
-  let r2 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000102L)
-  assert_true(r2.person_changed.length() == 0)
-  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(lose2)])
-  match retries.whole_ask(r2.person_whole, 0L) {
-    Some(_) => ()
-    None => assert_true(false)
-  }
-  let r2b = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000103L)
-  assert_true(retries.whole_ask(r2b.person_whole, 0L) is None)
-
-  // The whole: the winning branch taken, on disk, the losing one aside.
-  let r3 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [g, add_b, win2, win3]), 1700000104L)
-  assert_true(r3.person_changed.length() == 1)
-  assert_true(r3.person_whole is None)
-  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
-  match form::json_field(store.person_chains_aside, gh) {
-    Some(form::Json::Arr(xs)) => assert_true(xs.length() == 1 && hash_of_entry(xs[0]) == hash_of_entry(lose2))
-    _ => assert_true(false)
-  }
-  let reread = CloudStore::open("/d", fs)
-  assert_true(ps_kept_hashes(reread, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
-
-  // The losing branch from the cloud now moves nothing back; a made-up head asks the whole once a pair of heads.
-  let r4 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(lose2), gh, [g, add_b, lose2]), 1700000105L)
-  assert_true(r4.person_changed.length() == 0)
-  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
-  let fake = "abababababababababababababababababababababababababababababababab"
-  let mut asked = 0
-  for i in 0..<5 {
-    let r = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L + i.to_int64())
-    match retries.whole_ask(r.person_whole, 0L) { Some(_) => asked = asked + 1; None => () }
-  }
-  assert_true(asked == 1)
-  // Not for a genesis not kept, nor another person's.
-  let other = ps_make_genesis("bob", ps_dev3_seed, 1700000000.0, "bob-1")
-  let r5 = apply_text_frame(store, ps_reply("bob", 0.0, fake, hash_of_entry(other), []), 1700000120L)
-  assert_true(r5.person_whole is None)
-  let r6 = apply_text_frame(store, ps_reply("mallory", 0.0, fake, gh, []), 1700000121L)
-  assert_true(r6.person_whole is None)
-  // A closed socket (`clear`) lets the same heads ask again.
-  retries.clear()
-  let r7 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000130L)
-  match retries.whole_ask(r7.person_whole, 0L) { Some(_) => (); None => assert_true(false) }
-}
-
-test "person_sync: a cloud branch signed by a device taken off from before its removal changes nothing; the whole asked again after a retry, and at most PERSON_WHOLE_PER_ROOT_MAX times a root" {
-  let mem = MemCloudFs::new()
-  let fs = mem.as_fs()
-  let _ = write_state("/d", sample_cloud_state("ws_revoked"), fs)
-  let store = CloudStore::open("/d", fs)
-  let retries = PersonLockRetries::new()
-  let dev1_pub = ps_pub_of(ps_dev1_seed)
-  let dev2_pub = ps_pub_of(ps_dev2_seed)
-  let dev3_pub = ps_pub_of(ps_dev3_seed)
-  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
-  let gh = hash_of_entry(g)
-  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
-  let add_c = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000020.0, dev3_pub, "dev-3")
-  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000030.0, dev2_pub)
-  let kept = [g, add_b, add_c, remove_b]
-  store.set_person_chains([(gh, kept)])
-  let _ = store.save_person_chains()
-  let kept_h = ps_kept_hashes(store, gh)
-  // dev-2, taken off, signs at seq 2 a removal of dev-1 (a removal beats an addition at their parent)
-  let kill_a = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000021.0, dev1_pub)
-  assert_true(!preserves_revocations(kept, [g, add_b, kill_a]))
-  let r = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(kill_a), gh, [g, add_b, kill_a]), 1700000100L)
-  assert_true(r.person_changed.length() == 0)
-  assert_true(ps_kept_hashes(store, gh) == kept_h)
-  assert_true(ps_kept_hashes(CloudStore::open("/d", fs), gh) == kept_h)
-  // a fork that brings back nobody taken off is no refusal
-  let add_d = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000031.0, ps_pub_of("8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"), "dev-4")
-  assert_true(preserves_revocations([g, add_b, add_c, add_d], [g, add_b, add_c, remove_b]))
-  assert_true(preserves_revocations(kept, [g, add_b, add_c, remove_b, add_d]))
-
-  // the whole asked once, again after the cloud says it failed to read the root, and at most the budget in all
-  let fake = "abababababababababababababababababababababababababababababababab"
-  let r1 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L)
-  assert_true(retries.whole_ask(r1.person_whole, 0L) is Some(_))
-  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000111L).person_whole, 0L) is None)
-  assert_true(retries.schedule(store, "alice", gh, 1000L, 1700000112.0))
-  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000113L).person_whole, 0L) is Some(_))
-  let heads = [
-    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-    "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
-    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
-    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
-    "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
-  ]
-  let mut asked = 2
-  for i in 0..<heads.length() {
-    match retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, heads[i], gh, []), 1700000120L + i.to_int64()).person_whole, 0L) {
-      Some(_) => asked = asked + 1
-      None => ()
-    }
-  }
-  assert_true(asked == PERSON_WHOLE_PER_ROOT_MAX)
-}
-
-test "person_sync: every sign_key a device said counts as taken off with it (rules person.mbt keeps them all)" {
-  let dev1_pub = ps_pub_of(ps_dev1_seed)
-  let dev2_pub = ps_pub_of(ps_dev2_seed)
-  let dev3_pub = ps_pub_of(ps_dev3_seed)
-  let s1 = "ed25519:5151515151515151515151515151515151515151515151515151515151515151"
-  let s2 = "ed25519:5252525252525252525252525252525252525252525252525252525252525252"
-  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
-  let gh = hash_of_entry(g)
-  let said = fn(seq : Double, prev : String, key_pub : String, id : String, sk : String) -> form::Json {
-    make_signed_entry(ps_dev1_seed, dev1_pub, [
-      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)),
-      ("at", form::Json::Num(1700000000.0 + seq)), ("kind", form::Json::Str("device")),
-      ("body", form::Json::Obj([("key", form::Json::Str("ed25519:" + key_pub)), ("id", form::Json::Str(id)), ("label", form::Json::Str("d")), ("sign_key", form::Json::Str(sk))])),
-    ])
-  }
-  let add_b = said(1.0, gh, dev2_pub, dev2_pub, s1)
-  let again = said(2.0, hash_of_entry(add_b), dev2_pub, dev2_pub, s2)
-  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(again), 1700000003.0, dev2_pub)
-  let kept = [g, add_b, again, remove_b]
-  let reuse = said(2.0, hash_of_entry(add_b), dev3_pub, dev3_pub, s1)
-  assert_true(!preserves_revocations(kept, [g, add_b, reuse]))
-  let back = said(2.0, hash_of_entry(add_b), dev2_pub, dev2_pub, s1)
-  assert_true(!preserves_revocations(kept, [g, add_b, back]))
-  let on = said(4.0, hash_of_entry(remove_b), dev3_pub, dev3_pub, "ed25519:5353535353535353535353535353535353535353535353535353535353535353")
-  assert_true(preserves_revocations(kept, [g, add_b, again, remove_b, on]))
-}
-
-test "person_sync: past its budget a root is asked whole again only after PERSON_WHOLE_COOLDOWN_MS" {
-  let r = PersonLockRetries::new()
-  let mut asked = 0
-  for i in 0..<8 {
-    if r.whole_once("root", "h" + i.to_string(), "local", 1000L) { asked = asked + 1 }
-  }
-  assert_true(asked == PERSON_WHOLE_PER_ROOT_MAX)
-  assert_true(!r.whole_once("root", "x1", "local", 1000L + PERSON_WHOLE_COOLDOWN_MS - 1L))
-  assert_true(r.whole_once("root", "x2", "local", 1000L + PERSON_WHOLE_COOLDOWN_MS))
-  assert_true(r.whole_once("other", "x", "local", 0L))
-}
-
-test "person_sync: a branch dropping a web page's web.remove is refused; put on again after, the page is no longer said taken off" {
-  let dev1_pub = ps_pub_of(ps_dev1_seed)
-  let dev2_pub = ps_pub_of(ps_dev2_seed)
-  let w1 = "7777777777777777777777777777777777777777777777777777777777777777"
-  let by1 = fn(seq : Double, prev : String, kind : String, body : form::Json) -> form::Json {
-    make_signed_entry(ps_dev1_seed, dev1_pub, [
-      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)),
-      ("at", form::Json::Num(1700000000.0 + seq)), ("kind", form::Json::Str(kind)), ("body", body),
-    ])
-  }
-  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
-  let gh = hash_of_entry(g)
-  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
-  let web = by1(2.0, hash_of_entry(add_b), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
-  let off = by1(3.0, hash_of_entry(web), "web.remove", form::Json::Obj([("id", form::Json::Str(w1))]))
-  let kept = [g, add_b, web, off]
-  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev2_pub)
-  assert_true(!preserves_revocations(kept, [g, add_b, remove_b]))
-  let again = by1(4.0, hash_of_entry(off), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
-  assert_true(preserves_revocations([g, add_b, web, off, again], [g, add_b, remove_b]))
-}
-
-test "person_sync: nothing taken off comes back by two changes of branch; the person putting it on again goes on" {
-  let dev1_pub = ps_pub_of(ps_dev1_seed)
-  let dev2_pub = ps_pub_of(ps_dev2_seed)
-  let dev3_pub = ps_pub_of(ps_dev3_seed)
-  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
-  let gh = hash_of_entry(g)
-  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
-  let add_d = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev3_pub, "dev-3")
-  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_d), 1700000003.0, dev2_pub)
-  let c0 = [g, add_b, add_d, remove_b]
-  // a branch keeping b on: refused; one removing it too: taken
-  let other = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_d), 1700000004.0, ps_pub_of("8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"), "dev-4")
-  assert_true(!preserves_revocations(c0, [g, add_b, add_d, other]))
-  let remove_b1 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000005.0, dev2_pub)
-  let c1 = [g, add_b, remove_b1]
-  assert_true(preserves_revocations(c0, c1))
-  // the second step, from the chain taken: b still off, nothing of b's taken
-  let evil = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000006.0, dev1_pub)
-  assert_true(!preserves_revocations(c1, [g, add_b, evil]))
-  let back = ps_make_add_device("alice", ps_dev1_seed, 4.0, hash_of_entry(remove_b), 1700000007.0, dev2_pub, "dev-2")
-  assert_true(preserves_revocations(c0, [g, add_b, add_d, remove_b, back]))
-
 test "choose_person_log breaks vault/box ties only by cryptographic supersede and stays fail-closed against forged roots" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let members : Map[String, String] = Map::new()
@@ -1759,4 +1524,240 @@ test "persist_person_chain preserves first-seen order on updates and stays fail-
   let lock_evil = personal_vault_lock(ws, src_evil)
   assert_true(lock_evil.persons.get("alice") == Some(g_a))
   assert_true(!lock_evil.devices.contains(android_pub))
+}
+
+fn ps_reply(sub : String, head_seq : Double, head_hash : String, genesis : String, entries : Array[form::Json]) -> String {
+  form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str(sub)),
+    ("head", form::Json::Obj([("seq", form::Json::Num(head_seq)), ("hash", form::Json::Str(head_hash)), ("genesis", form::Json::Str(genesis))])),
+    ("entries", form::Json::Arr(entries)),
+  ]))
+}
+
+fn ps_kept_hashes(store : CloudStore, genesis : String) -> Array[String] {
+  let out : Array[String] = []
+  match store.person_chain_by_genesis(genesis) {
+    Some(ch) => { for e in ch { out.push(hash_of_entry(e)) } }
+    None => ()
+  }
+  out
+}
+
+test "person_sync: a station on the losing branch of a fork from before the cloud's CAS asks the whole once and goes over to the winning branch; a lying head asks once for each pair of heads, never in a loop" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_fork"), fs)
+  let store = CloudStore::open("/d", fs)
+  let retries = PersonLockRetries::new()
+  // dev1 begins alice's log and adds dev2; at seq 2 dev1 takes dev2 off (`win2`, a removal: the branch the rules
+  // prefer) while dev2 adds dev3 (`lose2`); `win3` goes on from `win2`.
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
+  let add_h = hash_of_entry(add_b)
+  let win2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, add_h, 1700000020.0, dev2_pub)
+  let win3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(win2), 1700000030.0, dev3_pub, "dev-3")
+  let lose2 = ps_make_add_device("alice", ps_dev2_seed, 2.0, add_h, 1700000021.0, dev3_pub, "dev-3")
+  store.set_person_chains([(gh, [g, add_b, lose2])])
+  let _ = store.save_person_chains()
+
+  // Asked after its head, the cloud says nothing more, its head `win2`: the whole asked, once.
+  let r1 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000100L)
+  assert_true(r1.person_changed.length() == 0)
+  let ask = retries.whole_ask(r1.person_whole, 0L)
+  match ask {
+    Some(f) => {
+      let t = base_codec::json_stringify(f)
+      assert_true(t.contains("\"type\":\"person_lock.get\"") && t.contains("\"after\":-1") && t.contains(gh))
+    }
+    None => assert_true(false)
+  }
+  let r1b = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(win2), gh, []), 1700000101L)
+  assert_true(retries.whole_ask(r1b.person_whole, 0L) is None)
+
+  // A delta it cannot join (`win3`, its parent not here): nothing taken, the whole still wanted but asked no more.
+  let r2 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000102L)
+  assert_true(r2.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(lose2)])
+  match retries.whole_ask(r2.person_whole, 0L) {
+    Some(_) => ()
+    None => assert_true(false)
+  }
+  let r2b = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [win3]), 1700000103L)
+  assert_true(retries.whole_ask(r2b.person_whole, 0L) is None)
+
+  // The whole: the winning branch taken, on disk, the losing one aside.
+  let r3 = apply_text_frame(store, ps_reply("alice", 3.0, hash_of_entry(win3), gh, [g, add_b, win2, win3]), 1700000104L)
+  assert_true(r3.person_changed.length() == 1)
+  assert_true(r3.person_whole is None)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+  match form::json_field(store.person_chains_aside, gh) {
+    Some(form::Json::Arr(xs)) => assert_true(xs.length() == 1 && hash_of_entry(xs[0]) == hash_of_entry(lose2))
+    _ => assert_true(false)
+  }
+  let reread = CloudStore::open("/d", fs)
+  assert_true(ps_kept_hashes(reread, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+
+  // The losing branch from the cloud now moves nothing back; a made-up head asks the whole once a pair of heads.
+  let r4 = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(lose2), gh, [g, add_b, lose2]), 1700000105L)
+  assert_true(r4.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == [gh, add_h, hash_of_entry(win2), hash_of_entry(win3)])
+  let fake = "abababababababababababababababababababababababababababababababab"
+  let mut asked = 0
+  for i in 0..<5 {
+    let r = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L + i.to_int64())
+    match retries.whole_ask(r.person_whole, 0L) { Some(_) => asked = asked + 1; None => () }
+  }
+  assert_true(asked == 1)
+  // Not for a genesis not kept, nor another person's.
+  let other = ps_make_genesis("bob", ps_dev3_seed, 1700000000.0, "bob-1")
+  let r5 = apply_text_frame(store, ps_reply("bob", 0.0, fake, hash_of_entry(other), []), 1700000120L)
+  assert_true(r5.person_whole is None)
+  let r6 = apply_text_frame(store, ps_reply("mallory", 0.0, fake, gh, []), 1700000121L)
+  assert_true(r6.person_whole is None)
+  // A closed socket (`clear`) lets the same heads ask again.
+  retries.clear()
+  let r7 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000130L)
+  match retries.whole_ask(r7.person_whole, 0L) { Some(_) => (); None => assert_true(false) }
+}
+
+test "person_sync: a cloud branch signed by a device taken off from before its removal changes nothing; the whole asked again after a retry, and at most PERSON_WHOLE_PER_ROOT_MAX times a root" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_revoked"), fs)
+  let store = CloudStore::open("/d", fs)
+  let retries = PersonLockRetries::new()
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
+  let add_c = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000020.0, dev3_pub, "dev-3")
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000030.0, dev2_pub)
+  let kept = [g, add_b, add_c, remove_b]
+  store.set_person_chains([(gh, kept)])
+  let _ = store.save_person_chains()
+  let kept_h = ps_kept_hashes(store, gh)
+  // dev-2, taken off, signs at seq 2 a removal of dev-1 (a removal beats an addition at their parent)
+  let kill_a = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000021.0, dev1_pub)
+  assert_true(!preserves_revocations(kept, [g, add_b, kill_a]))
+  let r = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(kill_a), gh, [g, add_b, kill_a]), 1700000100L)
+  assert_true(r.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == kept_h)
+  assert_true(ps_kept_hashes(CloudStore::open("/d", fs), gh) == kept_h)
+  // a fork that brings back nobody taken off is no refusal
+  let add_d = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000031.0, ps_pub_of("8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"), "dev-4")
+  assert_true(preserves_revocations([g, add_b, add_c, add_d], [g, add_b, add_c, remove_b]))
+  assert_true(preserves_revocations(kept, [g, add_b, add_c, remove_b, add_d]))
+
+  // the whole asked once, again after the cloud says it failed to read the root, and at most the budget in all
+  let fake = "abababababababababababababababababababababababababababababababab"
+  let r1 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L)
+  assert_true(retries.whole_ask(r1.person_whole, 0L) is Some(_))
+  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000111L).person_whole, 0L) is None)
+  assert_true(retries.schedule(store, "alice", gh, 1000L, 1700000112.0))
+  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000113L).person_whole, 0L) is Some(_))
+  let heads = [
+    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+  ]
+  let mut asked = 2
+  for i in 0..<heads.length() {
+    match retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, heads[i], gh, []), 1700000120L + i.to_int64()).person_whole, 0L) {
+      Some(_) => asked = asked + 1
+      None => ()
+    }
+  }
+  assert_true(asked == PERSON_WHOLE_PER_ROOT_MAX)
+}
+
+test "person_sync: every sign_key a device said counts as taken off with it (rules person.mbt keeps them all)" {
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let s1 = "ed25519:5151515151515151515151515151515151515151515151515151515151515151"
+  let s2 = "ed25519:5252525252525252525252525252525252525252525252525252525252525252"
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let said = fn(seq : Double, prev : String, key_pub : String, id : String, sk : String) -> form::Json {
+    make_signed_entry(ps_dev1_seed, dev1_pub, [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(1700000000.0 + seq)), ("kind", form::Json::Str("device")),
+      ("body", form::Json::Obj([("key", form::Json::Str("ed25519:" + key_pub)), ("id", form::Json::Str(id)), ("label", form::Json::Str("d")), ("sign_key", form::Json::Str(sk))])),
+    ])
+  }
+  let add_b = said(1.0, gh, dev2_pub, dev2_pub, s1)
+  let again = said(2.0, hash_of_entry(add_b), dev2_pub, dev2_pub, s2)
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(again), 1700000003.0, dev2_pub)
+  let kept = [g, add_b, again, remove_b]
+  let reuse = said(2.0, hash_of_entry(add_b), dev3_pub, dev3_pub, s1)
+  assert_true(!preserves_revocations(kept, [g, add_b, reuse]))
+  let back = said(2.0, hash_of_entry(add_b), dev2_pub, dev2_pub, s1)
+  assert_true(!preserves_revocations(kept, [g, add_b, back]))
+  let on = said(4.0, hash_of_entry(remove_b), dev3_pub, dev3_pub, "ed25519:5353535353535353535353535353535353535353535353535353535353535353")
+  assert_true(preserves_revocations(kept, [g, add_b, again, remove_b, on]))
+}
+
+test "person_sync: past its budget a root is asked whole again only after PERSON_WHOLE_COOLDOWN_MS" {
+  let r = PersonLockRetries::new()
+  let mut asked = 0
+  for i in 0..<8 {
+    if r.whole_once("root", "h" + i.to_string(), "local", 1000L) { asked = asked + 1 }
+  }
+  assert_true(asked == PERSON_WHOLE_PER_ROOT_MAX)
+  assert_true(!r.whole_once("root", "x1", "local", 1000L + PERSON_WHOLE_COOLDOWN_MS - 1L))
+  assert_true(r.whole_once("root", "x2", "local", 1000L + PERSON_WHOLE_COOLDOWN_MS))
+  assert_true(r.whole_once("other", "x", "local", 0L))
+}
+
+test "person_sync: a branch dropping a web page's web.remove is refused; put on again after, the page is no longer said taken off" {
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let w1 = "7777777777777777777777777777777777777777777777777777777777777777"
+  let by1 = fn(seq : Double, prev : String, kind : String, body : form::Json) -> form::Json {
+    make_signed_entry(ps_dev1_seed, dev1_pub, [
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(seq)), ("prev", form::Json::Str(prev)),
+      ("at", form::Json::Num(1700000000.0 + seq)), ("kind", form::Json::Str(kind)), ("body", body),
+    ])
+  }
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
+  let web = by1(2.0, hash_of_entry(add_b), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
+  let off = by1(3.0, hash_of_entry(web), "web.remove", form::Json::Obj([("id", form::Json::Str(w1))]))
+  let kept = [g, add_b, web, off]
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev2_pub)
+  assert_true(!preserves_revocations(kept, [g, add_b, remove_b]))
+  let again = by1(4.0, hash_of_entry(off), "web", form::Json::Obj([("id", form::Json::Str(w1)), ("label", form::Json::Str("w")), ("exp", form::Json::Num(1700086400.0))]))
+  assert_true(preserves_revocations([g, add_b, web, off, again], [g, add_b, remove_b]))
+}
+
+test "person_sync: nothing taken off comes back by two changes of branch; the person putting it on again goes on" {
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000001.0, dev2_pub, "dev-2")
+  let add_d = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000002.0, dev3_pub, "dev-3")
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_d), 1700000003.0, dev2_pub)
+  let c0 = [g, add_b, add_d, remove_b]
+  // a branch keeping b on: refused; one removing it too: taken
+  let other = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_d), 1700000004.0, ps_pub_of("8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"), "dev-4")
+  assert_true(!preserves_revocations(c0, [g, add_b, add_d, other]))
+  let remove_b1 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000005.0, dev2_pub)
+  let c1 = [g, add_b, remove_b1]
+  assert_true(preserves_revocations(c0, c1))
+  // the second step, from the chain taken: b still off, nothing of b's taken
+  let evil = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000006.0, dev1_pub)
+  assert_true(!preserves_revocations(c1, [g, add_b, evil]))
+  let back = ps_make_add_device("alice", ps_dev1_seed, 4.0, hash_of_entry(remove_b), 1700000007.0, dev2_pub, "dev-2")
+  assert_true(preserves_revocations(c0, [g, add_b, add_d, remove_b, back]))
 }
