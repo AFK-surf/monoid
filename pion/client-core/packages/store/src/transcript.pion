@@ -287,13 +287,13 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
   }
   let asked = base_codec::json_arr(asked_ids)
   match db.all(
-    "SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
+    "SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.station = ? AND t.id = k.value ORDER BY t.sort_at DESC, t.created_at DESC, t.id DESC",
     params=[base_codec::json_str(base_codec::json_stringify(asked)), base_codec::json_str(st)],
   ) {
     sql::SqlResult::Ok(rows) => {
       for r in rows {
         match base_codec::json_parse(sql::col_text(r, 0)) {
-          base_codec::JsonParseResult::Ok(v) => out.push(v)
+          base_codec::JsonParseResult::Ok(v) => out.push(thread_with_marks(v, r))
           base_codec::JsonParseResult::Err(_) => ()
         }
       }
@@ -301,6 +301,35 @@ fn session_detail_threads(db : sql::Sql, st : String, key : String, ids : Array[
     sql::SqlResult::Err(_) => ()
   }
   out
+}
+
+/// A thread's row as `#threadRow` makes it: its `last`, `read` and `unread`, kept in their columns alone (1, 2 and 3 of
+/// `r`), put over its JSON where held, each where the JSON has it, else after the rest.
+fn thread_with_marks(v : base_codec::Json, r : Array[base_codec::Json]) -> base_codec::Json {
+  let out = match v {
+    base_codec::Json::Obj(fs) => fs.copy()
+    _ => return v
+  }
+  let names = ["last", "read", "unread"]
+  for i in 0..<names.length() {
+    match sql::col_opt_int64(r, i + 1) {
+      Some(n) => {
+        let mut at = -1
+        for j in 0..<out.length() {
+          if out[j].0 == names[i] {
+            at = j
+          }
+        }
+        if at >= 0 {
+          out[at] = (names[i], base_codec::json_int64(n))
+        } else {
+          out.push((names[i], base_codec::json_int64(n)))
+        }
+      }
+      None => ()
+    }
+  }
+  base_codec::json_obj(out)
 }
 
 /// `detail`: a session's detail as the `session` topic says it: its summary as its list has it now, its threads.
