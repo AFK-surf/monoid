@@ -1493,6 +1493,31 @@ pub fn Viewer::want_whole(self : Viewer) -> Unit {
 }
 
 ///|
+/// Retry a failed viewer read (whole file, first flow chunk, or unknown-kind sniff).
+pub fn Viewer::retry(self : Viewer, src : Source) -> Unit {
+  if self.closing {
+    return
+  }
+  match self.flow {
+    Some(f) if f.failed.untracked() is Some(_) => {
+      self.read_again(src)
+      return
+    }
+    _ => ()
+  }
+  if self.fetching.untracked() || self.error.untracked() is Option::None {
+    return
+  }
+  signals::start_batch()
+  self.error.set(Option::None)
+  self.got.set(Option::None)
+  if self.kind is Option::None && self.sniffed.untracked() == Some(false) {
+    self.sniffed.set(Option::None)
+  }
+  signals::end_batch()
+}
+
+///|
 pub fn Viewer::dark(self : Viewer) -> Bool {
   // on the page's own canvas whatever it shows; a film and a song in their player, dark as
   // the player is
@@ -3881,27 +3906,50 @@ fn Viewer::copy_natural_side(self : Viewer) -> Double {
   }
 }
 fn Viewer__read_whole_next(done : (Result[Bytes, codec::Json]) -> Unit, got_ : signals::Ref[Int], parts : Array[Bytes], self_ : Viewer, src : Source) -> Unit {
-  self_.read_part(src, got_.v.to_double(), drive_part, "file", fn(r) {
-    match r {
-      Ok((answer, bytes)) => {
-        let total = match settings::field(Some(answer), "total") {
-          Some(codec::Json::Number(n, _)) => n.to_int()
-          _ => got_.v + bytes.length()
-        }
-        parts.push(bytes)
-        got_.v += bytes.length()
-        self_.got.set(Some((got_.v.to_double(), Some(total.to_double()))))
-        if bytes.length() == 0 || got_.v >= total {
-          let all = collections::bytes_buf_new_with_capacity(got_.v)
-          for b in parts {
-            all.write_bytesview(b)
+  let p = self_.part_params(got_.v.to_double(), drive_part, "file")
+  p.set("progress", codec::Json::True)
+  let listed = self_.listed_size()
+  let chunk_done : signals::Ref[Bool] = signals::ref_new(false)
+  (src.read_going)(
+    self_.part_call(),
+    codec::Json::Object(p),
+    fn(v) {
+      guard !chunk_done.v && !self_.closing else { return }
+      match settings::field(Some(v), "loaded") {
+        Some(codec::Json::Number(n, _)) if n >= 0.0 => {
+          let cur = got_.v.to_double() + n
+          let tot = if listed > 0.0 { Some(if cur > listed { cur } else { listed }) } else { Option::None }
+          match self_.got.untracked() {
+            Some((prev, _)) if cur < prev => ()
+            _ => self_.got.set(Some((cur, tot)))
           }
-          done(Ok(all.to_bytes()))
-        } else {
-          Viewer__read_whole_next(done, got_, parts, self_, src)
         }
+        _ => ()
       }
-      Err(e) => done(Err(e))
-    }
-  })
+    },
+    fn(r) {
+      chunk_done.v = true
+      match r {
+        Ok((answer, bytes)) => {
+          let total = match settings::field(Some(answer), "total") {
+            Some(codec::Json::Number(n, _)) => n.to_int()
+            _ => got_.v + bytes.length()
+          }
+          parts.push(bytes)
+          got_.v += bytes.length()
+          self_.got.set(Some((got_.v.to_double(), Some(total.to_double()))))
+          if bytes.length() == 0 || got_.v >= total {
+            let all = collections::bytes_buf_new_with_capacity(got_.v)
+            for b in parts {
+              all.write_bytesview(b)
+            }
+            done(Ok(all.to_bytes()))
+          } else {
+            Viewer__read_whole_next(done, got_, parts, self_, src)
+          }
+        }
+        Err(e) => done(Err(e))
+      }
+    },
+  )
 }

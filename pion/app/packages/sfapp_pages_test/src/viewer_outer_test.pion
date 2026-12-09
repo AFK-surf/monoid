@@ -383,3 +383,66 @@ test "a table coming, a tap on its stage: on a phone's screen its floating bar g
     }
   }
 }
+
+///|
+test "a PDF whose read failed shows Retry button and recovers cleanly when Retry is clicked" {
+  let held = signals::ref_new(None)
+  let t = outer_viewer("pdf", held)
+  match held.v {
+    Some((_, done)) => {
+      held.v = None
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+    }
+    None => panic("initial pdf read not held")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(t.find("无法读取：连接已断开") is Some(_)) { panic("pdf error text missing") }
+  if !(outer_buttons(t).contains("重试")) { panic("pdf Retry button missing") }
+  t.click(view::Role::Button, label="重试")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  if !(v.error.get() is Option::None) { panic("pdf Retry must clear error") }
+  if !(held.v is Some(_)) { panic("pdf Retry must re-request station.file") }
+  if !(t.find("正在打开") is Some(_)) { panic("pdf Retry must show 正在打开") }
+  outer_give(t, held, "设计说明.pdf")
+  if !(v.bytes.get() is Some(_)) { panic("pdf bytes must load after retry") }
+  if t.find("重试") is Some(_) { panic("pdf Retry button must disappear after recovery") }
+}
+
+///|
+test "drive_viewer_file read streams mid-chunk progress via drive.read progress:true" {
+  sfapp::new_run()
+  let base = sffixture::fixture("drive")
+  let saw_progress_flag : signals::Ref[Bool] = signals::ref_new(false)
+  let seen : Array[(Double, Double)] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+    if name == "drive.read" && settings::text(Some(params), "path") == "文档/小说.txt" {
+      saw_progress_flag.v = settings::flag(Some(params), "progress")
+      let off = settings::number(Some(params), "offset").to_int()
+      if off == 0 {
+        on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(262144.0, Option::None))])))
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(10.0, Option::None))])), "hello".to_bytes())))
+      } else {
+        on_value(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(3.0, Option::None))])))
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(10.0, Option::None))])), "world".to_bytes())))
+      }
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
+  } }
+  let at = sfbase::DriveAt::{ station: "ws1/st1", root: Some("~"), path: "文档/小说.txt" }
+  let vf = sfbase::drive_viewer_file(src, at)
+  let vf = sf::ViewerFile::{ ..vf, size: 1048576.0 }
+  let done_ok : signals::Ref[Bool] = signals::ref_new(false)
+  sfbase::drive_read_all(src, "ws1/st1", "~", "文档/小说.txt", -1, "file", listed=Some((1792300000000.0, 1048576.0)), progress=fn(g) {
+    seen.push((g.loaded, g.total))
+  }, fn(r) {
+    done_ok.v = r is Ok(_)
+  })
+  if !saw_progress_flag.v { panic("drive_read_all must pass progress:true") }
+  if !done_ok.v { panic("drive_read_all must finish Ok") }
+  if !(seen.length() >= 3 && seen[0] == (0.0, 1048576.0) && seen[1] == (262144.0, 1048576.0)) { panic("drive_read_all must emit mid-chunk Got before chunk completes") }
+  ignore(vf)
+}

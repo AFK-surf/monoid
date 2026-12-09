@@ -145,6 +145,7 @@ pub fn drive_params(station : String, root : String, path : String) -> collectio
 /// has come told as it comes (from the size its folder lists, before the first part); kept as `keep` (drive_keep) as
 /// its folder lists it (`listed`: its mtime, its size).
 pub fn drive_read_all(src : Source, station : String, root : String, path : String, limit : Int, keep : String, listed~ : Option[(Double, Double)], progress? : (sf::Got) -> Unit, done : (Result[Bytes, codec::Json]) -> Unit) -> Unit {
+  let want_progress = progress is Some(_)
   let progress = match progress { Some(v) => v, None => fn(_) { } }
 
   let parts : Array[Bytes] = []
@@ -154,7 +155,7 @@ pub fn drive_read_all(src : Source, station : String, root : String, path : Stri
     _ => ()
   }
   let path_ = path; let progress_ = progress; let root_ = root; let src_ = src; let station_ = station; ()
-  drive_read_all_next(done, got, keep, limit, listed, parts, path_, progress_, root_, src_, station_)
+  drive_read_all_next(done, got, keep, limit, listed, parts, path_, progress_, root_, src_, station_, want_progress)
 }
 
 ///|
@@ -260,17 +261,23 @@ fn drive_player_native(n : view::View, at : DriveAt, file : sf::ViewerFile, m : 
 pub fn reader_left(at : DriveAt) -> Unit {
   sf::reader_let_go(reader_key(at))
 }
-fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String) -> Unit {
+fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signals::Ref[Int], keep : String, limit : Int, listed : Option[(Double, Double)], parts : Array[Bytes], path : String, progress : (sf::Got) -> Unit, root : String, src : Source, station : String, want_progress : Bool) -> Unit {
   let left = if limit < 0 { drive_part } else { limit - got.v }
   let want = if left < drive_part { left } else { drive_part }
   let p = drive_params(station, root, path)
   p.set("offset", codec::Json::Number(got.v.to_double(), Option::None))
   p.set("length", codec::Json::Number(want.to_double(), Option::None))
-  match listed {
-    Some((mtime, size)) => drive_keep(p, keep, mtime, size)
-    Option::None => ()
+  if want_progress {
+    p.set("progress", codec::Json::True)
   }
-  (src.read_bytes)("drive.read", codec::Json::Object(p), fn(r) {
+  let listed_size = match listed {
+    Some((mtime, size)) => {
+      drive_keep(p, keep, mtime, size)
+      size
+    }
+    Option::None => 0.0
+  }
+  let on_chunk = fn(r : Result[(codec::Json, Bytes), codec::Json]) {
     match r {
       Ok((answer, bytes)) => {
         let total = match settings::field(Some(answer), "total") {
@@ -287,10 +294,26 @@ fn drive_read_all_next(done : (Result[Bytes, codec::Json]) -> Unit, got : signal
           }
           done(Ok(all.to_bytes()))
         } else {
-          drive_read_all_next(done, got, keep, limit, listed, parts, path, progress, root, src, station)
+          drive_read_all_next(done, got, keep, limit, listed, parts, path, progress, root, src, station, want_progress)
         }
       }
       Err(e) => done(Err(e))
     }
-  })
+  }
+  if want_progress {
+    (src.read_going)("drive.read", codec::Json::Object(p), fn(v) {
+      if listed_size > 0.0 {
+        match settings::field(Some(v), "loaded") {
+          Some(codec::Json::Number(n, _)) if n > 0.0 => {
+            let total_loaded = got.v.to_double() + n
+            let clamped = if total_loaded > listed_size { listed_size } else { total_loaded }
+            progress(sf::Got::{ loaded: clamped, total: listed_size })
+          }
+          _ => ()
+        }
+      }
+    }, on_chunk)
+  } else {
+    (src.read_bytes)("drive.read", codec::Json::Object(p), on_chunk)
+  }
 }

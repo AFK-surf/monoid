@@ -572,7 +572,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
         .alpha(.Is(0.0), loc="src/sfbase/viewer_tree.pion@stillfail")
         .image(.By(fn() {
           vw.bytes.get() |> ignore
-          if !vw.picture_failed() && vw.size_unknown(src) {
+          if !vw.picture_failed() && vw.error.get() is Option::None && vw.size_unknown(src) {
             Some((vw.picture(src), "", stage_max_px()))
           } else {
             Option::None
@@ -581,26 +581,6 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
         |> ignore
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
       |> ignore
-      // (its whole picture read and said not to decode: why, alone in the middle of the stage, 24 in from its sides, as
-      // stage_note_node has it; in the theme's muted ink, as the viewer's other words: a picture lies on the page's own
-      // canvas, Viewer::dark)
-      canvas.show(fn() { vw.picture_failed() }, fn(f) {
-        f.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-        f.box(fn(w) {
-          w
-          .words(.By(fn() { pv("android-chat.file.image.failed") }), loc="src/sfbase/viewer_tree.pion@stillfail")
-          .words_look(.By(fn() {
-            // (a size alone said, its line the theme's text_line times it, as Ctx::text has it)
-            let size = sf::theme().t.body
-            view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-          }), loc="src/sfbase/viewer_tree.pion@stillfail")
-          .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tree.pion@stillfail")
-          |> ignore
-        }, loc="src/sfbase/viewer_tree.pion@stillfail")
-        |> ignore
-        f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-      }, loc="src/sfbase/viewer_tree.pion@stillfail")
       // (over the picture while it marks, once where it is is known: the marks drawn and the numbered marks' pins, its
       // nodes; over them the words being written, a field of the tree's)
       canvas.show(fn() { vw.marks_shown() }, fn(h) {
@@ -617,6 +597,43 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     }, loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore
   }
+  // (a markable image whose read failed or could not be decoded: centered reason and, for read failures, a Retry button
+  // mounted above the canvas with pass-through backdrop so clicking Retry never triggers canvas tap-to-close/toggle while
+  // tapping blank canvas around it still works natively)
+  n.show(fn() { vw.markable() && (vw.picture_failed() || vw.error.get() is Some(_)) }, fn(f) {
+    f
+    .over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .alpha(.By(fn() {
+      vw.fade.said()
+      vw.words_share(vw.in_at(f.drawn_while(fn(at) { vw.fade.goes_at(at) })))
+    }), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .gap(.Is(14.0), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail")
+    |> ignore
+    f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    f.box(fn(w) {
+      w
+      .words(.By(fn() {
+        match vw.error.get() {
+          Some(e) => pv_fill("android-chat.file.loadFailed", [("error", e)])
+          Option::None => pv("android-chat.file.image.failed")
+        }
+      }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .words_look(.By(fn() {
+        let size = sf::theme().t.body
+        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .words_centered(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viewer_tree.pion@stillfail")
+    |> ignore
+    f.show(fn() { vw.error.get() is Some(_) }, fn(b) {
+      sf::button_node(b, fn() { sf::t("common.retry") }, fn() { vw.retry(src) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    }, loc="src/sfbase/viewer_tree.pion@stillfail")
+    f.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // beside the system's bars (an iPhone Duo's): what is up over the window said to them, its name, its tabs put away
   // (and, not marking, its actions in their bars in place of its own bar: vf_native's), at the moment what it says
   // changes; kept as said while it is the one open (Viewer::up_still), handed over as each frame ends
@@ -1160,7 +1177,7 @@ fn Viewer::picture_shown(self : Viewer, src : Source) -> Option[(String, String,
 /// draws it then, View::image): drawn by the window's tree, not a picture that could not be decoded (its words alone:
 /// Viewer::picture_failed).
 pub fn Viewer::picture_flat(self : Viewer) -> Bool {
-  self.in_tree && !self.picture_failed()
+  self.in_tree && !self.picture_failed() && self.error.get() is Option::None
 }
 
 ///|
@@ -2206,15 +2223,21 @@ fn viewer_note_node(note : view::View, src : Source, vw : Viewer, stage : () -> 
   note.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
   note.show(fn() { stage() == Facts }, fn(f) { viewer_facts_node(f, src, vw) }, loc="src/sfbase/viewer_tree.pion@stillfail")
   note.show(fn() { stage() == OuterStage::Coming }, fn(f) { viewer_coming_node(f, vw) }, loc="src/sfbase/viewer_tree.pion@stillfail")
-  note.show(fn() { stage() == OuterStage::Failed }, fn(w) {
-    w
-    .words(.By(fn() { pv_fill("android-chat.file.loadFailed", [("error", vw.error.get().unwrap_or(""))]) }), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .words_look(.By(fn() {
-      let size = sf::theme().t.body
-      view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-    }), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tree.pion@stillfail")
+  note.show(fn() { stage() == OuterStage::Failed }, fn(box) {
+    box.gap(.Is(14.0), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    box.box(fn(w) {
+      w
+      .words(.By(fn() { pv_fill("android-chat.file.loadFailed", [("error", vw.error.get().unwrap_or(""))]) }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .words_look(.By(fn() {
+        let size = sf::theme().t.body
+        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .words_centered(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail")
+      .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tree.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore
+    sf::button_node(box, fn() { sf::t("common.retry") }, fn() { vw.retry(src) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   note.box(fn(g) { g.grow(.Is(1.0), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
 }
@@ -2723,8 +2746,11 @@ fn Viewer::in_at(self : Viewer, t : Double) -> Double {
 /// `ground_first`): its ground whole by halfway, its words after it coming in and before it going out, so that no frame
 /// shows its words over the page's, both seen (words_over.mbt).
 fn Viewer::way_at(self : Viewer, p : Double) -> (Double, Double) {
-  // (a film flown by the window's tree too: its picture the flight's own, its ground as far as it has grown)
-  if self.markable() || (self.played() && self.tree_way.get()) {
+  // (a film flown by the window's tree too: its picture the flight's own, its ground as far as it has grown;
+  // a markable picture whose read or decode failed shows words on its stage and must fade its ground opaque
+  // first so error words never overlap the page underneath during open/close)
+  let image_words = self.markable() && (self.picture_failed() || self.error.get() is Some(_))
+  if (self.markable() && !image_words) || (self.played() && self.tree_way.get()) {
     (p, p)
   } else {
     let look = motion::trans(fade=0.0, ground_first=true).at(p, 1.0)

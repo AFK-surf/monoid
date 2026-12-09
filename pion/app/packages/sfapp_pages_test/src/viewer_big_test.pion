@@ -96,11 +96,11 @@ test "a picture too big to show, from a drive, 下载 pressed: the same viewer r
   sfapp::new_run()
   let base = sffixture::fixture("drive")
   let held : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
     if name == "drive.read" && settings::text(Some(params), "path").ends_with("全景.png") {
       held.push(done)
     } else {
-      (base.read_bytes)(name, params, done)
+      (base.read_going)(name, params, on_value, done)
     }
   } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, loc="src/sfapp_pages_test/viewer_big_test.mbt:97:11-97:88@stillfail")
@@ -138,11 +138,11 @@ test "a table too big to show, from a drive, 下载 pressed on it: its bar's 下
   sfapp::new_run()
   let base = sffixture::fixture("drive")
   let held : Array[(Result[(codec::Json, Bytes), codec::Json]) -> Unit] = []
-  let src : sfbase::Source = sfbase::Source::{ ..base, read_bytes: fn(name, params, done) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
     if name == "drive.read" && settings::text(Some(params), "path").ends_with("大表.csv") {
       held.push(done)
     } else {
-      (base.read_bytes)(name, params, done)
+      (base.read_going)(name, params, on_value, done)
     }
   } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=844.0, loc="src/sfapp_pages_test/viewer_big_test.mbt:142:11-142:89@stillfail")

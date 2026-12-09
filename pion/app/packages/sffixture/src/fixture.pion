@@ -2193,6 +2193,12 @@ pub fn failed_topics(base : sfbase::Source, failed : Array[String], why : String
     } else {
       (base.read_bytes)(name, params, done)
     }
+  }, read_going: fn(name, params, on_value, done) {
+    if name == "drive.read" && fail_read {
+      done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String(why))]))))
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
   } }
 }
 
@@ -3111,6 +3117,10 @@ pub fn fixture(mode : String) -> sfbase::Source {
             Err(e) => done(Err(e))
           }
         })
+        return
+      }
+      if name == "drive.read" {
+        read_bytes(name, params, done)
         return
       }
       fixture_fetch(name, params, done)
