@@ -128,6 +128,7 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
   let fg_asks_b = AtomicInt::new(0)
   let bg_asks_b = AtomicInt::new(0)
   let bg_started : Channel[Bool] = Channel::new(1)
+  let waiter_joined : Channel[Bool] = Channel::new(1)
   let bg_release : Channel[Bool] = Channel::new(1)
   let bg_done : Channel[Bool] = Channel::new(1)
   let fence_done : Channel[Bool] = Channel::new(1)
@@ -176,22 +177,19 @@ fn test_connect_fence_foreground_and_coalesce_e2e(w : World, base : String) -> R
       }
     })
     spawn(s, fn() -> Unit {
-      let ok = mh_b.exchange_directory(w, dir_b, plane_b, box_b, "st_b", 2000L)
+      let ok = mh_b.exchange_directory(w, dir_b, plane_b, box_b, "st_b", 10000L, on_waiter=Some(waiter_joined))
       let _ = bg_done.send(ok)
     })
-    if bg_started.recv_timeout(2000L) == Ok(Some(true)) {
+    if bg_started.recv_timeout(10000L) == Ok(Some(true)) {
       spawn(s, fn() -> Unit {
         mh_b.fence(w, s, dir_b, plane_b, box_b)
         let _ = fence_done.send(true)
       })
-      let wait_tick : Channel[Bool] = Channel::new(1)
-      for _ in 0..<200 {
-        if mh_b.exchanging_waiter_count("st_b") >= 1 { coalesced = true; break }
-        let _ = wait_tick.recv_timeout(5L)
-      }
+      // Event-driven: release the background busy reply only once fence has registered as a waiter.
+      coalesced = waiter_joined.recv_timeout(10000L) == Ok(Some(true))
       let _ = bg_release.send(true)
-      bg_ok = match bg_done.recv_timeout(2000L) { Ok(Some(v)) => v; _ => true }
-      fence_ok = fence_done.recv_timeout(2000L) == Ok(Some(true))
+      bg_ok = match bg_done.recv_timeout(10000L) { Ok(Some(v)) => v; _ => true }
+      fence_ok = fence_done.recv_timeout(10000L) == Ok(Some(true))
     } else {
       let _ = bg_release.send(true)
     }

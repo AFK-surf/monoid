@@ -216,20 +216,37 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
 // (`background=false`) coalesces onto an in-flight background exchange that fails (e.g. local background peer
 // transport busy), it does not inherit the background failure and immediately retries in the foreground while its
 // deadline budget remains.
-pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true) -> Bool {
+pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true, on_waiter : Option[Channel[Bool]] = None) -> Bool {
   let deadline = clock_now_ms(w) + ms
   while true {
     let m = self.exchanging.lock()
+    let mut notify_waiter : Option[Channel[Bool]] = None
     let waiting = match m.get(peer) {
       Some(ws) => {
         let ch : Channel[Int] = Channel::new(1)
         ws.push(ch)
         m.set(peer,ws)
+        let wm = self.exchanging_waiter.lock()
+        notify_waiter = wm.get(peer)
+        if notify_waiter.is_some() { let _ = wm.remove(peer) }
+        self.exchanging_waiter.unlock()
         Some(ch)
       }
-      None => { m.set(peer,[]); None }
+      None => {
+        m.set(peer,[])
+        match on_waiter {
+          Some(wch) => {
+            let wm = self.exchanging_waiter.lock()
+            wm.set(peer,wch)
+            self.exchanging_waiter.unlock()
+          }
+          None => ()
+        }
+        None
+      }
     }
     self.exchanging.unlock()
+    match notify_waiter { Some(wch) => { let _ = wch.send(true) }; None => () }
     // (one under way waited for no longer than one page of it: not had whole, and asked again)
     match waiting {
       Some(ch) => {
@@ -258,6 +275,9 @@ pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : Strin
     let m = self.exchanging.lock()
     let told = m.get(peer).unwrap_or([])
     let _ = m.remove(peer)
+    let wm = self.exchanging_waiter.lock()
+    let _ = wm.remove(peer)
+    self.exchanging_waiter.unlock()
     self.exchanging.unlock()
     for ch in told { let _ = ch.send(code) }
     return whole
