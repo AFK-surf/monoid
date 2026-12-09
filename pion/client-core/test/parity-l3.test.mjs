@@ -1264,6 +1264,12 @@ function overviewCases(now, rng, n) {
       ...(rng.next() < 0.5 ? { credits: rng.pick([{ balance: "62500.0000000000" }, { balance: "12 CU" }, { unlimited: true }, { overage: true }, { hasCredits: false }, {}]) } : {}),
       ...(rng.next() < 0.5 ? { resetCount: rng.int(0, 3), resetExpiries: [now + 86_400_000 * 3, now - 5, now + 3_600_000 * 7 + 60_000 * 5, 1.5] } : {}),
       ...(rng.next() < 0.3 ? { resets: [{ kind: rng.pick(["session", "weekly", "full", "model", "credit", "odd"]), model: rng.pick([undefined, "Opus"]), left: rng.int(0, 3), usable: rng.next() < 0.5, id: "r1", expiries: [now + 90_000_000] }, "x"] } : {}),
+      // (a Colab account's machines: each GPU and TPU spelling, none, more memory, its rate or none, its pool's start
+      // before the quota was read (under a minute, minutes, hours), after it, none, and junk)
+      ...(rng.next() < 0.3 ? { machines: [
+        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.7 ? { rateHourly: rng.pick([12.35, 7.5, 1 / 3, 0, -1, 1e-7, 123456.789, "12"]) } : {}), ...(rng.next() < 0.6 ? { pool: rng.pick([{ startedAt: now - 60_000 - 20_000 }, { startedAt: now - 60_000 - 45 * 60_000 }, { startedAt: now - 60_000 - 125 * 60_000 }, { startedAt: now - 60_000 - 7_777_777 }, { startedAt: now }, { startedAt: "x" }, {}, null, []]) } : {}) },
+        { gpu: "L4" }, "x", null,
+      ] } : {}),
     },
   ]);
   const mutateProfile = (p) => {

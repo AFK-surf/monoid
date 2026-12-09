@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -14,6 +14,9 @@ import {
   colabAuthorizeUrl,
   colabCallbackCode,
   colabCodeOf,
+  colabMachineRate,
+  colabMachines,
+  colabPoolVms,
   ensureColabToken,
   exchangeColabCode,
   fetchCcuInfo,
@@ -43,6 +46,8 @@ type MockState = {
   ccuResponses: Array<{ status: number; body: string }>;
   tokenCalls: Array<Record<string, string>>;
   ccuCalls: Array<{ auth: string | undefined; agent: string | undefined }>;
+  assignmentsResponse: { status: number; body: string };
+  assignmentsCalls: Array<{ auth: string | undefined; agent: string | undefined; authuser: string | null }>;
 };
 
 async function startMockColabServer(state: MockState): Promise<{ urls: ColabUrls; close: () => Promise<void> }> {
@@ -80,6 +85,16 @@ async function startMockColabServer(state: MockState): Promise<{ urls: ColabUrls
       const next = state.ccuResponses.length > 1 ? state.ccuResponses.shift()! : state.ccuResponses[0]!;
       res.writeHead(next.status, { "content-type": "application/json" });
       res.end(next.body);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/tun/m/assignments") {
+      state.assignmentsCalls.push({
+        auth: req.headers.authorization,
+        agent: typeof req.headers["x-colab-client-agent"] === "string" ? req.headers["x-colab-client-agent"] : undefined,
+        authuser: url.searchParams.get("authuser"),
+      });
+      res.writeHead(state.assignmentsResponse.status, { "content-type": "application/json" });
+      res.end(state.assignmentsResponse.body);
       return;
     }
     res.writeHead(404);
@@ -129,8 +144,22 @@ function defaultMockState(): MockState {
     ],
     tokenCalls: [],
     ccuCalls: [],
+    assignmentsResponse: { status: 404, body: "not found" },
+    assignmentsCalls: [],
   };
 }
+
+const PROXY_TOKEN = "proxy-token-never-kept";
+const ccuBody = (assignmentsCount: number, consumptionRateHourly: number | null = assignmentsCount * 1.76) =>
+  `${COLAB_XSSI_PREFIX}${JSON.stringify({ currentBalance: 12.5, ...(consumptionRateHourly !== null ? { consumptionRateHourly } : {}), assignmentsCount })}`;
+const listBody = (...assignments: unknown[]) => `${COLAB_XSSI_PREFIX}${JSON.stringify({ assignments })}`;
+const assignment = (endpoint: string, accelerator: string, machineShape: number) => ({
+  endpoint,
+  variant: 1,
+  machineShape,
+  accelerator,
+  runtimeProxyInfo: { token: PROXY_TOKEN, tokenExpiresInSeconds: 3600, url: "https://proxy.example.com/" },
+});
 
 describe("Google Colab service profile adapter", () => {
   test("PKCE authorize URL, code extraction, and station-browser callback capture", () => {
@@ -253,6 +282,169 @@ describe("Google Colab service profile adapter", () => {
     } finally {
       await mock.close();
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("quota lists the account's machines, matched to this station's pool, never its proxy token", async () => {
+    const data = await mkdtemp(join(tmpdir(), "stillfail-colab-machines-"));
+    const home = join(data, "homes", "colab-1");
+    const state = defaultMockState();
+    const mock = await startMockColabServer(state);
+    try {
+      await mkdir(home, { recursive: true });
+      await writeColabAuth(home, {
+        token: "ya29.live-token",
+        refresh_token: "1//refresh-token",
+        token_uri: mock.urls.tokenUri,
+        client_id: "client",
+        client_secret: "secret",
+        scopes: [...COLAB_SCOPES],
+        expiry: null,
+        email: "lin@example.com",
+      });
+      // The pool (colab-sandbox.mjs): t4-0a1b2c3d and l4-0e0f1011 this profile's, g4-22334455 another profile's,
+      // c-55667788 this profile's with no start time; the CLI's records name each VM's endpoint.
+      const pool = join(data, "colab");
+      await mkdir(join(pool, "vms"), { recursive: true });
+      await writeFile(join(pool, "state.json"), JSON.stringify({
+        vms: {
+          "t4-0a1b2c3d": { account: "colab-1", gpu: "T4", state: "ready", holder: 4242, chat: "s-train", used: 1, started: 1_700_000_000_000 },
+          "l4-0e0f1011": { account: "colab-1", gpu: "L4", state: "ready", holder: null, chat: "s-eval", used: 1, started: 1_700_000_300_000 },
+          "g4-22334455": { account: "colab-2", gpu: "G4", state: "ready", holder: null, chat: "s-other", used: 1, started: 1_700_000_000_000 },
+          "c-55667788": { account: "colab-1", gpu: "T4", state: "ready", holder: null, chat: "s-cpu", used: 1 },
+          "../escape": { account: "colab-1", gpu: "T4", state: "ready", holder: 4242, started: 1_700_000_000_000 },
+        },
+        queue: [],
+        refused: {},
+      }));
+      const record = (vm: string, endpoint: string) => JSON.stringify({ [vm]: { name: vm, token: PROXY_TOKEN, url: "https://proxy.example.com/", endpoint } });
+      await writeFile(join(pool, "vms", "t4-0a1b2c3d.json"), record("t4-0a1b2c3d", "gpu-t4-s-aaaa"));
+      await writeFile(join(pool, "vms", "l4-0e0f1011.json"), record("l4-0e0f1011", "gpu-l4-s-bbbb"));
+      await writeFile(join(pool, "vms", "g4-22334455.json"), record("g4-22334455", "gpu-g4-s-cccc"));
+      await writeFile(join(pool, "vms", "c-55667788.json"), record("c-55667788", "cpu-s-dddd"));
+
+      const adapter = makeColabServiceAdapter(mock.urls);
+      const profile = hubConfig({ profiles: [{ id: "colab-1", home, access: { kind: "service", service: COLAB_SERVICE_ID } }] }, data).profiles[0]!;
+
+      // Read: each listed machine, the pool's own matched by endpoint (another profile's VM is not this one's, one with
+      // no start time is matched to nothing); of mixed kinds, so none has a rate.
+      state.ccuResponses = [{ status: 200, body: ccuBody(4) }];
+      state.assignmentsResponse = {
+        status: 200,
+        body: `${COLAB_XSSI_PREFIX}${JSON.stringify({
+          assignments: [
+            assignment("gpu-t4-s-aaaa", "T4", 0),
+            assignment("gpu-l4-s-bbbb", "L4", 1),
+            assignment("gpu-g4-s-cccc", "G4", 0),
+            assignment("cpu-s-dddd", "NONE", 1),
+          ],
+        })}`,
+      };
+      const q = await adapter.quota(profile, { env: {}, lang: "zh", data });
+      assert.equal(q.state, "ok");
+      assert.equal(q.detail, "4 台运行中 · 7.04 CU/h");
+      assert.deepEqual(q.credits, { hasCredits: true, unlimited: false, balance: "12.50 CU" });
+      assert.deepEqual(q.machines, [
+        { id: "gpu-t4-s-aaaa", gpu: "T4", highRam: false, pool: { startedAt: 1_700_000_000_000 } },
+        { id: "gpu-l4-s-bbbb", gpu: "L4", highRam: true, pool: { startedAt: 1_700_000_300_000 } },
+        { id: "gpu-g4-s-cccc", gpu: "G4", highRam: false },
+        { id: "cpu-s-dddd", gpu: null, highRam: true },
+      ]);
+      assert.equal(JSON.stringify(q).includes(PROXY_TOKEN), false);
+      assert.equal(JSON.stringify(q).includes("busy"), false);
+      assert.deepEqual(state.assignmentsCalls.at(-1), { auth: "Bearer ya29.live-token", agent: "colab-cli", authuser: "0" });
+
+      // Without the station's data directory the list is still sent, matched to nothing.
+      const bare = await adapter.quota(profile, { env: {}, lang: "en" });
+      assert.deepEqual(bare.machines?.map((m) => m.pool), [undefined, undefined, undefined, undefined]);
+
+      // A list that fails (non-2xx, bad JSON, no array) leaves the quota ok as before, without machines.
+      for (const failed of [{ status: 500, body: "oops" }, { status: 200, body: `${COLAB_XSSI_PREFIX}{not json` }, { status: 200, body: "{}" }]) {
+        state.assignmentsResponse = failed;
+        const kept = await adapter.quota(profile, { env: {}, lang: "zh", data });
+        assert.equal(kept.state, "ok");
+        assert.equal(kept.detail, "4 台运行中 · 7.04 CU/h");
+        assert.deepEqual(kept.credits, { hasCredits: true, unlimited: false, balance: "12.50 CU" });
+        assert.equal("machines" in kept, false);
+      }
+
+      // Colab says it runs none: its list is not asked for.
+      const asked = state.assignmentsCalls.length;
+      state.ccuResponses = [{ status: 200, body: ccuBody(0) }];
+      state.assignmentsResponse = { status: 200, body: JSON.stringify({ assignments: [assignment("gpu-t4-s-aaaa", "T4", 0)] }) };
+      const idle = await adapter.quota(profile, { env: {}, lang: "zh", data });
+      assert.equal(idle.state, "ok");
+      assert.equal(idle.detail, null);
+      assert.equal("machines" in idle, false);
+      assert.equal(state.assignmentsCalls.length, asked);
+
+      // Machines all of one kind, and every one the total counts: each takes its share, in hundredths.
+      state.ccuResponses = [{ status: 200, body: ccuBody(1, 1.76) }];
+      state.assignmentsResponse = { status: 200, body: listBody(assignment("gpu-t4-s-aaaa", "T4", 0)) };
+      assert.deepEqual((await adapter.quota(profile, { env: {}, lang: "zh", data })).machines, [
+        { id: "gpu-t4-s-aaaa", gpu: "T4", highRam: false, rateHourly: 1.76, pool: { startedAt: 1_700_000_000_000 } },
+      ]);
+      const threeT4 = listBody(assignment("gpu-t4-s-aaaa", "T4", 0), assignment("gpu-t4-s-x2", "T4", 0), assignment("gpu-t4-s-x3", "T4", 0));
+      state.ccuResponses = [{ status: 200, body: ccuBody(3, 5.29) }];
+      state.assignmentsResponse = { status: 200, body: threeT4 };
+      const three = await adapter.quota(profile, { env: {}, lang: "zh", data });
+      assert.deepEqual(three.machines?.map((m) => m.rateHourly), [1.76, 1.76, 1.76]);
+      assert.equal(three.detail, "3 台运行中 · 5.29 CU/h");
+      // The total counts machines the list does not hold (or the other way round): no share is told.
+      state.ccuResponses = [{ status: 200, body: ccuBody(4, 7.04) }];
+      assert.deepEqual((await adapter.quota(profile, { env: {}, lang: "zh", data })).machines?.map((m) => m.rateHourly), [undefined, undefined, undefined]);
+      // No total, or none above zero: none either.
+      for (const total of [0, null]) {
+        state.ccuResponses = [{ status: 200, body: ccuBody(3, total) }];
+        assert.deepEqual((await adapter.quota(profile, { env: {}, lang: "zh", data })).machines?.map((m) => m.rateHourly), [undefined, undefined, undefined]);
+      }
+
+      // At most 32 machines.
+      state.ccuResponses = [{ status: 200, body: ccuBody(40) }];
+      state.assignmentsResponse = { status: 200, body: JSON.stringify({ assignments: Array.from({ length: 40 }, (_, i) => assignment(`gpu-t4-s-${i}`, "T4", 0)) }) };
+      assert.equal((await adapter.quota(profile, { env: {}, lang: "zh", data })).machines?.length, 32);
+    } finally {
+      await mock.close();
+      await rm(data, { recursive: true, force: true });
+    }
+  });
+
+  test("the pool's VMs are read by account, unreadable records skipped", async () => {
+    const pool = await mkdtemp(join(tmpdir(), "stillfail-colab-pool-"));
+    try {
+      assert.equal((await colabPoolVms(pool, "colab-1")).size, 0);
+      await mkdir(join(pool, "vms"));
+      await writeFile(join(pool, "state.json"), JSON.stringify({
+        vms: {
+          "t4-01": { account: "colab-1", started: 1_700_000_000_000 },
+          "t4-02": { account: "colab-1", started: 1_700_000_060_000 },
+          "t4-03": { account: "colab-1", started: 1_700_000_000_000 },
+          "t4-04": { account: "colab-1", started: "soon" },
+          "t4-05": { account: "colab-1", started: 0 },
+        },
+      }));
+      await writeFile(join(pool, "vms", "t4-01.json"), JSON.stringify({ "t4-01": { endpoint: "gpu-t4-s-1" } }));
+      await writeFile(join(pool, "vms", "t4-02.json"), JSON.stringify({ "t4-02": { endpoint: "gpu-t4-s-2" } }));
+      await writeFile(join(pool, "vms", "t4-03.json"), "{broken");
+      await writeFile(join(pool, "vms", "t4-04.json"), JSON.stringify({ "t4-04": { endpoint: "gpu-t4-s-4" } }));
+      await writeFile(join(pool, "vms", "t4-05.json"), JSON.stringify({ "t4-05": { endpoint: "gpu-t4-s-5" } }));
+      const vms = await colabPoolVms(pool, "colab-1");
+      assert.deepEqual([...vms.entries()], [["gpu-t4-s-1", 1_700_000_000_000], ["gpu-t4-s-2", 1_700_000_060_000]]);
+      assert.equal((await colabPoolVms(pool, "colab-2")).size, 0);
+      await writeFile(join(pool, "state.json"), "not json");
+      assert.equal((await colabPoolVms(pool, "colab-1")).size, 0);
+      assert.deepEqual(colabMachines([{ endpoint: "tpu-s-1", accelerator: "V6E1", machineShape: 0 }], new Map()), [{ id: "tpu-s-1", gpu: "V6E1", highRam: false }]);
+      // A share is told only of one kind (GPU and high RAM alike; no accelerator, "" or NONE, is one kind).
+      const vm = (accelerator: string, machineShape: number) => ({ endpoint: "e", accelerator, machineShape });
+      assert.equal(colabMachineRate([vm("L4", 1), vm("L4", 1)], 2, 9.5), 4.75);
+      assert.equal(colabMachineRate([vm("NONE", 0), vm("", 0)], 2, 0.16), 0.08);
+      assert.equal(JSON.stringify(colabMachineRate([vm("T4", 0)], 1, 3)), "3");
+      assert.equal(JSON.stringify(colabMachineRate([vm("T4", 0)], 1, 1.5)), "1.5");
+      assert.equal(colabMachineRate([vm("T4", 0), vm("T4", 1)], 2, 3.52), undefined);
+      assert.equal(colabMachineRate([], 0, 1), undefined);
+      assert.equal(colabMachineRate([vm("T4", 0)], 1, Number.NaN), undefined);
+    } finally {
+      await rm(pool, { recursive: true, force: true });
     }
   });
 

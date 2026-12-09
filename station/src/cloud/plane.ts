@@ -54,6 +54,18 @@ export type PlaneParts = {
   traceResource?: [string, string][];
 };
 
+const MIN_RETRY_AFTER_MS = 1_000;
+const MAX_RETRY_AFTER_MS = 120_000;
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const trimmed = header.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const secs = Number(trimmed);
+  if (!Number.isFinite(secs)) return undefined;
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, secs * 1_000));
+}
+
 export function makeControlPlane({ state, changes, key, up, provider, traceResource = [] }: PlaneParts): ControlPlaneShape {
   const spec = () => specOf(provider ?? state.provider());
   const listeners: [CloudSaid["type"], (said: CloudSaid) => void][] = [];
@@ -81,7 +93,13 @@ export function makeControlPlane({ state, changes, key, up, provider, traceResou
         const headers = { "content-type": "application/json", ...signedHeaders(plane.telemetry.prefixes, s.station, ts, (prefix) => key.sign(`${prefix}-station-telemetry-v1:${targetOrigin}:${s.station}:${ts}:${digest}`)) };
         const response = await (plane.provider === "stillfail" ? state.request : fetch)(`${targetOrigin}${to}`, { method: "POST", headers, body, signal: AbortSignal.timeout(30_000) });
         await response.body?.cancel();
-        if (!response.ok) throw Object.assign(new Error(`${plane.name} answered ${response.status}`), { status: response.status });
+        if (!response.ok) {
+          const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+          throw Object.assign(new Error(`${plane.name} answered ${response.status}`), {
+            status: response.status,
+            ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+          });
+        }
       },
       catch: (e) => e as Error,
     });

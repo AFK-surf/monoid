@@ -353,17 +353,12 @@ fn context_items() -> Array[Option[sf::MenuItem]] {
     return items
   }
   let link = context.link
-  // (a page of the open web: in the app's browser as a tap opens it and in the system's apart, where the app has one;
+  // (a page of the open web: in the system's browser by default and in the app's apart, where the app has one;
   // one of the clouds' own sites, or with no browser of the app's, the system's alone; a link refused, none)
   match sfbase::web_link(link) {
     sfbase::WebLink::Inside(_) if sfbase::web_browser_here() => {
-      if sfbase::web_open_in_system_default() {
-        item("web-pages.webPage.openInSystem", "external", fn() { sfbase::open_in_system(link) }, false)
-        item("web-pages.webPage.openInApp", "web", fn() { sfbase::open_link_in_app(link) }, false)
-      } else {
-        item("web-pages.webPage.open", "web", fn() { sfbase::open_link(link) }, false)
-        item("web-pages.webPage.openInSystem", "external", fn() { sfbase::open_in_system(link) }, false)
-      }
+      item("web-pages.webPage.openInSystem", "external", fn() { sfbase::open_in_system(link) }, false)
+      item("web-pages.webPage.openInApp", "web", fn() { sfbase::open_link_in_app(link) }, false)
     }
     _ if sfbase::web_link_is_page(link) => item("desktop.contextMenu.openLink", "external", fn() { sfbase::open_in_system(link) }, false)
     _ => ()

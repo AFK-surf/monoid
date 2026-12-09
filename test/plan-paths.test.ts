@@ -39,10 +39,22 @@ test("the core's end to end runs run on a branch", () => {
 });
 
 test("the station host's Windows tests alone run them on Windows, releasing no station", () => {
-  for (const f of ["pion/station-host/tests/windows_lifecycle.mjs", "pion/station-host/host_upkeep/native/command_win_test.c", "pion/station-host/host_runtime/native/tree_win_test.c", "pion/station-host/host_main/native/identity_win_test.c"]) {
+  for (const f of [
+    "station/test/runner-windows.test.ts",
+    "station/test/terminals.test.ts",
+    "station/test/job-cli.test.ts",
+    "station/test/windows-handoff.test.ts",
+    "station/test/remote-windows-paths.test.ts",
+    "station/test/ui-live.test.ts",
+    "pion/station-host/tests/windows_lifecycle.mjs",
+    "pion/station-host/host_upkeep/native/command_win_test.c",
+    "pion/station-host/host_runtime/native/tree_win_test.c",
+    "pion/station-host/host_main/native/identity_win_test.c",
+  ]) {
     const p = plan(f);
     assert.equal(p.station_windows_test, "true", f);
     assert.equal(p.station, "false", f);
   }
   assert.equal(plan("pion/station-host/tests/lifecycle.mjs").station_windows_test, "false");
+  assert.equal(plan("station/test/runner.test.ts").station_windows_test, "false");
 });

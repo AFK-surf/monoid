@@ -125,6 +125,7 @@ impl Scopes {
         let binding = Binding::sign(root, scope, policy, 1, false);
         let own = neighbor_secret(root, scope, policy);
         let on_relays = RelayMap::from_iter(relays.iter().map(|relay| scope_relay(relay, root, own.public(), token.as_deref())));
+        // pq-exempt: wasm32-unknown-unknown cannot build aws-lc-rs; Web end-to-end iroh QUIC remains classical X25519 until an audited WASM PQ rustls provider exists
         let endpoint = Endpoint::builder(Minimal).secret_key(own)
             .alpns(vec![ALPN.to_vec()])
             .relay_allowlist(relays.clone())

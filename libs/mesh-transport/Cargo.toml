@@ -7,14 +7,14 @@ publish = false
 
 [features]
 default = ["native"]
-native = ["dep:reqwest", "dep:rustls", "dep:webpki-roots", "dep:noq", "tokio/rt-multi-thread", "tokio/time", "tokio/signal", "tokio/process", "iroh/default"]
+native = ["dep:reqwest", "dep:rustls", "dep:webpki-roots", "dep:noq", "tokio/rt-multi-thread", "tokio/time", "tokio/signal", "tokio/process", "iroh/metrics", "iroh/fast-apple-datapath", "iroh/portmapper", "iroh/tls-aws-lc-rs"]
 
 [dependencies]
 n0-future = "0.3"
 
 bytes = "1"
 reqwest = { version = "0.13", optional = true, default-features = false, features = ["rustls-no-provider", "json", "stream"] }
-rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 webpki-roots = { version = "1", optional = true }
 serde_json = "1"
 blake3 = "1"

@@ -1,5 +1,6 @@
 import "base64"
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
@@ -25,7 +26,7 @@ fn read_station(w : World, stop : host_runtime::CancelToken, data : String, app 
       Ok(feed) => {
         feed_text = Some(base_codec::json_stringify(feed))
         if wants_included {
-          match station_cli::verify_feed(feed, src.trusted) {
+          match station_cli::verify_feed(feed, src.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
             Ok(r) => match r.included { Some(inc) => included = read_included(w, stop, src, inc); None => () }
             Err(_) => ()
           }

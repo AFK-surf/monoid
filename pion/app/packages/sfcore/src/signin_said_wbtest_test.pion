@@ -67,3 +67,60 @@ test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logg
   ended(Ok("lin@example.com"))
   core::serve_end()
 }
+
+///|
+test "p4c2: sfcore::start wires core::on_stopped to invalidate queued core channel messages without dropping other channels" {
+  let prev_stopped = core::on_stopped.v
+  let sent : Array[String] = []
+  let other_seen : Array[String] = []
+  let t = ui::Tester::new(
+    fn(_c) { },
+    w=390.0,
+    h=844.0,
+    platform=2,
+    begun=fn() {
+      ignore(start())
+      ui::on_message("other_ch", fn(json, _) { other_seen.push(json) })
+    },
+    loc="src/sfcore/signin_said_wbtest_test.pion:p4c2-stop@stillfail",
+  )
+  let _ = core::serve(fn(json) { sent.push(json) })
+  let sub = core::subscribe("p4c2_stop_topic")
+  guard sent.length() > 0 else { panic("expected subscribe message sent") }
+  // Extract assigned subscription id from the outgoing JSON (`{"sub":<id>,...}`).
+  guard codec::parse_json(sent[sent.length() - 1]) is Ok(codec::Json::Object(req)) else {
+    panic("expected subscribe JSON object")
+  }
+  let sub_id = match collections::ordered_map_get_mapkey(req, "id") {
+    Some(codec::Json::Number(n, _)) => n.to_int()
+    _ => panic("expected numeric sub id")
+  }
+  // Queue pre-stop messages on both "core" and an unrelated channel, then fire core::on_stopped.
+  t.post("core", "{\"id\":\{sub_id},\"value\":\"stale-1\"}")
+  t.post("other_ch", "keep-1")
+  t.post("core", "{\"id\":\{sub_id},\"value\":\"stale-2\"}")
+  t.post("other_ch", "keep-2")
+  match core::on_stopped.v {
+    Some(f) => f()
+    Option::None => panic("expected sfcore::start() to register core::on_stopped")
+  }
+  t.frame()
+  let after_stop = core::subscribe("p4c2_stop_topic")
+  if after_stop.version != 0 {
+    panic("pre-stop core messages must be invalidated, got version=\{after_stop.version}")
+  }
+  if !(other_seen == ["keep-1", "keep-2"]) {
+    panic("unrelated channel must keep strict FIFO delivery, got: " + other_seen.join(","))
+  }
+  // Post-stop messages on "core" deliver normally in the new epoch.
+  t.post("core", "{\"id\":\{sub_id},\"value\":\"fresh\"}")
+  t.frame()
+  let after_fresh = core::subscribe("p4c2_stop_topic")
+  if after_fresh.version != 1 {
+    panic("post-stop core message must deliver in new epoch, got version=\{after_fresh.version}")
+  }
+  ignore(sub)
+  core::serve_end()
+  core::on_stopped.v = prev_stopped
+  t.dispose()
+}

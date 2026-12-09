@@ -1,7 +1,9 @@
 //! Native mesh scopes outlive the Node process that configures the front.
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
-use iroh::{Watcher, Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, endpoint::presets::Minimal};
+use iroh::{Watcher, Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey};
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 use mesh_transport::{
     announcement::bounded_address,
     hub::Hub,
@@ -417,7 +419,7 @@ impl Scopes {
         Self::hit_hook(&self.test_bind_hook).await;
         let endpoint = tokio::time::timeout(
             SCOPE_BIND_TIMEOUT,
-            Endpoint::builder(Minimal)
+            mesh_transport::pq_endpoint_builder()
                 .relay_mode(relay_mode)
                 .secret_key(own)
                 .alpns(vec![ALPN.to_vec()])
@@ -535,7 +537,7 @@ impl Scopes {
             let (relay_mode, mut token_used) = self.relay_mode_with_token(root.secret_key(), root.secret_key(), &relays);
             let ep = tokio::time::timeout(
                 SCOPE_BIND_TIMEOUT,
-                Endpoint::builder(Minimal)
+                mesh_transport::pq_endpoint_builder()
                     .secret_key(root.secret_key().clone())
                     .relay_allowlist(relays.clone())
                     .relay_mode(relay_mode)

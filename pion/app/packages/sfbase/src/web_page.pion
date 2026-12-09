@@ -1214,23 +1214,12 @@ pub fn web_page_held_at(url : String, owner? : String) -> Option[WebPageAt] {
 }
 
 ///|
-/// Whether web links tapped in messages open in the system's browser by default on this device (prefs `openLinks`:
-/// `"system"`, else the app's own browser where supported).
-pub fn web_open_in_system_default() -> Bool {
-  let prefs = match link_src.v {
-    Some(src) => src.topic("prefs", collections::ordered_map_new()).get().value
-    Option::None => Option::None
-  }
-  settings::pref_from(prefs, "openLinks") == "system"
-}
-
-///|
 /// A link tapped (a message's) that is not one of still.fail's, `tap` the account of the workspace it was tapped in and
 /// its sign-in as it was tapped (web_tap_now; None: not known, still read or revoked): opened nowhere where that
 /// sign-in ended since it was tapped (signed out, switched from: neither here nor by the system, as the person left
-/// it); else an http(s) one in the system's browser when `openLinks` is `"system"` (unless `in_app` is true), or in
-/// the app's browser where this host has one and its account is known, else the system's; one of a scheme that runs or
-/// reads something here opened nowhere, said so.
+/// it); else an http(s) one in the system's browser by default, or in the app's browser when `in_app` is true and this
+/// host has one and its account is known (falling back to the system's); one of a scheme that runs or reads something
+/// here opened nowhere, said so.
 pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Unit {
   let in_app = match in_app {
     Some(v) => v
@@ -1240,12 +1229,11 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
     Some(t) => if !web_owner_holds(t.owner, t.epoch) { return }
     Option::None => ()
   }
-  // (the device's prefs not come yet: where it opens is theirs to say, opened as they come, web_prefs_came; going into
-  // the app's browser, its account's store's name settled first, web_names_settled: one for the system's never asks it)
+  // (explicitly opening in the app's browser before the device's prefs came or its account's store's name settled:
+  // wait and open once settled; opening in the system's browser never needs either)
   match tap {
-    Some(t) if link_src.v is Some(_) && web_link(href) is WebLink::Inside(_) => {
-      let system = web_prefs_now() is Some(_) && ((!in_app && web_open_in_system_default()) || !web_browser_here())
-      if web_prefs_now() is Option::None || (!system && !web_partition_known(t.owner)) {
+    Some(t) if in_app && link_src.v is Some(_) && web_browser_here() && web_link(href) is WebLink::Inside(_) => {
+      if web_prefs_now() is Option::None || !web_partition_known(t.owner) {
         web_links_waiting.push((href, tap, in_app))
         return
       }
@@ -1254,7 +1242,7 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
   }
   match (web_link(href), tap) {
     (WebLink::Inside(url), Some(t)) =>
-    if !in_app && web_open_in_system_default() {
+    if !in_app {
       open_in_system(url)
     } else if !open_web_page(url, t.owner, epoch=t.epoch) {
       open_in_system(url)
@@ -1266,7 +1254,7 @@ pub fn open_web_link(href : String, tap : Option[WebTap], in_app? : Bool) -> Uni
 }
 
 ///|
-/// Links tapped before the device's prefs came (open_web_link's), in order, opened as they come.
+/// Built-in browser opens (`open_web_link` with `in_app=true`) requested before the device's prefs came, in order, opened as they come.
 // kept across runs: put back by web_pages_reset
 let web_links_waiting : Array[(String, Option[WebTap], Bool)] = []
 
