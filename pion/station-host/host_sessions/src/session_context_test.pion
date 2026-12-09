@@ -213,4 +213,8 @@ test "a turn's wait written or left is told as its session's change, other state
   debug_assert(!written("need_human"), "nothing more once out of its wait")
   debug_assert(written("waiting"), "a wait written again")
   debug_assert(written("need_human"), "waiting, then need_human")
+  debug_assert(written("waiting"), "a wait written once more")
+  debug_assert(!written(""), "a post saying no state tells nothing")
+  debug_assert(owner.waited.get(key) == Some("t-wait"), "and keeps the wait")
+  debug_assert(written("all_done"), "waiting, a post, then all_done")
 }

@@ -37,9 +37,12 @@ fn apply_state_write_post_commit(
   }
   // (a wait said or left is told as its session's change, as store.ts `declareTurn` tells it: what clients offer goes
   // by it, and any other state is told as the turn ends)
-  let left = match owner.waited.get(key) { Some(t) => t == turn_id; None => false }
-  if kind == "waiting" { owner.waited.set(key, turn_id) } else { let _ = owner.waited.remove(key) }
-  if kind == "waiting" || left { told_session(owner, key) }
+  // A post saying no state (`kind` "") leaves `turns.declared` as it was, and the wait kept with it.
+  if kind != "" {
+    let left = match owner.waited.get(key) { Some(t) => t == turn_id; None => false }
+    if kind == "waiting" { owner.waited.set(key, turn_id) } else { let _ = owner.waited.remove(key) }
+    if kind == "waiting" || left { told_session(owner, key) }
+  }
   if kind == "waiting" {
     match owner.active.get(key) {
       Some(run) => {
