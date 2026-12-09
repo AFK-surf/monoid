@@ -1059,8 +1059,9 @@ test "person recovery succession advances chosen() across A->B->C, chainPaths, a
 
 test "choose_person_log tie-breaks matching roots deterministically independent of chain, vault, or box order" {
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
-  let members : Map[String, String] = { "alice": "alice@x.com" }
-  let roles : Map[String, String] = {}
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "alice@x.com")
+  let roles : Map[String, String] = Map::new()
 
   // 1. Two roots sharing the same vault signer: active root with later non-removal entry beats stale root
   //    even if stale root has a later device.remove entry, regardless of chain order.
