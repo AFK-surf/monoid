@@ -66,6 +66,8 @@ fn chaos_slot_mount_again(core : ClientCore, db : sql::Sql, rt : effect::Runtime
 }
 
 fn chaos_slot_run(seed : Int) -> Option[String] {
+  // (the held POSTs answered already, by index)
+  let done : Map[Int, Bool] = Map::new()
   let rt = effect::Runtime::new_seeded(seed)
   let st = chaos_new(rt, seed * 31 + 5)
   st.ws = "ws"
@@ -104,16 +106,16 @@ fn chaos_slot_run(seed : Int) -> Option[String] {
     // pick any unanswered POST (each is answered at most once)
     let pending : Array[Int] = []
     for i in 0..<held.posts.length() {
-      if !CHAOS_SLOT_DONE.contains(seed * 1000 + i) { pending.push(i) }
+      if done.get(i).is_none() { pending.push(i) }
     }
     if pending.length() == 0 { break }
     let i = pending[rng.below(pending.length())]
-    CHAOS_SLOT_DONE.push(seed * 1000 + i)
+    done.set(i, true)
     chaos_slot_answer(st, held, i, rng.below(4) != 0)
     chaos_pages_pump(core, rt, 50 + rng.below(300))
     // a message's POST in flight while one sent before it is not yet the station's: the FIFO single flight broken
     for j in before_switch..<held.posts.length() {
-      if !CHAOS_SLOT_DONE.contains(seed * 1000 + j) {
+      if done.get(j).is_none() {
         let ck = held.posts[j].1
         let mut at = 0
         while at < sent.length() && sent[at] != ck { at += 1 }
@@ -135,8 +137,8 @@ fn chaos_slot_run(seed : Int) -> Option[String] {
     }
     chaos_pages_pump(core, rt, 500)
     for i in 0..<held.posts.length() {
-      if !CHAOS_SLOT_DONE.contains(seed * 1000 + i) {
-        CHAOS_SLOT_DONE.push(seed * 1000 + i)
+      if done.get(i).is_none() {
+        done.set(i, true)
         chaos_slot_answer(st, held, i, true)
         chaos_pages_pump(core, rt, 100)
       }
@@ -164,8 +166,6 @@ fn chaos_slot_run(seed : Int) -> Option[String] {
   core.stop()
   None
 }
-
-let CHAOS_SLOT_DONE : Array[Int] = []
 
 test "outbox account round trip: an old POST answering after an account round trip re-sent the same message (60 seeds)" {
   effect::for_seeds(60, fn(seed : Int) -> Option[String] { chaos_slot_run(seed) })

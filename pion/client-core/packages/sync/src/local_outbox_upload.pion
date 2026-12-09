@@ -76,6 +76,11 @@ fn LocalOutbox::release_thread_slot(self : LocalOutbox, fk : String, epoch : Int
   }
   if self.in_flight_threads.get(fk) == Some(client_key) {
     self.in_flight_threads.remove(fk)
+    // (back where it was sent from before its answer came: the try it waited for is this one)
+    match self.moved_flights.get(client_key) {
+      Some(f) if f.source == st && f.epoch == epoch => self.moved_flights.remove(client_key)
+      _ => ()
+    }
     true
   } else {
     false

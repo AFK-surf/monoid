@@ -1225,14 +1225,14 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   self.delivering_threads.set(fk, msg.client_key)
   let _ = rt.fork_quiet_named("outbox-send:" + msg.station + ":" + msg.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     req_fn("POST", path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      if self.delivering_threads.get(fk) == Some(msg.client_key) {
-        self.delivering_threads.remove(fk)
-      }
       if !self.release_thread_slot(fk, send_epoch, msg.station, msg.client_key) {
         // (its chat went to another station meanwhile: the answer is the copy's there)
         self.answer_moved_send(rt, msg.station, send_epoch, msg.client_key, send, ex)
         k(effect::Exit::Succeeded(()))
         return
+      }
+      if self.delivering_threads.get(fk) == Some(msg.client_key) {
+        self.delivering_threads.remove(fk)
       }
       match ex {
         effect::Exit::Interrupted => {
