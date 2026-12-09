@@ -496,6 +496,7 @@ fn handle_check_rig_session_access(
     None => { let _ = reply.send(Err("rig not active in workspace")); return }
   }
   if rig.held { let _ = reply.send(Err("the rig is starting")); return }
+  if rig.owner_retired { let _ = reply.send(Err("this rig's person's own lock was retired")); return }
   match rig.mode {
     rig_proto::StationMode::Tasks => ()
     rig_proto::StationMode::Full => { let _ = reply.send(Err("station is in full mode")); return }

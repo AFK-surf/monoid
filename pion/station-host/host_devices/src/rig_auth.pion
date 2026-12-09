@@ -199,6 +199,7 @@ pub fn merge_person_lock_chain(
   brought_json : String,
   owner_sub : String,
   expected_genesis : String,
+  allow_losing : Bool = false,
 ) -> Result[VerifiedPersonChain, String] {
   if !is_hex_lower(expected_genesis, 64) {
     return Err("expected person genesis hash must be 64 lowercase hex chars")
@@ -229,7 +230,18 @@ pub fn merge_person_lock_chain(
   }
   let (chosen, _, active_keys) = match station_rig::reconcile_person_chain(kept_json, entries, expected_genesis, owner_sub, c) {
     Ok(r) => r
-    Err(refusal) => return Err(refusal.message)
+    Err(refusal) => {
+      if allow_losing {
+        match kept {
+          Some(prev) => match station_rig::reconcile_person_chain([], entries, expected_genesis, owner_sub, c) {
+            Ok(_) => return Ok(prev)
+            Err(_) => ()
+          }
+          None => ()
+        }
+      }
+      return Err(refusal.message)
+    }
   }
   let chosen_canon : Array[String] = []
   for i in 0..<chosen.length() {

@@ -53,6 +53,7 @@ pub fn DevicesStore::advance_person_chain(
   owner_sub : String,
   brought_json : String,
   updated_at : Int64,
+  allow_losing : Bool = false,
 ) -> Result[VerifiedPersonChain, String] {
   let out : Array[VerifiedPersonChain] = []
   self.with_immediate_tx(fn() -> Result[Unit, String] {
@@ -60,7 +61,7 @@ pub fn DevicesStore::advance_person_chain(
       None => None
       Some(prev_json) => Some(merge_person_lock_chain(None, prev_json, owner_sub, genesis)?)
     }
-    let merged = merge_person_lock_chain(kept, brought_json, owner_sub, genesis)?
+    let merged = merge_person_lock_chain(kept, brought_json, owner_sub, genesis, allow_losing=allow_losing)?
     let changed = match kept {
       None => true
       Some(prev) => {
@@ -209,6 +210,7 @@ pub fn DevicesStore::import_legacy_rig_grants_json(
             owner_sub,
             form::json_stringify(form::Json::Arr(xs)),
             now_secs,
+            allow_losing=true,
           )?
           Ok(Some(vc))
         }
@@ -222,7 +224,7 @@ pub fn DevicesStore::import_legacy_rig_grants_json(
           if xs.length() == 0 { return Ok(None) }
           let cj = form::json_stringify(form::Json::Arr(xs))
           if chain_matches_genesis(cj, target_genesis)? {
-            let vc = self.advance_person_chain(target_genesis, owner_sub, cj, now_secs)?
+            let vc = self.advance_person_chain(target_genesis, owner_sub, cj, now_secs, allow_losing=true)?
             Ok(Some(vc))
           } else {
             Ok(None)
@@ -270,6 +272,7 @@ pub fn DevicesStore::import_mesh_person_chains_json(
         owner_sub,
         form::json_stringify(form::Json::Arr(xs)),
         now_secs,
+        allow_losing=true,
       )?
       Ok(Some(vc))
     }

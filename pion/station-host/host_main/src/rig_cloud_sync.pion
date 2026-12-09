@@ -81,7 +81,6 @@ fn run_rig_cloud_sync_watcher(
   let person_chains_path = data + "/mesh/person-chains.json"
   let mut last_cloud = read_optional_snapshot(w, cloud_path)
   let mut last_grants = read_optional_snapshot(w, grants_path)
-  let mut last_person_chains = read_optional_snapshot(w, person_chains_path)
   let mut handover_retry_at : Int64 = -1L
   if yield_on_became_rig {
     match last_cloud {
@@ -92,11 +91,11 @@ fn run_rig_cloud_sync_watcher(
       _ => ()
     }
   }
-  let _ = devices.sync_rigs_from_cloud_json(data)
   let latch = host_mesh::RosterLatch::new()
   if !plane.watch_rosters_latch(latch) { return }
   let authority_latch = host_mesh::RosterLatch::new()
   let watching_authority = plane.watch_member_authority(authority_latch)
+  let _ = devices.sync_rigs_from_cloud_json(data)
   scope(w, fn(s : Scope) -> Unit {
     if watching_authority {
       let dev_auth = devices.clone()
@@ -167,16 +166,13 @@ fn run_rig_cloud_sync_watcher(
       }
       let cur_cloud = read_optional_snapshot(w, cloud_path)
       let cur_grants = read_optional_snapshot(w, grants_path)
-      let cur_person_chains = read_optional_snapshot(w, person_chains_path)
       if cur_cloud != last_cloud {
         last_cloud = cur_cloud
         roster_changed = true
       }
       let grants_changed = cur_grants != last_grants
       last_grants = cur_grants
-      let person_chains_changed = cur_person_chains != last_person_chains
-      last_person_chains = cur_person_chains
-      if roster_changed || grants_changed || person_chains_changed {
+      if roster_changed || grants_changed {
         if yield_on_became_rig && handover_retry_at < 0L {
           match cur_cloud {
             Some(raw) if is_rig_raw_cloud_json(raw) && !has_rig_due_in_raw_cloud_json(raw) => {

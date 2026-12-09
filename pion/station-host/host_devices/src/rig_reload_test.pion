@@ -527,6 +527,65 @@ test "chain.retire Phase 1 (Astra R7 P1): mesh person-chains.json & set_rig_pers
   debug_assert(count_rig_changed(subs_b[0].drain()) >= 1, "set_rig_person_chain emits rig.changed")
   store_b.close()
 
+  // Case D (Opus & Astra R8 P1 + Astra R8 P2-1):
+  // 1) Valid losing fork [g0, ret] in mesh/person-chains.json while rig SQLite holds winning [g0, add2] MUST NOT brick rig (`held == false`) and existing grant/tunnels keep serving!
+  // 2) Programmatically attached open `runtime_devices` MUST be denied and its active tunnel cancelled once owner chain retires (`owner_retired == true`).
+  let d2_seed = Bytes::new(32)
+  for i in 0..<32 { d2_seed[i] = ((i * 31 + 17) & 0xFF).to_byte() }
+  let d2_pub = match crypto::ed25519_public_key(d2_seed) { Ok(b) => crypto::bytes_to_hex(b); Err(_) => panic("d2_pk") }
+  let d2_key = "ed25519:" + d2_pub
+  let add2 = sign_lock(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u-pat")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(root)), ("at", form::Json::Num(1700000105.0)), ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([("key", form::Json::Str(d2_key)), ("id", form::Json::Str(d2_pub)), ("label", form::Json::Str("d2"))])),
+  ]))
+  let _ = host_native::remove_file_strict(pchains_path)
+  debug_assert(fs_write_atomic_bytes(grants_path, pre_grants_snapshot.to_bytes()).is_ok(), "restore grants for Case D")
+  let (cfg_d, store_d, rigs_d, tunnels_d, rig_mod_d, subs_d) = mk_env()
+  debug_assert(store_d.advance_person_chain(root, "u-pat", form::json_stringify(form::Json::Arr([g0, add2])), now_secs).is_ok(), "seed winning [g0, add2]")
+  // Write losing valid device-retire fork [g0, ret] into mesh/person-chains.json (weight 0 loses to add2 weight 1!)
+  let losing_doc = form::json_stringify(form::Json::Obj([("chains", form::Json::Obj([(root, form::Json::Arr([g0, ret]))]))]))
+  debug_assert(fs_write_atomic_bytes(pchains_path, losing_doc.to_bytes()).is_ok(), "write losing fork to mesh/person-chains.json")
+  rig_mod_d.grants.reload()
+  let sync_d : Channel[Result[Int, String]] = Channel::new(1)
+  handle_sync_rigs_from_cloud(cfg_d, store_d, rigs_d, tunnels_d, now_secs, tmp_dir, sync_d, event_subs=Some(subs_d), now_ms=now_ms)
+  sync_all_rig_person_chains_to_grants(cfg_d, store_d, rigs_d, rig_mod_d)
+  debug_assert(sync_d.recv() == Some(Ok(1)), "losing fork in mesh/person-chains.json MUST NOT fail reload")
+  let rig_d = match rigs_d.get(rig_map_key(ws, rig_id)) { Some(r) => r; None => panic("missing rig_d") }
+  debug_assert(!rig_d.held && !rig_d.owner_retired && rig_d.open && rig_d.verified_grants.contains("rq-m1"), "rig stays healthy and serves winning branch despite losing fork in mesh snapshot")
+  debug_assert(rig_check_device_access(rig_d, ws, peer_st, "s1", "1122334455667788", now_secs, false, for_dial=false).is_ok(), "active device still accessible on winning branch")
+  // Attach an open runtime_device + active tunnel, then actually retire [g0, add2] by removing d2 and retiring via d1
+  let rt_dev = rig_proto::RigDeviceSpec::{
+    id: "aabbccddeeff0011", kind: "tcp", name: "runtime-open", target: "127.0.0.1:8888",
+    open: true, settings: 0L, baud: None, model: None, protocols: None, paired: None,
+  }
+  rig_d.runtime_devices.set(rt_dev.id, rt_dev)
+  rig_d.devices.set(rt_dev.id, rt_dev)
+  let rt_tok = host_runtime::CancelToken::new()
+  tunnels_d.set(3L, ActiveRigTunnel::{ tunnel_id: 3L, workspace: ws, rig_id: rig_id, device_id: rt_dev.id, station: peer_st, session: "s-any", token: rt_tok, alive: AtomicInt::new(1) })
+  debug_assert(rig_check_device_access(rig_d, ws, peer_st, "s-any", rt_dev.id, now_secs, false, for_dial=false).is_ok(), "open runtime device accessible before owner retire")
+  let add2_h = match lock::entry_hash(add2, lc) { Ok(h) => h; Err(_) => panic("add2_h") }
+  let rm_d2 = sign_lock(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u-pat")), ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(add2_h)), ("at", form::Json::Num(1700000110.0)), ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([("key", form::Json::Str(d2_key))])),
+  ]))
+  let rm_d2_h = match lock::entry_hash(rm_d2, lc) { Ok(h) => h; Err(_) => panic("rm_d2_h") }
+  let ret_final = sign_lock(form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:u-pat")), ("seq", form::Json::Num(3.0)),
+    ("prev", form::Json::Str(rm_d2_h)), ("at", form::Json::Num(1700000120.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device"))])),
+  ]))
+  let ret_final_doc = form::json_stringify(form::Json::Obj([("chains", form::Json::Obj([(root, form::Json::Arr([g0, add2, rm_d2, ret_final]))]))]))
+  debug_assert(fs_write_atomic_bytes(pchains_path, ret_final_doc.to_bytes()).is_ok(), "write final retired chain")
+  let sync_d2 : Channel[Result[Int, String]] = Channel::new(1)
+  handle_sync_rigs_from_cloud(cfg_d, store_d, rigs_d, tunnels_d, now_secs, tmp_dir, sync_d2, event_subs=Some(subs_d), now_ms=now_ms)
+  debug_assert(sync_d2.recv() == Some(Ok(1)), "retire sync succeeds")
+  debug_assert(!rig_d.held && rig_d.owner_retired, "rig_d records owner_retired=true")
+  debug_assert(rig_check_device_access(rig_d, ws, peer_st, "s-any", rt_dev.id, now_secs, false, for_dial=false).is_err(), "open runtime device MUST be denied once owner chain is retired")
+  debug_assert(host_runtime::cancelled(rt_tok), "active tunnel on open runtime device MUST be cancelled on owner retire")
+  store_d.close()
+
   let _ = host_native::remove_file_strict(grants_path)
   let _ = host_native::remove_file_strict(cloud_path)
   let _ = host_native::remove_file_strict(pchains_path)

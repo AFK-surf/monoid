@@ -89,6 +89,7 @@ fn reload_one_rig(
 ) -> Result[Unit, String] {
   let rig_id = rig.rig_id
   let was_open = rig.open
+  let was_owner_retired = rig.owner_retired
   let was_held = rig.held
   let was_grant_keys = rig.verified_grants.keys()
   let was_dev_keys = rig.devices.keys()
@@ -120,7 +121,7 @@ fn reload_one_rig(
     let (row_id, cj) = pair
     match chain_matches_genesis(cj, rig.person) {
       Ok(true) => {
-        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
+        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs, allow_losing=true) {
           Ok(vc) => { has_verified_chain = true; auth_keys = vc.keys }
           Err(e) => { if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + row_id + ": " + e } }
         }
@@ -202,6 +203,7 @@ fn reload_one_rig(
     }
   }
   rig.open = rebuilt.open
+  rig.owner_retired = has_verified_chain && auth_keys.length() == 0
   rig.settings_seq = rebuilt.settings_seq
   for rid in rig.revoked_grants.keys() { let _ = rig.revoked_grants.remove(rid) }
   for rid in rebuilt.revoked_grants.keys() {
@@ -233,7 +235,7 @@ fn reload_one_rig(
   }
   for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
   for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
-  let mut state_changed = was_open != rig.open || was_held != rig.held || cut_ids.length() > 0 ||
+  let mut state_changed = was_open != rig.open || was_owner_retired != rig.owner_retired || was_held != rig.held || cut_ids.length() > 0 ||
   was_grant_keys.length() != rig.verified_grants.keys().length() ||
   was_dev_keys.length() != rig.devices.keys().length() ||
   changed_targets.keys().length() > 0
