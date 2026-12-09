@@ -39,19 +39,27 @@ test "main chain review: an open raw Hub subscription finishes when the workspac
 }
 
 test "main chain case: an open raw Hub page follows the Hub's roster as a station behind it goes offline there" {
-  // (sampled again as the pool's presence moves, `hub_sample`: the page open says what a new one is told)
+  // (sampled again as the pool's presence moves, `hub_sample`: the station routed through it before, none after)
   let x = Mcx::new()
   x.step(Mc::ReadMe)
   x.settle_all(4)
   let raw = x.subscribe(r6_hub_ask("hubNet"))
   x.settle_all(2)
   let _ = x.take_frames()
-  let before = mc_shown(raw)
+  let addr = MC_WA1 + "/" + MC_ST[0]
+  let routed = fn() -> (Int, Bool) {
+    let n = match base_codec::json_get(raw.view, "routedStations") { Some(base_codec::Json::Num(v, _)) => v.to_int(); _ => -1 }
+    let ids = match base_codec::json_get(raw.view, "routedStationIds") { Some(v) => base_codec::json_stringify(v); None => "" }
+    (n, ids.contains("\"" + addr + "\""))
+  }
+  if routed() != (1, true) {
+    panic("the station is not routed through the Hub first: " + mc_shown(raw))
+  }
   x.step(Mc::World(3, 0))
   x.settle_all(2)
   let _ = x.take_frames()
-  if mc_shown(raw) == before {
-    panic("the Hub's roster moved but the open page says what it said: " + before)
+  if raw.waiting || raw.err != "" || routed() != (0, false) {
+    panic("the station offline there is still routed on the open page: " + mc_shown(raw))
   }
   match x.probe(raw) {
     Some(e) => panic(e)
