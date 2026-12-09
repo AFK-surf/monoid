@@ -22,7 +22,6 @@ function standing(chain: readonly RevocationEntry[]) {
   const removedKeys = new Set<string>();
   const removedSignKeys = new Set<string>();
   const removedWebs = new Set<string>();
-  let retired = false;
   for (const e of chain) {
     if (e.kind === "genesis" || e.kind === "device") {
       const d = e.kind === "genesis" ? field(e.body, "device") : e.body;
@@ -51,11 +50,9 @@ function standing(chain: readonly RevocationEntry[]) {
       if (id === null) continue;
       removedWebs.add(id);
       webs.delete(id);
-    } else if (e.kind === "chain.retire") {
-      retired = true;
     }
   }
-  return { devices, webs, removedKeys, removedSignKeys, removedWebs, retired };
+  return { devices, webs, removedKeys, removedSignKeys, removedWebs };
 }
 
 /// True where `next` goes on from `kept` (nothing of it left), or, branching off it, brings back no device key or
@@ -69,7 +66,6 @@ export function preservesRevocations<E extends RevocationEntry>(kept: readonly E
   if (fork >= kept.length) return true;
   const was = standing(kept);
   const now = standing(next);
-  if (was.retired && !now.retired) return false;
   const revokedKeys = new Set([...was.removedKeys].filter((k) => !was.devices.has(k)));
   const liveSignKeys = new Set([...was.devices.values()].flatMap((d) => [...d.signKeys]));
   const revokedSignKeys = new Set([...was.removedSignKeys].filter((k) => !liveSignKeys.has(k)));

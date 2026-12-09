@@ -108,7 +108,7 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
       return
     }
     match by.get(g) {
-      None => if by.length() < CANDIDATE_ROOTS_MAX { by.set(g, ch) }
+      None => by.set(g, ch)
       Some(cur) => by.set(g, personal_merge_same_root(sub, g, cur, ch))
     }
   }
@@ -121,7 +121,7 @@ fn ClientCore::personal_record_candidates(self : ClientCore, chains : Array[Arra
   let kept_vals = by.values()
   let active_vals : Array[Array[form::Json]] = []
   for i in 0..<kept_vals.length() {
-    if !personal_is_retired(kept_vals[i]) {
+    if !personal_is_retired(kept_vals[i]) && active_vals.length() < CANDIDATE_ROOTS_MAX {
       active_vals.push(kept_vals[i])
     }
   }
@@ -205,10 +205,30 @@ fn ClientCore::personal_best(self : ClientCore, chains : Array[Array[form::Json]
     }
     return (match best { Some(b) => mine[b]; None => [] }, more)
   }
-  let mut last : Array[form::Json] = []
+  let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  let order : Array[String] = []
   for i in 0..<chains.length() {
-    if chains[i].length() > 0 && !self.personal_is_left(chains[i]) && personal_check_active(chains[i], sub, c).is_some() {
-      last = chains[i]
+    let ch = chains[i]
+    if ch.length() == 0 || self.personal_is_left(ch) || personal_check(ch, sub, c).is_none() {
+      continue
+    }
+    let g = lock_entry_hash(ch[0], c)
+    match by_root.get(g) {
+      None => {
+        by_root.set(g, ch)
+        order.push(g)
+      }
+      Some(cur) => {
+        by_root.set(g, personal_merge_same_root(sub, g, cur, ch))
+        order.push(g)
+      }
+    }
+  }
+  let mut last : Array[form::Json] = []
+  for i in 0..<order.length() {
+    match by_root.get(order[i]) {
+      Some(merged) => if personal_check_active(merged, sub, c).is_some() { last = merged }
+      None => ()
     }
   }
   (last, [])

@@ -732,9 +732,13 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   lw_must(personal_is_retired(retired), "is_retired true")
   lw_must(personal_valid_retired(retired, "u-alice"), "valid_retired true")
   lw_must(personal_check_active(retired, "u-alice").is_none(), "check_active excludes retired")
-  // Unpinned device ignores retired chain from stations
+  // Unpinned device ignores retired chain from stations — including mixed stale prefix + retired in EITHER order (Astra P1-4)
   let (best, _) = core.personal_best([retired], native_person_crypto())
   lw_must(best.length() == 0, "unpinned ignores retired chain")
+  let (best_sf, _) = core.personal_best([[g], retired], native_person_crypto())
+  lw_must(best_sf.length() == 0, "stale-first mixed with retired must not select stale prefix")
+  let (best_rf, _) = core.personal_best([retired, [g]], native_person_crypto())
+  lw_must(best_rf.length() == 0, "retired-first mixed with stale must not select stale prefix")
   // Pinned device sees active standing while unretired, then outside + empty approvers + adb None once retired
   pl_pin(core, [g])
   lw_must(core.personal_standing() == "member", "active standing is member")

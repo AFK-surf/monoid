@@ -3262,6 +3262,51 @@ test("chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
     }
   }
 
+  // 2b. Astra P1-4 & P2-2: mixed stale prefix [g] + retired [g, r] across two stations in EITHER return order
+  //     must NEVER select [g], and 32 retired tombstones before an active chain must NEVER crowd out the active chain!
+  for (const order of ["stale-first", "retired-first"] as const) {
+    const c = cloud();
+    const list: Entry[][] = order === "stale-first" ? [[ext.g0], [ext.g0, ext.r1]] : [[ext.g0, ext.r1], [ext.g0]];
+    const mixed = device(c, "m", undefined, {
+      stations: {
+        read: () => Effect.succeed(list),
+        bring: () => Effect.succeed(null),
+        answered: () => true,
+      },
+    });
+    try {
+      await mixed.runner.run(mixed.lock.refresh(SUB));
+      assert.equal(mixed.lock.standing(SUB), "none", `${order}: stale prefix of retired root must not be selected`);
+      assert.deepEqual(mixed.lock.approvers(SUB), []);
+    } finally {
+      mixed.runner.shutdown();
+    }
+  }
+  {
+    const c = cloud();
+    const many: Entry[][] = [];
+    for (let i = 0; i < 32; i++) {
+      const dead = mkRetireChain(SUB, `dead-${i}`, 1000 + i, 1050 + i);
+      many.push([dead.g0, dead.r1]);
+    }
+    const live = mkRetireChain(SUB, "live-active", 2000, 2050);
+    many.push([live.g0]);
+    const capped = device(c, "c", undefined, {
+      stations: {
+        read: () => Effect.succeed(many),
+        bring: () => Effect.succeed(null),
+        answered: () => true,
+      },
+    });
+    try {
+      await capped.runner.run(capped.lock.refresh(SUB));
+      assert.equal(capped.lock.standing(SUB), "outside", "active candidate past 32 retired tombstones is preserved");
+      assert.equal(capped.lock.approvers(SUB).length, 1);
+    } finally {
+      capped.runner.shutdown();
+    }
+  }
+
   // 3. Pinned device learns its chain was retired -> standing becomes "outside", approvers empty, ADB stops lending,
   //    and once stations hold active successor B (while pinned A is retired on all stations), standing becomes "replaced"!
   {

@@ -688,14 +688,54 @@ fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
   best
 }
 
-fn pick_base_person_log(
+fn resolve_anchored_person_log(
   ws : String,
   sub : String,
-  pool : Array[FoldedPerson],
+  logs : Array[FoldedPerson],
+  matched : Array[FoldedPerson],
+) -> Option[FoldedPerson] {
+  let active_matched : Array[FoldedPerson] = []
+  let mut i = 0
+  while i < matched.length() {
+    if !matched[i].retired {
+      active_matched.push(matched[i])
+    }
+    i = i + 1
+  }
+  if active_matched.length() > 0 {
+    let base = pick_matched_person_log(active_matched)
+    return match advance_by_succession(ws, sub, logs, base) {
+      Some(w) => Some(w)
+      None => Some(base)
+    }
+  }
+  // Every log matching the vault/box trust anchor is retired: advance ONLY along verified 24-word
+  // recovery succession edges; never fall back to an unrelated independent chain.
+  advance_by_succession(ws, sub, logs, pick_matched_person_log(matched))
+}
+
+fn choose_person_log(
+  ws : String,
+  sub : String,
+  logs : Array[FoldedPerson],
   vaults : Array[VaultRecordSummary],
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-) -> FoldedPerson {
+) -> Option[FoldedPerson] {
+  let active_logs : Array[FoldedPerson] = []
+  let mut ai = 0
+  while ai < logs.length() {
+    if !logs[ai].retired {
+      active_logs.push(logs[ai])
+    }
+    ai = ai + 1
+  }
+  if active_logs.length() == 0 {
+    return None
+  }
+  if logs.length() == 1 {
+    return Some(logs[0])
+  }
   // 1. Prefer logs that signed an active own vault of `sub`, then tombstones.
   let mut pass = 0
   while pass < 2 {
@@ -706,8 +746,8 @@ fn pick_base_person_log(
       let v = vaults[vi]
       if v.owner == sub && v.deleted == want_del && v.sig_key != "" {
         let mut li = 0
-        while li < pool.length() {
-          let l = pool[li]
+        while li < logs.length() {
+          let l = logs[li]
           if log_has_key(l, v.sig_key) {
             let mut seen = false
             let mut mi = 0
@@ -728,7 +768,7 @@ fn pick_base_person_log(
       vi = vi + 1
     }
     if matched.length() > 0 {
-      return pick_matched_person_log(matched)
+      return resolve_anchored_person_log(ws, sub, logs, matched)
     }
     pass = pass + 1
   }
@@ -745,9 +785,9 @@ fn pick_base_person_log(
     }
     let hits : Array[FoldedPerson] = []
     let mut li = 0
-    while li < pool.length() {
-      if log_has_device(pool[li], cert.device) && cert_ok(lock_of_one(ws, sub, pool[li]), cert) {
-        hits.push(pool[li])
+    while li < logs.length() {
+      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
+        hits.push(logs[li])
       }
       li = li + 1
     }
@@ -779,44 +819,13 @@ fn pick_base_person_log(
     bi = bi + 1
   }
   if matched.length() > 0 {
-    return pick_matched_person_log(matched)
+    return resolve_anchored_person_log(ws, sub, logs, matched)
   }
-  // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
-  newest_person_log(pool)
-}
-
-fn choose_person_log(
-  ws : String,
-  sub : String,
-  logs : Array[FoldedPerson],
-  vaults : Array[VaultRecordSummary],
-  boxes : Array[BoxCertSummary],
-  cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-) -> Option[FoldedPerson] {
-  let active_logs : Array[FoldedPerson] = []
-  let mut ai = 0
-  while ai < logs.length() {
-    if !logs[ai].retired {
-      active_logs.push(logs[ai])
-    }
-    ai = ai + 1
-  }
-  if active_logs.length() == 0 {
-    return None
-  }
-  if logs.length() == 1 {
-    return Some(logs[0])
-  }
-  let base = pick_base_person_log(ws, sub, logs, vaults, boxes, cert_ok)
-  match advance_by_succession(ws, sub, logs, base) {
+  // 3. No vault/box trust anchor: pick newest active log and advance by succession.
+  let active_base = newest_person_log(active_logs)
+  match advance_by_succession(ws, sub, logs, active_base) {
     Some(w) => Some(w)
-    None => {
-      let active_base = pick_base_person_log(ws, sub, active_logs, vaults, boxes, cert_ok)
-      match advance_by_succession(ws, sub, logs, active_base) {
-        Some(w) => Some(w)
-        None => Some(active_base)
-      }
-    }
+    None => Some(active_base)
   }
 }
 

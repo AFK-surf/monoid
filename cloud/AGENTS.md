@@ -63,8 +63,9 @@
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
   genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
-  and `chain.retire`, and `Account` accepts up to 16 external retired tombstones in `personal-lock-external-retired`
-  without ever evicting existing `personal-lock-root:*` entries). A write with `reconcile: true` that does not extend the kept chain replaces it only with
+  and `chain.retire`, `Account` keeps up to 16 FIFO-bounded external retired tombstones in
+  `personal-lock-external-retired` without ever evicting active or `replace`-archived `personal-lock-root:*` entries,
+  and `GET /v1/me/personal-lock` advertises `serves: ["person-retire"]`). A write with `reconcile: true` that does not extend the kept chain replaces it only with
   the chain `personChain` chooses among both, where that holds every entry written, hangs off the kept genesis or an
   entry kept, differs from it and brings back nothing the kept chain took off (`shared/revocations.ts`), sent in one write (`tryReconcile`): a fork from before the CAS settled by the rules, never by the cloud. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
   `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via

@@ -344,39 +344,43 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
   if (logs.length === 1) return logs[0]!;
   const hasKey = (l: Folded, key: string | undefined): boolean =>
     typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
-  const pickBase = (pool: Folded[]): Folded => {
-    for (const deletedPass of [false, true]) {
-      const matched: Folded[] = [];
-      for (const v of vaults ?? []) {
-        if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
-        for (const l of pool) {
-          if (hasKey(l, v.sig?.key) && !matched.some((m) => m.genesis === l.genesis)) matched.push(l);
-        }
-      }
-      if (matched.length > 0) return pickMatched(matched);
+  const resolveAnchored = (matched: Folded[]): Folded | null => {
+    const activeMatched = matched.filter((l) => !l.retired);
+    if (activeMatched.length > 0) {
+      const base = pickMatched(activeMatched);
+      return advanceBySuccession(ws, sub, logs, base) ?? base;
     }
-    let bestAt = -Infinity;
-    let matched: Folded[] = [];
-    for (const cert of boxes ?? []) {
-      if (cert.at < bestAt) continue;
-      const hits = pool.filter((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
-      if (hits.length === 0) continue;
-      if (cert.at > bestAt) {
-        bestAt = cert.at;
-        matched = hits;
-      } else {
-        for (const h of hits) {
-          if (!matched.some((m) => m.genesis === h.genesis)) matched.push(h);
-        }
-      }
-    }
-    if (matched.length > 0) return pickMatched(matched);
-    return newestLog(pool);
+    // Every log matching the vault/box trust anchor is retired: advance ONLY along verified 24-word
+    // recovery succession edges; never fall back to an unrelated independent chain.
+    return advanceBySuccession(ws, sub, logs, pickMatched(matched));
   };
-  const base = pickBase(logs);
-  const viaAll = advanceBySuccession(ws, sub, logs, base);
-  if (viaAll !== null) return viaAll;
-  const activeBase = pickBase(activeLogs);
+  for (const deletedPass of [false, true]) {
+    const matched: Folded[] = [];
+    for (const v of vaults ?? []) {
+      if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
+      for (const l of logs) {
+        if (hasKey(l, v.sig?.key) && !matched.some((m) => m.genesis === l.genesis)) matched.push(l);
+      }
+    }
+    if (matched.length > 0) return resolveAnchored(matched);
+  }
+  let bestAt = -Infinity;
+  let matched: Folded[] = [];
+  for (const cert of boxes ?? []) {
+    if (cert.at < bestAt) continue;
+    const hits = logs.filter((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+    if (hits.length === 0) continue;
+    if (cert.at > bestAt) {
+      bestAt = cert.at;
+      matched = hits;
+    } else {
+      for (const h of hits) {
+        if (!matched.some((m) => m.genesis === h.genesis)) matched.push(h);
+      }
+    }
+  }
+  if (matched.length > 0) return resolveAnchored(matched);
+  const activeBase = newestLog(activeLogs);
   return advanceBySuccession(ws, sub, logs, activeBase) ?? activeBase;
 }
 

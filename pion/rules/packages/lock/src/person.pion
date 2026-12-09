@@ -28,6 +28,8 @@ pub struct Person {
   devices : form::OrderedMap[PersonDevice]
   webs : form::OrderedMap[PersonWeb]
   recovery_pubs : form::OrderedMap[String]
+  recovery_attestors : form::OrderedMap[Array[String]]
+  recovery_sole_pin : form::OrderedMap[Bool]
   recovery_succeeds : form::OrderedMap[Array[PersonSucceed]]
   /// The web pages this log took off (`web.remove`) and has not put on again since, by id (`person.mbt`).
   removed_webs : form::OrderedMap[Bool]
@@ -231,6 +233,14 @@ fn person_step_hashed(
     None => form::OrderedMap::new()
     Some(w) => w.recovery_pubs
   }
+  let mut recovery_attestors : form::OrderedMap[Array[String]] = match was {
+    None => form::OrderedMap::new()
+    Some(w) => w.recovery_attestors
+  }
+  let mut recovery_sole_pin : form::OrderedMap[Bool] = match was {
+    None => form::OrderedMap::new()
+    Some(w) => w.recovery_sole_pin
+  }
   let mut recovery_succeeds : form::OrderedMap[Array[PersonSucceed]] = match was {
     None => form::OrderedMap::new()
     Some(w) => w.recovery_succeeds
@@ -324,6 +334,23 @@ fn person_step_hashed(
                 if existing != rpub {
                   return Err(LockError::Refused("recovery_pub cannot be changed once set"))
                 }
+                let prev_att : Array[String] = match recovery_attestors.get(t) {
+                  Some(xs) => xs
+                  None => []
+                }
+                if !str_in(prev_att, key) {
+                  let next_att : Array[String] = []
+                  let mut ai = 0
+                  while ai < prev_att.length() {
+                    next_att.push(prev_att[ai])
+                    ai = ai + 1
+                  }
+                  next_att.push(key)
+                  if !in_place {
+                    recovery_attestors = copy_map(recovery_attestors)
+                  }
+                  recovery_attestors.set(t, next_att)
+                }
               }
               None => {
                 if recovery_pubs.length() >= max_recovery_tags {
@@ -331,8 +358,12 @@ fn person_step_hashed(
                 }
                 if !in_place {
                   recovery_pubs = copy_map(recovery_pubs)
+                  recovery_attestors = copy_map(recovery_attestors)
+                  recovery_sole_pin = copy_map(recovery_sole_pin)
                 }
                 recovery_pubs.set(t, rpub)
+                recovery_attestors.set(t, [key])
+                recovery_sole_pin.set(t, devices.length() == 1)
               }
             }
           }
@@ -528,9 +559,38 @@ fn person_step_hashed(
             Some(s) if is_hex32(s) => s
             _ => return Err(LockError::Refused("chain.retire by recovery requires a 32-byte hex recovery_t"))
           }
+          let acct_tag = (c.sha256_hex)("stillfail-person-recovery-account/1:" + sub)
+          if rt != acct_tag {
+            return Err(LockError::Refused("chain.retire recovery_t must match the account recovery tag"))
+          }
           match recovery_pubs.get(rt) {
             Some(rpub) if rpub.starts_with("ed25519:") && rpub == key => ()
             _ => return Err(LockError::Refused("not signed by the pinned recovery key for recovery_t"))
+          }
+          let mut live_att = 0
+          match recovery_attestors.get(rt) {
+            Some(att) => {
+              let mut ai = 0
+              while ai < att.length() {
+                if devices.contains(att[ai]) {
+                  live_att = live_att + 1
+                }
+                ai = ai + 1
+              }
+            }
+            None => ()
+          }
+          let sole_pin = match recovery_sole_pin.get(rt) {
+            Some(v) => v
+            None => false
+          }
+          let authorized = if devices.length() == 1 {
+            live_att >= 1
+          } else {
+            (sole_pin && live_att >= 1) || live_att >= 2
+          }
+          if !authorized {
+            return Err(LockError::Refused("recovery key lacks active device attestation"))
           }
         }
         if str_in(bks, "successor") {
@@ -557,8 +617,8 @@ fn person_step_hashed(
     return Err(LockError::Refused("signature invalid"))
   }
   match was {
-    None => Ok((Person::{ sub: sub, genesis: hash, head: hash, seq: 0.0, devices: devices, webs: webs, recovery_pubs: recovery_pubs, recovery_succeeds: recovery_succeeds, removed_webs: removed_webs, retired: false, successor: None, retired_by: None }, hash))
-    Some(w) => Ok((Person::{ sub: sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices: devices, webs: webs, recovery_pubs: recovery_pubs, recovery_succeeds: recovery_succeeds, removed_webs: removed_webs, retired: retired, successor: successor, retired_by: retired_by }, hash))
+    None => Ok((Person::{ sub: sub, genesis: hash, head: hash, seq: 0.0, devices: devices, webs: webs, recovery_pubs: recovery_pubs, recovery_attestors: recovery_attestors, recovery_sole_pin: recovery_sole_pin, recovery_succeeds: recovery_succeeds, removed_webs: removed_webs, retired: false, successor: None, retired_by: None }, hash))
+    Some(w) => Ok((Person::{ sub: sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices: devices, webs: webs, recovery_pubs: recovery_pubs, recovery_attestors: recovery_attestors, recovery_sole_pin: recovery_sole_pin, recovery_succeeds: recovery_succeeds, removed_webs: removed_webs, retired: retired, successor: successor, retired_by: retired_by }, hash))
   }
 }
 

@@ -1516,7 +1516,6 @@ export class PersonalLock {
       if (this.#rejectedTofu.get(sub)?.has(g)) return;
       const cur = byKey.get(g);
       if (cur === undefined) {
-        if (byKey.size >= CANDIDATE_ROOTS_MAX) return;
         byKey.set(g, c);
       } else {
         byKey.set(g, this.#mergeSameRoot(sub, g, cur, c));
@@ -1524,7 +1523,7 @@ export class PersonalLock {
     };
     for (const c of prev) add(c);
     for (const c of chains) add(c);
-    const list = [...byKey.values()].filter((c) => checkChain(c, sub)?.retired !== true);
+    const list = [...byKey.values()].filter((c) => checkChain(c, sub)?.retired !== true).slice(0, CANDIDATE_ROOTS_MAX);
     if (list.length === 0) this.#candidates.delete(sub);
     else this.#candidates.set(sub, list);
     this.#clearCandidateCache(sub);
@@ -1573,10 +1572,18 @@ export class PersonalLock {
       if (checkChain(candidate, sub) !== null && (best === null || candidate.length > best.length)) best = candidate;
     }
     if (mine.length > 0) return { chain: best ?? [], more: mine.filter((c) => c !== best).flat() };
+    const byRoot = new Map<string, Entry[]>();
     for (const c of chains) {
-      if (c.length === 0 || this.#isLeft(sub, c)) continue;
-      const ch = checkChain(c, sub);
-      if (ch !== null && ch.retired !== true) best = c;
+      if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
+      const g = entryHash(c[0]!);
+      const cur = byRoot.get(g);
+      const merged = cur === undefined ? c : this.#mergeSameRoot(sub, g, cur, c);
+      byRoot.delete(g);
+      byRoot.set(g, merged);
+    }
+    for (const merged of byRoot.values()) {
+      const ch = checkChain(merged, sub);
+      if (ch !== null && ch.retired !== true) best = merged;
     }
     return { chain: best ?? [], more: [] };
   }

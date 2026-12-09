@@ -346,6 +346,23 @@ test "chain.retire Phase 1 (Refs #11352): retired chains excluded from quota and
     Ok((_, chosen, on, _)) => if !on || chosen.length() != 1 { panic("9th active chain after retire failed") }
     Err((_, e)) => panic("9th active chain must succeed after retiring slot 0: " + e)
   }
+  // Bounded retired storage (Opus P1-1): creating & retiring 17 chains for bob caps non-exempt retired chains at 16
+  let bob_gens : Array[String] = []
+  for i in 0..<17 {
+    let bs = lp_seed(240 + i)
+    let bg = lp_person_genesis("bob", bs, "bob-" + i.to_string())
+    let bgh = station_cloud::hash_of_entry(bg)
+    bob_gens.push(bgh)
+    let _ = take_person_chain(store, "bob", ws, [bg], false, 1700000100.0 + i.to_double())
+    let (_, bret_raw) = match sign_lock_entry_json("person:bob", 1L, Some(bgh), "chain.retire", "{\"by\":\"device\"}", bs) {
+      Ok(p) => p
+      Err(e) => panic("sign bob retire: " + e)
+    }
+    let bret = match form::parse_json(bret_raw) { Ok(j) => j; Err(_) => panic("parse bob retire") }
+    let _ = take_person_chain(store, "bob", ws, [bg, bret], false, 1700000200.0 + i.to_double())
+  }
+  if find_person_chain(store, bob_gens[0]).is_some() { panic("oldest bob retired chain should be FIFO-evicted past cap 16") }
+  if find_person_chain(store, bob_gens[16]).is_none() { panic("newest bob retired chain should be kept") }
 }
 
 test "P1-5: offline peer sync arms exponential backoff retry and catches up on reconnect" {

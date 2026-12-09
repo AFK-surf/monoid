@@ -88,11 +88,18 @@ plantp "a station accepts an unsigned device chain.retire" retire_by_device_is_a
 plantp "a station accepts a device chain.retire replayed across roots" retire_by_device_is_authorized \
   "sign(<'pretire_dev', root, succ>, s)" "sign(<'pretire_dev', otherRoot, succ>, s)"
 plantp "a station accepts an unsigned recovery chain.retire" retire_by_recovery_is_authorized \
-  "In(<'pretire_rec', root, \$t, succ, pk(rk), sign(<'pretire_rec', root, \$t, succ>, rk)>)" "In(<'pretire_rec', root, \$t, succ, pk(rk)>)"
+  "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk), sign(<'pretire_rec', root, 'acct_rec', succ>, rk)>)" "In(<'pretire_rec', root, 'acct_rec', succ, pk(rk)>)"
 plantp "a station accepts a recovery chain.retire replayed across roots" retire_by_recovery_is_authorized \
-  "sign(<'pretire_rec', root, \$t, succ>, rk)" "sign(<'pretire_rec', otherRoot, \$t, succ>, rk)"
+  "sign(<'pretire_rec', root, 'acct_rec', succ>, rk)" "sign(<'pretire_rec', otherRoot, 'acct_rec', succ>, rk)"
 plantp "a station pins a recovery key without checking its PoP signature" retire_recovery_was_pinned \
   "sign(<'rec_pub', \$t, root, pk(rk)>, rk),
           sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]" "sign(<'prec_pub', root, \$t, pk(rk)>, s)>) ]"
+plantp "a station accepts recovery chain.retire under a non-account workspace tag" retire_recovery_was_pinned \
+  "!PersonRecovery(st, root, 'acct_rec', pk(rk))," "!PersonRecovery(st, root, \$otherTag, pk(rk)),"
+plantp "a station keeps admitting devices after chain.retire" no_admit_after_retire \
+  "--[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ !PersonRetired(st, root) ]" \
+  "--[ StationRetired(st, root), StationRetiredDevice(st, root, pk(s), succ) ]->
+    [ PersonLive(st, root), !PersonRetired(st, root) ]"
 rm -rf "$work"
 exit $bad

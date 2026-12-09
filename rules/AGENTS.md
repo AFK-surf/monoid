@@ -108,8 +108,11 @@
   with a station's `secret.key` must start with a fixed constant domain tag distinct from `stillfail-lock-reset-v1:`);
   `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval,
   Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`), and
-  terminal signed personal-chain retirement (`chain.retire`: `by: "device"` restricted to single-device chains with
-  fork-choice weight 0 so concurrent multi-device/add entries win; `by: "recovery"` signed by a pinned `recovery_pubs[recovery_t]`
-  key with weight 2 + removal=true so recovery beats concurrent device entries; `admit_person`/`linear`/`state4`/`roster`
-  emit zero devices on retired chains while preserving historical `by == "device"` + `successor` rebinds in `linear.mbt`)
-  under the untrusted-cloud coordinator model, with corresponding planted negative checks in `rules/protocol/check.sh`.
+  terminal signed personal-chain retirement (`chain.retire`: `by: "device"` restricted to single-device chains;
+  `by: "recovery"` restricted to the account-level tag `sha256("stillfail-person-recovery-account/1:" + sub)` pinned
+  with active-device attestation — sole-device pin while that device stays live, or >=2 live device attestors on
+  multi-device chains; both modes have fork-choice weight 0 so linear extensions on head win while backdated retire
+  forks never beat active device/removal entries or contradict `preservesRevocations`; `admit_person`/`linear`/
+  `state4`/`roster` emit zero devices on retired chains while preserving historical `by == "device"` + `successor`
+  rebinds in `linear.mbt`) under the untrusted-cloud coordinator model, with corresponding planted negative checks in
+  `rules/protocol/check.sh`.

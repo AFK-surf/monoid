@@ -1795,17 +1795,38 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   assert_true(personal_vault_chains(ws, src_all_ret).get("alice") is None)
   assert_true(personal_own_vault_chains(src_all_ret, "alice").length() == 1)
 
-  // 2. Old chain A signed vault and is retired; independent active chain B -> converges to B!
+  // 2. Old chain A signed vault and is retired; unrelated independent active chain B MUST fail closed (Astra P1-2),
+  //    while unanchored workspaces or a new vault signed by B select B cleanly!
   let v_by_a = VaultRecordSummary::{
     owner: "alice", deleted: false, sig_key: sk_d1, members: ["alice"],
   }
-  let src_fallback = PersonalLockSources::{
+  let src_anchored = PersonalLockSources::{
     chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
     member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
   }
-  let lock_fb = personal_vault_lock(ws, src_fallback)
+  let lock_anc = personal_vault_lock(ws, src_anchored)
+  assert_true(lock_anc.persons.get("alice") is None)
+  assert_true(lock_anc.devices.length() == 0)
+
+  let src_unanchored = PersonalLockSources::{
+    chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
+    member_emails: members, member_roles: roles, vaults: [], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_fb = personal_vault_lock(ws, src_unanchored)
   assert_true(lock_fb.persons.get("alice") == Some(g_b))
   assert_true(lock_fb.devices.contains(d2_pub))
   assert_true(!lock_fb.devices.contains(d1_pub))
+
+  let v_by_b = VaultRecordSummary::{
+    owner: "alice", deleted: false, sig_key: "ed25519:" + d2_pub, members: ["alice"],
+  }
+  let src_new_vault = PersonalLockSources::{
+    chains: [(g_a, [a0, a_ret]), (g_b, [b0])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a, v_by_b], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_nv = personal_vault_lock(ws, src_new_vault)
+  assert_true(lock_nv.persons.get("alice") == Some(g_b))
 }
