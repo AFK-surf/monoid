@@ -344,7 +344,7 @@ fn pack_session_history_in(
       let plain : Array[String] = []
       for p in xs {
         match station_sys::lstat_raw(p) {
-          Some(raw) if raw.starts_with("file|") && station_sys::lstat_raw(p + ".zst").is_none() => {
+          Some(raw) if raw.starts_with("file|") => {
             match station_sys::realpath(p) {
               Some(rp) if del_within(rp, real_data) => plain.push(p)
               _ => ()
@@ -359,6 +359,7 @@ fn pack_session_history_in(
   }
   let paths = located?
   let mut packed = 0
+  let mut busy_err : Option[String] = None
   for rp in paths {
     if host_runtime::cancelled(t) || !ready() || !session_sources_still_unused(db, key) {
       break
@@ -372,18 +373,32 @@ fn pack_session_history_in(
     ) {
       Ok(true) => packed += 1
       Ok(false) => ()
-      Err(e) => return Err("transcript not packed: " + rp + ": " + e)
+      Err(e) => {
+        if e.starts_with("busy:") {
+          if busy_err.is_none() { busy_err = Some(e) }
+        } else {
+          return Err("transcript not packed: " + rp + ": " + e)
+        }
+      }
     }
   }
-  Ok(packed)
+  match busy_err {
+    Some(e) if !host_runtime::cancelled(t) && ready() && session_sources_still_unused(db, key) => Err(e)
+    _ => Ok(packed)
+  }
 }
 
-pub fn pack_session_history(_w : World, data : String, key : String) -> Result[Unit, String] {
+pub fn pack_session_history(
+  _w : World,
+  data : String,
+  key : String,
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) { return Ok(()) }
   let db = match sql_db::Db::attach(data + "/stillfail.db") {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let t = host_runtime::CancelToken::new()
   let res = match pack_session_history_in(t, db, data, key) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
