@@ -363,7 +363,7 @@ fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, 
   for k in handed.tools_retry_ms.keys() {
     let left_ms = handed.tools_retry_ms[k]
     let tid = match session_notice_thread(db, k) { Ok(Some(t)) => t; _ => 0L }
-    owner.failover.tools.retry_due.set(k, PendingToolsRetry::{ key: k, due_ms: now_mono + left_ms, thread_id: tid, trigger_ts: "", pending: None })
+    owner.failover.tools.retry_due.set(k, PendingToolsRetry::{ key: k, due_ms: now_mono + left_ms, thread_id: tid, trigger_ts: "" })
   }
   owner.model_servers.settled()
 }
@@ -499,7 +499,7 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
         if is_aborted_recovery_open(db, owner, key, run, Some("station stopped")) {
           let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
         } else {
-          let _ = finish(w, e, db, key, run.turn, Some("station stopped"))
+          let _ = finish(w, e, db, key, run.turn, Some("station stopped"), owner=Some(owner))
         }
       }
       _ => ()

@@ -162,3 +162,4 @@ test("hub-rig(hub-e2e-dsh-handover-crash-live): real host_sessions::run + stillf
 test("hub-rig(model-server-live-e2e): real host_sessions::run + stillfail-runner + fake llama-server start, /health 200, /v1/models, handover detach & take_up re-attach", () => runSuite("model-server-live-e2e"));
 test("hub-rig(updates-cancel-and-registry-live): live http_request_cancel loopback probe, mid-flight cancel, blocked UpdatesDoor waiter wakeup, and unsubscribe", () => runSuite("updates-cancel-and-registry-live"));
 test("hub-rig(worktree-cow-reclaim): relieve_repos_now reclaims idle shared clone containing .git/cow with zero worktrees", () => runSuite("worktree-cow-reclaim"));
+test("hub-rig(dst-chain): long random chains over the real actor (turns, steers, held posts, cards, led chats, letters, failover, archive, restarts) hold delivery, state and read invariants; shrunk regressions replay", () => runSuite("dst-chain"));
