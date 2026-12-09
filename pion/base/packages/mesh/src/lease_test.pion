@@ -357,3 +357,73 @@ test "lease: in-flight openBi and half-closed duplex streams stay counted past t
   ls_must(client.current(peer).is_none() && client.releases(peer) == 2, "reclaimed cleanly after interrupted finish_k")
   ls_close(net, client, server)
 }
+
+test "lease: a dial's hold leaves no lease behind off demand, and a place marked on demand or let go of keeps its own" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  for i in 0..<32 {
+    let sc = "s" + i.to_string()
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      client.link_k(peer, sim_creds(sc), fn(_ex : effect::Exit[Link]) -> Unit { k(effect::Exit::Succeeded(())) }, link_scope=sc)
+    })
+    net.rt.advance(200)
+    ls_must(client.current(peer, link_scope=sc).is_some(), "linked in " + sc)
+    client.drop_link(peer, link_scope=sc)
+  }
+  net.rt.advance(200)
+  ls_must(client.leases.length() == 0, "no lease left by 32 dials off demand: " + client.leases.length().to_string())
+  // on demand: kept as marked, and once let go of, kept with its count though off demand again
+  let _ = ls_link(net, client, peer)
+  client.set_on_demand(peer, true)
+  ls_must(client.release(peer) && client.releases(peer) == 1, "let go of")
+  client.set_on_demand(peer, false)
+  let _ = ls_link(net, client, peer)
+  ls_must(client.releases(peer) == 1 && client.leases.length() == 1, "a place let go of keeps its lease")
+  let other = "kept"
+  client.set_on_demand(peer, true, link_scope=other)
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds(other), fn(_ex : effect::Exit[Link]) -> Unit { k(effect::Exit::Succeeded(())) }, link_scope=other)
+  })
+  net.rt.advance(200)
+  ls_must(client.on_demand(peer, link_scope=other) && client.leases.length() == 2, "a place on demand keeps its lease")
+  ls_close(net, client, server)
+}
+
+test "lease: a body whose reader is interrupted gives its stream back and resets it, so the idle limit runs again" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let link = ls_link(net, client, peer)
+  client.set_on_demand(peer, true)
+  let duplex : Array[Option[(Reply, Out)]] = [None]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.duplex_k("POST", "/duplex", fn(dex : effect::Exit[(Reply, Out)]) -> Unit {
+      match dex {
+        effect::Exit::Succeeded(pair) => duplex[0] = Some(pair)
+        _ => ()
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(200)
+  let (reply, _) = match duplex[0] {
+    Some(pair) => pair
+    None => panic("lease: duplex opened")
+  }
+  ls_must(client.active_streams(peer) == 1, "the duplex counted")
+  // its body read by a fiber that goes before the station says more
+  let reader = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    reply.rest_k(fn(_ : effect::Exit[Bytes]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  net.rt.advance(100)
+  ls_must(!reader.is_done(), "the reader waits on the station")
+  reader.interrupt()
+  net.rt.advance(100)
+  ls_must(client.active_streams(peer) == 0, "the stream given back as its reader went: " + client.active_streams(peer).to_string())
+  net.rt.advance(on_demand_idle_fg_ms + 1000)
+  ls_must(client.stands_by(peer) && client.releases(peer) == 1, "let go of at the idle limit once nothing reads it")
+  ls_close(net, client, server)
+}
