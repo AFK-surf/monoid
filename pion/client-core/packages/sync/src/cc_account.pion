@@ -322,16 +322,18 @@ pub fn ClientCore::rebind_default_station(
   let eff_st = if new_station.length() > 0 { new_station } else { "st-local" }
   let prev_email = prev_events.viewer_email
   let prev_selves = prev_events.viewer_selves
+  // (a station's own events and sync are of the workspace it is bound to, whatever workspace is in view:
+  // `switch_workspace` moves `self.workspace` alone. The default kept where it is already of `eff_st` and `eff_ws`, and
+  // one let go of as default kept as another attached station where it is still of its own workspace)
   let keep_same = preserve_attached &&
   prev_st == eff_st &&
-  prev_ws == eff_ws &&
   prev_events.workspace == eff_ws &&
   prev_sync.workspace == eff_ws &&
   self.local_outbox.transport_for(eff_st).is_some()
   let keep_prev = preserve_attached && preserve_prev &&
   prev_st != eff_st &&
-  prev_events.workspace == prev_ws &&
-  prev_sync.workspace == prev_ws &&
+  prev_events.workspace != "ws-default" &&
+  prev_sync.workspace == prev_events.workspace &&
   self.local_outbox.transport_for(prev_st).is_some()
   if keep_prev {
     match self.extra_events.get(prev_st) {

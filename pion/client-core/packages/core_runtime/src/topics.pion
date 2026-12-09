@@ -31,6 +31,18 @@ fn emit_refresh_for(
   }
 }
 
+/// The account's default `(station, workspace)` moved while it stays mounted (the device's workspace in view taken up
+/// late, `/v1/me` or `device/prefs` read after the mount): the pages of both workspaces read again, as what lists the
+/// default station's chats and links reads it (`refresh_chats_headers`), where a mount says everything again.
+fn rebind_default_told(sess : RuntimeSession, st : String, ws : String) -> Unit {
+  let prev = sess.core.workspace
+  sess.core.rebind_default_station(st, ws, preserve_prev=true)
+  emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws))
+  if prev != ws {
+    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(prev))
+  }
+}
+
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
 fn emit_me_changes(sess : RuntimeSession) -> Unit {
   let changes = sess.core.take_cloud_me_changes()

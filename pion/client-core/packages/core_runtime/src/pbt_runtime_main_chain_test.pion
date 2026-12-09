@@ -389,9 +389,6 @@ struct Mcx {
   scope_gen : Map[String, Int]
   // (each write sent, by its id: what it was answered, `""` none yet)
   writes : Map[Int64, String]
-  // (an account whose `/v1/hub/token` the cloud refused, 401, 403 or 404: its workspaces then, by sub. The Hub is
-  // not asked again till they or its Hub move, `hub_wire.pion` `refused_urls`; a grant since lets go of it)
-  hub_refused : Map[String, String]
 }
 
 fn mc_account(sub : String, session : String, tok : String) -> AccountInfo {
@@ -430,7 +427,7 @@ fn Mcx::new() -> Mcx {
   let signed : Map[String, Bool] = Map::new()
   signed.set("u-a", true)
   signed.set("u-b", true)
-  Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), writes: Map::new(), hub_refused: Map::new() }
+  Mcx::{ h, sess, w, socks: Map::new(), next_sock: 500, subs: [], next_id: 1000, sessions, signed_in: signed, visible: true, unchecked: [], streams: [], global_gen: 0, scope_gen: Map::new(), writes: Map::new() }
 }
 
 /// The untaken held calls `ok` takes, in the order made.
@@ -495,14 +492,6 @@ fn Mcx::answer_fetch(self : Mcx, c : HeldCall, fault : Int) -> Unit {
   let url = call_url(c)
   let sub = self.account_of(c)
   let path = if url.starts_with(IT_ORIGIN) { url.slice(IT_ORIGIN.length(), url.length()) } else { url }
-  if path == "/v1/hub/token" && sub != "" {
-    let refused = fault == 2 || fault == 3 || self.signed_in.get(sub) != Some(true) || (fault == 0 && !self.w.hub.get(sub).unwrap_or(false))
-    if refused {
-      self.hub_refused.set(sub, self.w.workspaces_of(sub).join(","))
-    } else if fault == 0 {
-      self.hub_refused.remove(sub)
-    }
-  }
   if fault == 1 {
     self.h.reply(c, 503, "{\"error\":\"unavailable\"}")
   } else if fault == 2 {
@@ -1160,7 +1149,6 @@ fn Mcx::step(self : Mcx, c : Mc) -> Unit {
       } else {
         let sub = if a % 2 == 0 { "u-a" } else { "u-b" }
         self.w.hub.set(sub, !self.w.hub.get(sub).unwrap_or(false))
-        self.hub_refused.remove(sub)
       }
     }
     Mc::Open(p, ok) => {
@@ -1497,10 +1485,6 @@ fn mc_stations_told(x : Mcx) -> Option[String] {
     let ws = mc_all_ws()[wi]
     let owner = mc_owner(ws)
     if x.signed_in.get(owner) != Some(true) || !x.w.member.get(ws).unwrap_or(false) || !x.w.hub.get(owner).unwrap_or(false) {
-      continue
-    }
-    // (the cloud refused its Hub grant, and nothing it reads moved since: the Hub is not asked again, P1-7)
-    if x.hub_refused.get(owner) == Some(x.w.workspaces_of(owner).join(",")) {
       continue
     }
     match slot_of(dev, owner) {
@@ -1870,10 +1854,35 @@ test "pbt main chain replay: a page waiting for a workspace's owner is taken up 
   prop::replay_commands("rejoined_by_view", [Mc::OpenSlots, Mc::Open(0, true), Mc::Sub(4, 1), Mc::Fetch(0, 1), Mc::World(0, 7), Mc::Event(0, 0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(0, 4), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Event(0, 1, 1), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Probe(0)], mc_run, mc_show)
 }
 
-test "pbt main chain replay: a Hub grant the cloud refused is not asked again till the account's Hub moves, then it is" {
-  // (`/v1/hub/token` answered 403: the Hub is let be, `hub_wire.pion` `refused_urls`, till the account's workspaces or
-  // its Hub move; its Hub off and on again in `/v1/me` brings it back, and the station's `/events` through it)
+test "pbt main chain replay: a Hub grant the cloud refused is asked again as /v1/me is read again" {
+  // (`/v1/hub/token` answered 403, or 404 while the account's Hub was off a moment: `hub_wire.pion` `refused_urls`
+  // kept the Hub off for the rest of the run, its routes unchanged; a `/v1/me` read from the network lets go of it)
   prop::replay_commands("hub_refused", [Mc::World(0, 6), Mc::ReadMe, Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(4, 2)], mc_run, mc_show)
+  prop::replay_commands("hub_off_a_moment", [Mc::ReadMe, Mc::Fetch(0, 0), Mc::World(2, 8), Mc::Fetch(2, 0), Mc::World(2, 0)], mc_run, mc_show)
   prop::replay_commands("hub_refused_then_moved", [Mc::World(0, 6), Mc::ReadMe, Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(4, 2), Mc::World(2, 0),
     Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(2, 0)], mc_run, mc_show)
+}
+
+test "pbt main chain replay: the default station moved as /v1/me or the device's prefs come late is said to the pages held" {
+  // (`reapply_device_workspace_on_me` and a late `device/prefs` rebind the account's default station and workspace
+  // while it stays mounted: a `chats` page held kept its header, a fresh one listed the default station)
+  prop::replay_commands("default_moved_on_me", [Mc::Open(0, true), Mc::Prefs(0, false), Mc::ReadMe, Mc::Fetch(0, 0), Mc::Sub(5, 1), Mc::World(0, 0), Mc::Fetch(0, 0), Mc::Probe(0)], mc_run, mc_show)
+  prop::replay_commands("default_moved_on_prefs", [Mc::Prefs(2, false), Mc::ReadMe, Mc::Sub(5, 0), Mc::Fetch(0, 0), Mc::Open(0, true), Mc::Prefs(1, true), Mc::World(0, 4), Mc::Fetch(0, 0), Mc::Probe(0)], mc_run, mc_show)
+}
+
+test "pbt main chain replay: the default station rebound to its own workspace keeps its events through the Hub" {
+  // (`switch_workspace` moved the workspace in view alone; the default station bound again to the workspace it was of
+  // was made anew, its events off and never started, so its connects never came through the Hub)
+  prop::replay_commands("rebound_kept", [Mc::Open(0, true), Mc::Fetch(0, 0), Mc::Prefs(0, true), Mc::Fetch(1, 0), Mc::World(0, 3), Mc::ReadMe, Mc::Fetch(5, 0)], mc_run, mc_show)
+  // (and the default station let go of for another of the workspace kept as an attached one, its events through the
+  // Hub running, though the workspace in view was another then)
+  prop::replay_commands("let_go_kept", [Mc::Open(0, true), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(1, 3), Mc::World(0, 6), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Prefs(0, false), Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(1, 3)], mc_run, mc_show)
+  prop::replay_commands("rebound_kept_other", [Mc::Open(0, true), Mc::Prefs(1, true), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::World(0, 4), Mc::Fetch(0, 0), Mc::Fetch(4, 0)], mc_run, mc_show)
+}
+
+test "pbt main chain replay: a page waiting for an account that signed out is refused once that account leaves the list" {
+  // (the last account but the one mounted signed out with none of its pages' workspaces reached by the one left: the
+  // accounts list lost it, every account left answered, and nothing decided again, so a page asked meanwhile waited)
+  prop::replay_commands("left_the_list", [Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(0, 0), Mc::Open(0, true), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Wake(39355, false, true), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Switch(1), Mc::Switch(1), Mc::SignIn(0), Mc::Sub(3, 1), Mc::SignOut(0), Mc::Storage(2), Mc::Fetch(3, 2), Mc::Storage(7), Mc::Storage(3), Mc::Fetch(2, 0), Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(6, 0), Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(4, 3), Mc::Probe(0)], mc_run, mc_show)
+  prop::replay_commands("left_the_list_long", [Mc::Open(5, true), Mc::Event(5, 4, 1), Mc::Fetch(3, 0), Mc::World(2, 8), Mc::ReadMe, Mc::ReadMe, Mc::ReadMe, Mc::Advance(3060), Mc::Fetch(2, 0), Mc::Open(5, true), Mc::Fetch(3, 3), Mc::Fetch(1, 0), Mc::Fetch(3, 0), Mc::Event(3, 1, 0), Mc::Wake(3815, true, true), Mc::Switch(1), Mc::Fetch(1, 0), Mc::Fetch(3, 2), Mc::Fetch(5, 0), Mc::Fetch(4, 5), Mc::Fetch(3, 0), Mc::Wake(81490, false, true), Mc::Fetch(2, 0), Mc::Fetch(4, 0), Mc::Fetch(7, 0), Mc::Fetch(2, 0), Mc::Fetch(6, 0), Mc::Storage(5), Mc::Fetch(0, 0), Mc::Fetch(2, 0), Mc::Storage(7), Mc::Storage(3), Mc::ReadMe, Mc::Wake(85522, false, false), Mc::Fetch(2, 2), Mc::Wake(766, false, false), Mc::Fetch(5, 0), Mc::SignOut(0), Mc::ReadMe, Mc::Fetch(6, 0), Mc::ReadMe, Mc::Fetch(7, 4), Mc::Fetch(2, 0), Mc::Sub(3, 2), Mc::Fetch(3, 0), Mc::Sub(5, 1), Mc::Fetch(3, 0), Mc::Storage(7), Mc::Fetch(1, 0), Mc::World(0, 8), Mc::Fetch(6, 0), Mc::Fetch(1, 0), Mc::Storage(1), Mc::Fetch(5, 5), Mc::Switch(1), Mc::ReadMe, Mc::Fetch(7, 4), Mc::Fetch(2, 4), Mc::Fetch(0, 0), Mc::ReadMe, Mc::Fetch(1, 0), Mc::Open(6, true), Mc::Fetch(6, 0), Mc::Hub(1, 2), Mc::Fetch(4, 0), Mc::Fetch(3, 0), Mc::Send(1), Mc::Settle, Mc::Fetch(4, 3), Mc::Event(0, 1, 0), Mc::Fetch(1, 0), Mc::Fetch(4, 0), Mc::Fetch(5, 4), Mc::ReadMe, Mc::Probe(2)], mc_run, mc_show)
 }

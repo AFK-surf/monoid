@@ -150,6 +150,14 @@ fn wire_live_cloud_sync(
         }
         _ => ()
       }
+      // (read from the network, changed or not: the cloud's word on the account's Hub now, so a grant it refused
+      // before is asked again, once for this read and never on a timer)
+      match sess.hub_pool {
+        Some(pool) if !sess.stopped && sess.core.db_account_sub == Some(me.sub) => if pool.forget_refusals() {
+          reconcile_hub_routes(sess)
+        }
+        _ => ()
+      }
       slots_changed(sess)
     }),
     on_workspace_fetched_with_epoch=Some(fn(ws : sync::CloudWorkspace, req_seq : Int64, cap_ep : Int64) -> Unit {
@@ -836,7 +844,7 @@ fn reapply_device_workspace_on_me(sess : RuntimeSession) -> Unit {
         let next_ws = resolve_account_default_workspace(sess.db, dev.prefs, core_opt=Some(sess.core))
         if next_ws.length() > 0 && next_ws != "ws-default" && next_ws != sess.core.workspace {
           let next_st = resolve_default_station_for_ws(sess.db, next_ws)
-          sess.core.rebind_default_station(next_st, next_ws, preserve_prev=true)
+          rebind_default_told(sess, next_st, next_ws)
         }
         sess.core.refresh_prefs_topic()
       }
