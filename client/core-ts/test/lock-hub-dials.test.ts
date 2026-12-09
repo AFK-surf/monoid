@@ -1017,14 +1017,16 @@ test("review R10 a mesh fallback keeps Hub reconnect active across a socket rest
   }
 });
 
-for (const returnsHead of [false, true, "partial"] as const) test(returnsHead === "partial" ? "review R13 a thumbnail stalled after one byte can use the available mesh" : `review R12 a chat thumbnail can use the available mesh when Hub stops before its first byte (200 head: ${returnsHead})`, async () => {
-  const filePath = "/sessions/k/files?name=thumb.png&thumb=1";
+for (const returnsHead of [false, true, "partial", "offline", "eof", "marks-no-head", "marks-head"] as const) test(returnsHead === "marks-head" || returnsHead === "marks-no-head" ? `review R14 viewer marks reach the available mesh (${returnsHead})` : returnsHead === "eof" ? "review R14 a thumbnail recovers on mesh when its Hub websocket closes after its first byte" : returnsHead === "offline" ? "review R14 a thumbnail uses the available mesh on a mid-body station disconnect" : returnsHead === "partial" ? "review R13 a thumbnail stalled after one byte can use the available mesh" : `review R12 a chat thumbnail can use the available mesh when Hub stops before its first byte (200 head: ${returnsHead})`, async () => {
+  const marks = returnsHead === "marks-head" || returnsHead === "marks-no-head";
+  const filePath = marks ? "/chats?marks=1&own=1&thread=7" : "/sessions/k/files?name=thumb.png&thumb=1";
   const bytes = new Uint8Array([9, 8, 7]);
   const s = stationHost({ ...base(), [`GET ${filePath}`]: true });
   let meshImages = 0;
   stationReplies(s.host, (req) => {
     if (!req.url.endsWith(filePath)) return undefined;
     meshImages++;
+    if (marks) return { reads: { "7": 42 } };
     return new Raw({ status: 200, headers: [["content-type", "image/png"]], body: bytes });
   });
   let hubOpens = 0;
@@ -1047,8 +1049,10 @@ for (const returnsHead of [false, true, "partial"] as const) test(returnsHead ==
         if (f?.kind !== "OPEN") return;
         if (f.meta.path.endsWith(filePath)) {
           hubOpens++;
-          if (!returnsHead) return;
-          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: 0, meta: { status: 200, headers: [["content-type", "image/png"], ["content-length", "3"]] }, body: returnsHead === "partial" ? bytes.slice(0, 1) : new Uint8Array() }));
+          if (!returnsHead || returnsHead === "marks-no-head") return;
+          Queue.offerUnsafe(q, encodeHubStream({ kind: "RES", id: f.id, flags: 0, meta: { status: 200, headers: marks ? [["content-type", "application/json"]] : [["content-type", "image/png"], ["content-length", "3"]] }, body: !marks && typeof returnsHead === "string" ? bytes.slice(0, 1) : new Uint8Array() }));
+          if (returnsHead === "eof") Queue.offerUnsafe(q, null);
+          if (returnsHead === "offline") Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: 0, code: HUB_RESET.STATION_OFFLINE, reason: "" }));
         } else {
           Queue.offerUnsafe(q, encodeHubStream({ kind: "RST", id: f.id, flags: f.flags & FLAG_SSE_PRIO, code: HUB_RESET.UNSUPPORTED, reason: "" }));
         }
@@ -1065,13 +1069,20 @@ for (const returnsHead of [false, true, "partial"] as const) test(returnsHead ==
   try {
     const results: string[] = [];
     for (let i = 0; i < 2; i++) {
+      if (marks) {
+        const pending = core.inner.runner.run(Effect.result(core.inner.stations.requests.call(StationAddr.parse("ws/st"), "GET", filePath, null, { quiet: true })));
+        await s.host.time.pass(65_000, 500);
+        const res = await pending;
+        results.push(res._tag === "Success" ? JSON.stringify(res.success) : res.failure.code);
+        continue;
+      }
       const pending = core.inner.runner.run(Effect.result(core.inner.stations.requests.file(StationAddr.parse("ws/st"), "k", "thumb.png", true, () => {}, null)));
       await s.host.time.pass(65_000, 500);
       const res = await pending;
       results.push(res._tag === "Success" ? Array.from(res.success[1]).join(",") : res.failure.code);
     }
-    assert.ok(hubOpens >= 2 && pongs > 0, JSON.stringify({hubOpens, pongs}));
-    assert.deepEqual(results, ["9,8,7", "9,8,7"], JSON.stringify({results, meshImages, hubOpens, pongs}));
+    assert.ok(hubOpens >= 2 && (returnsHead === "eof" || pongs > 0), JSON.stringify({hubOpens, pongs}));
+    assert.deepEqual(results, marks ? Array(2).fill(JSON.stringify({ reads: { "7": 42 } })) : ["9,8,7", "9,8,7"], JSON.stringify({results, meshImages, hubOpens, pongs}));
   } finally {
     core.close();
   }

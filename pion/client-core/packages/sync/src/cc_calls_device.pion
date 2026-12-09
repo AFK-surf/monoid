@@ -53,12 +53,16 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
 fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json) -> Result[Unit, String] {
+  let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, eff_lang)) => {
       let with_dev = j_set_field(next_prefs, "device", told_obj)
-      match base_codec::json_get(with_dev, "lang") {
+      match base_codec::json_get(with_dev, "language") {
         Some(base_codec::Json::Str(s)) if s.length() > 0 => with_dev
-        _ => j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
+        _ => {
+          applied_lang = Some(eff_lang)
+          j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
+        }
       }
     }
     None => next_prefs
@@ -71,6 +75,10 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
     None => ()
   }
   self.pending_device_meta = None
+  match applied_lang {
+    Some(l) => self.set_row_language(i18n::normalize_lang(l))
+    None => ()
+  }
   let next_ws = match base_codec::json_get(next_prefs, "workspace") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
@@ -693,7 +701,7 @@ pub fn ClientCore::flush_pending_device_meta(self : ClientCore) -> Unit {
       match self.current_prefs_doc() {
         sql::SqlResult::Ok(cur_prefs) => {
           let with_dev = j_set_field(cur_prefs, "device", told_obj)
-          let next_prefs = match base_codec::json_get(with_dev, "lang") {
+          let next_prefs = match base_codec::json_get(with_dev, "language") {
             Some(base_codec::Json::Str(s)) if s.length() > 0 => with_dev
             _ => j_set_field(with_dev, "lang", base_codec::json_str(eff_lang))
           }

@@ -16,6 +16,7 @@ struct HubStream {
   mut read_decoded_total : Int64
   mut read_wire_credit : Int
   mut send_wakeup : effect::Deferred[Unit]
+  stopped : effect::Deferred[effect::Exit[Unit]]
   mut sent_open : Bool
   mut opened_at : Int64
   mut sent_fin : Bool
@@ -29,6 +30,7 @@ fn HubStream::stop(self : HubStream, why : effect::EffectError) -> Unit {
   }
   self.inbox.shutdown()
   let _ = self.send_wakeup.fail(why)
+  let _ = self.stopped.succeed(effect::Exit::Failed(why))
 }
 
 fn HubStream::eof(self : HubStream) -> Unit {
@@ -316,6 +318,20 @@ fn HubRead::body_k(
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
         } else if !st.remote_ended && st.lane == 0 && consumed > 0L {
+          let settled = [false]
+          let stop_watch = self.link.sh.rt.fork_quiet_named("hub-win-stop", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            st.stopped.wait_k(fn(ex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+              if !settled[0] {
+                settled[0] = true
+                match ex {
+                  effect::Exit::Succeeded(inner) => k(inner)
+                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                }
+              }
+              done(effect::Exit::Succeeded(()))
+            })
+          })
           self.link.send_binary_k(HubFrame::{
             kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed, 4),
           }, fn() -> Bool {
@@ -327,6 +343,11 @@ fn HubRead::body_k(
             st.read_wire_credit += body.length()
             true
           }, fn(sent : effect::Exit[Unit]) -> Unit {
+            if settled[0] {
+              return
+            }
+            settled[0] = true
+            stop_watch.interrupt()
             if st.remote_ended {
               self.next_k(k)
             } else {
@@ -492,6 +513,7 @@ fn SharedHubLink::exchange_k(
     read_decoded_total: 0L,
     read_wire_credit: HUB_WINDOW,
     send_wakeup: effect::Deferred::new(),
+    stopped: effect::Deferred::new(),
     sent_open: false,
     opened_at: -1L,
     sent_fin: false,
@@ -513,8 +535,19 @@ fn SharedHubLink::exchange_k(
   let acquire_fiber_ref : Array[Option[effect::Fiber[Unit]]] = [None]
   let deadline_ref : Array[Option[effect::Fiber[Unit]]] = [None]
   let body_timer_ref : Array[Option[effect::Fiber[Unit]]] = [None]
+  let open_stall_ref : Array[Option[effect::Fiber[Unit]]] = [None]
   let body_timer_gen : Array[Int] = [0]
+  let cancel_open_stall = fn() -> Unit {
+    match open_stall_ref[0] {
+      Some(f) => {
+        open_stall_ref[0] = None
+        f.interrupt()
+      }
+      None => ()
+    }
+  }
   let cancel_body_timer = fn() -> Unit {
+    cancel_open_stall()
     body_timer_gen[0] += 1
     match body_timer_ref[0] {
       Some(f) => {
@@ -595,6 +628,22 @@ fn SharedHubLink::exchange_k(
             let _ = permit_ready.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
             let _ = write_done.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
           }
+        } else if !open_finished[0] && req.body_idle_ms > 0 && st.error.is_none() && !aborted[0] {
+          let stall = self.sh.rt.fork_quiet_named("hub-open-stall", fn(done2 : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // timer: bound a permanently stalled local OPEN write ack even after the station already answered RES.
+            effect::sleep_k(req.body_idle_ms, fn(ex2 : effect::Exit[Unit]) -> Unit {
+              match ex2 {
+                effect::Exit::Succeeded(_) => if !open_finished[0] && st.error.is_none() && !aborted[0] {
+                  timed_out[0] = true
+                  st.stop(hub_error(HUB_TIMEOUT))
+                  let _ = write_done.succeed(effect::Exit::Failed(hub_error(HUB_TIMEOUT)))
+                }
+                _ => ()
+              }
+              done2(effect::Exit::Succeeded(()))
+            })
+          })
+          open_stall_ref[0] = Some(stall)
         }
         _ => ()
       }
@@ -739,6 +788,7 @@ fn SharedHubLink::exchange_k(
             })
             write_done.wait_k(fn(sent_waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
               open_finished[0] = true
+              cancel_open_stall()
               let open_ex = match sent_waited {
                 effect::Exit::Succeeded(ex) => ex
                 effect::Exit::Failed(e) => effect::Exit::Failed(e)

@@ -458,7 +458,7 @@ test "r3_extra 9/9: multi-page listed_search_hits chatSearch finds oldest match 
   b6e1a_cc_must(res_opened.contains("\"id\":\"c-10500\""), "opened older match c-10500 ranks first on non-empty query: " + res_opened)
 }
 
-fn review_r13_read_receipt(finish : Bool) -> Unit {
+fn review_r13_read_receipt(finish : Bool, hold_win : Bool = false, hold_open : Bool = false) -> Unit {
   let rt = effect::Runtime::new()
   rt.advance(10000)
   let (core, sim, st, station) = b6e1a_cc_rig(rt, "r3-stale-503-read")
@@ -490,6 +490,7 @@ fn review_r13_read_receipt(finish : Bool) -> Unit {
     sim.put_entry_row(station, 7, n, "{\"thread\":7,\"n\":" + k + ",\"kind\":\"message\",\"ts\":\"" + k + "\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"m" + k + "\",\"at\":1000}")
     core.chat_entry_changed(station, 7, n)
   }
+  h.hold_sends = hold_open
   let _ = b6e1a_cc_wire(core, "{\"id\":1,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":false,\"seen\":2}}}")
   let _ = b6e1a_cc_wire(core, "{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":7}}")
   rt.advance(5)
@@ -497,7 +498,10 @@ fn review_r13_read_receipt(finish : Bool) -> Unit {
   b6e1a_cc_must(reads[0] == 1, "PUT /threads/7/read sent for seen=2")
   h.drain()
   b6e1a_cc_must(h.sent.length() >= 2 && j_str(h.meta(h.sent.length() - 1), "path").ends_with("/threads/7/read"), "first read reached the Hub")
-  h.frame(hub_test_res(h.last_open_sid, if finish { HUB_FIN } else { 0 }, "{\"status\":200,\"headers\":[]}", if finish { "{\"n\":2}".to_bytes() } else { Bytes::new(0) }))
+  h.hold_sends = hold_win
+  h.frame(hub_test_res(h.last_open_sid, if finish { HUB_FIN } else { 0 }, "{\"status\":200,\"headers\":[]}", if finish { "{\"n\":2}".to_bytes() } else if hold_win { "{".to_bytes() } else { Bytes::new(0) }))
+  h.hold_sends = false
+  if hold_win || hold_open { b6e1a_cc_must(h.held_sends.length() == 1, "held exactly one host write acknowledgement") }
   let _ = b6e1a_cc_wire(core, "{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":7,\"end\":true,\"endSeq\":3,\"seen\":3}}}")
   rt.advance(5)
   let _ = rt.run_ready()
@@ -580,3 +584,10 @@ fn review_r13_send(finish : Bool) -> Unit {
 }
 test "review R13 a completed first send releases the outbox slot" { review_r13_send(true) }
 test "review R13 a stalled message acknowledgement releases the first send for reconciliation" { review_r13_send(false) }
+
+test "review R14 Pion read progresses when the socket accepted WIN but its local write acknowledgement stalls" {
+  review_r13_read_receipt(false, hold_win=true)
+}
+test "review R14 Pion read progresses when the station answers before a stalled local OPEN acknowledgement" {
+  review_r13_read_receipt(false, hold_open=true)
+}

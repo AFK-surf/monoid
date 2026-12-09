@@ -2466,3 +2466,38 @@ test "hub wire r4 P1-4: ninth cold /events stream falls back inside head budget 
   ninth.interrupt()
   h.stop()
 }
+
+fn review_r14_marks(returns_head : Bool) -> Unit {
+  let h = FakeHub::new()
+  let path = "/chats?marks=1&own=1&thread=7"
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get(path, out)
+  h.welcome()
+  if returns_head {
+    h.frame(hub_test_res(h.last_open_sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  }
+  let mut pong = ""
+  for _ in 0..<65 {
+    h.rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      let id = j_str(last, "id")
+      if j_str(last, "type") == "ping" && id != pong {
+        h.control("{\"type\":\"pong\",\"id\":\"" + id + "\"}")
+        pong = id
+      }
+    }
+  }
+  hub_must(h.fallback.contains(path) && hub_test_status(out, 0) == 200,
+    "marks fallback=" + h.fallback.join(",") + " status=" + hub_test_status(out, 0).to_string() + " replies=" + out.length().to_string())
+  h.stop()
+}
+
+test "review R14 viewer marks reach the available mesh without a Hub head" {
+  review_r14_marks(false)
+}
+
+test "review R14 viewer marks reach the available mesh with a stalled Hub head" {
+  review_r14_marks(true)
+}

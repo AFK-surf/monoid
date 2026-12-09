@@ -19,6 +19,8 @@ import { Kind, type Span, type SpanContext } from "../trace.ts";
 import { fromBase64, get, hex, isObject, parseJson, toJsonBytes } from "../util.ts";
 import type { StationAddr } from "./addr.ts";
 import { concat, readAll, replyHeader, type RequestHead, type ScreenAsk, type StationWire, type TerminalAsk, type WireReply, type WireSocket } from "./wire.ts";
+import { HUB_FALLBACK } from "./hub-wire.ts";
+const isHubBodyFallback = (code: string): boolean => code === "timeout" || HUB_FALLBACK.has(code);
 import { timed } from "../spent.ts";
 import { BUILD_HEADER, ownBuild, stationTooOld } from "./oldest.ts";
 
@@ -313,9 +315,13 @@ export class Requests {
             span.end();
           }
         };
-        const result = yield* Effect.result(
+        let firstViaHub = false;
+        const runOnce = (bypassHub: boolean) => Effect.scoped(
           Effect.gen({ self: this }, function* () {
-            const reply = yield* within(this.wire.request(station, head, body, gone, guard), headIdleMs);
+            came = 0;
+            const reqHead: RequestHead = bypassHub ? { ...head, headers: [...head.headers, [HUB_BYPASS, "1"] as [string, string]] } : head;
+            const reply = yield* within(this.wire.request(station, reqHead, body, gone, guard), headIdleMs);
+            if (!bypassHub) firstViaHub = reply.via === "hub";
             span.set("stillfail.head_ms", Math.round(host.monotonicMs() - began));
             answered(span, reply);
             const tooOld = stationTooOld(reply.headers, path);
@@ -369,6 +375,16 @@ export class Requests {
             // (unchanged, 304, is an answer too: the station is there)
             if ((reply.status >= 200 && reply.status < 300) || reply.status === 304) this.onAnswered(station, 1, came);
             return { status: reply.status, headers: reply.headers, body: bytes, ...(json ? { json: parsed } : {}) };
+          }),
+        );
+        const result = yield* Effect.result(
+          Effect.gen(function* () {
+            const first = yield* Effect.result(runOnce(false));
+            if (first._tag === "Success") return first.success;
+            if (isRead && !sink && !onHead && firstViaHub && isHubBodyFallback(first.failure.code)) {
+              return yield* runOnce(true);
+            }
+            return yield* Effect.fail(first.failure);
           }).pipe(
             Effect.onInterrupt(() =>
               Effect.sync(() => {
@@ -685,7 +701,7 @@ export class Requests {
         Effect.gen(function* () {
           const first = yield* Effect.result(Effect.scoped(attempt(false)));
           if (first._tag === "Success") return first.success;
-          if (first.failure.code === "timeout" && firstAttempt.viaHub) {
+          if (firstAttempt.viaHub && isHubBodyFallback(first.failure.code)) {
             return yield* Effect.scoped(attempt(true));
           }
           if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt(false));

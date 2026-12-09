@@ -548,7 +548,7 @@ test "call_wire_gens: duplicate in-flight id rejected before dispatch, verify_ca
   sx_must(core.call_wire_gen_count() == 0, "slot A cleaned")
 }
 
-fn review_thumbnail_via_hub(head : Bool, prefix : String = "") -> Unit {
+fn review_thumbnail_via_hub(head : Bool, prefix : String = "", station_offline : Bool = false, socket_eof : Bool = false) -> Unit {
   let rt = effect::Runtime::new()
   let h = FakeHub::new(rt=rt)
   let core = dl_core(rt, FileStation::new(), KeptSim::new(rt))
@@ -563,6 +563,15 @@ fn review_thumbnail_via_hub(head : Bool, prefix : String = "") -> Unit {
   hub_must(j_str(h.meta(h.sent.length() - 1), "path").ends_with(path), "thumbnail crossed Hub")
   if head {
     h.frame(hub_test_res(h.last_open_sid, 0, "{\"status\":200,\"headers\":[[\"content-length\",\"4\"]]}", prefix.to_bytes()))
+  }
+  if socket_eof {
+    let pending = h.receive
+    h.receive = 0L
+    h.sh.answer(pending, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+    h.drain()
+  }
+  if station_offline {
+    h.frame(hub_test_frame(HUB_RST, h.last_open_sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
   }
   for _ in 0..<65 {
     rt.advance(1000)
@@ -610,4 +619,12 @@ test "review R12 a whole image body timing out takes the one bulk retry" {
 
 test "review R13 a thumbnail stalled after its first byte uses the available mesh" {
   review_thumbnail_via_hub(true, prefix="m")
+}
+
+test "review R14 a thumbnail uses the available mesh when the Hub loses its upstream after a partial response" {
+  review_thumbnail_via_hub(true, prefix="m", station_offline=true)
+}
+
+test "review R14 a thumbnail uses the available mesh after its Hub websocket closes mid-response" {
+  review_thumbnail_via_hub(true, prefix="m", socket_eof=true)
 }

@@ -210,6 +210,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
   let kind : Array[String] = [""]
   let step : Array[Int64] = [65536L]
   let came_via_hub = [false]
+  let hub_drop : Array[Bool] = [false]
   whole.stop = self.station_file_stream(st, "GET", path, "file.whole", fn(status : Int, headers : Array[(String, String)]) -> Unit {
     if status != 200 {
       return
@@ -246,13 +247,13 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       }
     }
     match answer {
-      Err(f) => if !again && f.error.code == "timeout" {
-        if came_via_hub[0] {
-          // (a read-only whole-file GET stalled on Hub gets one P2P fallback, discarding any partial buffer)
+      Err(f) => if !again {
+        if came_via_hub[0] && hub_drop[0] {
+          // (a read-only whole-file GET interrupted or stalled on Hub gets one P2P fallback, discarding any partial buffer)
           self.whole_file_attempt(a, true, bypass_hub=true)
           return
         }
-        if bulk {
+        if bulk && f.error.code == "timeout" {
           // (a bulk read cut by its idle time asked once more)
           self.whole_file_attempt(a, true)
           return
@@ -261,7 +262,7 @@ fn ClientCore::whole_file_attempt(self : ClientCore, a : WholeAttempt, again : B
       Ok(_) => ()
     }
     done(answer)
-  }, bulk=bulk, bypass_hub=bypass_hub, via_hub=if !again && !bypass_hub { Some(came_via_hub) } else { None })
+  }, bulk=bulk, bypass_hub=bypass_hub, via_hub=if !again && !bypass_hub { Some(came_via_hub) } else { None }, hub_drop=if !again && !bypass_hub { Some(hub_drop) } else { None })
 }
 
 /// What a part of the viewer's preview of a chat's image is (`requests.ts` `previewPart`): its type, the whole size, and

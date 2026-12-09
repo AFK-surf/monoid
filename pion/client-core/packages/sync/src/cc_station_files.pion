@@ -338,7 +338,7 @@ fn ClientCore::station_file_stream(
   bulk : Bool = false,
   lane : Option[Int] = None,
   bypass_hub : Bool = false,
-  via_hub : Option[Array[Bool]] = None,
+  via_hub : Option[Array[Bool]] = None, hub_drop : Option[Array[Bool]] = None,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -482,6 +482,13 @@ fn ClientCore::station_file_stream(
           effect::Exit::Succeeded(_) =>
           end(Ok(HttpReply::{ status: status[0], headers: head_said[0], body: join_pieces(other) }))
           effect::Exit::Failed(e) => {
+            let err_text = effect_error_text(e)
+            if err_text == IDLE_TIMEOUT || err_text == HUB_TIMEOUT || err_text == HUB_UNAVAILABLE || err_text == "hub_rst:1" || err_text == "hub_rst:4" || err_text == "hub_rst:6" {
+              match hub_drop {
+                Some(flag) => { flag[0] = true }
+                None => ()
+              }
+            }
             let error = match mesh::mesh_error_of(e) {
               Some(m) => protocol::CoreError::{ code: m.code, message: m.message }
               None =>

@@ -1299,3 +1299,20 @@ test "review R13 a device row with only ordinary settings keeps the saved accoun
   let picked = resolve_account_default_workspace(a.db, a.prefs)
   rat_must(picked == "a2", "selected workspace: " + picked + " mirror: " + base_codec::json_stringify(mirror))
 }
+
+test "review R14 an Android device following the system uses the new locale after recovery" {
+  let h = Harness::new()
+  let a = signed_in_session(h)
+  wire_places_and_prefs(a.core, h.sh, a.prefs, a.device_writes, StorageRead::Absent, prefs_unread=a.prefs_unread)
+  send(h, a, "{\"id\":1200,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\",\"reports\":\"off\"}}")
+  rat_must(!a.prefs_unread[0], "host document available")
+  send(h, a, "{\"id\":1300,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"zh-CN\"}}")
+  h.fail_sql.push(store::sql_account_doc_one())
+  send(h, a, "{\"id\":1201,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"en-US\"}}")
+  h.fail_sql.clear()
+  send(h, a, "{\"id\":1202,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\"}}")
+  rat_must(emitted("\"id\":1201,\"ok\"") == 1 && emitted("\"id\":1202,\"ok\"") == 1, emitted_text())
+  let current = match a.core.current_prefs_doc() { sql::SqlResult::Ok(j) => j; _ => panic("prefs read") }
+  rat_must(base_codec::json_stringify(current).contains("\"locale\":\"en-US\""), "accepted metadata missing: " + base_codec::json_stringify(current))
+  rat_must(base_codec::json_get(current, "lang") is Some(base_codec::Json::Str("en")), "no explicit language, current locale is en-US: " + base_codec::json_stringify(current))
+}

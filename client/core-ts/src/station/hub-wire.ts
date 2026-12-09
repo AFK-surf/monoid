@@ -56,7 +56,7 @@ function wakeFailed(): CoreError {
   return new CoreError("station_wake_failed", t("station.core.wakeFailed"));
 }
 
-const HUB_FALLBACK = new Set(["station_offline", "workspace_locked", "unsupported", "hub_down", "hub_timeout", "bad_hub_url"]);
+export const HUB_FALLBACK = new Set(["station_offline", "workspace_locked", "unsupported", "hub_down", "hub_timeout", "bad_hub_url"]);
 /// Storage key for the client's 32-byte ML-DSA-87 identity seed.
 const HUB_PQ_SEED_KEY = "hub-mldsa87-seed";
 
@@ -1954,7 +1954,7 @@ export class HubStationWire implements StationWire {
         : self.#inner.request(station, head, body, wrote, guard));
       if (direct && !sleeping()) return yield* p2p;
       const bypassHub = head.headers.some(([key]) => key.toLowerCase() === HUB_BYPASS);
-      if (bypassHub && head.method === "GET" && !isEventsRequest(head) && !direct && fallback && !sleeping()) {
+      if (bypassHub && (head.method === "GET" || head.method === "HEAD") && !isEventsRequest(head) && !direct && fallback && !sleeping()) {
         const stripped = head.headers.filter(([key]) => key.toLowerCase() !== HUB_BYPASS);
         const fellBack: RequestHead = { ...head, headers: [...stripped, [HUB_FALLBACK_CODE, "hub_timeout"]] };
         return yield* self.#inner.request(station, fellBack, body, wrote, guard);

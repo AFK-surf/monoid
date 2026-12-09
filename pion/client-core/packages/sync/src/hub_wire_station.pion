@@ -15,6 +15,7 @@ struct HubRequest {
   body : Bytes
   sse : Bool
   body_idle_ms : Int
+  buffered : Bool
 }
 
 pub struct HubWrappedStation {
@@ -340,12 +341,13 @@ fn HubWrappedStation::request_of(
   body : Bytes,
   sse : Bool,
   body_idle_ms : Int = 0,
+  buffered : Bool = false,
 ) -> HubRequest {
   HubRequest::{
     workspace: self.workspace, station: self.station, method_name: method_name,
     path: admin_api_path(if sse { hub_events_path(path) } else { path }),
     headers: wake_intent(method_name, path, headers), trace: (self.trace_fence)(headers), body: body, sse: sse,
-    body_idle_ms: body_idle_ms,
+    body_idle_ms: body_idle_ms, buffered: buffered,
   }
 }
 
@@ -380,7 +382,7 @@ fn hub_fell_back(headers : Array[(String, String)], code : String) -> Array[(Str
 }
 
 fn hub_can_fallback(ex : effect::Exit[Unit], started : Bool, exposed : Bool, req : HubRequest) -> Bool {
-  if exposed {
+  if exposed && !(req.buffered && (req.method_name == "GET" || req.method_name == "HEAD")) {
     return false
   }
   let error = match ex {
@@ -557,7 +559,7 @@ fn HubWrappedStation::route_k(
       break
     }
   }
-  if (req.sse || req.method_name == "GET") && bypass_hub && !known {
+  if (req.sse || req.method_name == "GET" || req.method_name == "HEAD") && bypass_hub && !known {
     fallback(HUB_TIMEOUT)
     return
   }
@@ -741,7 +743,7 @@ pub fn HubWrappedStation::transport(self : HubWrappedStation) -> StationTranspor
       let mut received : Array[(String, String)] = []
       let chunks : Array[Bytes] = []
       let mut size = 0
-      self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS),
+      self.route_k(self.request_of(method_name, path, headers, body, false, body_idle_ms=JSON_IDLE_MS, buffered=true),
         fn(code : Int, hs : Array[(String, String)]) -> Bool {
           status = code
           received = hs
