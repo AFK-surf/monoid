@@ -155,6 +155,15 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     Some(d) if d >= 0.0 => attrs.set("core_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
     _ => ()
   }
+  match s.worst_frame() {
+    Some(wf) if wf.total_ms >= 0.0 && wf.total_ms <= hang_outlier_ms => {
+      attrs.set("worst_frame_ms", codec::Json::Number(bar_round2(wf.total_ms), Option::None))
+      attrs.set("worst_tree_ms", codec::Json::Number(bar_round2(wf.tree_ms), Option::None))
+      attrs.set("worst_msgs_ms", codec::Json::Number(bar_round2(wf.msgs_ms), Option::None))
+      attrs.set("worst_paint_ms", codec::Json::Number(bar_round2(wf.paint_ms), Option::None))
+    }
+    _ => ()
+  }
   codec::Json::Object(collections::ordered_map_from_array([
     ("kind", codec::Json::String("ui_hang_summary")),
     ("duration_ms", codec::Json::Number(dmath::round_half_up(s.shown_ms), Option::None)),
