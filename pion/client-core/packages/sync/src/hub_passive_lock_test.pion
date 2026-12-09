@@ -369,3 +369,38 @@ test "review R10 healthy pre-checkpoint Node with no visible replay stays connec
   ev.stop()
   hpl_must(paths.length() == 2, "opens after healthy old station replay: " + paths.length().to_string())
 }
+
+fn review_r17_event_cursor(hold : Bool) -> Unit {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.last_open_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let sim = SimAccountDb::new(h.rt)
+  let db = match sql::Sql::open(sim.sh, "r17-known-open") {
+    sql::SqlResult::Ok(db) => db
+    _ => panic("account db")
+  }
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ev = StationEvents::new("a", "a/station", db, ob, h.station.transport())
+  ev.set_event_stream(Some(h.station.event_stream()))
+  ev.hub_alive = Some(fn() -> Bool { h.station.hub_alive() })
+  h.hold_sends = hold
+  ev.start(h.rt)
+  h.drain()
+  h.hold_sends = false
+  hub_must(h.last_open_sid == 2L, "station received the event subscription")
+  h.frame(hub_test_res(2L, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-build\",\"10267\"]]}", "event: made\ndata: {}\n\nid: run.1\n\n".to_bytes()))
+  h.rt.advance(10000)
+  h.drain()
+  let after : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", after)
+  hub_must(ev.last_event_id == Some("run.1") && h.last_open_sid == 3L,
+    "10s after Station sent made and cursor: consumed=" + ev.last_event_id.unwrap_or("") + " last OPEN=" + h.last_open_sid.to_string())
+  ev.stop()
+  h.drain()
+  h.stop()
+}
+
+test "review R17 StationEvents consumes its initial cursor and another request opens" { review_r17_event_cursor(false) }
+test "review R17 StationEvents consumes its cursor despite a missing local OPEN ack" { review_r17_event_cursor(true) }

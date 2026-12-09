@@ -1370,3 +1370,43 @@ test "review R16 a catch-up message received between the previous projection and
   let next = core.attend_chat_view(station, 9, None, view, known_read=1)
   b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
 }
+
+test "review R17 a live message received between the previous projection and opening retains its divider" {
+  let rt = effect::Runtime::new()
+  rt.advance(10000)
+  let sim = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim.sh, "acct-b6e1a-visit-live-sparse") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("open failed")
+  }
+  let st = ChStation::new()
+  let station = ch_st("st1")
+  let core = ClientCore::new(CH_WS, station, rt, db, st.transport(), fn() -> Unit { () })
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.set_online(true)
+  let _ = store::upsert_workspace(
+    core.db,
+    CH_WS,
+    "{\"id\":\"" + CH_WS + "\",\"role\":\"member\",\"stations\":[{\"id\":\"st1\",\"name\":\"studio\"}]}",
+  )
+  core.attach_station_transport(station, st.transport())
+  core.note_station_link(station, ConnectionState::Connected)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"title\":\"Chat 9\",\"read\":1,\"last\":1}")
+  sim.sessions.set(station + ":k1", "{\"key\":\"k1\",\"runtime\":\"claude\",\"process\":\"idle\",\"status\":\"idle\"}")
+  sim.thread_reads.set(station + ":9", (1, 0))
+  sim.put_entry_row(station, 9, 1, "{\"thread\":9,\"n\":1,\"kind\":\"message\",\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"one\",\"at\":1000}")
+  let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
+  rt.advance(10000)
+  sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"read\":1,\"last\":2}")
+  sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"before entering\",\"at\":15000}")
+  core.note_live_thread_entries(station, 9, [2])
+  let view = base_codec::json_obj([("messages", base_codec::Json::Arr([
+    base_codec::json_obj([("seq", base_codec::json_int(1)), ("createdAt", base_codec::json_int(1000))]),
+    base_codec::json_obj([("seq", base_codec::json_int(2)), ("createdAt", base_codec::json_int(15000))]),
+  ]))])
+  let _ = core.handle_wire("{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":false,\"endSeq\":1,\"seen\":1}}}")
+  let after = core.attend_chat_view(station, 9, None, view, known_read=1)
+  b6e1a_att_must(base_codec::json_stringify(after).contains("\"unreadLine\":2"), "after opening: " + base_codec::json_stringify(after))
+  let next = core.attend_chat_view(station, 9, None, view, known_read=1)
+  b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
+}

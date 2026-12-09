@@ -2501,3 +2501,58 @@ test "review R14 viewer marks reach the available mesh without a Hub head" {
 test "review R14 viewer marks reach the available mesh with a stalled Hub head" {
   review_r14_marks(true)
 }
+
+fn review_r17_peer_answer(lost : Bool, events : Bool) -> Unit {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.last_open_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let replies : Array[effect::Exit[HttpReply]] = []
+  let heads : Array[Array[(String, String)]] = []
+  let chunks : Array[Bytes] = []
+  let made = "event: made\ndata: {}\n\nid: run.1\n\n".to_bytes()
+  h.hold_sends = lost
+  if events {
+    let _ = h.events("/events", heads, chunks)
+    h.drain()
+  } else {
+    h.request("POST", "/jobs", replies)
+  }
+  h.hold_sends = false
+  hub_must(h.last_open_sid == 2L, "peer received OPEN")
+  if events {
+    h.frame(hub_test_res(2L, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", made))
+  } else {
+    h.frame(hub_test_res(2L, HUB_FIN, "{\"status\":201,\"headers\":[]}", "created".to_bytes()))
+  }
+  let mut ping = ""
+  let mut pongs = 0
+  for _ in 0..<420 {
+    h.rt.advance(1000)
+    h.drain()
+    if h.text.length() > 0 {
+      let last = h.text[h.text.length() - 1]
+      if j_str(last, "type") == "ping" && j_str(last, "id") != ping {
+        ping = j_str(last, "id")
+        h.control("{\"type\":\"pong\",\"id\":\"" + ping + "\"}")
+        pongs += 1
+      }
+    }
+  }
+  if events {
+    let after : Array[effect::Exit[HttpReply]] = []
+    h.get("/overview", after)
+    hub_must(heads.length() == 1 && chunks == [made] && h.last_open_sid == 3L,
+      "event headers=" + heads.length().to_string() + " chunks=" + chunks.length().to_string() + " last OPEN=" + h.last_open_sid.to_string() + " pongs=" + pongs.to_string())
+  } else {
+    hub_must(hub_test_status(replies, 0) == 201 && replies.length() == 1,
+      "peer sent 201 and FIN; caller status=" + hub_test_status(replies, 0).to_string() + " replies=" + replies.length().to_string() + " pongs=" + pongs.to_string() + " mesh=" + h.fallback.join(","))
+  }
+  h.stop()
+}
+
+test "review R17 complete job response with normal local ack" { review_r17_peer_answer(false, false) }
+test "review R17 complete job response with omitted local ack" { review_r17_peer_answer(true, false) }
+test "review R17 event preamble with normal local ack" { review_r17_peer_answer(false, true) }
+test "review R17 event preamble with omitted local ack" { review_r17_peer_answer(true, true) }

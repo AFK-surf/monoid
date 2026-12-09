@@ -17,6 +17,7 @@ struct HubStream {
   mut read_wire_credit : Int
   mut send_wakeup : effect::Deferred[Unit]
   stopped : effect::Deferred[effect::Exit[Unit]]
+  head_arrived : effect::Deferred[Unit]
   mut sent_open : Bool
   mut opened_at : Int64
   mut sent_fin : Bool
@@ -250,6 +251,7 @@ fn SharedHubLink::dispatch_binary(self : SharedHubLink, data : Bytes) -> Bool {
   } else {
     if frame.kind == HUB_RES {
       st.received_head = true
+      let _ = st.head_arrived.succeed(())
       if self.probe_sent_at >= 0L && st.opened_at >= self.probe_sent_at {
         self.note_roundtrip(self.sh.rt.now())
       }
@@ -572,6 +574,7 @@ fn SharedHubLink::exchange_k(
     read_wire_credit: HUB_WINDOW,
     send_wakeup: effect::Deferred::new(),
     stopped: effect::Deferred::new(),
+    head_arrived: effect::Deferred::new(),
     sent_open: false,
     opened_at: -1L,
     sent_fin: false,
@@ -863,9 +866,23 @@ fn SharedHubLink::exchange_k(
                 done(effect::Exit::Succeeded(()))
               })
             })
+            let open_head_watch = self.sh.rt.fork_quiet_named("hub-open-head", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+              st.head_arrived.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+                match ex {
+                  effect::Exit::Succeeded(_) if !open_finished[0] => {
+                    // The peer already answered this stream, proving OPEN left in order; start reading
+                    // immediately and release `outgoing` once without waiting on a stalled local ack.
+                    let _ = write_done.succeed(effect::Exit::Succeeded(()))
+                  }
+                  _ => ()
+                }
+                done(effect::Exit::Succeeded(()))
+              })
+            })
             write_done.wait_k(fn(sent_waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
               open_finished[0] = true
               open_stop_watch.interrupt()
+              open_head_watch.interrupt()
               cancel_open_stall()
               let open_ex = match sent_waited {
                 effect::Exit::Succeeded(ex) => ex

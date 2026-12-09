@@ -410,6 +410,9 @@ pub fn ClientCore::chat_open_note_focus(self : ClientCore, params : base_codec::
           } else {
             self.rt.now()
           }
+          slot.live_seqs.clear()
+          slot.visit_live_ranges.clear()
+          slot.said_seqs.clear()
           if visible {
             self.clear_attend_failed_thread(slot.station, slot.thread)
           }
@@ -721,6 +724,9 @@ pub fn ClientCore::attend_chat_view(
     slot.visit_top = shown_newest
     slot.visit_read = known_read
     slot.visit_at = at_now
+    slot.live_seqs.clear()
+    slot.visit_live_ranges.clear()
+    slot.said_seqs.clear()
     let out0 = apply_chat_unread_line(
       self.apply_slot_agent_started(slot, st, view, false),
       compute_chat_unread_line(msgs, has_more, slot.visit_read, slot.visit_at),
