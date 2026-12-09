@@ -477,8 +477,8 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::appearance_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Experimental) =>
-    made("experimental", fn(p, core, _here, _stint, told, _acts) {
-      sfpages::experimental_node(p, core, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+    made("experimental", fn(p, core, here, _stint, told, _acts) {
+      sfpages::experimental_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
     })
     .Setting(.Projects) =>
     made("projects", fn(p, core, here, _stint, told, _acts) {

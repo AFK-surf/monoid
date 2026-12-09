@@ -1,5 +1,7 @@
+import "codec"
 import "collections"
 import "sf"
+import "settings"
 import "sfbase"
 import "signals"
 import "ui"
@@ -81,9 +83,14 @@ fn selection_intent_body(v : view::View, src : sfbase::Source, here : MessageNod
           }
         }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         |> ignore
+        // (the model it was asked of may be what failed: another one chosen, beside 重试)
+        said.show(fn() { !intent_outdated() }, fn(k) { intent_choose_model_node(k, close) }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       }, loc="src/sfpages/selection_intent_node.pion@stillfail")
       |> ignore
-      IntentViewKind::Ready => intent_reply_node(area, src, here, fn() { origin }, fn() { s.reply.get() })
+      IntentViewKind::Ready => {
+        intent_reply_node(area, src, here, fn() { origin }, fn() { s.reply.get() })
+        intent_meta_node(area, src, fn() { s.station.get() }, fn() { s.model.get() }, fn() { s.effort.get() }, fn() { s.tier.get() }, close)
+      }
     }
   }, loc="src/sfpages/selection_intent_node.pion@stillfail")
 }
@@ -171,6 +178,7 @@ fn pinned_intent_card(parent : view::View, src : sfbase::Source, here : MessageN
     |> ignore
     if !p.collapsed {
       intent_reply_node(card, src, here, fn() { p.origin }, fn() { p.reply })
+      intent_meta_node(card, src, fn() { p.station }, fn() { p.model }, fn() { p.effort }, fn() { p.tier }, fn() { })
     }
   }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   |> ignore
@@ -425,8 +433,12 @@ fn intent_note_card(parent : view::View, src : sfbase::Source, here : MessageNod
           |> ignore
           sf::words_node(area, fn() { if outdated() { sf::t("web-main.chat.inferIntent.outdatedHint") } else { n().error } }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
           |> ignore
+          area.show(fn() { !outdated() }, fn(k) { intent_choose_model_node(k, fn() { }) }, loc="src/sfpages/selection_intent_node.pion@stillfail")
         }
-        IntentViewKind::Ready => intent_reply_node(area, src, here, origin, fn() { n().reply })
+        IntentViewKind::Ready => {
+          intent_reply_node(area, src, here, origin, fn() { n().reply })
+          intent_meta_node(area, src, fn() { n().station }, fn() { n().model }, fn() { n().effort }, fn() { n().tier }, fn() { })
+        }
       }
     }, loc="src/sfpages/selection_intent_node.pion@stillfail")
   }, loc="src/sfpages/selection_intent_node.pion@stillfail")
@@ -453,4 +465,72 @@ fn intent_reply_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   let message = fn() { sfbase::Message::{ ..origin(), text: reply(), md: Option::None } }
   v.lends(sf::md_lits, fn() { [] }) |> ignore
   agent_prose_node(v, src, here, message, code=fn(lang) { chat_code_block(src, here, lang) }, screens=agent_screens(src, here, message), files_too=false, in_poke=true, preview=preview)
+}
+
+///|
+/// Under a 戳一下's answer, quietly, what answered it: the model's name (the chat's station's `pick` of a new chat names
+/// it: poke_model_name) and the effort it ran at (`<name> · <effort>`, the model alone where the station says no effort);
+/// nothing where it says no model. Answered by the chat's own model as no small one was found (`tier` "fallback"),
+/// a word that says so and 选择模型 under it. `pick` is read only as this is shown (a chat without 戳一下 asks none).
+fn intent_meta_node(v : view::View, src : sfbase::Source, station : () -> String, model : () -> String, effort : () -> String, tier : () -> String, close : () -> Unit) -> Unit {
+  v.show(fn() { model() != "" }, fn(m) {
+    sf::style_node(m, fn() { intent_note_body() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    sf::words_node(m, fn() {
+      let name = poke_model_name(src.topic("pick", pick_params(station(), "new")).get().value, model())
+      if effort() == "" { name } else { name + " · " + effort_text(effort()) }
+    }, fn() { intent_model_words }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+    |> ignore
+    m.show(fn() { tier() == "fallback" }, fn(f) {
+      sf::style_node(f, fn() { intent_note_body() }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+      sf::words_node(f, fn() { sf::t("web-main.chat.inferIntent.fallbackHint") }, fn() { intent_meta_words }, loc="src/sfpages/selection_intent_node.pion@stillfail") |> ignore
+      intent_choose_model_node(f, close)
+    }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+}
+
+///|
+/// 选择模型: opens 设置 › 实验性功能, where 戳一下's model is chosen (what holds it, `close`d first).
+fn intent_choose_model_node(v : view::View, close : () -> Unit) -> Unit {
+  sf::link_node(v, fn() { sf::t("web-main.chat.inferIntent.chooseModel") }, fn() {
+    close()
+    sfbase::open_page(.Setting(settings::Route::Experimental))
+  }, loc="src/sfpages/selection_intent_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// The name a `pick` view gives model `model` as a 戳一下's answer says it: the option whose `model` or `ids` hold it,
+/// by its name (as 戳一下的模型's menu names it), else its short name; the id itself where none does.
+pub fn poke_model_name(pick : Option[codec::Json], model : String) -> String {
+  match poke_model_option(pick, model) {
+    Some(o) => {
+      let name = settings::text(Some(o), "name")
+      let short = settings::text(Some(o), "shortName")
+      if name != "" {
+        name
+      } else if short != "" {
+        short
+      } else {
+        model
+      }
+    }
+    Option::None => model
+  }
+}
+
+///|
+/// The option of a `pick` view whose `model` or `ids` hold `model`.
+fn poke_model_option(pick : Option[codec::Json], model : String) -> Option[codec::Json] {
+  for o in settings::items(pick, "options") {
+    if settings::text(Some(o), "model") == model {
+      return Some(o)
+    }
+    for id in settings::items(Some(o), "ids") {
+      match id {
+        codec::Json::String(i) => if i == model { return Some(o) }
+        _ => ()
+      }
+    }
+  }
+  Option::None
 }

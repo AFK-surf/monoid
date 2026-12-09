@@ -2207,6 +2207,11 @@ export interface PrefsView {
 	/** Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser. */
 	openLinks?: string;
 	/**
+	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
+	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
+	 */
+	pokeModel?: string;
+	/**
 	 * How the composer sends on this device (快捷键): `mod`, ⌘Enter (Ctrl+Enter elsewhere), Enter and ⇧Enter a new
 	 * line; or (none) Enter, ⇧Enter a new line. A screen's keyboard's Enter is a new line whatever this says.
 	 */

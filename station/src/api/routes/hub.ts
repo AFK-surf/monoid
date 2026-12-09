@@ -447,6 +447,8 @@ export const routes = (tools: Tools): Route[] => {
             selection,
             messageTs: str(i.messageTs),
             author: str(i.author),
+            model: str(i.model),
+            runtime: str(i.runtime),
             lang: r.lang,
           });
           return ok(result);

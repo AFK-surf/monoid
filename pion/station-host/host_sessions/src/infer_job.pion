@@ -37,7 +37,7 @@ fn InferJob::run(self : InferJob, w : World) -> Unit {
         }
       }
     }
-    Intent(selection,ts,author) => match self.intent(w,db,selection,ts,author) {
+    Intent(selection,ts,author,runtime,model) => match self.intent(w,db,selection,ts,author,chosen_model(runtime,model)) {
       Ok(answer) => self.ask.answer(200,"application/json",base_codec::json_stringify(answer))
       Err(problem) => {
         let key = "station.intent." + problem
@@ -97,41 +97,57 @@ fn run_intent_candidates(
   stop : host_runtime::CancelToken,
   now_us : () -> Int64,
   deadline : Int64,
-  ask : (Candidate) -> Result[String, Attempt],
+  ask : (Candidate, Int64) -> Result[String, Attempt],
   on_fail : (Candidate, Attempt) -> Unit,
 ) -> Result[base_codec::Json, String] {
+  // The chosen model is tried once, apart, on the first profile that lists it, until `CHOSEN_TIMEOUT_US` from its start
+  // at most (never past `deadline`): its failure or its running out of time, whatever it is, leaves the automatic
+  // tiers as they were (its profile not passed over, none of their attempts spent) with the request's time left, so a
+  // choice never fails Poke by itself. Each attempt's helper is ended at the deadline it is given.
   let failed : Array[String] = []
   let mut attempts = 0
+  let mut chosen_key : Option[String] = None
   for c in candidates {
     if host_runtime::cancelled(stop) { return Err("failed") }
     if now_us() > deadline { return Err("timeout") }
-    if attempts >= INTENT_ATTEMPTS { break }
-    if failed.contains(c.ip.p.id) { continue }
-    attempts += 1
-    let outcome = match ask(c) {
+    let key = intent_key(c)
+    if c.chosen {
+      if chosen_key.is_some() { continue }
+      chosen_key = Some(key)
+    } else {
+      if chosen_key == Some(key) { continue }
+      if attempts >= INTENT_ATTEMPTS { break }
+      if failed.contains(c.ip.p.id) { continue }
+      attempts += 1
+    }
+    let until = if c.chosen { let own = now_us() + CHOSEN_TIMEOUT_US; if own < deadline { own } else { deadline } } else { deadline }
+    let outcome = match ask(c, until) {
       Ok(answer) => match parse_intent_answer(answer) {
         Some((intent, reply)) => {
           let model = match c.model { Some(m) => m; None => match c.ip.p.model { Some(m) => m; None => c.runtime } }
-          return Ok(base_codec::json_obj([("intent", base_codec::json_str(intent)), ("reply", base_codec::json_str(reply)), ("model", base_codec::json_str(model))]))
+          // (a completion has no effort; a process runs at "low", helper_answer's)
+          let effort = if c.completion.is_some() { "" } else { "low" }
+          return Ok(base_codec::json_obj([("intent", base_codec::json_str(intent)), ("reply", base_codec::json_str(reply)), ("model", base_codec::json_str(model)), ("effort", base_codec::json_str(effort)), ("tier", base_codec::json_str(c.tier))]))
         }
         None => Attempt::{ reason: "empty_reply", message: "helper returned an empty reply", retryable: true, skip: false, timeout: false }
       }
       Err(a) => a
     }
-    if outcome.timeout { return Err("timeout") }
     on_fail(c, outcome)
+    if c.chosen { continue }
+    if outcome.timeout { return Err("timeout") }
     if !outcome.retryable { return Err("failed") }
     if outcome.skip { failed.push(c.ip.p.id) }
   }
   Err("failed")
 }
 
-fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, ts : String, author : String) -> Result[base_codec::Json,String] {
+fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, ts : String, author : String, chosen : Option[(String,String)]) -> Result[base_codec::Json,String] {
   let selection = head_chars(raw.trim(),4000)
   if selection == "" { return Err("empty") }
   match db.first("SELECT 1 AS x FROM threads WHERE id=?1",[sql_db::int64_to_json(self.thread)]) { Ok(Some(_)) => (); _ => return Err("noAgent") }
   let cfg = disk_json(w,self.data + "/config.json").unwrap_or(base_codec::json_null())
-  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db),share=self.share)
+  let candidates = pick_candidates(w,db,self.data,cfg,self.rows(db),share=self.share,chosen=chosen)
   if candidates.length() == 0 { return Err(if self.members.length() == 0 { "noAgent" } else { "unsupported" }) }
   let deadline = clock_monotonic_us() + INTENT_TIMEOUT_US
   let said = self.said(w,db,30)
@@ -160,9 +176,9 @@ fn InferJob::intent(self : InferJob, w : World, db : sql_db::Db, raw : String, t
     self.stop,
     fn() -> Int64 { clock_monotonic_us() },
     deadline,
-    fn(c : Candidate) -> Result[String, Attempt] {
+    fn(c : Candidate, until : Int64) -> Result[String, Attempt] {
       let heard = Heard::{ said: "", text_id: "", used_tool: false, most: 8192, stop_at_tool: false }
-      helper_answer(w, self, c, "intent", instructions, input, "low", 1024, heard, deadline)
+      helper_answer(w, self, c, "intent", instructions, input, "low", 1024, heard, until)
     },
     fn(c : Candidate, outcome : Attempt) -> Unit {
       io_eprintln(w, "selection intent attempt failed: thread " + self.thread.to_string() + " " + c.runtime + " " + c.ip.p.id + " " + outcome.reason + ": " + head_chars(outcome.message, 300))

@@ -179,6 +179,8 @@ test "戳一下 failed: says so in words, 重试 in the foot in place of 复制 
   if !(t.find("timeout") is Some(_)) { panic("assertion failed at selection_intent_wbtest.mbt:151: expected true") }
   if !(t.query(.Button, label="复制") is Option::None) { panic("assertion failed at selection_intent_wbtest.mbt:152: expected true") }
   if !(t.query(.Button, label="固定") is Option::None) { panic("assertion failed at selection_intent_wbtest.mbt:153: expected true") }
+  // (another model chosen may help where this one failed: 选择模型 beside 重试)
+  if !(t.query(.Button, label="选择模型") is Some(_) && t.query(.Button, label="重试") is Some(_)) { panic("failed: 选择模型 beside 重试") }
   t.click(.Button, label="重试")
   t.run_for(ui::move_most_ms)
   if !(calls.length() == 2) { panic("assert_eq failed at selection_intent_wbtest.mbt:156") }
@@ -192,6 +194,7 @@ test "戳一下 on a station that predates it: says to update the station, no ra
   if !(t.find("no route") is Option::None) { panic("assertion failed at selection_intent_wbtest.mbt:164: expected true") }
   if !(t.query(.Button, label="重试") is Option::None) { panic("assertion failed at selection_intent_wbtest.mbt:165: expected true") }
   if !(t.query(.Button, label="复制") is Option::None) { panic("assertion failed at selection_intent_wbtest.mbt:166: expected true") }
+  if !(t.query(.Button, label="选择模型") is Option::None) { panic("outdated: no 选择模型 (no model of this station can answer)") }
 }
 
 ///|
@@ -631,7 +634,7 @@ test "大屏, 戳一下 in a list so wide that its rows' own side holds a note: 
     sf::presenters_reset()
     let src = sffixture::fixture("chat")
     sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=1000.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:633:13@stillfail")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=1000.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:637:13@stillfail")
     t.check_looks(false)
     t.run_for(ui::move_most_ms)
     exp_set(t, src, ["selectionIntent"], true)
@@ -665,4 +668,212 @@ test "大屏, 戳一下 in a list so wide that its rows' own side holds a note: 
       Option::None => panic("\{said} wide: the note asked and answered, nothing drawn")
     }
   }
+}
+
+///|
+/// 戳一下 on a phone (390 wide), its words picked and 戳一下 pressed, `chat.selectionIntent` answered `answer`; its
+/// params kept in `seen`, the device's `pokeModel` `pref` first ("" none).
+fn poke_phone(answer : codec::Json, seen : Array[codec::Json], pref? : String) -> ui::Tester {
+  let pref = match pref { Some(v) => v, None => "" }
+  new_run()
+  let src = sffixture::fixture("chat")
+  let orig_call = src.call
+  let src : sfbase::Source = sfbase::Source::{ ..src, call: fn(name, params, cb) {
+    if name == "chat.selectionIntent" {
+      seen.push(params)
+      cb(Ok(answer))
+    } else {
+      orig_call(name, params, cb)
+    }
+  } }
+  open_fixture_over("chat", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/selection_intent_wbtest_test.pion:690:11@stillfail")
+  t.run_for(ui::move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  if pref != "" {
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("pokeModel", codec::Json::String(pref))])), fn(_) { })
+    t.run_for(ui::move_most_ms)
+  }
+  for _ in 0..<12 {
+    let xs = t.run_rects("高度先按 90 估")
+    if xs.length() >= 1 && xs[0].1 > 180.0 && xs[0].1 < 680.0 {
+      break
+    }
+    t.wheel(195.0, 400.0, -200.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let xs = t.run_rects("高度先按 90 估")
+  if xs.length() == 0 {
+    panic("poke_phone: message words not drawn")
+  }
+  let (px, py, _, ph) = xs[0]
+  t.press_at(px + 6.0, py + ph / 2.0)
+  t.run_for(ui::long_press_ms)
+  t.release(px + 6.0, py + ph / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="戳一下")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn poke_answer(fields : Array[(String, String)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(collections::arr_map(fields, fn(f) { (f.0, codec::Json::String(f.1)) })))
+}
+
+///|
+test "戳一下 popover: under its answer what answered it, quietly, the model by the name the station's pick gives it and its effort; no hint where a small model answered" {
+  let seen : Array[codec::Json] = []
+  let t = poke_phone(poke_answer([("reply", "关于这段：示例回复。"), ("model", "claude-sonnet-5"), ("effort", "low"), ("tier", "small")]), seen)
+  if !(t.find("示例回复") is Some(_)) { panic("the answer shown") }
+  match collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words == "Sonnet 5 · Low" }) {
+    Some(meta) => {
+      if !(meta.words_look.size == sf::theme().t.meta) { panic("the meta line at meta size") }
+      match collections::arr_iter(collections::opt_unwrap(ui::view_tree()).drawn()).find_first(fn(d) { d.words.contains("示例回复") }) {
+        Some(reply) => {
+          let ink = fn(f : (String) -> Bool) { collections::arr_map(collections::arr_filter(t.boxes_held(), fn(b) { f(b.text) }), fn(b) { b.color }) }
+          let quiet = ink(fn(x) { x == "Sonnet 5 · Low" })
+          let said = ink(fn(x) { x.contains("示例回复") })
+          if !(quiet.length() == 1 && said.length() >= 1 && quiet[0] != said[0]) { panic("the meta line quieter than the answer") }
+          if !(meta.y > reply.y) { panic("the meta line under the answer") }
+        }
+        Option::None => panic("the answer drawn")
+      }
+    }
+    Option::None => panic("no meta line: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  if !(t.find("没有找到轻量模型") is Option::None) { panic("no fallback hint") }
+  if !(t.query(.Button, label="选择模型") is Option::None) { panic("no 选择模型") }
+  // (no pref: neither model nor runtime asked)
+  if !(seen.length() == 1) { panic("one call") }
+  if !(settings::field(Some(seen[0]), "model") is Option::None && settings::field(Some(seen[0]), "runtime") is Option::None) { panic("no model or runtime without the pref") }
+}
+
+///|
+test "戳一下 answered by the chat's own model (no small one found): says so, 选择模型 opens 实验性功能" {
+  let seen : Array[codec::Json] = []
+  let t = poke_phone(poke_answer([("reply", "关于这段：示例回复。"), ("model", "gpt-6"), ("effort", "medium"), ("tier", "fallback")]), seen)
+  if !(t.find("GPT-6 · Medium") is Some(_)) { panic("the meta line: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("没有找到轻量模型，这次由较大的模型回答。") is Some(_)) { panic("the fallback hint") }
+  t.click(.Button, label="选择模型")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental)) { panic("选择模型 opens 实验性功能") }
+}
+
+///|
+test "戳一下 answered by a station from before (no effort, no tier): the model alone, no hint; one the pick does not name, by its id" {
+  let seen : Array[codec::Json] = []
+  let t = poke_phone(poke_answer([("reply", "关于这段：示例回复。"), ("model", "claude-haiku-4-5")]), seen)
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "claude-haiku-4-5" })) { panic("the raw id alone: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find(" · ") is Option::None) { panic("no effort") }
+  if !(t.find("没有找到轻量模型") is Option::None) { panic("no hint") }
+  if !(t.query(.Button, label="选择模型") is Option::None) { panic("no 选择模型") }
+}
+
+///|
+test "戳一下 with 戳一下的模型 chosen: its model and runtime asked with it" {
+  let seen : Array[codec::Json] = []
+  let t = poke_phone(poke_answer([("reply", "关于这段：示例回复。"), ("model", "gpt-6"), ("effort", "low"), ("tier", "chosen")]), seen, pref="codex gpt-6")
+  if !(seen.length() == 1) { panic("one call") }
+  if !(settings::text(Some(seen[0]), "model") == "gpt-6" && settings::text(Some(seen[0]), "runtime") == "codex") { panic("model and runtime asked") }
+  if !(t.find("GPT-6 · Low") is Some(_)) { panic("the meta line") }
+  if !(t.find("没有找到轻量模型") is Option::None) { panic("no hint for a chosen model") }
+}
+
+///|
+test "大屏, 戳一下's note says what answered it under its answer; with 戳一下的模型 chosen the note asks with it" {
+  new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("chat")
+  let seen : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, cb) {
+    if name == "chat.selectionIntent" {
+      seen.push(params)
+    }
+    (base.call)(name, params, cb)
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:796:11@stillfail")
+  t.check_looks(false)
+  t.run_for(ui::move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("pokeModel", codec::Json::String("claude claude-sonnet-5"))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  let (px, py, pw, ph) = quote_nodes_words(t, "高度先按 90 估")
+  t.drag(px + 1.0, py + ph / 2.0, px + pw - 1.0, py + ph / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="戳一下")
+  t.run_for(ui::move_most_ms)
+  if sf::presented_drawn() { panic("a note, no panel") }
+  if !(seen.length() == 1 && settings::text(Some(seen[0]), "model") == "claude-sonnet-5" && settings::text(Some(seen[0]), "runtime") == "claude") { panic("the note asks with the model chosen") }
+  match (collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0.contains("轻量模型结合当前对话上下文") })), collections::arr_last(collections::arr_filter(t.words(), fn(w) { w.0 == "Sonnet 5 · Low" }))) {
+    (Some(answer), Some(meta)) => {
+      if !(meta.2 > answer.2 && (meta.1 - answer.1).abs() < 1.0) { panic("the meta line under the answer, at its left") }
+    }
+    _ => panic("the note's answer and meta line: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  if !(sfbase::intent_notes_for("ws1/st1:s-c1")[0].effort == "low") { panic("the note keeps its effort") }
+}
+
+///|
+/// 大屏 (1280 wide): 戳一下 on 「高度先按 90 估」 kept as a note, `chat.selectionIntent` answered `answer`.
+fn poke_note(answer : Result[codec::Json, codec::Json]) -> ui::Tester {
+  new_run()
+  sf::presenters_reset()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, cb) {
+    if name == "chat.selectionIntent" {
+      cb(answer)
+    } else {
+      (base.call)(name, params, cb)
+    }
+  } }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:832:11@stillfail")
+  t.check_looks(false)
+  t.run_for(ui::move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  let (px, py, pw, ph) = quote_nodes_words(t, "高度先按 90 估")
+  t.drag(px + 1.0, py + ph / 2.0, px + pw - 1.0, py + ph / 2.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="戳一下")
+  t.run_for(ui::move_most_ms)
+  if sf::presented_drawn() { panic("a note, no panel") }
+  if !(sfbase::intent_notes_for("ws1/st1:s-c1").length() == 1) { panic("one note") }
+  t
+}
+
+///|
+test "大屏, 戳一下's note answered by a larger model (fallback): the hint and 选择模型, which opens 实验性功能" {
+  let t = poke_note(Ok(poke_answer([("reply", "关于这段：示例回复。"), ("model", "gpt-6"), ("effort", "medium"), ("tier", "fallback")])))
+  if !(t.find("GPT-6 · Medium") is Some(_)) { panic("the meta line: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
+  if !(t.find("没有找到轻量模型，这次由较大的模型回答。") is Some(_)) { panic("the hint") }
+  t.click(.Button, label="选择模型")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental)) { panic("选择模型 opens 实验性功能") }
+}
+
+///|
+test "大屏, 戳一下's note that failed: 选择模型 beside 重试, opening 实验性功能; none where the station predates 戳一下" {
+  let t = poke_note(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("timeout"))]))))
+  if !(t.find("没能拿到回复") is Some(_)) { panic("failed said") }
+  if !(t.query(.Button, label="重试") is Some(_) && t.query(.Button, label="选择模型") is Some(_)) { panic("选择模型 beside 重试") }
+  t.click(.Button, label="选择模型")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Experimental)) { panic("选择模型 opens 实验性功能") }
+  let t = poke_note(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("no route POST /threads/1/selection-intent"))]))))
+  if !(t.find("这台 station 还不支持「戳一下」") is Some(_)) { panic("outdated said") }
+  if !(t.query(.Button, label="选择模型") is Option::None && t.query(.Button, label="重试") is Option::None) { panic("outdated: neither key") }
+}
+
+///|
+test "戳一下 pinned: the pinned card keeps what answered it and shows it under its answer" {
+  let seen : Array[codec::Json] = []
+  let t = poke_phone(poke_answer([("reply", "关于这段：示例回复。"), ("model", "claude-sonnet-5"), ("effort", "low"), ("tier", "small")]), seen)
+  t.click(.Button, label="固定")
+  t.run_for(ui::move_most_ms)
+  if sf::presented_drawn() { panic("the popover closed") }
+  let pins = sfbase::pinned_intents_for("ws1/st1:s-c1")
+  if !(pins.length() == 1 && pins[0].model == "claude-sonnet-5" && pins[0].effort == "low" && pins[0].tier == "small") { panic("the pin keeps model, effort, tier") }
+  if !(collections::arr_iter(t.words()).any(fn(w) { w.0 == "Sonnet 5 · Low" })) { panic("the pinned card's meta line: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
 }

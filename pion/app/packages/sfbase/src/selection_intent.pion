@@ -2,9 +2,10 @@ import "codec"
 import "collections"
 import "settings"
 import "signals"
+import "utf16"
 
 // Experimental selection intent inference state: holds the selected passage, the in-flight `chat.selectionIntent` call,
-// and the lightweight model's inferred intent and direct reply.
+// and the lightweight model's inferred intent and direct reply, with the model, effort and tier it was answered by.
 
 ///|
 pub struct SelectionIntentState {
@@ -19,6 +20,8 @@ pub struct SelectionIntentState {
   pub intent : signals::Signal[String]
   pub reply : signals::Signal[String]
   pub model : signals::Signal[String]
+  pub effort : signals::Signal[String]
+  pub tier : signals::Signal[String]
   pub error : signals::Signal[String]
 }
 
@@ -45,6 +48,8 @@ pub fn selection_intent_reset() -> Unit {
   selection_intent.intent.set("")
   selection_intent.reply.set("")
   selection_intent.model.set("")
+  selection_intent.effort.set("")
+  selection_intent.tier.set("")
   selection_intent.error.set("")
 }
 
@@ -62,6 +67,8 @@ fn selection_intent_run(src : Source) -> Unit {
   selection_intent.intent.set("")
   selection_intent.reply.set("")
   selection_intent.model.set("")
+  selection_intent.effort.set("")
+  selection_intent.tier.set("")
   selection_intent.error.set("")
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("selection", codec::Json::String(selection))])
   if message_ts != "" {
@@ -70,6 +77,7 @@ fn selection_intent_run(src : Source) -> Unit {
   if author != "" {
     params.set("author", codec::Json::String(author))
   }
+  poke_model_params(src, params)
   (src.call)("chat.selectionIntent", codec::Json::Object(params), fn(res) {
     if selection_intent_serial.v != seq {
       return
@@ -80,10 +88,54 @@ fn selection_intent_run(src : Source) -> Unit {
         selection_intent.intent.set(settings::text(Some(v), "intent"))
         selection_intent.reply.set(settings::text(Some(v), "reply"))
         selection_intent.model.set(settings::text(Some(v), "model"))
+        selection_intent.effort.set(settings::text(Some(v), "effort"))
+        selection_intent.tier.set(settings::text(Some(v), "tier"))
       }
       Err(e) => selection_intent.error.set(error_words(e))
     }
   })
+}
+
+///|
+/// The model 戳一下 is to try first, as the device's pref `pokeModel` says it (`"<runtime> <model>"`, split at its
+/// first space): `(runtime, model)`, none where it is not set (the station picks a small model itself).
+pub fn poke_model_chosen(prefs : Option[codec::Json]) -> Option[(String, String)] {
+  let said = settings::pref_from(prefs, "pokeModel")
+  guard utf16::find(said, " ") is Some(at) && at > 0 else { return Option::None }
+  let runtime = utf16::clamped_view(said, end=at)
+  let model = utf16::clamped_view(said, start=at + 1)
+  guard model != "" else { return Option::None }
+  Some((runtime, model))
+}
+
+///|
+/// Whether `model` is an id the cores keep as `pokeModel`'s model: 1 to 200 ASCII letters, digits and `._:/@[]+-`,
+/// its first a letter or a digit.
+pub fn poke_model_id_ok(model : String) -> Bool {
+  let n = utf16::len(model)
+  guard n >= 1 && n <= 200 else { return false }
+  for i in 0..<n {
+    let c = utf16::code_unit_at(model, i).to_int()
+    let letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+    // . _ : / @ [ ] + -
+    let mark = c == 46 || c == 95 || c == 58 || c == 47 || c == 64 || c == 91 || c == 93 || c == 43 || c == 45
+    if !(letter || (i > 0 && mark)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// A `chat.selectionIntent`'s params given the model chosen to try first (`model` and `runtime`, both or neither).
+fn poke_model_params(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
+  match signals::untracked(fn() { poke_model_chosen(src.topic("prefs", collections::ordered_map_new()).get().value) }) {
+    Some((runtime, model)) => {
+      params.set("model", codec::Json::String(model))
+      params.set("runtime", codec::Json::String(runtime))
+    }
+    Option::None => ()
+  }
 }
 
 ///|
@@ -117,6 +169,9 @@ pub struct PinnedIntent {
   pub intent : String
   pub reply : String
   pub model : String
+  pub effort : String
+  pub tier : String
+  pub station : String
   pub collapsed : Bool
 }
 
@@ -141,6 +196,9 @@ pub fn selection_intent_pin(origin : Message) -> Bool {
   let intent = signals::untracked(fn() { selection_intent.intent.get() })
   let reply = signals::untracked(fn() { selection_intent.reply.get() })
   let model = signals::untracked(fn() { selection_intent.model.get() })
+  let effort = signals::untracked(fn() { selection_intent.effort.get() })
+  let tier = signals::untracked(fn() { selection_intent.tier.get() })
+  let station = signals::untracked(fn() { selection_intent.station.get() })
   guard draft != "" && reply != "" else { return false }
   let cur = signals::untracked(fn() { pinned_intents.get() })
   if collections::arr_iter(cur).any(fn(p) { p.draft == draft && p.selection == selection && p.reply == reply }) {
@@ -148,7 +206,7 @@ pub fn selection_intent_pin(origin : Message) -> Bool {
   }
   pinned_intent_serial.v = pinned_intent_serial.v + 1
   let next = cur.copy()
-  next.push(PinnedIntent::{ origin: origin, id: pinned_intent_serial.v, draft: draft, selection: selection, intent: intent, reply: reply, model: model, collapsed: false })
+  next.push(PinnedIntent::{ origin: origin, id: pinned_intent_serial.v, draft: draft, selection: selection, intent: intent, reply: reply, model: model, effort: effort, tier: tier, station: station, collapsed: false })
   pinned_intents.set(next)
   true
 }
@@ -194,6 +252,8 @@ pub struct IntentNote {
   pub intent : String
   pub reply : String
   pub model : String
+  pub effort : String
+  pub tier : String
   pub error : String
 }
 
@@ -223,7 +283,7 @@ fn intent_note_set(id : Int, f : (IntentNote) -> IntentNote) -> Unit {
 fn intent_note_run(src : Source, id : Int) -> Unit {
   guard collections::arr_search_by(signals::untracked(fn() { intent_notes.get() }), fn(n) { n.id == id }) is Some(i) else { return }
   let n = signals::untracked(fn() { intent_notes.get() })[i]
-  intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: true, intent: "", reply: "", model: "", error: "" } })
+  intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: true, intent: "", reply: "", model: "", effort: "", tier: "", error: "" } })
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(n.station)), ("thread", codec::Json::Number(n.thread, Option::None)), ("selection", codec::Json::String(n.selection))])
   if n.message_ts != "" {
     params.set("messageTs", codec::Json::String(n.message_ts))
@@ -231,11 +291,12 @@ fn intent_note_run(src : Source, id : Int) -> Unit {
   if n.author != "" {
     params.set("author", codec::Json::String(n.author))
   }
+  poke_model_params(src, params)
   (src.call)("chat.selectionIntent", codec::Json::Object(params), fn(res) {
     match res {
       Ok(v) =>
       intent_note_set(id, fn(n) {
-        IntentNote::{ ..n, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model") }
+        IntentNote::{ ..n, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), effort: settings::text(Some(v), "effort"), tier: settings::text(Some(v), "tier") }
       })
       Err(e) => intent_note_set(id, fn(n) { IntentNote::{ ..n, loading: false, error: error_words(e) } })
     }
@@ -267,6 +328,8 @@ pub fn intent_note_ask(src : Source, draft : String, row : String, before : Opti
     intent: "",
     reply: "",
     model: "",
+    effort: "",
+    tier: "",
     error: "",
   })
   intent_notes.set(next)

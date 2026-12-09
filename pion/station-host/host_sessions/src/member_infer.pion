@@ -17,6 +17,9 @@ import "station_sessions"
 let TITLE_TIMEOUT_US : Int64 = 50000000L
 let INTENT_TIMEOUT_US : Int64 = 35000000L
 let INTENT_ATTEMPTS : Int = 3
+// selection-intent.ts `CHOSEN_TIMEOUT_MS`: the chosen model's one attempt is given this long at most (within the
+// request's own deadline), then the automatic tiers have what is left.
+let CHOSEN_TIMEOUT_US : Int64 = 15000000L
 let SMALL_MODEL_HINTS : Array[String] = ["haiku","luna","hydrogen","flash","mini","nano","lite"]
 
 // Each chat's title revision (store.ts `titleRevision`: raised as a person names it) and its latest title request.
@@ -39,7 +42,8 @@ fn retitled(thread : Int64) -> Unit {
 
 enum InferKind {
   Title(Int,String)
-  Intent(String,String,String)
+  // (the selection, its message's ts and author, the runtime and model the asker chose, "" for none)
+  Intent(String,String,String,String,String)
 }
 
 // What a wait-pool thread asks a model for one member: the chat, the sessions of it the member sees.
@@ -99,12 +103,12 @@ fn member_infer(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, 
     let i = ask.json()
     let selection = said_text(prop(i,"selection")).trim()
     if selection == "" { return Some(coded(400,words(w,owner.data,lang,"station.intent.empty"),"station.intent.empty")) }
-    InferKind::Intent(selection,field(i,"messageTs"),field(i,"author"))
+    InferKind::Intent(selection,field(i,"messageTs"),field(i,"author"),field(i,"runtime"),field(i,"model"))
   }
   // (the latest request of the chat's title named once it is taken, the one before it kept if the pool refuses it)
   let before = match kind {
     Title(_,id) => Some(register_title_ask(thread, id))
-    Intent(_,_,_) => None
+    Intent(_,_,_,_,_) => None
   }
   let job = InferJob::{kind:kind,thread:thread,members:seen_members(db,ask.viewer,thread),data:owner.data,assets:owner.assets,lang:lang,box:owner.box,ask:ask,stop:owner.stop,share:owner.borrow.share}
   if pool.submit(Infer(job)) { return None }
@@ -327,51 +331,105 @@ fn fallback_model(ip : InferProfile, row_model : Option[String]) -> Result[Optio
   }
 }
 
-// The helper's model of a profile on a session: which runtime, which model, by what (a completion or a process).
+// The helper's model of a profile on a session: which runtime, which model, by what (a completion or a process),
+// and its tier as the reply says it ("chosen", "small" or "fallback").
 struct Candidate {
   row : Map[String,base_codec::Json]
   ip : InferProfile
   runtime : String
   model : Option[String]
   completion : Option[Completion]
+  tier : String
+  // The asker's chosen model as its own attempt: one a request, on the first profile that lists the model, given
+  // `CHOSEN_TIMEOUT_US` at most and outside the automatic ones' count.
+  chosen : Bool
 }
 
-fn small_or_fallback(ip : InferProfile, rt : String, row_model : Option[String]) -> Option[Option[String]] {
+let CHOSEN_RUNTIMES : Array[String] = ["claude","codex","agy","dsh"]
+
+// selection-intent.ts `chosenModel`: the asker's runtime and model when both are given and valid (a runtime of the
+// four, a model `^[A-Za-z0-9][A-Za-z0-9._:/@\[\]+-]{0,199}$`: ASCII alone, never a leading `-` or a shell's
+// metacharacter, as it is given to a CLI as `--model <m>`); else none, the automatic tiers alone.
+fn chosen_model(runtime : String, model : String) -> Option[(String,String)] {
+  if !CHOSEN_RUNTIMES.contains(runtime) { return None }
+  let b = model.to_bytes()
+  if b.length() == 0 || b.length() > 200 { return None }
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    let alnum = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    // . _ : / @ [ ] + -
+    let mark = c == 46 || c == 95 || c == 58 || c == 47 || c == 64 || c == 91 || c == 93 || c == 43 || c == 45
+    if !alnum && (i == 0 || !mark) { return None }
+  }
+  Some((runtime,model))
+}
+
+fn small_named(model : String) -> Bool {
+  for h in SMALL_MODEL_HINTS { if lower_has(model,h) { return true } }
+  false
+}
+
+// The small pick's model, else the fallback's (the chat's own or the first the profile names), and whether it was small.
+fn small_or_fallback(ip : InferProfile, rt : String, row_model : Option[String]) -> Option[(Option[String],Bool)] {
   let small = match rt { "claude" => pick_haiku(ip); "codex" => pick_small(ip,["luna","mini","nano"]); _ => pick_small(ip,["hydrogen","flash","lite"]) }
-  match small { Some(m) => Some(Some(m)); None => match fallback_model(ip,row_model) { Ok(m) => Some(m); Err(_) => None } }
+  match small { Some(m) => Some((Some(m),true)); None => match fallback_model(ip,row_model) { Ok(m) => Some((m,false)); Err(_) => None } }
+}
+
+fn completion_candidate(row : Map[String,base_codec::Json], ip : InferProfile, c : Completion, tier : String) -> Candidate {
+  Candidate::{row:row,ip:ip,runtime:"api",model:Some(c.model),completion:Some(c),tier:tier,chosen:tier == "chosen"}
+}
+
+// selection-intent.ts `chosenCandidate`: on a profile that lists it (`spelling`, as a chat's model is chosen), the
+// chosen model on its runtime's process, the profile's own spelling of it, or for `dsh` a completion on it; none where
+// the profile does not run that runtime, does not list the model, refuses it or (for `dsh`) has no completions route.
+fn chosen_candidate(row : Map[String,base_codec::Json], ip : InferProfile, chosen : (String,String)) -> Option[Candidate] {
+  let (rt,asked) = chosen
+  if !ip.runs(rt) { return None }
+  // (a profile serves the model only where it lists it, as a chat's model is chosen: config.ts `runs`, pool.ts `serves`)
+  let model = match ip.spelling(asked) { Some(m) => m; None => return None }
+  if station_drivers::profile_all_models_disabled(ip.p) || ip.refuses(Some(model)) { return None }
+  if rt == "dsh" {
+    return match title_completion(ip,Some(model),text_column(row,"key")) { Some(c) => Some(completion_candidate(row,ip,c,"chosen")); None => None }
+  }
+  Some(Candidate::{row:row,ip:ip,runtime:rt,model:Some(model),completion:None,tier:"chosen",chosen:true})
 }
 
 // selection-intent.ts `candidateFor`.
 fn candidate_for(row : Map[String,base_codec::Json], ip : InferProfile, prefer : String) -> Option[Candidate] {
   if station_drivers::profile_all_models_disabled(ip.p) { return None }
   let row_model = optional(text_column(row,"model"))
-  let made = fn(rt : String, model : Option[String]) -> Option[Candidate] { Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:None}) }
-  match prefer {
-    "claude-haiku" => if ip.runs("claude") { match pick_haiku(ip) { Some(m) => made("claude",Some(m)); None => None } } else { None }
-    "codex-luna" => if ip.runs("codex") { match pick_small(ip,["luna","mini","nano"]) { Some(m) => made("codex",Some(m)); None => None } } else { None }
-    "agy-hydrogen" => if ip.runs("agy") { match pick_small(ip,["hydrogen","flash","lite"]) { Some(m) => made("agy",Some(m)); None => None } } else { None }
-    "api-small" => match title_completion(ip,pick_completion_model(ip,row_model),text_column(row,"key")) {
-      Some(c) => Some(Candidate::{row:row,ip:ip,runtime:"api",model:Some(c.model),completion:Some(c)})
+  let made = fn(rt : String, model : Option[String], small : Bool) -> Option[Candidate] {
+    Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:None,tier:if small { "small" } else { "fallback" },chosen:false})
+  }
+  // (a completion is a small tier's where its model's name has a small model's hint)
+  let completion = fn() -> Option[Candidate] {
+    match title_completion(ip,pick_completion_model(ip,row_model),text_column(row,"key")) {
+      Some(c) => Some(completion_candidate(row,ip,c,if small_named(c.model) { "small" } else { "fallback" }))
       None => None
     }
+  }
+  match prefer {
+    "claude-haiku" => if ip.runs("claude") { match pick_haiku(ip) { Some(m) => made("claude",Some(m),true); None => None } } else { None }
+    "codex-luna" => if ip.runs("codex") { match pick_small(ip,["luna","mini","nano"]) { Some(m) => made("codex",Some(m),true); None => None } } else { None }
+    "agy-hydrogen" => if ip.runs("agy") { match pick_small(ip,["hydrogen","flash","lite"]) { Some(m) => made("agy",Some(m),true); None => None } } else { None }
+    "api-small" => completion()
     _ => {
-      match title_completion(ip,pick_completion_model(ip,row_model),text_column(row,"key")) {
-        Some(c) => return Some(Candidate::{row:row,ip:ip,runtime:"api",model:Some(c.model),completion:Some(c)})
-        None => ()
-      }
+      match completion() { Some(c) => return Some(c); None => () }
       let own = text_column(row,"runtime")
       for rt in ["claude","codex","agy"] {
-        if own == rt && ip.runs(rt) { match small_or_fallback(ip,rt,row_model) { Some(m) => return made(rt,m); None => () } }
+        if own == rt && ip.runs(rt) { match small_or_fallback(ip,rt,row_model) { Some((m,small)) => return made(rt,m,small); None => () } }
       }
       for rt in ["claude","codex","agy"] {
-        if ip.runs(rt) { match small_or_fallback(ip,rt,row_model) { Some(m) => return made(rt,m); None => () } }
+        if ip.runs(rt) { match small_or_fallback(ip,rt,row_model) { Some((m,small)) => return made(rt,m,small); None => () } }
       }
       None
     }
   }
 }
 
-fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], now : Int64, borrowed_ok : (String, Option[String], Option[String]) -> Bool, share : Option[host_upkeep::ShareHandle] = None) -> Array[Candidate] {
+fn intent_key(c : Candidate) -> String { c.ip.p.id + "\u{0}" + c.runtime + "\u{0}" + c.model.unwrap_or("") }
+
+fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], now : Int64, borrowed_ok : (String, Option[String], Option[String]) -> Bool, share : Option[host_upkeep::ShareHandle] = None, chosen : Option[(String,String)] = None) -> Array[Candidate] {
   let active : Array[Map[String,base_codec::Json]] = []
   for r in rows { if sql_db::row_val(r,"archived_at") is Null { active.push(r) } }
   if active.length() == 0 { return [] }
@@ -393,16 +451,28 @@ fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
   let degraded : Array[Candidate] = []
   let last : Array[Candidate] = []
   let broken : Array[Candidate] = []
+  // (chosen candidates are deduplicated apart: only one is tried, and the automatic ones stay whole behind it)
   let dedup : Array[String] = []
-  for tier in ["claude-haiku","codex-luna","agy-hydrogen","api-small","fallback"] {
+  let chosen_keys : Array[String] = []
+  let tiers : Array[String] = if chosen.is_some() { ["chosen"] } else { [] }
+  for t in ["claude-haiku","codex-luna","agy-hydrogen","api-small","fallback"] { tiers.push(t) }
+  for tier in tiers {
     let paid : Array[Candidate] = []
     let billed : Array[Candidate] = []
     for item in items {
       let (r,ip,member) = item
-      let c = match candidate_for(r,ip,tier) { Some(c) => c; None => continue }
-      let k = ip.p.id + "\u{0}" + c.runtime + "\u{0}" + c.model.unwrap_or("")
-      if dedup.contains(k) { continue }
-      dedup.push(k)
+      let made = match chosen { Some(ch) if tier == "chosen" => chosen_candidate(r,ip,ch); _ => candidate_for(r,ip,tier) }
+      let m = match made { Some(c) => c; None => continue }
+      let k = intent_key(m)
+      if tier == "chosen" {
+        if chosen_keys.contains(k) { continue }
+        chosen_keys.push(k)
+      } else {
+        if dedup.contains(k) { continue }
+        dedup.push(k)
+      }
+      // (an automatic candidate that is the chosen model says so)
+      let c = if tier != "chosen" && chosen_keys.contains(k) { Candidate::{..m,tier:"chosen"} } else { m }
       if ip.can_run(now,c.model) {
         if ip.health.host_unreachable { degraded.push(c) } else if !ip.billed { paid.push(c) } else { billed.push(c) }
       } else if member {
@@ -419,9 +489,10 @@ fn pick_candidates_at(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
 
 // selection-intent.ts `pickCandidates`: usable profiles across the tiers (subscriptions before billed per use in each;
 // the chat's own profiles before the station's others), those whose host is out of reach after, the chat's own that
-// only need signing in again as a last resort, then the broken ones.
-fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], share : Option[host_upkeep::ShareHandle] = None) -> Array[Candidate] {
-  pick_candidates_at(db,data,cfg,rows,home_workspace(w,data),clock_now_ms(w),fn(pid : String, ws : Option[String], h : Option[String]) -> Bool { borrowed_serves(w,data,pid,ws,h) },share=share)
+// only need signing in again as a last resort, then the broken ones. The asker's chosen model, when given, is a tier
+// before all the others held to the same rules; an automatic candidate equal to a chosen one is that one, tried once.
+fn pick_candidates(w : World, db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], share : Option[host_upkeep::ShareHandle] = None, chosen : Option[(String,String)] = None) -> Array[Candidate] {
+  pick_candidates_at(db,data,cfg,rows,home_workspace(w,data),clock_now_ms(w),fn(pid : String, ws : Option[String], h : Option[String]) -> Bool { borrowed_serves(w,data,pid,ws,h) },share=share,chosen=chosen)
 }
 
 fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, rows : Array[Map[String,base_codec::Json]], home : Option[String], borrowed_ok : (String, Option[String], Option[String]) -> Bool) -> Option[Candidate] {
@@ -446,7 +517,7 @@ fn title_candidate_in(db : sql_db::Db, data : String, cfg : base_codec::Json, ro
         None => if ip.p.disabled_models.length() > 0 { match ip.p.model { Some(m) => Some(m); None => if ip.p.models.length() > 0 { Some(ip.p.models[0]) } else { None } } } else { None }
       }
     }
-    return Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:if rt == "api" { completion } else { None }})
+    return Some(Candidate::{row:row,ip:ip,runtime:rt,model:model,completion:if rt == "api" { completion } else { None },tier:"fallback",chosen:false})
   }
   None
 }

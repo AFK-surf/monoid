@@ -2590,6 +2590,8 @@ let AGY_FILE_INPUT_KEY : String = "agyFileInput"
 
 let CORE_MODE_KEY : String = "coreMode"
 
+let POKE_MODEL_KEY : String = "pokeModel"
+
 // origin: feedback_replies.mbt:41:1:48:67
 let feedback_fields : collections::OrderedMap[String, ui::Field] = collections::ordered_map_new()
 
@@ -9224,6 +9226,9 @@ let intent_meta_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Mut
 
 // origin: selection_intent_node.mbt:283:1:43:43
 let intent_failed_title : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, weight=.Medium, w=ui::Len::Full)
+
+// (what answered a 戳一下, under its answer: one quiet line)
+let intent_model_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=ui::Len::Full)
 
 // origin: selection_intent_node.mbt:287:1:37:37
 fn intent_pins_layer() -> ui::Style {

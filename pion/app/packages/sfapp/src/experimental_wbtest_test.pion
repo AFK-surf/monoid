@@ -438,3 +438,84 @@ test "实验性功能 agyFileInput: non-manager workspace row is read-only disab
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" }).length() == 0) { panic("assert_eq failed at experimental_wbtest.mbt:427: no set call for member") }
 }
+
+///|
+test "实验性功能: 戳一下的模型 under 戳一下 only while it is on; its menu 自动 and the workspace's models, the one chosen kept in the prefs and named in the row; 自动 takes it off" {
+  for win in [(390.0, 2400.0, 2), (1280.0, 1200.0, 0)] {
+    let (w, h, platform) = win
+    let (t, src) = exp_at("settings-experimental", w, h, platform=platform)
+    let at = "\{dmath::format_double_shortest(w)}"
+    let kept = fn() { settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "pokeModel") }
+    if !(t.find("戳一下的模型") is Option::None) { panic("\{at}: no row while 戳一下 is off") }
+    exp_set(t, src, ["selectionIntent"], true)
+    if !(t.find("戳一下的模型") is Some(_)) { panic("\{at}: the row once 戳一下 is on") }
+    if !(exp_top(t, "戳一下") < exp_top(t, "戳一下的模型")) { panic("\{at}: under 戳一下's switch") }
+    if !(t.find("默认由 station 自动挑选轻量模型") is Some(_)) { panic("\{at}: its note") }
+    // (the row's title as clear as the switches' titles: their color)
+    let ink = fn(x : String) { collections::arr_map(collections::arr_filter(t.boxes_held(), fn(b) { b.text == x }), fn(b) { b.color }) }
+    if !(ink("戳一下的模型").length() == 1 && ink("戳一下的模型") == ink("对话列表看板视图")) { panic("\{at}: the row's title as a switch's") }
+    exp_tap(t, "自动")
+    t.run_for(ui::move_most_ms)
+    for words in ["自动（优先轻量模型）", "Opus 5.5", "Sonnet 5", "GPT-6"] {
+      if !(exp_has(t, words)) { panic("\{at}: the menu has \{words}: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+    }
+    exp_tap(t, "Sonnet 5")
+    t.run_for(ui::move_most_ms)
+    if !(kept() == "claude claude-sonnet-5") { panic("\{at}: kept: \{kept()}") }
+    if !(exp_has(t, "Sonnet 5") && !exp_has(t, "自动")) { panic("\{at}: the row names it") }
+    exp_tap(t, "Sonnet 5")
+    t.run_for(ui::move_most_ms)
+    exp_tap(t, "自动（优先轻量模型）")
+    t.run_for(ui::move_most_ms)
+    if !(kept() == "") { panic("\{at}: 自动 takes it off: \{kept()}") }
+    if !(exp_has(t, "自动")) { panic("\{at}: the row says 自动 again") }
+    exp_set(t, src, ["selectionIntent"], false)
+    if !(t.find("戳一下的模型") is Option::None) { panic("\{at}: gone as 戳一下 is off") }
+  }
+}
+
+///|
+/// Whether words exactly `w` are drawn.
+fn exp_has(t : ui::Tester, w : String) -> Bool {
+  collections::arr_iter(t.words()).any(fn(x) { x.0 == w })
+}
+
+///|
+/// The last words drawn exactly `w` tapped (the top one where a menu covers the page), at rest.
+fn exp_tap(t : ui::Tester, w : String) -> Unit {
+  match collections::arr_last(collections::arr_filter(t.words(), fn(x) { x.0 == w })) {
+    Some(x) => t.tap(x.1 + x.3 / 2.0, x.2 + x.4 / 2.0)
+    Option::None => panic("no \{w} drawn: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|"))
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "实验性功能: 戳一下的模型 asks the stations' models while it is shown, so ones answered late are in its menu when it opens" {
+  new_run()
+  let base = sffixture::fixture("settings-experimental")
+  let ready = signals::signal(false)
+  let asked = signals::ref_new(0)
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name == "pick" {
+      if !ready.get() {
+        return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+      asked.v = asked.v + 1
+    }
+    (base.topic_read)(name, params)
+  } }
+  open_fixture_over("settings-experimental", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=2400.0, platform=2, loc="src/sfapp/experimental_wbtest_test.pion:509:11@stillfail")
+  t.run_for(ui::move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  if !(exp_has(t, "自动")) { panic("the row says 自动 while no model is answered") }
+  // (the stations' models answered now, the row untouched: it asks them as it is shown)
+  ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if !(asked.v > 0) { panic("the row asked the models before its menu opened") }
+  exp_tap(t, "自动")
+  for words in ["自动（优先轻量模型）", "Opus 5.5", "Sonnet 5", "GPT-6"] {
+    if !(exp_has(t, words)) { panic("the menu has \{words}: " + collections::arr_map(t.words(), fn(x) { x.0 }).join("|")) }
+  }
+}
