@@ -1772,10 +1772,10 @@ fn viewer_offer_toast_reset() -> Unit {
 }
 
 pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown : () -> Double) -> Unit {
-  let wid = ui::current_window_id()
+  let tree = h.tree_id()
   whole_offer_next.v += 1
   let tok = whole_offer_next.v
-  whole_offer_rooms.push((tok, wid, foot))
+  whole_offer_rooms.push((tok, tree, foot))
   whole_offer_told.set(whole_offer_told.untracked() + 1)
   h.owns_while(fn() {
     let kept : Array[(Int, Int, () -> Double)] = []
@@ -1807,14 +1807,14 @@ pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown 
 }
 
 ///|
-/// Bottom clearance for global toasts in window `wid` while any mounted `whole_offer_node` in that
-/// window displays the bottom `查看原图` button, preventing visual overlap and pointer interception
-/// across modal viewers, maximized tabs, and detached windows alike.
-pub fn viewer_offer_toast_bottom(wid : Int) -> Double {
+/// Bottom clearance for global toasts in view tree `tree` while any mounted `whole_offer_node` in
+/// that tree displays the bottom `查看原图` button, preventing visual overlap and pointer interception
+/// across modal viewers, maximized tabs, workspace windows, and detached windows alike.
+pub fn viewer_offer_toast_bottom(tree : Int) -> Double {
   whole_offer_told.get() |> ignore
   let mut best = 0.0
   for entry in whole_offer_rooms {
-    if entry.1 == wid {
+    if entry.1 == tree {
       let room = (entry.2)() + ui::Space::px(.S6) + 52.0
       if room > best {
         best = room
