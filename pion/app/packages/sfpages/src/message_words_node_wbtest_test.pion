@@ -803,3 +803,34 @@ fn mine_grounds(t : ui::Tester) -> Array[(Double, Double, Double, Double, Double
   })
 
 }
+
+///|
+test "comma look: chat link and web link inside viewer bubble keep readable on-primary contrast" {
+  for dark in [false, true] {
+    let t = said_new(760.0, fn(f, src, here) {
+      sf::set_comma_look(true)
+      sf::set_dark(Some(dark))
+      let side = fn() { row_side((here.width)()) }
+      let top = fn() { 0.0 }
+      mine_said_node(f, src, here, fn() { "m:ts5" }, side, top, fn() { said_msg(mine=true, long=true) })
+    })
+    t.run_for(ui::move_most_ms)
+    let p = sf::theme().p
+    let has_primary_bubble = collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == p.primary })
+    if !has_primary_bubble {
+      panic("expected primary blue viewer bubble in comma look (dark=\{dark})")
+    }
+    let faults = audit_but_card_marks(t)
+    if !(faults.is_empty()) {
+      panic("comma look bubble link contrast faults (dark=\{dark}): " + faults.join(" | "))
+    }
+    let accent_glyphs = collections::arr_filter(t.drawn_glyphs(), fn(g) { (g.2 >> 8) == (p.accent >> 8) })
+    if !(accent_glyphs.is_empty()) {
+      panic("unexpected accent-colored glyph inside primary comma bubble (dark=\{dark})")
+    }
+    let on_primary_glyphs = collections::arr_filter(t.drawn_glyphs(), fn(g) { g.2 == p.on_primary })
+    if on_primary_glyphs.is_empty() {
+      panic("expected on_primary glyphs in comma look viewer bubble (dark=\{dark})")
+    }
+  }
+}
