@@ -3,14 +3,15 @@ import "base_codec"
 // The host sampler publishes one complete snapshot. The mutex protects only an immutable string copy.
 // `scheduling`: config.json's checked `scheduling` (host_sessions `station_scheduling_of`), null where none is set, as
 // read when `scheduling_generation` was `read_at`: one said since (`set_host_scheduling`) is newer and kept.
-pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null(), read_at : Int = -1) -> Unit {
+// `host`: the machine as members read it (host_sessions `host_json_of`, the `host` of a `host=1` stream), null until made.
+pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null(), read_at : Int = -1, host : base_codec::Json = base_codec::json_null()) -> Unit {
   let old = self.host_description.lock()
   let prior = decoded(old)
   let scheduling = if read_at >= 0 && read_at != self.scheduling_generation.load() { base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null()) } else { scheduling }
   let raw = base_codec::json_stringify(base_codec::json_obj([
     ("load",load), ("diskLow",base_codec::json_bool(disk_low)),
     ("acceptAutoChats",base_codec::json_bool(accepts)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
-    ("connectorModels",connector_models), ("scheduling",scheduling),
+    ("connectorModels",connector_models), ("scheduling",scheduling), ("host",host),
   ]))
   self.host_description.set(raw)
   self.host_description.unlock()
@@ -157,6 +158,11 @@ pub fn load_pending() -> base_codec::Json {
 
 pub fn PlaneInbox::host_load(self : PlaneInbox) -> base_codec::Json {
   base_codec::json_get(self.host_snapshot(),"load").unwrap_or(load_pending())
+}
+
+// The machine as members read it, as the sampler last made it: null before its first.
+pub fn PlaneInbox::host_info(self : PlaneInbox) -> base_codec::Json {
+  base_codec::json_get(self.host_snapshot(),"host").unwrap_or(base_codec::json_null())
 }
 
 pub fn PlaneInbox::host_disk_low(self : PlaneInbox) -> Bool {

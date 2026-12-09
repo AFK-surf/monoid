@@ -1,13 +1,13 @@
 import "base_codec"
-import "host_mesh"
-import "station_jobs"
 import "station_sys"
 
-// A `host=1` stream's sample is the `Host` both cores read (`client/core-ts/src/shapes/station.ts` `Host`, `present.ts`
-// `hostFits`): what this machine measures now, every field the shape has none of a default for, of its type. One that
-// is not makes every core say the station 版本不兼容 and show no meters.
+// The machine members read (GET /host and a `host=1` stream's `host` alike, `host_json_of`) is the `Host` both cores
+// read (`client/core-ts/src/shapes/station.ts` `Host`, `present.ts` `hostFits`): every field the shape has no default for,
+// of its type. One that is not makes every core say the station 版本不兼容 and show no meters.
 
 fn hei_must(cond : Bool, msg : String) -> Unit { if !cond { panic(msg) } }
+
+fn hei_j(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(e) => panic(e) } }
 
 fn hei_num(j : base_codec::Json) -> Option[Double] { match j { Num(n, _) => Some(n); _ => None } }
 
@@ -20,47 +20,70 @@ fn hei_whole(j : base_codec::Json, what : String) -> Double {
 
 fn hei_data(body : String) -> base_codec::Json {
   hei_must(body.starts_with("event: host\ndata: ") && body.ends_with("\n\n"), "a host event's frame: " + body)
-  match base_codec::json_parse(body.slice("event: host\ndata: ".length(), body.length() - 2)) { Ok(j) => j; Err(e) => panic(e) }
+  hei_j(body.slice("event: host\ndata: ".length(), body.length() - 2))
 }
 
-test "a host=1 stream's sample is the Host the cores read, measured on this machine" {
-  let probe = station_jobs::live_sys_load_probe(fn() -> station_jobs::RunningCounts { station_jobs::RunningCounts::{ remote_tasks: 0, jobs: 0, services: 0, turns: 0 } }, fn() -> Option[station_jobs::RelayLoad] { None })
-  let (load, _) = station_jobs::measure(probe, station_sys::tmpdir())
-  let measured = load.to_json()
-  let total = hei_whole(prop(prop(measured, "memory"), "totalBytes"), "memory.totalBytes measured")
-  let available = hei_num(prop(prop(measured, "memory"), "availableBytes"))
-  let plane = host_mesh::PlaneInbox::new()
-  let machine = host_machine_now()
-  let data = hei_data(host_event_body(load.to_json(), plane.host_load(), plane.host_pressure(), machine, 1234L))
+// The fields of a `Host` the cores read no default for, each of its type (swap in use: a number or none).
+fn hei_is_host(data : base_codec::Json) -> Unit {
   let said = base_codec::json_stringify(data)
-  hei_must(field(data, "hostname") != "" && field(data, "hostname") == machine.hostname, "its machine's name: " + said)
-  for name in ["os", "arch", "cpuModel"] { hei_must(prop(data, name) is Str(_), name + " is words: " + said) }
+  for name in ["hostname", "os", "arch", "cpuModel"] { hei_must(prop(data, name) is Str(_), name + " is words: " + said) }
   hei_must(hei_whole(prop(data, "cpus"), "cpus") >= 1.0, "at least one CPU: " + said)
   hei_must(hei_num(prop(data, "load")).is_some(), "the load over its CPUs: " + said)
-  hei_must(prop(data, "cpuBusy") is Null || hei_num(prop(data, "cpuBusy")).is_some(), "how busy, a share or none (never the load's object): " + said)
+  hei_must(prop(data, "cpuBusy") is Null || hei_num(prop(data, "cpuBusy")).is_some(), "how busy, a share or none: " + said)
   let _ = hei_whole(prop(data, "uptimeSec"), "uptimeSec")
   let mem = prop(data, "memory")
-  hei_must(hei_whole(prop(mem, "totalBytes"), "memory.totalBytes") == total, "its memory's whole as measured: " + said)
-  let used = hei_whole(prop(mem, "usedBytes"), "memory.usedBytes")
-  match available { Some(a) => hei_must(used == total - a, "what is used is what is not available: " + said); None => () }
-  let _ = hei_whole(prop(mem, "swapUsedBytes"), "memory.swapUsedBytes")
-  let disk = prop(data, "disk")
-  hei_must(prop(disk, "path") is Str(_), "its disk's path: " + said)
-  let _ = hei_whole(prop(disk, "totalBytes"), "disk.totalBytes")
-  let _ = hei_whole(prop(disk, "freeBytes"), "disk.freeBytes")
-  hei_must(hei_whole(prop(data, "stationRssBytes"), "stationRssBytes") == hei_whole(prop(data, "emberRssBytes"), "emberRssBytes"), "the station's own memory, under both names: " + said)
+  let total = hei_whole(prop(mem, "totalBytes"), "memory.totalBytes")
+  hei_must(hei_whole(prop(mem, "usedBytes"), "memory.usedBytes") <= total, "never more used than there is: " + said)
+  hei_must(prop(mem, "swapUsedBytes") is Null || hei_num(prop(mem, "swapUsedBytes")).is_some(), "swap a number or none: " + said)
+  hei_must(prop(prop(data, "disk"), "path") is Str(_), "its disk's path: " + said)
+  let _ = hei_whole(prop(prop(data, "disk"), "totalBytes"), "disk.totalBytes")
+  let _ = hei_whole(prop(prop(data, "disk"), "freeBytes"), "disk.freeBytes")
+  let _ = hei_whole(prop(data, "stationRssBytes"), "stationRssBytes")
   let _ = hei_whole(prop(data, "checkedAt"), "checkedAt")
 }
 
-test "a load the machine could not say is said as a Host all the same" {
-  let load = match base_codec::json_parse("{\"os\":\"linux\",\"arch\":\"x64\",\"cpus\":null,\"cpuModel\":\"\",\"cpuBusy\":{\"share\":0.456,\"seconds\":60},\"loadAvg\":null,\"memory\":{\"totalBytes\":null,\"availableBytes\":null},\"disk\":{\"path\":\"/d\",\"totalBytes\":null,\"freeBytes\":null},\"gpus\":null,\"psi\":null,\"running\":{\"remoteTasks\":0,\"jobs\":0,\"services\":0,\"turns\":0},\"relay\":null,\"checkedAt\":null}") { Ok(j) => j; Err(e) => panic(e) }
-  let data = hei_data(host_event_body(load, base_codec::json_null(), None, HostMachine::{ hostname: "h", uptime_sec: 7L, swap_used: 0L, rss: 9L }, 1234L))
+fn hei_read(stats : String, mem_total : Int64) -> HostRead {
+  HostRead::{ host_name: "h", stats: hei_j(stats), mem_total, cpu_busy: Some(0.46), data: "/d", disk: (5L, 9L), rss: 7L, checked_at: 1234L }
+}
+
+test "this machine as members read it is a Host" {
+  let stats = hei_j(station_sys::machine_stats_json())
+  let total = match prop(stats, "totalmem") { Num(d, _) => d.to_int64(); _ => panic("this machine says its memory") }
+  hei_is_host(host_json_of(HostRead::{ host_name: "h", stats, mem_total: total, cpu_busy: None, data: station_sys::tmpdir(), disk: (1L, 2L), rss: 3L, checked_at: 4L }))
+}
+
+test "an elastic VM's memory is its whole with what dom0 may give it, its used as read, swap not known said as none" {
+  let host = host_json_of(hei_read("{\"cpus\":[{\"model\":\"m\"},{\"model\":\"m\"}],\"loadavg\":[1.0,0.5,0.25],\"totalmem\":1000,\"freemem\":400,\"uptime\":77}", 5000L))
+  hei_is_host(host)
+  let said = base_codec::json_stringify(host)
+  hei_must(hei_num(prop(prop(host, "memory"), "totalBytes")) == Some(5000.0) && hei_num(prop(host, "memTotalBytes")) == Some(5000.0), "the elastic whole, under both names: " + said)
+  hei_must(hei_num(prop(prop(host, "memory"), "usedBytes")) == Some(600.0), "used as the machine reads it: " + said)
+  hei_must(prop(prop(host, "memory"), "swapUsedBytes") is Null && prop(host, "swapUsedBytes") is Null, "swap not read: none, never 0: " + said)
+  hei_must(hei_num(prop(host, "load")) == Some(0.5) && hei_num(prop(host, "cpus")) == Some(2.0) && hei_num(prop(host, "uptimeSec")) == Some(77.0), "load over 2 CPUs, its uptime: " + said)
+  hei_must(hei_num(prop(host, "cpuBusy")) == Some(0.46) && hei_num(prop(host, "stationRssBytes")) == Some(7.0) && hei_num(prop(host, "emberRssBytes")) == Some(7.0), "busy, its own memory under both names: " + said)
+}
+
+test "a machine that says nothing, or below nothing, is a Host all the same" {
+  let host = host_json_of(hei_read("{\"totalmem\":-5,\"freemem\":-7,\"uptime\":-1}", -5L))
+  hei_is_host(host)
+  let said = base_codec::json_stringify(host)
+  hei_must(hei_num(prop(prop(host, "memory"), "totalBytes")) == Some(0.0) && hei_num(prop(host, "uptimeSec")) == Some(0.0) && hei_num(prop(host, "cpus")) == Some(1.0), "0s and one CPU: " + said)
+}
+
+test "a recording's machine is the made-up one, its made-up GPU kept on the stream" {
+  let host = host_recording_json(9L)
+  hei_is_host(host)
+  hei_must(field(host, "hostname") == "test-station", "made up: " + base_codec::json_stringify(host))
+  let data = hei_data(host_event_body(host, hei_j("{}"), hei_j("{\"gpus\":[{\"name\":\"real-gpu\"}]}"), None))
+  hei_must(base_codec::json_stringify(prop(data, "gpus")).contains("Test GPU") && !base_codec::json_stringify(data).contains("real-gpu"), "no real GPU said: " + base_codec::json_stringify(data))
+}
+
+test "a host=1 stream's sample is the sampler's machine with its GPUs, pressure and what runs" {
+  let host = host_json_of(hei_read("{\"totalmem\":1000,\"freemem\":400}", 1000L))
+  let kept = hei_j("{\"gpus\":[{\"name\":\"gpu-0\"}],\"running\":{\"remoteTasks\":0,\"jobs\":1,\"services\":0,\"turns\":2}}")
+  let data = hei_data(host_event_body(host, hei_j("{}"), kept, Some("high")))
+  hei_is_host(data)
   let said = base_codec::json_stringify(data)
-  hei_must(hei_whole(prop(data, "cpus"), "cpus") == 1.0 && hei_num(prop(data, "load")) == Some(0.0), "one CPU, no load: " + said)
-  hei_must(hei_num(prop(data, "cpuBusy")) == Some(0.46), "the share, rounded as GET /host says it: " + said)
-  hei_must(hei_whole(prop(prop(data, "memory"), "usedBytes"), "usedBytes") == 0.0 && hei_whole(prop(prop(data, "disk"), "freeBytes"), "freeBytes") == 0.0, "none known: 0: " + said)
-  let negative = match base_codec::json_parse("{\"cpus\":2,\"memory\":{\"totalBytes\":-5,\"availableBytes\":-7},\"disk\":{\"path\":\"/d\",\"totalBytes\":-1,\"freeBytes\":-1}}") { Ok(j) => j; Err(e) => panic(e) }
-  let odd = hei_data(host_event_body(negative, base_codec::json_null(), None, HostMachine::{ hostname: "h", uptime_sec: 0L, swap_used: 0L, rss: 0L }, 1L))
-  hei_must(hei_whole(prop(prop(odd, "memory"), "totalBytes"), "totalBytes") == 0.0 && hei_whole(prop(prop(odd, "memory"), "usedBytes"), "usedBytes") == 0.0 && hei_whole(prop(prop(odd, "disk"), "totalBytes"), "disk") == 0.0, "figures below nothing said as 0, never used past the whole: " + base_codec::json_stringify(odd))
-  hei_must(hei_whole(prop(data, "checkedAt"), "checkedAt") == 1234.0 && hei_whole(prop(data, "uptimeSec"), "uptimeSec") == 7.0, "when it was sent, how long up: " + said)
+  hei_must(field(data, "hostname") == "h" && field(data, "pressure") == "high" && said.contains("gpu-0") && hei_num(prop(prop(data, "running"), "turns")) == Some(2.0), "the machine, its GPUs, pressure and turns: " + said)
+  hei_must(base_codec::json_get(host, "gpus").is_none() && base_codec::json_get(host, "pressure").is_none(), "the sampler's machine left as it was: " + base_codec::json_stringify(host))
 }

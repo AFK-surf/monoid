@@ -266,9 +266,9 @@ fn select_profile_with_config(
   admit~ : Option[SessionAdmit] = None,
   only_paid~ : Bool = false,
   require_ultrafast~ : Bool = false,
-  // (with `allow_unhealthy_fallback`: one whose check failed or wants a login stays a candidate, `pool.ts`
-  // `pickProfile`'s last tier, "still one that runs its model, so the failure shows in the session": a new chat
-  // is made as Node makes it, its first turn saying why it cannot run)
+  // (with `allow_unhealthy_fallback`: one whose check failed or wants a login, or whose allowance is blocked, stays a
+  // candidate, `pool.ts` `pickProfile`'s last tier, "still one that runs its model, so the failure shows in the
+  // session": a new chat is made as Node makes it, its first turn saying why it cannot run)
   failed_too~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
@@ -336,7 +336,8 @@ fn select_profile_with_config(
         _ => ()
       }
       if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
-      if quota_is_blocked_for(health, eff_model) { continue }
+      // (one Node's check left `blocked` too, as an AGY account awaiting verification: its last tier still)
+      if !failed_too && quota_is_blocked_for(health, eff_model) { continue }
     }
     match eff_cap { Some(maximum) => caps.set(id, maximum); None => () }
     candidates.push(prof)

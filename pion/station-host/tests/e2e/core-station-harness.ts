@@ -74,7 +74,9 @@ export function buildCore(): string {
   }
   cc(path.join(RT, "pion_rt.c"), [`-I${RT}`]);
   const bin = path.join(out, "core_runtime_stdio");
-  run("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secure, "-lpthread", "-lm", "-ldl", "-o", bin]);
+  // (a Linux shell is a shared library: found by the path the binary carries, as the live contract finds it)
+  const rpath = mac ? [] : [`-Wl,-rpath,${shellDir}`];
+  run("cc", ["-O2", ...objs, staticLib, lib, ...extra, ...secure, ...rpath, "-lpthread", "-lm", "-ldl", "-o", bin]);
   return bin;
 }
 
@@ -83,8 +85,10 @@ export class Core {
   proc: ChildProcess;
   messages: any[] = [];
   #buf = "";
-  #waiters: { pred: (m: any) => boolean; resolve: (m: any) => void }[] = [];
+  #waiters: { pred: (m: any) => boolean; resolve: (m: any) => void; reject: (e: Error) => void }[] = [];
   stderr = "";
+  /// Why the core ended, once it did: every wait is told at once, never left to the test's deadline.
+  ended: Error | null = null;
   constructor(bin: string, dataDir: string, origin: string) {
     this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, MBUI_KEYS_IN_FILES: "1" } });
     children.push(this.proc);
@@ -101,14 +105,20 @@ export class Core {
         this.#waiters = this.#waiters.filter((w) => (w.pred(msg) ? (w.resolve(msg), false) : true));
       }
     });
+    this.proc.once("exit", (code, signal) => {
+      this.ended = new Error(`core_runtime_stdio ended (${code ?? signal}): ${this.stderr.slice(-2000)}`);
+      for (const w of this.#waiters.splice(0)) w.reject(this.ended);
+    });
   }
   send(obj: unknown) {
     this.proc.stdin!.write(`${JSON.stringify(obj)}\n`);
   }
-  /// The first message `pred` takes (the test's deadline bounds the wait).
+  /// The first message `pred` takes (the test's deadline bounds the wait; a core that ended fails it at once).
   waitFor(pred: (m: any) => boolean): Promise<any> {
     const found = this.messages.find(pred);
-    return found ? Promise.resolve(found) : new Promise((resolve) => this.#waiters.push({ pred, resolve }));
+    if (found) return Promise.resolve(found);
+    if (this.ended) return Promise.reject(this.ended);
+    return new Promise((resolve, reject) => this.#waiters.push({ pred, resolve, reject }));
   }
   call(id: number, call: string, params: unknown = {}) {
     this.send({ id, call, params });
@@ -138,8 +148,7 @@ export class Core {
     await Promise.race([
       this.waitFor((m) => m.id === id && pred(this.view(id))),
       new Promise((resolve) => (timer = setTimeout(resolve, ms))),
-    ]);
-    clearTimeout(timer);
+    ]).finally(() => clearTimeout(timer));
     assert.ok(pred(this.view(id)), `${what}: ${JSON.stringify(this.view(id))?.slice(0, 1500)}`);
   }
 }
@@ -221,7 +230,8 @@ async function relayUp(): Promise<string> {
 export type World = { station: Launched; data: string; id: string; door: Connection; core: Core; cloud: Cloud; st: string };
 
 /// A station of workspace WS with one Claude account and the core of an owner signed in, linked to it over the mesh.
-export async function coreAndStation(coreBin: string): Promise<World> {
+/// `claude`: what the station's Claude Code is instead of the fake that answers (fault-replica-retire-harness.ts `binOf`).
+export async function coreAndStation(coreBin: string, claude?: string): Promise<World> {
   const relay = await relayUp();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const s = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
@@ -229,7 +239,12 @@ export async function coreAndStation(coreBin: string): Promise<World> {
   const p = await plane(() => ({ ...membership, workspaces: [], relay_url: relay, relay_urls: [relay] }));
   fs.mkdirSync(path.join(s.data, "mesh"), { recursive: true });
   fs.writeFileSync(path.join(s.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: s.id, origin: p.origin, relay_url: relay, relay_urls: [relay], revocations: [] }));
-  const station = await launch(s.data, s.app, { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" });
+  const tools = binOf("r-reply");
+  if (claude !== undefined) {
+    fs.writeFileSync(path.join(tools, "claude"), claude);
+    fs.chmodSync(path.join(tools, "claude"), 0o755);
+  }
+  const station = await launch(s.data, s.app, { PATH: tools, FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" });
   const port = await given("mesh listening", () => station.meshPort(), station.err);
   await given("online at the plane", () => readJson(path.join(s.data, "run", "presence.json"))?.online === true, station.err);
   const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);

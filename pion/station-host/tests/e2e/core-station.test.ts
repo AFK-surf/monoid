@@ -24,8 +24,17 @@ test("the core shows a station of this build online and readable, its machine's 
   assert.deepEqual(row.problems ?? [], [], `nothing wrong with a station of this build: ${JSON.stringify(row)}`);
 });
 
-test("the core makes a new chat on a station whose one account failed its check", { skip: off, timeout: 120_000 }, async () => {
-  const w = await coreAndStation(coreBin);
+// Claude Code refusing the account's key, as it says it (`Invalid API key · Please run /login`): the turn ends failed.
+const REFUSING = `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"s-refused","model":"default","tools":[],"mcp_servers":[]}'
+  printf '%s\\n' '{"type":"result","subtype":"success","is_error":true,"duration_ms":1,"num_turns":1,"session_id":"s-refused","result":"Invalid API key · Please run /login"}'
+done
+`;
+
+test("the core makes a new chat on a station whose one account failed its check, and shows why its turn cannot run", { skip: off, timeout: 120_000 }, async () => {
+  const w = await coreAndStation(coreBin, REFUSING);
   const db = new DatabaseSync(join(w.data, "stillfail.db"), { timeout: 5000 });
   db.prepare("INSERT OR REPLACE INTO profile_status (profile, check_json, checked_at) VALUES ('p', ?, ?)").run(JSON.stringify({ state: "failed", detail: "Anthropic refused this key (401)", models: null, checkedAt: Date.now() }), Date.now());
   db.close();
@@ -35,7 +44,12 @@ test("the core makes a new chat on a station whose one account failed its check"
   assert.ok(picked.ok?.key, JSON.stringify(picked));
   const sent = await w.core.call(21, "chat.send", { station: w.st, session: picked.ok.key, text: "the first words" });
   assert.ok(!sent.error, JSON.stringify(sent));
-  await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("the first words"), "the new chat listed with its first words");
+  await w.core.until(11, (v) => JSON.stringify(v ?? "").includes("the first words") && JSON.stringify(v).includes("chat:c-"), "the new chat listed with its first words, made on the station");
   const listed = await ask(w.door, "GET", "/chats");
   assert.ok(listed.text.includes("the first words"), `the station has the chat: ${listed.text.slice(0, 500)}`);
+  const row = JSON.stringify(w.core.view(11)).match(/"session":"(chat:c-[0-9a-f]+)"/);
+  assert.ok(row, JSON.stringify(w.core.view(11)));
+  w.core.send({ id: 12, subscribe: { topic: "chat", station: w.st, session: row![1] } });
+  // (on its agent, where the person reads the chat: its turn failed, its account the reason)
+  await w.core.until(12, (v) => v?.agents?.[0]?.status === "failed" && (v.agents[0].attention ?? []).some((a: any) => a.kind === "account" && /key/i.test(a.text)), "the chat says why its turn did not run");
 });
