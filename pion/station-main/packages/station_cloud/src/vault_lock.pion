@@ -499,6 +499,22 @@ fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], 
   succession_result(ws, sub, logs, base).0
 }
 
+fn best_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
+  let mut best = candidates[0]
+  let mut k = 1
+  while k < candidates.length() {
+    let cur = candidates[k]
+    let better = cur.non_removal_at > best.non_removal_at ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at > best.genesis_at) ||
+    (cur.non_removal_at == best.non_removal_at && cur.genesis_at == best.genesis_at && cur.genesis > best.genesis)
+    if better {
+      best = cur
+    }
+    k = k + 1
+  }
+  best
+}
+
 fn choose_person_log(
   ws : String,
   sub : String,
@@ -511,78 +527,87 @@ fn choose_person_log(
     return logs[0]
   }
   let mut base_opt : Option[FoldedPerson] = None
-  // 1. Prefer a log that signed an active own vault of `sub`, then tombstones.
+  // 1. Prefer logs that signed an active own vault of `sub`, then tombstones;
+  //    break ties deterministically by `(non_removal_at, genesis_at, genesis)` descending.
   let mut pass = 0
   while pass < 2 && base_opt is None {
     let want_del = pass == 1
-    let mut vi = 0
-    while vi < vaults.length() && base_opt is None {
-      let v = vaults[vi]
-      if v.owner == sub && v.deleted == want_del && v.sig_key != "" {
-        let mut li = 0
-        while li < logs.length() {
-          if log_has_key(logs[li], v.sig_key) {
-            base_opt = Some(logs[li])
-            break
-          }
-          li = li + 1
+    let matched : Array[FoldedPerson] = []
+    let mut li = 0
+    while li < logs.length() {
+      let l = logs[li]
+      let mut vi = 0
+      while vi < vaults.length() {
+        let v = vaults[vi]
+        if v.owner == sub && v.deleted == want_del && v.sig_key != "" && log_has_key(l, v.sig_key) {
+          matched.push(l)
+          break
         }
+        vi = vi + 1
       }
-      vi = vi + 1
+      li = li + 1
+    }
+    if matched.length() > 0 {
+      base_opt = Some(best_person_log(matched))
     }
     pass = pass + 1
   }
-  // 2. Else prefer the log verified by the newest box certificate (`at` descending).
+  // 2. Else prefer logs verified by the newest box certificate (`at` descending),
+  //    breaking equal-`at` and multi-root ties deterministically.
   if base_opt is None {
-    let sorted_boxes : Array[BoxCertSummary] = []
+    let mut has_best_at = false
+    let mut best_at = 0L
+    let mut matched : Array[FoldedPerson] = []
     let mut bi = 0
     while bi < boxes.length() {
-      sorted_boxes.push(boxes[bi])
-      bi = bi + 1
-    }
-    let mut si = 1
-    while si < sorted_boxes.length() {
-      let cur = sorted_boxes[si]
-      let mut sj = si - 1
-      while sj >= 0 && sorted_boxes[sj].at < cur.at {
-        sorted_boxes[sj + 1] = sorted_boxes[sj]
-        sj = sj - 1
+      let cert = boxes[bi]
+      if has_best_at && cert.at < best_at {
+        bi = bi + 1
+        continue
       }
-      sorted_boxes[sj + 1] = cur
-      si = si + 1
-    }
-    let mut ci = 0
-    while ci < sorted_boxes.length() && base_opt is None {
-      let cert = sorted_boxes[ci]
+      let hits : Array[FoldedPerson] = []
       let mut li = 0
       while li < logs.length() {
         if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
-          base_opt = Some(logs[li])
-          break
+          hits.push(logs[li])
         }
         li = li + 1
       }
-      ci = ci + 1
+      if hits.length() > 0 {
+        if !has_best_at || cert.at > best_at {
+          has_best_at = true
+          best_at = cert.at
+          matched = hits
+        } else {
+          let mut hi = 0
+          while hi < hits.length() {
+            let h = hits[hi]
+            let mut seen = false
+            let mut mi = 0
+            while mi < matched.length() {
+              if matched[mi].genesis == h.genesis {
+                seen = true
+                break
+              }
+              mi = mi + 1
+            }
+            if !seen {
+              matched.push(h)
+            }
+            hi = hi + 1
+          }
+        }
+      }
+      bi = bi + 1
+    }
+    if matched.length() > 0 {
+      base_opt = Some(best_person_log(matched))
     }
   }
   // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
   let base = match base_opt {
     Some(b) => b
-    None => {
-      let mut best = logs[0]
-      let mut k = 1
-      while k < logs.length() {
-        let cur = logs[k]
-        let better = cur.non_removal_at > best.non_removal_at ||
-        (cur.non_removal_at == best.non_removal_at && cur.genesis_at > best.genesis_at) ||
-        (cur.non_removal_at == best.non_removal_at && cur.genesis_at == best.genesis_at && cur.genesis >= best.genesis)
-        if better {
-          best = cur
-        }
-        k = k + 1
-      }
-      best
-    }
+    None => best_person_log(logs)
   }
   advance_by_succession(ws, sub, logs, base)
 }

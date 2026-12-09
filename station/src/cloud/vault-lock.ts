@@ -221,37 +221,58 @@ function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Fold
   return successionResult(ws, sub, logs, base).winner;
 }
 
+/// Deterministic tie-breaker among candidate logs: `(nonRemovalAt, genesisAt, genesis)` descending.
+function bestLog(candidates: readonly Folded[]): Folded {
+  let best = candidates[0]!;
+  for (let i = 1; i < candidates.length; i++) {
+    const cur = candidates[i]!;
+    if (
+      cur.nonRemovalAt > best.nonRemovalAt ||
+      (cur.nonRemovalAt === best.nonRemovalAt && cur.genesisAt > best.genesisAt) ||
+      (cur.nonRemovalAt === best.nonRemovalAt && cur.genesisAt === best.genesisAt && cur.genesis > best.genesis)
+    ) {
+      best = cur;
+    }
+  }
+  return best;
+}
+
 /// Which of `sub`'s logs is theirs here: the one an own vault of theirs (active first, then tombstones) is signed by,
-/// else the one their newest box certificate checks against, else the newest — then advanced along verified 24-word
-/// recovery succession edges on `person:<sub>` for `(sub, ws)`.
+/// else the one their newest box certificate checks against, else the newest — with ties broken deterministically by
+/// `(nonRemovalAt, genesisAt, genesis)` descending rather than vault/box/chain iteration order — then advanced along
+/// verified 24-word recovery succession edges on `person:<sub>` for `(sub, ws)`.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
   const hasKey = (l: Folded, key: string | undefined): boolean =>
     typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
   let base: Folded | null = null;
   for (const deletedPass of [false, true]) {
-    for (const v of vaults ?? []) {
-      if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
-      const by = logs.find((l) => hasKey(l, v.sig?.key));
-      if (by !== undefined) {
-        base = by;
-        break;
-      }
-    }
-    if (base !== null) break;
-  }
-  if (base === null) {
-    const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
-    for (const cert of certs) {
-      const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
-      if (by !== undefined) {
-        base = by;
-        break;
-      }
+    const matched = logs.filter((l) => (vaults ?? []).some((v) => v.owner === sub && Boolean(v.deleted) === deletedPass && hasKey(l, v.sig?.key)));
+    if (matched.length > 0) {
+      base = bestLog(matched);
+      break;
     }
   }
   if (base === null) {
-    base = [...logs].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
+    let bestAt = -Infinity;
+    let matched: Folded[] = [];
+    for (const cert of boxes ?? []) {
+      if (cert.at < bestAt) continue;
+      const hits = logs.filter((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+      if (hits.length === 0) continue;
+      if (cert.at > bestAt) {
+        bestAt = cert.at;
+        matched = hits;
+      } else {
+        for (const h of hits) {
+          if (!matched.includes(h)) matched.push(h);
+        }
+      }
+    }
+    if (matched.length > 0) base = bestLog(matched);
+  }
+  if (base === null) {
+    base = bestLog(logs);
   }
   return advanceBySuccession(ws, sub, logs, base);
 }

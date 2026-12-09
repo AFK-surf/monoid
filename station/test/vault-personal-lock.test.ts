@@ -1183,3 +1183,100 @@ test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signer
     db.close();
   }
 });
+
+test("chosen() tie-breaks matching roots deterministically independent of chain, vault, or box order (#9639)", () => {
+  // 1. Two roots sharing the same vault signer (e.g. desktop app reinstalled/split across two person roots):
+  //    a later device addition on `active` beats `stale`, and a later device.remove on `stale` does not promote it.
+  const sharedBase = ed(), sharedSigner = ed(), sharedBox = newBoxPair();
+  const makeRoot = (genesisAt: number, label: string) => {
+    const log = ed();
+    const g: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at: genesisAt, kind: "genesis",
+      body: { sub: "alice", device: { key: log.id, id: sharedBase.hex, label, sign_key: sharedSigner.id } },
+    };
+    const s0 = { ...g, sig: { key: log.id, alg: "Ed25519" as const, sig: log.sign(lockBytes(entryHash(g as Entry))) } } as Entry;
+    return {
+      sub: "alice", log, base: sharedBase, signer: sharedSigner, box: sharedBox,
+      chain: [s0], genesis: entryHash(s0),
+      cert: (boxAt = 1000): BoxCert => signed({ v: 1 as const, ws: WS, device: sharedBase.hex, box: sharedBox.pub, at: boxAt }, TAG.box, sharedSigner),
+    };
+  };
+
+  const stale = makeRoot(1000, "desktop-stale");
+  const staleExtra = ed();
+  const staleAdd: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(stale.chain[0]!), at: 1500, kind: "device",
+    body: { key: staleExtra.id, id: ed().hex, label: "old-phone", sign_key: ed().id },
+  };
+  const s1 = { ...staleAdd, sig: { key: stale.log.id, alg: "Ed25519" as const, sig: stale.log.sign(lockBytes(entryHash(staleAdd as Entry))) } } as Entry;
+  const staleRemove: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 2, prev: entryHash(s1), at: 9000, kind: "device.remove",
+    body: { key: staleExtra.id },
+  };
+  const s2 = { ...staleRemove, sig: { key: stale.log.id, alg: "Ed25519" as const, sig: stale.log.sign(lockBytes(entryHash(staleRemove as Entry))) } } as Entry;
+  stale.chain.push(s1, s2);
+
+  const active = makeRoot(2000, "desktop-active");
+  const tabletBase = ed(), tabletSigner = ed();
+  const activeAdd: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:alice", seq: 1, prev: entryHash(active.chain[0]!), at: 3000, kind: "device",
+    body: { key: ed().id, id: tabletBase.hex, label: "tablet", sign_key: tabletSigner.id },
+  };
+  active.chain.push({ ...activeAdd, sig: { key: active.log.id, alg: "Ed25519" as const, sig: active.log.sign(lockBytes(entryHash(activeAdd as Entry))) } } as Entry);
+
+  const sharedVault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [{ cert: stale.cert(1000), wrapped: seal(sharedBox.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000,
+    },
+    TAG.vault, sharedSigner,
+  );
+
+  for (const order of [[stale, active], [active, stale]]) {
+    const lock = personalVaultLock({}, WS, sources(order, { alice: "alice@x.com" }), held([sharedVault], []));
+    assert.equal(lock.persons.get("alice"), active.genesis, "active root must win regardless of chain order");
+    assert.ok(lock.devices.has(tabletBase.hex), "active root's newly enrolled tablet must be admitted");
+  }
+
+  // 2. Two active vaults owned by alice matching two different roots: deterministic regardless of chain and vault order.
+  const older = person("alice", 1000);
+  const newer = person("alice", 2000);
+  const vOlder: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ1", seq: 0, owner: "alice", name: "Older", members: ["alice"], epoch: 0,
+      keys: [{ cert: older.cert(1000), wrapped: seal(older.box.pub, fill(1), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ1", 0)) }], at: 1000,
+    },
+    TAG.vault, older.signer,
+  );
+  const vNewer: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ2", seq: 0, owner: "alice", name: "Newer", members: ["alice"], epoch: 0,
+      keys: [{ cert: newer.cert(2000), wrapped: seal(newer.box.pub, fill(2), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ2", 0)) }], at: 2000,
+    },
+    TAG.vault, newer.signer,
+  );
+  for (const chainOrder of [[older, newer], [newer, older]]) {
+    for (const vaultOrder of [[vOlder, vNewer], [vNewer, vOlder]]) {
+      const lock = personalVaultLock({}, WS, sources(chainOrder, { alice: "alice@x.com" }), held(vaultOrder, []));
+      assert.equal(lock.persons.get("alice"), newer.genesis);
+    }
+  }
+
+  // 3. Box-cert tie-break: equal `at` breaks deterministically via bestLog regardless of chain and box order,
+  //    while a strictly newer box cert still takes precedence.
+  const cOlderEq = older.cert(4000);
+  const cNewerEq = newer.cert(4000);
+  for (const chainOrder of [[older, newer], [newer, older]]) {
+    for (const boxOrder of [[cOlderEq, cNewerEq], [cNewerEq, cOlderEq]]) {
+      const lock = personalVaultLock({}, WS, sources(chainOrder, { alice: "alice@x.com" }), held([], boxOrder));
+      assert.equal(lock.persons.get("alice"), newer.genesis);
+    }
+  }
+  const cOlderNewer = older.cert(5000);
+  for (const chainOrder of [[older, newer], [newer, older]]) {
+    for (const boxOrder of [[cOlderNewer, cNewerEq], [cNewerEq, cOlderNewer]]) {
+      const lock = personalVaultLock({}, WS, sources(chainOrder, { alice: "alice@x.com" }), held([], boxOrder));
+      assert.equal(lock.persons.get("alice"), older.genesis);
+    }
+  }
+});
