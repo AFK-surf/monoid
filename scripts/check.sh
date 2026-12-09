@@ -11,8 +11,7 @@
 #   sh scripts/check.sh all           full, as if every file changed
 #
 # STILLFAIL_CHECK_PART="<part> …" (ts, core-tests, station, station-tests, core) runs only those parts of it: ts the
-# icons, the clients' types and bindings, TypeScript, release notes, the tests run by node (web, scripts, cloud) and
-# the base and the client core in MoonBit (libs/base, libs/client-core);
+# icons, the clients' types and bindings, TypeScript, release notes and the tests run by node (web, scripts, cloud);
 # core-tests the core's own tests (client/core-ts/test), all of them or, with STILLFAIL_CORE_SHARD="<i>/<n>", the i-th
 # slice of n; station the station (station/: its typecheck) and its native parts' own
 # tests (station/native); station-tests the station's tests (station/test), all of them or, with
@@ -319,34 +318,13 @@ if part ts; then
   if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
 
   # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
-  # and MoonBit tests do not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
+  # does not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
   if touches "$ts_cloud"; then
     prep cloud deps cloud
     prep cloud-types after_cloud_types
     if [ $full = 1 ]; then
       remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
     fi
-  fi
-  if [ $full = 1 ] && touches '^libs/base/'; then
-    # The base in MoonBit (libs/base): every package under its src/ (each directory with a moon.pkg) type-checked for
-    # native and for js, and every package's tests run on both (wire's; the mesh's, on a shell stood in for it; on js
-    # the turning of the page's shell); for a change to it. By package, never the workspace, and writing no interface
-    # (--no-mbti): libs/client-core is a member of its workspace, and moon would write its pkg.generated.mbti files too. No Rust shell is
-    # linked here: a native test that reaches the shell's C does not link, and says so (libs/base/AGENTS.md). No test
-    # opens a link to a peer, and nothing reads what the page's shell's JavaScript does with iroh.
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the base in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/base && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the base in MoonBit"; fi
-  fi
-  if [ $full = 1 ] && touches '^libs/client-core/|^libs/base/'; then
-    # The client core in MoonBit (libs/client-core): every package checked for native and js, its tests on both (on a
-    # database stood in, no SQLite linked), for a change to it or to the base it stands on. By package, writing no
-    # interface, as the base's.
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the client core in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/client-core && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the client core in MoonBit"; fi
   fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
   if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; fi
@@ -896,19 +874,14 @@ if part ts; then
       }
     '
   fi
-  # The base in MoonBit (libs/base/AGENTS.md) knows no program: its packages import their own and MoonBit's core, and
-  # say neither still.fail's name nor a program's but where the script's NAMED lets one be. And its mesh's words are
-  # what the device base's own make (client/core-ts/src/lang.zh.json, lang.en.json).
-  if touches '^libs/base/|^scripts/mb-base\.ts$'; then
-    step "the base in MoonBit knows no program" node scripts/mb-base.ts
+  # The base in Pion (pion/base) says the device base's own words for its mesh (client/core-ts/src/lang.zh.json,
+  # lang.en.json), and its reader of an event stream reads as the device base's in TypeScript does
+  # (client/core-ts/src/sse.ts): the tables and cases each script writes are what those give.
+  if touches '^pion/base/packages/mesh/src/|^client/core-ts/src/lang\.(zh|en)\.json$|^scripts/pion-base-words\.ts$'; then
+    step "the base in Pion says the device base's words" node scripts/pion-base-words.ts --check
   fi
-  if touches '^libs/base/|^client/core-ts/src/lang\.(zh|en)\.json$|^scripts/mb-base-words\.ts$'; then
-    step "the base in MoonBit says the device base's words" node scripts/mb-base-words.ts --check
-  fi
-  # And its reader of an event stream reads as the device base's in TypeScript does (client/core-ts/src/sse.ts), which
-  # stays: the cases its tests hold it to (libs/base/src/wire/sse_made_test.mbt) are what that reader gives.
-  if touches '^libs/base/src/wire/|^client/core-ts/src/sse\.ts$|^scripts/mb-base-sse\.ts$'; then
-    step "the base in MoonBit reads an event stream as the device base does" node scripts/mb-base-sse.ts --check
+  if touches '^pion/base/packages/wire/src/sse_made_test\.pion$|^client/core-ts/src/sse\.ts$|^scripts/pion-base-sse\.ts$'; then
+    step "the base in Pion reads an event stream as the device base does" node scripts/pion-base-sse.ts --check
   fi
   # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
   if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
