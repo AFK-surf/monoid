@@ -86,6 +86,15 @@ mkdir -p "$RUNNER_TEMP"
   [ "$ENSURE_WIN_UNZIP_INSTALLED" = "0" ] || { echo "FAIL: expected ENSURE_WIN_UNZIP_INSTALLED=0" >&2; exit 1; }
   [ ! -e "$RUNNER_TEMP/shim/unzip" ] || { echo "FAIL: should not create shim when unzip exists" >&2; exit 1; }
   [ ! -s "$GITHUB_PATH" ] || { echo "FAIL: should not touch GITHUB_PATH when unzip exists" >&2; exit 1; }
+  # 3. ENSURE_WIN_UNZIP_FORCE=1 + ENSURE_WIN_UNZIP_DIR + ENSURE_WIN_UNZIP_NO_GITHUB_PATH=1 writes an isolated shim without touching PATH/GITHUB_PATH.
+  ENSURE_WIN_UNZIP_FORCE=1 ENSURE_WIN_UNZIP_DIR="$TMP/forced-shim" ENSURE_WIN_UNZIP_NO_GITHUB_PATH=1 . "$HELPER"
+  [ "$ENSURE_WIN_UNZIP_INSTALLED" = "1" ] || { echo "FAIL: expected ENSURE_WIN_UNZIP_INSTALLED=1 when forced" >&2; exit 1; }
+  [ -x "$TMP/forced-shim/unzip" ] || { echo "FAIL: forced shim not created" >&2; exit 1; }
+  [ ! -s "$GITHUB_PATH" ] || { echo "FAIL: forced isolated shim must not touch GITHUB_PATH" >&2; exit 1; }
+  [ "$(command -v unzip)" = "$WITH_UNZIP_BIN/unzip" ] || { echo "FAIL: forced isolated shim must not prepend PATH" >&2; exit 1; }
+  mkdir -p "$TMP/out4"
+  PATH="$NO_UNZIP_BIN" "$TMP/forced-shim/unzip" -qo "$TMP/test.nupkg" -d "$TMP/out4"
+  grep -q "WebView2 test header" "$TMP/out4/build/native/include/WebView2.h"
 )
 
 echo "ensure-win-unzip test ok"
