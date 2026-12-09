@@ -137,6 +137,7 @@ class PlanPionUiTest(unittest.TestCase):
         for p in (
             "pion/station/packages/readops_views/src/entries.pion",
             "pion/station-main/packages/station_store/src/store.pion",
+            "pion/fullstack/packages/sffullstack/src/journeys_test.pion",
         ):
             self.assertEqual(plan_paths([p]), {k: (k == "fullstack") for k in ALL_KEYS}, msg=p)
 

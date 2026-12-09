@@ -15,7 +15,7 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
   client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
-  fullstack            pion-app-pages-test's full-stack step (`pion/app/packages/sffullstack`: the app over the real core
+  fullstack            pion-app-pages-test's full-stack step (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
 
 Fail-open: `--all` sets every output to `true`. On branch pushes, any change to
@@ -61,8 +61,9 @@ CLIENT_CORE_PREFIXES = (
     "pion/station/packages/sqlite_ffi/",
 )
 
-# (the station's store and reads the full-stack test (`pion/app/packages/sffullstack`) runs the app over)
+# (the full-stack test (`pion/fullstack`) and the station's store and reads it runs the app over)
 FULLSTACK_PREFIXES = (
+    "pion/fullstack/",
     "pion/station/packages/",
     "pion/station-main/packages/station_store/",
     "pion/station-main/packages/station_ops/",

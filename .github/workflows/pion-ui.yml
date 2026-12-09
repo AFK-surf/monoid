@@ -29,6 +29,7 @@ on:
       - "pion/base/**"
       - "pion/rules/**"
       - "pion/sched/**"
+      - "pion/fullstack/**"
       # (the station's store and reads the app's full-stack test runs over, and its SQLite bridge)
       - "pion/station/packages/**"
       - "pion/station-main/packages/station_store/**"
@@ -905,6 +906,7 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            pion/fullstack
             pion/station/packages
             pion/station-main/packages/station_store
             pion/station-main/packages/station_ops
@@ -1011,9 +1013,9 @@ jobs:
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/pion/app"
-          "$PIONC" fetch pion/app >/dev/null
+          "$PIONC" fetch pion/fullstack >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release pion/app/packages/sffullstack
+          "$PIONC" test --release pion/fullstack
           echo "Phase sffullstack: $(( $(date +%s) - T0 ))s"
 
       - name: Check pages-test cache save budget (main / workflow_dispatch)
@@ -3340,6 +3342,8 @@ jobs:
             .github
             .node-version
             pion/client-core
+            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
+            pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
@@ -3742,6 +3746,8 @@ jobs:
             .github
             .node-version
             pion/client-core
+            # (the station's SQLite bridge the core's real-SQLite tests link: `sqlite_shell`)
+            pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/base
             pion/rules
