@@ -217,7 +217,12 @@ fn MoveHandle::merge_claims_with(self : MoveHandle, w : World, data : String, pl
 // transport busy), it does not inherit the background failure and immediately retries in the foreground while its
 // deadline budget remains.
 pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true, on_waiter : Option[Channel[Bool]] = None) -> Bool {
-  let deadline = clock_now_ms(w) + ms
+  self.exchange_directory_with_clock(w,data,plane,box,peer,ms,background=background,on_waiter=on_waiter)
+}
+
+pub fn MoveHandle::exchange_directory_with_clock(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], peer : String, ms : Int64, background : Bool = true, on_waiter : Option[Channel[Bool]] = None, fake_clock : Option[AtomicInt] = None, coalesce_wait_ms : Int64 = 0L) -> Bool {
+  let now_ms = fn() -> Int64 { match fake_clock { Some(c) => c.load().to_int64(); None => clock_now_ms(w) } }
+  let deadline = now_ms() + ms
   while true {
     let m = self.exchanging.lock()
     let mut notify_waiter : Option[Channel[Bool]] = None
@@ -250,28 +255,30 @@ pub fn MoveHandle::exchange_directory(self : MoveHandle, w : World, data : Strin
     // (one under way waited for no longer than one page of it: not had whole, and asked again)
     match waiting {
       Some(ch) => {
-        let wait_ms = if background {
+        let wait_ms = if coalesce_wait_ms > 0L {
+          coalesce_wait_ms
+        } else if background {
           ms + 500L
         } else {
-          let rem = deadline - clock_now_ms(w)
+          let rem = deadline - now_ms()
           if rem > 0L { rem } else { 1L }
         }
         // Result code: 2 = whole succeeded, 1 = foreground exchange failed, 0 = background exchange failed/timed out.
         let code = match ch.recv_timeout(wait_ms) { Ok(Some(c)) => c; _ => 0 }
         if code == 2 { return true }
         if background || code == 1 { return false }
-        if deadline - clock_now_ms(w) <= 0L { return false }
+        if deadline - now_ms() <= 0L { return false }
         continue
       }
       None => ()
     }
-    let left = deadline - clock_now_ms(w)
+    let left = deadline - now_ms()
     let call_ms = if !background && left > 0L && left < ms { left } else { ms }
     let whole = self.exchange_directory_now(w,data,plane,box,peer,call_ms,background=background)
     let code = if whole { 2 } else if !background { 1 } else { 0 }
     // Update retry state BEFORE releasing `self.exchanging` and waking coalesced waiters so an
     // earlier failed background exchange cannot overwrite a subsequent foreground retry's `whole=true`.
-    self.exchanged(w,peer,whole)
+    self.exchanged_at(now_ms(),peer,whole)
     let m = self.exchanging.lock()
     let told = m.get(peer).unwrap_or([])
     let _ = m.remove(peer)
@@ -394,6 +401,10 @@ fn MoveHandle::rosters_changed(self : MoveHandle, w : World, data : String, plan
 // then exchanged with every other station of their workspaces at once, `FENCE_MS` at most: a connect another station took
 // meanwhile let go before it connects here. None answering: it starts as config.json says, never held.
 pub fn MoveHandle::fence(self : MoveHandle, w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request]) -> Unit {
+  self.fence_with_clock(w,s,data,plane,box)
+}
+
+pub fn MoveHandle::fence_with_clock(self : MoveHandle, w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], fake_clock : Option[AtomicInt] = None, coalesce_wait_ms : Int64 = 0L, join_ms : Int64 = FENCE_MS + 500L) -> Unit {
   self.refresh_directory(w,data,plane,box)
   let (here,home) = here_of(plane)
   if here == "" { return }
@@ -405,8 +416,8 @@ pub fn MoveHandle::fence(self : MoveHandle, w : World, s : Scope, data : String,
   for ws in host_upkeep::directory_workspaces(w,data,home) { for p in full_stations_in(plane,ws) { if p != here && !peers.contains(p) { peers.push(p) } } }
   if peers.length() == 0 { return }
   let done : Channel[Bool] = Channel::new(peers.length())
-  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory(w,data,plane,box,p,FENCE_MS,background=!foreground); let _ = done.send(true) }) }
-  for _ in peers { match done.recv_timeout(FENCE_MS + 500L) { Ok(Some(_)) => (); _ => break } }
+  for p in peers { spawn(s,fn() -> Unit { let _ = self.exchange_directory_with_clock(w,data,plane,box,p,FENCE_MS,background=!foreground,fake_clock=fake_clock,coalesce_wait_ms=coalesce_wait_ms); let _ = done.send(true) }) }
+  for _ in peers { match done.recv_timeout(join_ms) { Ok(Some(_)) => (); _ => break } }
 }
 
 // Another station's `connect.claim`, `connect.directory` or `connect.threadsOwned` (workspace.ts).
