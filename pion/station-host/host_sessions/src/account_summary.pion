@@ -4,6 +4,7 @@ import "sched_core"
 import "sql_db"
 import "station_drivers"
 import "station_rules_bridge"
+import "station_sessions"
 
 // What a station says of the accounts it can run sessions on in a workspace, with no account's id and nothing of its
 // credentials (`describe.scheduling.accountSummary`): the accounts counted in buckets by what a scheduling policy
@@ -266,8 +267,10 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
       let quota = station_drivers::quota_for_model(health.quota, eff_prof.model)
       match quota { Some(q) if q.state == "blocked" => continue; _ => () }
       if !circuit.open() && station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
-      // (one that listed its models and runs none of them now, each turned off or its catalog's no more, runs nothing)
-      let models = if prof.models.length() > 0 && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
+      // (one that listed its models, or whose check did, and runs none of them now, each turned off or its catalog's no
+      // more, runs nothing)
+      let listed_any = prof.models.length() > 0 || station_sessions::check_listed_models(stored_check_json(db, id)).length() > 0
+      let models = if listed_any && eff_prof.models.length() == 0 { Some([]) } else { profile_models_kept(eff_prof) }
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
       let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })

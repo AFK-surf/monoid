@@ -271,7 +271,7 @@ fn tools_unreachable_switch(
   let ws = optional(text_column(row, "ws"))
   let model = optional(text_column(row, "model"))
   let listed = parse_session_profiles(row)
-  let (eff_listed, strict) = resolve_pool_scope(w_opt, cfg, owner.data, runtime, model, listed, ws, home)
+  let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, listed, ws, home)
   let same_next = select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, eff_listed, [left], strict, only_paid=paid)
   match same_next {
     Ok(next_p) => {

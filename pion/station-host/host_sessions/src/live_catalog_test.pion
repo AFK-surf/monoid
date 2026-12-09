@@ -86,3 +86,66 @@ test "a new chat asking a model goes to the account running it, unwell, before a
   fo_set_status(db, "t", "{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":100}", unsup_q)
   lc_must(select_profile_with_config(None, db, owner, lc_json(tier_text), None, now, "claude", opus, None, [], [], true).is_err(), "its tier runs no Opus")
 }
+
+// The session's pool (`resolve_pool_scope`, `pool.ts` `fitsModel` over `poolFor`) reads each account as the pick does.
+test "a session bound to a subscription its check no longer runs its model on borrows one whose check does" {
+  let dir = fo_temp("lc-pool")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let now = 1000000L
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let opus = Some("claude-opus-5-5")
+  // `p`, the session's own, names Opus but its tier runs Sonnet alone now; `q` names nothing, its check finds Opus.
+  let cfg = lc_json("{\"profiles\":[" +
+    "{\"id\":\"p\",\"name\":\"p\",\"runtime\":\"claude\",\"home\":\"homes/p\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"]}," +
+    "{\"id\":\"q\",\"name\":\"q\",\"runtime\":\"claude\",\"home\":\"homes/q\",\"access\":{\"kind\":\"subscription\"}}" +
+    "]}")
+  fo_set_status(db, "p", "{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":100}", unsup_q)
+  fo_set_status(db, "q", "{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":100}", unsup_q)
+  let (eff, strict) = resolve_pool_scope(None, db, cfg, owner.data, "claude", opus, ["p"], None, None)
+  lc_must(eff.length() == 0 && strict, "borrowed, strictly: " + eff.join(",") + " " + strict.to_string())
+  match select_profile_with_config(None, db, owner, cfg, None, now, "claude", opus, None, eff, [], strict) {
+    Ok(p) => lc_must(p.id == "q", "the one running Opus: " + p.id)
+    Err(e) => panic("expected q: " + e)
+  }
+  // The session on `p` goes to `q` before its turn (accounts.ts `runOn`: its own no longer `fits`)...
+  let among = workspace_runtime_candidates(None, db, cfg, owner.data, "claude", None, None)
+  lc_must(profile_needs_preturn_failover_with_config(db, owner, cfg, now, "claude", "p", opus, among~), "its own runs Opus no more, q does")
+  // ...but stays where no other runs it either.
+  let alone = lc_json("{\"profiles\":[{\"id\":\"p\",\"name\":\"p\",\"runtime\":\"claude\",\"home\":\"homes/p\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-opus-5-5\"]}]}")
+  let among_alone = workspace_runtime_candidates(None, db, alone, owner.data, "claude", None, None)
+  lc_must(!profile_needs_preturn_failover_with_config(db, owner, alone, now, "claude", "p", opus, among=among_alone), "none runs it: it stays")
+}
+
+test "a model only a check found keeps the failover strict, never moving to an account that does not run it" {
+  let dir = fo_temp("lc-strict")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let now = 1000000L
+  let full_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"usedPercent\":100,\"resetsAt\":" + (now + 86400000L).to_string() + ",\"minutes\":10080}],\"checkedAt\":" + now.to_string() + "}"
+  let unsup_q = "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}"
+  let cfg = lc_json("{\"profiles\":[" +
+    "{\"id\":\"s\",\"name\":\"s\",\"runtime\":\"claude\",\"home\":\"homes/s\",\"access\":{\"kind\":\"subscription\"}}," +
+    "{\"id\":\"other\",\"name\":\"other\",\"runtime\":\"claude\",\"home\":\"homes/other\",\"access\":{\"kind\":\"subscription\"}}" +
+    "]}")
+  fo_set_status(db, "s", "{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":100}", full_q)
+  fo_set_status(db, "other", "{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":100}", unsup_q)
+  let opus = Some("claude-opus-5-5")
+  let (eff, strict) = resolve_pool_scope(None, db, cfg, owner.data, "claude", opus, [], None, None)
+  lc_must(eff.length() == 0 && strict, "strict: s runs Opus by its check")
+  match select_profile_with_config(None, db, owner, cfg, None, now, "claude", opus, None, eff, ["s"], strict) {
+    Ok(p) => panic("Sonnet's account is no place for Opus: " + p.id)
+    Err(_) => ()
+  }
+}
+
+test "an account whose check found models, every one turned off, is said to run none" {
+  let cfg = lc_json("{\"profiles\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"home\":\"homes/acct-a\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":8,\"disabledModels\":[\"claude-opus-5-5\"]}]}")
+  let (db, owner) = summary_station("lc-summary-off", cfg)
+  lc_must(db.run("INSERT OR REPLACE INTO profile_status(profile,check_json,checked_at) VALUES('acct-a',?1,1)", [base_codec::json_str("{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"],\"checkedAt\":1}")]).is_ok(), "status")
+  let said = base_codec::json_stringify(summary_in(db, owner, cfg, "w1", "w1", Map::new()))
+  db.close()
+  lc_must(said == "[]", "nothing to run on, never any model: " + said)
+}
