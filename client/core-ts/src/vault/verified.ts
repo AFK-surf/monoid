@@ -6,11 +6,12 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { hex, utf8 } from "../util.ts";
 
 /// The host's own check, where it has one (a native app's shell: libcrux, formally verified), set as the core starts;
 /// none, or one answering null: noble's here.
-export type Check = (alg: "Ed25519" | "ES256" | "ES256-der", key: Uint8Array, signature: Uint8Array, message: Uint8Array) => boolean | null;
+export type Check = (alg: "Ed25519" | "ES256" | "ES256-der" | "ML-DSA-87", key: Uint8Array, signature: Uint8Array, message: Uint8Array) => boolean | null;
 let hostCheck: Check | null = null;
 export function checkWith(c: Check | null): void {
   hostCheck = c;
@@ -77,4 +78,11 @@ export function ed25519StrictOk(sig: Uint8Array, msg: Uint8Array, pub: Uint8Arra
 export function p256Ok(sig: Uint8Array, msg: Uint8Array, pub: Uint8Array, der = false): boolean {
   return once(der ? "ES256-der" : "ES256", pub, sig, msg, () =>
     hostCheck?.(der ? "ES256-der" : "ES256", pub, sig, msg) ?? p256.verify(sig, msg, pub, der ? { prehash: true, lowS: false, format: "der" } : { prehash: true, lowS: false }));
+}
+
+/// A FIPS 204 ML-DSA-87 signature (4627 bytes) by a 2592-byte public key over `msg`.
+export function mldsa87Ok(sig: Uint8Array, msg: Uint8Array, pub: Uint8Array): boolean {
+  if (pub.length !== 2592 || sig.length !== 4627) return false;
+  return once("ML-DSA-87", pub, sig, msg, () =>
+    hostCheck?.("ML-DSA-87", pub, sig, msg) ?? ml_dsa87.verify(sig, msg, pub));
 }

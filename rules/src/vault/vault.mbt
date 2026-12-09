@@ -253,7 +253,7 @@ fn unique(xs : Array[Json]) -> Bool {
 ///|
 fn sig_shape(s : Json?) -> Bool {
   is_object(s) && text_of(field(s, "key")) is Some(_) && text_of(field(s, "sig")) is Some(_) &&
-  (text_of(field(s, "alg")) == Some("Ed25519") || text_of(field(s, "alg")) == Some("ES256"))
+  (text_of(field(s, "alg")) == Some("Ed25519") || text_of(field(s, "alg")) == Some("ES256") || text_of(field(s, "alg")) == Some("ML-DSA-87"))
 }
 
 ///|

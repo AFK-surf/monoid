@@ -101,16 +101,20 @@ pub fn person_ws(sub : String) -> String {
   "person:" + sub
 }
 
+fn is_person_sign_key_prefix(k : String) -> Bool {
+  k.has_prefix("ed25519:") || (k.has_prefix("ml-dsa-87:") && k.length() <= 3500)
+}
+
 ///|
 fn person_device(v : Json?, c : &Crypto) -> PersonDevice raise LockError {
   guard text_of(field(v, "key")) is Some(key) && text_of(field(v, "id")) is Some(id) && text_of(field(v, "label")) is Some(label) else {
     raise Refused("a person's device is {key, id, label}")
   }
-  guard key.has_prefix("ed25519:") && c.valid_key_id(key) && is_hex32(id) else {
+  guard is_person_sign_key_prefix(key) && c.valid_key_id(key) && is_hex32(id) else {
     raise Refused("a person's device signs with an ed25519 key, and goes by its base key")
   }
   let sign_key = match text_of(field(v, "sign_key")) {
-    Some(k) if k.has_prefix("ed25519:") && c.valid_key_id(k) => Some(k)
+    Some(k) if is_person_sign_key_prefix(k) && c.valid_key_id(k) => Some(k)
     _ => None
   }
   { key, id, label, sign_key, sign_keys: sign_key.map(fn(k) { [k] }).unwrap_or([]) }

@@ -85,17 +85,21 @@ pub fn person_ws(sub : String) -> String {
   "person:" + sub
 }
 
+fn is_person_sign_key_prefix(k : String) -> Bool {
+  k.starts_with("ed25519:") || (k.starts_with("ml-dsa-87:") && form::utf16_len(k) <= 3500)
+}
+
 fn parse_person_device(v : Option[form::Json], c : Crypto) -> Result[PersonDevice, LockError] {
   let (key, id, label) = match (text_of(field(v, "key")), text_of(field(v, "id")), text_of(field(v, "label"))) {
     (Some(k), Some(i), Some(l)) => (k, i, l)
     _ => return Err(LockError::Refused("a person's device is {key, id, label}"))
   }
-  if !(key.starts_with("ed25519:") && (c.valid_key_id)(key) && is_hex32(id)) {
+  if !(is_person_sign_key_prefix(key) && (c.valid_key_id)(key) && is_hex32(id)) {
     return Err(LockError::Refused("a person's device signs with an ed25519 key, and goes by its base key"))
   }
   let sign_key : Option[String] = match text_of(field(v, "sign_key")) {
     Some(k) => {
-      if k.starts_with("ed25519:") && (c.valid_key_id)(k) {
+      if is_person_sign_key_prefix(k) && (c.valid_key_id)(k) {
         Some(k)
       } else {
         None

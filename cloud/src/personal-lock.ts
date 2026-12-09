@@ -11,8 +11,8 @@ export type PersonalEntry = { v: 1; ws: string; seq: number; prev: string | null
 
 /** At most this many entries in a lock: a person's devices, added and removed. */
 export const MAX_ENTRIES = 1024;
-/** At most this much of one entry. */
-const MAX_ENTRY = 4096;
+/** At most this much of one entry (16 KB covers ML-DSA-87 genesis/device entries: 3466-char key + 6170-char sig + body). */
+const MAX_ENTRY = 16384;
 
 /** Why a personal lock write was refused. `conflict`: true when the caller should inspect the current chain and retry or join. */
 export class PersonalLockRefused extends Error {

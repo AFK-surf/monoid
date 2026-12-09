@@ -7,6 +7,7 @@ import "host_http"
 import "host_mesh"
 import "station_cloud"
 import "station_ops"
+import "station_rules_bridge"
 import "host_sessions"
 import "host_upkeep"
 import "host_plugins"
@@ -112,6 +113,9 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
 }
 
 pub fn main(w : World) -> Int {
+  station_rules_bridge::set_mldsa87_verifier(Some(fn(pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    host_mesh::verify_release_signature("ML-DSA-87", pk, sig, msg)
+  }))
   let _ = g_process_start_ms.lock()
   g_process_start_ms.set(clock_now_ms(w))
   g_process_start_ms.unlock()
