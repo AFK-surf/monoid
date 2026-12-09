@@ -270,6 +270,21 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   }
   assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
 
+  const cleanGitEnv = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of [
+      "GIT_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_WORK_TREE",
+      "GIT_COMMON_DIR",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ]) {
+      delete env[k];
+    }
+    return env;
+  };
+
   const runGitBudget = (home: string, scope: "host" | "station", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
     writeFileSync(ghOut, "");
@@ -277,7 +292,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       cwd,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...cleanGitEnv(),
         HOME: home,
         GITHUB_REF: "refs/heads/main",
         GITHUB_OUTPUT: ghOut,
@@ -384,9 +399,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       join(rootPkgRepo, "pion/station-host/pion.lock"),
       `[[package]]\nname = "rootpkg"\nrev = "${rootRev}"\n`,
     );
-    const gi = spawnSync("git", ["init", "-q"], { cwd: rootPkgRepo, encoding: "utf8" });
+    const gi = spawnSync("git", ["init", "-q"], { cwd: rootPkgRepo, encoding: "utf8", env: cleanGitEnv() });
     assert.equal(gi.status, 0, gi.stderr);
-    const ga = spawnSync("git", ["add", "pion/station-host/pion.lock"], { cwd: rootPkgRepo, encoding: "utf8" });
+    const ga = spawnSync("git", ["add", "pion/station-host/pion.lock"], { cwd: rootPkgRepo, encoding: "utf8", env: cleanGitEnv() });
     assert.equal(ga.status, 0, ga.stderr);
 
     const gitRoot = join(rootPkgHome, ".cache/pion/git");
@@ -635,4 +650,73 @@ test("scripts/check.sh does not duplicate root test/**/*.test.ts steps when pnpm
   assert.match(check, /node --test scripts\/gate-rerun-check\.test\.mjs/);
   assert.match(check, /node --test test\/pion-station-e2e-gate-cleanup\.test\.mjs/);
   assert.match(check, /node --test station\/test\/pion-station-hygiene\.test\.ts/);
+});
+
+test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-host cache slots and plan.sh standalone list", () => {
+  const warmer = readFileSync(join(root, ".github/workflows/macos-pion-cache.yml"), "utf8");
+  const pionCas = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
+  for (const slot of [
+    "pipeline-station-host-macos",
+    "pipeline-station-host-macos-sessions",
+    "pipeline-station-host-macos-build",
+  ]) {
+    assert.ok(pipeline.includes(`slot: ${slot}`), `pipeline.yml must declare ${slot}`);
+    assert.ok(warmer.includes(`slot: "${slot}"`) || warmer.includes(`slot: ${slot}`), `macos-pion-cache.yml must warm ${slot}`);
+  }
+  const toolchainKey = "pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}";
+  assert.ok(pipeline.includes(toolchainKey), "pipeline.yml must use expected macOS host toolchain key");
+  assert.ok(warmer.includes(toolchainKey), "macos-pion-cache.yml must warm exact macOS host toolchain key");
+  assert.match(warmer, /runs-on:\s*macos-26/);
+  assert.match(warmer, /timeout-minutes:\s*5/);
+  assert.match(warmer, /if: steps\.install\.outputs\.ready == 'true' && steps\.warm\.outcome == 'success'/);
+  assert.match(warmer, /github\.ref == 'refs\/heads\/main'/);
+
+  // Key expressions and lookup-only paths in the Ubuntu pre-check must match pion-cas/action.yml and pipeline.yml verbatim
+  // because actions/cache hashes the literal path string into its cache version.
+  const hostSourcesLine = pionCas.split("\n").find((l) => l.includes("HOST_SOURCES:"))?.trim();
+  const hostGitLocksLine = pionCas.split("\n").find((l) => l.includes("HOST_GIT_LOCKS:"))?.trim();
+  assert.ok(hostSourcesLine && warmer.includes(hostSourcesLine), "macos-pion-cache.yml HOST_SOURCES must match pion-cas/action.yml");
+  assert.ok(hostGitLocksLine && warmer.includes(hostGitLocksLine), "macos-pion-cache.yml HOST_GIT_LOCKS must match pion-cas/action.yml");
+  assert.ok(pionCas.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS") && warmer.includes("git_key=pion-station-git-host-v1-$HOST_GIT_LOCKS"));
+  assert.ok(pionCas.includes("key=pion-cas-v2-$SLOT-$tc-$sources") && warmer.includes("pion-cas-v2-pipeline-station-host-macos-$tc-$HOST_SOURCES"));
+  const lookupBlocks = warmer.split(/\n(?= {6}- id: hit-)/).slice(1);
+  assert.equal(lookupBlocks.length, 5, "expected 5 lookup-only cache probes in check job");
+  const expectedLookupPaths: Record<string, string> = {
+    "hit-git": "~/.cache/pion/git",
+    "hit-tc": "~/.cache/pion-station-toolchain",
+    "hit-macos": "~/.cache/pion/cas",
+    "hit-sessions": "~/.cache/pion/cas",
+    "hit-build": "~/.cache/pion/cas",
+  };
+  for (const blk of lookupBlocks) {
+    const id = blk.match(/id: (hit-[a-z]+)/)?.[1] ?? "";
+    const path = blk.match(/path: ([^\n]+)/)?.[1]?.trim() ?? "";
+    assert.equal(path, expectedLookupPaths[id], `lookup-only step ${id} must use verbatim save path`);
+    assert.match(blk, /lookup-only: true/);
+  }
+
+  // Keep macos-build pionc build targets in exact lockstep with pipeline.yml's station-host-macos-build.
+  const buildJobStart = pipeline.indexOf("\n  station-host-macos-build:\n");
+  assert.ok(buildJobStart >= 0, "pipeline.yml has station-host-macos-build");
+  const buildJobEnd = pipeline.slice(buildJobStart + 1).search(/\n  [a-z0-9-]+:\n/);
+  const buildJob = pipeline.slice(buildJobStart, buildJobEnd < 0 ? undefined : buildJobStart + 1 + buildJobEnd);
+  const extractTargets = (src: string) =>
+    [...src.matchAll(/pionc build (pion\/station-host\/[^\s]+)/g)].map((m) => m[1]!).sort();
+  const pipelineTargets = extractTargets(buildJob);
+  const warmerTargets = extractTargets(warmer);
+  assert.ok(pipelineTargets.length >= 6, `expected >= 6 pionc build targets in station-host-macos-build, got ${pipelineTargets.length}`);
+  assert.deepEqual(warmerTargets, pipelineTargets, "macos-pion-cache.yml macos-build targets must match pipeline.yml");
+
+  // Verify the single fast test name used to compile & link host_sessions exists in source.
+  const filterMatch = warmer.match(/--package host_sessions --filter "([^"]+)"/);
+  assert.ok(filterMatch, "macos-pion-cache.yml defines host_sessions --filter test name");
+  const profileLogins = readFileSync(join(root, "pion/station-host/host_sessions/src/profile_logins.pion"), "utf8");
+  assert.ok(profileLogins.includes(`test "${filterMatch[1]}"`), `host_sessions warm filter test must exist: ${filterMatch[1]}`);
+
+  const out = plan(".github/workflows/macos-pion-cache.yml");
+  assert.equal(out.station_tests, "false");
+  assert.equal(out.core_tests, "false");
+  assert.equal(out.launcher_windows, "false");
+  assert.equal(out.station_host_macos, "false");
+  assert.equal(out.check_mac, "false");
 });

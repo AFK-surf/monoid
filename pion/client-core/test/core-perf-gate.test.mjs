@@ -58,7 +58,7 @@ const KNOWN_PLAN_GAPS = {
   "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said USING INDEX said_at",
   "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript USING COVERING INDEX transcript_n",
   "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
-  "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat #7c62c1": "USE TEMP B-TREE FOR ORDER BY",
+  "transcript.pion:SELECT t.json, t.last, t.read, t.unread FROM json_each(?) AS k CROSS JOI #577473": "USE TEMP B-TREE FOR ORDER BY",
   "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN transcript USING COVERING INDEX transcript_n; USE TEMP B-TREE FOR ORDER BY",
   "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb": "SCAN log_use USING COVERING INDEX log_use_evicted"
 };

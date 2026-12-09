@@ -759,6 +759,48 @@ describe("an account's last hours", () => {
     store.close();
   });
 
+  test("a check a person asks again is stamped as checked now though it says the same; the station's own keep the time it had", async () => {
+    const data = temp("profile-check-anew");
+    writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", runtime: "claude", home: "homes/cc" }], connects: [] }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const t0 = 833_000 * HOUR_MS;
+    const { store, time, clock } = storeAt(t0);
+    let asked = 0;
+    const accounts = new Accounts({
+      data, store, config, loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never, machine: null, checkOnStart: false, clock,
+      check: async () => {
+        asked++;
+        return { state: "ok", detail: "ready", models: ["claude-sonnet-4-5"], checkedAt: 0 };
+      },
+      quota: null,
+      discover: async (profile) => ({ state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) }),
+    });
+    let changes = 0;
+    accounts.onChange(() => { changes++; });
+    const kept = () => (store.profileStatus().get("cc")!.check as { checkedAt: number }).checkedAt;
+    try {
+      await accounts.check("cc", "zh");
+      assert.deepEqual([accounts.health("cc").check?.checkedAt, kept()], [t0, t0]);
+      time.now += 19 * 60_000;
+      changes = 0;
+      // The station's own (a round's, a core's of an account it has not seen checked): the same answer keeps its time.
+      await accounts.check("cc", "zh", false, true);
+      await accounts.askedCheck("cc", "zh");
+      assert.equal(asked, 3, "each was asked of the provider");
+      assert.deepEqual([accounts.health("cc").check?.checkedAt, kept(), changes], [t0, t0, 0]);
+      // A person presses it again: the same answer, checked now, kept and told to the pages.
+      const pressed = await accounts.askedCheck("cc", "zh", true);
+      assert.equal(asked, 4);
+      assert.equal(pressed.checkedAt, time.now);
+      assert.deepEqual([accounts.health("cc").check?.checkedAt, kept()], [time.now, time.now]);
+      assert.ok(changes > 0, "the pages are told the new time");
+    } finally {
+      await accounts.close();
+      store.close();
+    }
+  });
+
   test("background borrowed refresh wave coalesces DB commits, skips unchanged check writes, and flushes on close", async () => {
     const data = temp("profile-status-batch");
     const ids = Array.from({ length: 8 }, (_, i) => `b${i}`);

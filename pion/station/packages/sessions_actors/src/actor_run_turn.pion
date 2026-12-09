@@ -2441,6 +2441,7 @@ pub fn ActorsGen::start_turn_k(
                   effect::Exit::Failed(e) => {
                     let turn = a.turn
                     a.turn = None
+                    a.clear_after = None
                     if a.phase == "closed" {
                       finish(effect::Exit::Interrupted)
                       return
@@ -6232,21 +6233,47 @@ fn ActorsGen::on_turn_ended_notices_k(
       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
       effect::Exit::Succeeded(_) => {
-        self.on_turn_ended_finalize_k(
-          a,
-          turn,
-          kind,
-          message,
-          stop_requested,
-          kept_wait,
-          warm,
-          retry,
-          ends,
-          recorded,
-          lost_bool,
-          unheard_tools,
-          finish,
-        )
+        let go_on = fn() -> Unit {
+          self.on_turn_ended_finalize_k(
+            a,
+            turn,
+            kind,
+            message,
+            stop_requested,
+            kept_wait,
+            warm,
+            retry,
+            ends,
+            recorded,
+            lost_bool,
+            unheard_tools,
+            finish,
+          )
+        }
+        // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
+        // next turn in its old context: `called_k` `clear`)
+        let clear = match (a.clear_after, recorded) {
+          (Some(c), Some(id)) => if c.turn == id && stop_requested { Some(c) } else { None }
+          _ => None
+        }
+        a.clear_after = None
+        match clear {
+          Some(c) => {
+            self.clear_by_hand_k(a, c.say, c.read_back, fn(_ : String) -> Unit { }, fn(ex_c : effect::Exit[Unit]) -> Unit {
+              match ex_c {
+                effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => {
+                  self.log(a, "warn", "could not clear its context after its waiting turn stopped", [
+                    ("why", sessions_core::jstr(sessions_core::error_message(e))),
+                  ])
+                  go_on()
+                }
+                effect::Exit::Succeeded(_) => go_on()
+              }
+            })
+          }
+          None => go_on()
+        }
       }
     }
   }

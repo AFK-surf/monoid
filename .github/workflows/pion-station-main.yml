@@ -187,7 +187,7 @@ jobs:
           # parallel in station-host-e2e's shards.)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
-          p_sm1="" p_sm2="" p_cli="" p_live="" p_rig="" p_peers=""
+          p_sm="" p_cli="" p_live="" p_rig="" p_peers=""
           if [ "$bin_ok" -eq 1 ]; then
             exporter="$RUNNER_TEMP/replica-export-stub"
             {
@@ -212,28 +212,25 @@ jobs:
             } > "$exporter"
             chmod +x "$exporter"
             MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node"
-            # Group the 6 short smoke scripts into two sequential chains (~20-24s each, finishing well before
-            # rig_tunnel's ~67s) to avoid 11-way CPU oversubscription on the 4-vCPU runner starving lifecycle.mjs's 20s cap.
+            # Run the 6 short smoke scripts as one sequential chain (~35s total, well inside rig_tunnel's ~55-70s)
+            # and cap host.tap at --test-concurrency=2 (matching live-peers) so Phase 3 does not launch 10 heavy
+            # station E2E workers on a 4-vCPU runner and starve lifecycle.mjs's 20s cap.
             (
               rc_s=0
               timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary" || { echo "FAILED: lifecycle.mjs rc=$?"; rc_s=1; }
               node pion/station-host/tests/events.mjs "$binary" || { echo "FAILED: events.mjs rc=$?"; rc_s=1; }
               node pion/station-host/tests/cards.mjs "$binary" || { echo "FAILED: cards.mjs rc=$?"; rc_s=1; }
-              exit "$rc_s"
-            ) & p_sm1=$!
-            (
-              rc_s=0
               node pion/station-host/tests/uploads.mjs "$binary" || { echo "FAILED: uploads.mjs rc=$?"; rc_s=1; }
               timeout 30 node pion/station-host/tests/slack_cards.mjs "$binary" || { echo "FAILED: slack_cards.mjs rc=$?"; rc_s=1; }
               timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" || { echo "FAILED: plugin_mcp.mjs rc=$?"; rc_s=1; }
               exit "$rc_s"
-            ) & p_sm2=$!
+            ) & p_sm=$!
             # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
             (
               set -o pipefail
               rc_cli=0
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
+                STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap --test-concurrency=2 \
                 station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
                 pion/station-host/tests/e2e/live-hooks-parity.test.ts \
                 pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts \
@@ -262,8 +259,7 @@ jobs:
           fi
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           if [ "$bin_ok" -eq 1 ]; then
-            wait "$p_sm1" || { echo "FAILED: smoke-1 (lifecycle/events/cards) rc=$?"; rc=1; }
-            wait "$p_sm2" || { echo "FAILED: smoke-2 (uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
+            wait "$p_sm" || { echo "FAILED: smoke (lifecycle/events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
             wait "$p_cli" || { echo "FAILED: host.tap/admin-cli rc=$?"; rc=1; }
             cat "$RUNNER_TEMP/host.tap"
             wait "$p_live" || { echo "FAILED: live-peers.tap rc=$?"; cat "$RUNNER_TEMP/live-peers.tap"; rc=1; }
@@ -857,7 +853,7 @@ jobs:
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap pion/station-host/tests/e2e/overview-workspaces.test.ts pion/station-host/tests/e2e/drive-members.test.ts pion/station-host/tests/e2e/members-copies-move-drive.test.ts pion/station-host/tests/e2e/member-reads.test.ts pion/station-host/tests/e2e/passwords.test.ts pion/station-host/tests/e2e/settings-members.test.ts pion/station-host/tests/e2e/member-workspaces.test.ts pion/station-host/tests/e2e/member-archive-infer.test.ts pion/station-host/tests/e2e/hub-actions.test.ts pion/station-host/tests/e2e/projects-members.test.ts pion/station-host/tests/e2e/ops-members.test.ts pion/station-host/tests/e2e/machine-sessions.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 || { cat "$RUNNER_TEMP/workspaces.tap"; exit 1; }
           at "workspaces ended"
-          grep -Fx '# pass 34' "$RUNNER_TEMP/workspaces.tap"
+          grep -Fx '# pass 35' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/workspaces.tap"
       - if: always() && !cancelled()

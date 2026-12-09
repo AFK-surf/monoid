@@ -45,3 +45,6 @@ plugin_registry = { path = "../../../plugin_registry/packages/plugin_registry" }
 [link.test]
 # What the native bridge answers in an app, kept in memory for the tests (src/runtime_integration_test.pion)
 c_sources = ["native/core_runtime_test_host.c", "native/core_runtime_test_clock.c"]
+
+[dev-dependencies]
+prop = { path = "../../../base/packages/prop" }

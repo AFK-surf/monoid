@@ -318,6 +318,148 @@ const STATION: Target[] = ["darwin-arm64", "linux-x64", "linux-arm64"];
 const STATION_BINS: Target[] = [...STATION, "win32-x64", "win32-arm64"];
 const exe = (name: string) => (t: Target) => (WIN(t) ? `${name}.exe` : name);
 
+/// Rust < 1.98's bundled llvm-objcopy (invoked by Cargo `strip = true` or `strip = "debuginfo"`)
+/// writes Mach-O `LC_SYMTAB.stroff` without 8-byte alignment when `nindirectsyms` is odd
+/// (rust-lang/rust#157750, llvm/llvm-project#203680, fixed in Rust 1.98.0), which macOS 27 dyld
+/// rejects on `dlopen` of SDK 27+ dylibs with `(mis-aligned LINKEDIT string pool)`.
+/// Delegate stripping to Apple's ld instead; safe to keep permanently alongside the Mach-O guard.
+/// Note: even if a caller sets global `RUSTFLAGS` (which shadows `CARGO_TARGET_*_RUSTFLAGS`),
+/// `CARGO_PROFILE_RELEASE_STRIP=none` still prevents llvm-objcopy from misaligning `__LINKEDIT`.
+export const DARWIN_LD_STRIP_RUSTFLAGS = "-C link-arg=-Wl,-x -C link-arg=-Wl,-S";
+
+export function darwinStripEnv(t: Target, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  if (t !== "darwin-arm64") return {};
+  const existing = env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS?.trim();
+  return {
+    CARGO_PROFILE_RELEASE_STRIP: "none",
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: existing ? `${existing} ${DARWIN_LD_STRIP_RUSTFLAGS}` : DARWIN_LD_STRIP_RUSTFLAGS,
+  };
+}
+
+/// Verify Mach-O 64-bit `__LINKEDIT` symbol/string table alignment (specifically `LC_SYMTAB.stroff % 8 === 0`,
+/// enforced strictly by macOS 27 dyld for SDK >= 27 binaries and broken by Rust < 1.98's `strip = true`).
+/// Ignores non-Mach-O files (archives, text, scripts). Handles both thin 64-bit and Fat/Universal Mach-O files.
+export function verifyMachOLinkeditAlignment(
+  bytes: Uint8Array,
+  label: string,
+  opts: { minSdkMajor?: number } = {},
+): void {
+  const minSdkMajor = opts.minSdkMajor ?? 0;
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (buf.length < 4) return;
+  const magicLE = buf.readUInt32LE(0);
+  const magicBE = buf.readUInt32BE(0);
+  if (magicBE === 0xcafebabe && buf.length >= 8) {
+    const nfat = buf.readUInt32BE(4);
+    if (nfat >= 1 && nfat <= 32 && 8 + nfat * 20 <= buf.length) {
+      for (let i = 0; i < nfat; i++) {
+        const entry = 8 + i * 20;
+        const offset = buf.readUInt32BE(entry + 8);
+        const size = buf.readUInt32BE(entry + 12);
+        if (offset + size <= buf.length && size >= 4 && buf.readUInt32LE(offset) === 0xfeedfacf) {
+          verifyMachO64Slice(buf, offset, size, `${label}[slice ${i}]`, minSdkMajor);
+        }
+      }
+    }
+    return;
+  }
+  if (magicBE === 0xcafebabf && buf.length >= 8) {
+    const nfat = buf.readUInt32BE(4);
+    if (nfat >= 1 && nfat <= 32 && 8 + nfat * 32 <= buf.length) {
+      for (let i = 0; i < nfat; i++) {
+        const entry = 8 + i * 32;
+        const offset = Number(buf.readBigUInt64BE(entry + 8));
+        const size = Number(buf.readBigUInt64BE(entry + 16));
+        if (Number.isSafeInteger(offset) && Number.isSafeInteger(size) && offset + size <= buf.length && size >= 4 && buf.readUInt32LE(offset) === 0xfeedfacf) {
+          verifyMachO64Slice(buf, offset, size, `${label}[slice ${i}]`, minSdkMajor);
+        }
+      }
+    }
+    return;
+  }
+  if (magicLE === 0xfeedfacf) {
+    verifyMachO64Slice(buf, 0, buf.length, label, minSdkMajor);
+  }
+}
+
+function verifyMachO64Slice(buf: Buffer, sliceOff: number, sliceLen: number, label: string, minSdkMajor: number): void {
+  if (sliceLen < 32) throw new Error(`${label}: truncated 64-bit Mach-O header (${sliceLen} bytes)`);
+  const ncmds = buf.readUInt32LE(sliceOff + 16);
+  const sizeofcmds = buf.readUInt32LE(sliceOff + 20);
+  const cmdsEnd = sliceOff + 32 + sizeofcmds;
+  if (32 + sizeofcmds > sliceLen) {
+    throw new Error(`${label}: Mach-O load commands exceed slice bounds (${32 + sizeofcmds} > ${sliceLen})`);
+  }
+  let symoff = 0, nsyms = 0, stroff = 0, strsize = 0;
+  let indirectsymoff = 0, nindirectsyms = 0;
+  let sdkMajor = 0;
+  let off = sliceOff + 32;
+  for (let i = 0; i < ncmds; i++) {
+    if (off + 8 > cmdsEnd) throw new Error(`${label}: truncated Mach-O load command #${i}`);
+    const cmd = buf.readUInt32LE(off);
+    const cmdsize = buf.readUInt32LE(off + 4);
+    if (cmdsize < 8 || off + cmdsize > cmdsEnd) {
+      throw new Error(`${label}: invalid Mach-O load command #${i} size ${cmdsize}`);
+    }
+    if (cmd === 0x2 && cmdsize >= 24) {
+      // LC_SYMTAB
+      symoff = buf.readUInt32LE(off + 8);
+      nsyms = buf.readUInt32LE(off + 12);
+      stroff = buf.readUInt32LE(off + 16);
+      strsize = buf.readUInt32LE(off + 20);
+    } else if (cmd === 0xb && cmdsize >= 80) {
+      // LC_DYSYMTAB
+      indirectsymoff = buf.readUInt32LE(off + 56);
+      nindirectsyms = buf.readUInt32LE(off + 60);
+    } else if (cmd === 0x32 && cmdsize >= 24) {
+      // LC_BUILD_VERSION
+      sdkMajor = (buf.readUInt32LE(off + 16) >>> 16) & 0xffff;
+    }
+    off += cmdsize;
+  }
+  if (minSdkMajor > 0 && sdkMajor < minSdkMajor) return;
+  if (nsyms > 0 && (symoff & 7) !== 0) {
+    throw new Error(`${label}: Mach-O LC_SYMTAB.symoff=0x${symoff.toString(16)} (${symoff}, mod 8 = ${symoff % 8}) is not 8-byte aligned`);
+  }
+  if (strsize > 0 && (stroff & 7) !== 0) {
+    throw new Error(
+      `${label}: mis-aligned LINKEDIT string pool: Mach-O LC_SYMTAB.stroff=0x${stroff.toString(16)} (${stroff}, mod 8 = ${stroff % 8}) must be 8-byte aligned for macOS 27 dyld`,
+    );
+  }
+  if (nindirectsyms > 0 && (indirectsymoff & 3) !== 0) {
+    throw new Error(`${label}: Mach-O LC_DYSYMTAB.indirectsymoff=0x${indirectsymoff.toString(16)} is not 4-byte aligned`);
+  }
+}
+
+/// Verify built darwin-arm64 artifacts before caching or publishing: check Mach-O `__LINKEDIT` alignment
+/// (all Mach-O binaries for our crates; SDK >= 27 binaries inside prebuilt/bundled helpers), and smoke-load
+/// `mesh.node` via `require()` when running on an Apple Silicon Mac.
+function verifyDarwinBuiltOutput(part: string, dir: string): void {
+  const minSdkMajor = part === "agent-desktop" || part === "helper" ? 27 : 0;
+  const walk = (at: string) => {
+    for (const entry of readdirSync(at)) {
+      const full = join(at, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) { walk(full); continue; }
+      if (!st.isFile() || st.size < 32) continue;
+      verifyMachOLinkeditAlignment(readFileSync(full), `${part}:${entry}`, { minSdkMajor });
+    }
+  };
+  walk(dir);
+  if (part === "mesh" && osPlatform() === "darwin" && osArch() === "arm64") {
+    const addon = join(dir, "mesh.node");
+    const check = spawnSync(
+      process.execPath,
+      ["-e", "const m = require(process.argv[1]); if (!m || typeof m !== 'object' || Object.keys(m).length === 0) throw new Error('mesh.node exported no symbols');", addon],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    if (check.error || check.status !== 0) {
+      throw new Error(`mesh darwin-arm64 dlopen smoke test failed:\n${check.error?.message ?? ""}\n${check.stderr || check.stdout}`.trim());
+    }
+  }
+}
+
 /// A Rust crate of its own (station/native/*), for a station platform: Linux from a Mac with cargo-zigbuild, for
 /// glibc 2.28 and later (Debian 10, Ubuntu 20.04, RHEL 8 on); Windows with it too, as MinGW's (napi-rs finds Node's
 /// symbols in the process at run time, so no MSVC import library is needed). `name`: the file kept, by target.
@@ -327,10 +469,19 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
     files: (t) => [named(t)],
     targets: STATION,
     inputs: [dir, ...extra],
-    recipe: (t) => ({ cargo: cargoCommand(t), artifact: artifact(t), name: named(t) }),
+    recipe: (t) => ({
+      cargo: cargoCommand(t),
+      artifact: artifact(t),
+      name: named(t),
+      ...(t === "darwin-arm64" ? { strip: "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
+    }),
     build(t, out) {
       const target = stationTargetDir(dir, t);
-      cargo(cargoCommand(t), join(ROOT, dir), { CARGO_TARGET_DIR: target, ...(WIN(t) ? noLibnode(target) : {}) });
+      cargo(cargoCommand(t), join(ROOT, dir), {
+        CARGO_TARGET_DIR: target,
+        ...darwinStripEnv(t),
+        ...(WIN(t) ? noLibnode(target) : {}),
+      });
       copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), join(out, named(t)));
     },
   };
@@ -864,10 +1015,13 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_MESH_RELAY_BIN",
     inputs: ["libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "libs/mesh-transport/Cargo.lock", ...VENDORED],
     // (the same key wherever it is built: which cargo builds it is the machine's, not what it is made of)
-    recipe: (t) => ({ cargo: cargoCommand(t, ["--bin", "mesh-relay"]) }),
+    recipe: (t) => ({
+      cargo: cargoCommand(t, ["--bin", "mesh-relay"]),
+      ...(t === "darwin-arm64" ? { strip: "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
+    }),
     build(t, out) {
       const target = stationTargetDir("libs/mesh-transport", t);
-      cargo(meshRelayCargo(t), join(ROOT, "libs/mesh-transport"), { CARGO_TARGET_DIR: target });
+      cargo(meshRelayCargo(t), join(ROOT, "libs/mesh-transport"), { CARGO_TARGET_DIR: target, ...darwinStripEnv(t) });
       copyFileSync(join(target, TRIPLE(t), "release", "mesh-relay"), join(out, "mesh-relay"));
     },
   },
@@ -1757,6 +1911,7 @@ function buildHere(part: string, target: Target, k: string): string {
   const tmp = fresh(part);
   try {
     P(part).build(target, tmp);
+    if (target === "darwin-arm64") verifyDarwinBuiltOutput(part, tmp);
   } catch (e) {
     rmSync(tmp, { recursive: true, force: true });
     throw e;

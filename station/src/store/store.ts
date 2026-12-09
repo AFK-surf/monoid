@@ -845,6 +845,8 @@ export class Store {
   #decisions = 0;
   /// Hand-written title changes in this process, for requests that must not overwrite a later rename.
   #titleRevisions = new Map<number, number>();
+  /// The running turns that said they wait (`declareTurn`): one leaving its wait is told as its session's change too.
+  #waited = new Set<string>();
   #hasPasswordRequests: boolean;
   #profileStatusFlushers = new Set<() => void>();
 
@@ -5676,14 +5678,23 @@ export class Store {
 
   /// What a running turn says it ends in (`declared`, `waitSeconds` as `endTurn` takes them), on record as it is said: a
   /// station that dies before the turn ends (killed while handing over) leaves it for the next one to end the turn in.
+  /// Its session is told changed as a wait is said or left (`#waited`), with no read more on the main thread: what
+  /// clients offer (clearing the context of a turn that waits) goes by it, and any other state is told as the turn ends.
   declareTurn(id: string, declared: string | null, waitSeconds: number | null): void {
-    this.#run("UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL", declared, waitSeconds, id);
+    this.#with((changes) => {
+      const left = this.#waited.delete(id);
+      const turn = this.#one("UPDATE turns SET declared = ?, wait_seconds = ? WHERE id = ? AND ended_at IS NULL RETURNING session_key", declared, waitSeconds, id);
+      if (turn === undefined) return;
+      if (declared === "waiting") this.#waited.add(id);
+      if (declared === "waiting" || left || declared === null) changes.push({ type: "session", key: turn.session_key });
+    });
   }
 
   /// Ends a turn; `waitSeconds` is how long a turn ending as waiting waits at most. One that ends needing a person about
   /// a card closed while it ran (closeCard) needs nothing more: it ends final.
   endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null): void {
     this.#with((changes) => {
+      this.#waited.delete(id);
       const prev = this.#one("SELECT session_key, kind, ended_at FROM turns WHERE id = ?", id);
       this.#run("UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?", this.now(), outcome, detail, declared, waitSeconds, id);
       this.#run(

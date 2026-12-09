@@ -671,6 +671,57 @@ test "大屏, 戳一下 in a list so wide that its rows' own side holds a note: 
 }
 
 ///|
+fn poke_table_right(words : String) -> Double {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  guard collections::arr_iter(tree.drawn()).find_first(fn(d) {
+    collections::arr_iter(d.runs).any(fn(r) { r.text == words })
+  }) is Some(cell) else { panic("missing table cell " + words) }
+  tree.draw_clip_bounds(cell.id).2
+}
+
+///|
+fn poke_note_left(t : ui::Tester) -> Double {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  guard t.find("轻量模型结合当前对话上下文") is Some((nx, ny)) &&
+  collections::arr_iter(tree.drawn()).find_first(fn(d) {
+    d.radius == sf::card_corner && d.x < nx && nx < d.x + d.w && d.y < ny && ny < d.y + d.h
+  }) is Some(card) else { panic("missing Poke card") }
+  card.x
+}
+
+///|
+test "Poke keeps wide tables in the chat column while its margin note is open" {
+  for width in [1280.0, 1920.0] {
+    new_run()
+    sf::presenters_reset()
+    let src = sffixture::fixture("chat-table-cells")
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=width, h=900.0, platform=0, loc="src/sfapp/selection_intent_wbtest_test.pion:677:13@stillfail")
+    t.check_looks(false)
+    t.run_for(ui::move_most_ms)
+    let cell = "联合类型"
+    let full = poke_table_right(cell)
+    let ask = fn() {
+      sfbase::intent_note_ask(src, "ws1/st1:s-c1", "m:ts12", None, (0, [], 0), "ws1/st1", 7.0,
+        "表格渲染修复核对", "ts12", "Claude")
+    }
+    ask() |> ignore
+    t.run_for(ui::move_most_ms)
+    let right = poke_table_right(cell)
+    let note_left = poke_note_left(t)
+    if right >= note_left { panic("window \{width}: table ends at \{right}, Poke starts at \{note_left}") }
+    let second = ask()
+    t.run_for(ui::move_most_ms)
+    sfbase::intent_note_remove(second)
+    t.run_for(ui::move_most_ms)
+    if poke_table_right(cell) != right { panic("the remaining note must keep the table in the column") }
+    t.click(.Button, label="关闭")
+    t.run_for(ui::move_most_ms)
+    if poke_table_right(cell) != full { panic("closing Poke must restore the table's scroll area") }
+  }
+}
+
+///|
 /// 戳一下 on a phone (390 wide), its words picked and 戳一下 pressed, `chat.selectionIntent` answered `answer`; its
 /// params kept in `seen`, the device's `pokeModel` `pref` first ("" none).
 fn poke_phone(answer : codec::Json, seen : Array[codec::Json], pref? : String) -> ui::Tester {

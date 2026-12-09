@@ -1399,6 +1399,30 @@ test("an options card is kept as options too, and a choice that closes it ends t
   h.stop();
 });
 
+test("a running turn's wait said or left is told as its session's change, what clients offer going by it", () => {
+  const store = memory();
+  session(store, "a");
+  const thread = store.openThread("chat", "CHAT", "1.1", null, null);
+  store.joinThread(thread.id, "a", "chat");
+  const told = heard(store);
+  const said = (turn: string, declared: string | null) => {
+    const before = told.changes.length;
+    store.declareTurn(turn, declared, declared === "waiting" ? 600 : null);
+    return told.changes.slice(before).filter((c) => c.type === "session").map((c) => c.key);
+  };
+  store.startTurnFor("t1", "a", "input", { profile: "cc", person: "local", thread: thread.id });
+  assert.deepEqual(said("t1", "all_done"), [], "a state said with no wait before: told as the turn ends");
+  assert.deepEqual(said("t1", "waiting"), ["a"], "a wait said");
+  assert.deepEqual(said("t1", "all_done"), ["a"], "waiting, then all_done");
+  assert.deepEqual(said("t1", "need_human"), [], "and nothing more once out of its wait");
+  assert.deepEqual(said("t1", "waiting"), ["a"]);
+  assert.deepEqual(said("t1", "need_human"), ["a"], "waiting, then need_human");
+  assert.deepEqual(said("t1", null), ["a"], "a state let go");
+  assert.deepEqual(said("gone", "waiting"), [], "no running turn, nothing told");
+  told.stop();
+  assert.equal(store.lastTurn("a")!.declared, null);
+});
+
 test("a card closes while the agent that asked is still in its turn, and that turn ends final", () => {
   const store = memory();
   session(store, "a");

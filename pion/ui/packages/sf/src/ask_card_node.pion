@@ -16,7 +16,11 @@ import "view"
 /// is on it. The node.
 
 pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? : () -> Int64, loc~ : String = "") -> view::View {
-  let ground = match ground { Some(v) => v, None => fn() { theme().p.card } }
+  let comma_made = comma_look_set.untracked()
+  let ground = match ground {
+    Some(v) => v
+    None => fn() { if comma_made && comma_look() { theme().p.raised } else { theme().p.card } }
+  }
 
   parent.box(made_for=loc, fn(k) {
     k
@@ -25,6 +29,12 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
     .radius(.Is(look_corner(card_corner)), loc="src/controls/ask_card_node.pion@ui")
     .ground(.By(ground), loc="src/controls/ask_card_node.pion@ui")
     |> ignore
+    if comma_made {
+      k
+      .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/ask_card_node.pion@ui")
+      .shadow(.By(fn() { if comma_look() { comma_shadow_sm() } else { (0.0, 0.0, 0L) } }), loc="src/controls/ask_card_node.pion@ui")
+      |> ignore
+    }
     corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad })
     body(k)
   }, loc="src/controls/ask_card_node.pion@ui")
@@ -40,7 +50,13 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
 pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::View {
   let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
 
-  glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
+  glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() {
+    if comma_look() { theme().p.raised } else { theme().p.card }
+  }, shadow=fn() {
+    if comma_look() { comma_shadow_sm() } else { glass_control_shadow() }
+  }, solid_edge=fn() {
+    if comma_look() { (1.0, theme().p.line) } else { (0.5, rule_color()) }
+  }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
 }
 
 ///|

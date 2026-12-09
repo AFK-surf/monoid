@@ -2024,13 +2024,14 @@ impl Eq for SheetItem {
 
 fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side~ : Double, icon_size~ : Double, tab_stop? : Bool, loc~ : String = "") -> view::View {
   let tab_stop = match tab_stop { Some(v) => v, None => true }
+  let corner = if comma_look_set.untracked() { comma_control_corner } else { side / 2.0 }
 
   bar_pill_group_node(loc=loc, parent, height=side, pad=0.0, gap=0.0, fn(pill) {
     let btn = headless::button(made_for=loc, pill, label, fn(_) { press() }, fn(k, b) {
       k
       .width(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
-      .radius(.Is(side / 2.0), loc="src/controls/sheet_node.pion@ui")
+      .radius(.Is(corner), loc="src/controls/sheet_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/sheet_node.pion@ui")
       .focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/sheet_node.pion@ui")
@@ -2042,7 +2043,7 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
           glass::liquid_pill_hover_ink(solid=k.glass_solid())
         }
       })
-      rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() }, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
+      rippled_look(loc=loc, k, .Is(corner), fn() { b.press() }, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
       bind_pill_press(k)
       icon_node(k, icon, icon_size, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/sheet_node.pion@ui") |> ignore
     }, loc="src/controls/sheet_node.pion@ui")

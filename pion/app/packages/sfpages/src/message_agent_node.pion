@@ -268,6 +268,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let in_poke = match in_poke { Some(x) => x, None => false }
   let preview = match preview { Some(x) => x, None => false }
   let share = match share { Some(x) => x, None => Option::None }
+  let poke_margin = v.lent(intent_note_gutter) is Some(_)
 
   let place = message_files_at(here, fn() { m().said }, share=fn() { share })
   let at = fn() { message_place(m()) + "/f" }
@@ -328,7 +329,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { if in_poke { sf::theme().t.meta } else { body_size } }, one_line=preview, ink=fn() { if preview { sf::theme().p.muted } else { sf::theme().p.text } }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if in_poke || poke_margin || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }

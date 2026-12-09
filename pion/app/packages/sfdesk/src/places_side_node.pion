@@ -622,6 +622,17 @@ fn profiles_side_quota_room_w(laid_w : () -> Double, list_at : sf::ListAt) -> ()
 }
 
 ///|
+/// How narrow a station's name of `look` at `scale` may be cut on its row (profile_side_row_node's): its whole width,
+/// or where that is wider, its first two characters and the ellipsis'; the half point over, what laying it out rounds.
+fn profile_side_name_least(name : String, look : view::WordsLook, scale : Double) -> Double {
+  let px = look.size * scale
+  let whole = ui::measure_text_width(name, px, weight=look.weight)
+  let cs = utf16::scalars(name)
+  let least = if cs.length() <= 2 { whole } else { ui::measure_text_width(utf16::from_chars([cs[0], cs[1]]) + "…", px, weight=look.weight) }
+  (if whole < least { whole } else { least }) + 0.5
+}
+
+///|
 /// An account's row in the profiles' sidebar (profiles_side_node's), as `e()` says it now: its provider's logo, its
 /// name (faint where it cannot be used); what is wrong in its tone, else a balance or why its allowance is not said; its
 /// allowance's group-aligned micro-capsules across its foot where it has windows. Pressed, its page in the pane once
@@ -713,19 +724,46 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       Option::None => ""
     }
   }
+  // (its trouble a tag after its station's name: where a station comes before it, in a sidebar at least its own width,
+  // told by the room its quota has, which is that width's less the list's ends)
+  let tag_room = profiles_side_quota_room_w(fn() { side_own }, list_at)
+  let tagged = fn() { st_name() != "" && room_w() >= tag_room() }
   let row_lines = fn(ls : view::View) {
     ls.show(at_once=true, fn() { st_name() != "" || trouble() != "" }, fn(k) {
       sf::list_row_line_node(k, fn(r) {
         r.show(at_once=true, fn() { st_name() != "" }, fn(st) {
           sf::style_node(st, fn() { profile_side_station() }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          // No fixed width cap: shrink proportionally with the sibling trouble label when tight.
-          st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          // No fixed width cap: shrink proportionally with the sibling trouble label when tight, down to no less than its
+          // mark and its name cut short to its first two characters and the ellipsis (or the whole name where that is
+          // shorter): past that, the trouble gives up the room, so the name is never cut to nothing.
+          let look = fn() { sf::theme().chat_list.last.then(ui::text_style(w=.Cut)) }
+          st.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.By(fn() { Some(sfbase::station_mark_side(.Inline) + ui::Space::S1.px() + profile_side_name_least(st_name(), ui::style_words(look()), st.words_scale())) }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
           sfbase::station_mark_at_node(st, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.address }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.emoji }).unwrap_or("") }, fn() { collections::opt_map(st_info_c.get(), fn(info) { info.icon }).unwrap_or("") }, .Inline, faint=fn() { collections::opt_map(st_info_c.get(), fn(info) { !info.online }).unwrap_or(false) }, loc="src/sfdesk/places_side_node.pion@stillfail")
-          sf::nav_meta_node(st, st_name, loc="src/sfdesk/places_side_node.pion@stillfail")
+          // (its name's words as nav_meta_node has them, cut short, with no box of their own that would let them go
+          // narrower than the least above)
+          sf::words_node(st, st_name, look, loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
-        r.show(at_once=true, fn() { trouble() != "" }, fn(tr) {
+        // (with no station before it, or in a sidebar narrower than its own width, words in its tone's colour: there the
+        // line's room goes to the words, not to a tag's ends and its inset from the row's corner)
+        r.show(at_once=true, fn() { trouble() != "" && !tagged() }, fn(tr) {
           tr.shrink(.Is(1.0), loc="src/sfdesk/places_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
           sf::nav_meta_node(tr, trouble, look=fn() { trouble_ink(tone()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        }, loc="src/sfdesk/places_side_node.pion@stillfail")
+        // (after the station's name, a tag on its tone's ground, so it reads apart from the name: its colours set again
+        // as its tone changes, nothing made anew)
+        r.show(at_once=true, fn() { trouble() != "" && tagged() }, fn(tr) {
+          // (its ground ending as far in from the row's end as the row's corner is round, where it fills the line: the
+          // corner rule has nothing with a corner of its own lie nearer both edges of the row's corner at its foot; the
+          // line's own end room is the rest of that; a half point more, as what is laid out at a larger size of words
+          // can sum a hair short of it)
+          tr.margin(.Is((0.0, 0.0, signals::untracked(fn() { sf::row_corner - sf::band_pad_in(list_at) + 0.5 }), 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
+          sf::state_tag_node(tr, trouble, fn() {
+            match tone() {
+              "red" => .Red
+              "neutral" => .Neutral
+              _ => .Amber
+            }
+          }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
     }, loc="src/sfdesk/places_side_node.pion@stillfail")

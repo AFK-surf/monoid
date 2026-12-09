@@ -96,7 +96,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
+    let owner = TurnOwner::{signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(m, plugins=plugins)); None => None },rooms:rooms,inbox_changed:false,assets:assets,site_instructions:site_instructions,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),stopping:Map::new(),clearing:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back:Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),projects_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),model_servers:ModelServersHub::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     prepare_actor_startup(w, owner, data, connects)
@@ -381,6 +381,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,on_stopping=fn(run : Running) -> Unit {
           let usage_gen = counter.changed_seq(key)
           match finish_stopped(w,engine,db,data,key,turn) { Err(e) => io_eprintln(w,e); _ => slack_post_stopped_notice_on_abort(w,data,db,key,run.thread_id,slack_live) }
+          clear_after_stopped(w,db,owner,key,turn)
           cmft_turn_ended(w,db,owner,key,turn,usage_gen)
           group_notify_live(owner.group_bridge,db,home_workspace(w,data).unwrap_or(""),key,run.thread_id,"",data=data,remote_live=owner.remote_live)
           remoting.events.end_live(key)
@@ -1109,7 +1110,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ChatCreateFiled(filed)) => { if chat_create_filed(w,db,owner,filed) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } } }
               Some(TranscriptLengthRead(session, ver, n)) => { let _ = lengths.apply_read(db, session, ver, n, owner.mono_ms(), w=Some(w)) }
               Some(RuntimeId(key,turn,id)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = engine.store("setRuntimeSessionId",[base_codec::json_str(key),base_codec::json_str(id)]) }; _ => () }
-              Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener) }; _ => () }
+              Some(Background(key,turn)) => match owner.active.get(key) { Some(r) if r.turn==turn => { let _ = finish(w,engine,db,key,turn,None,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s),opener=owner.opener,owner=Some(owner)) }; _ => () }
               Some(Written(key,turn)) => match handle_turn_written(db,owner,key,turn,clock_now_ms(w)) {
                 Err(err) => io_eprintln(w,err.message)
                 Ok(true) => remoting.notified=true
@@ -1261,6 +1262,12 @@ fn actor_handle_ended_with(
   wake_turn_waiters(owner, key)
   let _ = owner.active_progress.remove(key)
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
+  let _ = owner.waited.remove(key)
+  // (a clear asked while this turn waited stays only for this turn ending stopped: session_context.pion `clear_after_stopped`)
+  match owner.clearing.get(key) {
+    Some((t,_)) if t != turn || owner.stopping.get(key) != Some(turn) || owner.suspending.get(key) == Some(turn) => { let _ = owner.clearing.remove(key) }
+    _ => ()
+  }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
@@ -1279,7 +1286,7 @@ fn actor_handle_ended_with(
     owner.failover.note_turn_succeeded(run.profile, key=key)
   } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {
-      owner.active[key].pending = run.pending
+      owner.active[key].pending = run.relaunch_pending()
       owner.active[key].thread_id = run.thread_id
       owner.active[key].trigger_ts = run.trigger_ts
     } else {
@@ -1296,7 +1303,7 @@ fn actor_handle_ended_with(
   } else if !is_compact && handle_undeclared_end(w_opt, s_opt, engine, db, owner, key, run, now_ms, now_mono_ms, on_start=on_start) {
     return true
   }
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener=owner.opener, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner)) {
     Err(e) => match w_opt { Some(w) => io_eprintln(w, e); None => () }
     _ => ()
   }

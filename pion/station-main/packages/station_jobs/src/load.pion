@@ -218,6 +218,12 @@ pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
     }
     _ => ()
   }
+  // The CPUs the station may run on (`sts_available_parallelism`), as load.ts takes `Host.cpus`
+  // (`os.availableParallelism()`): a cpuset's or `taskset`'s, not every CPU the machine has.
+  match base_codec::json_get(v, "parallelism") {
+    Some(base_codec::Json::Num(n, _)) => if n >= 1.0 { cpu_count = Some(n.to_int()) }
+    _ => ()
+  }
   let total_mem = match station_common::json_int64_field(v, "totalmem") {
     Some(x) => if x > 0.to_int64() { Some(x) } else { None }
     None => None

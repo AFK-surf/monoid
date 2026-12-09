@@ -459,8 +459,24 @@ jobs:
       - shell: pwsh
         run: |
           $t = Get-Date
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
-          "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
@@ -514,6 +530,12 @@ jobs:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-store-m-
+      - name: Ensure unzip shim on Windows runner images without unzip.exe
+        if: env.STILLFAIL_UI == 'pion'
+        run: |
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
       # The pure-Pion UI's pionc, its checkouts and the CAS the beta's desktop-win keeps (.github/actions/pion-ui; its
       # CAS read alone: no save step here), and Visual Studio's own clang, whose MSVC STL alone it takes, for the UI's C and C++
       # and lld-link (win.sh's link), as pipeline.yml's desktop-win has them
@@ -648,7 +670,26 @@ jobs:
       STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache"
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}' }
@@ -702,6 +743,12 @@ jobs:
           path: .ci/mbc-store
           key: mbui-win-arm64-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-store-m-
+      - name: Ensure unzip shim on Windows runner images without unzip.exe
+        if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
+        run: |
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
       - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }

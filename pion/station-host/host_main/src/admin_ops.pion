@@ -48,15 +48,13 @@ fn register_loopback(w : World, routes : host_http::Routes, data : String) -> Un
   }))
 }
 
-extern "C" fn host_cpu_count() -> Int
 extern "C" fn host_mem_total() -> Int64
 extern "C" fn host_mem_used() -> Int64
 extern "C" fn host_swap_used() -> Int64
 extern "C" fn host_uptime_sec() -> Int64
 
 fn machine_info() -> (Int, Int64, Int64, Int64, Int64) {
-  let cpus = host_cpu_count()
-  (if cpus > 0 { cpus } else { 1 }, host_mem_total(), host_mem_used(), host_swap_used(), host_uptime_sec())
+  (station_sys::available_parallelism(), host_mem_total(), host_mem_used(), host_swap_used(), host_uptime_sec())
 }
 
 fn read_cpu_model(w : World) -> String {

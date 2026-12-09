@@ -134,6 +134,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its chats' copying to threads ticked, and its lists' windows, let go of with it)
   self.cc_drop_workspace(ws, stations)
   self.station_usage.drop_workspace(ws, stations)
+  self.usage_memo.drop_workspace(ws, stations)
   self.composers.clear_station(ws)
   if self.events.workspace == ws {
     self.events.stop()

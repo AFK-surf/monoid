@@ -317,6 +317,11 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
     }
     _ => ()
   }
+  // The CPUs the station may run on (Node's `os.availableParallelism()`: a cpuset's or `taskset`'s, not the machine's).
+  match base_codec::json_get(r.stats, "parallelism") {
+    Some(Num(n, _)) if n >= 1.0 => cpus = n.to_int()
+    _ => ()
+  }
   let load_avg : Array[Double] = [0.0, 0.0, 0.0]
   match base_codec::json_get(r.stats, "loadavg") {
     Some(Arr(la)) => {

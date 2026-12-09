@@ -5,7 +5,8 @@
 // connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
 // *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
 import { installScript, releaseType, sharedRelease, tuiInstallScript } from "./install.ts";
-import { TUI_FEED, verifyTuiFeedResponse } from "./install-tui.ts";
+import { TUI_FEED } from "./install-tui.ts";
+import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
 import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, serveRelease, unavailable, upstreamRelease } from "./releases.ts";

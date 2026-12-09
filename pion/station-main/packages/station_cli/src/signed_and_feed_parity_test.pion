@@ -548,3 +548,80 @@ test "parity(release-feed-again): feed retries, 3-retry exhaustion, 403/404/500 
   }
   assert_eq(leftover8, 0)
 }
+
+test "hybrid Ed25519 + ML-DSA-87 verify_signed enforces dual verification and blocks downgrade" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = ((i * 17 + 11) & 0xFF) as Byte }
+  let ed_pk = match crypto::ed25519_public_key(seed) { Ok(b) => b; Err(_) => panic("ed pk") }
+  let ed_b64 = base64::encode(ed_pk)
+  let ed_id = match release_key_id(ed_b64) { Some(id) => id; None => panic("ed id") }
+
+  // Deterministic 2592-byte ML-DSA-87 public key and 4627-byte signature fixture for state-machine verification.
+  let pq_pk = Bytes::new(2592)
+  for i in 0..<2592 { pq_pk[i] = (i & 0xFF) as Byte }
+  let pq_entry = "ml-dsa-87:" + base64::encode(pq_pk)
+  let pq_id = match release_key_id(pq_entry) { Some(id) => id; None => panic("pq id") }
+
+  let pq_sig = Bytes::new(4627)
+  for i in 0..<4627 { pq_sig[i] = ((i * 7 + 3) & 0xFF) as Byte }
+  let pq_sig_b64 = base64::encode(pq_sig)
+
+  let words_json = base_codec::json_obj([
+    ("kind", base_codec::json_str("stillfail-station-release")),
+    ("version", base_codec::json_str("0.1.1500")),
+    ("build", base_codec::json_int64(1500L)),
+  ])
+  let words_bytes = base_codec::json_stringify(words_json).to_bytes()
+  let ed_sig = match crypto::ed25519_sign(seed, words_bytes) { Ok(b) => b; Err(_) => panic("ed sig") }
+  let ed_sig_b64 = base64::encode(ed_sig)
+
+  let dual_env = base_codec::json_obj([
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("key", base_codec::json_str(ed_id)),
+    ("signature", base_codec::json_str(ed_sig_b64)),
+    ("signatures", base_codec::json_arr([
+      base_codec::json_obj([("alg", base_codec::json_str("ed25519")), ("key", base_codec::json_str(ed_id)), ("sig", base_codec::json_str(ed_sig_b64))]),
+      base_codec::json_obj([("alg", base_codec::json_str("ml-dsa-87")), ("key", base_codec::json_str(pq_id)), ("sig", base_codec::json_str(pq_sig_b64))]),
+    ])),
+  ])
+
+  let hybrid_trusted : Map[String, String] = Map::new()
+  hybrid_trusted.set(ed_id, ed_b64)
+  hybrid_trusted.set(pq_id, pq_entry)
+
+  let mut saw_mldsa = false
+  let ok_vf = fn(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    if alg == "Ed25519" {
+      crypto::ed25519_verify(pk, msg, sig)
+    } else if alg == "ML-DSA-87" {
+      saw_mldsa = true
+      pk == pq_pk && sig == pq_sig && msg == words_bytes
+    } else {
+      false
+    }
+  }
+
+  // 1. Dual-signed envelope passes hybrid trust set and invokes ML-DSA-87 verifier.
+  assert_true(verify_signed(dual_env, hybrid_trusted, verify_fn=Some(ok_vf)).is_ok())
+  assert_true(saw_mldsa)
+
+  // 2. Without verify_fn (None), ML-DSA-87 fails closed.
+  assert_true(verify_signed(dual_env, hybrid_trusted).is_err())
+
+  // 3. Stripping ML-DSA-87 signature (Ed25519-only) is rejected under hybrid trust set.
+  let ed_only_env = base_codec::json_obj([
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("key", base_codec::json_str(ed_id)),
+    ("signature", base_codec::json_str(ed_sig_b64)),
+  ])
+  match verify_signed(ed_only_env, hybrid_trusted, verify_fn=Some(ok_vf)) {
+    Err(e) => assert_true(e.contains("ML-DSA-87"))
+    Ok(_) => panic("expected ML-DSA-87 stripping refusal")
+  }
+
+  // 4. Rejecting ML-DSA-87 in verify_fn fails even when Ed25519 is valid.
+  let reject_pq_vf = fn(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+    if alg == "Ed25519" { crypto::ed25519_verify(pk, msg, sig) } else { false }
+  }
+  assert_true(verify_signed(dual_env, hybrid_trusted, verify_fn=Some(reject_pq_vf)).is_err())
+}

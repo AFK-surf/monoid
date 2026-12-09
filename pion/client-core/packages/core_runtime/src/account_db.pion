@@ -492,6 +492,9 @@ fn runtime_switch_to_unauth_memory_db(
   match open_and_migrate_account_db(sess.sh, ":memory:") {
     Ok(new_mem_db) => {
       let _ = store::put_account_doc(new_mem_db, "conn_seq", sess.device_conn_seq.to_string())
+      // (signed out, or between one account and the next, the device's prefs are still the device's: a `prefs.set`
+      // meanwhile changes them, never a blank record put in their place)
+      put_device_prefs_over(sess, new_mem_db)
       sess.core.switch_to_unauthenticated_db(new_mem_db)
       sess.db = new_mem_db
       sess.pool.set_mem(new_mem_db)
@@ -517,8 +520,17 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
   }
 }
 
-/// Install a staged account DB as the session's live DB: seed its empty `prefs` from device prefs
-/// (Codex P2-1, skipping `"workspace"`), take its language, switch every DB holder to it, hydrate the
+/// The device's prefs (`sess.prefs`, what `device/prefs` keeps) put over `db`'s `prefs` record as every mount puts
+/// them (`sync_device_prefs_into_account_db`), the workspace in view staying `db`'s own; nothing while `device/prefs`
+/// could not be read.
+fn put_device_prefs_over(sess : RuntimeSession, db : sql::Sql) -> Unit {
+  if !sess.prefs_unread[0] {
+    let _ = sync_device_prefs_into_account_db(db, sess.prefs, preserve_unmentioned_ws=true)
+  }
+}
+
+/// Install a staged account DB as the session's live DB: the device's prefs put over its own
+/// (`sync_device_prefs_into_account_db_result`, its `"workspace"` its own), take its language, switch every DB holder to it, hydrate the
 /// account's pinned lock root, and resolve the default workspace/station strictly from the new DB
 /// (P1-1 + P1-5). `Err` with the staged DB closed when `switch_account_db` refuses it, and nothing mounted where the
 /// staging no longer holds a handle that may be (`pool_staged_valid`: deleted or owed a deletion since, a sign-out

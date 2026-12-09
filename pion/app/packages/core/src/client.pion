@@ -1942,7 +1942,7 @@ fn head_of(text : String) -> Option[(Int, Bool)] {
 
 ///|
 /// Whether a topic's value, or what changed of it, for subscription `id` may be let be unread as it comes where a
-/// whole value of its topic comes after it in the same take (core.mbt's receive_ahead): one held now and not let go
+/// whole value of its topic comes after it in the same take (core.pion's `receive_supersede`): one held now and not let go
 /// of, past its first answer (a first reads what is kept, ends its wait and is told as an answer, @signals.first_told),
 /// holding a value and no error, no edit's draft waiting on it (topic_said's). All it would do the whole value does
 /// again, all of it in one change: its value, and its keyed lists taken whole (Sub::changed), what read it told once;
@@ -1970,15 +1970,6 @@ fn Client::reads_no_other(self : Client, id : Int) -> Bool {
 /// Whether an edit's draft waits on subscription `id`'s next message (Client::draft_came).
 fn Client::drafts_wait(self : Client, id : Int) -> Bool {
   collections::ordered_map_values_iter(self.echo_waits).any(fn(w) { w.0 == id })
-}
-
-///|
-/// The record's name of a message for subscription `id` let be unread (Client::voidable): `topic <name> voided`.
-fn Client::voided_name(self : Client, id : Int) -> String {
-  match collections::ordered_map_get_mapkey(self.subs, id) {
-    Some(s) => "topic " + topic_name(s.topic) + " voided"
-    Option::None => "voided"
-  }
 }
 
 ///|

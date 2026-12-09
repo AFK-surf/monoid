@@ -9289,6 +9289,8 @@ let intent_note_row : view::Lent[(view::View, () -> Int)] = view::Lent::new()
 // origin: selection_intent_node.mbt:368:1:77:77
 let intent_note_margin : view::Lent[(view::View, () -> (Double, Double))] = view::Lent::new()
 
+let intent_note_gutter : view::Lent[Bool] = view::Lent::new()
+
 // origin: selection_intent_node.mbt:535:1:39:39
 fn intent_notes_column() -> ui::Style {
   style_kept(867, fn() { ui::style(w=.Fixed(intent_note_w), gap=.S2) })

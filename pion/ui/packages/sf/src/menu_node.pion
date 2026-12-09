@@ -120,7 +120,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     if modal {
       if layout(layer.window_w()) is Layout::Small {
         layer.reacts(fn() { layer.leaving() }, fn(going) {
-          rest_end.v = dmax(rest_end.v, layer.cause_at() + (if going { motion::pop_out_ms } else { motion::pop_ms }))
+          rest_end.v = dmax(rest_end.v, layer.cause_at() + (if going { pop_out_ms_for() } else { pop_in_ms_for() }))
         })
       }
       presented_sheet_rest(layer, fn(_) { rest_end.v })
@@ -748,7 +748,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
       |> ignore
     }, loc="src/controls/menu_node.pion@ui")
     |> ignore
-  }, leave=motion::pop_out_ms, loc="src/controls/menu_node.pion@ui")
+  }, leave=pop_out_ms_for(), loc="src/controls/menu_node.pion@ui")
 }
 
 ///|

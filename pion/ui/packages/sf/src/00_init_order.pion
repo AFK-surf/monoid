@@ -450,7 +450,10 @@ let notice_pill_leading : ui::Leading = .L7
 
 // origin: chat_notice_pill_node.mbt:276:1:31:31
 fn notice_pill() -> ui::Style {
-  css_kept(10, "max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
+  style_kept(10, fn() {
+    let base = ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
+    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+  })
 }
 
 // origin: chat_notice_pill_node.mbt:280:1:36:36
@@ -918,7 +921,13 @@ let field_disabled_alpha : Double = 0.55
 
 // origin: file_card_node.mbt:227:1:34:34
 fn card_box_round() -> ui::Style {
-  css_kept(56, "radius=Full")
+  style_kept(56, fn() {
+    if comma_look_set.untracked() {
+      ui::style(radius=.Exact(comma_control_corner), bg=ui::Color::Raised)
+    } else {
+      ui::css("radius=Full")
+    }
+  })
 }
 
 // origin: files.mbt:22:1:72:91
@@ -1203,7 +1212,10 @@ let filter_pill_chevron : Double = 12.0
 
 // origin: filter_pill_node.mbt:372:1:31:31
 fn filter_pill() -> ui::Style {
-  css_kept(85, "row min_h=S7 min_w=S0 align=ACenter radius=Full")
+  style_kept(85, fn() {
+    let base = ui::css("row min_h=S7 min_w=S0 align=ACenter radius=Full")
+    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+  })
 }
 
 // origin: filter_pill_node.mbt:376:1:38:38
@@ -4187,6 +4199,7 @@ let player_drop_subtitle : Int = 2
 
 // origin: player_parts.mbt:774:1:31:31
 let player_drop_speed : Int = 3
+let player_drop_volume : Int = 4
 
 // origin: player_parts.mbt:779:1:32:32
 let desk_cover_icon : Double = 72.0
@@ -5968,6 +5981,14 @@ let badge_kind : TagKind = TagKind::{
   kept: signals::ref_new(Option::None),
 }
 
+// A state's tag on a row's line (state_tag_node): the line's meta words, medium, as high as a tag is (their line).
+let state_tag_kind : TagKind = TagKind::{
+  box: ui::css("row h=S4_5 px=S1_25 gap=S1 align=ACenter radius=Base"),
+  h: tag_h,
+  words: pill_words,
+  kept: signals::ref_new(Option::None),
+}
+
 // origin: text_action_node.mbt:156:1:41:41
 let text_action_words : ui::TextStyle = ui::text_style(size=.Meta, color=ui::Color::Link, wrap=false)
 
@@ -6494,7 +6515,13 @@ pub let search_ground : ui::Color = .A(.Fg, .Exact(0.06))
 
 // origin: search_input_node.mbt:268:1:39:39
 fn search_input_ground() -> ui::Style {
-  style_kept(345, fn() { ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground)) })
+  style_kept(345, fn() {
+    if comma_look_set.untracked() {
+      ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_control_corner)))
+    } else {
+      ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground))
+    }
+  })
 }
 
 // origin: tokens.mbt:2157:5:34:34

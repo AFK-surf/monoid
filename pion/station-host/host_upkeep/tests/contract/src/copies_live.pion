@@ -278,7 +278,8 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
         }
         exp.close()
       })
-      let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+      let fake_clock = AtomicInt::new(1000)
+      let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports, clock_ms=Some(fake_clock))
       if wired {
         match ready_ch.recv_timeout(5000L) {
           Ok(Some(true)) => ()
@@ -295,6 +296,7 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
       debug_assert(db.run("UPDATE turns SET outcome='completed',declared='all_done',ended_at=11 WHERE id='turn-one'", []).is_ok(), "turn end")
       if wired {
         handle.told("[{\"type\":\"session\",\"key\":\"chat:one\"},{\"type\":\"thread\",\"id\":" + tid.to_string() + "},{\"type\":\"read\",\"viewer\":\"p@x\",\"thread\":" + tid.to_string() + "},{\"type\":\"pins\",\"viewer\":\"p@x\",\"session\":\"chat:one\"}]")
+        handle.advance_clock_ms(1000L)
       }
       db.set_query_observer(None)
       if wired {

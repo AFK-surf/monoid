@@ -1386,7 +1386,7 @@ jobs:
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -2098,6 +2098,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
           pionc test --json --exclude host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
@@ -2171,6 +2174,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           pionc test --json --package host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -2245,44 +2251,71 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           binary="$RUNNER_TEMP/stillfail-station-host-darwin-arm64"
-          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          rt_bin="$RUNNER_TEMP/station-host-runtime-darwin-arm64"
+          st_bin="$RUNNER_TEMP/station-host-streams-darwin-arm64"
           hub_rig_bin="$RUNNER_TEMP/hub-rig-darwin-arm64"
-          pionc run pion/station-host/tests/runtime & p_rt=$!
-          pionc run pion/station-host/tests/streams & p_st=$!
-          (
-            set -o pipefail
-            rm -f "$hub_rig_bin"
-            rc_hr=0
-            if pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"; then
-              ( set -o pipefail; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' ) & p_hr0=$!
-              ( set -o pipefail; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' ) & p_hr1=$!
-              ( set -o pipefail; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' ) & p_hr2=$!
-              ( set -o pipefail; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' ) & p_hr3=$!
-              wait "$p_hr0" || rc_hr=1
-              wait "$p_hr1" || rc_hr=1
-              wait "$p_hr2" || rc_hr=1
-              wait "$p_hr3" || rc_hr=1
-            else
-              rc_hr=1
-            fi
-            rm -f "$hub_rig_bin"
-            exit "$rc_hr"
-          ) & p_hr=$!
-          pionc run pion/station-host/host_connects/tests -- --terminal-hub & p_hc=$!
-          pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
+          hc_bin="$RUNNER_TEMP/host-connects-tests-darwin-arm64"
+          pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
+          upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"; find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
+          rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
+          # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
+          # starting any timing-sensitive test suite, so unbounded 7-way compilation never starves
+          # live actor/WebSocket tests (copies-live, hub_rig, comma_ws_e2e_w7) of CPU or SSD I/O.
+          # Debug binaries build sequentially so shared debug CAS crates compile once without
+          # 6-way CAS lock contention while build.sh compiles the separate --release CAS stream.
+          t_p1=$(date +%s)
           # (the release build, which refuses a binary linking anything but Apple's own: otool -L)
           bash pion/station-host/scripts/build.sh darwin-arm64 "$binary" & p_bin=$!
-          (pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin" && node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin") & p_up=$!
-          rc=0
-          wait "$p_rt" || { echo "FAILED: tests/runtime"; rc=1; }
-          wait "$p_st" || { echo "FAILED: tests/streams"; rc=1; }
-          wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
-          wait "$p_hc" || { echo "FAILED: host_connects/tests"; rc=1; }
-          wait "$p_pt" || { echo "FAILED: host_mesh presence tools"; rc=1; }
-          wait "$p_bin" || { echo "FAILED: build host_main"; rc=1; }
-          wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          (
+            set -euo pipefail
+            pionc build pion/station-host/host_connects/tests -o "$hc_bin"
+            pionc build pion/station-host/host_upkeep/tests/contract -o "$upkeep_bin"
+            pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin"
+            pionc build pion/station-host/host_mesh/integration -o "$pt_bin"
+            pionc build pion/station-host/tests/runtime -o "$rt_bin"
+            pionc build pion/station-host/tests/streams -o "$st_bin"
+          ) & p_dbg=$!
+          brc=0
+          wait "$p_bin" || { echo "FAILED: build host_main"; brc=1; }
+          wait "$p_dbg" || { echo "FAILED: build macOS test binaries"; brc=1; }
+          if [ "$brc" -ne 0 ]; then exit "$brc"; fi
           file "$binary" | grep -E 'Mach-O 64-bit executable arm64'
+          t_p2=$(date +%s)
+          echo "station-host-macos-build: phase1 build in $(( t_p2 - t_p1 ))s"
+          # Phase 2: run all 6 contract/integration suites with zero compilers competing.
+          # Chain the 4 short suites (~20s combined, well inside hub_rig/upkeep's ~70-125s) so Phase 2
+          # starts 8 processes instead of 11 at t=0 and host_connects/tests runs after the initial SQLite burst.
+          (
+            rc_fast=0
+            "$rt_bin" || { echo "FAILED: tests/runtime"; rc_fast=1; }
+            "$st_bin" || { echo "FAILED: tests/streams"; rc_fast=1; }
+            "$pt_bin" --presence-tools || { echo "FAILED: host_mesh presence tools"; rc_fast=1; }
+            "$hc_bin" --terminal-hub || { echo "FAILED: host_connects/tests"; rc_fast=1; }
+            exit "$rc_fast"
+          ) & p_fast=$!
+          (
+            set -o pipefail
+            rc_hr=0
+            ( set -o pipefail; "$hub_rig_bin" --shard 0/4 2>&1 | awk '{ print "[hub-rig-0] " $0; fflush() }' ) & p_hr0=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 1/4 2>&1 | awk '{ print "[hub-rig-1] " $0; fflush() }' ) & p_hr1=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 2/4 2>&1 | awk '{ print "[hub-rig-2] " $0; fflush() }' ) & p_hr2=$!
+            ( set -o pipefail; "$hub_rig_bin" --shard 3/4 2>&1 | awk '{ print "[hub-rig-3] " $0; fflush() }' ) & p_hr3=$!
+            wait "$p_hr0" || rc_hr=1
+            wait "$p_hr1" || rc_hr=1
+            wait "$p_hr2" || rc_hr=1
+            wait "$p_hr3" || rc_hr=1
+            exit "$rc_hr"
+          ) & p_hr=$!
+          node pion/station-host/host_upkeep/tests/integration.mjs "$upkeep_bin" & p_up=$!
+          rc=0
+          wait "$p_fast" || { echo "FAILED: fast contract suites"; rc=1; }
+          wait "$p_hr" || { echo "FAILED: tests/hub_rig"; rc=1; }
+          wait "$p_up" || { echo "FAILED: host_upkeep contract/integration"; rc=1; }
+          echo "station-host-macos-build: phase2 tests in $(( $(date +%s) - t_p2 ))s"
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

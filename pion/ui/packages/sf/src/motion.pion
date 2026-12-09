@@ -67,23 +67,41 @@ import "view"
 // moved to 00_init_order.pion: pop_max_shift
 
 ///|
-/// Popover enter transition for node `v`: single-layer liquid glass fades together with its content (`glass_pop_in`),
-/// while `MBUI_GLASS=solid` falls back to `pop_in` (`ground_first=true`) to preserve solid occlusion.
+/// Comma's menu/popover enter and exit (clients/packages/ui/src/tokens/motion.ts: menuEnter 120 ms from scale 0.98 and
+/// 2 px rise, menuExit 80 ms to scale 0.99).
+let comma_pop_in : motion::Trans = motion::trans(fade=0.0, scale=0.98, dy=2.0, spec=motion::tween(120.0, ease=.Out))
+let comma_pop_out : motion::Trans = motion::trans(fade=0.0, scale=0.99, spec=motion::tween(80.0, ease=.Out))
+
+///|
+/// Popover enter duration in the current look (120 ms in Comma's look, else `motion::pop_ms`).
+fn pop_in_ms_for() -> Double {
+  if comma_look_set.untracked() { 120.0 } else { motion::pop_ms }
+}
+
+///|
+/// Popover exit duration in the current look (80 ms in Comma's look, else `motion::pop_out_ms`).
+fn pop_out_ms_for() -> Double {
+  if comma_look_set.untracked() { 80.0 } else { motion::pop_out_ms }
+}
+
+///|
+/// Popover enter transition for node `v`: Comma's 120 ms snap when `commaLook` is on, single-layer liquid glass
+/// (`glass_pop_in`), or solid `pop_in`.
 fn pop_in_for(v : view::View) -> motion::Trans {
-  if v.glass_solid() { motion::pop_in } else { motion::glass_pop_in }
+  if comma_look_set.untracked() { comma_pop_in } else if v.glass_solid() { motion::pop_in } else { motion::glass_pop_in }
 }
 
 ///|
-/// Popover exit transition for node `v`: single-layer liquid glass fades together on `InOut` (`glass_pop_out`),
-/// while `MBUI_GLASS=solid` falls back to `pop_out` (`Leave`, `ground_first=true`).
+/// Popover exit transition for node `v`: Comma's 80 ms snap when `commaLook` is on, single-layer liquid glass
+/// (`glass_pop_out`), or solid `pop_out`.
 fn pop_out_for(v : view::View) -> motion::Trans {
-  if v.glass_solid() { motion::pop_out } else { motion::glass_pop_out }
+  if comma_look_set.untracked() { comma_pop_out } else if v.glass_solid() { motion::pop_out } else { motion::glass_pop_out }
 }
 
 ///|
-/// Exit ease matching `pop_out_for(v)` (`Leave` under `MBUI_GLASS=solid`, `InOut` on liquid glass).
+/// Exit ease matching `pop_out_for(v)`.
 fn pop_out_ease_for(v : view::View) -> ui::Ease {
-  if v.glass_solid() { .Leave } else { .InOut }
+  if comma_look_set.untracked() { .Out } else if v.glass_solid() { .Leave } else { .InOut }
 }
 
 ///|

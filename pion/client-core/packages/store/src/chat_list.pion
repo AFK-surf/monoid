@@ -878,6 +878,7 @@ pub fn upsert_station_doc(
   json : String,
   confirmed : Option[Int64] = None,
 ) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
   match db.run(sql_station_doc_put(), params=[
     base_codec::json_str(address),
     base_codec::json_str(kind),
@@ -885,7 +886,11 @@ pub fn upsert_station_doc(
     opt_i64_param(confirmed),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
@@ -911,15 +916,21 @@ pub fn list_stations(db : sql::Sql, kind : String = "overview") -> sql::SqlResul
 
 /// One station document let go of (`docs.ts` `dropStationDoc`).
 pub fn delete_station_doc(db : sql::Sql, address : String, kind : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
   match db.run(sql_station_doc_delete(), params=[base_codec::json_str(address), base_codec::json_str(kind)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
 /// The station documents of `kind` of workspace `ws`'s stations (every station's where none is named) let go of
 /// (`docs.ts` `dropWorkspaceStationDocs` of a whole kind).
 pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("station")
   let r = match ws {
     Some(w) => {
       let prefix = w + "/"
@@ -934,7 +945,11 @@ pub fn delete_workspace_station_docs(db : sql::Sql, ws : Option[String], kind : 
   }
   match r {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      if kind != "overview" { station_brief_cache_preserved(db, before_gen) }
+      if kind != "usage" { station_usage_cache_preserved(db, before_gen) }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 

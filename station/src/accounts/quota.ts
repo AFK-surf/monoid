@@ -383,15 +383,16 @@ function codexFailed(error: unknown, lang: Lang): ProfileQuota {
 
 /// Asks the provider. `codexRateLimits` reaches the profile's codex app-server; `env` is the station's (for a machine
 /// profile's login). Never throws: what went wrong is an unavailable (or blocked) allowance.
-/// `claudeVersion`: the installed Claude Code's (claudeWithRefresh).
-export async function checkQuota(profile: Profile, env: Env, codexRateLimits: CodexRateLimits | undefined, urls: Urls = URLS, lang: Lang = stationLang(), claudeVersion: string | null = null, services: ServiceRegistry = DEFAULT_SERVICES): Promise<ProfileQuota> {
+/// `claudeVersion`: the installed Claude Code's (claudeWithRefresh). `data`: the station's data directory (a service's
+/// own records of the account there, ServiceProfileAdapter.quota).
+export async function checkQuota(profile: Profile, env: Env, codexRateLimits: CodexRateLimits | undefined, urls: Urls = URLS, lang: Lang = stationLang(), claudeVersion: string | null = null, services: ServiceRegistry = DEFAULT_SERVICES, data?: string): Promise<ProfileQuota> {
   try {
     const kind = accessKind(profile);
     if (kind === "service") {
       const id = serviceOf(profile);
       const adapter = id !== undefined ? services.get(id) : undefined;
       if (!adapter) return quota("unsupported", [], null);
-      return await adapter.quota(profile, { env, lang });
+      return await adapter.quota(profile, { env, lang, ...(data !== undefined ? { data } : {}) });
     }
     if (kind === "opencode-go") return await opencode(urls, String((profile.access as Json)?.key ?? "").trim(), lang);
     if (kind === "api-provider" && (profile.access as Json)?.provider === KIMI_CODE) {

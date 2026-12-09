@@ -914,13 +914,14 @@ fn page_foot(foot : view::View) -> Double {
 
 fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> Unit, dismiss? : Bool, loc~ : String = "") -> Unit {
   let dismiss = match dismiss { Some(v) => v, None => false }
+  let corner = if comma_look_set.untracked() { comma_control_corner } else { pg_back_pill_h / 2.0 }
 
   bar_pill_group_node(loc=loc, parent, height=pg_back_pill_h, pad=0.0, gap=0.0, adaptive=true, fn(pill) {
     pill.box(made_for=loc, fn(b) {
       b
       .width(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
       .height(.Is(Some(pg_back_pill_h)), loc="src/controls/page_node.pion@ui")
-      .radius(.Is(pg_back_pill_h / 2.0), loc="src/controls/page_node.pion@ui")
+      .radius(.Is(corner), loc="src/controls/page_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
       .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
       |> ignore
@@ -931,7 +932,7 @@ fn nav_back_circle_node(parent : view::View, label : () -> String, back : () -> 
           glass::liquid_pill_hover_ink(solid=b.glass_solid())
         }
       })
-      pressed_node(b, back, .Is(pg_back_pill_h / 2.0), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
+      pressed_node(b, back, .Is(corner), view::Role::Link, label, loc="src/controls/page_node.pion@ui")
       b.focus_ring(.Is(Some((-1.5, -1.5, 0L))), loc="src/controls/page_node.pion@ui") |> ignore
       bind_pill_press(b)
       icon_node(b, if dismiss { "close" } else { "chevron-left" }, if dismiss { nav_dismiss_icon } else { nav_back_icon }, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/page_node.pion@ui")
@@ -1092,13 +1093,20 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
   parent.box(made_for=loc, fn(room) {
     room.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/controls/page_node.pion@ui") |> ignore
     room.box(fn(card) {
+      let comma_made = comma_look_set.untracked()
       card
       .padding(.Is((pad, pad, pad, pad)), loc="src/controls/page_node.pion@ui")
       .radius(.Is(look_corner(corner)), loc="src/controls/page_node.pion@ui")
-      .ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.pion@ui")
+      .ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui")
       .clips(.Is(true), loc="src/controls/page_node.pion@ui")
       .lends(on_card_lent, true)
       |> ignore
+      if comma_made {
+        card
+        .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+        |> ignore
+      }
       corner_card_node(card, fn() { corner }, inset=fn() { pad })
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
@@ -2178,7 +2186,14 @@ pub fn page_card_node(parent : view::View, body : (view::View) -> Unit, footed? 
         panel_surface_decorate(k, solid=panel_ground, clips=false) |> ignore
         floating_host_lend(k)
       } else {
-        k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_node.pion@ui") |> ignore
+        let comma_made = comma_look_set.untracked()
+        k.ground(.By(fn() { if comma_made && comma_look() { theme().p.raised } else { ui::tree_theme().color(ui::Color::Card) } }), loc="src/controls/page_node.pion@ui") |> ignore
+        if comma_made {
+          k
+          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
+          |> ignore
+        }
       }
       corner_card_node(k, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
       body(k)
@@ -2275,11 +2290,12 @@ pub fn read_words_node(parent : view::View, words : () -> String, style : () -> 
 
 ///|
 fn round_key_node_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, side : Double, icon_size : Double, ink : () -> Int64, opener : Option[Opener], icon_now : Option[() -> String], loc : String) -> view::View {
+  let corner = if comma_look_set.untracked() { if side >= pg_back_pill_h { comma_control_corner } else { 6.0 } } else { side / 2.0 }
   let look = fn(k : view::View, go : () -> Unit) {
     k
     .width(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
     .height(.Is(Some(side)), loc="src/controls/page_node.pion@ui")
-    .radius(.Is(side / 2.0), loc="src/controls/page_node.pion@ui")
+    .radius(.Is(corner), loc="src/controls/page_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/page_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/page_node.pion@ui")
     |> ignore
@@ -2289,7 +2305,7 @@ fn round_key_node_by(parent : view::View, icon : String, label : () -> String, p
     } else {
       hover_ground_node(k)
     }
-    rippled_look(loc=loc, k, .Is(side / 2.0), go, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
+    rippled_look(loc=loc, k, .Is(corner), go, ink=fn() { bar_pill_press_ink(solid=k.glass_solid()) }, pointer=true)
     bind_pill_press(k)
     icon_node(k, icon, icon_size, .By(ink), name_now?=icon_now, weighed=true, loc="src/controls/page_node.pion@ui") |> ignore
   }

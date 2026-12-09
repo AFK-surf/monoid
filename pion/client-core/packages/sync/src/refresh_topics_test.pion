@@ -29,7 +29,7 @@ test "refresh topics: each cause in its order, each once, nested as they read mo
   rt_must(view.join(",") == "workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin", "view: " + view.join(","))
   let commit = topics_for_refresh(RefreshCause::CloudCommit)
   rt_must(
-    commit.join(",") == "workspaces,workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin,screens,terminals,stationRates,profiles,profilesOverview,longJobs,search,chatSearch",
+    commit.join(",") == "workspaces,workspace,stations,station,stationPart,chats,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,workspaceWays,agentCard,host,way,history,live,session,sessions,chat,chatWatch,rigs,devices,machineLogins,machineLogin,chatFeedback,screenCard,terminalCard,preset,otherPresets,shareIn,connects,connect,connectCandidates,profile,joinable,resources,stationMove,agentRates,hub,plugins,plugin,screens,terminals,stationRates,profiles,profilesOverview,vaults,longJobs,search,chatSearch",
     "commit: " + commit.join(","),
   )
   let me = topics_for_refresh(RefreshCause::MeReread)
