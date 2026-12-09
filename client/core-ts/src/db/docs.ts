@@ -1,9 +1,7 @@
 // Documents, station overview parts, workspace preferences, drafts, and unconfirmed local tables (account.ts).
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import type { SqlValue } from "../host.ts";
 import type { Topic } from "../protocol.ts";
-import { isObject } from "../util.ts";
+import { hex, isObject, sha256, utf8 } from "../util.ts";
 import { work } from "../work.ts";
 import { type DbEnv, type Doc, type J, K, frozen, parse } from "./collection.ts";
 import { type SchemaSnapshot, ensureOverviewParts, ensureSyncTag, HOT_PART_COLUMNS, OVERVIEW_PROFILED, overviewProfilesOf, PART_COLUMNS, partRev, PROFILE_PART_COLUMNS, PROFILE_PART_SET } from "./schema.ts";
@@ -472,5 +470,5 @@ function readable(text: SqlValue): J {
 /// station, its thread and its text's SHA-256, so the same text set aside twice is kept once and another never takes its
 /// place.
 export function outboxAsideKey(station: string, thread: number, raw: string): string {
-  return `outbox-aside:${station}:${thread}:${bytesToHex(sha256(utf8ToBytes(raw))).slice(0, 16)}`;
+  return `outbox-aside:${station}:${thread}:${hex(sha256(utf8(raw))).slice(0, 16)}`;
 }
