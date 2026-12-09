@@ -182,7 +182,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
                   _ => Option::None
                 },
                 top: 0.0,
-                foot: 0.0,
+                foot: if wide.tape.get() { 0.0 } else { pane_foot() },
                 named: false,
               }
             }
@@ -580,6 +580,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
           context_node(col)
           chat_body_nodes(col, s, r, tips, stint, composer, shows, visible=fn() { pane_page_wait.is_shown(k) }, on_stack=on_stack)
         }, foot_node=fn(n, s, r, shows, laid) {
+          n.padding(.By(fn() { (0.0, 0.0, 0.0, if wide.tape.get() { 0.0 } else { pane_foot() }) }), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
           sfpages::chat_composer_node(n, s, r, shows=shows, laid=laid, tips=tips, apart=fn() { wide.tape.get() }, over_it=fn(o) { wide_composer_bar_node(o, s, r, tips, stint) }, over_tall=fn() { 36.0 })
         }, narrower=fn(s, n) { pane_chat_narrower(s, n, k) }, aside=fn(n) { if sfbase::app.nav.page_of(k) is Some((.Chat(_), _)) { pane_aside_at(src, n) } else { 0.0 } }, new_node=fn(n, s) {
           match signals::untracked(fn() { sfbase::workspace_in_view(s).0 }) {
@@ -595,7 +596,7 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
               new_files_open(s, w.id) &&
               new_drive_station(s, w) is Some(_)
               pane - (if beside { side_whole(s, n) } else { 0.0 })
-            }, apart=fn() { wide.tape.get() }, bar=fn(b) {
+            }, apart=fn() { wide.tape.get() }, foot=fn() { if wide.tape.get() { 0.0 } else { pane_foot() } }, bar=fn(b) {
               b.show(fn() { ui::window_inset() }, fn(t) {
                 t
                 .over(.Is(true), loc="src/sfdesk/page_pane.pion@stillfail")
