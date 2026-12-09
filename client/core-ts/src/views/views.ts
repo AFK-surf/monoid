@@ -2541,7 +2541,12 @@ export class Views implements Owner {
   /// Local read-only CSV export for `usage.csv` matching the current `usage` filter without Top-N truncation.
   usageCsv(scope: string, days: number, day: string | undefined, only: unknown, autoToOwner: boolean): { filename: string; csv: string } {
     const stations = this.#stationsOr(scope);
-    const sources = Array.isArray(stations) ? this.#usageSources(stations) : [];
+    if (stations === undefined) throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+    if (!Array.isArray(stations)) {
+      if ("err" in stations) throw stations.err;
+      throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+    }
+    const sources = this.#usageSources(stations);
     const now = this.#core.host.nowMs();
     const offset = this.#core.host.utcOffsetMin(now);
     const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));

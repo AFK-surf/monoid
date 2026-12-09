@@ -1471,12 +1471,27 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["only", "value", "opt"],
         ["autoToOwner", "bool", "default"],
       ]);
+      const scope = (p.scope as string).trim();
+      if (scope === "") throw CoreError.invalid("missing field `scope`");
+      const rawDays = p.days as number | null | undefined;
+      if (rawDays !== undefined && rawDays !== null && rawDays < 1) throw CoreError.invalid("invalid value: `days` must be >= 1");
+      const rawDay = p.day as string | null | undefined;
+      const day = rawDay === null || rawDay === undefined || rawDay === "" ? undefined : rawDay;
+      const rawOnly = p.only;
+      if (rawOnly !== undefined && rawOnly !== null) {
+        if (!isObject(rawOnly)) throw CoreError.invalid("invalid type: expected object for `only`");
+        const ol = get(rawOnly, "list");
+        const ok = get(rawOnly, "key");
+        if ((ol !== "people" && ol !== "profiles" && ol !== "models") || typeof ok !== "string") {
+          throw CoreError.invalid("invalid value for `only`");
+        }
+      }
       return {
         kind: "usageCsv",
-        scope: p.scope as string,
-        days: (p.days as number | undefined) ?? 7,
-        day: p.day as string | undefined,
-        only: p.only,
+        scope,
+        days: rawDays ?? 7,
+        day,
+        only: rawOnly === null ? undefined : rawOnly,
         autoToOwner: p.autoToOwner as boolean,
       };
     }

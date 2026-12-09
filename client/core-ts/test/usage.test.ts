@@ -5,7 +5,7 @@ import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage, tr } from "../src/i18n.ts";
 import { count, countIn, localDay, money, priceTables, profileBilling, scale, usageView, type Source } from "../src/views/usage.ts";
-import { csvText, usageCsv } from "../src/views/usage-csv.ts";
+import { csvText, csvUsd, sanitizeCsvScope, usageCsv } from "../src/views/usage-csv.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -271,7 +271,7 @@ test("what_goes_out_keeps_each_tiles_words_under_it_and_each_parts_cost", () => 
   const shaped = conform("UsageView", v) as J;
   assert.ok("ok" in shaped);
   // (the tiles' words under them: dropped by the shape before, the page drew none)
-  assert.deepEqual(shaped.ok.tiles.map((x: J) => x.sub), ["按 API 公开单价估算，订阅账号不实际扣费", "日均 2 次", "缓存命中 90%", "平均每次 1"]);
+  assert.deepEqual(shaped.ok.tiles.map((x: J) => x.sub), ["未归类或本地账号，按公开价目估算、非实际账单", "日均 2 次", "缓存命中 90%", "平均每次 1"]);
   assert.deepEqual(shaped.ok.series.map((x: J) => [x.key, x.costText]), [["a@x", "$3.00"], ["b@x", "$1.00"]]);
 });
 
@@ -361,8 +361,8 @@ test("a_chat_says_where_it_is_by_its_own_platform", () => {
 
 test("an_estimate_says_so_beside_it_and_what_it_leaves_out", () => {
   const v = usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station([row("2026-10-02", "a@x", 7, "cc", "gpt-6", 3, 3), row("2026-10-02", "a@x", 7, "cc", "mystery", 2, null)])) }], 7, NOW, 480, {}, []);
-  assert.deepEqual([v.tiles[0].value, v.tiles[0].sub], ["≥$3.00", "按 API 公开单价估算，2 次调用无价目未计入"]);
-  assert.equal(tr("en", "core-views.usage.tile.cost_sub"), "Estimated at API list prices; subscription accounts are not billed per call");
+  assert.deepEqual([v.tiles[0].value, v.tiles[0].sub], ["≥$3.00", "未归类或本地账号，按公开价目估算，2 次调用无价目未计入"]);
+  assert.equal(tr("en", "core-views.usage.tile.cost_sub"), "Estimated at public list prices, not an invoice; subscriptions aren't billed per token");
 });
 
 test("unknown_people_keep_their_usage_and_the_view_decodes", () => {
@@ -629,7 +629,7 @@ test("cost_split_separates_real_api_subscription_and_other_with_exact_identity",
   assert.equal(pureApi.costSplit.api.costText, "$12.50");
   assert.equal(pureApi.costSplit.subscription.cost, 0);
   assert.equal(pureApi.costSplit.other, undefined);
-  assert.equal(pureApi.tiles[0].sub, "全部为按量付费 API 实际费用");
+  assert.equal(pureApi.tiles[0].sub, "按量 API 账号按公开价目估算，非实际账单");
   assert.equal(pureApi.lists[2].items[0].billing, "api");
 
   // 2. Pure subscription (subscription + login:true)
@@ -648,7 +648,7 @@ test("cost_split_separates_real_api_subscription_and_other_with_exact_identity",
   assert.equal(pureSub.costSplit.api.cost, 0);
   assert.equal(pureSub.costSplit.subscription.cost, 25);
   assert.equal(pureSub.costSplit.other, undefined);
-  assert.equal(pureSub.tiles[0].sub, "按 API 公开单价估算，订阅账号不实际扣费");
+  assert.equal(pureSub.tiles[0].sub, "按公开价目估算、非实际账单，订阅账号不按量扣费");
   assert.deepEqual(
     pureSub.lists[2].items.map((p: J) => p.billing),
     ["subscription", "subscription"],
@@ -676,7 +676,7 @@ test("cost_split_separates_real_api_subscription_and_other_with_exact_identity",
   assert.equal(mixed.costSplit.other.cost, 10);
   assert.equal(mixed.costSplit.api.cost + mixed.costSplit.subscription.cost + mixed.costSplit.other.cost, 70);
   assert.equal(mixed.tiles[0].value, "$70.00");
-  assert.equal(mixed.tiles[0].sub, "含真实 API 费用与订阅折算估算，订阅账号不实际扣费");
+  assert.equal(mixed.tiles[0].sub, "含按量 API 与订阅账号，均按公开价目估算、非实际账单；订阅不按量扣费");
   const billingByKey = Object.fromEntries(mixed.lists[2].items.map((p: J) => [p.key, p.billing]));
   assert.equal(billingByKey["api-anthropic"], "api");
   assert.equal(billingByKey["api-openrouter"], "api");
@@ -696,18 +696,97 @@ test("cost_split_separates_real_api_subscription_and_other_with_exact_identity",
   assert.equal(onlyApi.costSplit.api.cost, 12.5);
   assert.equal(onlyApi.costSplit.subscription.cost, 0);
   assert.equal(onlyApi.costSplit.other, undefined);
-  assert.equal(onlyApi.tiles[0].sub, "全部为按量付费 API 实际费用");
+  assert.equal(onlyApi.tiles[0].sub, "按量 API 账号按公开价目估算，非实际账单");
+});
+
+test("usage_billing_kimi_code_opencode_go_row_billing_and_all_six_combinations", () => {
+  // P1-2: Key-based Kimi Code & OpenCode Go memberships (without login: true) are subscriptions, aligned with billedPerUse
+  const kimiKey = { key: "k1", title: "Kimi Key", group: "key", profile: { access: { kind: "api-provider", provider: "kimi-code", key: "sk-kimi" } }, members: [{ station: "ws/st", profileId: "k1" }] };
+  const ocGoKey = { key: "oc1", title: "OpenCode Go", group: "key", profile: { access: { kind: "opencode-go", key: "sk-oc" } }, members: [{ station: "ws/st", profileId: "oc1" }] };
+  const apiKey = { key: "a1", title: "Anthropic Key", group: "key", profile: { access: { kind: "anthropic-api", key: "sk-ant" } }, members: [{ station: "ws/st", profileId: "a1" }] };
+  const localAcc = { key: "l1", title: "Ollama", group: "local", profile: { access: { kind: "api-provider", provider: "ollama-local" } }, members: [{ station: "ws/st", profileId: "l1" }] };
+  assert.equal(profileBilling(kimiKey, null), "subscription");
+  assert.equal(profileBilling(ocGoKey, null), "subscription");
+  assert.equal(profileBilling(apiKey, null), "api");
+  assert.equal(profileBilling(localAcc, null), "other");
+
+  const accs = [kimiKey, ocGoKey, apiKey, localAcc];
+  const mkView = (rows: J[]) =>
+    usageView([{ address: "ws/st", name: "studio", online: true, value: ok(station(rows)) }], 7, NOW, 480, {}, [], {}, accs);
+
+  // P1-2 in view + CSV
+  const memRows = [row("2026-10-02", "lin@example.com", 1, "k1", "kimi-k2", 2, 3.0), row("2026-10-02", "lin@example.com", 2, "oc1", "gpt-6", 1, 2.0)];
+  const memView = mkView(memRows);
+  assert.equal(memView.costSplit.api.cost, 0);
+  assert.equal(memView.costSplit.subscription.cost, 5.0);
+  const memCsv = usageCsv([{ address: "ws/st", name: "studio", online: true, value: ok(station(memRows)) }], "ws1", 7, NOW, 480, {}, [], {}, accs);
+  assert.ok(memCsv.csv.includes(",5.000000,0.000000,5.000000,0.000000\r\n"));
+
+  // P1-3: row.billing takes precedence over current account access
+  const overrideRow = { ...row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 2, 9.0), billing: "subscription" };
+  const overrideView = mkView([overrideRow]);
+  assert.equal(overrideView.costSplit.api.cost, 0);
+  assert.equal(overrideView.costSplit.subscription.cost, 9.0);
+  const overrideCsv = usageCsv([{ address: "ws/st", name: "studio", online: true, value: ok(station([overrideRow])) }], "ws1", 7, NOW, 480, {}, [], {}, accs);
+  assert.ok(overrideCsv.csv.includes(",9.000000,0.000000,9.000000,0.000000\r\n"));
+
+  // P2-6: All 6 billing combinations have honest, non-misleading tiles[0].sub and basis
+  const apiOnly = mkView([row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0)]);
+  assert.ok(!apiOnly.tiles[0].sub.includes("订阅") && apiOnly.tiles[0].sub.includes("非实际账单"));
+  assert.ok(!apiOnly.basis.includes("订阅") && apiOnly.basis.includes("非实际账单"));
+
+  const subOnly = mkView([row("2026-10-02", "lin@example.com", 1, "k1", "claude-opus-5-5", 1, 5.0)]);
+  assert.ok(subOnly.tiles[0].sub.includes("订阅") && subOnly.tiles[0].sub.includes("非实际账单"));
+  assert.ok(subOnly.basis.includes("订阅") && subOnly.basis.includes("非实际账单"));
+
+  const apiSub = mkView([row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0), row("2026-10-02", "lin@example.com", 2, "k1", "claude-opus-5-5", 1, 6.0)]);
+  assert.ok(apiSub.tiles[0].sub.includes("按量 API") && apiSub.tiles[0].sub.includes("订阅"));
+  assert.ok(apiSub.basis.includes("订阅") && apiSub.basis.includes("非实际账单"));
+
+  const apiOther = mkView([row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0), row("2026-10-02", "lin@example.com", 2, "l1", "qwen-local", 1, 2.0)]);
+  assert.ok(apiOther.tiles[0].sub.includes("按量 API") && apiOther.tiles[0].sub.includes("未归类") && !apiOther.tiles[0].sub.includes("订阅"));
+  assert.ok(apiOther.basis.includes("按量 API") && apiOther.basis.includes("未归类") && !apiOther.basis.includes("订阅"));
+
+  const subOther = mkView([row("2026-10-02", "lin@example.com", 1, "k1", "claude-opus-5-5", 1, 5.0), row("2026-10-02", "lin@example.com", 2, "l1", "qwen-local", 1, 2.0)]);
+  assert.ok(subOther.tiles[0].sub.includes("订阅") && subOther.tiles[0].sub.includes("未归类"));
+  assert.ok(subOther.basis.includes("订阅") && subOther.basis.includes("未归类"));
+
+  const otherOnly = mkView([row("2026-10-02", "lin@example.com", 1, "l1", "qwen-local", 1, 2.0)]);
+  assert.ok(otherOnly.tiles[0].sub.includes("未归类") && !otherOnly.tiles[0].sub.includes("订阅"));
+  assert.ok(otherOnly.basis.includes("未归类") && !otherOnly.basis.includes("订阅"));
 });
 
 test("usage_csv_exports_untruncated_rows_with_bom_rfc4180_and_formula_defense", () => {
-  // Formula injection & RFC-4180 escaping unit checks
+  // P2-5: OWASP formula injection & RFC-4180 escaping unit checks
   assert.equal(csvText("=CMD|'/C calc'!A0"), "'=CMD|'/C calc'!A0");
   assert.equal(csvText("+1+1"), "'+1+1");
   assert.equal(csvText("-2+3"), "'-2+3");
   assert.equal(csvText("@SUM(A1:A2)"), "'@SUM(A1:A2)");
   assert.equal(csvText("\t=1"), "'\t=1");
+  assert.equal(csvText("\r1"), "\"'\r1\"");
+  assert.equal(csvText("\n1"), "\"'\n1\"");
+  assert.equal(csvText("  =1+1"), "'  =1+1");
+  assert.equal(csvText(" +1"), "' +1");
+  assert.equal(csvText("\u3000=1"), "'\u3000=1");
+  assert.equal(csvText("＝1+1"), "'＝1+1");
+  assert.equal(csvText("＋1"), "'＋1");
+  assert.equal(csvText("－1"), "'－1");
+  assert.equal(csvText("＠SUM(A1)"), "'＠SUM(A1)");
   assert.equal(csvText("a,b\"c\nd"), "\"a,b\"\"c\nd\"");
   assert.equal(csvText("=1,2"), "\"'=1,2\"");
+
+  // P2-4: Half-micro-dollar rounding
+  assert.equal(csvUsd(0), "0.000000");
+  assert.equal(csvUsd(0.0000005), "0.000001");
+  assert.equal(csvUsd(0.0000015), "0.000002");
+  assert.equal(csvUsd(1.005), "1.005000");
+
+  // P3: Unicode code-point scope sanitization
+  assert.equal(sanitizeCsvScope("用😀"), "__");
+
+  // P2-2: No readable station + error throws CoreError; partial/offline/unpriced emits note rows
+  const errOnlySrc: Source = { address: "ws/err", name: "Maple", online: true, value: { err: new CoreError("io", "boom") } };
+  assert.throws(() => usageCsv([errOnlySrc], "ws1", 7, NOW, 480, {}, []), (e: unknown) => e instanceof CoreError && e.message.includes("boom"));
 
   const rows: J[] = [];
   const threads: Record<string, J> = {};
@@ -725,15 +804,21 @@ test("usage_csv_exports_untruncated_rows_with_bom_rfc4180_and_formula_defense", 
     });
   }
   const src: Source = { address: "ws/st", name: "studio", online: true, value: ok({ ...station(rows), threads }) };
-  const out = usageCsv([src], "ws/1", 7, NOW, 480, {}, [], {}, accounts);
+  const offlineSrc: Source = { address: "ws/off", name: "Cedar", online: false, value: undefined };
+  const out = usageCsv([src, offlineSrc, errOnlySrc], "ws/1", 7, NOW, 480, {}, [], {}, accounts);
   assert.equal(out.filename, "usage-ws_1-7d-2026-10-02.csv");
-  assert.ok(out.csv.startsWith("\uFEFFsection,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd\r\n"));
+  assert.ok(out.csv.startsWith("\uFEFFsection,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd\r\n"));
   const lines = out.csv.slice(1).trimEnd().split("\r\n");
   const profileLines = lines.filter((l) => l.startsWith("profiles,"));
   const chatLines = lines.filter((l) => l.startsWith("chats,"));
+  const noteLines = lines.filter((l) => l.startsWith("note,"));
   // Untruncated: all 25 profiles and 25 chats exported
   assert.equal(profileLines.length, 25);
   assert.equal(chatLines.length, 25);
+  // Note rows preserve offline, station error, and basis disclosure
+  assert.ok(noteLines.some((l) => l.includes("Cedar")));
+  assert.ok(noteLines.some((l) => l.includes("Maple") && l.includes("boom")));
+  assert.ok(noteLines.some((l) => l.startsWith("note,basis,")));
   // Formula-injected chat and account names are neutralized with leading quote
   assert.ok(out.csv.includes("\"'=CMD|'calc'!A0, \"\"quoted\"\"\""));
   assert.ok(out.csv.includes("\"'@SUM(1,2)\""));

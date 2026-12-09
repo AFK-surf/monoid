@@ -127,10 +127,11 @@ test "usage csv exports untruncated >20 rows with BOM, RFC-4180, and formula def
   let res = usage_csv([src], "ws/1", 7, now, 480, base_codec::json_obj([]), [], accounts=accounts)
   uct_must(cj_string(res, "filename") == Some("usage-ws_1-7d-2026-10-02.csv"), "sanitized filename")
   let csv = cj_string(res, "csv").unwrap_or("")
-  uct_must(csv.starts_with("\u{FEFF}section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd\r\n"), "BOM + header")
+  uct_must(csv.starts_with("\u{FEFF}section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd\r\n"), "BOM + header")
   uct_must(csv.contains("\"'=CMD|'calc'!A0, \"\"quoted\"\"\""), "chat formula neutralized")
   uct_must(csv.contains("\"'@SUM(1,2)\""), "account formula neutralized")
   uct_must(csv.contains(",325.000000,156.000000,169.000000,0.000000\r\n"), "exact summary totals")
+  uct_must(csv.contains("note,basis,"), "basis note row included")
   let mut prof_n = 0
   let mut chat_n = 0
   for line in csv.split("\r\n") {
@@ -138,4 +139,76 @@ test "usage csv exports untruncated >20 rows with BOM, RFC-4180, and formula def
     if line.starts_with("chats,") { chat_n += 1 }
   }
   uct_must(prof_n == 25 && chat_n == 25, "untruncated 25 profiles & 25 chats")
+}
+
+test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy combos, OWASP, rounding, unicode, errors, 10k sort" {
+  let now : Int64 = 1790928000000L
+  let kimi_key = uct_parse("{\"key\":\"k1\",\"title\":\"Kimi Key\",\"group\":\"key\",\"profile\":{\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"key\":\"sk-kimi\"}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"k1\"}]}")
+  let oc_go_key = uct_parse("{\"key\":\"oc1\",\"title\":\"OpenCode Go\",\"group\":\"key\",\"profile\":{\"access\":{\"kind\":\"opencode-go\",\"key\":\"sk-oc\"}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"oc1\"}]}")
+  let api_key = uct_parse("{\"key\":\"a1\",\"title\":\"Anthropic Key\",\"group\":\"key\",\"profile\":{\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-ant\"}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"a1\"}]}")
+  let local_acc = uct_parse("{\"key\":\"l1\",\"title\":\"Ollama\",\"group\":\"local\",\"profile\":{\"access\":{\"kind\":\"api-provider\",\"provider\":\"ollama-local\"}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"l1\"}]}")
+  uct_must(usage_profile_billing(Some(kimi_key), base_codec::Json::Null) == "subscription", "kimi-code key is subscription")
+  uct_must(usage_profile_billing(Some(oc_go_key), base_codec::Json::Null) == "subscription", "opencode-go key is subscription")
+  uct_must(usage_profile_billing(Some(api_key), base_codec::Json::Null) == "api", "anthropic-api is api")
+  uct_must(usage_profile_billing(Some(local_acc), base_codec::Json::Null) == "other", "ollama-local is other")
+
+  let accs = [kimi_key, oc_go_key, api_key, local_acc]
+  let empty_me = base_codec::json_obj([])
+  let mk_view = fn(rs : Array[base_codec::Json]) -> base_codec::Json {
+    let s = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station(rs)) }
+    usage_view([s], 7, now, 480, empty_me, [], accounts=accs)
+  }
+
+  // row.billing override
+  let ov_row = cj_with(uct_row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 2, 9.0), "billing", base_codec::json_str("subscription"))
+  let ov_v = mk_view([ov_row])
+  uct_must(cj_num(cj_at(cj_at(ov_v, "costSplit"), "subscription"), "cost") == Some(9.0), "row.billing overrides access")
+  uct_must(cj_num(cj_at(cj_at(ov_v, "costSplit"), "api"), "cost") == Some(0.0), "row.billing leaves api at 0")
+
+  // All 6 combinations: api+other must not mention 订阅
+  let api_other_v = mk_view([uct_row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0), uct_row("2026-10-02", "lin@example.com", 2, "l1", "qwen-local", 1, 2.0)])
+  let ao_sub = cj_string(cj_arr(api_other_v, "tiles")[0], "sub").unwrap_or("")
+  let ao_basis = cj_string(api_other_v, "basis").unwrap_or("")
+  uct_must(ao_sub.contains("按量 API") && ao_sub.contains("未归类") && !ao_sub.contains("订阅"), "api+other tile sub")
+  uct_must(ao_basis.contains("按量 API") && ao_basis.contains("未归类") && !ao_basis.contains("订阅"), "api+other basis")
+
+  // OWASP formula vectors
+  uct_must(usage_csv_text("\r1") == "\"'\r1\"", "CR lead")
+  uct_must(usage_csv_text("\n1") == "\"'\n1\"", "LF lead")
+  uct_must(usage_csv_text("  =1+1") == "'  =1+1", "spaces + =")
+  uct_must(usage_csv_text("\u{3000}=1") == "'\u{3000}=1", "fullwidth space + =")
+  uct_must(usage_csv_text("＝1+1") == "'＝1+1", "fullwidth =")
+  uct_must(usage_csv_text("＋1") == "'＋1", "fullwidth +")
+  uct_must(usage_csv_text("－1") == "'－1", "fullwidth -")
+  uct_must(usage_csv_text("＠SUM(A1)") == "'＠SUM(A1)", "fullwidth @")
+
+  // Half-micro-dollar rounding
+  uct_must(usage_csv_usd(0.0) == "0.000000", "usd 0")
+  uct_must(usage_csv_usd(0.0000005) == "0.000001", "usd half micro 1")
+  uct_must(usage_csv_usd(0.0000015) == "0.000002", "usd half micro 2")
+  uct_must(usage_csv_usd(1.005) == "1.005000", "usd 1.005")
+
+  // Unicode code-point scope sanitization
+  uct_must(usage_csv_sanitize_scope("用😀") == "__", "unicode code-point sanitize")
+
+  // Error when no readable station + station error
+  let err_src = UsageSource::{ address: "ws/err", name: "Maple", online: true, value: UsageRead::Refused(500, "boom") }
+  match usage_csv_result([err_src], "ws1", 7, now, 480, empty_me, []) {
+    Err(msg) => uct_must(msg.contains("boom"), "error message propagated")
+    Ok(_) => uct_must(false, "expected Err when all stations fail")
+  }
+
+  // 10,000-row reverse-order O(n log n) sort check
+  let big_map : Map[String, CsvRowItem] = Map::new()
+  let big_order : Array[String] = []
+  for i in 1..=10000 {
+    let k = "k-" + i.to_string()
+    let b = ucsv_new_bucket()
+    b.total_cost = i.to_double()
+    b.calls = 1.0
+    big_map.set(k, CsvRowItem::{ key: k, title: k, billing: "", deleted: false, bucket: b })
+    big_order.push(k)
+  }
+  let sorted = ucsv_sort_items(big_map, big_order)
+  uct_must(sorted.length() == 10000 && sorted[0].key == "k-10000" && sorted[9999].key == "k-1", "10k reverse sort order")
 }

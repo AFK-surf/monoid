@@ -2779,7 +2779,7 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
     ("change", if details_pending || day != "" { codec::Json::Null } else { str(if days == 7 { "↑18%" } else { "↓6.4%" }) }),
   ]
   if with_split {
-    cost_tile_fields.push(("sub", str("含真实 API 费用与订阅折算估算，订阅账号不实际扣费")))
+    cost_tile_fields.push(("sub", str("含按量 API 与订阅账号，均按公开价目估算、非实际账单；订阅不按量扣费")))
   }
   let out_fields : Array[(String, codec::Json)] = [
     ("split", str(split)),
@@ -2815,7 +2815,7 @@ fn fx_usage(days : Int, split? : String, only? : String, day? : String, details_
       ("parts", codec::Json::Array(collections::arr_map(shown, fn(it) { obj([("key", str(it.0))]) })))])
   }))))
   out_fields.push(("notes", if details_pending { codec::Json::Array([str("正在读取历史记录，数据可能变化")]) } else { codec::Json::Array([]) }))
-  out_fields.push(("basis", str(if with_split { "按量付费 API 计为真实费用；订阅账号不按 token 收费，按 API 标准单价估算，不含长上下文和服务等级等加价" } else { "按各服务商公开的 API 价格折算，不是实际账单。" })))
+  out_fields.push(("basis", str(if with_split { "按账号当前计费方式拆分，均按公开价目估算、非实际账单；订阅账号不按量扣费" } else { "按各服务商公开的 API 价格折算，不是实际账单。" })))
   out_fields.push(("prices", codec::Json::Array([obj([("station", str("Willow")), ("note", str("每百万 token 的美元价格，取自服务商公开价格")), ("rows", codec::Json::Array([obj([("model", str("Opus 5.5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$5"))]), obj([("label", str("输出")), ("value", str("$25"))]), obj([("label", str("缓存读")), ("value", str("$0.5"))])]))]), obj([("model", str("GPT-6")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$2.5"))]), obj([("label", str("输出")), ("value", str("$10"))]), obj([("label", str("缓存读")), ("value", str("$0.25"))])]))]), obj([("model", str("Sonnet 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$3"))]), obj([("label", str("输出")), ("value", str("$15"))]), obj([("label", str("缓存读")), ("value", str("$0.3"))])]))]), obj([("model", str("Haiku 5")), ("rates", codec::Json::Array([obj([("label", str("输入")), ("value", str("$1"))]), obj([("label", str("输出")), ("value", str("$5"))]), obj([("label", str("缓存读")), ("value", str("$0.1"))])]))])]))]), obj([("station", str("Maple")), ("note", str("station 离线，读不到它的价格表")), ("rows", codec::Json::Array([]))])])))
   obj(out_fields)
 }
@@ -3609,7 +3609,7 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
   if name == "usage.csv" {
     return Some(Ok(obj([
       ("filename", str("usage-ws1-7d-2026-10-07.csv")),
-      ("csv", str("\u{FEFF}section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd\r\nsummary,2026-10-01..2026-10-07,近 7 天,,1416,0,23100000,19404000,0,430000,42934000,118.000000,34.000000,84.000000,0.000000\r\n")),
+      ("csv", str("\u{FEFF}section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd\r\nsummary,2026-10-01..2026-10-07,近 7 天,,1416,0,23100000,19404000,0,430000,42934000,118.000000,34.000000,84.000000,0.000000\r\n")),
     ])))
   }
   let p = Some(params)

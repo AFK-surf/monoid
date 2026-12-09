@@ -304,7 +304,10 @@ export function install(): void {
   };
   handlers.usageCsv = (inner, call) => {
     const c = call as Extract<Call, { kind: "usageCsv" }>;
-    return Effect.sync(() => inner.views.usageCsv(c.scope, c.days, c.day, c.only, c.autoToOwner));
+    return Effect.try({
+      try: () => inner.views.usageCsv(c.scope, c.days, c.day, c.only, c.autoToOwner),
+      catch: asCoreError,
+    });
   };
   handlers.chatSaidMine = (inner, call) => {
     const c = call as Extract<Call, { kind: "chatSaidMine" }>;

@@ -495,22 +495,64 @@ fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : proto
 
 /// The local read-only `usage.csv` RPC (`station/calls.ts` `handlers.usageCsv` + `usage-csv.ts` `usageCsv`).
 fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let ws_scope = match present::cj_string(params, "scope") {
-    Some(s) if s.length() > 0 => s
-    _ => self.workspace
+  let bad = fn(msg : String) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: msg }))
   }
-  let days = match present::cj_num(params, "days") {
-    Some(n) => n.to_int()
-    None => 7
+  let ws_scope = match base_codec::json_get(params, "scope") {
+    Some(base_codec::Json::Str(s)) => {
+      let trimmed = s.trim()
+      if trimmed == "" {
+        return bad("missing field `scope`")
+      }
+      trimmed
+    }
+    None => return bad("missing field `scope`")
+    Some(_) => return bad("invalid type for `scope`, expected a string")
   }
-  let only = base_codec::json_get(params, "only")
-  let day = match present::cj_string(params, "day") {
-    Some(s) if s.length() > 0 => Some(s)
-    _ => None
+  let days = match base_codec::json_get(params, "days") {
+    None | Some(base_codec::Json::Null) => 7
+    Some(base_codec::Json::Num(n, _)) => {
+      if (n - n) != 0.0 || n.floor() != n || n < 1.0 || n > 9007199254740991.0 {
+        return bad("invalid value: `days` must be a positive integer")
+      }
+      if n > 2147483647.0 { 2147483647 } else { n.to_int() }
+    }
+    Some(_) => return bad("invalid type for `days`, expected u64")
   }
-  let auto_to_owner = present::cj_true(params, "autoToOwner")
+  let day : Option[String] = match base_codec::json_get(params, "day") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    Some(_) => return bad("invalid type for `day`, expected a string")
+  }
+  let only : Option[base_codec::Json] = match base_codec::json_get(params, "only") {
+    None | Some(base_codec::Json::Null) => None
+    Some(oj) => {
+      if !present::cj_is_obj(oj) {
+        return bad("invalid type: expected object for `only`")
+      }
+      match (present::cj_get(oj, "list"), present::cj_get(oj, "key")) {
+        (Some(base_codec::Json::Str(ol)), Some(base_codec::Json::Str(_))) if ol == "people" || ol == "profiles" || ol == "models" => Some(oj)
+        _ => return bad("invalid value for `only`")
+      }
+    }
+  }
+  let auto_to_owner = match base_codec::json_get(params, "autoToOwner") {
+    None | Some(base_codec::Json::Null) => false
+    Some(base_codec::Json::Bool(b)) => b
+    Some(_) => return bad("invalid type for `autoToOwner`, expected a boolean")
+  }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  if !scope_ok {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
   let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
+  let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
+  if !present::cj_is_obj(ws_doc) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "unavailable",
+      message: i18n::tr(self.lang, "core-views.usage.note.reading"),
+    }))
+  }
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
@@ -519,21 +561,16 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
   }
-  let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
   let members = present::cj_arr(ws_doc, "members")
-  let accounts = if scope_ok {
-    match self.page_stations(0L, ws_scope) {
-      Ok(infos) =>
-      match self.profile_rows_listed(ws_scope, infos) {
-        Ok((_, listed)) => present::cj_arr(listed, "items")
-        Err(_) => []
-      }
+  let accounts = match self.page_stations(0L, ws_scope) {
+    Ok(infos) =>
+    match self.profile_rows_listed(ws_scope, infos) {
+      Ok((_, listed)) => present::cj_arr(listed, "items")
       Err(_) => []
     }
-  } else {
-    []
+    Err(_) => []
   }
-  let res = present::usage_csv(
+  match present::usage_csv_result(
     sources,
     ws_scope,
     days,
@@ -544,8 +581,10 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
     pick=present::UsagePick::{ split: None, only, day, all: true, prices: false, auto_to_owner },
     accounts=accounts,
     lang=self.lang,
-  )
-  Some(protocol::CoreEvent::Ok(id, res, None))
+  ) {
+    Ok(res) => Some(protocol::CoreEvent::Ok(id, res, None))
+    Err(msg) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unavailable", message: msg }))
+  }
 }
 
 /// The `usageWorkload` topic.

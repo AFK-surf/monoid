@@ -230,7 +230,13 @@ fn handle_asks_op(op : String, args : base_codec::Json) -> Option[String] {
         let v_field = get_json(sj, "value")
         let val_read = match base_codec::json_get(v_field, "ok") {
           Some(ok_v) => present::UsageRead::Said(ok_v)
-          None => present::UsageRead::Unread
+          None => match base_codec::json_get(v_field, "err") {
+            Some(err_v) => {
+              let st_code = match pa_num(err_v, "status") { Some(n) => n.to_int(); None => 0 }
+              present::UsageRead::Refused(st_code, get_str(err_v, "message"))
+            }
+            None => present::UsageRead::Unread
+          }
         }
         sources.push(present::UsageSource::{ address: addr, name: sname, online, value: val_read })
       }
@@ -253,7 +259,10 @@ fn handle_asks_op(op : String, args : base_codec::Json) -> Option[String] {
       if op == "usage.view" {
         ok_resp(present::usage_view(sources, days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang=lang))
       } else {
-        ok_resp(present::usage_csv(sources, get_str(args, "scope"), days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang=lang))
+        match present::usage_csv_result(sources, get_str(args, "scope"), days, now_ms, offset, me, members, pick=pick, accounts=accounts, lang=lang) {
+          Ok(res) => ok_resp(res)
+          Err(msg) => err_resp(msg)
+        }
       }
     }
     _ => return None

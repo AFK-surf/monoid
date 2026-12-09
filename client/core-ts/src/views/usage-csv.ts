@@ -1,5 +1,6 @@
 // Full untruncated CSV export for the `usage.csv` local read-only RPC,
 // 1:1 with `pion/client-core/packages/present/src/usage_csv.pion`.
+import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import * as present from "../present.ts";
 import * as model from "../shapes/model.ts";
@@ -8,9 +9,12 @@ import {
   AUTOMATED,
   CMFT_MANAGED,
   DELETED_CHATS,
+  costSplitTexts,
+  count,
   localDay,
   personRef,
   profileBilling,
+  rowBilling,
   type BillingKind,
   type Source,
   type UsagePick,
@@ -41,27 +45,37 @@ function dayLabel(day: string): string {
   return `${part(5, 7)}/${part(8, 10)}`;
 }
 
-/// Sanitize a workspace scope string into a safe filename token.
+/// Sanitize a workspace scope string into a safe filename token by Unicode code points.
 export function sanitizeCsvScope(scope: string): string {
   let out = "";
-  for (let i = 0; i < scope.length; i++) {
-    const c = scope.charCodeAt(i);
-    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45 || c === 95;
-    out += ok ? scope[i] : "_";
+  for (const ch of scope) {
+    const cp = ch.codePointAt(0)!;
+    const ok = (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 45 || cp === 95;
+    out += ok ? ch : "_";
   }
   return out === "" ? "workspace" : out;
 }
 
-/// RFC-4180 CSV text cell escaping with spreadsheet formula injection defense.
-/// Any text starting with `=`, `+`, `-`, `@`, `\t`, or `\r` is prefixed with `'` so Excel/Sheets
-/// never evaluate user-controlled titles, emails, or model names as formulas.
+const isCsvSpace = (c: number): boolean =>
+  c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d || c === 0x0b || c === 0x0c || c === 0xa0 || c === 0x3000;
+
+const isFormulaLead = (c: number): boolean =>
+  c === 0x3d || c === 0x2b || c === 0x2d || c === 0x40 || c === 0xff1d || c === 0xff0b || c === 0xff0d || c === 0xff20;
+
+/// RFC-4180 CSV text cell escaping with OWASP spreadsheet formula injection defense.
+/// Any non-empty text starting with `\t`/`\r`/`\n`, or whose first non-whitespace character is
+/// ASCII `=`, `+`, `-`, `@` or fullwidth `＝`, `＋`, `－`, `＠`, is prefixed with `'`.
 export function csvText(raw: string): string {
   let s = raw;
   if (s.length > 0) {
-    const c = s.charCodeAt(0);
-    if (c === 61 || c === 43 || c === 45 || c === 64 || c === 9 || c === 13) {
-      s = `'${s}`;
+    const c0 = s.charCodeAt(0);
+    let danger = c0 === 0x09 || c0 === 0x0a || c0 === 0x0d;
+    if (!danger) {
+      let i = 0;
+      while (i < s.length && isCsvSpace(s.charCodeAt(i))) i++;
+      if (i < s.length && isFormulaLead(s.charCodeAt(i))) danger = true;
     }
+    if (danger) s = `'${s}`;
   }
   if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
     return `"${s.replace(/"/g, '""')}"`;
@@ -74,9 +88,16 @@ function csvInt(n: number): string {
   return r === 0 ? "0" : String(r);
 }
 
-function csvUsd(n: number): string {
-  const v = Math.abs(n) < 1e-12 ? 0 : n;
-  return v.toFixed(6);
+/// Format a USD estimate to 6 decimals with half-away-from-zero integer micro-dollar rounding,
+/// identical to Pion `usage_csv_usd`.
+export function csvUsd(n: number): string {
+  if (Math.abs(n) < 1e-12) return "0.000000";
+  const neg = n < 0;
+  const v = neg ? -n : n;
+  const scaled = Math.floor(v * 1e6 + 0.5);
+  const whole = Math.floor(scaled / 1e6);
+  const frac = String(scaled % 1e6).padStart(6, "0");
+  return `${neg ? "-" : ""}${whole}.${frac}`;
 }
 
 class CsvBucket {
@@ -90,6 +111,9 @@ class CsvBucket {
   apiCost = 0;
   subCost = 0;
   otherCost = 0;
+  apiCalls = 0;
+  subCalls = 0;
+  otherCalls = 0;
 
   add(cost: number | null, calls: number, input: number, cacheRead: number, cacheWrite: number, output: number, billing: BillingKind): void {
     if (cost !== null) {
@@ -100,6 +124,9 @@ class CsvBucket {
     } else {
       this.unpriced += calls;
     }
+    if (billing === "api") this.apiCalls += calls;
+    else if (billing === "subscription") this.subCalls += calls;
+    else this.otherCalls += calls;
     this.calls += calls;
     this.input += input;
     this.cacheRead += cacheRead;
@@ -140,6 +167,10 @@ function formatRow(section: string, key: string, name: string, billing: string, 
   ].join(",");
 }
 
+function formatNoteRow(key: string, text: string): string {
+  return `${csvText("note")},${csvText(key)},${csvText(text)},,,,,,,,,,,,`;
+}
+
 function sortItems(items: CsvRowItem[]): CsvRowItem[] {
   return [...items].sort(
     (a, b) =>
@@ -151,7 +182,7 @@ function sortItems(items: CsvRowItem[]): CsvRowItem[] {
 }
 
 const CSV_HEADER =
-  "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd";
+  "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd";
 
 /// Generate a complete, untruncated UTF-8 BOM CSV export matching the current usage filter.
 export function usageCsv(
@@ -227,11 +258,35 @@ export function usageCsv(
   const automatedName = t("core-views.usage.automated");
   const unknownPersonName = t("core-views.usage.unknown_person");
 
+  let readableCount = 0;
+  let firstErr: string | null = null;
+  let reading = false;
+  let detailsPreparing = false;
+  let since: number | null = null;
+  const notes: string[] = [];
+
   for (const s of sources) {
-    if (!s.online && heldOffline(s) === undefined) continue;
-    if (s.value === undefined || "err" in s.value) continue;
+    if (!s.online) {
+      const held = heldOffline(s) !== undefined;
+      notes.push(t(held ? "core-views.usage.note.offline_held" : "core-views.usage.note.offline", { name: s.name }));
+      if (!held) continue;
+    }
+    if (s.value === undefined) continue;
+    if ("err" in s.value) {
+      const e = s.value.err;
+      const note = e.status === 404 ? t("core-views.usage.note.outdated", { name: s.name }) : t("core-views.named_error", { name: s.name, error: e.message });
+      if (firstErr === null) firstErr = note;
+      notes.push(note);
+      continue;
+    }
     const value = s.value.ok as J;
-    if (get(value, "detailsPreparing") === true) continue;
+    if (get(value, "detailsPreparing") === true) {
+      detailsPreparing = true;
+      continue;
+    }
+    readableCount++;
+    reading ||= get(value, "reading") === true;
+    if (typeof get(value, "since") === "number") since = since === null ? value.since : Math.min(since, value.since);
     const threads = get(value, "threads") ?? null;
     const stationPeople = get(value, "people") ?? null;
     const stationProfiles = get(value, "profiles") ?? null;
@@ -258,6 +313,10 @@ export function usageCsv(
     };
     const detailSince = get(value, "detailSince");
     const firstDetailDay = typeof detailSince === "number" && Number.isFinite(detailSince) ? localDay(detailSince, offset) : null;
+    if (firstDetailDay !== null && firstDetailDay > first) {
+      const [month, day] = dayLabel(firstDetailDay).split("/");
+      notes.push(t("core-views.usage.note.partial", { name: s.name, month, day }));
+    }
     const text = (r: J, k: string): string | null => (typeof get(r, k) === "string" ? r[k] : null);
 
     for (const row of arr(get(value, "rows"))) {
@@ -313,7 +372,7 @@ export function usageCsv(
       const rowCacheRead = typeof get(row, "cacheRead") === "number" ? (row.cacheRead as number) : 0;
       const rowCacheWrite = typeof get(row, "cacheWrite") === "number" ? (row.cacheWrite as number) : 0;
       const rowOutput = typeof get(row, "output") === "number" ? (row.output as number) : 0;
-      const billing = profileBilling(account, get(stationProfiles, profile));
+      const billing = rowBilling(row, profileBilling(account, get(stationProfiles, profile)));
 
       summary.add(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput, billing);
       dayBucket.add(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput, billing);
@@ -365,6 +424,10 @@ export function usageCsv(
     }
   }
 
+  if (readableCount === 0 && firstErr !== null) {
+    throw new CoreError("unavailable", firstErr);
+  }
+
   const lines: string[] = [CSV_HEADER];
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
   const periodKey = dayOnly ?? `${first}..${today}`;
@@ -388,6 +451,23 @@ export function usageCsv(
   for (const item of sortItems([...chats.values()])) {
     lines.push(formatRow("chats", item.key, item.title, "", item.bucket));
   }
+
+  const finalNotes: string[] = [];
+  if (reading || detailsPreparing) finalNotes.push(t("core-views.usage.note.reading"));
+  for (const n of notes) finalNotes.push(n);
+  if (since !== null && localDay(since, offset) > first) {
+    const [month, day] = dayLabel(localDay(since, offset)).split("/");
+    finalNotes.push(t("core-views.usage.note.since", { month, day }));
+  }
+  if (summary.unpriced > 0) finalNotes.push(t("core-views.usage.note.unpriced", { n: count(summary.unpriced) }));
+  for (let i = 0; i < finalNotes.length; i++) {
+    lines.push(formatNoteRow(`note_${i + 1}`, finalNotes[i]!));
+  }
+  const hasApi = summary.apiCalls > 0 || summary.apiCost > 0;
+  const hasSub = summary.subCalls > 0 || summary.subCost > 0;
+  const hasOther = summary.otherCalls > 0 || summary.otherCost > 0;
+  const { basisText } = costSplitTexts(hasApi, hasSub, hasOther, summary.unpriced);
+  lines.push(formatNoteRow("basis", basisText));
 
   const safeScope = sanitizeCsvScope(scope);
   const filename = dayOnly !== null ? `usage-${safeScope}-${dayOnly}.csv` : `usage-${safeScope}-${days}d-${today}.csv`;

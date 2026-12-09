@@ -414,7 +414,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     match from[i].1 {
       base_codec::Json::Num(num, _) => {
-        if num > 0.0 {
+        if num > 1000000000.0 {
           let key = from[i].0
           if pt_seconds_key(key) {
             let st = match stamps {

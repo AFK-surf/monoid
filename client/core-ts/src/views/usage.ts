@@ -113,20 +113,25 @@ function percent(part: number, whole: number): string {
 
 export type BillingKind = "api" | "subscription" | "other";
 
-/// Classify an account's billing category from `workspaceProfiles` or `stationProfiles` metadata.
-/// Subscription / login accounts are list-price estimates (`subscription`); pay-as-you-go API keys and
-/// non-served API providers are real spend (`api`); local model servers, service accounts, and deleted or
-/// unknown accounts stay in `other` so they are never miscounted as real API spend.
+/// Classify an account's billing category from `workspaceProfiles` or `stationProfiles` metadata,
+/// aligned with `station/src/agents/profiles.ts` `billedPerUse`:
+/// Subscription, OpenCode Go, Kimi Code membership, and login accounts are `subscription`;
+/// pay-as-you-go API keys and non-served API providers are `api`;
+/// local model servers (`served`), `service` accounts, and deleted/unknown accounts stay in `other`.
 export function profileBilling(account: J, stationProfile: J): BillingKind {
   const accAccess = get(get(account, "profile"), "access");
   const stAccess = get(stationProfile, "access");
   const access = isObject(accAccess) ? accAccess : isObject(stAccess) ? stAccess : null;
   if (access !== null && (typeof get(access, "kind") === "string" || get(access, "login") === true)) {
-    const kind = get(access, "kind");
-    if (kind === "subscription" || get(access, "login") === true) return "subscription";
+    const kind = typeof get(access, "kind") === "string" ? (access.kind as string) : "";
+    const prov = typeof get(access, "provider") === "string" ? (access.provider as string) : "";
+    if (kind === "subscription" || kind === "opencode-go" || (kind === "api-provider" && prov === "kimi-code") || get(access, "login") === true) {
+      return "subscription";
+    }
     if (kind === "service") return "other";
-    if (kind === "api-provider" && provider(String(get(access, "provider") ?? ""))?.served === true) return "other";
-    return "api";
+    if (kind === "api-provider" && provider(prov)?.served === true) return "other";
+    if (kind === "anthropic-api" || kind === "env" || kind === "api-provider") return "api";
+    return "other";
   }
   const grp = get(account, "group");
   if (typeof grp === "string" && grp !== "") {
@@ -135,6 +140,53 @@ export function profileBilling(account: J, stationProfile: J): BillingKind {
     return "subscription";
   }
   return "other";
+}
+
+/// Prefer forward-compatible per-row `row.billing` when recorded by the station, falling back to `profileBilling`.
+export function rowBilling(row: J, fallback: BillingKind): BillingKind {
+  const rb = get(row, "billing");
+  if (rb === "api" || rb === "subscription" || rb === "other") return rb;
+  return fallback;
+}
+
+/// Compute honest `tile[0].sub` and `basis` copy across all 6 billing-bucket combinations.
+export function costSplitTexts(hasApi: boolean, hasSub: boolean, hasOther: boolean, unpriced: number): { costSub: string; basisText: string } {
+  const u = unpriced > 0;
+  const n = count(unpriced);
+  if (hasApi && !hasSub && !hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_api_unpriced", { n }) : t("core-views.usage.tile.cost_sub_api"),
+      basisText: t("core-views.usage.basis_api"),
+    };
+  }
+  if (hasApi && hasSub) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_mixed_unpriced", { n }) : t("core-views.usage.tile.cost_sub_mixed"),
+      basisText: t("core-views.usage.basis_mixed"),
+    };
+  }
+  if (hasApi && !hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_api_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_api_other"),
+      basisText: t("core-views.usage.basis_api_other"),
+    };
+  }
+  if (!hasApi && hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_sub_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_sub_other"),
+      basisText: t("core-views.usage.basis_sub_other"),
+    };
+  }
+  if (!hasApi && !hasSub && hasOther) {
+    return {
+      costSub: u ? t("core-views.usage.tile.cost_sub_other_unpriced", { n }) : t("core-views.usage.tile.cost_sub_other"),
+      basisText: t("core-views.usage.basis_other"),
+    };
+  }
+  return {
+    costSub: u ? t("core-views.usage.tile.cost_sub_unpriced", { n }) : t("core-views.usage.tile.cost_sub"),
+    basisText: t("core-views.usage.basis"),
+  };
 }
 
 class Sum {
@@ -563,7 +615,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       // (a day picked: the days' bars all of them, the rest of it alone)
       if (dayOnly !== null && day !== dayOnly) continue;
       total.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
-      const billing = profileBilling(account, get(stationProfiles, profile));
+      const billing = rowBilling(row, profileBilling(account, get(stationProfiles, profile)));
       if (billing === "api") apiSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       else if (billing === "subscription") subSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       else otherSum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
@@ -722,24 +774,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const hasApi = apiSum.calls > 0 || apiSum.cost > 0;
   const hasSub = subSum.calls > 0 || subSum.cost > 0;
   const hasOther = otherSum.calls > 0 || otherSum.cost > 0;
-  const costSub =
-    hasApi && !hasSub && !hasOther
-      ? total.unpriced > 0
-        ? t("core-views.usage.tile.cost_sub_api_unpriced", { n: count(total.unpriced) })
-        : t("core-views.usage.tile.cost_sub_api")
-      : hasApi && (hasSub || hasOther)
-        ? total.unpriced > 0
-          ? t("core-views.usage.tile.cost_sub_mixed_unpriced", { n: count(total.unpriced) })
-          : t("core-views.usage.tile.cost_sub_mixed")
-        : total.unpriced > 0
-          ? t("core-views.usage.tile.cost_sub_unpriced", { n: count(total.unpriced) })
-          : t("core-views.usage.tile.cost_sub");
-  const basisText =
-    hasApi && !hasSub && !hasOther
-      ? t("core-views.usage.basis_api")
-      : hasApi && (hasSub || hasOther)
-        ? t("core-views.usage.basis_mixed")
-        : t("core-views.usage.basis");
+  const { costSub, basisText } = costSplitTexts(hasApi, hasSub, hasOther, total.unpriced);
   const costSplit =
     total.calls > 0
       ? {

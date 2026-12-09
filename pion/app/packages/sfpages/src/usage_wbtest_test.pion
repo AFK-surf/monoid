@@ -446,7 +446,11 @@ test "用量 of a workspace spread over stations, as the core makes it and shape
     // a multi-line subtitle in the breakdown stays whole across the row's width while share and cost sit on the title's line
     t.click(.Radio, label="账号")
     t.run_for(ui::move_most_ms)
-    match (usage_middle_of(t, "team@cue.surf"), usage_middle_of(t, "49%"), usage_middle_of(t, "$755")) {
+    let cost_y = match collections::arr_search_by(t.words(), fn(x) { x.0 == "$755" }) {
+      Some(i) => Some(t.words()[i].2 + t.words()[i].4 / 2.0)
+      None => Option::None
+    }
+    match (usage_middle_of(t, "team@cue.surf"), usage_middle_of(t, "49%"), cost_y) {
       (Some(ty), Some(py), Some(cy)) => { if !((ty - py).abs() < 1.0 && (ty - cy).abs() < 1.0) { panic("assertion failed at usage_wbtest.mbt:470: \{at}: title \{dmath::format_double_shortest(ty)}, share \{dmath::format_double_shortest(py)}, cost \{dmath::format_double_shortest(cy)}") } }
       _ => { panic("abort: fail at usage_wbtest.mbt:471: \{at}: no account title, share or cost") }
     }
@@ -1312,12 +1316,12 @@ test "usage: costSplit pills, profiles billing tags, and top-bar Export CSV butt
     } }
   })
   t.draw()
-  if t.find("真实 API $34") is Option::None { panic("expected 真实 API $34 pill in overview") }
+  if t.find("按量 API $34") is Option::None { panic("expected 按量 API $34 pill in overview") }
   if t.find("订阅估算 $84") is Option::None { panic("expected 订阅估算 $84 pill in overview") }
   usage_pick.rank.set("profiles")
   t.draw()
   if t.find("Anthropic Prod Key") is Option::None { panic("expected API account row in profiles tab") }
-  if t.find("API") is Option::None { panic("expected API billing tag in profiles tab") }
+  if t.find("按量 API") is Option::None { panic("expected 按量 API billing tag in profiles tab") }
   if t.find("订阅估算") is Option::None { panic("expected 订阅估算 billing tag in profiles tab") }
   // Export CSV button in top bar
   let export_lbl = sf::t("web-main.usage.exportCsv")
@@ -1330,4 +1334,38 @@ test "usage: costSplit pills, profiles billing tags, and top-bar Export CSV butt
   t.draw()
   if csv_calls.v != 2 { panic("expected 2nd usage.csv call, got " + csv_calls.v.to_string()) }
   if sfbase::toast_words() != "disk full" { panic("expected error toast 'disk full', got " + sfbase::toast_words()) }
+  // P1-4: Switching to 累计 (summary) hides Export CSV button; switching back to 7 天 restores it
+  t.click(.Radio, label=sf::t("web-main.usage.allTime"))
+  t.draw()
+  let has_export_on_summary = collections::arr_iter(t.semantics()).any(fn(n) { n.role == .Button && n.label == export_lbl })
+  if has_export_on_summary { panic("Export CSV button must hide on 累计 summary tab") }
+  t.click(.Radio, label=sf::t("web-main.usage.days", args=[("n", "7")]))
+  t.draw()
+  let has_export_back = collections::arr_iter(t.semantics()).any(fn(n) { n.role == .Button && n.label == export_lbl })
+  if !has_export_back { panic("Export CSV button must reappear when returning to 7 天") }
+  // P2-1: Export CSV and Share buttons stay strictly inside window bounds across phone, medium, and wide widths
+  for win_w in [390.0, 760.0, 1280.0] {
+    let tw = setting_tester(.Usage, win_w, platform=if win_w < 500.0 { 2 } else { 0 }, h=1400.0, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "usage" {
+          sfbase::Topic::{ value: Some(usage_json), error: Option::None, version: 1 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+    })
+    tw.draw()
+    let share_lbl = sf::t("web-main.stations.shareCard")
+    for lbl in [export_lbl, share_lbl] {
+      match collections::arr_search_by(tw.semantics(), fn(n) { n.role == .Button && n.label == lbl }) {
+        Some(i) => {
+          let (x, y, w, h) = tw.semantics()[i].rect
+          if !(x >= 0.0 && x + w <= win_w + 0.01 && y >= 0.0 && w > 0.0 && h > 0.0) {
+            panic("button " + lbl + " out of bounds at w=" + win_w.to_string())
+          }
+        }
+        None => panic("missing button " + lbl + " at w=" + win_w.to_string())
+      }
+    }
+  }
 }

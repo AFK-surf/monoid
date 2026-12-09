@@ -6,7 +6,7 @@ import "i18n"
 import "protocol"
 
 /// Classify an account's billing category (`"api"` | `"subscription"` | `"other"`),
-/// 1:1 with `client/core-ts/src/views/usage.ts` `profileBilling`.
+/// aligned with `station/src/agents/profiles.ts` `billedPerUse` and `client/core-ts/src/views/usage.ts` `profileBilling`.
 pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile : base_codec::Json) -> String {
   let acc_access = match account {
     Some(acc) => cj_at(cj_at(acc, "profile"), "access")
@@ -22,16 +22,20 @@ pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile
   }
   if cj_is_obj(access) && (cj_string(access, "kind").is_some() || cj_true(access, "login")) {
     let kind = cj_string(access, "kind").unwrap_or("")
-    if kind == "subscription" || cj_true(access, "login") {
+    let prov = cj_string(access, "provider").unwrap_or("")
+    if kind == "subscription" || kind == "opencode-go" || (kind == "api-provider" && prov == "kimi-code") || cj_true(access, "login") {
       return "subscription"
     }
     if kind == "service" {
       return "other"
     }
-    if kind == "api-provider" && fm_served(cj_string(access, "provider").unwrap_or("")) {
+    if kind == "api-provider" && fm_served(prov) {
       return "other"
     }
-    return "api"
+    if kind == "anthropic-api" || kind == "env" || kind == "api-provider" {
+      return "api"
+    }
+    return "other"
   }
   match account {
     Some(acc) => {
@@ -53,12 +57,73 @@ pub fn usage_profile_billing(account : Option[base_codec::Json], station_profile
   "other"
 }
 
+/// Prefer forward-compatible per-row `row.billing` when present, falling back to `usage_profile_billing`.
+pub fn usage_row_billing(row : base_codec::Json, fallback : String) -> String {
+  match cj_string(row, "billing") {
+    Some(rb) if rb == "api" || rb == "subscription" || rb == "other" => rb
+    _ => fallback
+  }
+}
+
 fn uv_cost_split_bucket(s : UsageSum, lang : String) -> base_codec::Json {
   base_codec::json_obj([
     ("cost", pt_num(s.cost)),
     ("costText", base_codec::json_str(uv_sum_cost_text(s, lang))),
     ("calls", pt_num(s.calls)),
   ])
+}
+
+/// Compute `(tile0_sub, basis)` for all 6 billing-bucket combinations,
+/// 1:1 with `client/core-ts/src/views/usage.ts` `costSplitTexts`.
+fn uv_cost_split_pair(has_api : Bool, has_sub : Bool, has_other : Bool, unpriced : Double, lang : String) -> (String, String) {
+  let u = unpriced > 0.0
+  let unpriced_n = usage_count_in(lang, unpriced)
+  if has_api && !has_sub && !has_other {
+    let sub = if u {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api")
+    }
+    return (sub, i18n::tr(lang, "core-views.usage.basis_api"))
+  }
+  if has_api && has_sub {
+    let sub = if u {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed")
+    }
+    return (sub, i18n::tr(lang, "core-views.usage.basis_mixed"))
+  }
+  if has_api && !has_sub && has_other {
+    let sub = if u {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api_other_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_api_other")
+    }
+    return (sub, i18n::tr(lang, "core-views.usage.basis_api_other"))
+  }
+  if !has_api && has_sub && has_other {
+    let sub = if u {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_sub_other_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_sub_other")
+    }
+    return (sub, i18n::tr(lang, "core-views.usage.basis_sub_other"))
+  }
+  if !has_api && !has_sub && has_other {
+    let sub = if u {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_other_unpriced", [("n", unpriced_n)])
+    } else {
+      i18n::tr(lang, "core-views.usage.tile.cost_sub_other")
+    }
+    return (sub, i18n::tr(lang, "core-views.usage.basis_other"))
+  }
+  let sub = if u {
+    i18n::tr(lang, "core-views.usage.tile.cost_sub_unpriced", [("n", unpriced_n)])
+  } else {
+    i18n::tr(lang, "core-views.usage.tile.cost_sub")
+  }
+  (sub, i18n::tr(lang, "core-views.usage.basis"))
 }
 
 /// Compute `(tile0_sub, basis, cost_split_opt)` from the billing sums,
@@ -73,31 +138,7 @@ fn uv_cost_split_texts(
   let has_api = api_sum.calls > 0.0 || api_sum.cost > 0.0
   let has_sub = sub_sum.calls > 0.0 || sub_sum.cost > 0.0
   let has_other = other_sum.calls > 0.0 || other_sum.cost > 0.0
-  let unpriced_n = usage_count_in(lang, total.unpriced)
-  let cost_sub = if has_api && !has_sub && !has_other {
-    if total.unpriced > 0.0 {
-      i18n::tr(lang, "core-views.usage.tile.cost_sub_api_unpriced", [("n", unpriced_n)])
-    } else {
-      i18n::tr(lang, "core-views.usage.tile.cost_sub_api")
-    }
-  } else if has_api && (has_sub || has_other) {
-    if total.unpriced > 0.0 {
-      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed_unpriced", [("n", unpriced_n)])
-    } else {
-      i18n::tr(lang, "core-views.usage.tile.cost_sub_mixed")
-    }
-  } else if total.unpriced > 0.0 {
-    i18n::tr(lang, "core-views.usage.tile.cost_sub_unpriced", [("n", unpriced_n)])
-  } else {
-    i18n::tr(lang, "core-views.usage.tile.cost_sub")
-  }
-  let basis_text = if has_api && !has_sub && !has_other {
-    i18n::tr(lang, "core-views.usage.basis_api")
-  } else if has_api && (has_sub || has_other) {
-    i18n::tr(lang, "core-views.usage.basis_mixed")
-  } else {
-    i18n::tr(lang, "core-views.usage.basis")
-  }
+  let (cost_sub, basis_text) = uv_cost_split_pair(has_api, has_sub, has_other, total.unpriced, lang)
   let split_opt = if total.calls > 0.0 {
     let fields : Array[(String, base_codec::Json)] = [
       ("api", uv_cost_split_bucket(api_sum, lang)),
@@ -113,27 +154,78 @@ fn uv_cost_split_texts(
   (cost_sub, basis_text, split_opt)
 }
 
-/// Sanitize a workspace scope string into a safe filename token (`usage-csv.ts` `sanitizeCsvScope`).
+fn ucsv_decode_utf8(s : String, i : Int) -> (Int, Int) {
+  let n = s.length()
+  let b0 = s[i].to_int()
+  if b0 < 0x80 {
+    return (b0, 1)
+  }
+  if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+    let b1 = s[i + 1].to_int()
+    return (((b0 & 0x1F) << 6) | (b1 & 0x3F), 2)
+  }
+  if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+    let b1 = s[i + 1].to_int()
+    let b2 = s[i + 2].to_int()
+    return (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), 3)
+  }
+  if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+    let b1 = s[i + 1].to_int()
+    let b2 = s[i + 2].to_int()
+    let b3 = s[i + 3].to_int()
+    return (((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F), 4)
+  }
+  (b0, 1)
+}
+
+/// Sanitize a workspace scope string into a safe filename token by Unicode code points
+/// (`usage-csv.ts` `sanitizeCsvScope`).
 pub fn usage_csv_sanitize_scope(ws_scope : String) -> String {
   let sb = StringBuilder::new()
-  for i in 0..<ws_scope.length() {
-    let c = ws_scope[i].to_int()
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+  let len = ws_scope.length()
+  let mut i = 0
+  while i < len {
+    let (cp, step) = ucsv_decode_utf8(ws_scope, i)
+    let ok = (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp == 45 || cp == 95
     if ok {
-      sb.write_string(ws_scope.slice(i, i + 1))
+      sb.write_string(ws_scope.slice(i, i + step))
     } else {
       sb.write_string("_")
     }
+    i += step
   }
   let out = sb.to_string()
   if out == "" { "workspace" } else { out }
 }
 
-/// RFC-4180 CSV text cell escaping with spreadsheet formula injection defense (`usage-csv.ts` `csvText`).
+fn ucsv_is_space(cp : Int) -> Bool {
+  cp == 0x20 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x0B || cp == 0x0C || cp == 0xA0 || cp == 0x3000
+}
+
+fn ucsv_is_formula_lead(cp : Int) -> Bool {
+  cp == 0x3D || cp == 0x2B || cp == 0x2D || cp == 0x40 || cp == 0xFF1D || cp == 0xFF0B || cp == 0xFF0D || cp == 0xFF20
+}
+
+/// RFC-4180 CSV text cell escaping with OWASP spreadsheet formula injection defense (`usage-csv.ts` `csvText`).
 pub fn usage_csv_text(raw : String) -> String {
   let s = if raw.length() > 0 {
-    let c = raw[0].to_int()
-    if c == 61 || c == 43 || c == 45 || c == 64 || c == 9 || c == 13 {
+    let c0 = raw[0].to_int()
+    let mut danger = c0 == 0x09 || c0 == 0x0A || c0 == 0x0D
+    if !danger {
+      let mut i = 0
+      while i < raw.length() {
+        let (cp, step) = ucsv_decode_utf8(raw, i)
+        if ucsv_is_space(cp) {
+          i += step
+        } else {
+          if ucsv_is_formula_lead(cp) {
+            danger = true
+          }
+          break
+        }
+      }
+    }
+    if danger {
       "'" + raw
     } else {
       raw
@@ -171,14 +263,16 @@ fn ucsv_int(n : Double) -> String {
   if r == 0.0 { "0" } else { ch_num_text(r) }
 }
 
-fn ucsv_usd(n : Double) -> String {
+/// Format a USD estimate to 6 decimals with half-away-from-zero integer micro-dollar rounding,
+/// identical to TS `csvUsd`.
+pub fn usage_csv_usd(n : Double) -> String {
   let abs_n = if n < 0.0 { 0.0 - n } else { n }
   if abs_n < 1.0e-12 {
     return "0.000000"
   }
   let neg = n < 0.0
   let v = if neg { 0.0 - n } else { n }
-  let scaled = js_round(v * 1000000.0).to_int64()
+  let scaled = (v * 1000000.0 + 0.5).floor().to_int64()
   let whole = scaled / 1000000L
   let frac = (scaled % 1000000L).to_int()
   let frac_raw = frac.to_string()
@@ -208,6 +302,9 @@ struct CsvBucket {
   mut api_cost : Double
   mut sub_cost : Double
   mut other_cost : Double
+  mut api_calls : Double
+  mut sub_calls : Double
+  mut other_calls : Double
 }
 
 fn ucsv_new_bucket() -> CsvBucket {
@@ -222,6 +319,9 @@ fn ucsv_new_bucket() -> CsvBucket {
     api_cost: 0.0,
     sub_cost: 0.0,
     other_cost: 0.0,
+    api_calls: 0.0,
+    sub_calls: 0.0,
+    other_calls: 0.0,
   }
 }
 
@@ -248,6 +348,13 @@ fn ucsv_add(
     }
     None => b.unpriced += calls
   }
+  if billing == "api" {
+    b.api_calls += calls
+  } else if billing == "subscription" {
+    b.sub_calls += calls
+  } else {
+    b.other_calls += calls
+  }
   b.calls += calls
   b.input += input
   b.cache_read += cache_read
@@ -261,6 +368,14 @@ struct CsvRowItem {
   billing : String
   deleted : Bool
   bucket : CsvBucket
+}
+
+struct CsvSortEntry {
+  item : CsvRowItem
+  deleted_rank : Int
+  total_cost : Double
+  calls : Double
+  title : String
 }
 
 fn ucsv_format_row(section : String, key : String, name : String, billing : String, b : CsvBucket) -> String {
@@ -277,54 +392,93 @@ fn ucsv_format_row(section : String, key : String, name : String, billing : Stri
     ucsv_int(b.cache_write),
     ucsv_int(b.output),
     ucsv_int(tokens),
-    ucsv_usd(b.total_cost),
-    ucsv_usd(b.api_cost),
-    ucsv_usd(b.sub_cost),
-    ucsv_usd(b.other_cost),
+    usage_csv_usd(b.total_cost),
+    usage_csv_usd(b.api_cost),
+    usage_csv_usd(b.sub_cost),
+    usage_csv_usd(b.other_cost),
   ].join(",")
 }
 
+fn ucsv_format_note_row(key : String, text : String) -> String {
+  usage_csv_text("note") + "," + usage_csv_text(key) + "," + usage_csv_text(text) + ",,,,,,,,,,,,"
+}
+
+fn ucsv_cmp_entry(a : CsvSortEntry, b : CsvSortEntry) -> Int {
+  if a.deleted_rank != b.deleted_rank {
+    return a.deleted_rank - b.deleted_rank
+  }
+  if a.total_cost != b.total_cost {
+    return if a.total_cost < b.total_cost { 1 } else { -1 }
+  }
+  if a.calls != b.calls {
+    return if a.calls < b.calls { 1 } else { -1 }
+  }
+  protocol::compare_utf16(a.title, b.title)
+}
+
+fn ucsv_merge_sort(xs : Array[CsvSortEntry]) -> Array[CsvSortEntry] {
+  let n = xs.length()
+  if n <= 1 {
+    return xs
+  }
+  let mid = n / 2
+  let left : Array[CsvSortEntry] = []
+  let right : Array[CsvSortEntry] = []
+  for i in 0..<n {
+    if i < mid { left.push(xs[i]) } else { right.push(xs[i]) }
+  }
+  let l = ucsv_merge_sort(left)
+  let r = ucsv_merge_sort(right)
+  let out : Array[CsvSortEntry] = []
+  let mut i = 0
+  let mut j = 0
+  while i < l.length() && j < r.length() {
+    if ucsv_cmp_entry(r[j], l[i]) < 0 {
+      out.push(r[j])
+      j += 1
+    } else {
+      out.push(l[i])
+      i += 1
+    }
+  }
+  while i < l.length() {
+    out.push(l[i])
+    i += 1
+  }
+  while j < r.length() {
+    out.push(r[j])
+    j += 1
+  }
+  out
+}
+
 fn ucsv_sort_items(m : Map[String, CsvRowItem], order : Array[String]) -> Array[CsvRowItem] {
-  let items : Array[CsvRowItem] = []
+  let entries : Array[CsvSortEntry] = []
   for k in order {
     match m.get(k) {
-      Some(it) => items.push(it)
+      Some(it) => entries.push(CsvSortEntry::{
+        item: it,
+        deleted_rank: if it.deleted { 1 } else { 0 },
+        total_cost: it.bucket.total_cost,
+        calls: it.bucket.calls,
+        title: it.title,
+      })
       None => ()
     }
   }
-  for i in 1..<items.length() {
-    let cur = items[i]
-    let mut j = i - 1
-    while j >= 0 {
-      let prev = items[j]
-      let pd = if prev.deleted { 1 } else { 0 }
-      let cd = if cur.deleted { 1 } else { 0 }
-      let cmp = if pd != cd {
-        pd - cd
-      } else if prev.bucket.total_cost != cur.bucket.total_cost {
-        if prev.bucket.total_cost < cur.bucket.total_cost { 1 } else { -1 }
-      } else if prev.bucket.calls != cur.bucket.calls {
-        if prev.bucket.calls < cur.bucket.calls { 1 } else { -1 }
-      } else {
-        protocol::compare_utf16(prev.title, cur.title)
-      }
-      if cmp > 0 {
-        items[j + 1] = prev
-        j -= 1
-      } else {
-        break
-      }
-    }
-    items[j + 1] = cur
+  let sorted = ucsv_merge_sort(entries)
+  let out : Array[CsvRowItem] = []
+  for e in sorted {
+    out.push(e.item)
   }
-  items
+  out
 }
 
-let UCSV_HEADER : String = "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_cost_usd,api_cost_usd,subscription_est_usd,other_cost_usd"
+let UCSV_HEADER : String = "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd"
 
-/// Generate a complete, untruncated UTF-8 BOM CSV export matching the current usage filter
-/// (`usage-csv.ts` `usageCsv`).
-pub fn usage_csv(
+/// Generate a complete, untruncated UTF-8 BOM CSV export matching the current usage filter,
+/// returning `Err(message)` when no stations are readable and at least one station reported an error.
+pub fn usage_csv_result(
   sources : Array[UsageSource],
   ws_scope : String,
   days_asked : Int,
@@ -335,7 +489,7 @@ pub fn usage_csv(
   pick : UsagePick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false },
   accounts : Array[base_codec::Json] = [],
   lang : String = "zh",
-) -> base_codec::Json {
+) -> Result[base_codec::Json, String] {
   let days = if days_asked < 1 { 1 } else if days_asked > 30 { 30 } else { days_asked }
   let day_list : Array[String] = []
   let mut di = days - 1
@@ -480,16 +634,59 @@ pub fn usage_csv(
   let automated_name = i18n::tr(lang, "core-views.usage.automated")
   let unknown_person = i18n::tr(lang, "core-views.usage.unknown_person")
 
+  let mut readable_count = 0
+  let mut first_err : Option[String] = None
+  let mut reading = false
+  let mut details_preparing = false
+  let mut since : Option[Int64] = None
+  let notes : Array[String] = []
+
   for s in sources {
-    if !s.online && uv_held_offline(s).is_none() {
-      continue
+    if !s.online {
+      let held = uv_held_offline(s).is_some()
+      let offline_note = if held {
+        i18n::tr(lang, "core-views.usage.note.offline_held", [("name", s.name)])
+      } else {
+        i18n::tr(lang, "core-views.usage.note.offline", [("name", s.name)])
+      }
+      notes.push(offline_note)
+      if !held {
+        continue
+      }
     }
     let v_doc = match s.value {
       UsageRead::Said(v) => v
-      _ => continue
+      UsageRead::Refused(status, message) => {
+        let note = if status == 404 {
+          i18n::tr(lang, "core-views.usage.note.outdated", [("name", s.name)])
+        } else {
+          i18n::tr(lang, "core-views.named_error", [("name", s.name), ("error", message)])
+        }
+        if first_err.is_none() {
+          first_err = Some(note)
+        }
+        notes.push(note)
+        continue
+      }
+      UsageRead::Unread => continue
     }
     if cj_true(v_doc, "detailsPreparing") {
+      details_preparing = true
       continue
+    }
+    readable_count += 1
+    if cj_true(v_doc, "reading") {
+      reading = true
+    }
+    match cj_num(v_doc, "since") {
+      Some(sn) => {
+        let sn_i = sn.floor().to_int64()
+        match since {
+          None => since = Some(sn_i)
+          Some(prev) => if sn_i < prev { since = Some(sn_i) }
+        }
+      }
+      None => ()
     }
     let threads = cj_at(v_doc, "threads")
     let station_people = cj_at(v_doc, "people")
@@ -498,6 +695,13 @@ pub fn usage_csv(
     let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
       Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
       None => None
+    }
+    match first_detail_day {
+      Some(fdd) if protocol::compare_utf16(fdd, first) > 0 => {
+        let (mm, dd) = usage_day_month_day(fdd)
+        notes.push(i18n::tr(lang, "core-views.usage.note.partial", [("name", s.name), ("month", mm.to_string()), ("day", dd.to_string())]))
+      }
+      _ => ()
     }
     let people_cache : Map[String, (Bool, String, String)] = Map::new()
     let mut no_reference : Option[(Bool, String, String)] = None
@@ -635,6 +839,7 @@ pub fn usage_csv(
         continue
       }
       let (cost, _, calls, input, cache_read, cache_write, output) = uv_row_values(row)
+      let billing = usage_row_billing(row, billing)
       ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing)
       ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing)
 
@@ -707,6 +912,13 @@ pub fn usage_csv(
     }
   }
 
+  if readable_count == 0 {
+    match first_err {
+      Some(err_msg) => return Err(err_msg)
+      None => ()
+    }
+  }
+
   let lines : Array[String] = [UCSV_HEADER]
   let day_shown : Option[String] = match day_only {
     Some(do_s) => Some(if do_s == today { i18n::tr(lang, "core-views.usage.today") } else { uv_day_label(do_s) })
@@ -739,13 +951,61 @@ pub fn usage_csv(
     lines.push(ucsv_format_row("chats", it.key, it.title, "", it.bucket))
   }
 
+  let final_notes : Array[String] = []
+  if reading || details_preparing {
+    final_notes.push(i18n::tr(lang, "core-views.usage.note.reading"))
+  }
+  for ns in notes {
+    final_notes.push(ns)
+  }
+  match since {
+    Some(sn) => {
+      let sday = usage_local_day(sn, offset_min)
+      if protocol::compare_utf16(sday, first) > 0 {
+        let (mm, dd) = usage_day_month_day(sday)
+        final_notes.push(i18n::tr(lang, "core-views.usage.note.since", [("month", mm.to_string()), ("day", dd.to_string())]))
+      }
+    }
+    None => ()
+  }
+  if summary.unpriced > 0.0 {
+    final_notes.push(i18n::tr(lang, "core-views.usage.note.unpriced", [("n", usage_count_in(lang, summary.unpriced))]))
+  }
+  for i in 0..<final_notes.length() {
+    lines.push(ucsv_format_note_row("note_" + (i + 1).to_string(), final_notes[i]))
+  }
+  let has_api = summary.api_calls > 0.0 || summary.api_cost > 0.0
+  let has_sub = summary.sub_calls > 0.0 || summary.sub_cost > 0.0
+  let has_other = summary.other_calls > 0.0 || summary.other_cost > 0.0
+  let (_, basis_text) = uv_cost_split_pair(has_api, has_sub, has_other, summary.unpriced, lang)
+  lines.push(ucsv_format_note_row("basis", basis_text))
+
   let safe_scope = usage_csv_sanitize_scope(ws_scope)
   let filename = match day_only {
     Some(do_s) => "usage-" + safe_scope + "-" + do_s + ".csv"
     None => "usage-" + safe_scope + "-" + days.to_string() + "d-" + today + ".csv"
   }
-  base_codec::json_obj([
+  Ok(base_codec::json_obj([
     ("filename", base_codec::json_str(filename)),
     ("csv", base_codec::json_str("\u{FEFF}" + lines.join("\r\n") + "\r\n")),
-  ])
+  ]))
+}
+
+/// Convenience wrapper for callers that expect a direct CSV JSON result.
+pub fn usage_csv(
+  sources : Array[UsageSource],
+  ws_scope : String,
+  days_asked : Int,
+  now_ms : Int64,
+  offset_min : Int,
+  me : base_codec::Json,
+  members : Array[base_codec::Json],
+  pick : UsagePick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false },
+  accounts : Array[base_codec::Json] = [],
+  lang : String = "zh",
+) -> base_codec::Json {
+  match usage_csv_result(sources, ws_scope, days_asked, now_ms, offset_min, me, members, pick=pick, accounts=accounts, lang=lang) {
+    Ok(doc) => doc
+    Err(msg) => base_codec::json_obj([("error", base_codec::json_str(msg))])
+  }
 }

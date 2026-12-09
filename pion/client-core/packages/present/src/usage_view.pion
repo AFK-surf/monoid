@@ -817,6 +817,7 @@ pub fn usage_view(
         continue
       }
       uv_sum_add_values(total, cost, calls, input, cache_read, cache_write, output)
+      let billing = usage_row_billing(row, billing)
       let bill_sum = if billing == "api" { api_sum } else if billing == "subscription" { sub_sum } else { other_sum }
       uv_sum_add_values(bill_sum, cost, calls, input, cache_read, cache_write, output)
       let weight = if row_cost > 0.0 { row_cost } else { calls * 1.0e-9 }
