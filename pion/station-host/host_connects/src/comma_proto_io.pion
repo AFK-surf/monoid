@@ -239,10 +239,10 @@ pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : Com
 
 // Non-blocking fire-and-forget RPC: never blocks a connect worker during station shutdown
 // while the sessions actor is already stopping and joining workers.
-pub fn CommaBridge::notify_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Unit {
+pub fn CommaBridge::notify_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Bool {
   let reply : Channel[Result[String, String]] = Channel::new(1)
   let rpc = CommaInboundRpc::{ connect_id: connect_id, kind: move kind, reply: reply }
-  let _ = self.rpc_in.try_send(move rpc)
+  self.rpc_in.try_send(move rpc)
 }
 
 fn json_is_null(j : Option[base_codec::Json]) -> Bool {

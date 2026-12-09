@@ -680,7 +680,9 @@ pub fn run_comma_worker(
           Some(Obj(fs)) => Some(base_codec::json_stringify(base_codec::json_obj(fs)))
           _ => None
         }
-        bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, mcp_json))
+        if !bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, mcp_json)) {
+          io_eprintln(w, "comma: dropped SetConnectMcp(set) connect=" + cfg.id + " (rpc_in full or closed)")
+        }
         // Fail-closed: never send an empty/incomplete task.hello if comma-tasks.json or legacy verification fails.
         let store_path = data + "/comma-tasks.json"
         let mut hello_verify_err : Option[String] = None
@@ -760,8 +762,8 @@ pub fn run_comma_worker(
     }
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
     index_unfollow_all(bridge, eff_ws, follows)
-    if !host_runtime::cancelled(stop) {
-      bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, None))
+    if !bridge.notify_rpc(cfg.id, CommaRpcKind::SetConnectMcp(eff_ws, cfg.comma_server, cfg.comma_token, None)) {
+      io_eprintln(w, "comma: dropped SetConnectMcp(clear) connect=" + cfg.id + " (rpc_in full or closed)")
     }
     hc_ws_close(ws)
     fail_all_pending(pending, posting, "comma websocket disconnected")
