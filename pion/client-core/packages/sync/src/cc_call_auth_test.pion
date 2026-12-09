@@ -40,6 +40,7 @@ test "call auth: each call's target as callAuthTarget resolves it" {
   ca_must(core.call_workspace("chat.tabs.open", ca_json("{\"chat\":\"w9/s1:c-1\",\"tab\":\"c-1\"}")) == Some("w9"), "chat.tabs routes to the slot of its chat's workspace")
   ca_must(core.call_workspace("chat.tabs.close", ca_json("{\"chat\":\"w9/s1:42\",\"tab\":\"jobs\"}")) == Some("w9"), "a thread's tabs too")
   ca_must(core.call_workspace("chat.tabs.clear", ca_json("{\"chat\":\"plain\"}")) == None, "a key naming no workspace: the primary's")
+  ca_must(core.call_workspace("chat.tabs.open", ca_json("{\"chat\":\"new:w9/x\",\"tab\":\"files\"}")) == None, "a new chat's (`new:<ws>`), read of the prefs topic: the primary's")
   ca_must(t("composer.text", "{\"key\":\"new:w4\"}") == "w w4 - -", "a new chat's composer")
   ca_must(t("composer.text", "{\"key\":\"w5/s1:2\"}") == "w w5 - -", "a chat's composer")
   ca_must(t("composer.text", "{\"key\":\"plain\"}") == "w - - -", "a composer of no workspace")

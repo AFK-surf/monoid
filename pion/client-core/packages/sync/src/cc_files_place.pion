@@ -41,7 +41,7 @@ fn DevicePages::new() -> DevicePages {
 }
 
 /// A topic of the device's pages told again.
-fn ClientCore::device_touch(self : ClientCore, name : String) -> Unit {
+pub fn ClientCore::device_touch(self : ClientCore, name : String) -> Unit {
   for t in self.device_pages.touched {
     if t == name {
       return
