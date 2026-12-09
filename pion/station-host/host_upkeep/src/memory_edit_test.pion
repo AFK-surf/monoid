@@ -98,8 +98,12 @@ test "a team skill made, a copy beside it dropped or taken in, and the skill del
   debug_assert(station_sys::unlink(dir + "/host.key"), "unlink")
   debug_assert(station_sys::mkdir_p(dir + "/refs"), "refs")
   debug_assert(write_file_as(dir + "/refs/style.md", "- short\n".to_bytes(), 420).is_ok(), "refs")
-  // Shared from this station: its sharing stopped first (the home workspace's alone).
-  debug_assert(write_file_as(data + "/config.json", "{\"sharedSkills\":{\"deploy-checklist\":{\"id\":\"sh-1\"}}}".to_bytes(), 420).is_ok(), "config")
+  // Shared from this station: its sharing stopped first (the home workspace's alone, "w" from here on), its name in
+  // config.json in another case all the same (one directory on macOS's and Windows' file systems).
+  debug_assert(station_sys::mkdir_p(data + "/mesh"), "mesh")
+  debug_assert(write_file_as(data + "/mesh/cloud.json", "{\"workspace\":\"w\"}".to_bytes(), 384).is_ok(), "cloud")
+  debug_assert(mem.home_ws() == Some("w"), "the home workspace")
+  debug_assert(write_file_as(data + "/config.json", "{\"sharedSkills\":{\"Deploy-Checklist\":{\"id\":\"sh-1\"}}}".to_bytes(), 420).is_ok(), "config")
   debug_assert(mem.shared_skill("deploy-checklist") && !mem.shared_skill("release-notes"), "shared")
   // (in any case: one directory on macOS's and Windows' file systems)
   debug_assert(mem.shared_skill("Deploy-Checklist") && mem.shared_skill("DEPLOY-CHECKLIST"), "shared in any case")
