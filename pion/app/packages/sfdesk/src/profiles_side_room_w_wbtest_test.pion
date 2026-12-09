@@ -249,6 +249,90 @@ test "profiles_side_node aligns quota columns across sibling rows (including mis
 }
 
 ///|
+test "profiles_side_node: a row's trouble after its station's name is a tag on its tone's ground; with no station, words with no ground" {
+  let o = fn(a : Array[(String, codec::Json)]) -> codec::Json { codec::Json::Object(collections::ordered_map_from_array(a)) }
+  let s = fn(x : String) -> codec::Json { codec::Json::String(x) }
+  let st : codec::Json = o([("station", s("st1")), ("name", s("g1")), ("emoji", s("")), ("icon", s("")), ("online", codec::Json::True)])
+  let item = fn(key : String, station : String, name : String, state : String, tone : String) -> codec::Json {
+    o([
+      ("key", s(key)),
+      ("station", s(station)),
+      ("group", s("claude")),
+      ("groupTitle", s("Claude 订阅")),
+      ("title", s(name)),
+      ("usable", codec::Json::True),
+      ("state", o([("text", s(state)), ("tone", s(tone))])),
+      ("profile", o([("id", s(key)), ("name", s(name)), ("runtime", s("claude")), ("planText", s("Max")), ("access", o([("kind", s("subscription"))]))])),
+    ])
+  }
+  let items : Array[codec::Json] = [
+    item("c1", "st1", "ann@example.com", "对此 workspace 停用", "neutral"),
+    item("c2", "st1", "bea@example.com", "需要登录", "amber"),
+    // (its station not among the workspace's: its trouble alone on its line, words with no ground)
+    item("c3", "gone", "cal@example.com", "不可用", "red"),
+  ]
+  for cfg in [(side_own + 8.0, 1.0), (side_stations, 1.0), (side_own + 8.0, 1.3)] {
+    let (laid_w, scale) = cfg
+    sfbase::reset()
+    sf::set_words(sfbase::fill)
+    let src = sfbase::made_source(topic=fn(name, _) {
+      match name {
+        "workspaces" =>
+        Some(codec::Json::Array([o([("loaded", codec::Json::True), ("account", o([("email", s("a@b.c"))])), ("workspaces", codec::Json::Array([o([("id", s("ws-side-tag")), ("name", s("W"))])]))])]))
+        "prefs" => Some(o([("workspace", s("ws-side-tag"))]))
+        "profiles" => Some(o([("items", codec::Json::Array(items)), ("manages", codec::Json::True)]))
+        "stations" => Some(codec::Json::Array([st]))
+        _ => Option::None
+      }
+    })
+    let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=laid_w, h=900.0, platform=0, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
+    t.set_font_scale(scale)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      root.box(fn(b) {
+        b.width(.Is(Some(laid_w)), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail").height(.Is(Some(900.0)), loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail") |> ignore
+        profiles_side_node(b, src, tips, fn() { test_side_at(laid_w, false) })
+      }, loc="src/sfdesk/profiles_side_room_w_wbtest_test.pion:state-tag@stillfail")
+      |> ignore
+    })
+    t.draw()
+    let at = "w=\{dmath::format_double_shortest(laid_w)} scale=\{dmath::format_double_shortest(scale)}"
+    if !(t.audit() == []) { panic("side state tag audit failed at \{at}: " + t.audit().join("; ")) }
+    let p = sf::theme().p
+    // (the ground drawn round `said`'s words, in its tone's colour and no wider than its words and their padding: its
+    // tag, not a row's ground)
+    let tag_of = fn(said : String, ground : Int64) -> (Double, Double, Double, Double) {
+      let (x, y, ww, hh) = match t.rect_of(said) {
+        Some(r) => r
+        Option::None => panic("\{said} not shown at \{at}")
+      }
+      let held = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == ground && r.0 <= x + 0.5 && r.1 <= y + 0.5 && r.0 + r.2 >= x + ww - 0.5 && r.1 + r.3 >= y + hh - 0.5 && r.2 < ww + 16.0 })
+      if held.length() != 1 { panic("\{said} wants one tag on its tone's ground at \{at}, found \{held.length().to_string()}") }
+      (held[0].0, held[0].1, held[0].2, held[0].3)
+    }
+    let off = tag_of("对此 workspace 停用", p.neutral_bg)
+    let login = tag_of("需要登录", p.amber_bg)
+    // (no station before it: its words in its tone's colour, on no ground of their own)
+    let (bx, by, bw, bh) = match t.rect_of("不可用") {
+      Some(r) => r
+      Option::None => panic("不可用 not shown at \{at}")
+    }
+    if collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == p.red_bg && r.0 <= bx + 0.5 && r.1 <= by + 0.5 && r.0 + r.2 >= bx + bw - 0.5 && r.1 + r.3 >= by + bh - 0.5 }) { panic("a trouble with no station before it wants no ground at \{at}") }
+    // (after the station's name on its line, no higher than that name's line, so the row is as tall as it was)
+    let names = collections::arr_filter(t.words(), fn(x) { x.0 == "g1" })
+    if names.length() != 2 { panic("the station's name wanted on two rows at \{at}, found \{names.length().to_string()}") }
+    for tag in [off, login] {
+      let name = collections::arr_filter(names, fn(n) { (n.2 + n.4 / 2.0 - (tag.1 + tag.3 / 2.0)).abs() < tag.3 })
+      if name.length() != 1 { panic("no station's name on the tag's line at \{at}") }
+      if !(tag.0 >= name[0].1 + name[0].3 - 0.5) { panic("the tag begins before the station's name ends at \{at}") }
+      if tag.3 > name[0].4 + 0.5 { panic("a tag \{dmath::format_double_shortest(tag.3)} high beside a name's line \{dmath::format_double_shortest(name[0].4)} high at \{at}") }
+    }
+  }
+}
+
+///|
 test "profiles_side_node: same-digit-width percentage refresh causes 0 sibling column reflow" {
   sfbase::reset()
   sf::set_words(sfbase::fill)
