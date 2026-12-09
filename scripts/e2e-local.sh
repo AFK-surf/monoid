@@ -459,7 +459,9 @@ rigs() {
 move() {
   pion_core_env
   local core=${STILLFAIL_CORE:-ts}
-  local most=${E2E_MOVE_LIMIT:-14400}
+  local most=${E2E_MOVE_LIMIT:-14400} chk
+  # (chk's program found before HOME is the drill's: built and kept under the real HOME's cache, apptool.sh)
+  chk=$("$CHK" path) || return 1
   (export E2E_HOME=$HOME; . $RUN/station-env.sh 2>/dev/null; export HOME=$WORK/move-home; mkdir -p $HOME
    E2E_SF_SRC=$E E2E_ORIGIN=$ORIGIN E2E_PEER_DATA=$WORK/move E2E_WORK=$WORK E2E_STATION=$STATION E2E_PORT=$PORT \
      E2E_RELAY=$RELAY_PORT E2E_MOVE_LIMIT=$most STILLFAIL_CORE=$core E2E_PION_CORE_BIN=${E2E_PION_CORE_BIN:-} \
@@ -467,11 +469,11 @@ move() {
    local pid=$! rc
    # (the drill's end as the system tells it, pion/app's chk logwait --pid; past the run's limit, 2: killed, given
    # 10 s to end on TERM)
-   (rc=0; "$CHK" logwait --pid $pid --deadline $most > /dev/null 2>&1 || rc=$?
+   (rc=0; "$chk" logwait --pid $pid --deadline $most > /dev/null 2>&1 || rc=$?
     [ $rc = 2 ] || exit 0
     echo "FAIL the run: over its limit of $most s (scripts/e2e-local.sh move); the drill's process killed, its last line above"
     kill -TERM $pid
-    "$CHK" logwait --pid $pid --deadline 10 > /dev/null 2>&1 || kill -KILL $pid 2>/dev/null) &
+    "$chk" logwait --pid $pid --deadline 10 > /dev/null 2>&1 || kill -KILL $pid 2>/dev/null) &
    local dog=$!
    wait $pid; rc=$?
    pkill -P $dog 2>/dev/null; kill $dog 2>/dev/null
