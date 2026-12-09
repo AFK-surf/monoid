@@ -2067,6 +2067,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
     // so only in a chat with notes)
     if with_notes {
+      p.lends(intent_note_gutter, true) |> ignore
       p.lends(sf::md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
       let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
       p.padding(.By(fn() { (0.0, 0.0, note_room(), 0.0) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore

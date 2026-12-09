@@ -224,6 +224,7 @@ fn sent_elsewhere_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 /// a link in them held (or right clicked) its menu. No link's card nor a chat's title for a bare link: what was said
 /// elsewhere comes with neither (Elsewhere has no `links`), as the old row had none.
 fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : String, s : () -> sfbase::Elsewhere) -> Unit {
+  let poke_margin = v.lent(intent_note_gutter) is Some(_)
   let surface = fn() {
     match s().place {
       Some(p) => p.surface
@@ -254,7 +255,7 @@ fn sent_elsewhere_body(v : view::View, src : sfbase::Source, here : MessageNodeH
     // under its head line; what is picked of it of its key, its words alone)
     let w = sf::markdown_node(b, fn() { s().text }, size=fn() { body_size }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
+    }, bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if poke_margin || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, on_link=fn(h) { sfbase::open_link(h) }, on_link_hold=Some(fn(href, rect) {
       let to = collections::ordered_map_get_mapkey(sf::md_links_to(signals::untracked(fn() { s().text }), Option::None), href).unwrap_or(sf::no_link_to)
       message_link_held_for(href, rect, to, src=src)
     }), loc="src/sfpages/message_others_node.pion@stillfail")
