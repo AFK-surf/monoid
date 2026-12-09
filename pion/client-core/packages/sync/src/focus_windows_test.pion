@@ -182,7 +182,8 @@ test "focus windows: window is a whole u32 and closed a bool, read before anythi
   }
   ch_must(core.notices.windows.length() == 3 && core.focus_workspaces() == [CH_WS, CH_WS_B, "ws-d"] && fw_said(core, 10) == "", "nothing moved by a refused call: " + nr_shown(core))
   fw_focus(core, 7, "{\"window\":null,\"closed\":null,\"visible\":false}")
-  ch_must(core.focus_workspaces() == [CH_WS_B, "ws-d"], "null: window 0, not closed")
+  // (window 2147483647 shows Maple's chat, of CH_WS, beside the CH_WS_B it says: both in view still)
+  ch_must(core.focus_workspaces() == [CH_WS, CH_WS_B, "ws-d"], "null: window 0, not closed")
 }
 
 test "focus windows: a window that never said it is in view is not, as attend.ts takes it" {
