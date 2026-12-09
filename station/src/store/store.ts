@@ -2496,10 +2496,10 @@ export class Store {
   }
 
   /// Whether session `key` came here from another station (`came_from`), began on one (`began_on`) or was ever put in
-  /// here by a hand-over or move (`imported_sessions`, which nothing clears): a chat moved.
+  /// here by a hand-over or move (`moved_in_sessions`, which nothing clears): a chat moved.
   movedHere(key: string): boolean {
     return this.#one("SELECT 1 AS moved FROM sessions WHERE key = ? AND (COALESCE(came_from, '') <> '' OR COALESCE(began_on, '') <> '')", key) !== undefined
-      || this.#one("SELECT 1 AS moved FROM imported_sessions WHERE session = ?", key) !== undefined;
+      || this.#one("SELECT 1 AS moved FROM moved_in_sessions WHERE session = ?", key) !== undefined;
   }
 
   /// The chats session `parent` of this station opened, each with its station ('' this one) and whether `parent` is told

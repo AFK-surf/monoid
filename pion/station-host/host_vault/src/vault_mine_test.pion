@@ -74,7 +74,7 @@ fn vm_world(tag : String) -> VmWorld {
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)"), "letters")
   vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, state TEXT, PRIMARY KEY (child_station, child))"), "opened_chats")
   vm_ok(db.exec("CREATE INDEX opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station)"), "opened_chats_by_key")
-  vm_ok(db.exec("CREATE TABLE imported_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"), "imported_sessions")
+  vm_ok(db.exec("CREATE TABLE moved_in_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID"), "moved_in_sessions")
   vm_ok(station_store::install_agent_writers(db), "agent_writers")
   vm_ok(ensure_vault_use_index_schema(db), "schema")
   match station_vault::VaultStore::new(db) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
@@ -723,7 +723,7 @@ test "parity(vault-mine): a chat ever put in here by a hand-over, even one back 
   let _ = vm_approved(w)
   vm_open(w, "back-home", "alice@x.com", ["alice@x.com"])
   // (its row says none of where it came from, as a hand-back to where it began writes it)
-  let _ = vm_ok(w.db.run("INSERT INTO imported_sessions(session) VALUES('back-home')", []), "imported")
+  let _ = vm_ok(w.db.run("INSERT INTO moved_in_sessions(session) VALUES('back-home')", []), "imported")
   debug_assert(vm_asked(w, "back-home", "GitHub").reply.starts_with("Asked for"), "put in here: a card")
   vm_close(w)
 }

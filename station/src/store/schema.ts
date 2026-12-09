@@ -659,7 +659,7 @@ CREATE TABLE IF NOT EXISTS handed_over (
 -- never taken out: unlike came_from and began_on, which a chat handed back where it began clears, nothing a hand-over
 -- brings changes it. A chat here is its owner's own for a grant approved for all their chats only where it is not here
 -- (vault/mine.ts).
-CREATE TABLE IF NOT EXISTS imported_sessions (
+CREATE TABLE IF NOT EXISTS moved_in_sessions (
   session TEXT PRIMARY KEY
 ) WITHOUT ROWID;
 -- What a chat being handed here has put in so far (the ctx of replica/handover.ts In), written in the same transaction as

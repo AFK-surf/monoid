@@ -31,7 +31,7 @@ struct MineWalk {
 }
 
 // Whether `session` is a chat its `owner` (an email) alone had a hand in here (mine.ts `ownChat`): a session of this
-// station, neither moved here from another (`came_from`, `began_on`, ever put in here: `imported_sessions`) nor opened at
+// station, neither moved here from another (`came_from`, `began_on`, ever put in here: `moved_in_sessions`) nor opened at
 // another station's asking; started by them (an email, not a platform's name); written in by no other person; opened by,
 // written to by and told of by (a chat it leads or was ever told of, whose turns' ends it hears) no session but one that
 // is the owner's own so too (of this station), or one already on the way here (`path`). Each chat is looked at once, at
@@ -54,7 +54,7 @@ fn own_chat_walk(db : sql_db::Db, session : String, owner : String, path : Array
 }
 
 fn look_at_chat(db : sql_db::Db, session : String, owner : String, path : Array[String], walk : MineWalk) -> Bool {
-  let here = "SELECT 1 AS here FROM sessions s WHERE s.key=?1 AND COALESCE(s.came_from,'')='' AND COALESCE(s.began_on,'')='' AND NOT EXISTS (SELECT 1 FROM imported_sessions i WHERE i.session=s.key)"
+  let here = "SELECT 1 AS here FROM sessions s WHERE s.key=?1 AND COALESCE(s.came_from,'')='' AND COALESCE(s.began_on,'')='' AND NOT EXISTS (SELECT 1 FROM moved_in_sessions i WHERE i.session=s.key)"
   match db.first(here, [text(session)]) {
     Ok(Some(_)) => ()
     _ => return false

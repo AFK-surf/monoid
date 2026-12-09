@@ -1,5 +1,5 @@
 // What makes a chat its owner's own (vault/mine.ts `ownChat`) as a store keeps it: a chat ever put in here by a
-// hand-over or move (imported_sessions, whatever the packet says of where it began), the chats it was ever told of
+// hand-over or move (moved_in_sessions, whatever the packet says of where it began), the chats it was ever told of
 // (store/rows.ts LED_CHILDREN), and a graph of chats writing to one another looked at each once, at most VISITS_MOST.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
