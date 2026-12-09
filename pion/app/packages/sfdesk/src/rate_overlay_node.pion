@@ -157,6 +157,7 @@ fn ro_seg_btn_node(parent : view::View, i : Int, label : () -> String, active : 
   sf::action_box_node(parent, label, fn(_) { on_press() }, selected=active, fn(b) {
     b
     .padding(.Is((left, ro_seg_in, right, ro_seg_in)), loc=ro_loc)
+    .radius(.Is(10.0), loc=ro_loc)
     .shrink(.Is(0.0), loc=ro_loc)
     |> ignore
     b.box(fn(pill) {
