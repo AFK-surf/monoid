@@ -9,6 +9,7 @@ import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
+import { stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
@@ -366,6 +367,13 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
+function handleStillfailNavigate(opens: unknown): void {
+  if (typeof opens !== "string" || opens === "") return;
+  const h = host() as (MbHost & MbHostPush) | undefined;
+  if (!h) return;
+  h.noticeTapped(opens);
+}
+
 // The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
 // that has not answered is not taken for the app's): whether this page shows them itself (any answer: its app runs),
 // and a notice tapped opened here.
@@ -376,11 +384,11 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
     event.ports[0]?.postMessage({ showing: document.visibilityState === "visible" });
     return;
   }
-  const opens = data?.stillfailNavigate;
-  if (typeof opens !== "string") return;
-  const h = host() as (MbHost & MbHostPush) | undefined;
-  if (!h) return;
-  h.noticeTapped(opens);
+  handleStillfailNavigate(data?.stillfailNavigate);
+});
+// Browser extension share-in navigation (apps/extension/background.js openInApp posts to same-window same-origin).
+window.addEventListener("message", (event: MessageEvent) => {
+  handleStillfailNavigate(stillfailWindowNavigateTarget(event, window, location.origin));
 });
 
 /// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back
@@ -437,6 +445,11 @@ let desktopOffer: string | null = null;
 const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): void; said?(name: string): string } } | undefined)!.appCalls;
 (host() as { appCalls?: unknown } | undefined)!.appCalls = {
   ...hostCalls,
+  said(name: string): string {
+    if (name === "stillfail.page.origin") return location.origin;
+    if (name === "stillfail.page.beta") return BETA ? "1" : "";
+    return hostCalls?.said?.(name) ?? "";
+  },
   tell(name: string, arg: string): void {
     if (name === "stillfail.page.place") {
       const place = placeOf(arg);

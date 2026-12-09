@@ -467,16 +467,39 @@ fn share_opened(station : String, session : String, title : String, files : Arra
 /// look on 小屏, the wide panel's on 中屏 and 大屏 (share_look_of).
 fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
   let look = share_look_of(v)
-  // (which workspace's chats it offers: None while that is read; "" signed out)
+  // (which workspace's chats it offers: None while that is read; "" signed out; "\u{0}" signed in with 0 workspaces)
   let scope_ = fn() -> Option[String] {
     if !sfbase::share_over.get() {
-      return collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
+      match sfbase::workspace_in_view(src).0 {
+        Some(w) => return Some(w.id)
+        None => {
+          match src.topic("accounts", collections::ordered_map_new()).get().value {
+            Some(codec::Json::Array(list)) if list.length() == 0 => return Some("")
+            Some(codec::Json::Array(_)) => {
+              let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
+              if answered && all.length() == 0 {
+                return Some("\u{0}")
+              }
+              return Option::None
+            }
+            _ => return Option::None
+          }
+        }
+      }
     }
     match src.topic("accounts", collections::ordered_map_new()).get().value {
       Some(codec::Json::Array(list)) if list.length() == 0 => Some("")
       // (a browser's tab, the extension's window among them: the workspace it shows, its own, never the prefs another tab
       // writes; sfbase's tab_workspace_shown)
-      Some(codec::Json::Array(_)) if sfbase::tab_keeps_workspace() => collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id })
+      Some(codec::Json::Array(_)) if sfbase::tab_keeps_workspace() => {
+        match sfbase::workspace_in_view(src).0 {
+          Some(w) => Some(w.id)
+          None => {
+            let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
+            if answered && all.length() == 0 { Some("\u{0}") } else { Option::None }
+          }
+        }
+      }
       Some(codec::Json::Array(_)) => {
         let (all, answered, _) = sfbase::workspaces_of(src.topic("workspaces", collections::ordered_map_new()).get().value)
         let kept = settings::text(src.topic("prefs", collections::ordered_map_new()).get().value, "workspace")
@@ -490,6 +513,7 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
         match found {
           Some(w) => Some(w.id)
           None if all.length() > 0 && (kept == "" || answered) => Some(all[0].id)
+          None if answered && all.length() == 0 => Some("\u{0}")
           _ => Option::None
         }
       }
@@ -502,12 +526,21 @@ fn share_sheet_node(v : view::View, src : sfbase::Source) -> Unit {
     col.pick(fn() { (share_in.shared.get() is Some(_), scope_()) }, fn(p, said) {
       guard said.0 else { return }
       match said.1 {
-        Some("") => {
+        Some("") | Some("\u{0}") => {
+          let no_ws = said.1 == Some("\u{0}")
           shared_head_node(p, Option::None, look)
-          share_note_node(p, fn() { sh("android-misc.shareIn.signIn") }, look)
+          share_note_node(p, fn() { sh(if no_ws { "android-misc.shareIn.noWorkspace" } else { "android-misc.shareIn.signIn" }) }, look)
           p.box(fn(b) {
             sf::style_node(b, fn() { open_app_box() }, loc="src/sfapp/share.pion@stillfail")
-            sf::presses_node(b, fn() { ui::over_done(open_app=true) })
+            sf::presses_node(b, fn() {
+              release_shared_files(src, share_in.files.untracked())
+              share_in.files.set([])
+              share_in.shared.set(Option::None)
+              share_in.raised.set(false)
+              share_sinking.v = false
+              lower_sheet()
+              ui::over_done(open_app=true)
+            })
             b.says(.Is(Some(view::said(.Link, label=sh("android-misc.shareIn.openApp")))), loc="src/sfapp/share.pion@stillfail") |> ignore
             sf::words_node(b, fn() { sh("android-misc.shareIn.openApp") }, fn() { open_app_words }, loc="src/sfapp/share.pion@stillfail") |> ignore
           }, loc="src/sfapp/share.pion@stillfail")

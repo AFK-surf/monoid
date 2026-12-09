@@ -321,9 +321,19 @@ pub fn service_serve(src : Source, p : ServicePage, req : ui::SiteRequest, reply
       if req.page && mime == "text/html" && !encoded {
         tagging.v = Some(tagging_new())
       }
+      let expanded : Array[(String, String)] = []
+      for h in hs {
+        if utf16::to_lower(h.0) == "set-cookie" {
+          for one in split_cookies(h.1) {
+            expanded.push((h.0, one))
+          }
+        } else {
+          expanded.push(h)
+        }
+      }
       reply.head(status, match tagging.v {
-        Some(_) => collections::arr_filter(hs, fn(h) { utf16::to_lower(h.0) != "content-length" })
-        Option::None => hs
+        Some(_) => collections::arr_filter(expanded, fn(h) { utf16::to_lower(h.0) != "content-length" })
+        Option::None => expanded
       })
     },
     chunk: fn(b) {
@@ -428,7 +438,7 @@ pub fn service_ask(src : Source, p : ServicePage, verb : String, path : String, 
                 service_unanswered(sink, path, 508, svc("android-chat.web.redirects"))
                 return
               }
-              match service_redirect(path, loc) {
+              match service_redirect(path, loc, port?=if p.port > 0 { Some(p.port) } else { Option::None }) {
                 Ok(next) => {
                   let get = status == 303 || ((status == 301 || status == 302) && verb == "POST")
                   service_ask(src, p, if get { "GET" } else { verb }, next, if get {
@@ -648,7 +658,7 @@ fn svc_valid_port(port : String) -> Bool {
   true
 }
 
-pub fn service_redirect(path : String, location : String) -> Result[String, String] {
+pub fn service_redirect(path : String, location : String, port? : Int) -> Result[String, String] {
   let loc = location
   let (base_path, _) = split_query(path)
   let scheme_len = if svc_has_ascii_prefix_ci(loc, "https://") {
@@ -693,18 +703,45 @@ pub fn service_redirect(path : String, location : String) -> Result[String, Stri
     if host.contains("@") {
       return Err(svc("android-chat.web.offsite", args=[("location", location)]))
     }
-    let bare = match utf16::find(host, ":") {
-      Some(i) => {
-        let port = utf16::exact_view(host, start=i + 1)
-        if !svc_valid_port(port) {
-          return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
+    let (bare, loc_port) = if host.starts_with("[") {
+      match utf16::find(host, "]") {
+        Some(close) => {
+          let after = utf16::exact_view(host, start=close + 1)
+          let lp = if after == "" {
+            Option::None
+          } else if after.starts_with(":") {
+            let ps = utf16::exact_view(after, start=1)
+            if !svc_valid_port(ps) {
+              return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
+            }
+            Some(ps)
+          } else {
+            return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
+          }
+          (ascii_lower(utf16::exact_view(host, end=close + 1)), lp)
         }
-        ascii_lower(utf16::exact_view(host, end=i))
+        None => return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
       }
-      None => ascii_lower(host)
+    } else {
+      match utf16::find(host, ":") {
+        Some(i) => {
+          let ps = utf16::exact_view(host, start=i + 1)
+          if !svc_valid_port(ps) {
+            return Err(svc("android-chat.web.badRedirect", args=[("location", location)]))
+          }
+          (ascii_lower(utf16::exact_view(host, end=i)), Some(ps))
+        }
+        None => (ascii_lower(host), Option::None)
+      }
     }
-    if bare != "localhost" && bare != "127.0.0.1" && bare != "preview.stillfail.invalid" && bare != "svc" {
+    let is_loopback = bare == "localhost" || bare == "127.0.0.1" || bare == "[::1]"
+    if !is_loopback && bare != "preview.stillfail.invalid" && bare != "svc" {
       return Err(svc("android-chat.web.offsite", args=[("location", location)]))
+    }
+    match (is_loopback, port, loc_port) {
+      (true, Some(svc_port), Some(lp)) if svc_port > 0 && lp != svc_port.to_string() =>
+      return Err(svc("android-chat.web.offsite", args=[("location", location)]))
+      _ => ()
     }
     let (tp, tq) = split_query(no_fragment(tail))
     return Ok(dots_out(tp) + tq)

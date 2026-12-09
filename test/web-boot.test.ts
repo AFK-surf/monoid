@@ -100,6 +100,34 @@ test("web/src/mbui/core.ts gates Service Worker stillfailShowing on firstFrameDr
   assert.ok(frameGuardIdx > bootAwaitIdx && frameGuardIdx < swListenIdx, "SW listener must stay silent until firstFrameDrawn");
 });
 
+test("web/src/mbui/navigate.ts accepts only same-window same-origin stillfailNavigate and core.ts wires it + page origin", async () => {
+  const { stillfailWindowNavigateTarget } = await import("../web/src/mbui/navigate.ts");
+  const selfWin = {};
+  const otherWin = {};
+  assert.equal(
+    stillfailWindowNavigateTarget({ source: selfWin, origin: "https://app.still.fail", data: { stillfailNavigate: "/o/w1/s1/c2" } }, selfWin, "https://app.still.fail"),
+    "/o/w1/s1/c2",
+  );
+  assert.equal(
+    stillfailWindowNavigateTarget({ source: otherWin, origin: "https://app.still.fail", data: { stillfailNavigate: "/o/w1/s1/c2" } }, selfWin, "https://app.still.fail"),
+    null,
+    "messages from another window must be rejected",
+  );
+  assert.equal(
+    stillfailWindowNavigateTarget({ source: selfWin, origin: "https://evil.example", data: { stillfailNavigate: "/o/w1/s1/c2" } }, selfWin, "https://app.still.fail"),
+    null,
+    "cross-origin messages must be rejected",
+  );
+  assert.equal(
+    stillfailWindowNavigateTarget({ source: selfWin, origin: "https://app.still.fail", data: { stillfailNavigate: "" } }, selfWin, "https://app.still.fail"),
+    null,
+  );
+  assert.ok(CORE_TS.includes('window.addEventListener("message"'), "core.ts must listen on window message for extension share-in");
+  assert.ok(CORE_TS.includes("stillfailWindowNavigateTarget(event, window, location.origin)"), "core.ts must validate via stillfailWindowNavigateTarget");
+  assert.ok(CORE_TS.includes('if (name === "stillfail.page.origin") return location.origin;'), "core.ts must expose stillfail.page.origin");
+  assert.ok(CORE_TS.includes('if (name === "stillfail.page.beta") return BETA ? "1" : "";'), "core.ts must expose stillfail.page.beta");
+});
+
 test("web/src/mbui/boot.ts upgrades slow-load notice and restores mark opacity on terminal bootFailed()", async () => {
   const { bootWaits, bootFailed, bootMarkOut, bootGoesWithFirstFrame } = await import("../web/src/mbui/boot.ts");
   const classes = new Set<string>();

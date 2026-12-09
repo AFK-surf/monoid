@@ -17,6 +17,7 @@ import "view"
 ///|
 /// What the adding has come to: the sheet's as it goes on.
 struct Adding {
+  workspace : signals::Signal[String]
   existing : signals::Signal[Bool]
   tasks : signals::Signal[Bool]
   made : signals::Signal[Option[(String, String, String, String)]]
@@ -36,9 +37,11 @@ struct Adding {
 
 ///|
 /// As before anything was asked.
-fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
+fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool, workspace? : String) -> Unit {
   let tasks = match tasks { Some(v) => v, None => false }
+  let workspace = match workspace { Some(v) => v, None => "" }
 
+  adding.workspace.set(workspace)
   adding.existing.set(existing)
   adding.tasks.set(tasks)
   adding.made.set(Option::None)
@@ -50,7 +53,7 @@ fn adding_reset(known : Array[String], existing : Bool, tasks? : Bool) -> Unit {
   adding.took.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
   adding.order.clear(loc="src/sfapp/settings/station_add.pion@stillfail")
   adding.picked.set("")
-  adding.serial.set(adding.serial.get() + 1)
+  adding.serial.set(adding.serial.untracked() + 1)
 }
 
 ///|
@@ -107,7 +110,7 @@ fn open_add_station(core : Core, here : Here, known : Array[String], existing? :
   let from = match from { Some(x) => x, None => .Unanchored }
 
   let known = ({ let at = []; for e in known { at.push(e) }; for item in collections::arr_map(rigs_listed(core, here), fn(r) { text(Some(r), "id") }) { at.push(item) }; at })
-  adding_reset(known, existing, tasks=tasks)
+  adding_reset(known, existing, tasks=tasks, workspace=here.workspace)
   let manager = manager_of(core, here) == Some(true)
   // (whether this machine can be added here, as the host says it as the panel opens: what the panel shows, on its way
   // out too, as sfpages' 本机 Station reads the host as it is asked)
@@ -274,17 +277,17 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 /// station's steps have them; under it all a station of another workspace offered, while there is one, in 添加
 /// station's panel. Each time the page is made with no station, a new start (but while that panel is up).
 pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Unit {
-  if !sf::presenting() && signals::untracked(fn() { adding.known.get() }).length() > 0 {
-    adding_reset([], false)
+  if !signals::untracked(sf::presenting) && (adding.workspace.untracked() != here.workspace || adding.known.untracked().length() > 0) {
+    adding_reset([], false, workspace=here.workspace)
   }
-  let here_addable = local_station_addable_in(here.workspace, [])
+  let here_addable = signals::untracked(fn() { local_station_addable_in(here.workspace, []) })
   let now = adding_now(core, here)
   v.box(fn(col) {
     sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     if here_addable {
       col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     }
-    add_station_steps_node(col, core, here, label=tr("android-settings.station.firstName"), placeholder=tr("android-settings.station.firstPlaceholder"))
+    add_station_steps_node(col, core, here, label=signals::untracked(fn() { tr("android-settings.station.firstName") }), placeholder=signals::untracked(fn() { tr("android-settings.station.firstPlaceholder") }))
     col.show(fn() { add_step(core, here) == 0 }, fn(r) {
       sf::style_node(r, fn() { first_make_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
       make_command_node(r, core, here)
@@ -530,6 +533,8 @@ fn add_making(core : Core, here : Here, tasks : Bool) -> Bool {
 /// The command made from `name` (生成命令): `rig.add` for one that only runs tasks, else `workspace.enroll`; why not, said
 /// under the name.
 fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -> Unit {
+  adding.workspace.set(here.workspace)
+  let gen = adding.serial.untracked()
   adding.error.set("")
   adding.own_step.set(false)
   adding.here_error.set("")
@@ -537,6 +542,9 @@ fn make_station_command(core : Core, here : Here, tasks : Bool, name : String) -
     if tasks { "rig.add" } else { "workspace.enroll" },
     if tasks { obj([("workspace", str(here.workspace)), ("name", str(name))]) } else { obj([("workspace", str(here.workspace)), ("name", str(name)), ("account", str(here.sub))]) },
     fn(r) {
+      if adding.serial.untracked() != gen || adding.workspace.untracked() != here.workspace {
+        return
+      }
       match r {
         Ok(v) => adding.made.set(Some((text(Some(v), "install"), text(Some(v), "installWindows"), text(Some(v), "installDocker"), text(Some(v), "token"))))
         Err(e) => {

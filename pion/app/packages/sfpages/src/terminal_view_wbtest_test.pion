@@ -108,3 +108,89 @@ test "terminal URL detection recognizes [::1]:PORT and uses CJK display column w
   if !(find_url_in_line(line, 24) == Some("http://b.test")) { panic("col 24 inside second URL after CJK prefix (scalar offset would mis-hit first URL)") }
   if !(find_url_in_line("访问 [::1]:3000 或 http://b.test", 6) == Some("http://[::1]:3000")) { panic("col 6 inside [::1]:3000 after CJK prefix") }
 }
+
+///|
+test "P2-12: non-macOS Ctrl+Shift+- (Ctrl+_) is not hijacked by terminal zoom while Ctrl+- still zooms out" {
+  // platform=3 (Windows/Linux: non-macOS, ui::keys_system() != 0/1)
+  ui::Tester::new(fn(_) { () }, w=1000.0, h=700.0, platform=3, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  let down = fn(key : String, code : String, mods : Int) -> ui::KeyIn { .Key(true, key, code, mods) }
+  if terminal_zoom_key(down("_", "Minus", ui::key_in_ctrl | ui::key_in_shift)) != Option::None {
+    panic("Ctrl+Shift+- (Ctrl+_) must not trigger zoom out on non-macOS")
+  }
+  if terminal_zoom_key(down("-", "Minus", ui::key_in_ctrl | ui::key_in_shift)) != Option::None {
+    panic("Ctrl+Shift+Minus must not trigger zoom out on non-macOS")
+  }
+  if terminal_zoom_key(down("-", "Minus", ui::key_in_ctrl)) != Some(-10) {
+    panic("plain Ctrl+- must still zoom out on non-macOS")
+  }
+  if terminal_zoom_key(down("+", "Equal", ui::key_in_ctrl | ui::key_in_shift)) != Some(10) {
+    panic("Ctrl+Shift+= (+) must still zoom in on non-macOS")
+  }
+}
+
+///|
+test "P1-15 + P2-12: concurrent new terminals have distinct session keys and takeover clears kept_size for resize" {
+  sf::presenters_reset()
+  sfbase::reset()
+  terminal_sessions.clear()
+  let streams : Array[(String, codec::Json, (codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let calls : Array[(String, codec::Json)] = []
+  let base = sfbase::made_source()
+  let src = sfbase::Source::{
+    ..base,
+    call: fn(name, params, done) {
+      calls.push((name, params))
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    },
+    stream: fn(name, params, _bytes, on_val, done) {
+      streams.push((name, params, on_val, done))
+      streams.length()
+    },
+  }
+  let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+    root.box(fn(a) {
+      a.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(a, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "new", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+    root.box(fn(b) {
+      b.width(.Is(Some(500.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail").height(.Is(Some(400.0)), loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+      terminal_pane_node(b, src, sfbase::TerminalAt::{ station: "ws1/st1", terminal: "new", watch: false, cwd: "" }, back=fn() { "" }, on_back=fn() { }, top=fn() { 0.0 }, in_tab=true)
+    }, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail") |> ignore
+  }, w=1000.0, h=800.0, platform=4, loc="src/sfpages/terminal_view_wbtest_test.pion@stillfail")
+  t.frame()
+  if terminal_sessions.length() != 2 {
+    panic("expected 2 distinct terminal_sessions for two concurrent new terminals, got " + terminal_sessions.length().to_string())
+  }
+  if streams.length() < 2 {
+    panic("expected 2 terminal.view streams, got " + streams.length().to_string())
+  }
+  // Simulate first stream opening in read-only (types=false) mode with remote size 40x12, then taking control (types=true):
+  let on_val = streams[0].2
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("terminal", codec::Json::String("term-a")),
+    ("state", codec::Json::Object(collections::ordered_map_from_array([
+      ("cols", codec::Json::Number(40.0, Option::None)),
+      ("rows", codec::Json::Number(12.0, Option::None)),
+      ("may", codec::Json::True),
+      ("types", codec::Json::False),
+    ]))),
+  ])), Option::None)
+  t.frame()
+  // Now take control: kept_size was cleared on remote resize, so a terminal.resize call must be sent with our local size!
+  let resizes_before = collections::arr_filter(calls, fn(c) { c.0 == "terminal.resize" }).length()
+  on_val(codec::Json::Object(collections::ordered_map_from_array([
+    ("terminal", codec::Json::String("term-a")),
+    ("state", codec::Json::Object(collections::ordered_map_from_array([
+      ("cols", codec::Json::Number(40.0, Option::None)),
+      ("rows", codec::Json::Number(12.0, Option::None)),
+      ("may", codec::Json::True),
+      ("types", codec::Json::True),
+    ]))),
+  ])), Option::None)
+  t.frame()
+  let resizes_after = collections::arr_filter(calls, fn(c) { c.0 == "terminal.resize" }).length()
+  if resizes_after <= resizes_before {
+    panic("expected terminal.resize after taking control following remote resize")
+  }
+  terminal_sessions.clear()
+}

@@ -403,7 +403,7 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     }
     FindLine::Item(it) => {
       close()
-      sfbase::open_found(it)
+      sfbase::open_found(it, src?=finder_src.v)
     }
     FindLine::Head(_) | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => ()
   }

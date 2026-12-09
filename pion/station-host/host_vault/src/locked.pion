@@ -240,6 +240,14 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         }
         _ => ("", "")
       }
+      let outcome_fields : Array[(String, base_codec::Json)] = [("status", text("granted"))]
+      let g_scope = field(g, "scope")
+      if g_scope != "" { outcome_fields.push(("scope", text(g_scope))) }
+      match base_codec::json_get(g, "timeout") {
+        Some(Obj(tfs)) => outcome_fields.push(("timeout", base_codec::json_obj(tfs)))
+        _ => ()
+      }
+      let outcome = base_codec::json_obj(outcome_fields)
       let cws = match base_codec::json_get(r, "cross") {
         Some(Obj(fs)) => field(base_codec::json_obj(fs), "workspace")
         _ => ""
@@ -261,9 +269,11 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
         let item = cross_item(tx, ws, field(r, "session"), v, field(r, "item"), cws, req_owner)?
         let checked = verify_grant(g, r, box, item, now)?
         match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-          Ok(1) => Ok((checked, owner_members, cws, req_owner, r_on_id, r_on_name))
-          _ => Err(Storage)
+          Ok(1) => ()
+          _ => return Err(Storage)
         }
+        enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, id, checked.session, outcome)?
+        Ok((checked, owner_members, cws, req_owner, r_on_id, r_on_name))
       } else {
         if g_src != "" { return Err(Refused(409, "grant does not match the request")) }
         let (item, members) = locked_item(tx, ws, v, field(r, "item"))?
@@ -275,9 +285,11 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
           consume_browser_renewal(tx,ws,field(g,"item"),r,checked.secret.value().unwrap_or(""))?
         }
         match write_request(tx, "UPDATE vault_requests SET status='granted',body=json_set(body,'$.status','granted') WHERE ws=? AND id=? AND status='pending'", [text(ws), text(id)]) {
-          Ok(1) => Ok((checked, members, "", "", r_on_id, r_on_name))
-          _ => Err(Storage)
+          Ok(1) => ()
+          _ => return Err(Storage)
         }
+        enqueue_vault_outcome_in_tx(tx, now * 1000L, ws, id, checked.session, outcome)?
+        Ok((checked, members, "", "", r_on_id, r_on_name))
       }
     }, storage)?
     let sign_key = field(base_codec::json_get(g,"sig").unwrap_or(base_codec::json_null()),"key")

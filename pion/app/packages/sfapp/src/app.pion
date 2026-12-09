@@ -163,6 +163,14 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     open: fn(p) { open_where(src, wide, p) },
     open_over: fn(p) { open_over_where(src, wide, p) },
     detail: fn(s, r, tab) { detail_where(s, wide, r, tab) },
+    open_job: fn(s, r, job_id) {
+      if wide {
+        sfdesk::pick_job(job_id)
+        sfdesk::side_tab_open(s, r, "jobs")
+      } else {
+        detail_where(s, false, r, "jobs")
+      }
+    },
     beside: fn(tab, full) { beside_where(src, wide, tab, full) },
     beside_for: fn(tab, was) {
       match sfbase::app.nav.top() {
@@ -779,6 +787,17 @@ fn workspace_window_said(root : view::View, src : sfbase::Source, wid : Int) -> 
     let (name, chat) = said
     guard name != "" else { return }
     ui::set_window_title_of(wid, if chat == "" { name } else { chat + " — " + name })
+  })
+  root.reacts(fn() {
+    let ws = match sfbase::workspace_in_view(src).0 {
+      Some(w) => w.id
+      None => sfbase::window_workspace_pin()
+    }
+    (ui::window_visible_of(wid), ui::window_focused_of(wid), ws)
+  }, fn(a) {
+    if a.2 != "" {
+      sfbase::attend_window(src, wid, a.2)
+    }
   })
   root.reacts(fn() {
     let pin = sfbase::window_workspace_pin()

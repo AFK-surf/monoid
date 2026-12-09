@@ -164,8 +164,11 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
           p.show(fn() { reg_id() != "" }, fn(b) {
             // (asked again of the Hub a few seconds after each answer while the scan still waits, so the person need
             // not press 检查扫码结果; Feishu tells the Hub nothing by itself. The button stays for at once. Only the
-            // latest answer's ask goes out (`poll_gen`), quietly: the dialog's buttons are not held for it)
-            b.reacts(fn() { registration.get() }, fn(r) {
+            // latest answer's ask goes out (`poll_gen`), quietly: the dialog's buttons are not held for it; `poll_tick`
+            // re-arms the timer even when the Hub returns the same waiting payload or hits a transient error)
+            let poll_tick : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
+            b.reacts(fn() { (registration.get(), poll_tick.get()) }, fn(pair) {
+              let r = pair.0
               poll_gen.set(poll_gen.untracked() + 1)
               if r is Some(_) && hub_scan_waits(settings::text(r, "state")) && settings::text(r, "error") == "" {
                 let at = settings::text(r, "id")
@@ -178,9 +181,17 @@ fn hub_new_dialog(core : settings::Core, here : settings::Here) -> Unit {
                       ("params", settings::obj([("id", settings::str(at))])),
                     ]), fn(res) {
                       polling.set(false)
+                      if reg_id() != at || poll_gen.untracked() != gen {
+                        return
+                      }
                       match res {
-                        Ok(result) => if reg_id() == at && poll_gen.untracked() == gen { registration.set(Some(result)) }
-                        Err(_) => ()
+                        Ok(result) => {
+                          registration.set(Some(result))
+                          if hub_scan_waits(settings::text(Some(result), "state")) && settings::text(Some(result), "error") == "" {
+                            poll_tick.set(poll_tick.untracked() + 1)
+                          }
+                        }
+                        Err(_) => poll_tick.set(poll_tick.untracked() + 1)
                       }
                     })
                   }

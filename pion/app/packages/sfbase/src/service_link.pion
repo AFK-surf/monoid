@@ -35,7 +35,7 @@ import "utf16"
 /// `fetches` whether the top page's fetch() comes here on its port (not where the host keeps the cookies: the app has
 /// none of them to send along).
 pub fn page_script_served(fetches : Bool) -> String {
-  "self.__stillfailLang = \"zh\";\n" +
+  "self.__stillfailLang = " + codec::Json::String(sf::language()).stringify() + ";\n" +
   (if fetches { "window.__mbuiFetch = true;\n" } else { "" }) +
   page_bridge_js +
   "\n" +

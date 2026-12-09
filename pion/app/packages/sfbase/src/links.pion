@@ -1,4 +1,5 @@
 import "codec"
+import "hostapi"
 import "sf"
 import "signals"
 import "ui"
@@ -8,10 +9,14 @@ import "utf16"
 // menu, a chat's sheet, an agent's history.
 
 ///|
-/// The cloud's address, for API calls (the app's MBUI_CLOUD, else still.fail's own).
+/// The cloud's address, for API calls (the app's MBUI_CLOUD, else the web page's origin, else still.fail's own).
 pub fn cloud_origin() -> String {
   match ui::env("MBUI_CLOUD") {
-    "" => "https://app.still.fail"
+    "" =>
+    match hostapi::app_said("stillfail.page.origin") {
+      "" => "https://app.still.fail"
+      o => o
+    }
     o => o
   }
 }
@@ -23,11 +28,12 @@ pub fn set_test_channel(said : Option[Bool]) -> Unit {
 }
 
 ///|
-/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`.
+/// Whether this client is running on the test/beta channel: core's `prefs.testChannel` once loaded, else `MBUI_BETA=1`
+/// or the web host's `stillfail.page.beta`.
 pub fn is_test_channel() -> Bool {
   match test_channel_told.v {
     Some(b) => b
-    Option::None => ui::env("MBUI_BETA") == "1"
+    Option::None => ui::env("MBUI_BETA") == "1" || hostapi::app_said("stillfail.page.beta") == "1"
   }
 }
 

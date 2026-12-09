@@ -223,14 +223,14 @@ pub fn station_places_read(src : sfbase::Source, s : sfbase::DvStation) -> Optio
     station_places_asked.set(s.station, true)
     signals::untracked(fn() {
       (src.call)("drive.folders", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("path", codec::Json::Null)])), fn(r) {
-        station_places_got.put(s.station, match r {
+        match r {
           Ok(v) =>
-          collections::arr_map(settings::items(Some(v), "places"), fn(p) {
+          station_places_got.put(s.station, collections::arr_map(settings::items(Some(v), "places"), fn(p) {
             let p = Some(p)
             (settings::text(p, "name"), settings::text(p, "path"), settings::flag(p, "disk"))
-          })
-          Err(_) => []
-        })
+          }))
+          Err(_) => station_places_asked.remove(s.station)
+        }
       })
     })
   }

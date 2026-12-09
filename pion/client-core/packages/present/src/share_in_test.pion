@@ -46,3 +46,9 @@ test "shareIn recognizes the canonical site and composes message text" {
     panic("shared message")
   }
 }
+
+test "shareIn stops before CJK and full-width punctuation and preserves trailing words" {
+  share_split_is("资料在 https://example.org/guide。明天讨论", None, Some(("https://example.org/guide", None, Some("example.org"))), "资料在 。明天讨论")
+  share_split_is("看这个（https://example.org/doc），再回复", Some("文档"), Some(("https://example.org/doc", Some("文档"), Some("example.org"))), "看这个（），再回复")
+  share_split_is("参考「https://example.org/spec」和《说明》", None, Some(("https://example.org/spec", None, Some("example.org"))), "参考「」和《说明》")
+}
