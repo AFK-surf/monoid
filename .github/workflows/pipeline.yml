@@ -1954,6 +1954,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
+      # (chk's logwait, which scripts/e2e-local.sh waits with)
+      - uses: ./.github/actions/apptools
+        with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: side (${{ matrix.part }})
