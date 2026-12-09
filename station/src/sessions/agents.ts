@@ -77,7 +77,7 @@ import { versionTools } from "../tools/version.ts";
 import { waysOf } from "../mesh/ways.ts";
 import { type Accounts, checkConfig, type LoginLost, makeAccounts } from "../accounts/index.ts";
 import { Sharing } from "../share/index.ts";
-import { MemorySync } from "../share/memory.ts";
+import { MemorySync, sharesSkill } from "../share/memory.ts";
 import { ChatShares } from "../xshare/index.ts";
 import { ChatShareIndexBuilder } from "../xshare/index-builder.ts";
 import { overview, type OverviewRound } from "../api/overview.ts";
@@ -895,6 +895,7 @@ export const AgentsLive = (control: Control) =>
         data, cloud,
         ask: (station, workspace, request) => remote.ask(station, { workspace, ...request }),
         agentHome: () => settings().agentHome,
+        sharedSkill: (name) => sharesSkill(config.raw()?.sharedSkills, name),
         onProjectsChanged: (ws) => {
           events.projectsChanged(ws);
           hub.invalidateProjectsCache(ws);

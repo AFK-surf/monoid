@@ -332,9 +332,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       sfpages::archive_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.Memories) =>
-    made("memories", fn(p, core, here, _stint, told, _acts) {
+    made("memories", fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::memories_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width)
+      sfpages::memories_node(p, core, here, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, bar_actions=acts)
     })
     .Setting(.McpServers) =>
     made("mcp", fn(p, core, here, _stint, told, _acts) {
@@ -434,9 +434,9 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
     // (by its station: another station's another page, not this one become it)
     // (by its station: another station's another page, not this one become it)
     .Setting(.Memory(address)) =>
-    made("memory/" + address, fn(p, core, here, _stint, told, _acts) {
+    made("memory/" + address, fn(p, core, here, _stint, told, acts) {
       context_node(p)
-      sfpages::memory_node(p, core, here, address, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips)
+      sfpages::memory_node(p, core, here, address, on_back=core.pop, frame=fn() { tape_made_frame }, said=told, width=width, tips=tips, bar_actions=acts)
     })
     .Setting(.Shortcuts) =>
     made("shortcuts", fn(p, core, _here, stint, told, _acts) {

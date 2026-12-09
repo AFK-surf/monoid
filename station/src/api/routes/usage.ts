@@ -37,7 +37,22 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
+
+/// A page's write of the memory (share/memory.ts `edit`, `create`, `remove`) answered: a Refused with its code only for
+/// this route's own (MEMORY_KEYS), the rest, as `input`'s, text alone.
+async function memoryWrite(r: Request, tools: Tools, write: (memory: NonNullable<NonNullable<Tools["agents"]>["memory"]>, ws: string | null) => Promise<object>): Promise<Answer> {
+  const memory = tools.agents?.memory;
+  if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
+  if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+  try {
+    const done = await write(memory, r.viewer.home === false ? (r.viewer.workspace as string) : null);
+    return json(200, JSON.stringify({ ok: true, ...done }));
+  } catch (e) {
+    if (e instanceof Refused) return MEMORY_KEYS.has(e.errorCode?.key ?? "") ? refusedAnswer(e) : error(e.status, e.message);
+    throw e;
+  }
+}
 
 export const routes = (tools: Tools): Route[] => {
   const { read, host } = tools;
@@ -64,25 +79,34 @@ export const routes = (tools: Tools): Route[] => {
         return read(r, "memory", { workspace: r.viewer.workspace });
       },
     },
-    // A file of it as a person wrote it from the page (share/memory.ts `edit`): `{path, text, baseHash?}`. Read-only
-    // members are refused before it (admin.ts `readOnlyMay`).
+    // A file of it as a person wrote it from the page (share/memory.ts `edit`): `{path, text, baseHash?,
+    // resolveConflict?}`. Read-only members are refused before it (admin.ts `readOnlyMay`), as before the two below.
     {
       method: "PUT",
       pattern: /^\/memory$/,
-      handle: async (r: Request): Promise<Answer> => {
-        const memory = tools.agents?.memory;
-        if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
-        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
-        // (a Refused answers with its code only for the four of this route's own, share/memory.ts `edit`; the rest, as `input`'s, text alone)
-        try {
-          const { path, text, baseHash } = input(r);
-          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash);
-          return json(200, JSON.stringify({ ok: true, ...done }));
-        } catch (e) {
-          if (e instanceof Refused) return MEMORY_KEYS.has(e.errorCode?.key ?? "") ? refusedAnswer(e) : error(e.status, e.message);
-          throw e;
-        }
-      },
+      handle: (r: Request): Promise<Answer> => memoryWrite(r, tools, (memory, ws) => {
+        const { path, text, baseHash, resolveConflict } = input(r);
+        return memory.edit(ws, path, text, baseHash, resolveConflict);
+      }),
+    },
+    // A team skill a person made from the page (share/memory.ts `create`): `{name, text}`, its SKILL.md.
+    {
+      method: "POST",
+      pattern: /^\/memory$/,
+      handle: (r: Request): Promise<Answer> => memoryWrite(r, tools, (memory, ws) => {
+        const { name, text } = input(r);
+        return memory.create(ws, name, text);
+      }),
+    },
+    // A team skill, or a copy kept beside one, a person deleted from the page (share/memory.ts `remove`): `?path=`
+    // (`skills/<name>` or `skills/<name>/SKILL.conflict-<station>.md`), `&baseHash=` the copy's version read.
+    {
+      method: "DELETE",
+      pattern: /^\/memory$/,
+      handle: (r: Request): Promise<Answer> => memoryWrite(r, tools, async (memory, ws) => {
+        await memory.remove(ws, param(r, "path") ?? null, param(r, "baseHash") ?? null);
+        return {};
+      }),
     },
     // The machine's state, at most ten seconds old.
     {
