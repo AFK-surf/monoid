@@ -371,8 +371,8 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
     step "pq-vault guard test" node --test test/pq-vault-guard.test.ts
   fi
-  if touches '^shared/(pq-sig|lock)\.ts$|^cloud/src/(env|grants|relay-worker)\.ts$|^station/src/(mesh/credential|secret-run/seal)\.ts$|^client/core-ts/src/(host-of|hosts/bridge|vault/(verified|lock-check|crypto))\.ts$|^rules/src/(lock|vault)/|^pion/rules/packages/(lock|vault)/|^pion/client-core/packages/vault/|^pion/station-main/packages/(station_vault|station_rules_bridge)/|^pion/station-host/host_(mesh|main)/|^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
-    step "pq-identity: ML-DSA-87 credentials, relay tokens, lock, and vault wiring" node scripts/pq-identity-guard.ts
+  if touches '^shared/(pq-sig|lock)\.ts$|^cloud/src/(api|env|grants|index|lock|personal-lock)\.ts$|^station/src/(mesh/credential|secret-run/seal)\.ts$|^client/core-ts/src/(host-of|hosts/bridge|personal-lock|vault/(verified|lock-check|crypto))\.ts$|^rules/src/(lock|vault)/|^pion/rules/packages/(lock|vault)/|^pion/client-core/packages/vault/|^pion/station-main/packages/(station_vault|station_rules_bridge)/|^pion/station-host/host_(mesh|main)/|^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
+    step "pq-identity: ML-DSA-87 credentials, lock, and vault wiring" node scripts/pq-identity-guard.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
     step "pq-identity guard test" node --test test/pq-identity-guard.test.ts
