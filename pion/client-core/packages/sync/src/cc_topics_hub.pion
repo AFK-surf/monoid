@@ -48,6 +48,7 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
         None => ()
       }
       held.hub_samplers.remove(ws)
+      held.hub_paused.remove(ws)
       held.hub_values.remove(ws)
       held.hub_last.remove(ws)
       held.hub_samples.remove(ws)
@@ -80,9 +81,33 @@ fn ClientCore::hub_sample_later(self : ClientCore, ws : String, turn : Int64) ->
     if self.hub_connects.hub_samplers.get(ws) != Some(turn) {
       return
     }
+    // (sampled while a page is shown: hidden, it waits for one shown again, `hub_shown_again`, and no figure of the
+    // time between is made)
+    if !self.attend_shown() {
+      self.hub_connects.hub_paused.set(ws, turn)
+      return
+    }
     self.hub_sample(ws)
     self.hub_sample_later(ws, turn)
   }, true, "hub:" + ws)
+}
+
+/// A page shown again (`client.focus`): each Hub row that waited for it sampled at once and every `NET_EVERY_MS` after,
+/// as `hub-shown.ts`'s sampler goes on past `untilShown`.
+pub fn ClientCore::hub_shown_again(self : ClientCore) -> Unit {
+  let held = self.hub_connects
+  for ws in held.hub_paused.keys() {
+    match held.hub_paused.get(ws) {
+      Some(turn) => {
+        held.hub_paused.remove(ws)
+        if held.hub_samplers.get(ws) == Some(turn) {
+          self.hub_sample(ws)
+          self.hub_sample_later(ws, turn)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 fn hub_flag(v : base_codec::Json, k : String) -> Bool {

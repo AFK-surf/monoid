@@ -16,6 +16,8 @@ struct HubConnectState {
   hub_values : Map[String, base_codec::Json]
   hub_last : Map[String, (Int64, base_codec::Json)]
   hub_samples : Map[String, Array[base_codec::Json]]
+  // (the samplers waiting for a page to be shown again, by workspace: their turn, `hub-shown.ts` `untilShown`)
+  hub_paused : Map[String, Int64]
 }
 
 struct HubConnectSnapshot {
@@ -27,6 +29,7 @@ fn HubConnectState::new() -> HubConnectState {
   HubConnectState::{
     pool: None, refresh: fn() {}, snapshots: Map::new(), reading: Map::new(), moving: Map::new(),
     hub_samplers: Map::new(), hub_turn: 0L, hub_values: Map::new(), hub_last: Map::new(), hub_samples: Map::new(),
+    hub_paused: Map::new(),
   }
 }
 
