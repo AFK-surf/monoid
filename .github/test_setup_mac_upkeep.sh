@@ -277,11 +277,12 @@ out_empty_tmp=$(HOME="$fake_home" TMPDIR="$tmp/empty-tmp" UPKEEP_TMP_ROOT="$tmp/
 if echo "$out_empty_tmp" | grep -q "upkeep low-disk tmp"; then fail "empty TMPDIR must not emit low-disk tmp lines or measure CWD: $out_empty_tmp"; fi
 
 # 9. Short-lived test temp dirs (> 30m, no inner activity in 15m) are reclaimed faster than longer release/side dirs (240m),
-#    including read-only 0555 subdirectories (e.g. .git fixtures) without chmodding external symlink targets.
+#    including read-only 0555 and nested 0000 subdirectories without chmodding external symlink targets.
 ts_45m=$(date -v-45M +%Y%m%d%H%M.%S 2>/dev/null || date -d '45 minutes ago' +%Y%m%d%H%M.%S)
 ext_ro="$tmp/ext-readonly"
 mkdir -p "$ext_ro" \
          "$fake_tmpdir/host_connects_int_45m_1/ro_git" \
+         "$fake_tmpdir/host_connects_int_45m_1/zero_outer/zero_inner" \
          "$fake_tmpdir/host_connects_int_45m_active/sub" \
          "$fake_tmpdir/host-sessions-summary-differ-1" \
          "$fake_tmpdir/sf-afb-kvb-1" \
@@ -294,12 +295,16 @@ mkdir -p "$ext_ro" \
          "$fake_systmp_real/vault_boxed_e2e_1"
 : > "$ext_ro/keep.txt"
 : > "$fake_tmpdir/host_connects_int_45m_1/ro_git/HEAD"
+: > "$fake_tmpdir/host_connects_int_45m_1/zero_outer/zero_inner/locked.txt"
 ln -s "$ext_ro" "$fake_tmpdir/host_connects_int_45m_1/ext_link"
 : > "$fake_tmpdir/host_connects_int_45m_active/sub/live.db"
 : > "$fake_tmpdir/selfhost-side-45m/old.log"
 touch -t "$ts_45m" \
   "$fake_tmpdir/host_connects_int_45m_1/ro_git/HEAD" \
   "$fake_tmpdir/host_connects_int_45m_1/ro_git" \
+  "$fake_tmpdir/host_connects_int_45m_1/zero_outer/zero_inner/locked.txt" \
+  "$fake_tmpdir/host_connects_int_45m_1/zero_outer/zero_inner" \
+  "$fake_tmpdir/host_connects_int_45m_1/zero_outer" \
   "$fake_tmpdir/host_connects_int_45m_1" \
   "$fake_tmpdir/host_connects_int_45m_active" \
   "$fake_tmpdir/host-sessions-summary-differ-1" \
@@ -313,13 +318,14 @@ touch -t "$ts_45m" \
   "$fake_systmp_real/vault_boxed_e2e_1"
 touch -h -t "$ts_45m" "$fake_tmpdir/host_connects_int_45m_1/ext_link"
 chmod 555 "$fake_tmpdir/host_connects_int_45m_1/ro_git" "$ext_ro"
+chmod 000 "$fake_tmpdir/host_connects_int_45m_1/zero_outer/zero_inner" "$fake_tmpdir/host_connects_int_45m_1/zero_outer"
 HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
   UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_PIONC="$fake_pionc" \
   sh "$upkeep" "$fake_checkout" >/dev/null
-[ ! -e "$fake_tmpdir/host_connects_int_45m_1" ] || { chmod -R u+w "$fake_tmpdir/host_connects_int_45m_1" "$ext_ro" 2>/dev/null || true; fail "45m-old inactive short-lived test dir with 0555 subdir should be removed after 30m"; }
-[ -f "$ext_ro/keep.txt" ] || { chmod u+w "$ext_ro" 2>/dev/null || true; fail "external symlink target outside stale dir must remain intact"; }
-if [ -w "$ext_ro" ]; then fail "chmod u+w must not follow symlinks to modify external read-only directories"; fi
-chmod u+w "$ext_ro"
+[ ! -e "$fake_tmpdir/host_connects_int_45m_1" ] || { chmod -R u+rwx "$fake_tmpdir/host_connects_int_45m_1" "$ext_ro" 2>/dev/null || true; fail "45m-old inactive short-lived test dir with 0555 and nested 0000 subdirs should be removed after 30m"; }
+[ -f "$ext_ro/keep.txt" ] || { chmod u+rwx "$ext_ro" 2>/dev/null || true; fail "external symlink target outside stale dir must remain intact"; }
+if [ -w "$ext_ro" ]; then fail "chmod u+rwx must not follow symlinks to modify external read-only directories"; fi
+chmod u+rwx "$ext_ro"
 [ -f "$fake_tmpdir/host_connects_int_45m_active/sub/live.db" ] || fail "45m-old short-lived test dir with fresh inner file must be kept"
 [ -f "$fake_tmpdir/selfhost-side-45m/old.log" ] || fail "45m-old longer release/side temp dir must stay until 240m"
 for gone in \

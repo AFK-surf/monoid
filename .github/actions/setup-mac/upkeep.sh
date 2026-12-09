@@ -157,6 +157,19 @@ done
 # are intentionally excluded.
 sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
 tmp_primary=${TMPDIR:-/tmp}
+rm_err_count=0
+upkeep_rm_stale() {
+  stale_dir=$1
+  # Restore owner rwx on read-only/unsearchable test subdirs (0555/0000) top-down without following symlinks.
+  find "$stale_dir" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm_err=$(rm -rf "$stale_dir" 2>&1) || {
+    if [ "$rm_err_count" -lt 5 ]; then
+      rm_err_count=$((rm_err_count + 1))
+      first_line=$(printf '%s\n' "$rm_err" | head -n 1)
+      echo "upkeep rm failed ($stale_dir): $first_line"
+    fi
+  }
+}
 for tmp_root in "$tmp_primary" "$sys_tmp"; do
   [ -d "$tmp_root" ] || continue
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
@@ -196,9 +209,7 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     while IFS= read -r stale; do
       [ -n "$stale" ] || continue
       if [ -n "$(find "$stale" -mmin -15 2>/dev/null)" ]; then continue; fi
-      # Restore owner-write on read-only test subdirs (e.g. 0555 .git fixtures) without following symlinks so rm -rf succeeds.
-      find "$stale" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
-      rm -rf "$stale" 2>/dev/null || true
+      upkeep_rm_stale "$stale"
     done
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sf-dmg.*' -o \
@@ -216,8 +227,7 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     while IFS= read -r stale; do
       [ -n "$stale" ] || continue
       if [ -n "$(find "$stale" -mmin -60 2>/dev/null)" ]; then continue; fi
-      find "$stale" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
-      rm -rf "$stale" 2>/dev/null || true
+      upkeep_rm_stale "$stale"
     done
   [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
 done
