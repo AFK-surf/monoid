@@ -141,7 +141,7 @@ test "parity(sessions-handover): double handover within one turn preserves turn 
     data: data,
     port: 0,
     nudging: Map::new(),
-    stopping: Map::new(), suspending: Map::new(),
+    stopping: Map::new(),clearing: Map::new(), suspending: Map::new(),
     progress_reminded: Map::new(),
     active_progress: Map::new(),
     interrupted: Map::new(),

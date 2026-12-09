@@ -33,6 +33,14 @@ pub struct Turn {
   pub mut open_tools : Array[String]
 }
 
+/// A person's clear asked while `turn` said it waits but went on (`called_k` `clear`): done once that same turn ends
+/// (`clear_after_turn`), let go on any other end or a failed stop.
+pub struct ClearAfter {
+  pub turn : String
+  pub say : Bool
+  pub read_back : Bool
+}
+
 pub struct QueuedRetry {
   pub kind : String
   pub text : String
@@ -148,6 +156,7 @@ pub struct Actor {
   pub mut read_back : Bool
   pub mut phase : String
   pub mut turn : Option[Turn]
+  pub mut clear_after : Option[ClearAfter]
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -705,6 +714,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         read_back: false,
         phase: "idle",
         turn: None,
+        clear_after: None,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -1163,6 +1173,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
     )
   }
   a.turn = None
+  a.clear_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None

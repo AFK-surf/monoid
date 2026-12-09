@@ -1620,6 +1620,82 @@ pub fn ActorsGen::compacted_k(
   })
 }
 
+/// A person's clear (`clear`): `clear_now_k`, its refusal said in the chat when `say`.
+pub fn ActorsGen::clear_by_hand_k(
+  self : ActorsGen,
+  a : Actor,
+  say : Bool,
+  read_back : Bool,
+  on_refused : (String) -> Unit,
+  tk : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let said_key = if read_back { "station.notice.afresh" } else { "station.notice.cleared" }
+  self.clear_now_k(a, read_back, said_key, "by hand", false, fn(
+    ex : effect::Exit[Option[(String, base_codec::Json)]],
+  ) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(r_opt) => {
+        match r_opt {
+          Some((r, r_code)) => {
+            on_refused(r)
+            if say {
+              self.notice_k(
+                a,
+                "⚠️ " + r,
+                base_codec::json_null(),
+                base_codec::json_null(),
+                base_codec::json_null(),
+                None,
+                false,
+                r_code,
+                tk,
+              )
+            } else {
+              tk(effect::Exit::Succeeded(()))
+            }
+          }
+          None => tk(effect::Exit::Succeeded(()))
+        }
+      }
+    }
+  })
+}
+
+/// The turn `ended` let go of its slot: the clear kept for it (`clear`) is queued behind this task, never run inside
+/// it; one kept for another turn is let go.
+pub fn ActorsGen::clear_after_turn(self : ActorsGen, a : Actor, ended : Option[Turn]) -> Unit {
+  let c = match a.clear_after {
+    Some(c) => c
+    None => return
+  }
+  a.clear_after = None
+  let same = match ended {
+    Some(t) => t.id == c.turn
+    None => false
+  }
+  if !same {
+    return
+  }
+  self.enqueue_k(
+    a,
+    fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.clear_by_hand_k(a, c.say, c.read_back, fn(_ : String) -> Unit { }, tk)
+    },
+    fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Failed(e) => {
+          self.log(a, "warn", "could not clear its context after its waiting turn stopped", [
+            ("why", sessions_core::jstr(sessions_core::error_message(e))),
+          ])
+        }
+        _ => ()
+      }
+    },
+  )
+}
+
 pub fn ActorsGen::clear_now_k(
   self : ActorsGen,
   a : Actor,
@@ -1834,6 +1910,7 @@ pub fn ActorsGen::suspend_k(
             let turn = a.turn
             let had_slot = is_some(turn) || a.starting_turn
             a.turn = None
+            a.clear_after = None
             a.warm = false
             a.deferred_end = None
             self.cancel_tools_retry(a)
@@ -3581,52 +3658,91 @@ pub fn ActorsGen::called_k(
     let say = sessions_core::truthy(arg_or_null(args, 0))
     let read_back = sessions_core::truthy(arg_or_null(args, 1))
     let mut refused : Option[String] = None
+    let mut stop_first : Option[String] = None
     self.enqueue_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        let said_key = if read_back { "station.notice.afresh" } else { "station.notice.cleared" }
-        self.clear_now_k(a, read_back, said_key, "by hand", false, fn(
-          ex : effect::Exit[Option[(String, base_codec::Json)]],
-        ) -> Unit {
-          match ex {
-            effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(r_opt) => {
-              match r_opt {
-                Some((r, r_code)) => {
-                  refused = Some(r)
-                  if say {
-                    self.notice_k(
-                      a,
-                      "⚠️ " + r,
-                      base_codec::json_null(),
-                      base_codec::json_null(),
-                      base_codec::json_null(),
-                      None,
-                      false,
-                      r_code,
-                      tk,
-                    )
-                  } else {
-                    tk(effect::Exit::Succeeded(()))
-                  }
-                }
-                None => tk(effect::Exit::Succeeded(()))
-              }
-            }
+        // (a turn that said it waits but goes on, as an Antigravity CLI one often does: stopped as by `stop`, its
+        // context cleared once that same turn ends, `clear_after_turn`)
+        match a.turn {
+          Some(t) if opt_str_is(kind_of(t.declared), "waiting") && !is_some(a.codex_update) && !a.compacting => {
+            a.clear_after = Some(ClearAfter::{ turn: t.id, say: say, read_back: read_back })
+            stop_first = Some(t.id)
+            tk(effect::Exit::Succeeded(()))
+            return
           }
-        })
+          _ => ()
+        }
+        self.clear_by_hand_k(a, say, read_back, fn(r : String) -> Unit { refused = Some(r) }, tk)
       },
       fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
           effect::Exit::Succeeded(_) => {
-            let out = match refused {
-              Some(r) => sessions_core::jstr(r)
-              None => base_codec::json_null()
+            match stop_first {
+              Some(turn_id) => {
+                self.stop_k(a, [], fn(ex_s : effect::Exit[base_codec::Json]) -> Unit {
+                  let kept = match a.clear_after {
+                    Some(c) => c.turn == turn_id
+                    None => false
+                  }
+                  // (the stop took where that turn ended or was asked to abort: else, as when its runtime refused the
+                  // abort, nothing is kept to clear later, and the clear is refused as before)
+                  let took = match a.turn {
+                    Some(t) => t.id != turn_id || a.stop_requested
+                    None => true
+                  }
+                  match ex_s {
+                    effect::Exit::Succeeded(_) => {
+                      if !kept || took {
+                        k(effect::Exit::Succeeded(base_codec::json_null()))
+                        return
+                      }
+                      a.clear_after = None
+                      self.enqueue_k(
+                        a,
+                        fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                          self.clear_by_hand_k(a, say, read_back, fn(r : String) -> Unit { refused = Some(r) }, tk)
+                        },
+                        fn(ex_c : effect::Exit[Unit]) -> Unit {
+                          match ex_c {
+                            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                            effect::Exit::Succeeded(_) => {
+                              let out = match refused {
+                                Some(r) => sessions_core::jstr(r)
+                                None => base_codec::json_null()
+                              }
+                              k(effect::Exit::Succeeded(out))
+                            }
+                          }
+                        },
+                      )
+                    }
+                    effect::Exit::Failed(e) => {
+                      if kept {
+                        a.clear_after = None
+                      }
+                      k(effect::Exit::Failed(e))
+                    }
+                    effect::Exit::Interrupted => {
+                      if kept {
+                        a.clear_after = None
+                      }
+                      k(effect::Exit::Interrupted)
+                    }
+                  }
+                })
+              }
+              None => {
+                let out = match refused {
+                  Some(r) => sessions_core::jstr(r)
+                  None => base_codec::json_null()
+                }
+                k(effect::Exit::Succeeded(out))
+              }
             }
-            k(effect::Exit::Succeeded(out))
           }
         }
       },

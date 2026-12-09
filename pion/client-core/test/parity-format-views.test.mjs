@@ -1224,6 +1224,8 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     { key: "s-claude", runtime: "claude", model: "claude-opus-5-5", process: "running", pending: 1, runtimeSessionId: "r1", contextActions: ["compact", "clear"], lastTurn: { kind: "input", startedAt: 1795459990000, endedAt: null, outcome: null } },
     // an Antigravity agent keeping watch: its turn ended waiting on CI
     { key: "s-agy", runtime: "agy", model: "gemini-4-neon", process: "cold", pending: 0, watch: { names: ["CI"], since: 1, at: 2 }, lastTurn: { kind: "input", ending: "waiting", waitFor: "CI", waitSeconds: 600, startedAt: 5, endedAt: 100, outcome: "done" } },
+    // an Antigravity agent whose turn said it waits but has not ended: its context can be cleared (the station stops it first), not compacted
+    { key: "s-agy-open", runtime: "agy", model: "gemini-4-neon", process: "running", running: true, pending: 0, runtimeSessionId: "r3", contextActions: ["clear"], lastTurn: { kind: "input", declared: "waiting", waitSeconds: 600, startedAt: 5, endedAt: null, outcome: null } },
     // the same waiting without a watch: its wait said
     { key: "s-wait", runtime: "claude", process: "cold", pending: 0, lastTurn: { kind: "input", ending: "waiting", waitFor: "CI", waitSeconds: 60, startedAt: 5, endedAt: 100, outcome: "done" } },
     // a DeepSeek agent whose turn failed on a model's own limit
@@ -1285,6 +1287,10 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     });
     setCurrent("zh");
     assert.deepEqual(chat.agents, want, `Pion's chat agents are TS's, field for field (${lang})`);
+    const open = chat.agents.find((a) => a.session.key === "s-agy-open").session;
+    assert.deepEqual([open.canCompact, open.canClear], [false, true], "a turn that said it waits and goes on can be cleared");
+    const busy = chat.agents.find((a) => a.session.key === "s-claude").session;
+    assert.deepEqual([busy.canCompact, busy.canClear], [false, false], "a turn at work cannot");
   }
 });
 

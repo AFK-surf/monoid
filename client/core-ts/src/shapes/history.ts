@@ -43,7 +43,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["processText", opt("String")],
     ["efforts", vec("String"), { doc: "How hard its runtime can think, lowest first." }],
     ["canCompact", opt("bool"), { doc: "Its context can be compacted by hand now (`session.compact`): between turns, once it has one." }],
-    ["canClear", opt("bool"), { doc: "Its context can be cleared by hand now (`session.clear`): between turns, once it has one." }],
+    ["canClear", opt("bool"), { doc: "Its context can be cleared by hand now (`session.clear`): between turns, or while a turn that said it waits has\nnot ended (the station stops it first), once it has one." }],
     ["time", opt(map("Stamp")), { doc: "Its times in words, by field (`createdAt`, `lastActiveAt`, …)." }],
     ["chat", opt("i64"), { client: opt("I54"), doc: "On a connect's page: the chat it was last talked in; as a candidate to deliver into, described, and whether it\nis the one now." }],
     ["description", opt("String"), { said: true }],

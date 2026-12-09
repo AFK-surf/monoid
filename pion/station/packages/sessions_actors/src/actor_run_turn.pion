@@ -2441,6 +2441,7 @@ pub fn ActorsGen::start_turn_k(
                   effect::Exit::Failed(e) => {
                     let turn = a.turn
                     a.turn = None
+                    self.clear_after_turn(a, turn)
                     if a.phase == "closed" {
                       finish(effect::Exit::Interrupted)
                       return
@@ -4876,6 +4877,7 @@ fn ActorsGen::on_turn_ended_body_k(
   self.idle_now(a)
   let turn = a.turn
   a.turn = None
+  self.clear_after_turn(a, turn)
   self.cancel_mid_wait(a)
   let turn_undeclared = match turn {
     Some(t) => !is_some(t.declared)
