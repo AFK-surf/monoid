@@ -820,10 +820,12 @@ export interface QuotaMachine {
 	highRam?: boolean;
 	/** Present only where the station's own Colab pool holds it (that station started it). */
 	pool?: QuotaMachinePool;
-	/** Its accelerator in words, as Colab's own menu names it (G4 GPU, CPU), and whether it has more memory. */
+	/** What it runs on: its GPU's model (NVIDIA L4), a TPU (v5e-1 TPU), CPU. */
 	title?: string;
-	/** Whether a task holds it, in words, or that another started it. */
+	/** The rest of it in words: Colab's key of a GPU its title names, its memory, more memory of the machine's own (empty: nothing to say). */
 	note?: string;
+	/** Whether a task holds it, in words, or that another started it. */
+	state?: string;
 }
 
 /** How full something is. */
@@ -1210,6 +1212,8 @@ export interface ProfileMachine {
 	title: string;
 	/** As QuotaMachine's. */
 	note: string;
+	/** As QuotaMachine's. */
+	state: string;
 }
 
 /** A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.) */

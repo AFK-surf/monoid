@@ -213,27 +213,42 @@ function presentReset(r: Record<string, unknown>, c: Clock): Record<string, unkn
   };
 }
 
-/// A Colab machine's accelerator as Colab's own menu names it: "G4 GPU", a TPU "v5e-1 TPU" (Colab's key V5E1), none
-/// "CPU"; with more memory, said after it.
-function machineTitle(gpu: string | null, highRam: boolean): string {
-  const tpu = gpu === null ? null : /^V(\d+)E(\d+)$/.exec(gpu);
-  const name = gpu === null || gpu === ""
-    ? t("core-views.present.machine.cpu")
-    : tpu !== null
-      ? t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` })
-      : t("core-views.present.machine.gpu", { gpu });
-  return highRam ? t("core-views.present.machine.highRam", { name }) : name;
-}
+/// The GPU each of Colab's accelerator keys is, and its memory in GB, as Google Cloud's GPU documentation gives them for
+/// its machine families (Colab's G4 is the G4 family's GPU); none said where Colab has more than one size (A100: 40 or
+/// 80 GB). Its names are the makers': never put into words.
+const COLAB_GPUS: Record<string, [string, string | null]> = {
+  T4: ["NVIDIA Tesla T4", "16"],
+  L4: ["NVIDIA L4", "24"],
+  G4: ["NVIDIA RTX PRO 6000 Blackwell", "96"],
+  A100: ["NVIDIA A100", null],
+  H100: ["NVIDIA H100", "80"],
+};
 
-/// A machine of a Colab account as its page's row says it: what it runs on (`title`), and whether a task holds it
-/// (`note`) where this station's pool started it, else that it did not. What its words are made from stays in it, as a
-/// reset's does (`presentReset`): a quota is put again where it goes out again.
+/// A machine of a Colab account as its page's row says it: what it runs on (`title`: its GPU's model, a TPU "v5e-1
+/// TPU" (Colab's key V5E1), else Colab's key, none "CPU"), what else of it (`note`: Colab's key of a GPU it names, its
+/// memory, more of the machine's own), and whether a task holds it (`state`) where this station's pool started it, else
+/// that it did not. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
+/// where it goes out again.
 function presentMachine(m: Record<string, unknown>): Record<string, unknown> {
   const gpu = str(m.gpu) ?? null;
   const highRam = m.highRam === true;
   const pool = isObject(m.pool) ? m.pool : null;
   const busy = pool !== null && pool.busy === true;
-  const note = pool === null
+  const known = gpu !== null && Object.prototype.hasOwnProperty.call(COLAB_GPUS, gpu) ? COLAB_GPUS[gpu]! : null;
+  const tpu = gpu === null ? null : /^V(\d+)E(\d+)$/.exec(gpu);
+  const title = known !== null
+    ? known[0]
+    : gpu === null || gpu === ""
+      ? t("core-views.present.machine.cpu")
+      : tpu !== null
+        ? t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` })
+        : t("core-views.present.machine.gpu", { gpu });
+  const note = [
+    ...(known !== null ? [gpu!] : []),
+    ...(known !== null && known[1] !== null ? [t("core-views.present.machine.vram", { gb: known[1] })] : []),
+    ...(highRam ? [t("core-views.present.machine.highRam")] : []),
+  ].join(" · ");
+  const state = pool === null
     ? t("core-views.present.machine.notOurs")
     : busy ? t("core-views.present.machine.busy") : t("core-views.present.machine.idle");
   return {
@@ -241,8 +256,9 @@ function presentMachine(m: Record<string, unknown>): Record<string, unknown> {
     gpu,
     highRam,
     ...(pool !== null ? { pool: { busy } } : {}),
-    title: machineTitle(gpu, highRam),
+    title,
     note,
+    state,
   };
 }
 

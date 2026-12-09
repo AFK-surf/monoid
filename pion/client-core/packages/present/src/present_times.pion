@@ -350,36 +350,63 @@ fn pt_tpu_name(gpu : String) -> Option[String] {
   Some("v" + gpu.slice(1, e) + "e-" + gpu.slice(e + 1, n))
 }
 
-/// `machineTitle`: a Colab machine's accelerator as Colab's own menu names it ("G4 GPU", "v5e-1 TPU", "CPU"), and
-/// more memory after it.
-fn pt_machine_title(gpu : Option[String], high_ram : Bool, lang : String) -> String {
-  let name = match gpu {
-    Some(g) =>
-    if g == "" {
-      i18n::tr(lang, "core-views.present.machine.cpu")
-    } else {
-      match pt_tpu_name(g) {
-        Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
-        None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
-      }
-    }
-    None => i18n::tr(lang, "core-views.present.machine.cpu")
-  }
-  if high_ram {
-    i18n::tr(lang, "core-views.present.machine.highRam", args=[("name", name)])
-  } else {
-    name
+/// `COLAB_GPUS`: the GPU one of Colab's accelerator keys is and its memory in GB, as Google Cloud's GPU documentation
+/// gives them for its machine families (Colab's G4 is the G4 family's GPU); no memory where Colab has more than one size
+/// (A100: 40 or 80 GB). Its names are the makers': never put into words.
+fn pt_colab_gpu(key : String) -> Option[(String, Option[String])] {
+  match key {
+    "T4" => Some(("NVIDIA Tesla T4", Some("16")))
+    "L4" => Some(("NVIDIA L4", Some("24")))
+    "G4" => Some(("NVIDIA RTX PRO 6000 Blackwell", Some("96")))
+    "A100" => Some(("NVIDIA A100", None))
+    "H100" => Some(("NVIDIA H100", Some("80")))
+    _ => None
   }
 }
 
-/// `presentMachine`: a machine of a Colab account as its page's row says it, what its words are made from kept in it.
+/// `presentMachine`: a machine of a Colab account as its page's row says it (its title, the rest of it, whether a task
+/// holds it), what its words are made from kept in it.
 fn pt_present_machine(m : base_codec::Json, lang : String) -> base_codec::Json {
   let gpu = cj_string(m, "gpu")
   let high_ram = cj_true(m, "highRam")
   let pool = cj_at(m, "pool")
   let pooled = cj_is_obj(pool)
   let busy = pooled && cj_true(pool, "busy")
-  let note = if !pooled {
+  let known = match gpu {
+    Some(g) => pt_colab_gpu(g)
+    None => None
+  }
+  let title = match known {
+    Some(k) => k.0
+    None =>
+    match gpu {
+      Some(g) =>
+      if g == "" {
+        i18n::tr(lang, "core-views.present.machine.cpu")
+      } else {
+        match pt_tpu_name(g) {
+          Some(tpu) => i18n::tr(lang, "core-views.present.machine.tpu", args=[("tpu", tpu)])
+          None => i18n::tr(lang, "core-views.present.machine.gpu", args=[("gpu", g)])
+        }
+      }
+      None => i18n::tr(lang, "core-views.present.machine.cpu")
+    }
+  }
+  let parts : Array[String] = []
+  match (known, gpu) {
+    (Some(k), Some(g)) => {
+      parts.push(g)
+      match k.1 {
+        Some(gb) => parts.push(i18n::tr(lang, "core-views.present.machine.vram", args=[("gb", gb)]))
+        None => ()
+      }
+    }
+    _ => ()
+  }
+  if high_ram {
+    parts.push(i18n::tr(lang, "core-views.present.machine.highRam"))
+  }
+  let state = if !pooled {
     i18n::tr(lang, "core-views.present.machine.notOurs")
   } else if busy {
     i18n::tr(lang, "core-views.present.machine.busy")
@@ -393,8 +420,9 @@ fn pt_present_machine(m : base_codec::Json, lang : String) -> base_codec::Json {
   if pooled {
     out.push(("pool", base_codec::json_obj([("busy", base_codec::json_bool(busy))])))
   }
-  out.push(("title", base_codec::json_str(pt_machine_title(gpu, high_ram, lang))))
-  out.push(("note", base_codec::json_str(note)))
+  out.push(("title", base_codec::json_str(title)))
+  out.push(("note", base_codec::json_str(pt_join(parts, " · "))))
+  out.push(("state", base_codec::json_str(state)))
   base_codec::json_obj(out)
 }
 

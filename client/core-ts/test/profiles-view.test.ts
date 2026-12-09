@@ -715,7 +715,7 @@ test("colab service profile is its own group apart from Google, without merging 
   assert.equal(ov.pools.find((p) => p.title === "Gemini"), undefined);
 });
 
-test("a Colab account's machines: a row each in words on its page, none where its station tells none", () => {
+test("a Colab account's machines: a row each in words on its page (its GPU's model, the rest of it, its state), none where its station tells none", () => {
   const now = 1_900_000_000_000;
   const c = { now, offsetMin: 0 };
   const quota = (machines?: unknown[]) => ({
@@ -727,11 +727,15 @@ test("a Colab account's machines: a row each in words on its page, none where it
     ...(machines !== undefined ? { machines } : {}),
   });
   const told = [
-    { id: "gpu-g4-s-a1", gpu: "G4", highRam: false, pool: { busy: true } },
-    { id: "gpu-t4-s-b2", gpu: "T4", highRam: true, pool: { busy: true } },
-    { id: "gpu-a100-s-d4", gpu: "A100", highRam: false, pool: { busy: false } },
-    { id: "cpu-s-e5", gpu: null, highRam: true },
-    { id: "tpu-s-f6", gpu: "V6E1", highRam: false },
+    { id: "gpu-t4-s-a1", gpu: "T4", highRam: true, pool: { busy: true } },
+    { id: "gpu-l4-s-b2", gpu: "L4", highRam: false, pool: { busy: false } },
+    { id: "gpu-g4-s-c3", gpu: "G4", highRam: false, pool: { busy: true } },
+    { id: "gpu-a100-s-d4", gpu: "A100", highRam: false },
+    { id: "gpu-h100-s-e5", gpu: "H100", highRam: true },
+    { id: "gpu-x-s-f6", gpu: "B200", highRam: false },
+    { id: "tpu-s-g7", gpu: "V6E1", highRam: false },
+    { id: "cpu-s-h8", gpu: null, highRam: true },
+    { id: "cpu-s-i9", gpu: null, highRam: false },
   ];
   // (what the page reads: the account's quota through ProfileQuota, a row's words alone)
   const page = (q: unknown) => (conform("ProfileQuota", times(q, c)) as { ok: any }).ok;
@@ -744,18 +748,28 @@ test("a Colab account's machines: a row each in words on its page, none where it
     }
   };
   assert.deepEqual(rows("zh"), [
-    { id: "gpu-g4-s-a1", title: "G4 GPU", note: "任务正在使用" },
-    { id: "gpu-t4-s-b2", title: "T4 GPU · 高内存", note: "任务正在使用" },
-    { id: "gpu-a100-s-d4", title: "A100 GPU", note: "空闲" },
-    { id: "cpu-s-e5", title: "CPU · 高内存", note: "不是这台 station 启动的" },
-    { id: "tpu-s-f6", title: "v6e-1 TPU", note: "不是这台 station 启动的" },
+    { id: "gpu-t4-s-a1", title: "NVIDIA Tesla T4", note: "T4 · 显存 16 GB · 高内存", state: "任务正在使用" },
+    { id: "gpu-l4-s-b2", title: "NVIDIA L4", note: "L4 · 显存 24 GB", state: "空闲" },
+    { id: "gpu-g4-s-c3", title: "NVIDIA RTX PRO 6000 Blackwell", note: "G4 · 显存 96 GB", state: "任务正在使用" },
+    // (Colab gives A100s of 40 GB and of 80 GB: no memory said)
+    { id: "gpu-a100-s-d4", title: "NVIDIA A100", note: "A100", state: "不是这台 station 启动的" },
+    { id: "gpu-h100-s-e5", title: "NVIDIA H100", note: "H100 · 显存 80 GB · 高内存", state: "不是这台 station 启动的" },
+    // (a key the core does not know: Colab's word for it, nothing said of it)
+    { id: "gpu-x-s-f6", title: "B200 GPU", note: "", state: "不是这台 station 启动的" },
+    { id: "tpu-s-g7", title: "v6e-1 TPU", note: "", state: "不是这台 station 启动的" },
+    { id: "cpu-s-h8", title: "CPU", note: "高内存", state: "不是这台 station 启动的" },
+    { id: "cpu-s-i9", title: "CPU", note: "", state: "不是这台 station 启动的" },
   ]);
-  assert.deepEqual(rows("en").map((m: any) => [m.title, m.note]), [
-    ["G4 GPU", "In use by a task"],
-    ["T4 GPU · High-RAM", "In use by a task"],
-    ["A100 GPU", "Idle"],
-    ["CPU · High-RAM", "Not started by this station"],
-    ["v6e-1 TPU", "Not started by this station"],
+  assert.deepEqual(rows("en").map((m: any) => [m.title, m.note, m.state]), [
+    ["NVIDIA Tesla T4", "T4 · 16 GB VRAM · High-RAM", "In use by a task"],
+    ["NVIDIA L4", "L4 · 24 GB VRAM", "Idle"],
+    ["NVIDIA RTX PRO 6000 Blackwell", "G4 · 96 GB VRAM", "In use by a task"],
+    ["NVIDIA A100", "A100", "Not started by this station"],
+    ["NVIDIA H100", "H100 · 80 GB VRAM · High-RAM", "Not started by this station"],
+    ["B200 GPU", "", "Not started by this station"],
+    ["v6e-1 TPU", "", "Not started by this station"],
+    ["CPU", "High-RAM", "Not started by this station"],
+    ["CPU", "", "Not started by this station"],
   ]);
   // Worded again (a quota put again as it goes out again), it says the same.
   const once = times(quota(told), c);

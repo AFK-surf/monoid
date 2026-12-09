@@ -68,8 +68,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["gpu", opt("String"), { doc: "Its accelerator as Colab names it (T4, L4, G4, A100, H100, V5E1, V6E1); none: CPU only." }],
     ["highRam", "bool", { default: true }],
     ["pool", opt("QuotaMachinePool"), { doc: "Present only where the station's own Colab pool holds it (that station started it)." }],
-    ["title", "String", { default: true, doc: "Its accelerator in words, as Colab's own menu names it (G4 GPU, CPU), and whether it has more memory." }],
-    ["note", "String", { default: true, doc: "Whether a task holds it, in words, or that another started it." }],
+    ["title", "String", { default: true, doc: "What it runs on: its GPU's model (NVIDIA L4), a TPU (v5e-1 TPU), CPU." }],
+    ["note", "String", { default: true, doc: "The rest of it in words: Colab's key of a GPU its title names, its memory, more memory of the machine's own (empty: nothing to say)." }],
+    ["state", "String", { default: true, doc: "Whether a task holds it, in words, or that another started it." }],
   ], { doc: "A machine a Google Colab account runs now, as its station tells it, with its words." }),
   QuotaMachinePool: struct([
     ["busy", "bool", { doc: "A task holds it now (else it is kept warm a few minutes, then stopped)." }],
@@ -269,6 +270,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["id", "String"],
     ["title", "String", { doc: "As QuotaMachine's." }],
     ["note", "String", { doc: "As QuotaMachine's." }],
+    ["state", "String", { doc: "As QuotaMachine's." }],
   ], { doc: "A machine of an allowance as its page's row says it." }),
   Ago: struct([
     ["ago", "String"],

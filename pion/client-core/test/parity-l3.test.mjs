@@ -1266,7 +1266,7 @@ function overviewCases(now, rng, n) {
       ...(rng.next() < 0.3 ? { resets: [{ kind: rng.pick(["session", "weekly", "full", "model", "credit", "odd"]), model: rng.pick([undefined, "Opus"]), left: rng.int(0, 3), usable: rng.next() < 0.5, id: "r1", expiries: [now + 90_000_000] }, "x"] } : {}),
       // (a Colab account's machines: each GPU and TPU spelling, none, more memory, its pool busy or not, and junk)
       ...(rng.next() < 0.3 ? { machines: [
-        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.6 ? { pool: rng.pick([{ busy: true }, { busy: false }, { busy: "yes" }, {}, null, []]) } : {}) },
+        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.6 ? { pool: rng.pick([{ busy: true }, { busy: false }, { busy: "yes" }, {}, null, []]) } : {}) },
         { gpu: "L4" }, "x", null,
       ] } : {}),
     },
