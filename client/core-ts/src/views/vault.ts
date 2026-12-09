@@ -890,7 +890,7 @@ type AskWsMemo = {
   browseMemo?: {
     ownerSub: string | null;
     myBox: string | null | undefined;
-    others: { ws: string; owner: string; unread: boolean; lock: Checked | CoreError | null; hRaw: unknown; wsName: string; itemsRaws: unknown[] }[];
+    others: { ws: string; owner: string; unread: boolean; lock: Checked | CoreError | null; hRaw: unknown; tookRaw: unknown; lockHeldRaw: unknown; pinned: unknown; wsName: string; itemsRaws: unknown[] }[];
     answer: AskAnswer;
   };
 };
@@ -3831,6 +3831,7 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
       answers: new Map(),
       browseMemo: undefined,
     };
+    if (m.askMemo.size >= 32 && !m.askMemo.has(ws)) m.askMemo.clear();
     m.askMemo.set(ws, wsMemo);
   }
   const h = wsMemo.h;
@@ -3892,7 +3893,13 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
           if (hARaw !== p.hRaw || otherUnread !== p.unread) { same = false; break; }
           if (!otherUnread) {
             const lockA = lockOf(inner, otherWs);
-            if (lockA !== p.lock || workspaceName(inner, otherWs) !== p.wsName) { same = false; break; }
+            if (
+              lockA !== p.lock
+              || inner.data.record("vaultTook", otherWs) !== p.tookRaw
+              || lockHeld(inner, otherWs) !== p.lockHeldRaw
+              || inner.adb?.personal().pinnedOf(otherOwner) !== p.pinned
+              || workspaceName(inner, otherWs) !== p.wsName
+            ) { same = false; break; }
             if (p.itemsRaws.length > 0 && isObject(hARaw) && isObject((hARaw as Partial<Held>).vaults)) {
               let k = 0;
               for (const v of Object.values((hARaw as Partial<Held>).vaults!)) {
@@ -3926,7 +3933,7 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
         const hARaw = inner.data.record("vault", otherWs);
         const otherUnread = lockUnread(inner, otherWs);
         if (otherUnread) {
-          others.push({ ws: otherWs, owner: otherOwner, unread: true, lock: null, hRaw: hARaw, wsName: "", itemsRaws: [] });
+          others.push({ ws: otherWs, owner: otherOwner, unread: true, lock: null, hRaw: hARaw, tookRaw: undefined, lockHeldRaw: undefined, pinned: undefined, wsName: "", itemsRaws: [] });
         } else {
           const lockA = lockOf(inner, otherWs);
           const itemsRaws: unknown[] = [];
@@ -3936,7 +3943,18 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
               itemsRaws.push(inner.data.record("vaultItems", `${otherWs}/${v.id}`));
             }
           }
-          others.push({ ws: otherWs, owner: otherOwner, unread: false, lock: lockA, hRaw: hARaw, wsName: workspaceName(inner, otherWs), itemsRaws });
+          others.push({
+            ws: otherWs,
+            owner: otherOwner,
+            unread: false,
+            lock: lockA,
+            hRaw: hARaw,
+            tookRaw: inner.data.record("vaultTook", otherWs),
+            lockHeldRaw: lockHeld(inner, otherWs),
+            pinned: inner.adb?.personal().pinnedOf(otherOwner),
+            wsName: workspaceName(inner, otherWs),
+            itemsRaws,
+          });
         }
       }
       wsMemo!.browseMemo = { ownerSub, myBox, others, answer: ans };
@@ -5389,6 +5407,17 @@ export function dependentVaultWorkspaces(inner: Inner, ws: string): string[] {
   return deps;
 }
 
+export function forgetWorkspace(inner: Inner, ws: string): void {
+  const m = mems.get(inner);
+  if (!m) return;
+  m.askMemo.delete(ws);
+  for (const entry of m.askMemo.values()) entry.browseMemo = undefined;
+}
+
+export function forgetAccount(inner: Inner): void {
+  mems.get(inner)?.askMemo.clear();
+}
+
 function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknown, CoreError> {
   const v = new Vaults(inner, c.workspace, ctx);
   const p = (k: string) => str(c.params[k]) ?? "";
@@ -5397,7 +5426,9 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
       return Effect.succeed(vaultsView(inner, c.workspace));
     case "lock":
       return Effect.sync(() => {
-        mem(inner).keys.clear();
+        const m = mem(inner);
+        m.keys.clear();
+        m.askMemo.clear();
         inner.store.authGen.bumpAllVaults();
         changed(inner, c.workspace);
         return null;

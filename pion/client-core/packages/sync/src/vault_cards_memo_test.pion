@@ -74,12 +74,27 @@ test "vault_cards_memo: batches cards, preserves cache across non-vault workspac
   let ask0_after = base_codec::json_get(base_codec::json_get(after_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
   vt_must(vj_text(ask0_after, "lasts") == "once", "updated item lasts must be reflected immediately, got " + vj_text(ask0_after, "lasts"))
 
-  // 4. Raw SQLite write to workspace_pref fails open immediately.
+  // 4. `vaultTook` and raw SQLite writes to workspace_pref fail open immediately.
+  let gen_before_took = store::vault_pref_gen(core.db)
+  let _ = store::put_workspace_pref(core.db, LW_WS, "vaultTook", "{\"took\":{}}")
+  vt_must(store::vault_pref_gen(core.db) != gen_before_took, "vaultTook write must advance vault_pref_gen")
   let gen_before_raw = store::vault_pref_gen(core.db)
   let _ = core.db.run("UPDATE workspace_pref SET json = json WHERE workspace = ? AND key = 'vault'", params=[base_codec::json_str(LW_WS)])
   vt_must(store::vault_pref_gen(core.db) != gen_before_raw, "raw SQLite write to workspace_pref must fail open vault_pref_gen")
 
-  // 5. Local decision (`vault.approve`) reflects immediately even on cached card.
+  // 5. Alternating another workspace's chat does not evict the first workspace's memo entry.
+  let _ = core.with_vault_cards(view, vt_addr())
+  let _ = core.with_vault_cards(view, "other-ws/st-other")
+  let alt_reads = [0]
+  core.db.trace_reads = Some(fn(_sql_text : String) -> Unit { alt_reads[0] += 1 })
+  let warm_after_other = core.with_vault_cards(view, vt_addr())
+  core.db.trace_reads = None
+  vt_must(alt_reads[0] == 0, "alternating another workspace must not evict first workspace ask_memo, got " + alt_reads[0].to_string())
+  let warm_msgs = vj_arr(base_codec::json_get(warm_after_other, "messages"))
+  let ask0_warm = base_codec::json_get(base_codec::json_get(warm_msgs[0], "card").unwrap_or(base_codec::json_null()), "vaultAsk").unwrap_or(base_codec::json_null())
+  vt_must(vj_text(ask0_warm, "lasts") == "once", "alternating workspace memo preserves lasts")
+
+  // 6. Local decision (`vault.approve`) reflects immediately even on cached card.
   let _ = vt_ok(vt_call(core, 83, "vault.approve", args + ",\"request\":\"r_memo_0\",\"scope\":\"once\"}"))
   let after_approve = core.with_vault_cards(view, vt_addr())
   let app_msgs = vj_arr(base_codec::json_get(after_approve, "messages"))

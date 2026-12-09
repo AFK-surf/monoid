@@ -198,8 +198,9 @@ const OVER_WRITE: Record<string, number> = {
 /// 203.7, 216.6 → 15.9, 28.8; `session alone` with the profiles 117.6, 143.4 → 14.6, 40.4; `session held` with the
 /// profiles 144.1, 169.8 → 30.6, 56.3; `login held` with the profiles 25.1, 50.9 → 14.6, 40.4.
 /// Caching `listedThread` and `rowsRev` in `AccountDb` (2026-12-10) further lowered constant reads at every size:
-/// `quota held` 26.4 → 18.7 KB (45 → 20 stmts, 44.5 KB at profiles × 3) and `session held` 36.3 → 29.2 KB (31 → 22
-/// stmts, 55.1 KB at profiles × 3), crossing the profiles growth ratio only because the non-profile base dropped.
+/// `quota held` k = 1: 26.4 → 18.7 KB, profiles × 3: 52.3 → 44.5 KB (45 → 20 stmts) and `session held` k = 1:
+/// 36.3 → 29.2 KB, profiles × 3: 62.2 → 55.1 KB (31 → 22 stmts), crossing the profiles growth ratio only because
+/// the non-profile base dropped.
 const GROWS_WRITE: Record<string, Partial<Record<Knob, number>>> = {
   "message alone": { chats: 16, people: 16 },
   "archived held": { chats: 280 },

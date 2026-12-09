@@ -545,7 +545,7 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
   }
   let known_ws_sig = known_ws_buf.to_string()
   if !ro {
-    match self.vault.ask_memo {
+    match self.vault.ask_memo.get(ws) {
       Some(m) => {
         if m.db_id == db_id &&
         m.pref_gen == pref_gen &&
@@ -634,7 +634,10 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
     answers: Map::new(),
   }
   if !ro && able && h.is_some() {
-    self.vault.ask_memo = Some(memo)
+    if self.vault.ask_memo.length() >= 16 && !self.vault.ask_memo.contains(ws) {
+      self.vault.ask_memo.clear()
+    }
+    self.vault.ask_memo.set(ws, memo)
   }
   memo
 }

@@ -302,7 +302,7 @@ pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult
 }
 
 fn is_vault_or_lock_pref_key(key : String) -> Bool {
-  key == "vault" || key.starts_with("vaultItems:") || key.starts_with("lock") || key == "station_memberships"
+  key.starts_with("vault") || key.starts_with("lock") || key == "station_memberships"
 }
 
 fn vault_pref_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
