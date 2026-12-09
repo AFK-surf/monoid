@@ -662,3 +662,83 @@ test "multi-account: secondary slot terminal.view cancel survives >256 subsequen
   send(h, sess, "{\"id\":5000,\"cancel\":true}")
   sl_must(!cs.core.has_open_call(5000L) && emitted("\"id\":5000,\"error\":{\"code\":\"cancelled\"") == 1, "secondary terminal.view cancelled cleanly: " + emitted_text())
 }
+
+test "multi-account: auth.deleteAccount and auth.signOut still answer null when concurrent 401 eviction retires the secondary slot" {
+  // Case 1: DELETE /v1/me succeeded and POST /v1/auth/logout is in flight when a concurrent 401 eviction retires the slot.
+  let h1 = Harness::new()
+  let p1 = sl_account("personal")
+  let c1 = sl_account("company")
+  let sess1 = sl_session(h1, p1, [p1, c1])
+  let cs1 = sl_open(h1, sess1, c1.sub)
+  sl_me_came(h1, sess1, p1, [SL_WP], [SL_STP])
+  sl_me_came(h1, cs1, c1, [SL_WC], [SL_STC])
+  send(h1, sess1, "{\"id\":5101,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c1.sub + "\"}}")
+  let del1 = match rcc_take(h1, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 1: no DELETE /v1/me held")
+  }
+  h1.reply(del1, 200, "{\"deleted\":true}")
+  let out1 = so_logout(h1)
+  // Concurrent 401 refresh eviction retires cs1 while POST /v1/auth/logout is still in flight.
+  send(h1, cs1, "{\"id\":5102,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c1.sub + "\"}}")
+  match h1.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h1.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 1: no refresh asked")
+  }
+  let _ = h1.rt.run_ready()
+  let _ = drain_and_emit(sess1)
+  sl_must(cs1.stopped && !sess1.stopped && slot_of(sess1, c1.sub).is_none(), "case 1: secondary slot retired while primary runs")
+  h1.reply(out1, 401, "{\"error\":\"invalid_session\"}")
+  let _ = h1.rt.run_ready()
+  let _ = drain_and_emit(sess1)
+  sl_must(emitted("\"id\":5101,\"ok\":null") == 1, "case 1: auth.deleteAccount answered null after slot retirement: " + emitted_text())
+
+  // Case 2: DELETE /v1/me itself is still in flight when a concurrent 401 eviction retires the secondary slot.
+  let h2 = Harness::new()
+  let p2 = sl_account("personal")
+  let c2 = sl_account("company")
+  let sess2 = sl_session(h2, p2, [p2, c2])
+  let cs2 = sl_open(h2, sess2, c2.sub)
+  sl_me_came(h2, sess2, p2, [SL_WP], [SL_STP])
+  sl_me_came(h2, cs2, c2, [SL_WC], [SL_STC])
+  send(h2, sess2, "{\"id\":5103,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c2.sub + "\"}}")
+  let del2 = match rcc_take(h2, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 2: no DELETE /v1/me held")
+  }
+  send(h2, cs2, "{\"id\":5104,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c2.sub + "\"}}")
+  match h2.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h2.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 2: no refresh asked")
+  }
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  sl_must(cs2.stopped && !sess2.stopped && slot_of(sess2, c2.sub).is_none(), "case 2: secondary slot retired before DELETE /v1/me answered")
+  h2.reply(del2, 200, "{\"deleted\":true}")
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  sl_must(emitted("\"id\":5103,\"ok\":null") == 1, "case 2: auth.deleteAccount answered null when DELETE /v1/me returned after slot retirement: " + emitted_text())
+
+  // Case 3: auth.signOut POST /v1/auth/logout is in flight when a concurrent 401 eviction retires the secondary slot.
+  let h3 = Harness::new()
+  let p3 = sl_account("personal")
+  let c3 = sl_account("company")
+  let sess3 = sl_session(h3, p3, [p3, c3])
+  let cs3 = sl_open(h3, sess3, c3.sub)
+  sl_me_came(h3, sess3, p3, [SL_WP], [SL_STP])
+  sl_me_came(h3, cs3, c3, [SL_WC], [SL_STC])
+  send(h3, sess3, "{\"id\":5105,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c3.sub + "\"}}")
+  let out3 = so_logout(h3)
+  send(h3, cs3, "{\"id\":5106,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c3.sub + "\"}}")
+  match h3.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h3.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 3: no refresh asked")
+  }
+  let _ = h3.rt.run_ready()
+  let _ = drain_and_emit(sess3)
+  sl_must(cs3.stopped && !sess3.stopped, "case 3: secondary slot retired while auth.signOut logout was in flight")
+  h3.reply(out3, 200, "{}")
+  let _ = h3.rt.run_ready()
+  let _ = drain_and_emit(sess3)
+  sl_must(emitted("\"id\":5105,\"ok\":null") == 1, "case 3: auth.signOut answered null after slot retirement: " + emitted_text())
+}

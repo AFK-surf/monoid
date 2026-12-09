@@ -34,7 +34,7 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
   }
   // (no pre-registration of theirs made or sent until the cloud answered: released where it refused)
   sess.core.prereg_block(sub)
-  let fence = fn() -> Bool { !sess.stopped && session_now(sess, sub) == sign_in }
+  let fence = fn() -> Bool { !slot_dev(sess).stopped && !sess.stopped && session_now(slot_dev(sess), sub) == sign_in }
   runtime_cloud_op_k(
     sess,
     sub,
@@ -42,40 +42,50 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
     "/v1/me",
     None,
     fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      let dev = slot_dev(sess)
       match res {
         Err(e) => {
           sess.core.prereg_unblock(sub)
-          emit_reply(sess, protocol::CoreEvent::Err(id, e))
+          if !dev.stopped {
+            emit_reply(sess, protocol::CoreEvent::Err(id, e))
+          }
         }
         Ok(_) => {
           let mut now : Option[AccountInfo] = None
-          for i in 0..<sess.accounts.length() {
-            if sess.accounts[i].sub == sub {
-              now = Some(sess.accounts[i])
+          for i in 0..<dev.accounts.length() {
+            if dev.accounts[i].sub == sub {
+              now = Some(dev.accounts[i])
             }
           }
           match now {
             // (signed out as `auth.signOut` signs out, which holds its own block from here on)
-            Some(acct) => if !sess.stopped && Some(acct.session) == sign_in {
+            Some(acct) => if !sess.stopped && !dev.stopped && Some(acct.session) == sign_in {
               sign_out_found(sess, id, acct)
               sess.core.prereg_unblock(sub)
             } else {
               sess.core.prereg_unblock(sub)
-              emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              if !dev.stopped {
+                emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              }
             }
             None => {
               sess.core.prereg_unblock(sub)
-              emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              if !dev.stopped {
+                emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+              }
             }
           }
         }
       }
-      let _ = drain_and_emit(sess)
+      if !dev.stopped {
+        let _ = drain_and_emit(dev)
+      }
     },
     after_write=false,
-    // (sent only while that sign-in stands; its answer taken whatever came after, as the cloud did delete it)
+    // (sent only while that sign-in stands; its answer taken whatever came after, even if a concurrent 401
+    // eviction retired this account's slot while DELETE /v1/me was in flight, as long as the device session stands)
     may_send=fence,
-    fence=Some(fn() -> Bool { !sess.stopped }),
+    fence=Some(fn() -> Bool { !slot_dev(sess).stopped }),
   )
 }
 

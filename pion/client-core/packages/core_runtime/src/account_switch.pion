@@ -316,20 +316,28 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
   })
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
     let k_over = fn() -> Unit { sess.core.prereg_unblock(sub) }
-    if sess.stopped {
+    let dev = slot_dev(sess)
+    if dev.stopped {
       k_over()
       return
     }
-    // (signed in again while the sign-out was out: the new session is not the one signed out)
-    if session_now(sess, sub) != Some(acct.session) {
+    // (signed in again while the sign-out was out, or this account's slot already retired by a concurrent
+    // 401 eviction: the session is already gone and the caller still awaits its `null` reply)
+    if sess.stopped || session_now(dev, sub) != Some(acct.session) {
       k_over()
       emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       return
     }
     let host = runtime_make_refresh_host(sess, sub, req_session_gen, false, sess.origin)
     sess.refresh_coord.forget_account_cas_k(host.read_accounts_k, host.write_accounts_k, sub, acct.session, fn(res : Result[sync::ForgetOutcome, String]) -> Unit {
-      if sess.stopped {
+      let dev = slot_dev(sess)
+      if dev.stopped {
         k_over()
+        return
+      }
+      if sess.stopped || session_now(dev, sub) != Some(acct.session) {
+        k_over()
+        emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         return
       }
       match res {
@@ -344,11 +352,6 @@ fn sign_out_found(sess : RuntimeSession, id : Int64, acct : AccountInfo) -> Unit
           return
         }
         Ok(_) => ()
-      }
-      if session_now(sess, sub) != Some(acct.session) {
-        k_over()
-        emit_reply(sess, protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-        return
       }
       let former_ws = match account_me_kept(sess, sub) {
         Ok(Some(me)) => me_workspace_ids(me)
