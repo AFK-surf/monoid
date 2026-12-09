@@ -221,10 +221,15 @@ fn test_events_pool_box() -> (WaitPool, host_runtime::Mailbox[Request]) {
 }
 
 fn pop_shared_job(pool : WaitPool) -> SharedOfJob {
-  match pool.queue.try_recv() {
-    Ok(Some(Job::SharedOf(j))) => j
-    _ => panic("expected queued SharedOfJob")
+  // (a changed session's summary read queued beside it is not what these cases follow: member_events_sessions.pion's own do)
+  for _ in 0..<8 {
+    match pool.queue.try_recv() {
+      Ok(Some(Job::SharedOf(j))) => return j
+      Ok(Some(Job::SessionsOf(_))) => continue
+      _ => break
+    }
   }
+  panic("expected queued SharedOfJob")
 }
 
 test "shared chat moving between workspaces emits removal to old workspace and addition to new workspace on replay" {
@@ -804,6 +809,8 @@ test "a changed session is told as its summary off the actor while a stream may 
   let db = st.db
   debug_assert(host_native::acquire_shell(dir), "acquire_shell")
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL)", []).is_ok(), "seed session")
+  // (its read indexes, as the station's store has them made by its first read)
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
   let ev = open_member_events(dir, db, None)
   let (pool, box) = test_events_pool_box()
   ev.attach_pool(pool, box)
@@ -842,6 +849,7 @@ fn session_events(name : String) -> (MemberEvents, WaitPool, host_runtime::Mailb
   let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
   let db = st.db
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('home','chat','c1','claude','cc','/w/h','t1',1,1,NULL)", []).is_ok(), "seed session")
+  debug_assert(read_indexes(db).is_ok(), "read indexes")
   let ev = open_member_events(dir, db, None)
   let (pool, box) = test_events_pool_box()
   ev.attach_pool(pool, box)
