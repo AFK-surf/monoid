@@ -234,7 +234,7 @@ struct Later {
 fn Later::now(self : Later) -> Option[codec::Json] {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => {
+    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
@@ -2154,7 +2154,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
     }
     Option::None => ()
   }
-  let parsed = match codec::parse_json(text) { Ok(v) => v, Err(_) => return .Corrupt }
+  let parsed = match parse_wire_json(text) { Some(v) => v, Option::None => return .Corrupt }
   match parsed {
     codec::Json::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
     _ => .Corrupt
@@ -2279,7 +2279,7 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
-  let msg = match codec::parse_json(text) { Ok(v) => v, Err(_) => return false }
+  let msg = match parse_wire_json(text) { Some(v) => v, Option::None => return false }
   self.receive_json(msg)
   true
 }

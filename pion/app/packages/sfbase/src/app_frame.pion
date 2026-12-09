@@ -754,6 +754,23 @@ pub fn app_in_front() -> Bool {
 }
 
 ///|
+/// Whether any window of this process (primary or secondary) is currently visible (non-reactive).
+pub fn any_window_in_front() -> Bool {
+  if app_in_front() {
+    return true
+  }
+  let it = collections::ordered_map_iter_lazy(window_attention)
+  while true {
+    match (it.next)() {
+      Some((_, (visible, _, _))) if visible => return true
+      Some(_) => ()
+      None => return false
+    }
+  }
+  false
+}
+
+///|
 /// Whether window `wid` of this run is shown (what it last told the core: app_in_front for the first; a window beside
 /// it as the host says of it alone, @ui.window_visible_of, as attend_window tells it): what a page in it reads and
 /// feels only while so. Read where it is read, told again as that changes for a window beside the first.
