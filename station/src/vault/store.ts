@@ -9,6 +9,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { BoxCert, Item, JoinAsk, JoinDismiss, KeyAsk, Vault } from "./crypto.ts";
 import { hasInvalidVaultMembers, initializeVaultMembers, vaultMembersComplete } from "./member-index.ts";
+import { installSchema } from "./schema-install.ts";
 
 const DELETED_WRITE = "vault was deleted during the write";
 
@@ -132,6 +133,27 @@ CREATE TRIGGER IF NOT EXISTS vault_deleted_joins_update AFTER UPDATE OF body ON 
   BEGIN DELETE FROM vault_joins WHERE ws = NEW.ws AND vault = NEW.id; END;
 `;
 
+/// Every write that stops an item being shared with its owner's chats (`listing.mine`), whoever makes it (a member's, a
+/// move's, the other station process's), leaves a row here, numbered as written: its item, or its whole vault ("" item).
+/// A grant approved for all its owner's chats keeps the number there was as it was taken (`Held.mineRev`) and shares
+/// nothing once a row of its item comes after it (secrets.ts `#mineRevoked`). The Pion station makes the same table,
+/// the same words (host_vault schema.pion `mine_ended_schema`): whichever process comes first makes it.
+export const MINE_ENDED_SCHEMA =
+  "CREATE TABLE IF NOT EXISTS vault_mine_ended (n INTEGER PRIMARY KEY, ws TEXT NOT NULL, vault TEXT NOT NULL, item TEXT NOT NULL);" +
+  "CREATE INDEX IF NOT EXISTS vault_mine_ended_by_item ON vault_mine_ended (ws, vault, item, n);" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_off AFTER UPDATE OF body ON vault_items WHEN CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.listing.mine') IS 'true' AND json_type(OLD.body,'$.deleted') IS NOT 'true' ELSE 0 END AND NOT CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.listing.mine') IS 'true' AND json_type(NEW.body,'$.deleted') IS NOT 'true' ELSE 0 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.vault,NEW.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_gone AFTER DELETE ON vault_items WHEN CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.listing.mine') IS 'true' AND json_type(OLD.body,'$.deleted') IS NOT 'true' ELSE 0 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(OLD.ws,OLD.vault,OLD.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_replaced BEFORE INSERT ON vault_items WHEN NOT CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.listing.mine') IS 'true' AND json_type(NEW.body,'$.deleted') IS NOT 'true' ELSE 0 END AND EXISTS (SELECT 1 FROM vault_items o WHERE o.ws=NEW.ws AND o.vault=NEW.vault AND o.id=NEW.id AND CASE WHEN json_valid(o.body) THEN json_type(o.body,'$.listing.mine') IS 'true' AND json_type(o.body,'$.deleted') IS NOT 'true' ELSE 0 END) BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.vault,NEW.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_off AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.deleted') IS 'true' OR COALESCE(json_extract(NEW.body,'$.scope'),'')='workspace' ELSE 1 END AND NOT CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.deleted') IS 'true' OR COALESCE(json_extract(OLD.body,'$.scope'),'')='workspace' ELSE 1 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.id,''); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_gone AFTER DELETE ON vaults BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(OLD.ws,OLD.id,''); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_replaced BEFORE INSERT ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.deleted') IS 'true' OR COALESCE(json_extract(NEW.body,'$.scope'),'')='workspace' ELSE 1 END AND EXISTS (SELECT 1 FROM vaults o WHERE o.ws=NEW.ws AND o.id=NEW.id AND NOT CASE WHEN json_valid(o.body) THEN json_type(o.body,'$.deleted') IS 'true' OR COALESCE(json_extract(o.body,'$.scope'),'')='workspace' ELSE 1 END) BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.id,''); END;";
+
+/// Whether a row of `vault_mine_ended` for ?3 of ?1's vault ?2 (or the whole vault) comes after ?4.
+export const MINE_ENDED_SINCE = "SELECT 1 AS ended FROM vault_mine_ended WHERE ws = ?1 AND vault = ?2 AND item IN ('', ?3) AND n > ?4 LIMIT 1";
+
+/// The last row of `vault_mine_ended`'s number (0: none yet).
+export const MINE_ENDED_LAST = "SELECT COALESCE(MAX(n), 0) AS n FROM vault_mine_ended";
+
 const parse = <T>(rows: unknown[]): T[] => rows.map((r) => JSON.parse((r as { body: string }).body) as T);
 
 export const MEMBER_VAULTS = `SELECT v.body FROM vault_member_lookup m
@@ -156,6 +178,7 @@ export class VaultStore {
   constructor(db: DatabaseSync) {
     this.#db = db;
     db.exec(SCHEMA);
+    installSchema(db, "vault_mine_ended", MINE_ENDED_SCHEMA);
     initializeVaultMembers(db);
   }
 

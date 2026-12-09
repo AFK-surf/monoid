@@ -239,7 +239,9 @@ export const PARAMS: Record<string, string> = {
   "signin.self": "id:string done?:boolean",
   "signin.deny": "id:string",
   "memory.get": "",
-  "memory.put": "path:string text:string baseHash?:string",
+  "memory.put": "path:string text:string baseHash?:string resolveConflict?:string",
+  "memory.create": "name:string text:string",
+  "memory.delete": "path:string baseHash?:string",
   "process.end": "pid:number session:string",
   "software.update": "id?:string repair?:boolean to?:string",
   "software.uninstall": "id:string",
@@ -999,9 +1001,17 @@ function stationOp(name: string, params: unknown): Request | null {
     case "memory.get":
       return op("GET", () => "/memory", null, NONE);
     // A file of the memory as a person wrote it (share/memory.ts `edit`); `baseHash` the version they edited, a 409
-    // where it changed since. The page's `memory` is read again after it.
+    // where it changed since; `resolveConflict` the copy kept beside the SKILL.md it settles, deleted with the write.
+    // The page's `memory` is read again after it.
     case "memory.put":
-      return op("PUT", () => "/memory", p.pick(["path", "text", "baseHash"]), { kind: "memory" });
+      return op("PUT", () => "/memory", p.pick(["path", "text", "baseHash", "resolveConflict"]), { kind: "memory" });
+    // A team skill a person made (share/memory.ts `create`): its name and its SKILL.md. Read again after it.
+    case "memory.create":
+      return op("POST", () => "/memory", p.pick(["name", "text"]), { kind: "memory" });
+    // A team skill (`skills/<name>`), or a copy kept beside one (`skills/<name>/SKILL.conflict-<station>.md`, `baseHash`
+    // the version read), a person deleted (share/memory.ts `remove`). Read again after it.
+    case "memory.delete":
+      return op("DELETE", () => `/memory?path=${p.at("path")}${p.word("baseHash") !== null ? `&baseHash=${p.at("baseHash")}` : ""}`, null, { kind: "memory" });
     // A chat's process ended from its station's 进程 (resources/watch.ts `end`): the page reads it again in a moment.
     case "process.end":
       return op("POST", () => `/resources/processes/${p.u64("pid")}/end`, p.pick(["session"]), NONE);

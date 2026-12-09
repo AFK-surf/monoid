@@ -663,6 +663,8 @@ export function noticeForPeer(hub: Hub, peer: string, request: Json, ws: string 
   // (or one opened here and handed to that station since: its row here still names it this station's own, '')
   const record = hub.store.openedBy(parent).find((o) => o.child === child && (o.childStation === peer || (o.childStation === "" && hub.store.handedTo(child)?.station === peer)));
   if (!record) throw new Error(`${parent} opened no chat ${child} on that station`);
+  // (handed to a person since: its opener hears no more of it, as the Pion station does (peer_chat_writes.pion))
+  if (record.led === false) return { told: false };
   hub.store.setOpenedState(record.childStation, child, state);
   const title = given(request, "title") ?? record.title ?? child;
   hub.notify(parent, notice(title, record.link, state, given(request, "words"), record.led));

@@ -149,19 +149,16 @@ fn message_link_held_for(href : String, at : (Double, Double, Double, Double), t
   } else if to.chat {
     before.push(Some(sf::menu_item_of(sf::t("web-pages.rowMenu.openChat"), fn() { sfbase::open_link(href) }, icon="chat")))
   }
-  // (a page of the open web: in the app's browser, as a tap opens it, and the system's apart; one of the clouds' own
+  // (a page of the open web: in the system's browser by default and in the app's apart; one of the clouds' own
   // sites the system's alone; never a link web_link refuses)
   let inside = sfbase::web_browser_here() && sfbase::web_link(href) is sfbase::WebLink::Inside(_)
   let external_web = inside && !to.chat && to.card != "service"
-  let sys = external_web && sfbase::web_open_in_system_default()
-  if sys {
+  if external_web {
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { sfbase::open_in_system(href) }, icon="external")))
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInApp"), fn() { sfbase::open_link_in_app(href) }, icon="web")))
-  } else if external_web {
-    before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.open"), fn() { sfbase::open_link(href) }, icon="web")))
   }
   let open_words = if inside { sf::t("web-pages.webPage.openInSystem") } else { "" }
-  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!sys && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() { sfbase::copy_out(href, said=sf::t("common.link.copied")) })
+  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!external_web && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() { sfbase::copy_out(href, said=sf::t("common.link.copied")) })
 }
 
 ///|

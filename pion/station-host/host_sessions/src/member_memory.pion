@@ -8,25 +8,38 @@ import "station_sys"
 
 // The agents' memory and skills as members' pages ask them (api/routes/usage.ts `/memory`, sessions.ts `/skills`):
 // GET /memory read as the reader reads it (`memory`), a member of a joined workspace that workspace's; PUT /memory a
-// person's edit (share/memory.ts `edit`) on the memory's thread, waited for off the sessions actor; GET /skills the
-// slash-invocable skills of a new chat before it is made (`skillsForRuntime`).
+// person's edit (share/memory.ts `edit`), POST /memory a team skill they made (`create`), DELETE /memory one or a copy
+// kept beside one they deleted (`remove`), each on the memory's thread, waited for off the sessions actor; GET /skills
+// the slash-invocable skills of a new chat before it is made (`skillsForRuntime`).
 
-// A member's edit of the memory, waited for on the wait pool.
+// A member's write of the memory, waited for on the wait pool.
 struct MemoryEditJob {
   memory : host_upkeep::MemoryHandle
   ask : host_mesh::MemberAsk
   ws : String
+  query : String
 }
 
 fn MemoryEditJob::run(self : MemoryEditJob) -> Unit {
   let body = match base_codec::json_parse(self.ask.body) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-  let path = match base_codec::json_get(body, "path") { Some(Str(p)) => p; _ => "" }
-  let text = match base_codec::json_get(body, "text") { Some(Str(t)) => Some(t); _ => None }
-  let base = match base_codec::json_get(body, "baseHash") { None | Some(Null) => Ok(None); Some(Str(b)) => Ok(Some(b)); Some(_) => Err("baseHash must be a SHA-256") }
-  let (status, out) = match (text, base) {
-    (None, _) if host_upkeep::editable_path(path) => (400, "{\"error\":\"text must be a string\"}")
-    (_, Err(e)) if host_upkeep::editable_path(path) => (400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
-    (t, b) => self.memory.edit(self.ws, path, t.unwrap_or(""), match b { Ok(x) => x; Err(_) => None })
+  let str_of = fn(k : String) -> Option[String] { match base_codec::json_get(body, k) { Some(Str(p)) => Some(p); _ => None } }
+  let (status, out) = match self.ask.method {
+    "POST" => match (str_of("name"), str_of("text")) {
+      (Some(n), None) if host_upkeep::skill_name(n) => (400, "{\"error\":\"text must be a string\"}")
+      (n, t) => self.memory.create(self.ws, n.unwrap_or(""), t.unwrap_or(""))
+    }
+    "DELETE" => self.memory.remove(self.ws, query_param("?" + self.query, "path").unwrap_or(""), query_param("?" + self.query, "baseHash"))
+    _ => {
+      let path = str_of("path").unwrap_or("")
+      let text = str_of("text")
+      let base = match base_codec::json_get(body, "baseHash") { None | Some(Null) => Ok(None); Some(Str(b)) => Ok(Some(b)); Some(_) => Err("baseHash must be a SHA-256") }
+      let resolve = match base_codec::json_get(body, "resolveConflict") { None | Some(Null) => Ok(None); Some(Str(c)) => Ok(Some(c)); Some(_) => Err("resolveConflict must be a copy kept beside the SKILL.md written") }
+      match (text, base, resolve) {
+        (None, _, _) if host_upkeep::editable_path(path) => (400, "{\"error\":\"text must be a string\"}")
+        (_, Err(e), _) | (_, _, Err(e)) if host_upkeep::editable_path(path) => (400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+        (t, b, c) => self.memory.edit(self.ws, path, t.unwrap_or(""), match b { Ok(x) => x; Err(_) => None }, resolve=match c { Ok(x) => x; Err(_) => None })
+      }
+    }
   }
   self.ask.answer(status, "application/json", out)
 }
@@ -166,10 +179,10 @@ fn session_skills_listed(w : World, db : sql_db::Db, data : String, viewer : hos
 fn memory_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   match (ask.method, path) {
     ("GET", "/memory") => Some(memory_read(w, db, owner.data, owner.names, ask))
-    ("PUT", "/memory") => {
+    ("PUT", "/memory") | ("POST", "/memory") | ("DELETE", "/memory") => {
       let memory = match owner.memory { Some(m) => m; None => return Some(coded(503, "station starting", "station.refused.station.starting")) }
       let ws = if ask.viewer.home { "" } else { ask.viewer.workspace }
-      if pool.submit(Job::MemoryEdit(MemoryEditJob::{ memory: memory, ask: ask, ws: ws })) { None } else { Some(said(503, "the station is busy; try again shortly")) }
+      if pool.submit(Job::MemoryEdit(MemoryEditJob::{ memory: memory, ask: ask, ws: ws, query: query })) { None } else { Some(said(503, "the station is busy; try again shortly")) }
     }
     ("GET", "/skills") => Some(skills_listed(w, owner.data, ask.viewer, query))
     _ => Some(said(404, "no route"))

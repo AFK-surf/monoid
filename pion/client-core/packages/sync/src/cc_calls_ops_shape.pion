@@ -775,6 +775,11 @@ fn memory_skill(skill : base_codec::Json, now_ms : Int64, offset_min : Int, lang
     Some(base_codec::Json::Obj(sf)) => s = shape_set(s, "share", skill_share(base_codec::Json::Obj(sf), lang))
     _ => ()
   }
+  // (the copies kept beside it, only where there are any: `looks.ts`'s loop over `conflicts`)
+  match base_codec::json_get(skill, "conflicts") {
+    Some(base_codec::Json::Arr(cs)) if cs.length() > 0 => s = shape_set(s, "conflicts", skill_conflicts(cs, text))
+    _ => ()
+  }
   let empty = i18n::tr(lang, "core-logic.memory.empty")
   let pages : Array[base_codec::Json] = [
     base_codec::json_obj([
@@ -794,6 +799,29 @@ fn memory_skill(skill : base_codec::Json, now_ms : Int64, offset_min : Int, lang
     ]))
   }
   shape_set(s, "pages", base_codec::json_arr(pages))
+}
+
+/// The copies kept beside a skill's SKILL.md (`text`) as `looks.ts` shows them: which station's each is (`source`), how
+/// long, what it changes of the whole SKILL.md and its text without front matter.
+fn skill_conflicts(cs : Array[base_codec::Json], text : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<cs.length() {
+    let c = cs[i]
+    let name = shape_str(c, "name")
+    let theirs = shape_str(c, "text")
+    let head = "SKILL.conflict-"
+    let source = if name.starts_with(head) && name.ends_with(".md") && name.length() >= head.length() + 3 {
+      name.slice(head.length(), name.length() - 3)
+    } else {
+      name
+    }
+    let mut g = shape_set(c, "source", base_codec::json_str(source))
+    g = shape_set(g, "size", base_codec::json_str(bytes_text(theirs.length())))
+    g = shape_set(g, "diff", diff_json(memory_diff(text, theirs)))
+    g = shape_set(g, "body", base_codec::json_str(strip_frontmatter(theirs)))
+    out.push(g)
+  }
+  base_codec::json_arr(out)
 }
 
 /// A skill's sharing in words: why a station does not have it, why it is not being shared now.

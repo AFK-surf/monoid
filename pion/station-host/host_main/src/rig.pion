@@ -167,7 +167,7 @@ fn rig_fetch_release_feed(w : World, data : String, stop : host_runtime::CancelT
     _ => ()
   }
   let trusted = station_cli::trusted_release_keys(env)
-  match station_cli::verify_feed(doc, trusted) {
+  match station_cli::verify_feed(doc, trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
     Ok(rel) => {
       let out = base_codec::json_obj([
         ("channel", base_codec::json_str(ch)),

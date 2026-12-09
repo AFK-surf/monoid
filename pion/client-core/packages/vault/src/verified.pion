@@ -28,10 +28,11 @@ pub struct VerifiedCache {
   mut kept : Option[VerifiedKept]
   mut host_check : Option[HostCheck]
   mut count : Int
+  mut host_kem : Option[HostKem]
 }
 
 pub fn VerifiedCache::new() -> VerifiedCache {
-  VerifiedCache::{ here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0 }
+  VerifiedCache::{ here: Map::new(), order: [], head: 0, kept: None, host_check: None, count: 0, host_kem: None }
 }
 
 /// Sets where what is found is kept (`keepVerified`).
@@ -49,6 +50,24 @@ pub fn VerifiedCache::keep_with(self : VerifiedCache, kept : Option[VerifiedKept
 /// Sets the host's own check (`checkWith`).
 pub fn VerifiedCache::check_with(self : VerifiedCache, check : Option[HostCheck]) -> Unit {
   self.host_check = check
+}
+
+/// Calls the host verifier directly (e.g. for `"ML-DSA-87"` release manifest verification), none when unset.
+pub fn VerifiedCache::verify_host(self : VerifiedCache, alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] {
+  match self.host_check {
+    Some(h) => (h.check)(alg, key, sig, msg)
+    None => None
+  }
+}
+
+/// Sets the host's FIPS 203 ML-KEM-768 bridge for hybrid vault/password boxes.
+pub fn VerifiedCache::kem_with(self : VerifiedCache, kem : Option[HostKem]) -> Unit {
+  self.host_kem = kem
+}
+
+/// Returns the wired host ML-KEM-768 bridge, if any.
+pub fn VerifiedCache::kem(self : VerifiedCache) -> Option[HostKem] {
+  self.host_kem
 }
 
 /// Lets go of what was found this run (`forgetVerifiedHere`); what is kept stays.

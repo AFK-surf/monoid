@@ -1918,7 +1918,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
 
 ///|
 /// A visualization in a message: its place while it comes (120 high), the ways
-/// under it (22 boxes); a whole page's corners (Smooth 20, the web's card) on its paper (#F6F2EA, dark #22252D); the
+/// under it (22 boxes); a whole page's corners (Smooth 20, the web's card) on its paper (#F6F2EA, dark #26272B); the
 /// full screen's name 18 in.
 // moved to 00_init_order.pion: viz_wait_h
 
@@ -2964,7 +2964,7 @@ pub fn find_marker_bg(dark : Bool) -> Int64 {
 /// Active (current) in-page find (`⌘F`) match highlight ground for `dark` or light themes.
 pub fn find_active_marker_bg(dark : Bool) -> Int64 {
   if dark {
-    0xE5500059L
+    0xE5500054L
   } else {
     0xFFCC00D9L
   }

@@ -338,8 +338,13 @@ test "parity(vault-cross-workspace): browse -> ask -> adversarial POST /grants -
     }
     _ => panic("expected grant obj")
   }
-  let (st_badsig, _) = door.member_with(alice_member, "POST", "/grants", "", base_codec::json_stringify(bad_sig_g), grant_now * 1000L, ws_b, plain_no, lock_fn)
-  debug_assert(st_badsig == 409, "tampered grant signature refused")
+  let (st_badsig, body_badsig) = door.member_with(alice_member, "POST", "/grants", "", base_codec::json_stringify(bad_sig_g), grant_now * 1000L, ws_b, plain_no, lock_fn)
+  debug_assert(st_badsig == 409 && body_badsig.contains("the grant's signature is invalid") && !body_badsig.contains("errorCode"), "tampered grant signature refused without deviceNotAdmitted: " + body_badsig)
+
+  // Unadmitted device signing as owner returns exact errorCode `station.refused.vault.deviceNotAdmitted`
+  let unadmitted_seed = test_seed32(99)
+  let (st_unadmitted, body_unadmitted) = door.member_with(alice_member, "POST", "/grants", "", base_codec::json_stringify(make_grant(unadmitted_seed, ws_a, "once", grant_now + 600L)), grant_now * 1000L, ws_b, plain_no, lock_fn)
+  debug_assert(st_unadmitted == 409 && body_unadmitted.contains("a cross-workspace grant is signed by its owner's device in the lock") && body_unadmitted.contains("\"key\":\"station.refused.vault.deviceNotAdmitted\""), "unadmitted cross-workspace grant device gets deviceNotAdmitted errorCode: " + body_unadmitted)
 
   // R2 P1-2: Seed a colliding local vault/item in ws_b with the SAME (vault_a, item_a) IDs and bob-only local metadata;
   // door.decided() MUST route by r.cross and never leak the destination-local name or env!

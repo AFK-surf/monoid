@@ -8,7 +8,7 @@ import * as format from "../format.ts";
 import { usageOf } from "../history.ts";
 import { t } from "../i18n.ts";
 import * as jobs from "../jobs.ts";
-import { shownStatus } from "../present.ts";
+import { minutesWords, shownStatus } from "../present.ts";
 import { arr as arrU, get as getU } from "../util.ts";
 import { money } from "./usage.ts";
 
@@ -43,10 +43,7 @@ export function workText(turns: unknown, session?: unknown): string | null {
   if (n === 0 || ms <= 0) return null;
   const minutes = Math.round(ms / MINUTE);
   if (minutes < 1) return t("core-views.agent.workUnderMinute");
-  const time = minutes < 60
-    ? t("core-views.agent.minutes", { m: minutes })
-    : t("core-views.agent.hours", { h: Math.trunc(minutes / 60), m: minutes % 60 });
-  return t("core-views.agent.work", { time });
+  return t("core-views.agent.work", { time: minutesWords(minutes) });
 }
 
 /// Its jobs at work now, by what they are: 服务在线：web、api · 在盯着：CI · 1 个任务在跑. None when none is.

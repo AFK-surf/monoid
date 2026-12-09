@@ -1336,6 +1336,8 @@ export type ViewsEnv = {
 /// An agent's request about a vault item a card names (`card.vault`), and whether it is one to keep a secret.
 export type VaultAskOf = { request: string; save: boolean; browse?: boolean; crossWs?: string };
 
+const EMPTY_CHATS_LINKED: ReturnType<typeof chatsLinked> = Object.freeze([]) as unknown as ReturnType<typeof chatsLinked>;
+
 /// The request card `card` names and says what it asks (`vaultAsk`); null for any other.
 function vaultAskOf(card: J): VaultAskOf | null {
   const request = typeof get(card, "vault") === "string" ? (card.vault as string) : null;
@@ -2002,46 +2004,91 @@ export class Views implements Owner {
     return { ...card, passwordAsk: { ...ask, ...ans } };
   }
 
-  /// Card `card` of a message in workspace `ws` as the clients draw it, an agent's request about a vault item it names
-  /// answered: how it is answered on this device (`vaultAsk.answer`, `lasts`: the vault as the core holds it, so the
-  /// card is whole with its message and no client asks for more), and, decided here, how it went before its station
-  /// says so (`status`, `scope`). Any other card as it is.
-  #vaultCard(card: J, ws: string): J {
-    const one = vaultAskOf(card);
-    if (one === null) return card;
-    this.#vaultSeen.read();
-    this.#vaultSeen.read(ws);
-    if (one.browse) {
-      for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
-    } else if (one.crossWs !== undefined) {
-      this.#vaultSeen.read(one.crossWs);
+  readonly #vaultCardKept = new WeakMap<J, { ws: string; answer: J | undefined; outcome: unknown; outCard: J; inMsg: J; outMsg: J }>();
+
+  /// Answers a batch of `messages`' vault and password cards in workspace `ws`: one batched `vaultAnswers` call for all
+  /// `vaultAsk` cards and per-card WeakMap reuse across ticks while `(ws, answer, outcome)` stand. Returns null when
+  /// no message carries a vault or password card.
+  #applyVaultAndPasswordCards(messages: readonly J[], ws: string): J[] | null {
+    const vaultSlots: { idx: number; msg: J; card: J; ask: VaultAskOf }[] = [];
+    const pwSlots: { idx: number; msg: J; card: J }[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!isObject(m)) continue;
+      const c = get(m, "card");
+      const one = vaultAskOf(c);
+      if (one !== null) {
+        vaultSlots.push({ idx: i, msg: m, card: c, ask: one });
+      } else if (isObject(get(c, "passwordAsk"))) {
+        pwSlots.push({ idx: i, msg: m, card: c });
+      }
     }
-    const shown: J = { ...card.vaultAsk, ...(this.#core.vaultAnswers?.(ws, [one])[0] ?? {}) };
-    const done = this.local.vaultOutcome(one.request);
-    if (done !== undefined && shown.status === undefined) {
-      shown.status = done.status;
-      if (done.scope !== undefined) shown.scope = done.scope;
-      if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
-      if (done.browse !== undefined) shown.browse = { ...(isObject(shown.browse) ? shown.browse : {}), ...done.browse };
+    if (vaultSlots.length === 0 && pwSlots.length === 0) return null;
+    const out = messages.slice();
+    if (vaultSlots.length > 0) {
+      this.#vaultSeen.read();
+      this.#vaultSeen.read(ws);
+      let readOthers = false;
+      let readCross: Set<string> | undefined;
+      const asks: VaultAskOf[] = [];
+      for (const s of vaultSlots) {
+        asks.push(s.ask);
+        if (s.ask.browse) {
+          if (!readOthers) {
+            readOthers = true;
+            for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
+          }
+        } else if (s.ask.crossWs !== undefined) {
+          if (readCross === undefined) readCross = new Set();
+          if (!readCross.has(s.ask.crossWs)) {
+            readCross.add(s.ask.crossWs);
+            this.#vaultSeen.read(s.ask.crossWs);
+          }
+        }
+      }
+      const answers = this.#core.vaultAnswers?.(ws, asks);
+      for (let i = 0; i < vaultSlots.length; i++) {
+        const s = vaultSlots[i]!;
+        const ans = answers?.[i];
+        const done = this.local.vaultOutcome(s.ask.request);
+        const kept = this.#vaultCardKept.get(s.card);
+        if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === done) {
+          if (kept.inMsg === s.msg) {
+            out[s.idx] = kept.outMsg;
+          } else {
+            const nextMsg: J = { ...s.msg, card: kept.outCard };
+            kept.inMsg = s.msg;
+            kept.outMsg = nextMsg;
+            out[s.idx] = nextMsg;
+          }
+          continue;
+        }
+        const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
+        if (done !== undefined && shown.status === undefined) {
+          shown.status = done.status;
+          if (done.scope !== undefined) shown.scope = done.scope;
+          if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
+          if (done.browse !== undefined) shown.browse = { ...(isObject(shown.browse) ? shown.browse : {}), ...done.browse };
+        }
+        const nextCard: J = { ...s.card, vaultAsk: shown };
+        const nextMsg: J = { ...s.msg, card: nextCard };
+        this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+        out[s.idx] = nextMsg;
+      }
     }
-    return { ...card, vaultAsk: shown };
+    for (const s of pwSlots) {
+      const nextCard = this.#passwordCard(s.card, ws);
+      if (nextCard !== s.card) out[s.idx] = { ...s.msg, card: nextCard };
+    }
+    return out;
   }
 
-  /// A chat's view (`out`) with its messages' vault cards answered (`#vaultCard`).
+  /// A chat's view (`out`) with its messages' vault and password cards answered (`#applyVaultAndPasswordCards`).
   #vaultCards<V extends Value | undefined>(view: Topic, out: V): V {
     if (out === undefined || !("ok" in out) || !isObject(out.ok) || !Array.isArray(out.ok.messages)) return out;
     const ws = ofAddress(String(view.station ?? ""));
-    const hasAny = (out.ok.messages as J[]).some(
-      (m) => isObject(m) && (vaultAskOf(get(m, "card")) !== null || isObject(get(get(m, "card"), "passwordAsk"))),
-    );
-    if (!hasAny) return out;
-    const messages = (out.ok.messages as J[]).map((m) => {
-      if (!isObject(m)) return m;
-      const c = get(m, "card");
-      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
-      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
-      return m;
-    });
+    const messages = this.#applyVaultAndPasswordCards(out.ok.messages as J[], ws);
+    if (messages === null) return out;
     return { ...out, ok: { ...(out.ok as J), messages } } as V;
   }
 
@@ -2715,19 +2762,35 @@ export class Views implements Owner {
     return this.stations(scope);
   }
 
+  readonly #linkedStationsKept = new WeakMap<readonly J[], { station: string; raw: readonly string[] }>();
+
   /// The stations whose chats what was said in a chat on `station` links to (its entries' words): its own, and those of
   /// the viewer's workspaces online.
   #linkedStations(station: string, entries: J[]): string[] {
-    work.linkScans++;
-    const out: string[] = [];
-    for (const e of entries) {
-      if (!mayLink(e)) continue;
-      const text = str(get(e, "text")) ?? "";
-      for (const linked of this.#chatsLinked(text, station)) {
-        const c = { ...linked, station: this.stationNow(linked.station) };
-        if (out.includes(c.station)) continue;
-        if (c.station === station || (this.stations(ofAddress(c.station)) ?? []).some((s) => s.address === c.station && s.online)) out.push(c.station);
+    let raw: readonly string[];
+    const kept = this.#linkedStationsKept.get(entries);
+    if (kept !== undefined && kept.station === station) {
+      raw = kept.raw;
+    } else {
+      work.linkScans++;
+      const found: string[] = [];
+      for (const e of entries) {
+        if (!mayLink(e)) continue;
+        const text = str(get(e, "text")) ?? "";
+        if (!text.includes("/chats/") && !text.includes("/o/")) continue;
+        for (const linked of this.#chatsLinked(text, station)) {
+          if (!found.includes(linked.station)) found.push(linked.station);
+        }
       }
+      raw = found;
+      this.#linkedStationsKept.set(entries, { station, raw });
+    }
+    if (raw.length === 0) return [];
+    const out: string[] = [];
+    for (const st of raw) {
+      const at = this.stationNow(st);
+      if (out.includes(at)) continue;
+      if (at === station || (this.stations(ofAddress(at)) ?? []).some((s) => s.address === at && s.online)) out.push(at);
     }
     return out;
   }
@@ -2792,9 +2855,14 @@ export class Views implements Owner {
   /// is most of what that takes.
   readonly #linksFound = new Map<string, ReturnType<typeof chatsLinked>>();
   #chatsLinked(text: string, station: string): ReturnType<typeof chatsLinked> {
+    if (!text.includes("/chats/") && !text.includes("/o/")) return EMPTY_CHATS_LINKED;
     const key = `${station}\u0001${text}`;
     const was = this.#linksFound.get(key);
-    if (was !== undefined) return was;
+    if (was !== undefined) {
+      this.#linksFound.delete(key);
+      this.#linksFound.set(key, was);
+      return was;
+    }
     const found = sharedValue(chatsLinked(text, station));
     if (this.#linksFound.size >= LINKS_KEPT) this.#linksFound.delete(this.#linksFound.keys().next().value!);
     this.#linksFound.set(key, found);
@@ -6840,13 +6908,8 @@ export class Views implements Owner {
     const messages = foldNotices(decisions.inMessages(this.#shown(station, thread, agents, merge(entries).filter((m) => !isLetter(m, keys)), []), null));
     const out = drawn({ ok: { agents, messages } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
     const ws = ofAddress(station);
-    return arr(get(out.ok, "messages")).map((m) => {
-      if (!isObject(m)) return m;
-      const c = get(m, "card");
-      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
-      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
-      return m;
-    });
+    const msgs = arr(get(out.ok, "messages"));
+    return this.#applyVaultAndPasswordCards(msgs, ws) ?? msgs;
   }
 
   /// Whether what is sent to a chat from here is copied to its Slack or Feishu thread `to` (`chat.cc`): off until ticked,

@@ -265,6 +265,16 @@ export function answer(method: string, path: string, value: J, now = Date.now(),
       const unread = strOf(share, "unread");
       if (unread !== "") share.unreadText = t(unread === "too-large" ? "core-logic.memory.share.too_large" : "core-logic.memory.share.unreadable");
     }
+    // The copies kept beside it (SKILL.conflict-<station>.md, only where there are any): which station's each is, how
+    // long, what it changes of the whole SKILL.md (front matter too), and its text as people read it.
+    for (const c of arr(get(skill, "conflicts"))) {
+      const name = strOf(c, "name");
+      const theirs = strOf(c, "text");
+      c.source = name.startsWith("SKILL.conflict-") && name.endsWith(".md") ? name.slice("SKILL.conflict-".length, -".md".length) : name;
+      c.size = size(utf8(theirs).length);
+      c.diff = memoryDiff(text, theirs);
+      c.body = stripFrontmatter(theirs);
+    }
     skill.pages = [
       { key: "", label: t("core-logic.memory.overview"), text: skill.body !== "" ? skill.body : t("core-logic.memory.empty") },
       ...files.map((f) => ({ key: f.name, label: f.label, size: f.size, text: strOf(f, "text") !== "" ? strOf(f, "text") : t("core-logic.memory.empty") })),

@@ -12,6 +12,9 @@ fn setup_offline_shims(w : World) -> String {
   let stub = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo '2.0.0 (Claude Code)'; exit 0; fi\necho '{\"loggedIn\":false}'\n"
   let claude_path = bin_dir + "/claude"
   if !station_sys::write_file_mode(claude_path, stub.to_bytes(), 493, false) { return bin_dir }
+  let codex_stub = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo 'codex-cli 0.0.0'; exit 0; fi\necho 'Not logged in'\nexit 1\n"
+  let codex_path = bin_dir + "/codex"
+  if !station_sys::write_file_mode(codex_path, codex_stub.to_bytes(), 493, false) { return bin_dir }
   let old_path = env_get(w, "PATH").unwrap_or("/usr/bin:/bin")
   let new_path = bin_dir + ":" + old_path
   let _ = setenv("PATH".as_cstr(), new_path.as_cstr(), 1)
