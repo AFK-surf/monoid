@@ -101,6 +101,9 @@ test "a team skill made, a copy beside it dropped or taken in, and the skill del
   // Shared from this station: its sharing stopped first (the home workspace's alone).
   debug_assert(write_file_as(data + "/config.json", "{\"sharedSkills\":{\"deploy-checklist\":{\"id\":\"sh-1\"}}}".to_bytes(), 420).is_ok(), "config")
   debug_assert(mem.shared_skill("deploy-checklist") && !mem.shared_skill("release-notes"), "shared")
+  // (in any case: one directory on macOS's and Windows' file systems)
+  debug_assert(mem.shared_skill("Deploy-Checklist") && mem.shared_skill("DEPLOY-CHECKLIST"), "shared in any case")
+  debug_assert(me_key(mem.remove("w", "skills/deploy-checklist", None).1) == "station.refused.memory.sharedSkill", "refused while shared")
   debug_assert(write_file_as(data + "/config.json", "{}".to_bytes(), 420).is_ok(), "config")
   let gone = mem.remove("w", "skills/deploy-checklist", None)
   debug_assert(gone.1 == "{\"ok\":true}", gone.1)

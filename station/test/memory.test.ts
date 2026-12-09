@@ -16,6 +16,7 @@ test("a_skill_comes_with_its_other_files", () => {
   writeFileSync(join(skill, "verify.md"), "验证\n");
   writeFileSync(join(skill, "design.md"), "设计\n");
   writeFileSync(join(skill, "SKILL.conflict-mini.md"), "冲突\n");
+  writeFileSync(join(skill, "SKILL.conflict-.md"), "无名\n");
   writeFileSync(join(skill, "shot.png"), "png");
   const read = memory(data) as any;
   assert.equal(read.global.text, "# memory\n");

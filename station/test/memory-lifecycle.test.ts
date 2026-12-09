@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
 import { Refused, type Request } from "../src/api/request.ts";
 import { Cloud } from "../src/cloud/state.ts";
-import { conflictPath, FILE_MOST, MemorySync, skillName } from "../src/share/memory.ts";
+import { conflictPath, FILE_MOST, MemorySync, sharesSkill, skillName } from "../src/share/memory.ts";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -266,4 +266,12 @@ test("POST and DELETE /memory through the admin API: their own refusals coded, a
   } finally {
     await w.done();
   }
+});
+
+test("a skill shared from the station is told in any case, as macOS's and Windows' file systems name it", () => {
+  const shared = { "Deploy-Checklist": { id: "sh-1" }, "release-notes": "sh-2" };
+  assert.equal(sharesSkill(shared, "deploy-checklist"), true);
+  assert.equal(sharesSkill(shared, "RELEASE-NOTES"), true);
+  assert.equal(sharesSkill(shared, "weekly"), false);
+  for (const none of [null, undefined, "x", ["deploy-checklist"]]) assert.equal(sharesSkill(none, "deploy-checklist"), false);
 });

@@ -41,7 +41,7 @@ fn memory_skill_name_fault(name : String) -> String {
 /// The SKILL.md of a skill named `name`: its front matter (its name; when it is read where that is said, a project's
 /// marked so) and what it says.
 fn memory_skill_text(name : String, about : String, project : Bool, body : String) -> String {
-  let when = utf16::trim(about.replace("\n", " "), chars=" \t")
+  let when = utf16::trim(about.replace("\r", " ").replace("\n", " "), chars=" \t")
   let description = if project { memory_project_mark + when } else { when }
   let head = "---\nname: " + name + "\n" + (if description != "" { "description: " + description + "\n" } else { "" }) + "---\n"
   let words = utf16::trim(body, chars=" \t\n")

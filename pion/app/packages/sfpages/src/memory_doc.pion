@@ -33,6 +33,7 @@ import "view"
 fn memory_doc_reset() -> Unit {
   doc_at.clear(loc="src/sfpages/memory_doc.pion@stillfail")
   memory_edit_on_open.v = Option::None
+  memory_made_open.v = Option::None
   doc_edits.clear()
 }
 
@@ -99,17 +100,24 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
       None => false
     }
   }
-  let deletable = fn() { !edit.editing.get() && own_skill() && writable() }
+  let deleting = signals::signal(false)
+  let deletable = fn() { !edit.editing.get() && !deleting.get() && own_skill() && writable() }
   let conflicts = MemoryConflicts::new()
   // 删除: asked first, its name and that it goes from every station of the workspace said; done, back to the list
   let delete_skill = fn() {
     sf::confirm(sf::t("web-main.memory.delete.title"), sf::t("web-main.memory.delete.words"), sf::t("web-main.memory.delete.action"), fn() {
+      // (once at a time; its answer for a page still there: gone back from meanwhile, nothing more)
+      guard !deleting.untracked() else { return }
+      deleting.set(true)
       let params : Array[(String, codec::Json)] = [("station", settings::str(address)), ("path", settings::str("skills/" + skill))]
       (core.call)("memory.delete", codec::Json::Object(collections::ordered_map_from_array(params)), fn(res) {
+        deleting.set(false)
         match res {
           Ok(_) => {
             (core.say)(sf::t("web-main.memory.delete.done"))
-            on_back()
+            if v.alive() {
+              on_back()
+            }
           }
           Err(e) => (core.say)(sf::t("web-main.memory.delete.failed", args=[("error", settings::text(Some(e), "message"))]))
         }
@@ -152,7 +160,16 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
       memory_edit_node(b, core, address, edit, edited, title, fn() { leave(fn() { }) })
       return
     }
-    b.pick(fn() { read().value is Option::None }, fn(p, reading) {
+    // (read, or a skill just made not yet in what was read: its bones, never that it is gone)
+    let waits_made = fn() {
+      guard memory_made_open.v == Some(key) else { return false }
+      let has = collections::arr_iter(settings::items(read().value, "skills")).any(fn(k) { settings::text(Some(k), "name") == skill })
+      if has {
+        memory_made_open.v = Option::None
+      }
+      !has
+    }
+    b.pick(fn() { read().value is Option::None || waits_made() }, fn(p, reading) {
       if reading {
         sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) }, error=fn() {
           let e = read().error

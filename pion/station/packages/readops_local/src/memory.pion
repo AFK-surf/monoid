@@ -315,7 +315,8 @@ fn sharing(
 }
 
 /// memory.ts `skillFiles` and `skillConflicts`: the Markdown files beside a SKILL.md excluding conflict files, and the
-/// copies kept beside it (`is_conflict`, a team skill's alone: none of a built-in one's), each sorted by UTF-8 bytes.
+/// copies kept beside it (`is_conflict` naming a station: `SKILL.conflict-.md` names none, so none could settle it; a
+/// team skill's alone, none of a built-in one's), each sorted by UTF-8 bytes.
 fn skill_files(
   client : builders_core::ShellClient,
   sep : String,
@@ -333,7 +334,7 @@ fn skill_files(
     let n = names[i]
     if n.ends_with(".md") && n != "SKILL.md" && !n.starts_with("SKILL.conflict-") {
       picked.push(n)
-    } else if !builtin && is_conflict(n) {
+    } else if !builtin && is_conflict(n) && n.length() > "SKILL.conflict-.md".length() {
       kept_beside.push(n)
     }
   }

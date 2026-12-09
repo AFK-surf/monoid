@@ -121,6 +121,14 @@ export function conflictPath(path: unknown): path is string {
   return file.startsWith("skill.conflict-") && file.endsWith(".md") && file.length > "skill.conflict-.md".length;
 }
 
+/// Whether `shared` (config.json `sharedSkills`) shares skill `name`: a name in another case is the same directory on
+/// macOS's and Windows' file systems.
+export function sharesSkill(shared: unknown, name: string): boolean {
+  if (shared === null || typeof shared !== "object" || Array.isArray(shared)) return false;
+  const lower = name.toLowerCase();
+  return Object.keys(shared).some((k) => k.toLowerCase() === lower);
+}
+
 /// `bytes` written at `full` 0644: beside it under a short name of its own, made anew (never a name past the system's,
 /// never one already there), then put in its place.
 async function writeShared(full: string, bytes: Buffer): Promise<void> {

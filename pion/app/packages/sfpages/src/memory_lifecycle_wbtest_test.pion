@@ -208,3 +208,62 @@ test "手动合并: the SKILL.md edited with the copy's change over it, saved wi
   memory_life_must(settings::text(Some(puts[0]), "text").contains("4. 在发版群里同步"), "what was merged")
   memory_life_must(t.find("来自 laptop-studio 的版本") is Option::None, "the copy gone")
 }
+
+///|
+test "a skill just made: its page waits in its bones for the memory read again with it, never saying it is gone" {
+  let held : Array[(codec::Json) -> Unit] = []
+  let t = setting_tester(.Memories, 390.0, platform=2, mode="settings", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      // (made at the station, the memory not read again yet: what a real station's answer leaves meanwhile)
+      if name == "memory.create" {
+        done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  ignore(held)
+  t.click(.Button, label="新建 Skill")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="名称")
+  t.type_text("release-notes")
+  t.click(.Button, label="创建")
+  t.run_for(ui::move_most_ms)
+  memory_life_must(sfbase::app.nav.top() == sfbase::Page::Setting(.MemoryDoc("ws1/st1", "release-notes", 0)), "its page")
+  memory_life_must(t.find("此 station 上已不存在该项") is Option::None, "never said gone: " + t.drawn_text())
+}
+
+///|
+test "删除 once at a time: hidden while its answer is awaited; an answer for a page gone back from goes back no further" {
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Memories, 390.0, platform=2, mode="settings", over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "memory.delete" {
+        held.push(done)
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  let depth = sfbase::app.nav.depth()
+  t.tap_text("周报")
+  t.run_for(ui::move_most_ms)
+  memory_life_must(sfbase::app.nav.depth() == depth + 1, "its page")
+  t.click(.Button, label="删除")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="删除", within=t.get(.Dialog))
+  t.run_for(ui::move_most_ms)
+  memory_life_must(held.length() == 1, "asked once")
+  memory_life_must(t.try_get(.Button, label="删除") is Err(_), "no 删除 while it is awaited")
+  // gone back meanwhile (the stack's back, as the shell's and the system's do): its answer pops nothing more
+  ignore(sfbase::app.nav.pop())
+  t.run_for(ui::move_most_ms)
+  let after_back = sfbase::app.nav.depth()
+  memory_life_must(after_back == depth, "back once: " + depth.to_string() + " -> " + after_back.to_string())
+  (held[0])(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+  t.run_for(ui::move_most_ms)
+  memory_life_must(sfbase::app.nav.depth() == after_back, "nothing more popped")
+  memory_life_must(memory_calls_of(calls, "memory.delete").length() == 1, "sent once")
+}

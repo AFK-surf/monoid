@@ -142,8 +142,8 @@ function skillFiles(dir: string): Json[] {
 }
 
 /// `shares`: whether its skills may be shared with other stations (the home workspace's only).
-/// The copies kept beside a team skill's SKILL.md (SKILL.conflict-*.md, as the stations' merges and shares name them),
-/// by name, each with its text.
+/// The copies kept beside a team skill's SKILL.md (SKILL.conflict-<station>.md, as the stations' merges and shares name
+/// them; one naming no station none could settle), by name, each with its text.
 function skillConflicts(dir: string): Json[] {
   let names: string[];
   try {
@@ -152,7 +152,7 @@ function skillConflicts(dir: string): Json[] {
     return [];
   }
   return names
-    .filter((n) => /^SKILL\.conflict-.*\.md$/.test(n))
+    .filter((n) => /^SKILL\.conflict-.+\.md$/.test(n))
     .sort(byBytes)
     .flatMap((name) => {
       const text = readText(joined(dir, name));

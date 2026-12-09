@@ -4706,6 +4706,9 @@ let doc_at : sf::LiveMap[String, Int] = sf::LiveMap::new()
 // origin: memory_doc.mbt:15:1:42:61
 let memory_edit_on_open : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
+// origin: memory_doc.pion: a skill just made (新建 Skill), its page's key: waiting for the memory read again with it
+let memory_made_open : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+
 // origin: memory_doc.mbt:21:1:43:62
 let doc_edits : collections::OrderedMap[String, MemoryEdit] = collections::ordered_map_new()
 

@@ -379,11 +379,19 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
   let create = fn() {
     let a = signals::untracked(address)
     let names = collections::arr_map(settings::items(signals::untracked(fn() { read().value }), "skills"), fn(k) { settings::text(Some(k), "name") })
-    memory_create_open(core, a, names, fn(name) { (core.push)(.MemoryDoc(a, name, 0)) })
+    memory_create_open(core, a, names, fn(name) {
+      // (its page waits for the memory read again with it, never saying it is gone meanwhile)
+      memory_made_open.v = Some("memory-doc/" + a + "/" + name)
+      (core.push)(.MemoryDoc(a, name, 0))
+    })
   }
   let actions = fn(a : view::View) {
     a.show(fn() { writable() && parsed.get().loaded }, fn(s) {
-      sf::head_actions_node(s, [("plus", fn() { sf::t("web-main.memory.create.action") }, create)], loc="src/sfpages/memory.pion@stillfail")
+      // (wide, its one quiet button as head_actions_node's row of them draws it, with no row round it; narrow, its mark)
+      match sf::look_node(s) {
+        sf::Look::Wide => sf::button_node(s, fn() { sf::t("web-main.memory.create.action") }, create, tone=.Ghost, icon="plus", loc="src/sfpages/memory.pion@stillfail") |> ignore
+        _ => sf::head_actions_node(s, [("plus", fn() { sf::t("web-main.memory.create.action") }, create)], loc="src/sfpages/memory.pion@stillfail")
+      }
     }, loc="src/sfpages/memory.pion@stillfail")
   }
   // (where the frame's bar names the page, 新建 Skill is in the bar: the tape's)
@@ -482,7 +490,7 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
 
 ///|
 /// One station's memory (kept for compatibility with direct station memory routes).
-pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
   let topic = fn() { settings::stations_of(core, here()) }
   let stations = fn() {
     match topic().value {
@@ -506,7 +514,7 @@ pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings:
     } else {
       sf::t("web-main.memory.failed", args=[("error", e)])
     }
-  }, fn() { memory_writable(core, here, address) }, on_back=on_back, frame=frame, about=fn() { sf::t("web-pages.settings.memory.lead") }, said?=said, width?=width, tips?=tips)
+  }, fn() { memory_writable(core, here, address) }, on_back=on_back, frame=frame, about=fn() { sf::t("web-pages.settings.memory.lead") }, said?=said, width?=width, tips?=tips, bar_actions?=bar_actions)
 }
 
 ///|

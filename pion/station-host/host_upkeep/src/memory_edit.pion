@@ -93,7 +93,8 @@ fn Memory::shared_skill(self : Memory, name : String) -> Bool {
   match mem_read_text(self.data + "/config.json") {
     Ok(t) => match base_codec::json_parse(t) {
       Ok(c) => match base_codec::json_get(c, "sharedSkills") { Some(Obj(fs)) => {
-        for f in fs { if f.0 == name { return true } }
+        // (a name in another case is the same directory on macOS's and Windows' file systems)
+        for f in fs { if jscase::lower(f.0) == jscase::lower(name) { return true } }
         false
       }
       _ => false
@@ -191,7 +192,8 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
   match base { Some(b) if !same_as(full, now.is_some(), b, path == "MEMORY.md") => return changed_refusal(); _ => () }
   match write_shared(full, bytes) { Ok(_) => (); Err(e) => return said_error(500, e) }
   // (the copy it settles gone with it: one gone meanwhile leaves the write as it is)
-  match copy { Some(cp) => if mem_stat(cp).is_some() && !station_sys::unlink(cp) { return said_error(500, "cannot delete " + cp) }; None => () }
+  // (one gone meanwhile, before or as it is unlinked, is settled all the same: Node's ENOENT)
+  match copy { Some(cp) => if mem_stat(cp).is_some() && !station_sys::unlink(cp) && mem_stat(cp).is_some() { return said_error(500, "cannot delete " + cp) }; None => () }
   self.page_written(ws, [("hash", base_codec::json_str(sha_hex(bytes))), ("size", base_codec::json_int(bytes.length()))])
 }
 
