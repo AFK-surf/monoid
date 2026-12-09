@@ -180,8 +180,8 @@ function isExemptLine(rawLines: string[], lineIdx: number): boolean {
 
 const RUST_RULES: Array<{ re: RegExp; hint: string }> = [
   {
-    re: /\bring::default_provider\s*\(/g,
-    hint: "use mesh_transport::pq_tls_provider() or rustls::crypto::aws_lc_rs::default_provider() instead of ring::default_provider()",
+    re: /\bring::default_provider\b/g,
+    hint: "use mesh_transport::pq_tls_provider() or rustls::crypto::aws_lc_rs::default_provider() instead of ring::default_provider",
   },
   {
     re: /\b(?:Iroh)?Endpoint::builder\s*\(\s*(?:(?:iroh::)?(?:endpoint::)?presets::)?(?:Minimal|N0)\b/g,

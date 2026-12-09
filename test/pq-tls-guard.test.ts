@@ -4,7 +4,7 @@ import { findCargoViolations, findViolations } from "../scripts/pq-tls-guard.ts"
 
 test("pq-tls guard rejects classical ring::default_provider and Endpoint::builder(Minimal|N0) forms", () => {
   const src = [
-    "use rustls::crypto::ring;",
+    "use rustls::crypto::ring::default_provider;",
     "fn a() { let _ = rustls::crypto::ring::default_provider(); }",
     "fn b() { let _ = ring::default_provider(); }",
     "fn c() { let _ = Endpoint::builder(Minimal); }",
@@ -13,12 +13,13 @@ test("pq-tls guard rejects classical ring::default_provider and Endpoint::builde
   ].join("\n");
 
   const hits = findViolations("client/shell/src/example.rs", src);
-  assert.equal(hits.length, 5, `expected 5 hits, got: ${hits.join("; ")}`);
+  assert.equal(hits.length, 6, `expected 6 hits, got: ${hits.join("; ")}`);
   assert.match(hits[0]!, /aws_lc_rs/);
   assert.match(hits[1]!, /aws_lc_rs/);
-  assert.match(hits[2]!, /pq_endpoint_builder/);
+  assert.match(hits[2]!, /aws_lc_rs/);
   assert.match(hits[3]!, /pq_endpoint_builder/);
   assert.match(hits[4]!, /pq_endpoint_builder/);
+  assert.match(hits[5]!, /pq_endpoint_builder/);
 });
 
 test("pq-tls guard skips #[cfg(test)] even with unbalanced braces inside strings/comments", () => {

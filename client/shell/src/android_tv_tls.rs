@@ -125,9 +125,14 @@ pub(crate) async fn connect(args: &Value) -> Result<(Handle, Value), String> {
         hex::decode_to_slice(text("serverCertSha256")?, &mut raw).map_err(err)?;
         Some(raw)
     };
-    // pq-exempt: local LAN Android TV adbd TLS expects classical ClientHello for embedded BoringSSL.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    // Local LAN Android TV adbd TLS expects a classical ClientHello for embedded BoringSSL.
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+        rustls::crypto::aws_lc_rs::kx_group::SECP256R1,
+        rustls::crypto::aws_lc_rs::kx_group::SECP384R1,
+    ];
+    let provider = Arc::new(provider);
     let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(err)?

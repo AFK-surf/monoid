@@ -8,6 +8,7 @@ pub fn pq_tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     use std::sync::{Arc, OnceLock};
     static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
     Arc::clone(PROVIDER.get_or_init(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let provider = rustls::crypto::aws_lc_rs::default_provider();
         debug_assert_eq!(
             provider.kx_groups.first().map(|g| g.name()),

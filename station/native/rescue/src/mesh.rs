@@ -367,6 +367,7 @@ pub async fn bind_endpoint(
 ) -> Result<(Endpoint, RelayState), String> {
     apply_dscp(cfg.dscp)?;
     let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays, cfg.relay_token);
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let mut builder = Endpoint::builder(iroh::endpoint::presets::Empty)
         .crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .secret_key(cfg.secret_key)
