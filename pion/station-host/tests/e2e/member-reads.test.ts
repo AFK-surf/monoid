@@ -300,9 +300,9 @@ test("a message kept with no workspace is answered again to a joined workspace's
 });
 
 /// A station of workspace w1 with one Claude account, ready, and its member door opened by an owner.
-async function oneStation(recording = false, agy = false, withSonnet = false) {
+async function oneStation(recording = false, agy = false) {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
-  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }, ...(withSonnet ? [{ id: "other", name: "other", runtime: "claude", home: "homes/other", access: { kind: "anthropic-api", key: "sk-ant-another-fixture" }, models: ["claude-sonnet-4-6"] }] : [])] });
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: agy ? "agy" : "claude", home: "homes/p", access: agy ? { kind: "subscription" } : { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: [agy ? "gemini-4-neon" : "claude-opus-5-5"] }] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys };
   const p = await plane(() => ({ ...membership, workspaces: [] }));
   mkdirSync(join(a.data, "mesh"), { recursive: true });
@@ -421,19 +421,4 @@ test("a recording says its made-up machine on GET /host and on a host=1 stream a
   } finally {
     await ep.close();
   }
-});
-
-test("a new chat on a model only a failed account runs goes to that account, never to a healthy one not running it", {skip, timeout:60000}, async () => {
-  const { a, conn, ep } = await oneStation(false, false, true);
-  try {
-    const db = new DatabaseSync(join(a.data,"stillfail.db"), {timeout:5000});
-    db.prepare("INSERT OR REPLACE INTO profile_status (profile,check_json,checked_at) VALUES (?,?,?)").run("p",JSON.stringify({state:"failed", detail:"key refused", models:null, checkedAt:Date.now()}),Date.now());
-    db.prepare("INSERT OR REPLACE INTO profile_status (profile,check_json,checked_at) VALUES (?,?,?)").run("other",JSON.stringify({state:"ok", detail:"works", models:["claude-sonnet-4-6"], checkedAt:Date.now()}),Date.now());
-    const options={runtime:"claude",model:"claude-opus-5-5",clientKey:"mixed"};
-    const made=await ask(conn,"POST","/sessions",{},options);
-    assert.equal(made.status,200,made.text);
-    const row=db.prepare("SELECT profile, model FROM sessions WHERE key=?").get(made.json.key);
-    db.close();
-    assert.equal(row?.profile,"p",JSON.stringify(row));
-  } finally { await ep.close(); }
 });

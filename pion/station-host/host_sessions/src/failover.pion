@@ -266,13 +266,11 @@ fn select_profile_with_config(
   admit~ : Option[SessionAdmit] = None,
   only_paid~ : Bool = false,
   require_ultrafast~ : Bool = false,
-  // (with `allow_unhealthy_fallback`: one whose check failed or wants a login, or whose allowance is blocked, stays a
-  // candidate, `pool.ts` `pickProfile`'s last tier, "still one that runs its model, so the failure shows in the
-  // session": a new chat is made as Node makes it, its first turn saying why it cannot run)
+  // (with `allow_unhealthy_fallback`: one whose check failed or wants a login, or whose allowance is blocked but not
+  // restricted, stays a candidate if it runs the model asked, `pool.ts` `pickProfile`'s last tier, "still one that
+  // runs its model, so the failure shows in the session": a new chat is made as Node makes it, its first turn saying
+  // why it cannot run)
   failed_too~ : Bool = false,
-  // (with `strict`: whether a check's live list of models narrows what an account runs, as a turn's failover reads it;
-  // a new chat goes by the models an account is set to run alone, as `pool.ts` `serves` reads them)
-  strict_checks~ : Bool = true,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -315,6 +313,12 @@ fn select_profile_with_config(
     let health = candidate_health_at(db, id, Some(owner), now_ms, host_unreachable=host_down, account_key=acc_key)
     let prof = apply_agy_live_catalog(prof_raw, runtime, health.check)
     if strict && !station_drivers::profile_serves_model(prof, model) { continue }
+    // (a new chat's last tier, `failed_too`, asks the model strictly of an account set to run some, as `pool.ts`
+    // `pickProfile` does; one set to run none and served by no model server takes any it does not turn off)
+    if failed_too && !strict {
+      let listed = prof.models.length() > 0 || prof.model.is_some() || station_drivers::served_by(prof).is_some()
+      if (listed && !station_drivers::profile_serves_model(prof, model)) || (!listed && station_drivers::profile_refuses_model(prof, model)) { continue }
+    }
     let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof.model }
     let eff_model_str = eff_model.unwrap_or("")
     eff_models.set(id, eff_model_str)
@@ -328,7 +332,7 @@ fn select_profile_with_config(
         Some(check) if check.state == "login" || check.state == "failed" => continue
         _ => ()
       }
-      if live_check_omits_model(prof, runtime, health.check, model, force=(strict && strict_checks) || skip_known_missing) { continue }
+      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
       if quota_is_blocked_for(health, eff_model) { continue }
       if station_drivers::quota_unavailable(health) { continue }
@@ -338,7 +342,7 @@ fn select_profile_with_config(
         Some(check) if !failed_too && (check.state == "login" || check.state == "failed") => continue
         _ => ()
       }
-      if live_check_omits_model(prof, runtime, health.check, model, force=(strict && strict_checks) || skip_known_missing) { continue }
+      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
       // (one Node's check left `blocked` too, as an AGY account awaiting verification: its last tier still; never one
       // its provider restricted, FB-68's `restricted`, which no chat is made on)
       if quota_is_blocked_for(health, eff_model) && (!failed_too || stored_is_restricted_blocked(status_of(db, id).1)) { continue }

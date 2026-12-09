@@ -92,9 +92,12 @@ export class Core {
   constructor(bin: string, dataDir: string, origin: string) {
     this.proc = spawn(bin, [dataDir, origin], { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, MBUI_KEYS_IN_FILES: "1" } });
     children.push(this.proc);
+    // (decoded as a stream: a character split across two reads is kept whole)
+    this.proc.stdout!.setEncoding("utf8");
+    this.proc.stderr!.setEncoding("utf8");
     this.proc.stderr!.on("data", (d) => (this.stderr += d));
-    this.proc.stdout!.on("data", (chunk) => {
-      this.#buf += chunk.toString("utf8");
+    this.proc.stdout!.on("data", (chunk: string) => {
+      this.#buf += chunk;
       let nl;
       while ((nl = this.#buf.indexOf("\n")) >= 0) {
         const line = this.#buf.slice(0, nl).trim();

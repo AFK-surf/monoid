@@ -419,16 +419,14 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let admit = if wanted.length() == 1 { None } else { match session_admit(w,db,owner,plane,ws,creator,mode,req.model,asked) { Ok(a) => a; Err(e) => return said(500,e) } }
   let now_ms = owner.wall_ms(w)
   let want_uf = opts.speed == "ultrafast"
-  // (strictly: an account not set to run the model asked never takes the chat, as lifecycle.ts `pickAccount` asks; by
-  // the models it is set to run, not a check's live list, as `pool.ts` `serves` reads them)
-  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],true,allow_unhealthy_fallback=false,admit=admit,require_ultrafast=want_uf,strict_checks=false) {
+  let profile = match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=false,admit=admit,require_ultrafast=want_uf) {
     Ok(p) => p
     // (an account out of quota is none a placement counts on, and its first turn would move to another)
     Err(e) if admit.is_some() => return if want_uf { said_coded(words_lazy(), 400, "station.speed.ultrafast_unavailable") } else { said(400,e) }
-    // (none healthy: as `pool.ts` `pickProfile` makes it, still one that runs its model (strictly, as
-    // lifecycle.ts `pickAccount` asks), a check of it failed or not, so the chat is made and its first turn says why:
-    // never no chat for an account that only failed a check)
-    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],true,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true,strict_checks=false) {
+    // (none healthy: as `pool.ts` `pickProfile` makes it, still one that runs its model (`failed_too`: asked strictly),
+    // a check of it failed or not, so the chat is made and its first turn says why: never no chat for an account that
+    // only failed a check)
+    Err(_) => match select_profile_with_config(Some(w),db,owner,cfg,home_ws,now_ms,mode,req.model,ws,wanted,[],false,allow_unhealthy_fallback=true,require_ultrafast=want_uf,failed_too=true) {
       Ok(p) => p
       Err(e) => match workspace_profile_refusal_code(cfg, owner.data, mode, wanted, ws, home_ws) {
         Some((key, args)) => return said_coded(words_lazy(), 400, key, args=args)
