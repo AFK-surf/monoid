@@ -275,7 +275,14 @@ fn md_places(font : String, cp : Int) -> Array[(String, Int)] {
   match font {
     "Math-Italic" => [("normal", md_math_italic(cp)), ("-tex-mathit", cp), ("normal", cp)]
     "Main-Bold" => [("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp), ("normal", md_math_italic(cp))]
-    "Bold-Italic" => [("normal", md_bold_italic(cp)), ("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp)]
+    "Bold-Italic" | "Math-BoldItalic" => {
+      let bi = md_bold_italic(cp)
+      if bi == cp {
+        [("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp)]
+      } else {
+        [("normal", bi), ("bold", cp), ("normal", md_math_bold(cp)), ("normal", cp)]
+      }
+    }
     "AMS-Regular" => [("normal", md_double_struck(cp)), ("normal", cp)]
     "Caligraphic-Regular" => [("-tex-calligraphic", cp), ("normal", cp)]
     "Fraktur-Regular" => [("fraktur", cp), ("normal", md_fraktur(cp)), ("normal", cp)]
@@ -374,7 +381,7 @@ struct MdOut {
   mut top : Double
   mut bottom : Double
   mut ok : Bool
-  /// Within `\boldsymbol` (`MD_BOLD_ITALIC`): `texmath`'s bold drawn bold italic.
+  /// Within `\boldsymbol` (`MD_BOLD_ITALIC`): `texmath`'s `Main-Bold`/`Math-Italic` promoted to bold italic.
   mut bold_italic : Bool
 }
 
@@ -409,7 +416,8 @@ fn md_out_of(o : MdOut) -> MdOut {
 }
 
 ///| The mark a `\boldsymbol`'s body is wrapped in (as a colour, which `texmath` carries as it is and lays out nothing
-/// of): `texmath` lays it out as `\mathbf`, in `Main-Bold`, which draws its letters upright.
+/// of): `texmath` lays letters/small Greek in `Math-BoldItalic` and operators/capital Greek in `Main-Bold`, while
+/// nested `\mathit` stays `Math-Italic`; `md_chars` promotes those under `bold_italic` to match MathJax.
 let MD_BOLD_ITALIC : String = "\u{0}boldsymbol"
 
 ///| Everything drawn of a formula: glyphs, rectangles and words, at most `MD_DRAW_MOST` in all.
@@ -541,7 +549,7 @@ fn md_put_words(o : MdOut, words : String, chars : Int, s : Double, x : Double, 
 ///| `ch` drawn in `font` at scale `s` from `(x, y)`: each character the font has as its glyph, those it has not as
 /// words. Its width drawn.
 fn md_chars(o : MdOut, ch : String, given : String, s : Double, x : Double, y : Double) -> Double {
-  let font = if o.bold_italic && given == "Main-Bold" { "Bold-Italic" } else { given }
+  let font = if o.bold_italic && (given == "Main-Bold" || given == "Math-Italic") { "Bold-Italic" } else { given }
   let n = ch.length()
   let mut cx = x
   let mut i = 0
