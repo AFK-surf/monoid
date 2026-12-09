@@ -1789,3 +1789,252 @@ test "大屏: a file's tab beside the chat: a press in it keeps the composer's f
     panic("abort: fail at view_beside_wbtest.mbt:1775: the file's words not drawn in its tab")
   } }
 }
+
+///|
+test "side-tab <-> full-window toggle preserves failed original state without duplicate fetches and allows retry" {
+  let (t, _, asked, _, done, sample) = beside_preview_async("compare.png", 1280.0, 800.0)
+  let (x, y) = chat_picture(t)
+  press_held(t, x, y, ui::mod_cmd)
+  let v = tab_viewer_named(t, "compare.png")
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  t.draw()
+  if asked != [true, false] { panic("setup: missing original read") }
+  (done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  if t.find("查看原图") is Option::None { panic("no sidebar retry pill after original failure") }
+  // Switch side-tab -> full-window: must NOT fire duplicate original fetch and must keep 查看原图
+  t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+  t.run_for(ui::move_most_ms)
+  if !full_now("compare.png") { panic("setup: full window toggle failed") }
+  if asked != [true, false] { panic("full-window toggle must not duplicate failed original fetch, got " + asked.length().to_string()) }
+  if t.find("查看原图") is Option::None { panic("full-window must keep 查看原图 pill") }
+  // Switch full-window -> side-tab: must STILL not fire duplicate original fetch and must keep 查看原图
+  t.click(.Button, label="移到侧边")
+  t.run_for(ui::move_most_ms)
+  if full_now("compare.png") { panic("setup: return to side-tab failed") }
+  if asked != [true, false] { panic("return to side-tab must not duplicate failed original fetch, got " + asked.length().to_string()) }
+  if t.find("查看原图") is Option::None { panic("side-tab must keep 查看原图 pill after toggle round-trip") }
+  // Explicit click on 查看原图 retries once and upgrades cleanly
+  let (xx, yy) = collections::opt_unwrap(t.find("查看原图"))
+  t.tap(xx, yy)
+  t.draw()
+  if asked != [true, false, false] { panic("clicking 查看原图 must retry original once") }
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sample.v)))
+  t.run_for(ui::move_most_ms)
+  if t.find("查看原图") is Some(_) { panic("retry success must clear 查看原图 pill") }
+}
+
+///|
+test "side-tab maximized to full-window retries 查看原图 immediately while failure toast is visible" {
+  let (t, _, asked, _, done, sample) = beside_preview_async("compare.png", 1280.0, 800.0)
+  let (x, y) = chat_picture(t)
+  press_held(t, x, y, ui::mod_cmd)
+  let v = tab_viewer_named(t, "compare.png")
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  t.draw()
+  if asked != [true, false] { panic("setup: missing original read") }
+  (done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-main.preview.fullWindow"))
+  t.run_for(ui::move_most_ms)
+  if !full_now("compare.png") { panic("setup: full window failed") }
+  if t.find("连接已断开") is Option::None { panic("setup: failure toast must still be visible") }
+  let (xx, yy) = collections::opt_unwrap(t.find("查看原图"))
+  let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+  if !(ty + 24.0 < yy) { panic("failure toast must sit cleanly above full-window 查看原图 button") }
+  t.tap(xx, yy)
+  t.draw()
+  if asked != [true, false, false] { panic("clicking full-window 查看原图 while toast is visible must retry immediately") }
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sample.v)))
+  t.run_for(ui::move_most_ms)
+  if t.find("查看原图") is Some(_) { panic("retry did not recover") }
+}
+
+///|
+fn detached_window_original_retry(wait_toast : Bool) -> Unit {
+  let (t, _, asked, _, done, sample) = beside_preview_async("compare.png", 1280.0, 800.0)
+  beside_windows(t)
+  let (x, y) = chat_picture(t)
+  press_held(t, x, y, ui::mod_cmd)
+  let v = tab_viewer_named(t, "compare.png")
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("setup: detached window missing") }
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() {
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: missing original read from detached window") }
+  t.in_window(wid, fn() {
+    (done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+  if wait_toast {
+    t.run_for(sf::toast_ms + ui::move_most_ms)
+  }
+  t.in_window(wid, fn() {
+    let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+    if !wait_toast {
+      let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+      if !(ty + 24.0 < by) { panic("detached window toast must sit cleanly above 查看原图 button") }
+    }
+    t.tap(bx, by)
+  })
+  t.draw()
+  if asked != [true, false, false] { panic("clicking 查看原图 in detached window must retry original immediately") }
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sample.v)))
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if t.find("查看原图") is Some(_) { panic("detached window retry did not recover") }
+  })
+}
+
+///|
+test "detached window retries 查看原图 immediately while failure toast is visible" {
+  detached_window_original_retry(false)
+}
+
+///|
+test "detached window retries 查看原图 after failure toast fades (control)" {
+  detached_window_original_retry(true)
+}
+
+///|
+fn workspace_window_original_retry(wait_toast : Bool) -> Unit {
+  let (t, _, asked, _, finish, _) = beside_preview_async("compare.png", 1280.0, 800.0)
+  beside_windows(t, w=1280.0, h=800.0)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: workspace window did not open") }
+  t.run_for(ui::move_most_ms)
+  let wid = collections::opt_unwrap(sfbase::workspace_window_of("ws1"))
+  if t.window_role(wid) != "workspace" { panic("setup: not a workspace window") }
+  t.in_window(wid, fn() {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true] { panic("setup: no first preview in workspace window") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: no original fetch in workspace window") }
+  t.in_window(wid, fn() {
+    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+  if wait_toast {
+    t.run_for(sf::toast_ms + ui::move_most_ms)
+  }
+  t.in_window(wid, fn() {
+    let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+    if !wait_toast {
+      let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+      if !(ty + 24.0 < by) { panic("workspace window toast must sit cleanly above 查看原图 button") }
+    }
+    t.tap(bx, by)
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false, false] { panic("clicking 查看原图 in workspace window must retry original immediately") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sffixture::fixture_png(600, 400))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if t.find("查看原图") is Some(_) {
+      panic("workspace window retry did not recover")
+    }
+  })
+}
+
+///|
+test "workspace window retries 查看原图 immediately while failure toast is visible" {
+  workspace_window_original_retry(false)
+}
+
+///|
+test "workspace window retries 查看原图 after failure toast fades (control)" {
+  workspace_window_original_retry(true)
+}
+
+///|
+fn main_window_retry_after_workspace_close(wait_toast : Bool) -> Unit {
+  let (t, _, asked, _, finish, _) = beside_preview_async("compare.png", 1280.0, 800.0)
+  beside_windows(t, w=1280.0, h=800.0)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: workspace window did not open") }
+  t.run_for(ui::move_most_ms)
+  let wid = collections::opt_unwrap(sfbase::workspace_window_of("ws1"))
+  if t.window_role(wid) != "workspace" { panic("setup: not a workspace window") }
+  t.in_window(wid, fn() {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true] { panic("setup: no first preview in workspace") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: no original fetch in workspace") }
+  t.in_window(wid, fn() {
+    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.close_window_beside(wid)
+  t.run_for(ui::move_most_ms)
+  if !t.windows_beside().is_empty() { panic("setup: workspace window still open") }
+  t.in_window(0, fn() { sfbase::toast_later("主窗口通知") })
+  t.run_for(ui::move_most_ms)
+  if wait_toast {
+    t.run_for(sf::toast_ms + ui::move_most_ms)
+  }
+  t.in_window(0, fn() {
+    let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+    if !wait_toast {
+      let (_, ty) = collections::opt_unwrap(t.find("主窗口通知"))
+      if !(ty + 24.0 < by) { panic("main window toast must sit cleanly above 查看原图 after workspace window closes") }
+    }
+    t.tap(bx, by)
+    t.draw()
+  })
+  if asked != [true, false, false] { panic("main window must immediately retry 查看原图 after workspace window closes") }
+  t.in_window(0, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sffixture::fixture_png(600, 400))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(0, fn() {
+    if t.find("查看原图") is Some(_) { panic("main window retry did not recover") }
+  })
+}
+
+///|
+test "main window retries 查看原图 immediately after workspace window closes while toast is visible" {
+  main_window_retry_after_workspace_close(false)
+}
+
+///|
+test "main window retries 查看原图 after workspace window closes and toast fades (control)" {
+  main_window_retry_after_workspace_close(true)
+}

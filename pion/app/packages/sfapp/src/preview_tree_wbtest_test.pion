@@ -4688,3 +4688,137 @@ test "viewer on the tree: iPhone Duo system bars show floating image load & upgr
     panic("idle too-big GIF must not report image_loading or show 正在打开")
   }
 }
+
+///|
+test "viewer on the tree: full-screen image load failure shows reason and Retry button across desktop, Android, and iPhone Duo" {
+  let cases : Array[(String, Double, Double, Int, Bool)] = [
+    ("desktop", 1280.0, 800.0, 0, false),
+    ("android", 390.0, 844.0, 2, false),
+    ("duo", 951.0, 669.0, 1, true),
+  ]
+  for c in cases {
+    let (tag, w, h, platform, native) = c
+    new_run()
+    let base = sffixture::fixture("chat-preview-step")
+    let calls : signals::Ref[Int] = signals::ref_new(0)
+    let held : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+    let target : signals::Ref[String] = signals::ref_new("")
+    let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+      if name == "station.file" {
+        let fname = settings::text(Some(params), "name")
+        if target.v == "" {
+          target.v = fname
+        }
+        if fname == target.v {
+          calls.v += 1
+          held.v = Some(done)
+        } else {
+          (base.read_going)(name, params, on_value, done)
+        }
+      } else {
+        (base.read_going)(name, params, on_value, done)
+      }
+    } }
+    let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=w, h=h, platform=platform, nav_able=native, loc="src/sfapp/preview_tree_wbtest_test.pion@stillfail")
+    if native {
+      t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":20,\"left\":0,\"right\":84}}")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let vw = match sfbase::viewer.get() {
+      Some(v) => v
+      Option::None => panic(tag + ": viewer must be open")
+    }
+    if !(calls.v == 1) { panic(tag + ": expected 1 initial station.file call, got " + calls.v.to_string()) }
+    // Fail the initial image download
+    match held.v {
+      Some(done) => {
+        held.v = Option::None
+        done(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+      }
+      Option::None => panic(tag + ": initial call not held")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(vw.error.get() == Some("连接已断开")) { panic(tag + ": viewer error must be set") }
+    if vw.picture_flat() { panic(tag + ": blurred thumbnail must hide when load failed") }
+    if !(t.find("无法读取：连接已断开") is Some(_)) { panic(tag + ": loadFailed text must be visible on full-screen image viewer") }
+    if !(t.find("重试") is Some(_)) { panic(tag + ": Retry button must be visible on full-screen image viewer") }
+    if !(t.corner_faults() == []) { panic(tag + ": corner_faults on error state") }
+    // Click Retry: must stay in viewer (even on desktop mouse mode!) and re-fetch
+    t.click(view::Role::Button, label="重试")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(sfbase::viewer.get() is Some(_)) { panic(tag + ": clicking Retry must NOT close viewer") }
+    if !(vw.error.get() is Option::None) { panic(tag + ": Retry must clear viewer error") }
+    if !(calls.v == 2) { panic(tag + ": Retry must trigger second station.file call, got " + calls.v.to_string()) }
+    if !(vw.image_loading()) { panic(tag + ": Retry must enter image_loading state") }
+    // Succeed on second attempt
+    match held.v {
+      Some(done) => {
+        held.v = Option::None
+        done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), sffixture::fixture_png(16, 16))))
+      }
+      Option::None => panic(tag + ": retry call not held")
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if !(vw.bytes.get() is Some(_)) { panic(tag + ": image bytes must be present after retry succeeds") }
+    if t.find("无法读取：连接已断开") is Some(_) { panic(tag + ": error text must clear after retry succeeds") }
+    if t.find("重试") is Some(_) { panic(tag + ": Retry button must clear after retry succeeds") }
+    if !(t.corner_faults() == []) { panic(tag + ": corner_faults after retry recovery") }
+  }
+}
+
+///|
+test "viewer on the tree: drive image streams live byte progress via drive.read progress:true before 4 MB chunk completes" {
+  new_run()
+  let base = sffixture::fixture("drive")
+  let got_progress_flag : signals::Ref[Bool] = signals::ref_new(false)
+  let on_val_ref : signals::Ref[Option[(codec::Json) -> Unit]] = signals::ref_new(Option::None)
+  let done_ref : signals::Ref[Option[(Result[(codec::Json, Bytes), codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+    if name == "drive.read" && settings::text(Some(params), "path").ends_with("slow-photo.png") {
+      got_progress_flag.v = settings::flag(Some(params), "progress")
+      on_val_ref.v = Some(on_value)
+      done_ref.v = Some(done)
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/preview_tree_wbtest_test.pion@stillfail")
+  t.draw()
+  let img = sfbase::DriveFile::{
+    station: "ws1/st1",
+    root: "~",
+    path: "照片/slow-photo.png",
+    name: "slow-photo.png",
+    size: 2097152.0,
+    mtime: 1792300000000.0,
+    kind: "image",
+    mime: "image/png",
+  }
+  sfbase::open_drive_file(img, [])
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !got_progress_flag.v { panic("drive.read must pass progress:true") }
+  let vw = match sfbase::viewer.get() {
+    Some(v) => v
+    Option::None => panic("drive viewer must be open")
+  }
+  if !(t.find("正在打开") is Some(_)) { panic("drive image must show 正在打开 before first progress tick") }
+  match on_val_ref.v {
+    Some(on_v) => on_v(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(524288.0, Option::None))])))
+    Option::None => panic("drive.read on_value not captured")
+  }
+  t.draw()
+  if !(vw.got.get() == Some((524288.0, Some(2097152.0)))) { panic("drive viewer got must update mid-chunk") }
+  if !(t.find("512 KB / 2.0 MB") is Some(_)) { panic("drive viewer must render mid-chunk byte progress before 4 MB chunk finishes") }
+  match done_ref.v {
+    Some(done) => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("total", codec::Json::Number(sffixture::fixture_png(16, 16).length().to_double(), Option::None))])), sffixture::fixture_png(16, 16))))
+    Option::None => panic("drive.read done not captured")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if !(vw.bytes.get() is Some(_)) { panic("drive image must finish loading") }
+}

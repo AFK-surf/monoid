@@ -50,7 +50,7 @@ fn pv_chat(list : () -> Array[sfbase::Attachment], w? : Double, h? : Double, pla
   sfbase::file_viewer_reset()
   // (its files shown once their pictures are said to decode a while after they are asked: video_tester's)
   let shown = signals::signal(false)
-  let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(_, _, name) { prefix + name }, poster: fn(_, _, name) { prefix + name + ".still" } }
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), file: fn(_, _, name) { prefix + name }, poster: fn(_, _, name) { prefix + name + ".still" }, read_going: fn(_, _, _, _) { } }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() {
