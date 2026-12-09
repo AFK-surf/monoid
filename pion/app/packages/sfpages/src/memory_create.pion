@@ -1,0 +1,237 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "utf16"
+import "view"
+
+// New team skill modal dialog (`POST /memory` via `memory.create`), opened from the 记忆 page header when writable.
+
+///|
+fn memory_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int() & 0xFF
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(b[i])
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Client-side check matching `station/src/share/memory.ts` `creatableSkillName`:
+/// portable single-segment name, not hidden, not built-in or skipped (case-insensitive), <= 255 UTF-8 bytes.
+fn memory_skill_name_valid(raw : String) -> Bool {
+  let name = utf16::trim(raw, chars=" \t\r\n")
+  if name == "" || utf8_bytes(name) > 255 {
+    return false
+  }
+  if name.starts_with(".") || name.ends_with(".") || name.ends_with(" ") {
+    return false
+  }
+  if name.contains("..") {
+    return false
+  }
+  let len = name.length()
+  let mut at = 0
+  while at < len {
+    let (ch, next) = utf16::cursor_step(name, at)
+    at = next
+    let c = ch.to_int()
+    if c < 0x20 || ch == '<' || ch == '>' || ch == ':' || ch == '"' || ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*' {
+      return false
+    }
+  }
+  let lower = memory_ascii_lower(name)
+  let reserved : Array[String] = [
+    "stillfail-chats", "stillfail-jobs", "stillfail-show", "stillfail-viz",
+    "stillfail-browser", "stillfail-login", "stillfail-vault", "stillfail-cron",
+    "stillfail-github-ci", "stillfail-retire", "stillfail-move", "stillfail-leading",
+    "stillfail-projects", "stillfail-feedback",
+    "__pycache__", "node_modules", ".venv", ".git", ".ds_store",
+    "con", "prn", "aux", "nul",
+  ]
+  for r in reserved {
+    if lower == r {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Assemble standard YAML frontmatter + Markdown body for a newly created skill.
+fn build_skill_markdown(name : String, description : String, is_project : Bool, body : String) -> String {
+  let trimmed_desc = utf16::trim(description, chars=" \t\r\n")
+  let project_prefix = "项目记忆：" // non-ui: required prefix for project memory skill classification
+  let full_desc = if is_project && !trimmed_desc.starts_with(project_prefix) {
+    project_prefix + trimmed_desc
+  } else {
+    trimmed_desc
+  }
+  let trimmed_body = utf16::trim(body, chars=" \t\r\n")
+  let content = if trimmed_body == "" { "# " + name + "\n" } else { trimmed_body + "\n" }
+  "---\nname: " + name + "\ndescription: " + full_desc + "\n---\n\n" + content
+}
+
+///|
+/// Open the "New Skill" modal panel (`sf::panel_nodes`) for `address`.
+/// On success, closes the panel, shows a toast, and navigates directly to the new skill's detail page.
+pub fn open_create_skill_panel(core : settings::Core, address : String) -> Unit {
+  let name_field = ui::Field::new()
+  let desc_field = ui::Field::new()
+  let body_field = ui::Field::new()
+  let name_text = signals::signal("")
+  let desc_text = signals::signal("")
+  let is_project = signals::signal(false)
+  let body_text = signals::signal("")
+  let creating = signals::signal(false)
+  let failed = signals::signal("")
+  let name_trimmed = fn() { utf16::trim(name_text.get(), chars=" \t\r\n") }
+  let name_ok = fn() { memory_skill_name_valid(name_trimmed()) }
+  let submit = fn(close : () -> Unit) {
+    let skill_name = utf16::trim(name_field.text(), chars=" \t\r\n")
+    guard memory_skill_name_valid(skill_name) && !creating.untracked() else { return }
+    let md = build_skill_markdown(skill_name, desc_field.text(), is_project.untracked(), body_field.text())
+    if utf8_bytes(md) > memory_file_most {
+      failed.set(sf::t("web-main.memory.edit.tooLarge"))
+      return
+    }
+    creating.set(true)
+    failed.set("")
+    let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("station", settings::str(address)),
+      ("name", settings::str(skill_name)),
+      ("text", settings::str(md)),
+    ])
+    (core.call)("memory.create", codec::Json::Object(params), fn(res) {
+      creating.set(false)
+      match res {
+        Ok(_) => {
+          close()
+          (core.say)(sf::t("web-main.memory.create.created"))
+          (core.push)(.MemoryDoc(address, skill_name, 0))
+        }
+        Err(e) => failed.set(sf::t("web-main.memory.create.failed", args=[("error", settings::text(Some(e), "message"))]))
+      }
+    })
+  }
+  sf::panel_nodes(
+    sf::t("web-main.memory.create.title"),
+    from=.Unanchored,
+    w=500.0,
+    fits=true,
+    form=true,
+    fn(p, close) {
+      p.box(fn(col) {
+        col.gap(.Is(14.0), loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+        // Name input + format hint / validation error
+        col.box(fn(g) {
+          g.gap(.Is(6.0), loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::words_node(g, fn() { sf::t("web-main.memory.create.name") }, fn() { md_when_head }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::input_node(
+            g,
+            name_field,
+            placeholder=sf::t("web-main.memory.create.namePlaceholder"),
+            label=sf::t("web-main.memory.create.name"),
+            disabled=fn() { creating.get() },
+            edited=fn(s) {
+              name_text.set(s)
+              failed.set("")
+            },
+            submitted=fn(_) { submit(close) },
+          )
+          |> ignore
+          g.pick(fn() { name_trimmed() != "" && !name_ok() }, fn(h, invalid) {
+            if invalid {
+              sf::words_node(h, fn() { sf::t("web-main.memory.create.nameInvalid") }, fn() { me_danger }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+            } else {
+              sf::words_node(h, fn() { sf::t("web-main.memory.create.nameHint") }, fn() { me_meta }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/memory_create.pion@stillfail")
+        }, loc="src/sfpages/memory_create.pion@stillfail")
+        |> ignore
+        // Description input
+        col.box(fn(g) {
+          g.gap(.Is(6.0), loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::words_node(g, fn() { sf::t("web-main.memory.create.description") }, fn() { md_when_head }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::input_node(
+            g,
+            desc_field,
+            placeholder=sf::t("web-main.memory.create.descriptionPlaceholder"),
+            label=sf::t("web-main.memory.create.description"),
+            disabled=fn() { creating.get() },
+            edited=fn(s) { desc_text.set(s) },
+          )
+          |> ignore
+        }, loc="src/sfpages/memory_create.pion@stillfail")
+        |> ignore
+        // Project memory toggle row
+        col.box(fn(r) {
+          r
+          .row(.Is(true), loc="src/sfpages/memory_create.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/memory_create.pion@stillfail")
+          .lies_along(.Is(.Between), loc="src/sfpages/memory_create.pion@stillfail")
+          .gap(.Is(12.0), loc="src/sfpages/memory_create.pion@stillfail")
+          |> ignore
+          sf::words_node(r, fn() { sf::t("web-main.memory.create.project") }, fn() { md_when }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::switch_node(r, fn() { is_project.get() }, fn(v) { is_project.set(v) }, fn() { sf::t("web-main.memory.create.project") }, disabled=fn() { creating.get() }, loc="src/sfpages/memory_create.pion@stillfail")
+        }, loc="src/sfpages/memory_create.pion@stillfail")
+        |> ignore
+        // Markdown body
+        col.box(fn(g) {
+          g.gap(.Is(6.0), loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::words_node(g, fn() { sf::t("web-main.memory.create.body") }, fn() { md_when_head }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+          sf::textarea_node(
+            g,
+            body_field,
+            rows=6,
+            most=14,
+            label=sf::t("web-main.memory.create.body"),
+            placeholder=sf::t("web-main.memory.create.bodyPlaceholder"),
+            disabled=fn() { creating.get() },
+            edited=fn(s) { body_text.set(s) },
+          )
+          |> ignore
+        }, loc="src/sfpages/memory_create.pion@stillfail")
+        |> ignore
+        // Backend error
+        col.show(fn() { failed.get() != "" }, fn(w) {
+          sf::words_node(w, fn() { failed.get() }, fn() { me_danger }, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+        }, loc="src/sfpages/memory_create.pion@stillfail")
+      }, loc="src/sfpages/memory_create.pion@stillfail")
+      |> ignore
+    },
+    foot=fn(f, close) {
+      f.box(fn(btns) {
+        sf::style_node(btns, fn() { me_buttons() }, loc="src/sfpages/memory_create.pion@stillfail")
+        btns.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_create.pion@stillfail") |> ignore
+        sf::button_node(
+          btns,
+          fn() { sf::t("web-main.memory.create.submit") },
+          fn() { submit(close) },
+          tone=sf::Tone::Primary,
+          busy=fn() { creating.get() },
+          disabled=fn() { !name_ok() || creating.get() },
+          loc="src/sfpages/memory_create.pion@stillfail",
+        )
+        |> ignore
+        sf::button_node(
+          btns,
+          fn() { sf::t("common.cancel") },
+          close,
+          disabled=fn() { creating.get() },
+          loc="src/sfpages/memory_create.pion@stillfail",
+        )
+        |> ignore
+      }, loc="src/sfpages/memory_create.pion@stillfail")
+      |> ignore
+    },
+  )
+}

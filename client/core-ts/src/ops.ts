@@ -239,7 +239,9 @@ export const PARAMS: Record<string, string> = {
   "signin.self": "id:string done?:boolean",
   "signin.deny": "id:string",
   "memory.get": "",
-  "memory.put": "path:string text:string baseHash?:string",
+  "memory.put": "path:string text:string baseHash?:string resolveConflict?:string",
+  "memory.create": "name:string text:string",
+  "memory.delete": "path:string baseHash?:string",
   "process.end": "pid:number session:string",
   "software.update": "id?:string repair?:boolean to?:string",
   "software.uninstall": "id:string",
@@ -999,9 +1001,18 @@ function stationOp(name: string, params: unknown): Request | null {
     case "memory.get":
       return op("GET", () => "/memory", null, NONE);
     // A file of the memory as a person wrote it (share/memory.ts `edit`); `baseHash` the version they edited, a 409
-    // where it changed since. The page's `memory` is read again after it.
+    // where it changed since; `resolveConflict` an optional conflict copy to remove atomically on save.
     case "memory.put":
-      return op("PUT", () => "/memory", p.pick(["path", "text", "baseHash"]), { kind: "memory" });
+      return op("PUT", () => "/memory", p.pick(["path", "text", "baseHash", "resolveConflict"]), { kind: "memory" });
+    // Create a new team skill (share/memory.ts `createSkill`): `{name, text}`.
+    case "memory.create":
+      return op("POST", () => "/memory", p.pick(["name", "text"]), { kind: "memory" });
+    // Delete a team skill or conflict copy (share/memory.ts `deletePath`): `?path=&baseHash=`.
+    case "memory.delete": {
+      const path = p.str("path");
+      const baseHash = p.has("baseHash") ? p.str("baseHash") : null;
+      return op("DELETE", () => `/memory?path=${encode(path)}${baseHash !== null ? `&baseHash=${encode(baseHash)}` : ""}`, null, { kind: "memory" });
+    }
     // A chat's process ended from its station's 进程 (resources/watch.ts `end`): the page reads it again in a moment.
     case "process.end":
       return op("POST", () => `/resources/processes/${p.u64("pid")}/end`, p.pick(["session"]), NONE);

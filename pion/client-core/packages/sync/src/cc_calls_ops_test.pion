@@ -805,6 +805,57 @@ test "memory.put: PUT /memory with path, text and baseHash, and the memory read 
   }
 }
 
+test "memory.create, memory.delete, and memory.put with resolveConflict map to POST/DELETE/PUT /memory with Memory effect" {
+  let create_params = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("name", base_codec::json_str("deploy-checklist")),
+    ("text", base_codec::json_str("# Deploy\n")),
+    ("extra", base_codec::json_str("ignored")),
+  ])
+  match ops_request("memory.create", create_params) {
+    OpResult::Ok(r) => {
+      cc_calls_ops_must(r.method == "POST" && r.path == "/memory", "POST /memory")
+      match r.body {
+        Some(b) => cc_calls_ops_must(base_codec::json_stringify(b) == "{\"name\":\"deploy-checklist\",\"text\":\"# Deploy\\n\"}", "create body: " + base_codec::json_stringify(b))
+        None => cc_calls_ops_must(false, "create body expected")
+      }
+      cc_calls_ops_must(base_codec::json_stringify(r.effect.to_json()) == "{\"kind\":\"memory\"}", "memory effect")
+    }
+    _ => cc_calls_ops_must(false, "memory.create maps")
+  }
+
+  let del_params = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("path", base_codec::json_str("skills/deploy-checklist/SKILL.conflict-laptop-studio.md")),
+    ("baseHash", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+  ])
+  match ops_request("memory.delete", del_params) {
+    OpResult::Ok(r) => {
+      cc_calls_ops_must(r.method == "DELETE", "DELETE method")
+      cc_calls_ops_must(r.path == "/memory?path=skills%2Fdeploy-checklist%2FSKILL.conflict-laptop-studio.md&baseHash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "delete path: " + r.path)
+      cc_calls_ops_must(r.body is None, "DELETE has no body")
+      cc_calls_ops_must(base_codec::json_stringify(r.effect.to_json()) == "{\"kind\":\"memory\"}", "memory effect")
+    }
+    _ => cc_calls_ops_must(false, "memory.delete maps")
+  }
+
+  let put_rc = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("path", base_codec::json_str("skills/deploy-checklist/SKILL.md")),
+    ("text", base_codec::json_str("# Merged\n")),
+    ("resolveConflict", base_codec::json_str("skills/deploy-checklist/SKILL.conflict-laptop-studio.md")),
+  ])
+  match ops_request("memory.put", put_rc) {
+    OpResult::Ok(r) => {
+      match r.body {
+        Some(b) => cc_calls_ops_must(base_codec::json_stringify(b).contains("\"resolveConflict\":\"skills/deploy-checklist/SKILL.conflict-laptop-studio.md\""), "resolveConflict picked")
+        None => cc_calls_ops_must(false, "put body expected")
+      }
+    }
+    _ => cc_calls_ops_must(false, "memory.put resolveConflict maps")
+  }
+}
+
 test "copies.setSettings: PUT /copies/settings carries uploadMbps and evictArchivedAfterDays with the rest, as ops.ts picks it" {
   let params = base_codec::json_obj([
     ("station", base_codec::json_str(OPS_WS + "/st1")),

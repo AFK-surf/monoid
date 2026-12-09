@@ -103,6 +103,34 @@ export function editablePath(path: unknown): path is string {
   return parts[2]!.endsWith(".md") && !file.startsWith("skill.conflict-");
 }
 
+/// Whether `name` is a valid team skill name that a person may create (`POST /memory`): portable single-segment name,
+/// not hidden, not a built-in or skipped name (matched ignoring case).
+export function creatableSkillName(name: unknown): name is string {
+  if (typeof name !== "string" || !portableName(name)) return false;
+  const lower = name.toLowerCase();
+  return !BUILTIN_LOWER.has(lower) && !SKIPPED_LOWER.has(lower);
+}
+
+/// Whether `path` names a conflict copy directly inside a team skill's directory (`skills/<name>/SKILL.conflict-*.md`,
+/// matched ignoring case for built-in/skipped names and conflict prefix/suffix).
+export function conflictFilePath(path: unknown): path is string {
+  if (typeof path !== "string" || !memoryPath(path)) return false;
+  const parts = path.split("/");
+  if (parts.length !== 3 || parts[0] !== "skills") return false;
+  const [skill, file] = [parts[1]!.toLowerCase(), parts[2]!.toLowerCase()];
+  if (BUILTIN_LOWER.has(skill) || SKIPPED_LOWER.has(skill) || SKIPPED_LOWER.has(file)) return false;
+  return file.startsWith("skill.conflict-") && file.endsWith(".md") && file.length >= 18;
+}
+
+/// Whether a person may delete `path` (`DELETE /memory`): either an entire team skill (`skills/<name>`) or a single
+/// conflict copy (`skills/<name>/SKILL.conflict-*.md`). Never `MEMORY.md`, built-in skills, or skipped names.
+export function deletableMemoryPath(path: unknown): path is string {
+  if (typeof path !== "string" || path.length > 512) return false;
+  const parts = path.split("/");
+  if (parts.length === 2 && parts[0] === "skills") return creatableSkillName(parts[1]);
+  return conflictFilePath(path);
+}
+
 /// Whether the file at `full` (`there`: it was when looked at) is the version of hash `base`: read without following a
 /// link and no further than a file of the memory goes (a larger one is no version a person read), nothing for one not
 /// there. A UTF-8 byte order mark at its head is what a read for a page drops, so the version without it counts too;
@@ -789,9 +817,11 @@ export class MemorySync {
   /// What a person wrote of workspace `ws`'s memory from a page (PUT /memory; null `ws`: the home workspace's):
   /// `MEMORY.md` or a Markdown file of a team skill this station keeps as its own (not a link: a borrowed skill is
   /// edited where it is shared from). `baseHash`: the SHA-256 of the version the person edited (that of nothing for a
-  /// file not there yet), refused with 409 where the file changed since; none writes over whatever is there. Looked at
-  /// at once, so the other stations are brought level without waiting for the watch.
-  async edit(workspace: string | null, path: unknown, text: unknown, baseHash: unknown): Promise<{ hash: string; size: number }> {
+  /// file not there yet), refused with 409 where the file changed since; none writes over whatever is there.
+  /// `resolveConflict`: when editing a skill's `SKILL.md`, an optional conflict copy in the same skill directory to
+  /// remove atomically after the write succeeds (never removed on 409; ENOENT is idempotent). Looked at at once, so
+  /// the other stations are brought level without waiting for the watch.
+  async edit(workspace: string | null, path: unknown, text: unknown, baseHash: unknown, resolveConflict?: unknown): Promise<{ hash: string; size: number }> {
     if (this.#stopped) throw new Refused(503, "station stopping");
     const ws = workspace ?? this.#deps.cloud.home();
     if (ws === null) throw new Refused(503, "station not enrolled");
@@ -800,6 +830,14 @@ export class MemorySync {
     const bytes = Buffer.from(text, "utf8");
     if (bytes.length > FILE_MOST) throw codedRefusal(413, `a file of the memory is at most ${FILE_MOST} bytes`, "station.refused.memory.tooLarge", { most: FILE_MOST });
     if (baseHash !== undefined && baseHash !== null && (typeof baseHash !== "string" || (baseHash !== "" && !HEX64.test(baseHash)))) throw new Refused(400, "baseHash must be a SHA-256");
+    let conflictRel: string | null = null;
+    if (resolveConflict !== undefined && resolveConflict !== null) {
+      const pathParts = path.split("/");
+      if (!conflictFilePath(resolveConflict) || pathParts.length !== 3 || pathParts[2] !== "SKILL.md" || resolveConflict.split("/")[1] !== pathParts[1]) {
+        throw new Refused(400, "invalid conflict file");
+      }
+      conflictRel = resolveConflict;
+    }
     const base = typeof baseHash === "string" ? (baseHash === "" ? sha(Buffer.alloc(0)) : baseHash) : null;
     return this.#lane(ws, async () => {
       // No link on the way: not to the agents' home nor a joined workspace's (looked at before anything there is made
@@ -830,6 +868,13 @@ export class MemorySync {
       if (now !== null && (now.isSymbolicLink() || !now.isFile())) throw new Refused(403, "not a plain file");
       // (a file only its owner reads stays this machine's: never widened to be shared)
       if (now !== null && own(now.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
+      let conflictFull: string | null = null;
+      if (conflictRel !== null) {
+        conflictFull = join(home, ...conflictRel.split("/"));
+        const cSt = await lstat(conflictFull).catch(() => null);
+        if (cSt !== null && (cSt.isSymbolicLink() || !cSt.isFile())) throw new Refused(403, "not a plain file");
+        if (cSt !== null && own(cSt.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
+      }
       if (base !== null && !(await sameAs(full, now !== null, base, path === "MEMORY.md"))) throw codedRefusal(409, "the file changed since it was read", "station.refused.memory.changed");
       await mkdir(dirname(full), { recursive: true });
       // (beside it under a short name of its own, made anew: never a name past the system's, never one already there)
@@ -847,11 +892,163 @@ export class MemorySync {
         await rm(tmp, { force: true }).catch(() => {});
         throw error;
       }
+      if (conflictFull !== null) {
+        await unlink(conflictFull).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "ENOENT") throw e;
+        });
+      }
       await this.#lookFresh(ws, this.#lookTicket);
       // (its record written before the answer: the next GET /memory says who changed it)
       await this.#files.get(ws)?.written();
       queueMicrotask(() => this.#lookAll());
       return { hash: sha(bytes), size: bytes.length };
+    });
+  }
+
+  /// Create a new team skill (`POST /memory`): creates `skills/<name>/SKILL.md` atomically with mode 0644 and triggers
+  /// immediate sync to peer stations.
+  async createSkill(workspace: string | null, name: unknown, text: unknown): Promise<{ path: string; hash: string; size: number }> {
+    if (this.#stopped) throw new Refused(503, "station stopping");
+    const ws = workspace ?? this.#deps.cloud.home();
+    if (ws === null) throw new Refused(503, "station not enrolled");
+    if (!creatableSkillName(name)) throw new Refused(400, "invalid skill name");
+    if (typeof text !== "string") throw new Refused(400, "text must be a string");
+    const bytes = Buffer.from(text, "utf8");
+    if (bytes.length > FILE_MOST) throw codedRefusal(413, `a file of the memory is at most ${FILE_MOST} bytes`, "station.refused.memory.tooLarge", { most: FILE_MOST });
+    return this.#lane(ws, async () => {
+      const agentHome = this.#deps.agentHome();
+      const homePath = workspaceAgentHomePath(agentHome, ws, this.#deps.cloud.home());
+      const outer = homePath === agentHome ? [agentHome] : [agentHome, join(agentHome, "workspaces"), homePath];
+      for (const d of outer) {
+        const st = await lstat(d).catch(() => null);
+        if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) throw new Refused(403, "the memory's directory is a link");
+      }
+      await this.#lookFresh(ws, this.#lookTicket);
+      const home = await this.#home(ws);
+      const homeSt = await lstat(home).catch(() => null);
+      if (homeSt !== null && (homeSt.isSymbolicLink() || !homeSt.isDirectory())) throw new Refused(403, "the memory's directory is a link");
+      const skillsDir = join(home, "skills");
+      const skillsSt = await lstat(skillsDir).catch(() => null);
+      if (skillsSt !== null) {
+        if (skillsSt.isSymbolicLink() || !skillsSt.isDirectory()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
+      } else {
+        await mkdir(skillsDir, { recursive: true });
+      }
+      const existing = await readdir(skillsDir).catch(() => [] as string[]);
+      const lowerName = name.toLowerCase();
+      if (existing.some((n) => n.toLowerCase() === lowerName)) {
+        throw codedRefusal(409, "a skill with this name already exists", "station.refused.memory.exists");
+      }
+      const skillDir = join(skillsDir, name);
+      if ((await lstat(skillDir).catch(() => null)) !== null) {
+        throw codedRefusal(409, "a skill with this name already exists", "station.refused.memory.exists");
+      }
+      try {
+        await mkdir(skillDir, { mode: 0o755 });
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code === "EEXIST") throw codedRefusal(409, "a skill with this name already exists", "station.refused.memory.exists");
+        throw e;
+      }
+      const full = join(skillDir, "SKILL.md");
+      const tmp = join(skillDir, `.sf-mem-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+      try {
+        const fh = await open(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o644);
+        try {
+          await fh.writeFile(bytes);
+          await fh.chmod(0o644);
+        } finally {
+          await fh.close();
+        }
+        await renameRetrying(tmp, full);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        await rmdir(skillDir).catch(() => {});
+        throw error;
+      }
+      await this.#lookFresh(ws, this.#lookTicket);
+      await this.#files.get(ws)?.written();
+      queueMicrotask(() => this.#lookAll());
+      return { path: `skills/${name}/SKILL.md`, hash: sha(bytes), size: bytes.length };
+    });
+  }
+
+  /// Delete a team skill (`skills/<name>`) or a single conflict copy (`skills/<name>/SKILL.conflict-*.md`) (`DELETE /memory`),
+  /// recording tombstones (`hash: ""`) so peer stations remove it instead of reviving it.
+  async deletePath(workspace: string | null, path: unknown, baseHash?: unknown): Promise<void> {
+    if (this.#stopped) throw new Refused(503, "station stopping");
+    const ws = workspace ?? this.#deps.cloud.home();
+    if (ws === null) throw new Refused(503, "station not enrolled");
+    if (!deletableMemoryPath(path)) throw new Refused(400, "not a memory path a person deletes");
+    if (baseHash !== undefined && baseHash !== null && (typeof baseHash !== "string" || (baseHash !== "" && !HEX64.test(baseHash)))) throw new Refused(400, "baseHash must be a SHA-256");
+    const base = typeof baseHash === "string" ? (baseHash === "" ? sha(Buffer.alloc(0)) : baseHash) : null;
+    return this.#lane(ws, async () => {
+      const agentHome = this.#deps.agentHome();
+      const homePath = workspaceAgentHomePath(agentHome, ws, this.#deps.cloud.home());
+      const outer = homePath === agentHome ? [agentHome] : [agentHome, join(agentHome, "workspaces"), homePath];
+      for (const d of outer) {
+        const st = await lstat(d).catch(() => null);
+        if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) throw new Refused(403, "the memory's directory is a link");
+      }
+      await this.#lookFresh(ws, this.#lookTicket);
+      const home = await this.#home(ws);
+      const skillsDir = join(home, "skills");
+      for (const d of [home, skillsDir]) {
+        const st = await lstat(d).catch(() => null);
+        if (st === null) throw new Refused(404, "no skills here");
+        if (st.isSymbolicLink() || !st.isDirectory()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
+      }
+      const parts = path.split("/");
+      const skillName = parts[1]!;
+      const skillDir = join(skillsDir, skillName);
+      const skillSt = await lstat(skillDir).catch(() => null);
+      if (skillSt === null) throw new Refused(404, "no such skill");
+      if (skillSt.isSymbolicLink() || !skillSt.isDirectory()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
+      if (parts.length === 3) {
+        const full = join(skillDir, parts[2]!);
+        const st = await lstat(full).catch(() => null);
+        if (st === null) throw new Refused(404, "no such file");
+        if (st.isSymbolicLink() || !st.isFile()) throw new Refused(403, "not a plain file");
+        if (own(st.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
+        if (base !== null && !(await sameAs(full, true, base, false))) throw codedRefusal(409, "the file changed since it was read", "station.refused.memory.changed");
+        await unlink(full);
+      } else {
+        if (ws === this.#deps.cloud.home()) {
+          const rawCfg = await readFile(join(this.#deps.data, "config.json"), "utf8").then((t) => JSON.parse(t), () => null);
+          const shared = isObject(rawCfg?.sharedSkills) ? rawCfg.sharedSkills : null;
+          if (shared !== null) {
+            const lowerSkill = skillName.toLowerCase();
+            for (const [k, v] of Object.entries(shared)) {
+              if (k.toLowerCase() === lowerSkill && (typeof v === "string" || (isObject(v) && typeof v.id === "string"))) {
+                throw codedRefusal(409, "stop sharing this skill before deleting it", "station.refused.memory.sharedSkill");
+              }
+            }
+          }
+        }
+        const filesToRemove: string[] = [];
+        const dirsToRemove: string[] = [];
+        const walk = async (cur: string): Promise<void> => {
+          const entries = await readdir(cur);
+          for (const entry of entries) {
+            const p = join(cur, entry);
+            const st = await lstat(p);
+            if (st.isSymbolicLink()) throw codedRefusal(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill");
+            if (st.isDirectory()) {
+              await walk(p);
+              dirsToRemove.push(p);
+            } else {
+              if (own(st.mode)) throw codedRefusal(403, "a private file of this station's", "station.refused.memory.privateFile");
+              filesToRemove.push(p);
+            }
+          }
+        };
+        await walk(skillDir);
+        for (const f of filesToRemove) await unlink(f);
+        for (const d of dirsToRemove) await rmdir(d);
+        await rmdir(skillDir);
+      }
+      await this.#lookFresh(ws, this.#lookTicket);
+      await this.#files.get(ws)?.written();
+      queueMicrotask(() => this.#lookAll());
     });
   }
 

@@ -142,6 +142,9 @@ struct MemoryEdit {
   reloading : signals::Signal[Bool]
   conflict : signals::Signal[Bool]
   failed : signals::Signal[String]
+  resolve_conflict : signals::Signal[String]
+  conflict_source : signals::Signal[String]
+  conflict_text : signals::Signal[String]
 }
 
 ///|
@@ -158,6 +161,9 @@ fn MemoryEdit::new() -> MemoryEdit {
     reloading: signals::signal(false),
     conflict: signals::signal(false),
     failed: signals::signal(""),
+    resolve_conflict: signals::signal(""),
+    conflict_source: signals::signal(""),
+    conflict_text: signals::signal(""),
   }
 }
 
@@ -172,7 +178,19 @@ fn MemoryEdit::start(self : MemoryEdit, t : (String, String)) -> Unit {
   self.changed.set(false)
   self.conflict.set(false)
   self.failed.set("")
+  self.resolve_conflict.set("")
+  self.conflict_source.set("")
+  self.conflict_text.set("")
   self.editing.set(true)
+}
+
+///|
+/// Editing `t` to manually merge and atomically remove `conflict_path` on save.
+fn MemoryEdit::start_resolve(self : MemoryEdit, t : (String, String), conflict_path : String, source : String, conflict_body : String) -> Unit {
+  self.start(t)
+  self.resolve_conflict.set(conflict_path)
+  self.conflict_source.set(source)
+  self.conflict_text.set(conflict_body)
 }
 
 ///|
@@ -183,6 +201,9 @@ fn MemoryEdit::stop(self : MemoryEdit) -> Unit {
   self.reloading.set(false)
   self.conflict.set(false)
   self.failed.set("")
+  self.resolve_conflict.set("")
+  self.conflict_source.set("")
+  self.conflict_text.set("")
 }
 
 ///|
@@ -266,14 +287,19 @@ fn MemoryEdit::save(self : MemoryEdit, core : settings::Core, address : String, 
   if !force {
     params.set("baseHash", settings::str(zip::sha256(utf16::encode_utf8(self.base.v))))
   }
+  let rc = self.resolve_conflict.untracked()
+  if rc != "" {
+    params.set("resolveConflict", settings::str(rc))
+  }
   self.saving.set(true)
   self.failed.set("")
   (core.call)("memory.put", codec::Json::Object(params), fn(res) {
     self.saving.set(false)
     match res {
       Ok(_) => {
+        let was_resolve = self.resolve_conflict.untracked() != ""
         self.stop()
-        (core.say)(sf::t("web-main.memory.saved"))
+        (core.say)(sf::t(if was_resolve { "web-main.memory.conflict.resolved" } else { "web-main.memory.saved" }))
       }
       Err(e) => {
         let status = match settings::field(Some(e), "status") {
@@ -323,6 +349,29 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
       }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/memory_edit.pion@stillfail")
+    col.show(fn() { edit.resolve_conflict.get() != "" }, fn(rc_box) {
+      let show_ref = signals::signal(false)
+      sf::style_node(rc_box, fn() { ui::style(radius=sf::look_radius(sf::card_radius)) }, loc="src/sfpages/memory_edit.pion@stillfail")
+      rc_box
+      .padding(.Is((14.0, 12.0, 14.0, 12.0)), loc="src/sfpages/memory_edit.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.amber_bg }), loc="src/sfpages/memory_edit.pion@stillfail")
+      .gap(.Is(8.0), loc="src/sfpages/memory_edit.pion@stillfail")
+      |> ignore
+      rc_box.box(fn(hdr) {
+        hdr
+        .row(.Is(true), loc="src/sfpages/memory_edit.pion@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/memory_edit.pion@stillfail")
+        .lies_along(.Is(.Between), loc="src/sfpages/memory_edit.pion@stillfail")
+        .gap(.Is(8.0), loc="src/sfpages/memory_edit.pion@stillfail")
+        |> ignore
+        sf::words_node(hdr, fn() { sf::t("web-main.memory.conflict.from", args=[("source", edit.conflict_source.get())]) }, fn() { me_warn }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
+        sf::button_node(hdr, fn() { sf::t(if show_ref.get() { "web-main.memory.conflict.hideRaw" } else { "web-main.memory.conflict.showRaw" }) }, fn() { show_ref.set(!show_ref.untracked()) }, tone=sf::Tone::Ghost, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
+      }, loc="src/sfpages/memory_edit.pion@stillfail")
+      |> ignore
+      rc_box.show(fn() { show_ref.get() }, fn(raw) {
+        sf::code_block_node(raw, fn() { edit.conflict_text.get() }, fn() { "markdown" }, fn() { Option::None }, loc="src/sfpages/memory_edit.pion@stillfail")
+      }, loc="src/sfpages/memory_edit.pion@stillfail")
+    }, loc="src/sfpages/memory_edit.pion@stillfail")
     sf::textarea_node(col, edit.field, rows=12, most=28, label=name, placeholder=sf::t("web-main.memory.edit.placeholder"), disabled=fn() { edit.saving.get() || edit.reloading.get() }, edited=fn(s) { edit.edited(s) })
     |> ignore
     col.show(fn() { edit.failed.get() != "" }, fn(w) {
@@ -331,7 +380,7 @@ fn memory_edit_node(v : view::View, core : settings::Core, address : String, edi
     col.box(fn(foot) {
       sf::style_node(foot, fn() { me_buttons() }, loc="src/sfpages/memory_edit.pion@stillfail")
       foot.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
-      sf::button_node(foot, fn() { sf::t("common.save") }, fn() { edit.save(core, address, false) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() && !edit.conflict.get() }, disabled=fn() { !edit.changed.get() || edit.saving.get() || edit.conflict.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
+      sf::button_node(foot, fn() { sf::t(if edit.resolve_conflict.get() != "" { "web-main.memory.conflict.saveResolve" } else { "common.save" }) }, fn() { edit.save(core, address, false) }, tone=sf::Tone::Primary, busy=fn() { edit.saving.get() && !edit.conflict.get() }, disabled=fn() { (!edit.changed.get() && edit.resolve_conflict.get() == "") || edit.saving.get() || edit.conflict.get() || over() }, loc="src/sfpages/memory_edit.pion@stillfail")
       |> ignore
       sf::button_node(foot, fn() { sf::t("common.cancel") }, cancel, disabled=fn() { edit.saving.get() }, loc="src/sfpages/memory_edit.pion@stillfail") |> ignore
     }, loc="src/sfpages/memory_edit.pion@stillfail")

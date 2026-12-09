@@ -145,6 +145,22 @@ fn shape_str(j : base_codec::Json, k : String) -> String {
   }
 }
 
+/// A field removed from an object (a JS `delete`).
+fn shape_drop(j : base_codec::Json, k : String) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fs.length() {
+        if fs[i].0 != k {
+          out.push(fs[i])
+        }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
 /// A field set on an object in place of the one it had, or after its others (a JS assignment).
 fn shape_set(j : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
   match j {
@@ -754,6 +770,35 @@ fn memory_skill(skill : base_codec::Json, now_ms : Int64, offset_min : Int, lang
   }
   s = shape_set(s, "files", base_codec::json_arr(files))
   s = shape_set(s, "size", base_codec::json_str(bytes_text(bytes)))
+  match base_codec::json_get(skill, "conflicts") {
+    Some(base_codec::Json::Arr(cs)) if cs.length() > 0 => {
+      let shaped_conflicts : Array[base_codec::Json] = []
+      for i in 0..<cs.length() {
+        let c = cs[i]
+        let c_name = match base_codec::json_get(c, "name") {
+          Some(base_codec::Json::Str(n)) => n
+          _ => continue
+        }
+        let c_text = shape_str(c, "text")
+        let source = if c_name.starts_with("SKILL.conflict-") && c_name.ends_with(".md") && c_name.length() >= 18 {
+          c_name.slice(15, c_name.length() - 3)
+        } else {
+          c_name
+        }
+        let mut sc = shape_set(c, "source", base_codec::json_str(source))
+        sc = shape_set(sc, "size", base_codec::json_str(bytes_text(c_text.length())))
+        sc = shape_set(sc, "body", base_codec::json_str(strip_frontmatter(c_text)))
+        sc = shape_set(sc, "diff", diff_json(memory_diff(text, c_text)))
+        shaped_conflicts.push(sc)
+      }
+      if shaped_conflicts.length() > 0 {
+        s = shape_set(s, "conflicts", base_codec::json_arr(shaped_conflicts))
+      } else {
+        s = shape_drop(s, "conflicts")
+      }
+    }
+    _ => ()
+  }
   let builtin = match base_codec::json_get(skill, "builtin") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false

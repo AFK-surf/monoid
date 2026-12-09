@@ -308,3 +308,94 @@ test "a skill gone meanwhile (the station's 404 says so) is told as gone, not as
   if !(collections::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") })) { panic("assertion failed at memory_doc_wbtest.mbt:319: " + t.drawn_text()) }
   if collections::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") }) { panic("assertion failed at memory_doc_wbtest.mbt:320: expected false") }
 }
+
+///|
+test "memory_doc shows conflict panel with diff and resolves via keepCurrent, useConflict, mergeManual, and delete" {
+  let called : Array[(String, String)] = []
+  let skill_text = "---\nname: deploy-checklist\ndescription: Release checklist\n---\n\n- step 1\n- step 2\n"
+  let conflict_text = "---\nname: deploy-checklist\ndescription: Release checklist\n---\n\n- step 1\n- step 2 from laptop\n"
+  let payload : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+    ("global", codec::Json::Object(collections::ordered_map_from_array([("path", codec::Json::String("MEMORY.md")), ("text", codec::Json::String("")), ("size", codec::Json::String("0 B")), ("sections", codec::Json::Array([]))]))),
+    ("skills", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([
+        ("name", codec::Json::String("deploy-checklist")),
+        ("builtin", codec::Json::False),
+        ("kindText", codec::Json::String("Skill")),
+        ("whenText", codec::Json::String("Release checklist")),
+        ("text", codec::Json::String(skill_text)),
+        ("files", codec::Json::Array([])),
+        ("pages", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("")), ("label", codec::Json::String("总览")), ("text", codec::Json::String("- step 1\n- step 2"))])),
+        ])),
+        ("conflicts", codec::Json::Array([
+          codec::Json::Object(collections::ordered_map_from_array([
+            ("name", codec::Json::String("SKILL.conflict-laptop-studio.md")),
+            ("source", codec::Json::String("laptop-studio")),
+            ("size", codec::Json::String("96 B")),
+            ("text", codec::Json::String(conflict_text)),
+            ("body", codec::Json::String("- step 1\n- step 2 from laptop")),
+            ("diff", codec::Json::Array([
+              codec::Json::Array([codec::Json::String(" "), codec::Json::String("- step 1")]),
+              codec::Json::Array([codec::Json::String("-"), codec::Json::String("- step 2")]),
+              codec::Json::Array([codec::Json::String("+"), codec::Json::String("- step 2 from laptop")]),
+            ])),
+          ])),
+        ])),
+      ])),
+    ])),
+  ]))
+  let make_doc = fn(role : String) -> ui::Tester {
+    setting_tester(.MemoryDoc("ws1/st1", "deploy-checklist", 0), 1024.0, platform=0, over=fn(base) {
+      sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if name == "memory" {
+          sfbase::Topic::{ value: Some(payload), error: Option::None, version: 1 }
+        } else if name == "workspace" {
+          let read = (base.topic_read)(name, params)
+          match read.value {
+            Some(codec::Json::Object(m)) => {
+              let v = m.copy()
+              v.set("role", codec::Json::String(role))
+              sfbase::Topic::{ ..read, value: Some(codec::Json::Object(v)) }
+            }
+            _ => read
+          }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      }, call: fn(name, params, done) {
+        called.push((name, params.stringify()))
+        if name == "memory.delete" || name == "memory.put" {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("ok", codec::Json::True)]))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      } }
+    })
+  }
+  let t = make_doc("owner")
+  if !(t.find("来自 laptop-studio 的冲突副本") is Some(_)) { panic("conflict header shown: " + t.drawn_text()) }
+  if !(t.find("- step 2 from laptop") is Some(_)) { panic("conflict diff shown: " + t.drawn_text()) }
+  if !(t.find("保留当前版本") is Some(_)) { panic("keepCurrent shown") }
+  if !(t.find("采用冲突版本") is Some(_)) { panic("useConflict shown") }
+  if !(t.find("手动编辑合并") is Some(_)) { panic("mergeManual shown") }
+  if !(t.find("删除") is Some(_)) { panic("delete action shown") }
+  let faults = collections::arr_filter(t.audit(), fn(f) { !f.starts_with("info:") })
+  if faults != [] { panic("no audit faults on conflict doc: " + faults.join(" | ")) }
+
+  // Keep current -> memory.delete on conflict file
+  t.click(.Button, label="保留当前版本")
+  t.run_for(ui::move_most_ms)
+  if !(called.length() == 1 && called[0].0 == "memory.delete" && called[0].1.contains("SKILL.conflict-laptop-studio.md")) { panic("keepCurrent called memory.delete") }
+
+  // Use conflict -> memory.put with resolveConflict
+  t.click(.Button, label="采用冲突版本")
+  t.run_for(ui::move_most_ms)
+  if !(called.length() == 2 && called[1].0 == "memory.put" && called[1].1.contains("\"resolveConflict\":\"skills/deploy-checklist/SKILL.conflict-laptop-studio.md\"")) { panic("useConflict called memory.put with resolveConflict") }
+
+  // Read-only viewer sees diff preview and readOnly notice, no action buttons
+  let ro = make_doc("viewer")
+  if !(ro.find("来自 laptop-studio 的冲突副本") is Some(_)) { panic("viewer sees conflict header") }
+  if !(ro.find("保留当前版本") is Option::None) { panic("viewer cannot resolve") }
+  if !(ro.find("删除") is Option::None) { panic("viewer cannot delete") }
+  if !(collections::arr_any(ro.words(), fn(w) { w.0.contains("只读权限") })) { panic("viewer sees read-only note") }
+}

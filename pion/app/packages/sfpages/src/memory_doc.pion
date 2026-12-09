@@ -4,8 +4,10 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "utf16"
 import "view"
+import "zip"
 
 // One of the workspace's memory pages (设置 › 记忆 › it), one page in every frame: the global memory a part at a time,
 // or a skill (what kind it is and when it is read, its pages to pick between), its text as people read it, on a card
@@ -37,6 +39,20 @@ fn memory_doc_reset() -> Unit {
 }
 
 ///|
+/// Whether `skill` in `m` is an editable/deletable team-owned skill (not global memory, not built-in, not borrowed).
+fn skill_team_owned(m : Option[codec::Json], skill : String) -> Bool {
+  guard skill != "" && m is Some(_) else { return false }
+  let all = settings::items(m, "skills")
+  match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "name") == skill }) {
+    Some(i) => {
+      let kv = Some(all[i])
+      !settings::flag(kv, "builtin") && settings::text(settings::field(kv, "share"), "role") != "user"
+    }
+    None => false
+  }
+}
+
+///|
 /// The page (MemoryDoc) made once as nodes in node `v`, laid out by the `width` its frame gives it: `skill` "" the
 /// global memory, `at` the part first shown; while the memory is read the first time, the page of a made-up one in its
 /// bones; all of it as the core says it now. A member who may write edits the file in view as it is (編輯 at its
@@ -49,6 +65,8 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   // (what in view a person may edit: its path and what it says now; None where it is not theirs to write here)
   let target = fn() { memory_edit_target(read().value, key, skill, at) }
   let writable = fn() { memory_writable(core, here, address) }
+  let deleting = signals::signal(false)
+  let action_error = signals::signal("")
   let edit = match collections::ordered_map_get_mapkey(doc_edits, key) {
     Some(e) if e.editing.untracked() => e
     _ => {
@@ -81,11 +99,41 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
   // (and the stack's own back and its edge's swipe while it holds it, the system's: asked here first)
   v.show(holding, fn(b) { b.takes_back(fn() { leave(on_back) }) |> ignore }, loc="src/sfpages/memory_doc.pion@stillfail")
   let editable = fn() { !edit.editing.get() && read().value is Some(_) && target() is Some(_) && writable() }
+  let deletable = fn() { !edit.editing.get() && skill_team_owned(read().value, skill) && writable() }
   let start = fn() {
     match signals::untracked(target) {
       Some(t) => edit.start(t)
       Option::None => ()
     }
+  }
+  let confirm_delete = fn() {
+    guard !deleting.untracked() && skill != "" else { return }
+    sf::confirm(
+      sf::t("web-main.memory.delete.title"),
+      sf::t("web-main.memory.delete.body"),
+      sf::t("web-main.memory.delete.confirm"),
+      danger=true,
+      facts=[(sf::t("web-main.memory.delete.fact"), skill)],
+      fn() {
+        guard !deleting.untracked() else { return }
+        deleting.set(true)
+        action_error.set("")
+        let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+          ("station", settings::str(address)),
+          ("path", settings::str("skills/" + skill)),
+        ])
+        (core.call)("memory.delete", codec::Json::Object(params), fn(res) {
+          deleting.set(false)
+          match res {
+            Ok(_) => {
+              (core.say)(sf::t("web-main.memory.delete.deleted"))
+              on_back()
+            }
+            Err(e) => action_error.set(sf::t("web-main.memory.delete.failed", args=[("error", settings::text(Some(e), "message"))]))
+          }
+        })
+      },
+    )
   }
   // (opened to be written, as 添加全局记忆 opens it: editing as soon as it may be)
   v.reacts(editable, fn(can) {
@@ -95,7 +143,19 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
   })
   let actions = fn(a : view::View) {
-    a.show(editable, fn(s) { sf::head_actions_node(s, [("edit", fn() { sf::t("common.edit") }, start)], loc="src/sfpages/memory_doc.pion@stillfail") }, loc="src/sfpages/memory_doc.pion@stillfail")
+    a.pick(fn() { (editable(), deletable()) }, fn(s, flags) {
+      let (can_edit, can_del) = flags
+      let items : Array[(String, () -> String, () -> Unit)] = []
+      if can_edit {
+        items.push(("edit", fn() { sf::t("common.edit") }, start))
+      }
+      if can_del {
+        items.push(("trash", fn() { sf::t("web-main.memory.delete.action") }, confirm_delete))
+      }
+      if !items.is_empty() {
+        sf::head_actions_node(s, items, busy=fn() { deleting.get() }, loc="src/sfpages/memory_doc.pion@stillfail")
+      }
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
   }
   // (where the frame's bar names the page, 编辑 is in the bar: the tape's)
   match bar_actions {
@@ -109,7 +169,7 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
     }
     b.pick(fn() { read().value is Option::None }, fn(p, reading) {
       if reading {
-        sf::waiting_node(p, fn(s) { doc_body_node(s, "sample", skill, at, fn() { Some(doc_sample(skill)) }) }, error=fn() {
+        sf::waiting_node(p, fn(s) { doc_body_node(s, core.quiet(), "sample", skill, at, fn() { Some(doc_sample(skill)) }, fn() { false }, edit, action_error) }, error=fn() {
           let e = read().error
           if e == "" {
             ""
@@ -118,17 +178,204 @@ pub fn memory_doc_node(v : view::View, core : settings::Core, here : () -> setti
           }
         }, loc="src/sfpages/memory_doc.pion@stillfail")
       } else {
-        doc_body_node(p, address, skill, at, fn() { read().value })
+        doc_body_node(p, core, address, skill, at, fn() { read().value }, writable, edit, action_error)
       }
     }, loc="src/sfpages/memory_doc.pion@stillfail")
   })
 }
 
 ///|
+/// Conflict resolution panel shown on a skill detail page whenever `conflicts` is non-empty.
+fn doc_conflicts_panel_node(v : view::View, core : settings::Core, address : String, skill : String, kv : () -> Option[codec::Json], writable : () -> Bool, edit : MemoryEdit) -> Unit {
+  let conflicts = fn() { settings::items(kv(), "conflicts") }
+  let selected = signals::signal(0)
+  let show_raw = signals::signal(false)
+  let busy = signals::signal(false)
+  let failed = signals::signal("")
+  let can_act = fn() {
+    writable() && !settings::flag(kv(), "builtin") && settings::text(settings::field(kv(), "share"), "role") != "user"
+  }
+  let current = fn() -> Option[codec::Json] {
+    let xs = conflicts()
+    if xs.is_empty() {
+      Option::None
+    } else {
+      let idx = selected.get()
+      let clamped = if idx < 0 { 0 } else if idx >= xs.length() { xs.length() - 1 } else { idx }
+      Some(xs[clamped])
+    }
+  }
+  v.show(fn() { !conflicts().is_empty() }, fn(wrap) {
+    wrap.margin(.Is((0.0, 0.0, 0.0, 16.0)), loc="src/sfpages/memory_doc.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+    wrap.box(fn(card) {
+      sf::style_node(card, fn() { ui::style(w=ui::Len::Full, radius=sf::look_radius(sf::card_radius)) }, loc="src/sfpages/memory_doc.pion@stillfail")
+      card
+      .padding(.Is((16.0, 14.0, 16.0, 16.0)), loc="src/sfpages/memory_doc.pion@stillfail")
+      .ground(.By(fn() { sf::theme().p.card }), loc="src/sfpages/memory_doc.pion@stillfail")
+      .gap(.Is(10.0), loc="src/sfpages/memory_doc.pion@stillfail")
+      |> ignore
+      // Header: title text first (clean top-left corner) + amber badge + filename & size
+      card.box(fn(hdr) {
+        hdr.gap(.Is(4.0), loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+        hdr.box(fn(top) {
+          top
+          .row(.Is(true), loc="src/sfpages/memory_doc.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/memory_doc.pion@stillfail")
+          .gap(.Is(8.0), loc="src/sfpages/memory_doc.pion@stillfail")
+          |> ignore
+          sf::words_node(top, fn() {
+            sf::t("web-main.memory.conflict.from", args=[("source", settings::text(current(), "source"))])
+          }, fn() { md_when_head }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          sf::badge_node(top, fn() { sf::t("web-main.memory.conflict.heading") }, tone=sf::PillTone::Amber, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+        }, loc="src/sfpages/memory_doc.pion@stillfail")
+        |> ignore
+        sf::words_node(hdr, fn() {
+          settings::join([settings::text(current(), "name"), settings::text(current(), "size")], " · ")
+        }, fn() { me_meta }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
+      |> ignore
+      // Switcher when multiple conflict copies exist
+      card.show(fn() { conflicts().length() > 1 }, fn(tabs) {
+        sf::tab_bar_node(
+          tabs,
+          fn() { sf::t("web-main.memory.conflict.heading") },
+          fn() { collections::arr_makei(conflicts().length(), fn(i) { i.to_string() }) },
+          fn() {
+            let xs = conflicts()
+            let idx = selected.get()
+            let clamped = if xs.is_empty() { 0 } else if idx >= xs.length() { xs.length() - 1 } else if idx < 0 { 0 } else { idx }
+            clamped.to_string()
+          },
+          fn(k) {
+            selected.set(md_page_at(k))
+            show_raw.set(false)
+            failed.set("")
+          },
+          fn(k) {
+            let xs = conflicts()
+            let i = md_page_at(k)
+            if i >= 0 && i < xs.length() { settings::text(Some(xs[i]), "source") } else { "" }
+          },
+          fn(chip, k, shown) {
+            sf::words_node(chip, fn() {
+              let xs = conflicts()
+              let i = md_page_at(k)
+              if i >= 0 && i < xs.length() { settings::text(Some(xs[i]), "source") } else { "" }
+            }, fn() { if shown.front() { md_chip_words_on } else { md_chip_words } }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          },
+          look=.Chip,
+          loc="src/sfpages/memory_doc.pion@stillfail",
+        )
+        |> ignore
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
+      // Line diff preview (or identical notice)
+      let diff_lines = fn() { parse_memory_diff(settings::items(current(), "diff")) }
+      card.pick(fn() { diff_lines().is_empty() }, fn(d, same) {
+        if same {
+          sf::words_node(d, fn() { sf::t("web-main.memory.conflict.same") }, fn() { md_when }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+        } else {
+          memory_diff_node(d, diff_lines)
+        }
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
+    |> ignore
+    // Raw toggle + optional raw conflict copy preview
+    wrap.show(fn() { show_raw.get() }, fn(raw) {
+      sf::code_block_node(raw, fn() { settings::text(current(), "text") }, fn() { "markdown" }, fn() { Option::None }, loc="src/sfpages/memory_doc.pion@stillfail")
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
+    // Error banner if an action failed
+    wrap.show(fn() { failed.get() != "" }, fn(e) {
+      sf::words_node(e, fn() { failed.get() }, fn() { me_danger }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
+    // Resolution actions (or read-only hint)
+    wrap.pick(can_act, fn(act, allowed) {
+      if !allowed {
+        act.box(fn(row) {
+          row.gap(.Is(6.0), loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          sf::words_node(row, fn() { sf::t("web-main.memory.conflict.readOnly") }, fn() { me_meta }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          sf::button_node(row, fn() { sf::t(if show_raw.get() { "web-main.memory.conflict.hideRaw" } else { "web-main.memory.conflict.showRaw" }) }, fn() { show_raw.set(!show_raw.untracked()) }, tone=sf::Tone::Ghost, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+        }, loc="src/sfpages/memory_doc.pion@stillfail")
+        |> ignore
+      } else {
+        act.box(fn(btns) {
+          sf::style_node(btns, fn() { me_buttons() }, loc="src/sfpages/memory_doc.pion@stillfail")
+          btns.wraps(.By(fn() { Some(sf::ask_foot_lines()) }), reverse=true, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+          // 1. Keep current version (delete conflict file)
+          sf::button_node(btns, fn() { sf::t("web-main.memory.conflict.keepCurrent") }, fn() {
+            guard !busy.untracked() else { return }
+            let cur = signals::untracked(current)
+            let c_name = settings::text(cur, "name")
+            let c_text = settings::text(cur, "text")
+            guard c_name != "" else { return }
+            busy.set(true)
+            failed.set("")
+            let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+              ("station", settings::str(address)),
+              ("path", settings::str("skills/" + skill + "/" + c_name)),
+              ("baseHash", settings::str(zip::sha256(utf16::encode_utf8(c_text)))),
+            ])
+            (core.call)("memory.delete", codec::Json::Object(params), fn(res) {
+              busy.set(false)
+              match res {
+                Ok(_) => (core.say)(sf::t("web-main.memory.conflict.resolved"))
+                Err(e) => failed.set(sf::t("web-main.memory.conflict.failed", args=[("error", settings::text(Some(e), "message"))]))
+              }
+            })
+          }, tone=sf::Tone::Primary, busy=fn() { busy.get() }, disabled=fn() { busy.get() }, loc="src/sfpages/memory_doc.pion@stillfail")
+          |> ignore
+          // 2. Use conflict version (atomic PUT with resolveConflict)
+          sf::button_node(btns, fn() { sf::t("web-main.memory.conflict.useConflict") }, fn() {
+            guard !busy.untracked() else { return }
+            let cur = signals::untracked(current)
+            let c_name = settings::text(cur, "name")
+            let c_text = settings::text(cur, "text")
+            let skill_text = settings::text(signals::untracked(kv), "text")
+            guard c_name != "" else { return }
+            busy.set(true)
+            failed.set("")
+            let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+              ("station", settings::str(address)),
+              ("path", settings::str("skills/" + skill + "/SKILL.md")),
+              ("text", settings::str(c_text)),
+              ("baseHash", settings::str(zip::sha256(utf16::encode_utf8(skill_text)))),
+              ("resolveConflict", settings::str("skills/" + skill + "/" + c_name)),
+            ])
+            (core.call)("memory.put", codec::Json::Object(params), fn(res) {
+              busy.set(false)
+              match res {
+                Ok(_) => (core.say)(sf::t("web-main.memory.conflict.resolved"))
+                Err(e) => failed.set(sf::t("web-main.memory.conflict.failed", args=[("error", settings::text(Some(e), "message"))]))
+              }
+            })
+          }, disabled=fn() { busy.get() }, loc="src/sfpages/memory_doc.pion@stillfail")
+          |> ignore
+          // 3. Edit & merge manually
+          sf::button_node(btns, fn() { sf::t("web-main.memory.conflict.mergeManual") }, fn() {
+            guard !busy.untracked() else { return }
+            let cur = signals::untracked(current)
+            let c_name = settings::text(cur, "name")
+            let c_source = settings::text(cur, "source")
+            let c_text = settings::text(cur, "text")
+            let skill_text = settings::text(signals::untracked(kv), "text")
+            guard c_name != "" else { return }
+            edit.start_resolve(("skills/" + skill + "/SKILL.md", skill_text), "skills/" + skill + "/" + c_name, c_source, c_text)
+          }, disabled=fn() { busy.get() }, loc="src/sfpages/memory_doc.pion@stillfail")
+          |> ignore
+          // 4. Toggle raw conflict text
+          sf::button_node(btns, fn() { sf::t(if show_raw.get() { "web-main.memory.conflict.hideRaw" } else { "web-main.memory.conflict.showRaw" }) }, fn() { show_raw.set(!show_raw.untracked()) }, tone=sf::Tone::Ghost, loc="src/sfpages/memory_doc.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/memory_doc.pion@stillfail")
+        |> ignore
+      }
+    }, loc="src/sfpages/memory_doc.pion@stillfail")
+  }, loc="src/sfpages/memory_doc.pion@stillfail")
+}
+
+///|
 /// A memory's page's body (`m`, as the core reads it, as it changes) in node `v`: `skill` "" the global memory, `at` the
 /// part first shown. Its head, its pills and its text: the layers of one document, one block of the page, 16 under its
 /// head and 20 under its pills; a skill no longer there, said so.
-fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m : () -> Option[codec::Json]) -> Unit {
+fn doc_body_node(v : view::View, core : settings::Core, address : String, skill : String, at : Int, m : () -> Option[codec::Json], writable : () -> Bool, edit : MemoryEdit, action_error : signals::Signal[String]) -> Unit {
   let key = "memory-doc/" + address + "/" + skill
   let kv = fn() -> Option[codec::Json] {
     if skill == "" {
@@ -157,6 +404,10 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
     let shown_at = fn() { doc_shown_at(key, at, pages().length()) }
     p.box(fn(l) {
       sf::style_node(l, fn() { md_doc() }, loc="src/sfpages/memory_doc.pion@stillfail")
+      l.show(fn() { action_error.get() != "" }, fn(e) {
+        e.margin(.Is((0.0, 0.0, 0.0, 12.0)), loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+        sf::words_node(e, fn() { action_error.get() }, fn() { me_danger }, loc="src/sfpages/memory_doc.pion@stillfail") |> ignore
+      }, loc="src/sfpages/memory_doc.pion@stillfail")
       l.box(fn(h) {
         sf::style_node(h, fn() { md_under_head() }, loc="src/sfpages/memory_doc.pion@stillfail")
         if skill == "" {
@@ -172,6 +423,9 @@ fn doc_body_node(v : view::View, address : String, skill : String, at : Int, m :
         }
       }, loc="src/sfpages/memory_doc.pion@stillfail")
       |> ignore
+      if skill != "" {
+        doc_conflicts_panel_node(l, core, address, skill, kv, writable, edit)
+      }
       l.box(fn(d) {
         sf::style_node(d, fn() { md_doc() }, loc="src/sfpages/memory_doc.pion@stillfail")
         // the pages to pick between: pills as wide as their words, going on in lines, the one in view in the ink

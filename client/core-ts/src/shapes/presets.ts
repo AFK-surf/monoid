@@ -130,6 +130,14 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["label", opt("String"), { doc: "Its name as people read it: design (the core's)." }],
     ["size", opt("String"), { doc: "34 KB (the core's)." }],
   ], { doc: "Another file of a skill beside its SKILL.md: a topic it points to.", keepNone: true }),
+  SkillConflict: struct([
+    ["name", "String", { doc: "SKILL.conflict-<source>.md." }],
+    ["text", "String"],
+    ["source", opt("String"), { doc: "Origin station tag stripped from the conflict filename (the core's)." }],
+    ["size", opt("String"), { doc: "Formatted UTF-8 size (the core's)." }],
+    ["body", opt("String"), { doc: "Conflict copy body with frontmatter stripped (the core's)." }],
+    ["diff", opt(vec(vec("String"))), { doc: "Line diff between SKILL.md and this conflict copy (the core's)." }],
+  ], { doc: "An unresolved conflict copy beside a skill's SKILL.md.", keepNone: true }),
   SkillFile: struct([
     ["name", "String"],
     ["description", "String"],
@@ -146,6 +154,7 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["brief", opt("String"), { doc: "`about` in a line, without what is in parentheses, for its row (the core's)." }],
     ["size", opt("String"), { doc: "Its text and files together: 51 KB (the core's)." }],
     ["files", vec("SkillDoc"), { default: true, doc: "Its other files (absent from a station before them)." }],
+    ["conflicts", opt(vec("SkillConflict")), { doc: "Unresolved conflict copies beside SKILL.md (absent when none)." }],
     ["share", opt("SkillShare"), { doc: "Shared with the workspace's other stations, or another station's (absent: neither)." }],
     ["kindText", "String", { default: true, doc: "What kind it is, in words: 项目记忆, station 内置, Skill." }],
     ["group", "String", { default: true, doc: "Which part of the memory's list it is under: \"project\" (项目记忆), \"skill\" (其他 skill), \"builtin\"\n(the station's own, folded under them)." }],

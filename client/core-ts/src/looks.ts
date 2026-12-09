@@ -249,6 +249,20 @@ export function answer(method: string, path: string, value: J, now = Date.now(),
     }
     skill.files = files;
     skill.size = size(bytes);
+    const rawConflicts = get(skill, "conflicts");
+    if (Array.isArray(rawConflicts) && rawConflicts.length > 0) {
+      const conflicts = rawConflicts.filter((c) => typeof get(c, "name") === "string");
+      for (const c of conflicts) {
+        const cName = strOf(c, "name");
+        const cText = strOf(c, "text");
+        c.source = cName.startsWith("SKILL.conflict-") && cName.endsWith(".md") && cName.length >= 18 ? cName.slice(15, -3) : cName;
+        c.size = size(utf8(cText).length);
+        c.body = stripFrontmatter(cText);
+        c.diff = memoryDiff(text, cText);
+      }
+      if (conflicts.length > 0) skill.conflicts = conflicts;
+      else delete skill.conflicts;
+    }
     // Which part of the list it is under, and what its page and its row say: what kind it is, when it is read (its row's line), its pages to pick between (its
     // SKILL.md, 总览, then each other file).
     skill.group = project ? "project" : get(skill, "builtin") === true ? "builtin" : "skill";

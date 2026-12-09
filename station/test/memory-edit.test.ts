@@ -142,10 +142,10 @@ test("text past FILE_MOST bytes or not a string is refused", async () => {
 });
 
 /// `PUT /memory` as a member's device asks it of the admin API (`role` theirs), its status and body.
-async function put(memory: MemorySync, body: unknown, role = "owner"): Promise<{ status: number; body: any }> {
+async function askMemory(memory: MemorySync, method: string, path: string, body: unknown, role = "owner", query: [string, string][] = []): Promise<{ status: number; body: any }> {
   const admin = new Admin({ names: new Map(), read: async () => "{}", data: tmpdir() } as any, { agents: { memory } as any });
   const r: Request = {
-    method: "PUT", path: "/memory", query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), lang: "en",
+    method, path, query, headers: {}, body: body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)), lang: "en",
     viewer: { sub: "u", email: "lin@example.com", name: "Lin", role, workspace: "w", device: "d", home: true },
   };
   const answer = await admin.handle(r);
@@ -154,6 +154,10 @@ async function put(memory: MemorySync, body: unknown, role = "owner"): Promise<{
   else for await (const chunk of answer.body as AsyncIterable<Uint8Array>) parts.push(Buffer.from(chunk));
   const bytes = Buffer.concat(parts);
   return { status: answer.status, body: JSON.parse(bytes.toString("utf8")) };
+}
+
+async function put(memory: MemorySync, body: unknown, role = "owner"): Promise<{ status: number; body: any }> {
+  return askMemory(memory, "PUT", "/memory", body, role);
 }
 
 test("PUT /memory through the admin API answers each refusal with its own status, not a 500", async () => {
@@ -276,6 +280,158 @@ test("a move of the workspace's files cut short is brought again at the next loo
     assert.equal(readFileSync(join(w.a.home, "MEMORY.md"), "utf8"), "- w2's\n");
     const aside = join(w.a.data, "share", "memory", "aside");
     assert.ok(existsSync(aside), "moved aside");
+  } finally {
+    await w.done();
+  }
+});
+
+test("POST /memory creates a team skill and enforces validation, 409 exists, 413 tooLarge, and 403 viewer", async () => {
+  const w = world();
+  try {
+    const m = w.a.sync;
+    const text = "---\nname: deploy-checklist\ndescription: Release checklist\n---\n\n# Deploy\n";
+    const ok = await askMemory(m, "POST", "/memory", { name: "deploy-checklist", text });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body, { ok: true, path: "skills/deploy-checklist/SKILL.md", hash: sha(text), size: Buffer.byteLength(text) });
+    assert.equal(readFileSync(join(w.a.home, "skills", "deploy-checklist", "SKILL.md"), "utf8"), text);
+    assert.equal(statSync(join(w.a.home, "skills", "deploy-checklist", "SKILL.md")).mode & 0o777, 0o644);
+    // Duplicate (exact and case-insensitive) -> 409 exists
+    const dup = await askMemory(m, "POST", "/memory", { name: "deploy-checklist", text });
+    assert.equal(dup.status, 409);
+    assert.deepEqual(dup.body.errorCode, { key: "station.refused.memory.exists" });
+    const dupCase = await askMemory(m, "POST", "/memory", { name: "Deploy-Checklist", text });
+    assert.equal(dupCase.status, 409);
+    assert.deepEqual(dupCase.body.errorCode, { key: "station.refused.memory.exists" });
+    // Invalid / builtin / skipped names -> 400
+    for (const bad of ["", "../escape", "a/b", ".hidden", "stillfail-chats", "Stillfail-Browser", "node_modules"]) {
+      assert.equal((await askMemory(m, "POST", "/memory", { name: bad, text })).status, 400, bad);
+    }
+    // Too large -> 413
+    const big = await askMemory(m, "POST", "/memory", { name: "too-big", text: "x".repeat(FILE_MOST + 1) });
+    assert.equal(big.status, 413);
+    assert.deepEqual(big.body.errorCode, { key: "station.refused.memory.tooLarge", args: { most: FILE_MOST } });
+    // Read-only viewer -> 403
+    assert.equal((await askMemory(m, "POST", "/memory", { name: "viewer-skill", text }, "viewer")).status, 403);
+  } finally {
+    await w.done();
+  }
+});
+
+test("DELETE /memory safely deletes team skills and conflict files with guards and cross-station tombstone sync", async () => {
+  const w = world();
+  try {
+    const m = w.a.sync;
+    const skillText = "---\nname: release-notes\ndescription: Notes\n---\n\n# Release\n";
+    await m.createSkill(null, "release-notes", skillText);
+    await w.a.sync.levelNow();
+    await w.b.sync.levelNow();
+    assert.equal(readFileSync(join(w.b.home, "skills", "release-notes", "SKILL.md"), "utf8"), skillText);
+
+    // Conflict file delete with baseHash CAS
+    const conflictPath = join(w.a.home, "skills", "release-notes", "SKILL.conflict-laptop-studio.md");
+    const conflictText = "---\nname: release-notes\n---\n\n# Conflict copy\n";
+    writeFileSync(conflictPath, conflictText);
+    const wrongHash = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/release-notes/SKILL.conflict-laptop-studio.md"], ["baseHash", sha("other")]]);
+    assert.equal(wrongHash.status, 409);
+    assert.ok(existsSync(conflictPath), "conflict file kept on 409");
+    const delConflict = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/release-notes/SKILL.conflict-laptop-studio.md"], ["baseHash", sha(conflictText)]]);
+    assert.equal(delConflict.status, 200);
+    assert.equal(existsSync(conflictPath), false, "conflict file deleted");
+
+    // Viewer refused 403
+    assert.equal((await askMemory(m, "DELETE", "/memory", null, "viewer", [["path", "skills/release-notes"]])).status, 403);
+    // Builtin / MEMORY.md / invalid path refused 400
+    for (const bad of ["MEMORY.md", "skills/stillfail-chats", "skills/Stillfail-Browser", "skills/release-notes/SKILL.md", "../skills/release-notes"]) {
+      assert.equal((await askMemory(m, "DELETE", "/memory", null, "owner", [["path", bad]])).status, 400, bad);
+    }
+    // Missing skill -> 404
+    assert.equal((await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/no-such-skill"]])).status, 404);
+
+    // Shared skill -> 409 sharedSkill
+    writeFileSync(join(w.a.data, "config.json"), JSON.stringify({ sharedSkills: { "release-notes": { id: "sh-abc" } } }));
+    const sharedRes = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/release-notes"]]);
+    assert.equal(sharedRes.status, 409);
+    assert.deepEqual(sharedRes.body.errorCode, { key: "station.refused.memory.sharedSkill" });
+    writeFileSync(join(w.a.data, "config.json"), JSON.stringify({}));
+
+    // Private 0600 file inside skill -> 403 privateFile
+    const privFile = join(w.a.home, "skills", "release-notes", "secret.key");
+    writeFileSync(privFile, "secret\n");
+    chmodSync(privFile, 0o600);
+    const privRes = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/release-notes"]]);
+    assert.equal(privRes.status, 403);
+    assert.deepEqual(privRes.body.errorCode, { key: "station.refused.memory.privateFile" });
+    rmSync(privFile);
+
+    // Symlink skill -> 403 linkedSkill
+    const elsewhere = mkdtempSync(join(tmpdir(), "memory-del-link-"));
+    symlinkSync(elsewhere, join(w.a.home, "skills", "borrowed-skill"));
+    const linkRes = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/borrowed-skill"]]);
+    assert.equal(linkRes.status, 403);
+    assert.deepEqual(linkRes.body.errorCode, { key: "station.refused.memory.linkedSkill" });
+    rmSync(elsewhere, { recursive: true, force: true });
+
+    // Delete skill and verify cross-station tombstone sync removes it on station B without reviving
+    const delSkill = await askMemory(m, "DELETE", "/memory", null, "owner", [["path", "skills/release-notes"]]);
+    assert.equal(delSkill.status, 200);
+    assert.equal(existsSync(join(w.a.home, "skills", "release-notes")), false);
+    await w.a.sync.levelNow();
+    await w.b.sync.levelNow();
+    assert.equal(existsSync(join(w.b.home, "skills", "release-notes", "SKILL.md")), false, "tombstone removed skill on peer");
+    // Sync again in reverse direction: deleted skill must NOT revive
+    await w.b.sync.levelNow();
+    await w.a.sync.levelNow();
+    assert.equal(existsSync(join(w.a.home, "skills", "release-notes", "SKILL.md")), false, "deleted skill did not revive");
+  } finally {
+    await w.done();
+  }
+});
+
+test("PUT /memory with resolveConflict atomically updates SKILL.md and deletes conflict copy (409 preserves conflict)", async () => {
+  const w = world();
+  try {
+    const m = w.a.sync;
+    const orig = "---\nname: deploy-checklist\n---\n\n- step 1\n";
+    const conflict = "---\nname: deploy-checklist\n---\n\n- step 1\n- step 2 from laptop\n";
+    await m.createSkill(null, "deploy-checklist", orig);
+    const conflictPath = join(w.a.home, "skills", "deploy-checklist", "SKILL.conflict-laptop-studio.md");
+    writeFileSync(conflictPath, conflict);
+
+    // Invalid resolveConflict (different skill or non-conflict file) -> 400
+    assert.equal((await put(m, { path: "skills/deploy-checklist/SKILL.md", text: conflict, resolveConflict: "skills/other/SKILL.conflict-x.md" })).status, 400);
+    assert.equal((await put(m, { path: "skills/deploy-checklist/SKILL.md", text: conflict, resolveConflict: "skills/deploy-checklist/notes.md" })).status, 400);
+
+    // Stale baseHash -> 409, conflict file MUST NOT be deleted
+    const stale = await put(m, {
+      path: "skills/deploy-checklist/SKILL.md",
+      text: conflict,
+      baseHash: sha("wrong"),
+      resolveConflict: "skills/deploy-checklist/SKILL.conflict-laptop-studio.md",
+    });
+    assert.equal(stale.status, 409);
+    assert.ok(existsSync(conflictPath), "conflict file preserved on 409");
+
+    // Valid baseHash -> 200, SKILL.md updated AND conflict file deleted
+    const ok = await put(m, {
+      path: "skills/deploy-checklist/SKILL.md",
+      text: conflict,
+      baseHash: sha(orig),
+      resolveConflict: "skills/deploy-checklist/SKILL.conflict-laptop-studio.md",
+    });
+    assert.equal(ok.status, 200);
+    assert.equal(readFileSync(join(w.a.home, "skills", "deploy-checklist", "SKILL.md"), "utf8"), conflict);
+    assert.equal(existsSync(conflictPath), false, "conflict file deleted atomically");
+
+    // Idempotent when conflict file is already gone (ENOENT)
+    const merged = "---\nname: deploy-checklist\n---\n\n- step 1\n- step 2\n- step 3\n";
+    const okAgain = await put(m, {
+      path: "skills/deploy-checklist/SKILL.md",
+      text: merged,
+      baseHash: sha(conflict),
+      resolveConflict: "skills/deploy-checklist/SKILL.conflict-laptop-studio.md",
+    });
+    assert.equal(okAgain.status, 200);
+    assert.equal(readFileSync(join(w.a.home, "skills", "deploy-checklist", "SKILL.md"), "utf8"), merged);
   } finally {
     await w.done();
   }

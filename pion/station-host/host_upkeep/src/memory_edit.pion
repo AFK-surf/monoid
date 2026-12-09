@@ -1,11 +1,12 @@
 import "base_codec"
+import "jscase"
 import "station_ops"
 import "station_sys"
 
-// A person's edit of the memory from a page (share/memory.ts `edit`, PUT /memory): MEMORY.md or a Markdown file of a team
-// skill this station keeps as its own, written 0644 (a 0600 file refused, never widened), refused with 409 when
-// `baseHash` no longer matches (a leading UTF-8 BOM, which the page's read drops, may be missing from it), never through
-// a link, looked at before and after the write, its record saved before the answer.
+// A person's edit, creation, and deletion of memory from a page (share/memory.ts `edit`, `createSkill`, `deletePath`,
+// PUT/POST/DELETE /memory): MEMORY.md or a team skill this station keeps as its own, written 0644 (a 0600 file refused,
+// never widened), refused with 409 when `baseHash` no longer matches (a leading UTF-8 BOM, which the page's read drops,
+// may be missing from it), never through a link, looked at before and after the write, its record saved before the answer.
 
 fn said_error(status : Int, message : String) -> (Int, String) {
   (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(message))])))
@@ -32,7 +33,7 @@ fn same_as(full : String, there : Bool, base : String, memory : Bool) -> Bool {
   memory && base == sha_hex(Bytes::new(0)) && is_empty_memory((if bom { had.slice(3, had.length()) } else { had }).to_string())
 }
 
-fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, base_hash : Option[String]) -> (Int, String) {
+fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, base_hash : Option[String], resolve_conflict : Option[String] = None) -> (Int, String) {
   let ws = if given_ws != "" { given_ws } else { match self.home_ws() { Some(h) => h; None => return said_error(503, "station not enrolled") } }
   if !editable_path(path) { return said_error(400, "not a file of the memory a person edits") }
   let bytes = text.to_bytes()
@@ -43,6 +44,16 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
     Some(h) if memory_hex64(h) => Some(h)
     Some(_) => return said_error(400, "baseHash must be a SHA-256")
   }
+  let parts = path.split("/")
+  let conflict_rel : Option[String] = match resolve_conflict {
+    None => None
+    Some(rc) => {
+      if !conflict_file_path(rc) || parts.length() != 3 || parts[2] != "SKILL.md" || rc.split("/")[1] != parts[1] {
+        return said_error(400, "invalid conflict file")
+      }
+      Some(rc)
+    }
+  }
   // (no link on the way: not to the agents' home nor a joined workspace's, not to a skill)
   let agent_home = self.agent_home()
   let joined = match self.home_ws() { Some(h) => h != ws; None => false }
@@ -50,7 +61,6 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
   for d in outer { if is_link_or_not_dir(d) { return said_error(403, "the memory's directory is a link") } }
   match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
   let home = self.home(ws)
-  let parts = path.split("/")
   let dirs = if parts.length() == 1 { [home] } else { [home, home + "/skills", home + "/skills/" + parts[1]] }
   for i in 0..<dirs.length() {
     match mem_stat(dirs[i]) {
@@ -69,11 +79,191 @@ fn Memory::edit(self : Memory, given_ws : String, path : String, text : String, 
     Some(st) if private_mode(st.mode) => return said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile")
     _ => ()
   }
+  let conflict_full : Option[String] = match conflict_rel {
+    None => None
+    Some(rc) => {
+      let cf = home + "/" + rc
+      match mem_stat(cf) {
+        Some(st) if st.kind != "file" => return said_error(403, "not a plain file")
+        Some(st) if private_mode(st.mode) => return said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile")
+        _ => ()
+      }
+      Some(cf)
+    }
+  }
   match base { Some(b) if !same_as(full, now.is_some(), b, path == "MEMORY.md") => return said_coded_error(409, "the file changed since it was read", "station.refused.memory.changed"); _ => () }
   // (beside it under a short name of its own, made anew, then put in its place)
   let tmp = dirname_of(full) + "/.sf-mem-" + station_sys::random_hex(6).unwrap_or("0") + ".tmp"
   match write_file_as(tmp, bytes, 420) { Ok(_) => (); Err(e) => { let _ = station_sys::unlink(tmp); return said_error(500, e) } }
   if !station_sys::rename(tmp, full) { let _ = station_sys::unlink(tmp); return said_error(500, "cannot write " + full) }
+  match conflict_full {
+    Some(cf) => { let _ = station_sys::unlink(cf) }
+    None => ()
+  }
   match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
   (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("hash", base_codec::json_str(sha_hex(bytes))), ("size", base_codec::json_int(bytes.length()))])))
+}
+
+// Create a new team skill (`POST /memory`): `skills/<name>/SKILL.md` written atomically with mode 0644.
+fn Memory::create_skill(self : Memory, given_ws : String, name : String, text : String) -> (Int, String) {
+  let ws = if given_ws != "" { given_ws } else { match self.home_ws() { Some(h) => h; None => return said_error(503, "station not enrolled") } }
+  if !creatable_skill_name(name) { return said_error(400, "invalid skill name") }
+  let bytes = text.to_bytes()
+  if bytes.length() > MEMORY_FILE_MOST { return said_coded_error(413, "a file of the memory is at most " + MEMORY_FILE_MOST.to_string() + " bytes", "station.refused.memory.tooLarge", args=[("most", base_codec::json_int(MEMORY_FILE_MOST))]) }
+  let agent_home = self.agent_home()
+  let joined = match self.home_ws() { Some(h) => h != ws; None => false }
+  let outer = if joined { [agent_home, agent_home + "/workspaces", agent_home + "/workspaces/" + ws] } else { [agent_home] }
+  for d in outer { if is_link_or_not_dir(d) { return said_error(403, "the memory's directory is a link") } }
+  match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
+  let home = self.home(ws)
+  if is_link_or_not_dir(home) { return said_error(403, "the memory's directory is a link") }
+  let skills_dir = home + "/skills"
+  match mem_stat(skills_dir) {
+    Some(st) if st.kind != "dir" => return said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill")
+    Some(_) => ()
+    None => if !station_sys::mkdir_p(skills_dir) { return said_error(500, "cannot create skills directory") }
+  }
+  let lower_name = jscase::lower(name)
+  match station_sys::read_dir(skills_dir) {
+    Some(entries) => {
+      for entry in entries {
+        if jscase::lower(entry) == lower_name {
+          return said_coded_error(409, "a skill with this name already exists", "station.refused.memory.exists")
+        }
+      }
+    }
+    None => ()
+  }
+  let skill_dir = skills_dir + "/" + name
+  if mem_stat(skill_dir).is_some() {
+    return said_coded_error(409, "a skill with this name already exists", "station.refused.memory.exists")
+  }
+  if !station_sys::mkdir_exclusive(skill_dir) {
+    return said_coded_error(409, "a skill with this name already exists", "station.refused.memory.exists")
+  }
+  let _ = station_sys::chmod(skill_dir, 493)
+  let full = skill_dir + "/SKILL.md"
+  let tmp = skill_dir + "/.sf-mem-" + station_sys::random_hex(6).unwrap_or("0") + ".tmp"
+  match write_file_as(tmp, bytes, 420) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = station_sys::unlink(tmp)
+      let _ = station_sys::rmdir(skill_dir)
+      return said_error(500, e)
+    }
+  }
+  if !station_sys::rename(tmp, full) {
+    let _ = station_sys::unlink(tmp)
+    let _ = station_sys::rmdir(skill_dir)
+    return said_error(500, "cannot write " + full)
+  }
+  match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
+  (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("path", base_codec::json_str("skills/" + name + "/SKILL.md")), ("hash", base_codec::json_str(sha_hex(bytes))), ("size", base_codec::json_int(bytes.length()))])))
+}
+
+// Check whether `skill_name` is currently hosted in `<data>/config.json` `sharedSkills`.
+fn Memory::is_shared_skill(self : Memory, skill_name : String) -> Bool {
+  let raw = match mem_read_text(self.data + "/config.json") {
+    Ok(t) => match base_codec::json_parse(t) { Ok(v) => v; Err(_) => return false }
+    Err(_) => return false
+  }
+  let lower_skill = jscase::lower(skill_name)
+  match base_codec::json_get(raw, "sharedSkills") {
+    Some(Obj(entries)) => {
+      for kv in entries {
+        if jscase::lower(kv.0) == lower_skill {
+          match kv.1 {
+            Str(_) => return true
+            Obj(_) => match base_codec::json_get(kv.1, "id") { Some(Str(_)) => return true; _ => () }
+            _ => ()
+          }
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+// Walk `cur` without following symlinks, collecting files and subdirectories for safe removal;
+// returns Some(error_reply) if any symlink or 0600 private file is found.
+fn collect_skill_tree(cur : String, files_out : Array[String], dirs_out : Array[String]) -> Option[(Int, String)] {
+  let entries = match station_sys::read_dir(cur) { Some(xs) => xs; None => return Some(said_error(500, "cannot read " + cur)) }
+  for entry in entries {
+    let p = cur + "/" + entry
+    let st = match mem_stat(p) { Some(s) => s; None => return Some(said_error(500, "cannot stat " + p)) }
+    if st.kind == "symlink" {
+      return Some(said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill"))
+    }
+    if st.kind == "dir" {
+      match collect_skill_tree(p, files_out, dirs_out) { Some(err) => return Some(err); None => () }
+      dirs_out.push(p)
+    } else {
+      if private_mode(st.mode) {
+        return Some(said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile"))
+      }
+      files_out.push(p)
+    }
+  }
+  None
+}
+
+// Delete a team skill (`skills/<name>`) or a single conflict copy (`skills/<name>/SKILL.conflict-*.md`) (`DELETE /memory`).
+fn Memory::delete_path(self : Memory, given_ws : String, path : String, base_hash : Option[String]) -> (Int, String) {
+  let ws = if given_ws != "" { given_ws } else { match self.home_ws() { Some(h) => h; None => return said_error(503, "station not enrolled") } }
+  if !deletable_memory_path(path) { return said_error(400, "not a memory path a person deletes") }
+  let base = match base_hash {
+    None => None
+    Some(h) if h == "" => Some(sha_hex(Bytes::new(0)))
+    Some(h) if memory_hex64(h) => Some(h)
+    Some(_) => return said_error(400, "baseHash must be a SHA-256")
+  }
+  let agent_home = self.agent_home()
+  let joined = match self.home_ws() { Some(h) => h != ws; None => false }
+  let outer = if joined { [agent_home, agent_home + "/workspaces", agent_home + "/workspaces/" + ws] } else { [agent_home] }
+  for d in outer { if is_link_or_not_dir(d) { return said_error(403, "the memory's directory is a link") } }
+  match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
+  let home = self.home(ws)
+  let skills_dir = home + "/skills"
+  for d in [home, skills_dir] {
+    match mem_stat(d) {
+      None => return said_error(404, "no skills here")
+      Some(st) if st.kind != "dir" => return said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill")
+      Some(_) => ()
+    }
+  }
+  let parts = path.split("/")
+  let skill_name = parts[1]
+  let skill_dir = skills_dir + "/" + skill_name
+  match mem_stat(skill_dir) {
+    None => return said_error(404, "no such skill")
+    Some(st) if st.kind != "dir" => return said_coded_error(403, "a linked skill is edited where it is kept", "station.refused.memory.linkedSkill")
+    Some(_) => ()
+  }
+  if parts.length() == 3 {
+    let full = skill_dir + "/" + parts[2]
+    match mem_stat(full) {
+      None => return said_error(404, "no such file")
+      Some(st) if st.kind != "file" => return said_error(403, "not a plain file")
+      Some(st) if private_mode(st.mode) => return said_coded_error(403, "a private file of this station's", "station.refused.memory.privateFile")
+      Some(_) => ()
+    }
+    match base { Some(b) if !same_as(full, true, b, false) => return said_coded_error(409, "the file changed since it was read", "station.refused.memory.changed"); _ => () }
+    if !station_sys::unlink(full) { return said_error(500, "cannot delete " + full) }
+  } else {
+    if !joined && self.is_shared_skill(skill_name) {
+      return said_coded_error(409, "stop sharing this skill before deleting it", "station.refused.memory.sharedSkill")
+    }
+    let files_to_remove : Array[String] = []
+    let dirs_to_remove : Array[String] = []
+    match collect_skill_tree(skill_dir, files_to_remove, dirs_to_remove) {
+      Some(err) => return err
+      None => ()
+    }
+    for f in files_to_remove { if !station_sys::unlink(f) { return said_error(500, "cannot delete " + f) } }
+    for d in dirs_to_remove { if !station_sys::rmdir(d) { return said_error(500, "cannot delete " + d) } }
+    if !station_sys::rmdir(skill_dir) { return said_error(500, "cannot delete " + skill_dir) }
+  }
+  match self.look(ws) { Ok(_) => (); Err(e) => return said_error(500, e) }
+  (200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
 }

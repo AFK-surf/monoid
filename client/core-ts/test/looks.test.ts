@@ -162,6 +162,43 @@ test("the_memory_reads_in_parts_with_how_long_each_is", () => {
   assert.deepEqual(memorySections(""), []);
 });
 
+test("memory_skill_conflicts_shaped_only_when_present", () => {
+  const memory: J = {
+    global: { path: "g", text: "" },
+    skills: [
+      {
+        name: "deploy-checklist",
+        description: "Release steps",
+        project: false,
+        builtin: false,
+        text: "---\nname: deploy-checklist\n---\n\n- step 1\n- step 2\n",
+        files: [],
+        conflicts: [
+          {
+            name: "SKILL.conflict-laptop-studio.md",
+            text: "---\nname: deploy-checklist\n---\n\n- step 1\n- step 2 from laptop\n",
+          },
+        ],
+      },
+      {
+        name: "clean-skill",
+        description: "No conflicts",
+        project: false,
+        builtin: false,
+        text: "# Clean\n",
+        files: [],
+      },
+    ],
+  };
+  answer("GET", "/memory", memory);
+  const conflicted = memory.skills[0];
+  assert.equal(conflicted.conflicts.length, 1);
+  assert.equal(conflicted.conflicts[0].source, "laptop-studio");
+  assert.equal(conflicted.conflicts[0].body, "- step 1\n- step 2 from laptop");
+  assert.deepEqual(conflicted.conflicts[0].diff, [[" ", "- step 1"], ["-", "- step 2"], ["+", "- step 2 from laptop"]]);
+  assert.equal("conflicts" in memory.skills[1], false);
+});
+
 test("a_chat_link_is_said_only_while_down_or_coming_back", () => {
   assert.deepEqual(linkShown({ state: "error", message: "无法连接此 station：超时" }, "orchard"), { tone: "trouble", text: "无法连接「orchard」", detail: "超时" });
   assert.equal(linkShown({ state: "offline", message: "别的：原因" }, "").detail, "别的：原因");

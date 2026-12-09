@@ -352,6 +352,46 @@ fn skill_files(
   Ok(out)
 }
 
+/// memory.ts `skillConflicts`: conflict copies (`SKILL.conflict-*.md`) beside a SKILL.md, sorted by UTF-8 bytes.
+fn skill_conflicts(
+  client : builders_core::ShellClient,
+  sep : String,
+  dir : String,
+) -> Result[Array[base_codec::Json], readops_core::ReadError] {
+  let names = match readops_core::read_dir(client, dir) {
+    Ok(Some(ns)) => ns
+    Ok(None) => return Ok([])
+    Err(e) => return Err(e)
+  }
+  let picked : Array[String] = []
+  for i in 0..<names.length() {
+    if is_conflict(names[i]) {
+      picked.push(names[i])
+    }
+  }
+  if picked.length() == 0 {
+    return Ok([])
+  }
+  let sorted = readops_core::stable_sort(picked, readops_core::by_bytes)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<sorted.length() {
+    let name = sorted[i]
+    match readops_core::read_text(client, readops_core::join_path(sep, dir, name), true) {
+      Ok(Some(text)) => {
+        out.push(
+          base_codec::json_obj([
+            ("name", base_codec::json_str(name)),
+            ("text", base_codec::json_str(text)),
+          ]),
+        )
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
+  Ok(out)
+}
+
 struct MemRec {
   hash_units : Array[Int]
   at : Double
@@ -628,6 +668,10 @@ fn list_skills(
       Ok(fs) => fs
       Err(e) => return Err(e)
     }
+    let conflicts = match skill_conflicts(client, sep, skill_dir) {
+      Ok(cs) => cs
+      Err(e) => return Err(e)
+    }
     let share = if builtin || !shares {
       base_codec::json_null()
     } else {
@@ -673,6 +717,9 @@ fn list_skills(
       ("files", base_codec::json_arr(files)),
       ("share", share),
     ]
+    if conflicts.length() > 0 {
+      obj.push(("conflicts", base_codec::json_arr(conflicts)))
+    }
     match latest {
       Some(lat) => {
         obj.push(("at", base_codec::json_num(lat.at)))

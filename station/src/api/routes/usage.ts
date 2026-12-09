@@ -37,7 +37,7 @@ function cursorInteger(r: Request, name: string): bigint | null {
 
 /// A path segment (admin/mod.rs segment_decode): `+` stays itself there.
 
-const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile"].map((k) => `station.refused.memory.${k}`));
+const MEMORY_KEYS = new Set(["changed", "tooLarge", "linkedSkill", "privateFile", "exists", "sharedSkill"].map((k) => `station.refused.memory.${k}`));
 
 export const routes = (tools: Tools): Route[] => {
   const { read, host } = tools;
@@ -64,8 +64,8 @@ export const routes = (tools: Tools): Route[] => {
         return read(r, "memory", { workspace: r.viewer.workspace });
       },
     },
-    // A file of it as a person wrote it from the page (share/memory.ts `edit`): `{path, text, baseHash?}`. Read-only
-    // members are refused before it (admin.ts `readOnlyMay`).
+    // A file of it as a person wrote it from the page (share/memory.ts `edit`): `{path, text, baseHash?, resolveConflict?}`.
+    // Read-only members are refused before it (admin.ts `readOnlyMay`).
     {
       method: "PUT",
       pattern: /^\/memory$/,
@@ -73,11 +73,45 @@ export const routes = (tools: Tools): Route[] => {
         const memory = tools.agents?.memory;
         if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
         if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
-        // (a Refused answers with its code only for the four of this route's own, share/memory.ts `edit`; the rest, as `input`'s, text alone)
         try {
-          const { path, text, baseHash } = input(r);
-          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash);
+          const { path, text, baseHash, resolveConflict } = input(r);
+          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash, resolveConflict);
           return json(200, JSON.stringify({ ok: true, ...done }));
+        } catch (e) {
+          if (e instanceof Refused) return MEMORY_KEYS.has(e.errorCode?.key ?? "") ? refusedAnswer(e) : error(e.status, e.message);
+          throw e;
+        }
+      },
+    },
+    // Create a new team skill (share/memory.ts `createSkill`): `{name, text}`. Read-only members refused before it.
+    {
+      method: "POST",
+      pattern: /^\/memory$/,
+      handle: async (r: Request): Promise<Answer> => {
+        const memory = tools.agents?.memory;
+        if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
+        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+        try {
+          const { name, text } = input(r);
+          const done = await memory.createSkill(r.viewer.home === false ? (r.viewer.workspace as string) : null, name, text);
+          return json(200, JSON.stringify({ ok: true, ...done }));
+        } catch (e) {
+          if (e instanceof Refused) return MEMORY_KEYS.has(e.errorCode?.key ?? "") ? refusedAnswer(e) : error(e.status, e.message);
+          throw e;
+        }
+      },
+    },
+    // Delete a team skill (`path=skills/<name>`) or conflict copy (`path=skills/<name>/SKILL.conflict-*.md`).
+    {
+      method: "DELETE",
+      pattern: /^\/memory$/,
+      handle: async (r: Request): Promise<Answer> => {
+        const memory = tools.agents?.memory;
+        if (!memory) return codedError(503, "station starting", "station.refused.station.starting");
+        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+        try {
+          await memory.deletePath(r.viewer.home === false ? (r.viewer.workspace as string) : null, param(r, "path"), param(r, "baseHash"));
+          return json(200, JSON.stringify({ ok: true }));
         } catch (e) {
           if (e instanceof Refused) return MEMORY_KEYS.has(e.errorCode?.key ?? "") ? refusedAnswer(e) : error(e.status, e.message);
           throw e;

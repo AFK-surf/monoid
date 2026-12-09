@@ -141,6 +141,30 @@ pub fn editable_path(path : String) -> Bool {
   parts[2].ends_with(".md") && !file.starts_with("skill.conflict-")
 }
 
+// `creatableSkillName`: portable single-segment name, not built-in or skipped (matched ignoring case).
+pub fn creatable_skill_name(name : String) -> Bool {
+  if !station_replica::portable_name(name) { return false }
+  !lower_in(builtin_skills(), name) && !lower_in(skipped_names(), name)
+}
+
+// `conflictFilePath`: a conflict copy directly inside a team skill's directory (`skills/<name>/SKILL.conflict-*.md`).
+pub fn conflict_file_path(path : String) -> Bool {
+  if !memory_path(path) { return false }
+  let parts = path.split("/")
+  if parts.length() != 3 || parts[0] != "skills" { return false }
+  if lower_in(builtin_skills(), parts[1]) || lower_in(skipped_names(), parts[1]) || lower_in(skipped_names(), parts[2]) { return false }
+  let file = jscase::lower(parts[2])
+  file.starts_with("skill.conflict-") && file.ends_with(".md") && js_len(file) >= 18
+}
+
+// `deletableMemoryPath`: either an entire team skill (`skills/<name>`) or a single conflict copy (`skills/<name>/SKILL.conflict-*.md`).
+pub fn deletable_memory_path(path : String) -> Bool {
+  if js_len(path) > 512 { return false }
+  let parts = path.split("/")
+  if parts.length() == 2 && parts[0] == "skills" { return creatable_skill_name(parts[1]) }
+  conflict_file_path(path)
+}
+
 fn ws_id_ok(s : String) -> Bool {
   let b = s.to_bytes()
   if b.length() == 0 || b.length() > 128 { return false }

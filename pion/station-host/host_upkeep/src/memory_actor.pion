@@ -23,9 +23,13 @@ pub enum MemoryMsg {
   Rosters
   // The Hub mirror's memory state for `ws` changed (remote state.event or CAS mismatch).
   HubChanged(String)
-  // A person's edit: the workspace ("": the home's), the path, the text, the base hash ("\u{0}": none) and where the
-  // answer (`[status, body]` as JSON) goes.
-  Edit(String, String, String, String, Channel[String])
+  // A person's edit: the workspace ("": the home's), the path, the text, the base hash ("\u{0}": none), optional
+  // conflict file to remove ("\u{0}": none), and where the answer (`[status, body]` as JSON) goes.
+  Edit(String, String, String, String, String, Channel[String])
+  // A person's skill creation: workspace, name, text, reply channel.
+  Create(String, String, String, Channel[String])
+  // A person's skill or conflict deletion: workspace, path, base hash ("\u{0}": none), reply channel.
+  Delete(String, String, String, Channel[String])
   // A `memory.*` request asked here as another station of the workspace would (the parts' door), answered with its
   // JSON (400 `{"error": …}` for a refusal); and what is kept of a workspace (`Kept`'s JSON, `null`: none).
   Asked(String, String, host_http::Pending)
@@ -126,10 +130,7 @@ pub fn MemoryHandle::stop(self : MemoryHandle) -> Unit {
   self.answers.close()
 }
 
-// `edit`: what a person wrote of workspace `ws`'s memory ("": the home's): `(status, body)`, waited for.
-pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text : String, base : Option[String]) -> (Int, String) {
-  let reply : Channel[String] = Channel::new(1)
-  if !self.input.send(MemoryMsg::Edit(ws, path, text, base.unwrap_or("\u{0}"), reply)) { return (503, "{\"error\":\"station stopping\"}") }
+fn memory_rpc_wait(reply : Channel[String]) -> (Int, String) {
   match reply.recv_timeout(120000L) {
     Ok(Some(raw)) => match base_codec::json_parse(raw) {
       Ok(Arr(xs)) if xs.length() == 2 => (match xs[0] { Num(d, _) => d.to_int(); _ => 500 }, match xs[1] { Str(b) => b; _ => "" })
@@ -137,6 +138,27 @@ pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text 
     }
     _ => (503, "{\"error\":\"the memory is busy; try again\"}")
   }
+}
+
+// `edit`: what a person wrote of workspace `ws`'s memory ("": the home's): `(status, body)`, waited for.
+pub fn MemoryHandle::edit(self : MemoryHandle, ws : String, path : String, text : String, base : Option[String], resolve_conflict : Option[String] = None) -> (Int, String) {
+  let reply : Channel[String] = Channel::new(1)
+  if !self.input.send(MemoryMsg::Edit(ws, path, text, base.unwrap_or("\u{0}"), resolve_conflict.unwrap_or("\u{0}"), reply)) { return (503, "{\"error\":\"station stopping\"}") }
+  memory_rpc_wait(reply)
+}
+
+// `create_skill`: create a new team skill in workspace `ws` ("": the home's): `(status, body)`, waited for.
+pub fn MemoryHandle::create_skill(self : MemoryHandle, ws : String, name : String, text : String) -> (Int, String) {
+  let reply : Channel[String] = Channel::new(1)
+  if !self.input.send(MemoryMsg::Create(ws, name, text, reply)) { return (503, "{\"error\":\"station stopping\"}") }
+  memory_rpc_wait(reply)
+}
+
+// `delete_path`: delete a team skill or conflict file in workspace `ws` ("": the home's): `(status, body)`, waited for.
+pub fn MemoryHandle::delete_path(self : MemoryHandle, ws : String, path : String, base : Option[String]) -> (Int, String) {
+  let reply : Channel[String] = Channel::new(1)
+  if !self.input.send(MemoryMsg::Delete(ws, path, base.unwrap_or("\u{0}"), reply)) { return (503, "{\"error\":\"station stopping\"}") }
+  memory_rpc_wait(reply)
 }
 
 fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : host_mesh::PlaneInbox) -> Unit {
@@ -177,8 +199,18 @@ fn Memory::run(self : Memory, w : World, l : Levels, h : MemoryHandle, plane : h
         self.look_all(w, l, h, plane)
       }
       Ok(Some(Changed(rel))) => self.changed(l, rel)
-      Ok(Some(Edit(ws, path, text, base, reply))) => {
-        let (status, body) = self.edit(ws, path, text, if base == "\u{0}" { None } else { Some(base) })
+      Ok(Some(Edit(ws, path, text, base, resolve_conflict, reply))) => {
+        let (status, body) = self.edit(ws, path, text, if base == "\u{0}" { None } else { Some(base) }, resolve_conflict=if resolve_conflict == "\u{0}" { None } else { Some(resolve_conflict) })
+        let _ = reply.send(base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(status), base_codec::json_str(body)])))
+        if status == 200 { self.look_all(w, l, h, plane) }
+      }
+      Ok(Some(Create(ws, name, text, reply))) => {
+        let (status, body) = self.create_skill(ws, name, text)
+        let _ = reply.send(base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(status), base_codec::json_str(body)])))
+        if status == 200 { self.look_all(w, l, h, plane) }
+      }
+      Ok(Some(Delete(ws, path, base, reply))) => {
+        let (status, body) = self.delete_path(ws, path, if base == "\u{0}" { None } else { Some(base) })
         let _ = reply.send(base_codec::json_stringify(base_codec::json_arr([base_codec::json_int(status), base_codec::json_str(body)])))
         if status == 200 { self.look_all(w, l, h, plane) }
       }

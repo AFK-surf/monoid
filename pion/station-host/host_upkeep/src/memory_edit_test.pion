@@ -52,3 +52,71 @@ test "a memory edit's refusals carry a code beside their own words" {
   let notfile = mem.edit("w", "NOTES.txt", "x", None)
   debug_assert(notfile.1 == "{\"error\":\"not a file of the memory a person edits\"}", notfile.1)
 }
+
+test "memory create_skill, delete_path, and resolve_conflict enforce guards and codes" {
+  let data = station_sys::tmpdir() + "/stillfail-memlife-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  debug_assert(station_sys::mkdir_p(data + "/agent/skills"), "mkdir")
+  let mem = me_memory(data)
+
+  // Validation: builtin & invalid names rejected with 400
+  debug_assert(mem.create_skill("w", "stillfail-chats", "# x").0 == 400, "builtin rejected")
+  debug_assert(mem.create_skill("w", "Stillfail-Browser", "# x").0 == 400, "case-insensitive builtin rejected")
+  debug_assert(mem.create_skill("w", "../escape", "# x").0 == 400, "traversal rejected")
+  debug_assert(mem.create_skill("w", ".hidden", "# x").0 == 400, "hidden rejected")
+
+  // Oversized -> 413 tooLarge
+  let big = mem.create_skill("w", "big-skill", cc_repeat("x", MEMORY_FILE_MOST + 1))
+  debug_assert(big.0 == 413 && me_key(big.1) == "station.refused.memory.tooLarge", big.1)
+
+  // Create succeeds
+  let text = "---\nname: deploy-checklist\n---\n\n# Deploy\n"
+  let created = mem.create_skill("w", "deploy-checklist", text)
+  debug_assert(created.0 == 200, created.1)
+  debug_assert(mem_exists(data + "/agent/skills/deploy-checklist/SKILL.md"), "SKILL.md created")
+
+  // Duplicate (exact and case-insensitive) -> 409 exists
+  let dup = mem.create_skill("w", "deploy-checklist", text)
+  debug_assert(dup.0 == 409 && me_key(dup.1) == "station.refused.memory.exists", dup.1)
+  let dup_case = mem.create_skill("w", "Deploy-Checklist", text)
+  debug_assert(dup_case.0 == 409 && me_key(dup_case.1) == "station.refused.memory.exists", dup_case.1)
+
+  // resolveConflict: 409 preserves conflict file, 200 updates SKILL.md and deletes conflict file
+  let conflict_file = data + "/agent/skills/deploy-checklist/SKILL.conflict-laptop-studio.md"
+  let conflict_text = "---\nname: deploy-checklist\n---\n\n# Updated\n"
+  debug_assert(write_file_as(conflict_file, conflict_text.to_bytes(), 420).is_ok(), "write conflict")
+  let bad_rc = mem.edit("w", "skills/deploy-checklist/SKILL.md", conflict_text, None, resolve_conflict=Some("skills/other/SKILL.conflict-x.md"))
+  debug_assert(bad_rc.0 == 400, bad_rc.1)
+  let stale_rc = mem.edit("w", "skills/deploy-checklist/SKILL.md", conflict_text, Some(cc_repeat("a", 64)), resolve_conflict=Some("skills/deploy-checklist/SKILL.conflict-laptop-studio.md"))
+  debug_assert(stale_rc.0 == 409 && mem_exists(conflict_file), "409 preserves conflict")
+  let ok_rc = mem.edit("w", "skills/deploy-checklist/SKILL.md", conflict_text, Some(sha_hex(text.to_bytes())), resolve_conflict=Some("skills/deploy-checklist/SKILL.conflict-laptop-studio.md"))
+  debug_assert(ok_rc.0 == 200 && !mem_exists(conflict_file), ok_rc.1)
+
+  // delete_path guards: invalid path 400, missing 404, sharedSkill 409, privateFile 403
+  debug_assert(mem.delete_path("w", "MEMORY.md", None).0 == 400, "MEMORY.md cannot be deleted")
+  debug_assert(mem.delete_path("w", "skills/stillfail-chats", None).0 == 400, "builtin cannot be deleted")
+  debug_assert(mem.delete_path("w", "skills/missing-one", None).0 == 404, "missing 404")
+
+  // Private 0600 file inside skill blocks delete with 403 privateFile
+  let secret = data + "/agent/skills/deploy-checklist/secret.key"
+  debug_assert(write_file_as(secret, "k".to_bytes(), 384).is_ok(), "write private")
+  let priv = mem.delete_path("w", "skills/deploy-checklist", None)
+  debug_assert(priv.0 == 403 && me_key(priv.1) == "station.refused.memory.privateFile", priv.1)
+  let _ = station_sys::unlink(secret)
+
+  // Shared skill in config.json blocks delete with 409 sharedSkill
+  debug_assert(write_file_as(data + "/config.json", "{\"sharedSkills\":{\"deploy-checklist\":{\"id\":\"sh-1\"}}}".to_bytes(), 420).is_ok(), "write config")
+  let shared = mem.delete_path("w", "skills/deploy-checklist", None)
+  debug_assert(shared.0 == 409 && me_key(shared.1) == "station.refused.memory.sharedSkill", shared.1)
+  debug_assert(write_file_as(data + "/config.json", "{}".to_bytes(), 420).is_ok(), "clear config")
+
+  // Delete conflict copy with baseHash CAS
+  debug_assert(write_file_as(conflict_file, conflict_text.to_bytes(), 420).is_ok(), "rewrite conflict")
+  let del_stale = mem.delete_path("w", "skills/deploy-checklist/SKILL.conflict-laptop-studio.md", Some(cc_repeat("b", 64)))
+  debug_assert(del_stale.0 == 409 && mem_exists(conflict_file), del_stale.1)
+  let del_cf = mem.delete_path("w", "skills/deploy-checklist/SKILL.conflict-laptop-studio.md", Some(sha_hex(conflict_text.to_bytes())))
+  debug_assert(del_cf.0 == 200 && !mem_exists(conflict_file), del_cf.1)
+
+  // Delete entire skill succeeds
+  let del_sk = mem.delete_path("w", "skills/deploy-checklist", None)
+  debug_assert(del_sk.0 == 200 && !mem_exists(data + "/agent/skills/deploy-checklist"), del_sk.1)
+}
