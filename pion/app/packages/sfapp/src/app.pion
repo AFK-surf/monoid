@@ -1096,7 +1096,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
-  sfbase::toasts_node(root, fn() { toast_bottom_now(root, 0) }) |> ignore
+  sfbase::toasts_node(root, fn() { toast_bottom_now(root, wid) }) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
   sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")

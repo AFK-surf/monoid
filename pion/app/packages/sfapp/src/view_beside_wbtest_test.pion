@@ -1905,3 +1905,67 @@ test "detached window retries 查看原图 immediately while failure toast is vi
 test "detached window retries 查看原图 after failure toast fades (control)" {
   detached_window_original_retry(true)
 }
+
+///|
+fn workspace_window_original_retry(wait_toast : Bool) -> Unit {
+  let (t, _, asked, _, finish, _) = beside_preview_async("compare.png", 1280.0, 800.0)
+  beside_windows(t, w=1280.0, h=800.0)
+  if !sfbase::workspace_window_open("ws1") { panic("setup: workspace window did not open") }
+  t.run_for(ui::move_most_ms)
+  let wid = collections::opt_unwrap(sfbase::workspace_window_of("ws1"))
+  if t.window_role(wid) != "workspace" { panic("setup: not a workspace window") }
+  t.in_window(wid, fn() {
+    sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ name: "compare.png", path: "uploads/fx/compare.png", size: 3000000.0, width: 600.0, height: 400.0, thumbhash: "", owner: "s-c1", upload: "", duration: 0.0, frames: 0, held: false })
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true] { panic("setup: no first preview in workspace window") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    let v = collections::opt_unwrap(sfbase::viewer.get())
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: no original fetch in workspace window") }
+  t.in_window(wid, fn() {
+    (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+  if wait_toast {
+    t.run_for(sf::toast_ms + ui::move_most_ms)
+  }
+  t.in_window(wid, fn() {
+    let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+    if !wait_toast {
+      let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+      if !(ty + 24.0 < by) { panic("workspace window toast must sit cleanly above 查看原图 button") }
+      if !(sfbase::viewer_offer_toast_bottom(wid) > 0.0 && sfbase::viewer_offer_toast_bottom(0) == 0.0) {
+        panic("workspace window clearance must stay scoped to workspace window id")
+      }
+    }
+    t.tap(bx, by)
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false, false] { panic("clicking 查看原图 in workspace window must retry original immediately") }
+  t.in_window(wid, fn() {
+    (finish.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sffixture::fixture_png(600, 400))))
+  })
+  t.run_for(ui::move_most_ms)
+  if sfbase::viewer_offer_toast_bottom(wid) != 0.0 { panic("workspace window clearance must release after upgrade") }
+}
+
+///|
+test "workspace window retries 查看原图 immediately while failure toast is visible" {
+  workspace_window_original_retry(false)
+}
+
+///|
+test "workspace window retries 查看原图 after failure toast fades (control)" {
+  workspace_window_original_retry(true)
+}
