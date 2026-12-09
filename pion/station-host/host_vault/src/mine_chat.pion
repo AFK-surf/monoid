@@ -1,13 +1,10 @@
 import "base_codec"
 import "sql_db"
+import "station_store"
 
 // Which chats may take a grant their owner approved for all the chats they start on this station (`mine`; vault/mine.ts
 // `ownChat`), as it is given and each time it is used: the owner's own chats, and the chats their agents open or write
 // to from those, never one another person or another station had a hand in.
-
-// The sessions other than ?1 whose agents wrote in ?1's chats (what is said there, its letters), ?2 of them at most
-// (store/rows.ts AGENT_AUTHORS, the same words): its threads first, then each thread's by its index.
-let AGENT_AUTHORS : String = "SELECT author FROM (SELECT e.author AS author FROM thread_sessions ts CROSS JOIN entries e WHERE ts.session = ?1 AND e.thread = ts.thread AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author <> ?1 UNION SELECT l.author AS author FROM thread_sessions ts CROSS JOIN letters l WHERE ts.session = ?1 AND l.thread = ts.thread AND l.author_kind = 'agent' AND l.author <> ?1) ORDER BY author LIMIT ?2"
 
 // The chats ?1 of this station opened and is told of as their turns end (led, or from before `led`: opened_chats.led not
 // 0), ?2 of them at most, by opened_chats_by_key (store/rows.ts LED_CHILDREN, the same words).
@@ -51,13 +48,15 @@ fn own_chat(db : sql_db::Db, session : String, owner : String, path : Array[Stri
     Ok(None) => ()
     _ => return false
   }
-  let authors = match db.all(AGENT_AUTHORS, [text(session), base_codec::json_int(MINE_AUTHORS_MOST + 1)]) {
-    Ok(rs) => rs
-    Err(_) => return false
+  // The other sessions whose agents wrote in its chats (station_store agent_writers.pion, stepping name to name): none
+  // while that lookup is still being copied on an older store, or the chat is in too many threads.
+  let authors = match station_store::agent_writers_of(db, session, MINE_AUTHORS_MOST + 1) {
+    Some(a) => a
+    None => return false
   }
   if authors.length() > MINE_AUTHORS_MOST { return false }
-  for r in authors {
-    if !theirs(row_text(r, "author")) { return false }
+  for a in authors {
+    if !theirs(a) { return false }
   }
   let children = match db.all(LED_CHILDREN, [text(session), base_codec::json_int(MINE_AUTHORS_MOST + 1)]) {
     Ok(rs) => rs

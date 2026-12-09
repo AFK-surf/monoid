@@ -3,6 +3,7 @@ import "form"
 import "host_runtime"
 import "lock"
 import "sql_db"
+import "station_store"
 import "station_vault"
 
 // Parity tests for station/test/vault-mine.test.ts: a vault item's grant shared by its owner's own chats (`mine`). The
@@ -72,6 +73,7 @@ fn vm_world(tag : String) -> VmWorld {
   vm_ok(db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)"), "entries")
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)"), "letters")
   vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, PRIMARY KEY (child_station, child))"), "opened_chats")
+  vm_ok(station_store::install_agent_writers(db), "agent_writers")
   vm_ok(ensure_vault_use_index_schema(db), "schema")
   match station_vault::VaultStore::new(db) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
   let alice_seed = test_seed32(71)
@@ -662,4 +664,54 @@ test "parity(vault-mine): a chat moved here from another station, or one leading
   let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led) VALUES('st-other','x','','opens-for','k2',0)", []), "unled")
   debug_assert(asks("opens-for").reply.starts_with("Granted at once"), "a chat it does not lead")
   vm_close(w)
+}
+
+test "parity(vault-mine): while the agents' writers are still being copied, no chat is its owner's own; once copied, as before" {
+  let w = vm_world("vault_mine_writers_copying")
+  let _ = vm_approved(w)
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let _ = vm_ok(w.db.run("UPDATE agent_writers_said_meta SET complete=0, cursor=NULL, end_id=(SELECT MAX(rowid) FROM entries)", []), "copying")
+  debug_assert(!station_store::agent_writers_ready(w.db), "not ready")
+  debug_assert(vm_asked(w, "s2", "GitHub").reply.starts_with("Asked for"), "a card while it is copied")
+  let mut steps = 0
+  while !vm_ok(station_store::backfill_agent_writers_step(w.db), "step") { steps = steps + 1 }
+  debug_assert(station_store::agent_writers_ready(w.db), "ready")
+  vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
+  let s3 = vm_asked(w, "s3", "GitHub")
+  debug_assert(s3.reply.starts_with("Granted at once"), "her own again: " + s3.reply)
+  vm_close(w)
+}
+
+test "parity(vault-mine): the agents' writers of an older store, copied in steps, read in a seek a name, kept by every write" {
+  let (_dir, path) = p3_wal_dir("vault_mine_writers_old")
+  let db = vm_ok(sql_db::Db::create(path), "create db")
+  vm_ok(db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)"), "ts")
+  vm_ok(db.exec("CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT, author_kind TEXT, author TEXT, at INTEGER, PRIMARY KEY (thread, n))"), "entries")
+  vm_ok(db.exec("CREATE TABLE letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, author_kind TEXT, author TEXT, PRIMARY KEY (thread, n))"), "letters")
+  let _ = vm_ok(db.run("INSERT INTO thread_sessions VALUES (1, 's')", []), "joined")
+  // 300 messages of two other agents and the chat's own, 70 letters: more than a step of each.
+  for i in 0..<300 {
+    let who = if i % 3 == 0 { "z9" } else if i % 3 == 1 { "a1" } else { "s" }
+    let _ = vm_ok(db.run("INSERT INTO entries VALUES (1, ?1, 'message', 'agent', ?2, 0)", [base_codec::json_int(i), text(who)]), "said")
+  }
+  for i in 0..<70 {
+    let _ = vm_ok(db.run("INSERT INTO letters VALUES (1, ?1, 'agent', 'm5')", [base_codec::json_int(i)]), "letter")
+  }
+  vm_ok(station_store::install_agent_writers(db), "install")
+  debug_assert(!station_store::agent_writers_ready(db) && station_store::agent_writers_of(db, "s", 9) is None, "not before it is copied")
+  let mut steps = 0
+  while !vm_ok(station_store::backfill_agent_writers_step(db), "step") { steps = steps + 1 }
+  debug_assert(steps >= 5, "in 64-row steps: " + steps.to_string())
+  debug_assert(station_store::agent_writers_of(db, "s", 9) == Some(["a1", "m5", "z9"]), "the others, each once")
+  debug_assert(station_store::agent_writers_of(db, "s", 2) == Some(["a1", "m5"]), "as many as asked")
+  let plan = vm_ok(db.all("EXPLAIN QUERY PLAN " + station_store::AGENT_WRITER_NEXT_SQL, [base_codec::json_int(1), text("")]), "plan")
+  let mut detail = ""
+  for r in plan { detail = detail + row_text(r, "detail") + "\n" }
+  debug_assert(detail.contains("USING PRIMARY KEY") && !detail.contains("TEMP B-TREE") && !detail.contains("SCAN"), detail)
+  // Kept by writes: z9's messages gone, b2's added, m5's letters moved to another chat.
+  let _ = vm_ok(db.run("DELETE FROM entries WHERE author='z9'", []), "gone")
+  let _ = vm_ok(db.run("INSERT INTO entries VALUES (1, 1000, 'message', 'agent', 'b2', 0)", []), "added")
+  let _ = vm_ok(db.run("UPDATE letters SET thread=2", []), "moved")
+  debug_assert(station_store::agent_writers_of(db, "s", 9) == Some(["a1", "b2"]), "kept")
+  db.close()
 }

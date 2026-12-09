@@ -66,7 +66,7 @@ type World = ReturnType<typeof world>;
 
 /// Who started each chat and who wrote in it; archived or not; the session that opened it (`station`: another station's,
 /// at whose asking it was made here); the other sessions whose agents wrote in it (letters, posts).
-type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[]; moved?: boolean; children?: { station?: string; child: string }[] };
+type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[] | null; moved?: boolean; children?: { station?: string; child: string }[] };
 
 /// A station's vault with chats of its own: each chat its own thread in the still.fail app, what is said in it kept.
 function station(w: World, o: { lock?: boolean } = {}) {
@@ -88,7 +88,7 @@ function station(w: World, o: { lock?: boolean } = {}) {
       const o = chats.get(k)?.opener;
       return o === undefined ? null : { parentStation: o.station ?? "", parent: o.parent };
     },
-    agentAuthors: (k: string, most: number) => (chats.get(k)?.agents ?? []).slice(0, most),
+    agentAuthors: (k: string, most: number) => { const a = chats.get(k)?.agents; return a === null ? null : (a ?? []).slice(0, most); },
     movedHere: (k: string) => chats.get(k)?.moved === true,
     ledChildren: (k: string, most: number) => (chats.get(k)?.children ?? []).slice(0, most).map((c) => ({ childStation: c.station ?? "", child: c.child })),
     latestThread: (k: string) => (chats.has(k) ? threadOf(k) : null),
@@ -408,6 +408,8 @@ test("only the owner's own chats and those their agents open or write to from th
     // Opened by, or written to from, her own chat alone: reused.
     assert.match(await ask("mine-sub", { opener: { parent: "s1" } }), /^Granted at once/, "a sub-chat her own chat opened");
     assert.match(await ask("mine-letter", { people: ["alice@x.com"], agents: ["s1", "mine-sub"] }), /^Granted at once/, "letters from her own chats");
+    // While the agents' writers are still being copied on an older store (store/agent-writers.ts): no answer, a card.
+    assert.match(await ask("copying", { people: ["alice@x.com"], agents: null }), /^Asked for/, "not known yet");
     s.chats.get("s1")!.agents = ["mine-sub"];
     assert.match(await ask("mine-sub2", { opener: { parent: "s1" } }), /^Granted at once/, "its opener heard from its sub-chat");
   } finally { s.close(); }

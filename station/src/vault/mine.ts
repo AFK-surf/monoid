@@ -9,7 +9,7 @@ export type ChatsHub = StarterHub & {
     getSession(key: string): unknown;
     participants(session: string | null): Map<string, string[]>;
     openerOf(child: string): { parentStation: string; parent: string } | null;
-    agentAuthors(session: string, most: number): string[];
+    agentAuthors(session: string, most: number): string[] | null;
     movedHere(key: string): boolean;
     ledChildren(parent: string, most: number): { childStation: string; child: string }[];
   };
@@ -36,8 +36,9 @@ export function ownChat(hub: ChatsHub, session: string, owner: string, path: str
   if (opener !== null && (opener.parentStation !== "" || !theirs(opener.parent))) return false;
   const people = hub.store.participants(session).get(session) ?? [];
   if (!people.every((p) => p.toLowerCase() === owner)) return false;
+  // (none while store/agent-writers.ts is still being copied on an older store, or the chat is in too many threads)
   const authors = hub.store.agentAuthors(session, AUTHORS_MOST + 1);
-  if (authors.length > AUTHORS_MOST || !authors.every(theirs)) return false;
+  if (authors === null || authors.length > AUTHORS_MOST || !authors.every(theirs)) return false;
   const children = hub.store.ledChildren(session, AUTHORS_MOST + 1);
   return children.length <= AUTHORS_MOST && children.every((c) => c.childStation === "" && theirs(c.child));
 }
