@@ -28,10 +28,10 @@ pub fn viewer_bar_floats(w : Double) -> Bool {
 /// the one across it (viewer_bar_under).
 pub fn viewer_bar_clear(w : Double) -> Double {
   if viewer_bar_floats(w) {
-    let top = (viewer_host().room)().0
+    let top = viewer_room_at(w).0
     dmax(top, if w <= viewer_small_w { vfr_head_top_small } else { vfr_head_top }) + vfr_head_h
   } else {
-    viewer_bar_under()
+    viewer_bar_under_at(w)
   }
 }
 
@@ -75,7 +75,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
           .padding(.By(fn() {
             // (a long button keeps its shape and stands past a rounded window's corner where the foot has not brought
             // it past it already: viewer_frame_act's; subtract pill_pad so inner buttons keep full width)
-            let bottom = dmax(0.0, vfr_act_in - pill_pad) + (viewer_host().room)().1
+            let bottom = dmax(0.0, vfr_act_in - pill_pad) + viewer_room_of(band).1
             let left = dmax(0.0, vfr_act_side_at(ui::window_corner_at(3), bottom + pill_pad) - pill_pad)
             let right = dmax(0.0, vfr_act_side_at(ui::window_corner_at(2), bottom + pill_pad) - pill_pad)
             (left, dmax(0.0, vfr_act_in - pill_pad), right, bottom)
@@ -121,7 +121,7 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
         }, loc="src/controls/viewer_frame.pion@ui")
         |> ignore
       } else {
-        viewer_bar_node(p, back, name, meta, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { (viewer_host().room)().0 }, width, ink, fn(row, _) {
+        viewer_bar_node(p, back, name, meta, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { viewer_room_of(p).0 }, width, ink, fn(row, _) {
           if wide_tools is Some(make) {
             make(row)
           }
@@ -144,9 +144,9 @@ pub fn viewer_frame_act_node(parent : view::View, back : () -> String, name : ()
 /// over the window (a phone's status bar). What is under it starts that far down.
 pub fn viewer_act_head(w : Double) -> Double {
   if layout(w) is Layout::Small {
-    (viewer_host().room)().0
+    viewer_room_at(w).0
   } else {
-    viewer_bar_under()
+    viewer_bar_under_at(w)
   }
 }
 
@@ -156,7 +156,7 @@ pub fn viewer_act_head(w : Double) -> Double {
 /// under it is laid out that much clear of the foot. None on a wide screen (its bar is at the top).
 pub fn viewer_act_foot(w : Double) -> Double {
   if layout(w) is Layout::Small {
-    vfr_act_in * 2.0 + button_height() + (viewer_host().room)().1
+    vfr_act_in * 2.0 + button_height() + viewer_room_at(w).1
   } else {
     0.0
   }

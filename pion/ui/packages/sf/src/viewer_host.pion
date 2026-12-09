@@ -1,4 +1,6 @@
 import "codec"
+import "ui"
+import "view"
 
 // What a viewer (reader.mbt, player.mbt) asks of the page it is drawn on, told once as the app starts (web/ui
 // viewer/host.ts setViewerHost): how far its bars reach in, a phone's sheets, what a
@@ -78,6 +80,35 @@ pub fn viewer_host() -> ViewerHost {
     Some(h) => h
     Option::None => viewer_host_default()
   }
+}
+
+///|
+/// Top and bottom window insets for a viewer laid out at window width `w`: uses `(viewer_host().room)()`
+/// when the host reported a system status-bar inset (`ui::system_bars().top > 0.0`) or outside inset desktop
+/// chrome, and computes the window-controls band from `w` when `ui::window_inset_now()` is active (so every
+/// window — main or detached, narrow or wide — uses its own title-bar band instead of inheriting window 0's width).
+pub fn viewer_room_at(w : Double) -> (Double, Double) {
+  let (host_top, foot) = (viewer_host().room)()
+  let top = if ui::system_bars().top == 0.0 && ui::window_inset_now() {
+    if layout(w) is Layout::Small {
+      if ui::window_keys_own_now() {
+        window_keys_band
+      } else {
+        dmax(28.0, ui::window_points_to_content_now(28.0))
+      }
+    } else {
+      0.0
+    }
+  } else {
+    host_top
+  }
+  (top, foot)
+}
+
+///|
+/// Window-local top and bottom insets for viewer node `v`, computed from `v.window_w()`.
+pub fn viewer_room_of(v : view::View) -> (Double, Double) {
+  viewer_room_at(v.window_w())
 }
 
 ///|

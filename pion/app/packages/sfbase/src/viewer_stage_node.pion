@@ -167,11 +167,11 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
 ///|
 /// How far down a document starts on viewer `vw`'s stage (Viewer::stage_top's): over the whole window, `under` under the
 /// system's status bar; in a tab beside a chat, `own` under the tab's tools. As the status bar changes.
-fn Viewer::stage_top_node(self : Viewer, under : Double, own : Double) -> Double {
+fn Viewer::stage_top_node(self : Viewer, w : Double, under : Double, own : Double) -> Double {
   if self.beside {
     own
   } else {
-    (sf::viewer_host().room)().0 + under
+    sf::viewer_room_at(w).0 + under
   }
 }
 
@@ -181,7 +181,7 @@ fn stage_foot_room(w : Double) -> Double {
   if sf::viewer_bar_floats(w) {
     0.0
   } else {
-    (sf::viewer_host().room)().1
+    sf::viewer_room_at(w).1
   }
 }
 
@@ -325,7 +325,7 @@ fn pdf_stage_ready(parent : view::View, src : Source, vw : Viewer, pdf : ui::Pdf
   let zoomed_w = fn() { page_w() * laid.get() }
   let place : view::ListPlace[Int] = view::ListPlace::new()
   let down = view::Scroll::list()
-  let head_h = fn() { vw.stage_top_node(if small() { page_small_top } else { desk_page_top }, gap()) }
+  let head_h = fn() { vw.stage_top_node(parent.window_w(), if small() { page_small_top } else { desk_page_top }, gap()) }
   parent.scrolls_window(down, fn() { keys }, fn(row, i) {
     let (pw, ph) = pdf.sizes[i]
     let tall = fn() { if pw > 0.0 { zoomed_w() * ph / pw } else { zoomed_w() * pdf_page_share } }
@@ -653,7 +653,7 @@ fn html_stage_node(parent : view::View, vw : Viewer, width : () -> Double) -> Un
     b
     .over(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail")
     .padding(.By(fn() {
-      (0.0, vw.stage_top_node(if width() <= sf::viewer_small_w { page_small_top } else { desk_page_top }, 0.0), 0.0, 0.0)
+      (0.0, vw.stage_top_node(width(), if width() <= sf::viewer_small_w { page_small_top } else { desk_page_top }, 0.0), 0.0, 0.0)
     }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
     if page.here() {
@@ -878,7 +878,7 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
     }
   }, est=lines_est, place=place, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), near_foot?=near, head=fn(h) {
     h.box(fn(top) {
-      top.height(.By(fn() { Some(vw.stage_top_node(if small() { page_small_top } else if code { 80.0 } else { desk_page_top }, beside_text_top)) }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
+      top.height(.By(fn() { Some(vw.stage_top_node(top.window_w(), if small() { page_small_top } else if code { 80.0 } else { desk_page_top }, beside_text_top)) }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_stage_node.pion@stillfail")
     |> ignore
@@ -1163,7 +1163,7 @@ fn csv_stage_node(parent : view::View, vw : Viewer, tab : Bool, width : () -> Do
   let across = view::Scroll::across()
   let keys = collections::arr_makei(body_n, fn(i) { i })
   parent.scrolls_window(view::Scroll::list(), fn() { keys }, fn(row, i) { line_of(row, across, "\{i + 1}", rows[i + 1], 400, false) }, est=csv_row_h, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), head=fn(h) {
-    h.box(fn(top) { top.height(.By(fn() { Some(vw.stage_top_node(desk_table_top, 0.0)) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
+    h.box(fn(top) { top.height(.By(fn() { Some(vw.stage_top_node(top.window_w(), desk_table_top, 0.0)) }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore }, loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
     h.box(fn(row) {
       row.ground(.By(fn() { sf::theme().p.canvas }), loc="src/sfbase/viewer_stage_node.pion@stillfail") |> ignore
       line_of(row, across, "", head, 600, true)

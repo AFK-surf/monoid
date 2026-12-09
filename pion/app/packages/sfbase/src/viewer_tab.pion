@@ -1483,8 +1483,8 @@ pub fn viewer_mbui_node(parent : view::View, src : Source, vw : Viewer, bars? : 
     s.padding(.By(fn() {
       let s3 = ui::Space::px(.S3)
       if bars {
-        let (top, foot) = (sf::viewer_host().room)()
         let w = s.window_w()
+        let (top, foot) = sf::viewer_room_at(w)
         let under = if sf::native_over.up {
           top + s3
         } else if w <= sf::viewer_small_w {

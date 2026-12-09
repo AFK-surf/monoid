@@ -1,0 +1,127 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "window-local viewer room: narrow vs wide inset windows compute their own top band" {
+  // Simulate a wide main window host room (0.0, 0.0) while running on Windows inset chrome
+  let t = ui::Tester::new(fn(_) { }, w=1440.0, h=900.0, platform=3, window_inset=true)
+  let prev = viewer_host()
+  set_viewer_host(ViewerHost::{ ..prev, room: fn() { (0.0, 12.0) } })
+  t.draw()
+  // Wide window (1440pt): top inset is 0.0, foot preserves host foot
+  let wide = viewer_room_at(1440.0)
+  if wide.0 != 0.0 || wide.1 != 12.0 {
+    set_viewer_host(prev)
+    panic("expected wide Windows inset room (0.0, 12.0), got (\{wide.0}, \{wide.1})")
+  }
+  // Narrow detached window (420pt): top inset must be window_keys_band (54pt), NOT inherited 0.0
+  let narrow = viewer_room_at(420.0)
+  if narrow.0 != window_keys_band || narrow.1 != 12.0 {
+    set_viewer_host(prev)
+    panic("expected narrow Windows inset room (\{window_keys_band}, 12.0), got (\{narrow.0}, \{narrow.1})")
+  }
+  if viewer_bar_under_at(1440.0) != viewer_bar_h_now() {
+    set_viewer_host(prev)
+    panic("expected wide viewer_bar_under_at == viewer_bar_h_now()")
+  }
+  if viewer_bar_under_at(420.0) != viewer_bar_h_now() + window_keys_band {
+    set_viewer_host(prev)
+    panic("expected narrow viewer_bar_under_at == viewer_bar_h_now() + window_keys_band")
+  }
+  // Now simulate narrow main window host room (54.0, 0.0): wide detached window (900pt) must NOT inherit 54.0
+  set_viewer_host(ViewerHost::{ ..prev, room: fn() { (window_keys_band, 0.0) } })
+  if viewer_room_at(900.0).0 != 0.0 {
+    set_viewer_host(prev)
+    panic("wide detached window inherited narrow main window top inset")
+  }
+  // macOS inset chrome (platform=0, !window_keys_own_now): narrow detached window gets >= 28pt traffic-light band
+  let t_mac = ui::Tester::new(fn(_) { }, w=1440.0, h=900.0, platform=0, window_inset=true)
+  t_mac.draw()
+  let mac_narrow = viewer_room_at(420.0)
+  if mac_narrow.0 != 28.0 {
+    set_viewer_host(prev)
+    panic("expected macOS narrow inset room == 28.0, got \{mac_narrow.0}")
+  }
+  if viewer_room_at(1440.0).0 != 0.0 {
+    set_viewer_host(prev)
+    panic("expected macOS wide inset room == 0.0")
+  }
+  // Mobile system status bar (system_bars().top > 0): always preserves host_top
+  let t_mob = ui::Tester::new(fn(_) { }, w=390.0, h=844.0, platform=2, window_inset=false)
+  set_viewer_host(ViewerHost::{ ..prev, room: fn() { (44.0, 34.0) } })
+  t_mob.draw()
+  let mob = viewer_room_at(390.0)
+  if mob.0 != 44.0 || mob.1 != 34.0 {
+    set_viewer_host(prev)
+    panic("expected mobile host room (44.0, 34.0), got (\{mob.0}, \{mob.1})")
+  }
+  set_viewer_host(prev)
+}
+
+///|
+test "window-local opened_head_node: narrow detached header exposes 移回主窗口 when app does not own window keys" {
+  // macOS / non-inset: narrow opened_head_node must expose 移回主窗口 in trailing pill
+  let docked = signals::ref_new(0)
+  let t_mac = ui::Tester::new(fn(_) { }, w=420.0, h=360.0, platform=0, window_inset=true)
+  ui::set_view_app(fn(root) {
+    opened_head_node(
+      root,
+      fn() { "返回" },
+      fn() { "zsh" },
+      fn() { "tokyo" },
+      fn() { "/home/lin" },
+      fn() { 0.0 },
+      false,
+      fn(_) { },
+      fn() { },
+      fn() { "" },
+      fn() { "" },
+      fn() { },
+      back_to_main=Some(fn() { docked.v += 1 }),
+    )
+  })
+  t_mac.run_for(ui::move_most_ms)
+  if t_mac.query(.Link, label="返回") is Some(_) {
+    panic("detached narrow opened_head_node should not show 返回 link")
+  }
+  match t_mac.query(.Button, label=t("web-pages.window.backToMain")) {
+    Some(_) => ()
+    Option::None => panic("missing 移回主窗口 button in narrow detached opened_head_node on macOS")
+  }
+  t_mac.click(.Button, label=t("web-pages.window.backToMain"))
+  t_mac.draw()
+  if docked.v != 1 {
+    panic("expected 移回主窗口 callback count 1, got \{docked.v}")
+  }
+  if t_mac.audit() != [] {
+    panic("audit faults in narrow detached macOS opened_head_node")
+  }
+  // Windows inset (window_keys_own_now): 移回主窗口 lives in window_keys_node, NOT duplicated in opened_head_node
+  let t_win = ui::Tester::new(fn(_) { }, w=420.0, h=360.0, platform=3, window_inset=true)
+  ui::set_view_app(fn(root) {
+    opened_head_node(
+      root,
+      fn() { "返回" },
+      fn() { "zsh" },
+      fn() { "tokyo" },
+      fn() { "/home/lin" },
+      fn() { 0.0 },
+      false,
+      fn(_) { },
+      fn() { },
+      fn() { "" },
+      fn() { "" },
+      fn() { },
+      back_to_main=Some(fn() { docked.v += 1 }),
+    )
+  })
+  t_win.run_for(ui::move_most_ms)
+  if t_win.query(.Button, label=t("web-pages.window.backToMain")) is Some(_) {
+    panic("Windows inset narrow opened_head_node should not duplicate 移回主窗口")
+  }
+  if t_win.audit() != [] {
+    panic("audit faults in narrow detached Windows opened_head_node")
+  }
+}

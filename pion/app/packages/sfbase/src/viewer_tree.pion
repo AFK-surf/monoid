@@ -670,12 +670,12 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   n.show(fn() {
     marks_said()
     marking.on
-  }, fn(h) { marks_foot_node(h, fn() { (sf::viewer_host().room)().1 }) }, loc="src/sfbase/viewer_tree.pion@stillfail")
+  }, fn(h) { marks_foot_node(h, fn() { sf::viewer_room_of(h).1 }) }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (查看原图 at the stage's foot while its bars show: a big image's preview shown, Viewer::big_previewed)
   n.show(fn() {
     marks_said()
     !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
-  }, fn(h) { whole_offer_node(h, vw, fn() { (sf::viewer_host().room)().1 }, fn() { vw.shown_on(h) }) })
+  }, fn(h) { whole_offer_node(h, vw, fn() { sf::viewer_room_of(h).1 }, fn() { vw.shown_on(h) }) })
   // (beside system bars such as iPhone Duo, no own floating/top bar is mounted: show image load & upgrade progress
   // in a centered floating Liquid Glass capsule above the bottom inset, sharing the same foot slot as 查看原图)
   n.show(fn() {
@@ -683,7 +683,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     !marking.on && !vw.own_bar() && vw.shown_kind() == Some(KImage) && vw.image_loading()
   }, fn(h) {
     h.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
-    sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { (sf::viewer_host().room)().1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { sf::viewer_room_of(h).1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
   }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
@@ -694,7 +694,7 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // then, the bar itself as it shows; as the pointer comes in or goes out)
   n.box(fn(top) {
     top_zone_ref.v = Some(top)
-    top.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").height(.By(fn() { Some(sf::viewer_bar_h_now() + (sf::viewer_host().room)().0) }), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    top.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").height(.By(fn() { Some(sf::viewer_bar_under_of(top)) }), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
     top.reacts(fn() { top.pointer_within() && sf::pointer_rests() }, fn(near) {
       if vw.near_bar != near {
         vw.near_bar = near
@@ -1663,7 +1663,7 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
   }
   let head = sf::viewer_head_node(h, fn() { vf_title(vw) }, // (its kind and size after its name where the bar has room: wider than a phone, viewer_head_node)
     fn() { vf_meta(vw, src) }, // (as it rests, a tap hides it, while it comes or upgrades it stays)
-    fn() { vw.bars_shown() || vw.image_loading() }, fn(node) { vw.shown_on(node) }, fn() { (sf::viewer_host().room)().0 }, fn() { stage().0 }, ink, fn() { sf::viewer_page_glass() }, fn(row) {
+    fn() { vw.bars_shown() || vw.image_loading() }, fn(node) { vw.shown_on(node) }, fn() { sf::viewer_room_of(h).0 }, fn() { stage().0 }, ink, fn() { sf::viewer_page_glass() }, fn(row) {
       // while it comes or upgrades, from the start (matching desktop `image_bar` and `viewer_tab`):
       // a line of the bar's own (`viewer_coming_node`), never the stage's card (`file_progress_node`),
       // showing "正在打开" + sweeping bar before first bytes arrive and switching to sizes + determinate bar once heard
@@ -1734,7 +1734,7 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
       vw.file.path
     }
   }, // (marking, there: Viewer::bars_shown; anything but a picture's stays)
-  fn() { vw.shown_kind() == Some(KImage) && !vw.bars_shown() }, fn(node) { vw.shown_on(node) }, fn() { (sf::viewer_host().room)().0 }, fn() { stage().0 }, ink, fn(row, corner) {
+  fn() { vw.shown_kind() == Some(KImage) && !vw.bars_shown() }, fn(node) { vw.shown_on(node) }, fn() { sf::viewer_room_of(h).0 }, fn() { stage().0 }, ink, fn(row, corner) {
     let marked = fn() {
       marks_said()
       marking.on
