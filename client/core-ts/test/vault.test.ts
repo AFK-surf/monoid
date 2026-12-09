@@ -6486,7 +6486,7 @@ test("an approval shared by its owner's chats (mine) is checked again on the ite
   assert.equal(r.st.items.get(item)!.listing?.mine, true, "shared as first read, under the earlier key");
   // Another of the person's devices carried it on meanwhile and stopped sharing it: its next version, under the new key.
   const plain = { kind: "token", name: "GitHub", fields: { value: "ghp_x" }, domains: [], notes: "" };
-  const newer = sign({ v: 1 as const, ws: "ws", vault: id, id: item, version: 1, epoch: 1, ct: encryptWith(fresh, utf8(JSON.stringify(plain)), itemContext("ws", id, item, 1, 1), fill(3, 12)), listing: { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] }, at: 3000 }, TAG.item, r.me.signer!);
+  const newer = sign({ v: 1 as const, ws: "ws", vault: id, id: item, version: 1, epoch: 1, ct: encryptWith(fresh, utf8(JSON.stringify(plain)), itemContext("ws", id, item, 1, 1), fill(3, 12)), listing: { name: "gh", kind: "token" as const, modes: ["proxy" as const], hosts: ["api.github.com"] }, at: 3000 }, TAG.item, r.me.signer!);
   r.st.items.set(item, newer);
   const timeout = { kind: "idle" as const, seconds: 3600 };
   const q: Request = { id: "r_c", ws: "ws", vault: id, item, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(fill(5)), at: 1, status: "pending", timeout, mine: true };
