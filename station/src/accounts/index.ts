@@ -2042,7 +2042,9 @@ export class Accounts {
   /// `forced`: a login found over here whatever its check says (`revoke`).
   /// `immediate`: flush to SQLite synchronously (false coalesces background waves into one transaction).
   /// Returns true when the kept check changed; unchanged rechecks skip redundant SQLite commits and overview pushes.
-  private keepCheck(id: string, check: ProfileCheck, forced = false, immediate = true): boolean {
+  /// `anew`: a person asked for it (`askedCheck`), so one that says the same is stamped and kept again: when it was
+  /// checked is what they pressed to see.
+  private keepCheck(id: string, check: ProfileCheck, forced = false, immediate = true, anew = false): boolean {
     const before = this.checks.get(id);
     const revoked = this.authRevoked.get(id);
     if (revoked !== undefined && check.state !== "login" && check.state !== "failed") {
@@ -2057,7 +2059,7 @@ export class Accounts {
         forced = true;
       }
     }
-    if (sameProfileCheck(before, check)) {
+    if (!anew && sameProfileCheck(before, check)) {
       check.checkedAt = before!.checkedAt;
       if (immediate && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
       return false;
@@ -2255,24 +2257,26 @@ export class Accounts {
   /// (core-ts choose-calls.ts): 20 probes, 20 stored checks and 20 overviews read again for one (2026-11-23).
   /// `byPerson`: a person pressed it (POST /profiles/:id/check), so a model server the station starts itself is started
   /// for it; what the station asks by itself never starts one.
-  async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false): Promise<ProfileCheck> {
+  /// `anew`: a person's, so its answer is stamped as checked now even when it says what the last one did (`keepCheck`);
+  /// it joins no check under way that would not be.
+  async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false, anew = byPerson): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return this.check(id, lang);
     const served = byPerson ? servedBy(profile) : undefined;
     if (served !== undefined && this.deps.modelServers !== undefined) {
       // (started for it and used until it is read; one that does not start says why on its row, `serving`, and the
       // check then asks nothing of it)
-      return this.deps.modelServers.use(served, () => this.askedCheck(id, lang)).catch(() => this.askedCheck(id, lang));
+      return this.deps.modelServers.use(served, () => this.askedCheck(id, lang, false, anew)).catch(() => this.askedCheck(id, lang, false, anew));
     }
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
       this.deps.loginBack?.(id);
     }
-    const key = JSON.stringify([id, lang, this.loginGeneration.get(id) ?? 0, fingerprint(profile)]);
+    const key = JSON.stringify([id, lang, this.loginGeneration.get(id) ?? 0, fingerprint(profile), anew]);
     const asked = this.checksAsked.get(key);
     if (asked !== undefined) return asked;
-    const now = this.check(id, lang);
+    const now = this.check(id, lang, false, false, false, anew);
     this.checksAsked.set(key, now);
     try {
       const done = await now;
@@ -2291,18 +2295,19 @@ export class Accounts {
   /// (Codex) and what it can decide with.
   /// `recheck`: asked again after a runtime on it was refused (profiles.ts `CheckOptions.recheck`).
   /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
-  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false): Promise<ProfileCheck> {
-    const result = await this.#check(id, lang, recheck, stands, rediscover);
+  /// `anew`: a person asked for it (`keepCheck`).
+  async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false, anew = false): Promise<ProfileCheck> {
+    const result = await this.#check(id, lang, recheck, stands, rediscover, anew);
     if (!stands && this.#pendingStatusWrites.has(id)) this.flushStatusWrites(true);
     return result;
   }
 
-  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean): Promise<ProfileCheck> {
+  async #check(id: string, lang: Lang, recheck: boolean, stands: boolean, rediscover: boolean, anew: boolean): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
     const kind = accessKind(profile);
-    if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands);
+    if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands, anew);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
     // The plan its models are read under: its allowance's as the check starts (an allowance read meanwhile says
     // nothing of a list asked before it), else the one the check itself says.
@@ -2490,7 +2495,7 @@ export class Accounts {
     }
     if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
-    this.keepCheck(id, check, false, !stands);
+    this.keepCheck(id, check, false, !stands, anew);
     // The allowance the agy check read on its way (a verification asked, a login refused), kept with the check it came
     // with: never one a newer check replaced.
     if (probedQuota !== null) {
@@ -2529,13 +2534,13 @@ export class Accounts {
 
   /// A copy of another station's subscription: how it is doing is what its host says (background checks keep a prior
   /// ok check when the host does not answer; real lend failures mark it unavailable via `markBorrowUnavailable`).
-  private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
-    const result = await this.#checkBorrowed(profile, lang, stands);
+  private async checkBorrowed(profile: Profile, lang: Lang, stands = false, anew = false): Promise<ProfileCheck> {
+    const result = await this.#checkBorrowed(profile, lang, stands, anew);
     if (!stands && this.#pendingStatusWrites.has(profile.id)) this.flushStatusWrites(true);
     return result;
   }
 
-  async #checkBorrowed(profile: Profile, lang: Lang, stands: boolean): Promise<ProfileCheck> {
+  async #checkBorrowed(profile: Profile, lang: Lang, stands: boolean, anew: boolean): Promise<ProfileCheck> {
     let check: ProfileCheck;
     let quotaUpdated = false;
     const order = this.checkOrder(profile.id);
@@ -2605,7 +2610,7 @@ export class Accounts {
         ? { ...check, codexRevoked: true }
         : { ...check, state: "login", detail: local.detail, codexRevoked: true };
     }
-    const checkChanged = this.keepCheck(profile.id, check, false, !stands);
+    const checkChanged = this.keepCheck(profile.id, check, false, !stands, anew);
     if (quotaUpdated && !checkChanged) {
       if (!stands) this.flushStatusWrites(true);
       this.changed();

@@ -418,3 +418,37 @@ test "keep_check_and_quota_at merges check+quota into one write and skips unchan
     Err(_) => ()
   }
 }
+
+// A local check kept again with the same answer carries its new time (Node `keepCheck`'s `anew`: a person who asked
+// to check again reads it as when the account was checked). Only a borrowed profile's host answer is deduplicated.
+test "keep_profile_check_at keeps a check that says the same again with its new checkedAt" {
+  let dir = "/tmp/sf-profile-check-anew-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(dir)
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic("open db: " + e.message) }
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }) {
+    Ok(_) => ()
+    Err(e) => panic("ddl failed: " + e.message)
+  }
+  let check_at = fn(at : Int64) -> base_codec::Json {
+    base_codec::json_obj([
+      ("state", base_codec::json_str("ok")),
+      ("detail", base_codec::json_str("ready")),
+      ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-5")])),
+      ("checkedAt", sql_db::int64_to_json(at)),
+    ])
+  }
+  let first_at = 1000L
+  let again_at = first_at + 19L * 60000L
+  let _ = keep_profile_check_at(db, "cc", check_at(first_at), first_at)
+  let _ = keep_profile_check_at(db, "cc", check_at(again_at), again_at)
+  let kept_at = match status_of(db, "cc").0 {
+    Some(c) => match prop(c, "checkedAt") { Num(n, _) => n.to_int64(); _ => 0L }
+    None => 0L
+  }
+  if kept_at != again_at { panic("the check kept says when it was checked again: " + kept_at.to_string()) }
+  match db.first("SELECT checked_at FROM profile_status WHERE profile = 'cc'", []) {
+    Ok(Some(r)) => if sql_int64_col(r, "checked_at") != again_at { panic("its row's time is the new one") }
+    _ => panic("missing cc row")
+  }
+  db.close()
+}
