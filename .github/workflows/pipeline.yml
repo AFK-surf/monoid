@@ -1497,7 +1497,7 @@ jobs:
       - name: Full check (station, core)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
           # `Changelog: none`, the parts said).
@@ -1625,7 +1625,7 @@ jobs:
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
-          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
+          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
           touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
           status=0
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
@@ -1695,7 +1695,7 @@ jobs:
       - name: Full check (ts)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
@@ -1757,7 +1757,7 @@ jobs:
       - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
@@ -1790,7 +1790,7 @@ jobs:
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);

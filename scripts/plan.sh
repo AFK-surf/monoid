@@ -69,7 +69,7 @@ decide() {
   if has_but '^(pion/(tui/|app/(packages/core/|native/electron_sealed\.h$|TOOLCHAIN(_SEED)?$)|client-core/|base/|rules/packages/|plugin_registry/packages/plugin_registry/|plugin_sdk/packages/plugin_proto/|station/scripts/ensure-pionc\.sh$)|client/(hermes-host/(core_api|apple_collate)\.h$|shell/|Cargo\.(toml|lock)$)|libs/mesh-transport/(src/|Cargo\.toml$)|vendor/(iroh|iroh-mdns-address-lookup|n0-mainline|netwatch|noq-udp|swarm-discovery|libadb)/|scripts/(tui-release\.ts|release-sign\.ts|release-put\.sh|native\.ts)$|shared/release-(signed|keys)\.ts$|\.github/(sign-station\.sh$|workflows/pipeline\.yml$|actions/(pion-ui|setup-native-linux)/))' '(/(tests?|docs)/|\.md$|[._-]test\.[^/]+$|^pion/tui/(packages/(demo|tuitest)/|scripts/test-))'; then tui=true; fi
   # The beta Android app: pion/app's in the Kotlin one's place (scripts/release.sh --beta android), released for a
   # change to what its beta is made of (pion/app/scripts/beta.sh APP_SRC: its code, its Android host's Java, JZlib
-  # among it, the client's, media's, vendor's), to the tool that packs and repacks its APK (pion/app/tools/apk: the
+  # among it, the client's, media's, vendor's), to the tool that packs and repacks its APK (pion/tools/apptools' apk: the
   # repacked APK is what the app's delta applier makes byte for byte), or to how it is released (its deltas too). Not
   # for the four config files the core's key ends with (pion/app/scripts/core.sh HBC_TREES: the
   # root's and station/'s package.json and tsconfig.json), on purpose, here and for the Mac's and Windows' below: the
@@ -80,7 +80,7 @@ decide() {
   # bootstrapped by pion/station/scripts/ensure-pionc.sh) are what it is made of too, and the Pion core it carries
   # beside Hermes (android-pion.sh STILLFAIL_CORE=dual: pion/client-core and the workspaces it is built on).
   android_beta=false
-  if has '^(pion/app/(android|ios|native|assets|tools)/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
+  if has '^(pion/app/(android|ios|native|assets)/|pion/tools/apptools/|pion/app/mbui\.json$|client/|libs/mesh-transport/|rules/js/|shared/(release-keys|revocations|box-keys|pq-sig|moved-from|station-busy|tofu-form|bitwarden-match|hub-stream-(frame|routes|zstd))\.ts$|web/public/avatars/index\.json$|media/|vendor/|scripts/(release\.sh|native\.ts|delta\.ts|delta-fast\.c|release-deltas\.ts)$|\.github/release\.sh$|pion/(app|ui)/(packages/|scripts/|pion\.(toml|lock)$)|pion/(client-core|base|rules|sched)/(packages/|pion\.(toml|lock)$)|pion/app/TOOLCHAIN(_SEED)?$|pion/station/scripts/ensure-pionc\.sh$)'; then android_beta=true; fi
   # The beta Mac app: pion/app's in the Electron one's place (scripts/release.sh --beta desktop), released, as the
   # Android one, for a change to what its Mac app is made of (its code, its Mac host, the client's, media's, vendor's)
   # or to how it is built and released, as Windows' below: pion/app and pion/ui, their invar pin and the pionc they are
@@ -101,7 +101,7 @@ decide() {
   windows_natives=false
   if has '^(client/shell/|libs/mesh-transport/|client/Cargo\.(toml|lock)$|vendor/|client/hermes-host/engine/|scripts/native\.ts$)'; then windows_natives=true; fi
   # Standalone workflows that never affect launcher-windows, check-station, check-core, or check-mac.
-  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
+  local standalone_wf='^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|main-natives-linux\.yml$|macos-pion-cache\.yml$|monoid-ci-r2-signer\.yml$|pion-(ui|station|station-main|updater|tui)\.yml$)'
   # The launcher's and the screen's tests on Windows (launcher-windows: the launcher's own code there, a renew under
   # stillfail-station-w; the screen's service pipe and view), for a change to either, to the Windows installer that
   # hands over through the launcher, or to CI's own files.
