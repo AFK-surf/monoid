@@ -271,7 +271,7 @@ fn start_installer(w : World, stop : host_runtime::CancelToken, data : String, a
   opts.env_unset.push("STILLFAIL_ARCHIVE")
   opts.env_unset.push("STILLFAIL_INSTALLER_HANDED")
   for kv in given { opts.env_set.set(kv.0, kv.1) }
-  let shell = "( sh \"$1\"; echo $? > \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
+  let shell = "( sh \"$1\"; s=$?; printf '%s\\n' \"$s\" > \"$2/update.exit.writing.$$\" && mv -f -- \"$2/update.exit.writing.$$\" \"$2/update.exit\" ) > \"$2/update.log\" 2>&1 < /dev/null &"
   let ok = match proc::child_spawn(w, ["/bin/sh", "-c", shell, "sh", copy, run_dir], opts) {
     Ok(child) => { let st = proc::child_wait(w, child); proc::child_close(w, child); st is Ok(Exited(0)) }
     Err(_) => false
