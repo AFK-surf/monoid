@@ -257,7 +257,9 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
   name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
-  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel"
+  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel" ||
+  // (how every place's folders are ordered and whether hidden files show: one for the device, each slot's places told)
+  name == "drive.arrange"
 }
 
 /// One message from the app, handed to the slot that answers it.
