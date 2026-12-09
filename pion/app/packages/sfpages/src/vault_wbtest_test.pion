@@ -2969,5 +2969,6 @@ test "settings-vault-item-mine and settings-vault-mine, as their screens are dri
     c.frame()
     presented_in(c)
     if !(c.find("我在这台 station 上的对话都可用") is Some(_)) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine's choice") }
+    if c.find("搜索") is Some(_) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine duration menu should not show search") }
   }
 }
