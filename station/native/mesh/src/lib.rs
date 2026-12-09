@@ -5,6 +5,18 @@
 //! ways and their streams. Which relays, when to add iroh's public ones, who may connect and what is said: the
 //! TypeScript's. And the image codecs of the thumbnails (thumbs.rs).
 
+// On Windows GNU/gnullvm (`zigbuild` for win32-x64 and win32-arm64), `aws-lc-sys`'s `jitterentropy`
+// marks 9 `jent_*` functions `__declspec(dllexport)`, which causes `lld` to disable auto-export and
+// drop `napi_register_module_v1` from `mesh.node`'s PE export table (`ERR_DLOPEN_FAILED`). Emitting
+// an explicit COFF `.drectve` export directive guarantees `napi_register_module_v1` is exported on
+// both x86_64 and aarch64 Windows GNU targets without exporting all internal symbols.
+#[cfg(all(target_os = "windows", target_env = "gnu", not(test)))]
+core::arch::global_asm!(
+    ".pushsection .drectve,\"yn\"",
+    ".ascii \" -export:napi_register_module_v1 \"",
+    ".popsection",
+);
+
 #[path = "../../../../client/shell/src/mesh.rs"]
 mod mesh;
 #[path = "../../../../client/shell/src/screen_dgram.rs"]
