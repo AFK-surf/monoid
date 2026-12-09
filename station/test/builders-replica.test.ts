@@ -34,7 +34,8 @@ import { tell } from "../src/replica/copies.ts";
 import { takeBackSoon } from "../src/replica/restore.ts";
 import { ProgramRunner } from "../src/replica/runner.ts";
 import { Store } from "../src/store/store.ts";
-import { nothingTold } from "./reference/replica-export.ts";
+import { genMade } from "../src/replica/format.ts";
+import { Exporter, nothingTold } from "./reference/replica-export.ts";
 import { HOME, ORIGIN, OTHER, attach, chat, emptyStoreDb, rowsOf, station } from "./replica-fakes.ts";
 import { golden } from "./pion-golden.ts";
 import { pinnedPion } from "./pion-pinned.ts";
@@ -2354,5 +2355,155 @@ test("a chunk whose file cannot be looked at (chunks/ 0444) is not taken for gon
       assert.ok(!existsSync(join(chunks, ch)), `grace ${grace}: ${ch} goes at a later GC once it can be looked at`);
       assert.deepEqual(gcOf(ch), { rows: 0, marks: 0 }, `grace ${grace}: and its row and mark with it`);
     }
+  }
+});
+
+test("committed head_state with missing referenced batch file rebuilds into a newer generation without leaking orphans, while unreadable log/ fails closed", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  const isNonRoot = typeof process.getuid === "function" && process.getuid() !== 0;
+
+  for (const kind of ["pion", "ts"] as const) {
+    const made = station();
+    cleanupDirs.push(made.data);
+    const thA = made.store.db.prepare("SELECT id FROM threads ORDER BY id LIMIT 1").get() as { id: number };
+    made.store.insertMessage({ thread: thA.id, ts: "cm.u1", authorKind: "person", author: "p@x", text: "committed-miss-unchanged" });
+    const thX = chat(made.store, made.data, "chat:x", HOME, 1);
+    made.store.insertMessage({ thread: thX, ts: "cm.x1", authorKind: "person", author: "p@x", text: "committed-miss-x" });
+
+    const rep = join(made.data, `replica-committed-missing-batch-${kind}`);
+    let gen1: string;
+    if (kind === "pion") {
+      const exp1 = new ExportClient(bins.pion, made.db, rep, made.data);
+      await exp1.ask({ type: "places", places: PLACES });
+      const p1 = await exp1.ask({ type: "pass", told: nothingTold() });
+      gen1 = p1.heads[HOME].gen as string;
+      const told2 = nothingTold();
+      const unsub2 = made.store.subscribe((c) => void tell(told2, c));
+      const thAdded = chat(made.store, made.data, "chat:added", HOME, 1);
+      made.store.insertMessage({ thread: thAdded, ts: "cm.a1", authorKind: "person", author: "p@x", text: "committed-miss-added" });
+      unsub2();
+      const p2 = await exp1.ask({ type: "pass", told: told2 });
+      assert.ok(p2.wrote >= 1);
+      await exp1.close();
+    } else {
+      const exp1 = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => NOW });
+      exp1.setPlaces(PLACES);
+      const p1 = exp1.pass(nothingTold());
+      gen1 = p1.heads[HOME]!.gen;
+      const told2 = nothingTold();
+      const unsub2 = made.store.subscribe((c) => void tell(told2, c));
+      const thAdded = chat(made.store, made.data, "chat:added", HOME, 1);
+      made.store.insertMessage({ thread: thAdded, ts: "cm.a1", authorKind: "person", author: "p@x", text: "committed-miss-added" });
+      unsub2();
+      const p2 = exp1.pass(told2);
+      assert.ok(p2.wrote >= 1);
+      exp1.close();
+    }
+
+    // Keep head_state:<ws> intact in export.db (committed steady-state, NOT legacy!), delete the
+    // last referenced batch from log/, and leave a crashed `.writing.<pid>.<rand>.tmp` file beside it.
+    const log1Dir = join(rep, "own", HOME, gen1, "log");
+    const batches = readdirSync(log1Dir).sort();
+    assert.ok(batches.length >= 2, `${kind}: expected >= 2 committed batches`);
+    rmSync(join(log1Dir, batches[batches.length - 1]!));
+    writeFileSync(join(log1Dir, "0000000002-0000000002.writing.99999.deadbeef.tmp"), "staged-before-rename-rollback");
+    const frozenOldLog = readdirSync(log1Dir).sort();
+
+    // Add a fresh message after the simulated crash.
+    made.store.insertMessage({ thread: thX, ts: "cm.x2", authorKind: "person", author: "p@x", text: "committed-miss-after-crash" });
+
+    // Subcase A: unreadable log/ must fail closed (never rotate generation on EACCES).
+    if (isNonRoot) {
+      chmodSync(log1Dir, 0o000);
+      try {
+        if (kind === "pion") {
+          const expDeny = new ExportClient(bins.pion, made.db, rep, made.data);
+          expDeny.now = NOW + 1000;
+          await expDeny.ask({ type: "places", places: PLACES });
+          await assert.rejects(() => expDeny.ask({ type: "pass", told: nothingTold() }), /cannot read/i);
+          await expDeny.close();
+        } else {
+          const expDeny = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => NOW + 1000 });
+          expDeny.setPlaces(PLACES);
+          assert.throws(() => expDeny.pass(nothingTold()), /cannot read/i);
+          expDeny.close();
+        }
+      } finally {
+        chmodSync(log1Dir, 0o755);
+      }
+      const stCheck = new DatabaseSync(join(rep, "export.db"), { readOnly: true });
+      try {
+        const curGen = (stCheck.prepare("SELECT v FROM meta WHERE k = ?").get(`gen:${HOME}`) as { v: string } | undefined)?.v;
+        assert.equal(curGen, gen1, `${kind}: unreadable log/ must not rotate generation`);
+      } finally {
+        stCheck.close();
+      }
+    }
+
+    // Subcase B: readable log/ missing a referenced batch self-heals into a strictly newer gen2
+    // even if host clock stepped backward (`NOW - 10_000 < genMade(gen1)`), leaving gen1/log/ untouched.
+    const rollbackNow = NOW - 10_000;
+    let gen2: string;
+    let sources: Record<string, string>;
+    if (kind === "pion") {
+      const exp2 = new ExportClient(bins.pion, made.db, rep, made.data);
+      exp2.now = rollbackNow;
+      await exp2.ask({ type: "places", places: PLACES });
+      const p3 = await exp2.ask({ type: "pass", told: nothingTold() });
+      gen2 = p3.heads[HOME].gen as string;
+      const hashes = [...Object.keys(p3.heads[HOME].files ?? {}), ...Object.keys(p3.heads[HOME].transcriptFiles ?? {})];
+      sources = await exp2.ask({ type: "sources", hashes });
+      await exp2.close();
+    } else {
+      const exp2 = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => rollbackNow });
+      exp2.setPlaces(PLACES);
+      const p3 = exp2.pass(nothingTold());
+      gen2 = p3.heads[HOME]!.gen;
+      const hashes = [...Object.keys(p3.heads[HOME]!.files ?? {}), ...Object.keys(p3.heads[HOME]!.transcriptFiles ?? {})];
+      sources = {};
+      for (const h of hashes) {
+        const src = exp2.sourceOf(h);
+        if (src !== null) sources[h] = src;
+      }
+      exp2.close();
+    }
+
+    assert.notEqual(gen2, gen1, `${kind}: missing committed batch must rotate to a fresh generation`);
+    assert.ok(genMade(gen2) > genMade(gen1), `${kind}: rebuilt generation (${gen2}) must sort strictly newer than broken (${gen1}) even under clock rollback`);
+    assert.deepEqual(readdirSync(log1Dir).sort(), frozenOldLog, `${kind}: broken gen1/log/ must stay untouched with zero leaked orphan batches`);
+
+    const dest = tempDir(`w6b-committed-miss-dest-${kind}-`);
+    const destDb = join(dest, "stillfail.db");
+    emptyStoreDb(destDb);
+    stageRestoreCopy(rep, made.data, HOME, gen2, dest, sources);
+    await takeBackSoon(dest, destDb, NOW + 9000, bins.pion);
+    const keys = dumpTableRows(destDb, "sessions").map((s) => s.key);
+    assert.ok(keys.includes("chat:a"), `${kind}: chat:a restored`);
+    assert.ok(keys.includes("chat:x"), `${kind}: chat:x restored`);
+    assert.ok(keys.includes("chat:added"), `${kind}: chat:added restored`);
+    const entries = dumpTableRows(destDb, "entries");
+    assert.ok(entries.some((e) => JSON.stringify(e).includes("committed-miss-after-crash")), `${kind}: post-crash message restored`);
+
+    // Subcase C: if the entire gen2 directory vanishes on disk AND clock steps backward, gen_of must
+    // still floor the new generation timestamp above genMade(gen2).
+    rmSync(join(rep, "own", HOME, gen2), { recursive: true, force: true });
+    let gen3: string;
+    if (kind === "pion") {
+      const exp3 = new ExportClient(bins.pion, made.db, rep, made.data);
+      exp3.now = NOW - 20_000;
+      await exp3.ask({ type: "places", places: PLACES });
+      const p4 = await exp3.ask({ type: "pass", told: nothingTold() });
+      gen3 = p4.heads[HOME].gen as string;
+      await exp3.close();
+    } else {
+      const exp3 = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => NOW - 20_000 });
+      exp3.setPlaces(PLACES);
+      const p4 = exp3.pass(nothingTold());
+      gen3 = p4.heads[HOME]!.gen;
+      exp3.close();
+    }
+    assert.notEqual(gen3, gen2, `${kind}: missing gen dir rotates to fresh generation`);
+    assert.ok(genMade(gen3) > genMade(gen2), `${kind}: missing gen dir (${gen3}) still sorts strictly newer than ${gen2} under clock rollback`);
   }
 });
