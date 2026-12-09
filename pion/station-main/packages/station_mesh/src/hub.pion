@@ -77,11 +77,11 @@ pub fn hub_is_tell(method : String) -> Bool {
 }
 
 pub fn hub_is_ask_method(method : String) -> Bool {
-  method != "" && method != "peers" && !hub_is_tell(method) && !station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method)
+  method != "" && method != "peers" && !method.starts_with("replica.") && !hub_is_tell(method) && !station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method)
 }
 
 /// Whether a request to `station` goes by iroh whatever the hub: bytes with it (`has_bytes`), a file asked whole,
-/// the roster, a method of streams.
+/// the roster, `replica.*`, a method of streams.
 pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : Bool) -> Bool {
   if station == "" || has_bytes {
     return true
@@ -91,8 +91,28 @@ pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : B
     _ => return true
   }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
-  method == "peers" || station_common::json_bool_field(request, "whole").unwrap_or(false) ||
+  method == "peers" || method.starts_with("replica.") || station_common::json_bool_field(request, "whole").unwrap_or(false) ||
   station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method)
+}
+
+/// Whether an inbound Hub peer request from `station` must be rejected as iroh-only:
+/// preserves rolling-upgrade compatibility with older stations that still send JSON-only `replica.hello` and
+/// `replica.drop` via the Hub, while continuing to reject `peers`, `whole: true`, stream-only methods, and
+/// byte-bearing `replica.*` RPCs (`replica.put`, `replica.get`, `replica.held`, `replica.list`, `replica.chat`).
+pub fn hub_inbound_iroh_only(station : String, request : base_codec::Json) -> Bool {
+  if station == "" {
+    return true
+  }
+  match request {
+    base_codec::Json::Obj(_) => ()
+    _ => return true
+  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
+  if method == "peers" || station_common::json_bool_field(request, "whole").unwrap_or(false) ||
+  station_common::str_array_contains(HUB_STREAM_ONLY_METHODS, method) {
+    return true
+  }
+  method.starts_with("replica.") && method != "replica.hello" && method != "replica.drop"
 }
 
 /// Where a request to a station goes, as `hub-transport.ts` sends it.

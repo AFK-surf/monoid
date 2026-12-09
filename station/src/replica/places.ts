@@ -955,7 +955,7 @@ export async function level(
   // transcripts the place holds, and says it is partial, so that the whole one is put after them.
   if (sendableTranscripts > 0 && k.to !== own.head.to) {
     const partial = partialHead(own.head, k.files, resolvedTf);
-    await place.put(ws, origin, own.head.gen, "head", "head.json", Buffer.from(JSON.stringify(partial, null, 1)), partial);
+    await place.put(ws, origin, own.head.gen, "head", "head.json", Buffer.from(JSON.stringify(partial)), partial);
     k.to = own.head.to;
     k.made = -1;
     k.keptTargetFiles = undefined;
@@ -964,7 +964,8 @@ export async function level(
   }
   for (const hash of lackingTranscripts) await send(hash, true);
   // D72a invariant: outgoing wire `put("head")` continues to carry inline `transcriptFiles` (never switches wire to
-  // `transcriptManifest`) so any rollback to an older station never misinterprets the head.
+  // `transcriptManifest`) so any rollback to an older station never misinterprets the head, and copies at the same
+  // `to` across targets with different `includeTranscripts` settings never conflict.
   let wireHead: Head = own.head;
   if (own.head.transcriptManifest !== undefined) {
     const { transcriptManifest: _, ...rest } = own.head;
@@ -1018,7 +1019,7 @@ export async function level(
     }
   }
   if (!preserveTargetHead && (k.to !== own.head.to || k.made !== own.head.made || selfUnverified)) {
-    await place.put(ws, origin, own.head.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead, null, 1)), wireHead);
+    await place.put(ws, origin, own.head.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead)), wireHead);
     k.to = own.head.to;
     k.made = own.head.made;
     k.keptTargetFiles = undefined;
@@ -1170,7 +1171,24 @@ export async function headsLogicallyEqual(
 
 /// Brings `to` level with what `from` holds of another station's copies (a station that holds them and is not one of
 /// those that should, handing them over): every generation, nothing dropped. Whether `to` holds all of it now.
-export async function handOver(from: FolderPlace, to: Place, ws: string, origin: string, opts?: { mine?: Held }): Promise<boolean> {
+/// Whether an unfinished generation (`g.head === null`, on-disk batches present) is provably covered by a complete
+/// non-partial published head of the exact same generation on `theirs`: every batch in `g.batches` must be directly
+/// referenced by `theirs`'s complete head and present on disk at `theirs`. When direct proof is absent (e.g. partial
+/// head, unreferenced orphan batch on target, or a differently hashed batch), the unfinished generation is retained
+/// safely while per-origin exponential handover backoff prevents polling storms.
+function unfinishedGenCovered(g: Holding, theirs: Held): boolean {
+  if (g.batches.length === 0) return true;
+  const t = theirs.gens.find((x) => x.gen === g.gen);
+  if (t?.head == null || t.head.partial === true) return false;
+  if (!hasAllBatches(t.batches, t.head.batches)) return false;
+  const referenced = new Set(t.head.batches);
+  for (const b of g.batches) {
+    if (!referenced.has(b)) return false;
+  }
+  return true;
+}
+
+export async function handOver(from: FolderPlace, to: Place, ws: string, origin: string, opts?: { mine?: Held; onUploaded?: () => void }): Promise<boolean> {
   let mine: Held;
   if (opts?.mine !== undefined) {
     mine = opts.mine;
@@ -1205,8 +1223,9 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
   }
   for (const g of mine.gens) {
     if (g.head === null) {
-      // Unfinished generation with on-disk batches but no published head.json: never approve source deletion.
-      if (g.batches.length > 0) return false;
+      // Unfinished generation with on-disk batches but no published head.json: only safe to drop if `to` already
+      // holds a whole published head for this exact generation covering every orphan batch.
+      if (!unfinishedGenCovered(g, theirs)) return false;
       continue;
     }
     const t = theirs.gens.find((x) => x.gen === g.gen);
@@ -1269,13 +1288,14 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
       wireHead = hasTf ? { ...rest, transcriptFiles: tf } : rest;
     }
     try {
-      await to.put(ws, origin, g.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead, null, 1)), wireHead);
+      await to.put(ws, origin, g.gen, "head", "head.json", Buffer.from(JSON.stringify(wireHead)), wireHead);
       uploaded = true;
     } catch (e) {
       if (e instanceof Error && e.message.includes("head conflict:")) return false;
       throw e;
     }
   }
+  if (uploaded) opts?.onUploaded?.();
   const after = uploaded ? await to.held(ws, origin) : theirs;
   return holdsAllLogical(mine, after, { readMine, readTheirs, ...(uploaded ? {} : { theirsFiles: files }) });
 }
@@ -1287,7 +1307,7 @@ export function holdsAll(mine: Held, theirs: Held): boolean {
     if (mine.files.some((f) => !files.has(f))) return false;
   }
   return mine.gens.every((g) => {
-    if (g.head === null) return g.batches.length === 0;
+    if (g.head === null) return unfinishedGenCovered(g, theirs);
     const t = theirs.gens.find((x) => x.gen === g.gen);
     if (t?.head == null) return false;
     if (!hasAllBatches(t.batches, g.head.batches) || !hasAllBatches(t.batches, t.head.batches)) return false;
@@ -1319,7 +1339,7 @@ export async function holdsAllLogical(
   const mineManifestMeta = new Set<string>();
   for (const g of mine.gens) {
     if (g.head === null) {
-      if (g.batches.length > 0) return false;
+      if (!unfinishedGenCovered(g, theirs)) return false;
       continue;
     }
     const t = theirs.gens.find((x) => x.gen === g.gen);

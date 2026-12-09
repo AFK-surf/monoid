@@ -687,3 +687,72 @@ test "parity(hub-transport): oversized hub reply emits explicit size error inste
   }
   hp_must(iroh_retry && hp_reply_pop(rq).is_none(), "A retried sync.manifest over direct iroh on oversized hub reply")
 }
+
+test "parity(hub-transport): outbound replica.* is strictly iroh-only while inbound Hub still admits legacy replica.hello and replica.drop" {
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZY"
+  let id_a = hss_hex_id(33)
+  let id_b = hss_hex_id(34)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let fs_a = MemFs::{ files: Map::new() }
+  let fs_b = MemFs::{ files: Map::new() }
+  // fallback=false on A: outbound replica.hello/replica.drop MUST still go via iroh and never touch Hub outbox.
+  let a = hp_make_plane(id_a, ws, peers_json, fs_a, "/hub-rep-a", "resident", false, true)
+  let b = hp_make_plane(id_b, ws, peers_json, fs_b, "/hub-rep-b", "resident", false, true)
+  a.net.endpoint = 1L
+  let b_hello_srv = hp_add_sink(b, "replica.hello")
+  let b_drop_srv = hp_add_sink(b, "replica.drop")
+
+  let hello_req = base_codec::json_obj([("method", base_codec::json_str("replica.hello")), ("workspace", base_codec::json_str(ws)), ("acceptCopies", base_codec::json_bool(true))])
+  let drop_req = base_codec::json_obj([("method", base_codec::json_str("replica.drop")), ("workspace", base_codec::json_str(ws)), ("origin", base_codec::json_str(id_a)), ("gen", base_codec::json_str("1-11111111"))])
+  let put_req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("workspace", base_codec::json_str(ws)), ("origin", base_codec::json_str(id_a)), ("kind", base_codec::json_str("head"))])
+
+  // 1) Outbound from new Pion A: both replica.hello and replica.drop bypass Hub (even with fallback=false).
+  let rq = ReplyQueue::new(4)
+  a.ask(Some(ws), id_b, hello_req, None, None, Reply::{ queue: rq, token: 91L, wake: 0L }, 100L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "outbound replica.hello never uses Hub")
+  let mut saw_hello_iroh = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "replica.hello" { saw_hello_iroh = true }
+  }
+  hp_must(saw_hello_iroh, "outbound replica.hello queued on direct iroh")
+  a.net.active.clear()
+  a.ask(Some(ws), id_b, drop_req, None, None, Reply::{ queue: rq, token: 92L, wake: 0L }, 101L, 100L)
+  hp_must(hp_drain_outbox(a).length() == 0, "outbound replica.drop never uses Hub")
+  let mut saw_drop_iroh = false
+  for k in a.net.active.keys() {
+    let ex = a.net.active[k]
+    if ex.peer == id_b && ex.method == "replica.drop" { saw_drop_iroh = true }
+  }
+  hp_must(saw_drop_iroh, "outbound replica.drop queued on direct iroh")
+
+  // 2) Inbound to new Pion B from a legacy sender over Hub: replica.hello and replica.drop are admitted & dispatched!
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("legacy-h1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", hello_req),
+  ]), 105L, 100L)
+  let got_h = match b_hello_srv.try_take() { Some(r) => r; None => panic("B must admit legacy Hub replica.hello") }
+  hp_must(b.hub_peer_answer(got_h.token, Ok(PeerAnswer::of(base_codec::json_obj([("acceptCopies", base_codec::json_bool(true))]), None)), 100L), "B answered legacy replica.hello")
+  let h_frames = hp_drain_outbox(b)
+  hp_must(h_frames.length() == 1 && hub_text(h_frames[0], "error") == "", "legacy replica.hello replied ok over Hub")
+
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("legacy-d1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", drop_req),
+  ]), 106L, 100L)
+  let got_d = match b_drop_srv.try_take() { Some(r) => r; None => panic("B must admit legacy Hub replica.drop") }
+  hp_must(b.hub_peer_answer(got_d.token, Ok(PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)), 100L), "B answered legacy replica.drop")
+  let d_frames = hp_drain_outbox(b)
+  hp_must(d_frames.length() == 1 && hub_text(d_frames[0], "error") == "", "legacy replica.drop replied ok over Hub")
+
+  // 3) Inbound byte-bearing replica.put over Hub is still rejected!
+  b.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("ask.in")), ("id", base_codec::json_str("legacy-p1")),
+    ("workspace", base_codec::json_str(ws)), ("from", base_codec::json_str(id_a)),
+    ("request", put_req),
+  ]), 107L, 100L)
+  let p_frames = hp_drain_outbox(b)
+  hp_must(p_frames.length() == 1 && hub_text(p_frames[0], "error") == "peer not admitted on this Hub", "inbound Hub still rejects replica.put")
+}

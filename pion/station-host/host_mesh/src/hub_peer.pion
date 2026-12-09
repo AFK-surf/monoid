@@ -514,7 +514,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
   (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
-  if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_iroh_only(from, request, false)) {
+  if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_inbound_iroh_only(from, request)) {
     self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
     return
   }

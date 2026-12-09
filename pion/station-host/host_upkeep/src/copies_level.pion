@@ -79,11 +79,132 @@ fn strs_json(xs : Array[String]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
+let REPLICA_COMPRESS_MIN_BYTES : Int = 1024
+let REPLICA_ZSTD_PIECE : Int = 65536
+
+fn replica_zstd_compress_if_worth(raw : Bytes) -> (Bytes, Bool) {
+  if raw.length() < REPLICA_COMPRESS_MIN_BYTES { return (raw, false) }
+  match zstd_enc_open() {
+    Ok(enc) => match zstd_enc_push(enc, raw, true) {
+      Ok(comp) => {
+        zstd_close(enc)
+        if comp.length() < raw.length() { (comp, true) } else { (raw, false) }
+      }
+      Err(_) => { zstd_close(enc); (raw, false) }
+    }
+    Err(_) => (raw, false)
+  }
+}
+
+let REPLICA_ZSTD_WINDOW_LOG_MAX : Int = 22
+let REPLICA_ZSTD_WINDOW_MAX : Int64 = 4194304L
+
+fn check_zstd_window_header(comp : Bytes) -> Result[Unit, String] {
+  // RFC 8878 §3.1.1.1: validate single zstd frame magic and enforce window <= 2^22 (4 MiB) before decoding.
+  if comp.length() < 5 { return Err("zstd frame header too short") }
+  if comp[0].to_int() != 0x28 || comp[1].to_int() != 0xB5 || comp[2].to_int() != 0x2F || comp[3].to_int() != 0xFD {
+    return Err("invalid zstd frame magic")
+  }
+  let fhd = comp[4].to_int()
+  let dict_flag = fhd & 3
+  if dict_flag != 0 { return Err("zstd dictionary frames are not supported") }
+  let single_segment = (fhd >> 5) & 1
+  if single_segment == 0 {
+    if comp.length() < 6 { return Err("zstd frame missing window descriptor") }
+    let wd = comp[5].to_int()
+    let exp = wd >> 3
+    let mant = wd & 7
+    let wlog = 10 + exp
+    if wlog > REPLICA_ZSTD_WINDOW_LOG_MAX || (wlog == REPLICA_ZSTD_WINDOW_LOG_MAX && mant > 0) {
+      return Err("zstd window exceeds max allowed size (4 MiB)")
+    }
+    return Ok(())
+  }
+  let fcs_flag = (fhd >> 6) & 3
+  if fcs_flag == 2 {
+    if comp.length() < 9 { return Err("zstd frame missing 4-byte content size") }
+    let fcs = comp[5].to_int().to_int64() | (comp[6].to_int().to_int64() << 8) | (comp[7].to_int().to_int64() << 16) | (comp[8].to_int().to_int64() << 24)
+    if fcs > REPLICA_ZSTD_WINDOW_MAX { return Err("zstd single-segment window exceeds max allowed size (4 MiB)") }
+  } else if fcs_flag == 3 {
+    if comp.length() < 13 { return Err("zstd frame missing 8-byte content size") }
+    let hi = comp[9].to_int().to_int64() | (comp[10].to_int().to_int64() << 8) | (comp[11].to_int().to_int64() << 16) | (comp[12].to_int().to_int64() << 24)
+    let lo = comp[5].to_int().to_int64() | (comp[6].to_int().to_int64() << 8) | (comp[7].to_int().to_int64() << 16) | (comp[8].to_int().to_int64() << 24)
+    if hi != 0L || lo > REPLICA_ZSTD_WINDOW_MAX { return Err("zstd single-segment window exceeds max allowed size (4 MiB)") }
+  }
+  Ok(())
+}
+
+fn replica_zstd_decompress_bounded(comp : Bytes, most : Int) -> Result[Bytes, String] {
+  if comp.length() > most { return Err("replica payload exceeds max compressed size") }
+  check_zstd_window_header(comp)?
+  let dec = zstd_dec_open()?
+  let parts : Array[Bytes] = []
+  let mut total = 0
+  let mut off = 0
+  let mut whole = false
+  let mut err = ""
+  while off < comp.length() {
+    let rem_in = comp.length() - off
+    let step = if rem_in > REPLICA_ZSTD_PIECE { REPLICA_ZSTD_PIECE } else { rem_in }
+    let remaining = most - total
+    match zstd_dec_push(dec, slice_bytes(comp, off, step), remaining + 1) {
+      Ok((plain, done)) => {
+        if plain.length() > remaining {
+          err = "replica payload exceeds max decompressed size"
+          break
+        }
+        if plain.length() > 0 {
+          parts.push(plain)
+          total += plain.length()
+        }
+        off += step
+        whole = done
+        if done && off < comp.length() {
+          err = "trailing bytes after zstd frame"
+          break
+        }
+      }
+      Err(e) => { err = e; break }
+    }
+  }
+  zstd_close(dec)
+  if err != "" { return Err(err) }
+  if !whole || off != comp.length() { return Err("truncated zstd replica payload") }
+  Ok(bytes_concat(parts, total))
+}
+
+fn is_encoding_fallback_error(f : Failed) -> Bool {
+  if f.unreached { return false }
+  if f.why == DISK_LOW_REFUSAL || f.why == "not accepting copies" { return false }
+  f.why.contains("unsupported replica encoding") ||
+  f.why.contains("not a head of this copy") ||
+  f.why.contains("not valid JSON") ||
+  f.why.contains("Unexpected token")
+}
+
 // What the place holds of `origin`'s copy (peers.ts `PeerPlace.held`): only heads of that copy and generation.
-fn place_held_with(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], ws : String, origin : String) -> Result[station_replica::Held, Failed] {
-  let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true))]), None)?
-  let bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
-  if bytes.length() > PLACE_MOST { return Err(Failed::{why:"too large",unreached:false}) }
+fn place_held_with(
+  ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  ws : String,
+  origin : String,
+  on_zstd~ : (Bool) -> Unit = fn(_) { () },
+) -> Result[station_replica::Held, Failed] {
+  let got = ask(req("replica.held", ws, origin, [("whole",base_codec::json_bool(true)),("acceptEncoding",base_codec::json_str("zstd"))]), None)?
+  let raw_bytes = match got.bytes() { Some(b) => b; None => return Ok(station_replica::nothing_held()) }
+  let enc = jstr(got.json(), "encoding")
+  let advertised_zstd = station_common::str_array_contains(json_strings(jget(got.json(), "encodings")), "zstd")
+  let bytes = if enc == "" {
+    if raw_bytes.length() > PLACE_MOST { return Err(Failed::{why:"too large",unreached:false}) }
+    on_zstd(advertised_zstd)
+    raw_bytes
+  } else if enc == "zstd" {
+    match replica_zstd_decompress_bounded(raw_bytes, PLACE_MOST) {
+      Ok(plain) => { on_zstd(true); plain }
+      Err(e) => return Err(Failed::{why:"invalid compressed holdings: " + e,unreached:false})
+    }
+  } else {
+    return Err(Failed::{why:"unsupported replica encoding: " + enc,unreached:false})
+  }
   let held = match base_codec::json_parse(bytes.to_string()) { Ok(j) => j; Err(_) => return Err(Failed::{why:"unreadable holdings",unreached:false}) }
   let gens : Array[station_replica::Holding] = []
   match jget(held, "gens") {
@@ -232,8 +353,25 @@ fn wire_head(own : station_replica::Head, tf : Option[Map[String,Int64]], partia
   }
 }
 
-fn put_head_with(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], ws : String, h : station_replica::Head) -> Result[Unit, Failed] {
-  let _ = ask(req("replica.put", ws, h.origin, [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str("head")),("name",base_codec::json_str("head.json"))]), Some(station_replica::head_to_bytes(h)))?
+fn put_head_with(
+  ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
+  ws : String,
+  h : station_replica::Head,
+  peer_zstd~ : Bool = false,
+  on_zstd~ : (Bool) -> Unit = fn(_) { () },
+) -> Result[Unit, Failed] {
+  let raw = station_replica::head_to_bytes(h)
+  if peer_zstd {
+    let (body, compressed) = replica_zstd_compress_if_worth(raw)
+    if compressed {
+      match ask(req("replica.put", ws, h.origin, [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str("head")),("name",base_codec::json_str("head.json")),("encoding",base_codec::json_str("zstd"))]), Some(body)) {
+        Ok(_) => return Ok(())
+        Err(f) if is_encoding_fallback_error(f) => on_zstd(false)
+        Err(f) => return Err(f)
+      }
+    }
+  }
+  let _ = ask(req("replica.put", ws, h.origin, [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str("head")),("name",base_codec::json_str("head.json"))]), Some(raw))?
   Ok(())
 }
 
@@ -259,13 +397,17 @@ fn level_place_with(
   ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   load_transcripts : (station_replica::Head) -> Result[Option[Map[String,Int64]], String],
   drop_page_size : Int = station_replica::drop_files_page,
+  peer_zstd~ : Bool = false,
+  on_zstd~ : (Bool) -> Unit = fn(_) { () },
 ) -> Result[Levelled, Failed] {
   let origin = own.origin
+  let mut use_zstd = peer_zstd
+  let set_zstd = fn(z : Bool) -> Unit { use_zstd = z; on_zstd(z) }
   let mut initial : Option[station_replica::Head] = None
   let k = match known {
     Some(k) if k.gen == own.gen => k
     _ => {
-      let held = place_held_with(ask, ws, origin)?
+      let held = place_held_with(ask, ws, origin, on_zstd=set_zstd)?
       if behind(own, held) { return Ok(Behind) }
       let (k, h) = known_from(own, held, fn(m : String) -> Result[(Map[String,Int64], Array[String]), String] { place_manifest_with(ask, ws, origin, m) })
       initial = h
@@ -339,7 +481,7 @@ fn level_place_with(
   for h in lacking_chat { send(h, all_tf.contains(h))? }
   // (the chats as far as they go now, before the transcripts still to send: a head naming only those held, partial)
   if sendable_tr > 0 && k.to != own.to {
-    put_head_with(ask, ws, wire_head(own, tf, Some(k.files)))?
+    put_head_with(ask, ws, wire_head(own, tf, Some(k.files)), peer_zstd=use_zstd, on_zstd=set_zstd)?
     k.to = own.to
     k.made = -1L
     k.kept = Map::new()
@@ -385,7 +527,7 @@ fn level_place_with(
     _ => ()
   }
   if !preserve && (k.to != own.to || k.made != own.made || self_unverified) {
-    put_head_with(ask, ws, wire_head(own, tf, None))?
+    put_head_with(ask, ws, wire_head(own, tf, None), peer_zstd=use_zstd, on_zstd=set_zstd)?
     k.to = own.to
     k.made = own.made
     k.kept = Map::new()
