@@ -866,6 +866,33 @@ type Mem = {
   preRegOld: Set<string>;
   /// Immutable snapshots created by `vault.setupPreview` and consumed by `vault.setup` (bounded, 10-min TTL).
   setupSnapshots: Map<string, SetupSnapshot>;
+  /// Per-workspace memo for `askAnswers`, verified by live object references on every call (fail-open).
+  askMemo: Map<string, AskWsMemo>;
+};
+type AskWsMemo = {
+  lock: Checked | CoreError;
+  hRaw: unknown;
+  h: Held;
+  known: string;
+  unread: boolean;
+  signer: string | null;
+  memBox: string | null | undefined;
+  keptBox: unknown;
+  self: { device: string; sub: string } | null;
+  untrusted: boolean;
+  mineLoaded: boolean;
+  mineCert: BoxCert | undefined;
+  setUp: boolean | undefined;
+  activeVaults: Vault[] | undefined;
+  saveTargetsLoaded: boolean;
+  saveTargets: readonly { id: string; name: string; workspace?: boolean }[] | undefined;
+  answers: Map<string, { itemsRaw: unknown; answer: AskAnswer }>;
+  browseMemo?: {
+    ownerSub: string | null;
+    myBox: string | null | undefined;
+    others: { ws: string; owner: string; unread: boolean; lock: Checked | CoreError | null; hRaw: unknown; wsName: string; itemsRaws: unknown[] }[];
+    answer: AskAnswer;
+  };
 };
 type SetupSnapshotEntry = {
   record: PreRegDeviceKey;
@@ -889,7 +916,7 @@ const SETUP_SNAPSHOT_MAX = 16;
 const mems = new WeakMap<Inner, Mem>();
 const mem = (inner: Inner): Mem => {
   let m = mems.get(inner);
-  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSentLocks: new Map(), preRegOld: new Set(), setupSnapshots: new Map() }));
+  if (!m) mems.set(inner, (m = { keys: new Map(), checked: new Map(), box: undefined, giving: new Map(), refused: new Map(), certLocks: new Map(), askGen: new Map(), askFallback: new Set(), out: new Map(), boxInit: Semaphore.makeUnsafe(1), autoBoxing: new Set(), cameRead: new Set(), browseRead: new Set(), settledRequests: new Set(), dismissCursors: new Map(), cancelledCursors: new Map(), preRegging: new Set(), preRegBlocked: new Set(), preRegInFlight: new Map(), preRegGen: new Map(), preRegLastAt: new Map(), setupTurns: new Map(), recoveryStateLocks: new Map(), recoveryStateGen: new Map(), lastSignedBoxAt: new Map(), boxAtLocks: new Map(), preRegSentLocks: new Map(), preRegOld: new Set(), setupSnapshots: new Map(), askMemo: new Map() }));
   return m;
 };
 const setupTurn = (inner: Inner, sub: string): ReturnType<typeof Semaphore.makeUnsafe> => {
@@ -1100,7 +1127,17 @@ function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: 
 /// The same object while the lock pinned, teammates' chains and member roles do not move. Their lock begun nowhere
 /// yet (`none`): one naming none of their devices, so a secret to keep is shown and 开启 begins it (`Vaults.setup`);
 /// this device outside it or replaced: an error, the page offering to be approved there.
-const personalLocks = new WeakMap<Inner, Map<string, { at: string; lock: Checked | CoreError }>>();
+type PersonalLockKept = {
+  at: string;
+  lock: Checked | CoreError;
+  sub: string;
+  standing: string;
+  entries: readonly Entry[];
+  vaultRec: unknown;
+  wsView: J;
+  mySigner: string | null;
+};
+const personalLocks = new WeakMap<Inner, Map<string, PersonalLockKept>>();
 
 /// Whether the lock a workspace's vault goes by is not read from the device yet at start: the person's own, where it is
 /// not in safe mode (`PersonalLock.loaded`). Till then that lock names none of their devices, and what is shown would say
@@ -1139,6 +1176,23 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
   const standing = personal.standing(sub);
   if (standing === "outside" || standing === "replaced") return new CoreError("vault_personal_outside", t("core-misc.vault.notTrusted"));
   const entries = personal.pinnedOf(sub);
+  const vaultRec = inner.data.record("vault", ws);
+  const wsView = view(inner, ws);
+  const mySigner = signerShown(inner);
+  let of = personalLocks.get(inner);
+  if (of === undefined) personalLocks.set(inner, (of = new Map()));
+  const had = of.get(ws);
+  if (
+    had !== undefined
+    && had.sub === sub
+    && had.standing === standing
+    && had.entries === entries
+    && had.vaultRec === vaultRec
+    && had.wsView === wsView
+    && had.mySigner === mySigner
+  ) {
+    return had.lock;
+  }
   const last = entries[entries.length - 1];
   const { memberChains, memberRoles } = personalExtras(inner, ws, sub);
   const chainSig = Object.keys(memberChains).sort().map((k) => {
@@ -1154,15 +1208,19 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
     }
     return `${k}:${ch.length}:${h}`;
   }).join(",");
-  const mySigner = signerShown(inner);
   const roleSig = Object.keys(memberRoles).sort().map((k) => `${k}:${memberRoles[k]!}`).join(",");
   const at = `${standing}/${sub}/${entries.length}/${last === undefined ? "" : entryHash(last)}|${chainSig}|${roleSig}|${mySigner ?? ""}`;
-  let of = personalLocks.get(inner);
-  if (of === undefined) personalLocks.set(inner, (of = new Map()));
-  const had = of.get(ws);
-  if (had?.at === at) return had.lock;
+  if (had?.at === at) {
+    had.sub = sub;
+    had.standing = standing;
+    had.entries = entries;
+    had.vaultRec = vaultRec;
+    had.wsView = wsView;
+    had.mySigner = mySigner;
+    return had.lock;
+  }
   const lock = personalChecked(ws, sub, entries, memberChains, memberRoles, mySigner);
-  of.set(ws, { at, lock });
+  of.set(ws, { at, lock, sub, standing, entries, vaultRec, wsView, mySigner });
   return lock;
 }
 
@@ -3722,89 +3780,186 @@ function vaultNoKey(
   return personalVaults.length > 0 && !personalVaults.some(keyed);
 }
 
+const ASK_ANSWER_ELSEWHERE: AskAnswer = Object.freeze({ answer: "elsewhere" });
+const ASK_ANSWER_NOKEY_BROWSE: AskAnswer = Object.freeze({ answer: "noKey", browseWorkspaces: 0, browseItems: 0 });
+const ASK_ANSWERS_MOST = 256;
+
 export function askAnswers(inner: Inner, ws: string, asks: { request: string; save: boolean; browse?: boolean; crossWs?: string }[]): AskAnswer[] {
   const lock = lockOf(inner, ws);
   const plain = plainMode(inner, ws);
-  if (!able(inner) && !plain) return asks.map(() => ({ answer: "elsewhere" }));
-  const h = held(inner, ws);
-  const lastsOf = (r: Request | undefined): Scope =>
-    r === undefined
-      ? "chat"
-      : r.vault === PLAIN
-        ? (h.plain[r.item]?.listing?.lasts ?? h.plainLasts?.lasts ?? "chat")
-        : (items(inner, ws, r.vault)[r.item]?.listing?.lasts ?? h.vaults[r.vault]?.lasts ?? "chat");
+  if (!able(inner) && !plain) return asks.map(() => ASK_ANSWER_ELSEWHERE);
+  const hRaw = inner.data.record("vault", ws);
   // (the lock not read from the device yet: answered as keyed here, its press waiting for it, `lockUnread`; one about
   // another workspace's secrets by that one's. Likewise one the cloud said is begun that no station was read for yet,
   // `unverified`: its press reads them, `lockRead`, never 开启 asked of a lock that may be begun elsewhere)
   const known = personalKnown(inner, ws);
   const unread = lockUnread(inner, ws) || known === "unverified";
-  const self = lock instanceof CoreError ? null : me(lock, signerShown(inner));
+  const signer = signerShown(inner);
+  const m = mem(inner);
+  const memBox = m.box;
+  const keptBox = memBox !== undefined ? undefined : inner.data.record(KEYS_SHOWN, "box");
+  let wsMemo = m.askMemo.get(ws);
+  if (
+    wsMemo === undefined
+    || wsMemo.lock !== lock
+    || wsMemo.hRaw !== hRaw
+    || wsMemo.known !== known
+    || wsMemo.unread !== unread
+    || wsMemo.signer !== signer
+    || wsMemo.memBox !== memBox
+    || wsMemo.keptBox !== keptBox
+  ) {
+    const h: Held = isObject(hRaw) ? { ...EMPTY, ...(hRaw as Partial<Held>) } : EMPTY;
+    const self = lock instanceof CoreError ? null : me(lock, signer);
+    wsMemo = {
+      lock,
+      hRaw,
+      h,
+      known,
+      unread,
+      signer,
+      memBox,
+      keptBox,
+      self,
+      untrusted: lock instanceof CoreError || (self === null && known === "known"),
+      mineLoaded: false,
+      mineCert: undefined,
+      setUp: undefined,
+      activeVaults: undefined,
+      saveTargetsLoaded: false,
+      saveTargets: undefined,
+      answers: new Map(),
+      browseMemo: undefined,
+    };
+    m.askMemo.set(ws, wsMemo);
+  }
+  const h = wsMemo.h;
+  const self = wsMemo.self;
+  const untrusted = wsMemo.untrusted;
+  const boxForMine = (mine: BoxCert | undefined): string | null | undefined => {
+    if (memBox !== undefined) return memBox;
+    return keptBox === null || typeof keptBox === "string" ? keptBox : mine?.box;
+  };
   // (this device's box certificate the lock vouches for, its key the one kept here: as the `vaults` topic's setUp)
-  let mineLoaded = false;
-  let mineCert: BoxCert | undefined;
   const mineOf = (): BoxCert | undefined => {
-    if (mineLoaded) return mineCert;
-    mineLoaded = true;
+    if (wsMemo!.mineLoaded) return wsMemo!.mineCert;
+    wsMemo!.mineLoaded = true;
     if (lock instanceof CoreError || self === null) return undefined;
-    return (mineCert = boxFor(h, lock, self.device, self.sub));
+    return (wsMemo!.mineCert = boxFor(h, lock, self.device, self.sub));
   };
-  let setUp: boolean | undefined;
   const isSetUp = (): boolean => {
-    if (setUp !== undefined) return setUp;
+    if (wsMemo!.setUp !== undefined) return wsMemo!.setUp;
     const mine = mineOf();
-    return (setUp = mine !== undefined && mine.box === boxShown(inner, mine));
+    return (wsMemo!.setUp = mine !== undefined && mine.box === boxForMine(mine));
   };
-  let activeVaults: Vault[] | undefined;
   const activeMemberVaults = (): Vault[] => {
-    if (activeVaults !== undefined) return activeVaults;
-    if (lock instanceof CoreError || self === null) return (activeVaults = []);
-    return (activeVaults = Object.values(h.vaults).filter((v) => !v.deleted && trusted(lock, v) && v.members.includes(self.sub)));
+    if (wsMemo!.activeVaults !== undefined) return wsMemo!.activeVaults;
+    if (lock instanceof CoreError || self === null) return (wsMemo!.activeVaults = []);
+    return (wsMemo!.activeVaults = Object.values(h.vaults).filter((v) => !v.deleted && trusted(lock, v) && v.members.includes(self.sub)));
   };
-  let saveTargetsCache: { id: string; name: string; workspace?: boolean }[] | null | undefined;
   const keyedTargets = (): { id: string; name: string; workspace?: boolean }[] | undefined => {
-    if (saveTargetsCache !== undefined) return saveTargetsCache ?? undefined;
-    if (plain || lock instanceof CoreError || self === null) return (saveTargetsCache = null), undefined;
+    if (wsMemo!.saveTargetsLoaded) return wsMemo!.saveTargets as { id: string; name: string; workspace?: boolean }[] | undefined;
+    wsMemo!.saveTargetsLoaded = true;
+    if (plain || lock instanceof CoreError || self === null) return (wsMemo!.saveTargets = undefined);
     const mine = mineOf();
-    if (mine === undefined || mine.box !== boxShown(inner, mine)) return (saveTargetsCache = null), undefined;
+    if (mine === undefined || mine.box !== boxForMine(mine)) return (wsMemo!.saveTargets = undefined);
     const keyed = activeMemberVaults().filter((v) => v.keys.some((k) => k.cert.device === self.device && k.cert.box === mine.box));
-    if (keyed.length <= 1) return (saveTargetsCache = null), undefined;
+    if (keyed.length <= 1) return (wsMemo!.saveTargets = undefined);
     const cmp = (a: Vault, b: Vault) => (a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : 1);
     const personal = keyed.filter((v) => v.scope !== "workspace").sort(cmp);
     const workspace = keyed.filter((v) => v.scope === "workspace").sort(cmp);
-    saveTargetsCache = [...personal, ...workspace].map((v) => ({ id: v.id, name: v.name, ...(v.scope === "workspace" ? { workspace: true } : {}) }));
-    return saveTargetsCache;
+    const targets = [...personal, ...workspace].map((v) => Object.freeze({ id: v.id, name: v.name, ...(v.scope === "workspace" ? { workspace: true } : {}) }));
+    return (wsMemo!.saveTargets = Object.freeze(targets)) as { id: string; name: string; workspace?: boolean }[];
   };
-  let browseCache: BrowseCandidates | undefined;
-  const candidatesOf = (): BrowseCandidates => (browseCache ??= browseCandidates(inner, ws));
-  const untrusted = lock instanceof CoreError || (self === null && known === "known");
+  const browseAnswerOf = (): AskAnswer => {
+    if (!able(inner)) return ASK_ANSWER_ELSEWHERE;
+    if (!unread && untrusted) return ASK_ANSWER_NOKEY_BROWSE;
+    const ownerSub = inner.workspaces?.owner(ws) ?? null;
+    const myBox = m.box;
+    const prev = wsMemo!.browseMemo;
+    if (prev !== undefined && prev.ownerSub === ownerSub && prev.myBox === myBox && inner.workspaces !== undefined) {
+      const owned: [string, string][] = [];
+      for (const pair of inner.workspaces.owned()) if (pair[0] !== ws) owned.push(pair);
+      let same = owned.length === prev.others.length;
+      if (same) {
+        for (let i = 0; i < owned.length; i++) {
+          const [otherWs, otherOwner] = owned[i]!;
+          const p = prev.others[i]!;
+          if (otherWs !== p.ws || otherOwner !== p.owner) { same = false; break; }
+          if (inner.scheduler && !m.browseRead.has(otherWs)) { same = false; break; }
+          const hARaw = inner.data.record("vault", otherWs);
+          const otherUnread = lockUnread(inner, otherWs);
+          if (hARaw !== p.hRaw || otherUnread !== p.unread) { same = false; break; }
+          if (!otherUnread) {
+            const lockA = lockOf(inner, otherWs);
+            if (lockA !== p.lock || workspaceName(inner, otherWs) !== p.wsName) { same = false; break; }
+            if (p.itemsRaws.length > 0 && isObject(hARaw) && isObject((hARaw as Partial<Held>).vaults)) {
+              let k = 0;
+              for (const v of Object.values((hARaw as Partial<Held>).vaults!)) {
+                if (v.deleted || v.scope === "workspace" || v.owner !== otherOwner) continue;
+                if (k >= p.itemsRaws.length || inner.data.record("vaultItems", `${otherWs}/${v.id}`) !== p.itemsRaws[k++]) { same = false; break; }
+              }
+              if (!same || k !== p.itemsRaws.length) { same = false; break; }
+            }
+          }
+        }
+      }
+      if (same) return prev.answer;
+    }
+    const cands = browseCandidates(inner, ws);
+    const browseWorkspaces = cands.workspaces.length;
+    const browseItems = cands.workspaces.reduce((n, w) => n + w.items.length, 0);
+    let ans: AskAnswer;
+    if (browseItems === 0) {
+      // (some not read yet: none said to be had or not)
+      if (cands.unreadWorkspaces > 0) ans = Object.freeze({ answer: "approve", browseWorkspaces: 0, browseItems: 0 });
+      else ans = Object.freeze(cands.unkeyedWorkspaces > 0
+        ? { answer: "noKey", browseWorkspaces: 0, browseItems: 0 }
+        : { answer: "empty", browseWorkspaces: 0, browseItems: 0 });
+    } else {
+      ans = Object.freeze({ answer: "approve", browseWorkspaces, browseItems });
+    }
+    if (inner.workspaces !== undefined) {
+      const others: NonNullable<AskWsMemo["browseMemo"]>["others"] = [];
+      for (const [otherWs, otherOwner] of inner.workspaces.owned()) {
+        if (otherWs === ws) continue;
+        const hARaw = inner.data.record("vault", otherWs);
+        const otherUnread = lockUnread(inner, otherWs);
+        if (otherUnread) {
+          others.push({ ws: otherWs, owner: otherOwner, unread: true, lock: null, hRaw: hARaw, wsName: "", itemsRaws: [] });
+        } else {
+          const lockA = lockOf(inner, otherWs);
+          const itemsRaws: unknown[] = [];
+          if (isObject(hARaw) && isObject((hARaw as Partial<Held>).vaults)) {
+            for (const v of Object.values((hARaw as Partial<Held>).vaults!)) {
+              if (v.deleted || v.scope === "workspace" || v.owner !== otherOwner) continue;
+              itemsRaws.push(inner.data.record("vaultItems", `${otherWs}/${v.id}`));
+            }
+          }
+          others.push({ ws: otherWs, owner: otherOwner, unread: false, lock: lockA, hRaw: hARaw, wsName: workspaceName(inner, otherWs), itemsRaws });
+        }
+      }
+      wsMemo!.browseMemo = { ownerSub, myBox, others, answer: ans };
+    }
+    return ans;
+  };
+  let batchBrowse: AskAnswer | undefined;
   return asks.map(({ request, save, browse, crossWs }): AskAnswer => {
     const r = h.requests[request];
     if (browse || r?.browse !== undefined) {
-      if (!able(inner)) return { answer: "elsewhere" };
-      if (!unread && untrusted) return { answer: "noKey", browseWorkspaces: 0, browseItems: 0 };
-      const cands = candidatesOf();
-      const browseWorkspaces = cands.workspaces.length;
-      const browseItems = cands.workspaces.reduce((n, w) => n + w.items.length, 0);
-      if (browseItems === 0) {
-        // (some not read yet: none said to be had or not)
-        if (cands.unreadWorkspaces > 0) return { answer: "approve", browseWorkspaces: 0, browseItems: 0 };
-        return cands.unkeyedWorkspaces > 0
-          ? { answer: "noKey", browseWorkspaces: 0, browseItems: 0 }
-          : { answer: "empty", browseWorkspaces: 0, browseItems: 0 };
-      }
-      return { answer: "approve", browseWorkspaces, browseItems };
+      return (batchBrowse ??= browseAnswerOf());
     }
     const sourceWs = r?.cross?.workspace ?? crossWs;
     if (sourceWs !== undefined) {
-      if (!able(inner)) return { answer: "elsewhere" };
+      if (!able(inner)) return ASK_ANSWER_ELSEWHERE;
       const lastsA = (): Scope => (r === undefined ? "chat" : (items(inner, sourceWs, r.vault)[r.item]?.listing?.lasts ?? held(inner, sourceWs).vaults[r.vault]?.lasts ?? "chat"));
-      if (lockUnread(inner, sourceWs)) return { answer: "approve", lasts: lastsA() };
-      if (!unread && untrusted) return { answer: "noKey", lasts: lastsA() };
+      if (lockUnread(inner, sourceWs)) return Object.freeze({ answer: "approve", lasts: lastsA() });
+      if (!unread && untrusted) return Object.freeze({ answer: "noKey", lasts: lastsA() });
       const otherOwner = inner.workspaces.owner(sourceWs);
       const lockA = lockOf(inner, sourceWs);
-      const selfA = lockA instanceof CoreError ? null : me(lockA, signerShown(inner));
+      const selfA = lockA instanceof CoreError ? null : me(lockA, signer);
       const hA = held(inner, sourceWs);
-      const myBox = lockA instanceof CoreError || selfA === null ? undefined : boxShown(inner, certHere(lockA, hA, selfA.device, selfA.sub));
+      const myBox = lockA instanceof CoreError || selfA === null ? undefined : boxForMine(certHere(lockA, hA, selfA.device, selfA.sub));
       let sourceNoKey = otherOwner === null || lockA instanceof CoreError || selfA === null || selfA.sub !== otherOwner || myBox === null || myBox === undefined;
       if (!sourceNoKey && !(lockA instanceof CoreError) && r !== undefined) {
         const vA = hA.vaults[r.vault];
@@ -3816,40 +3971,62 @@ export function askAnswers(inner: Inner, ws: string, asks: { request: string; sa
           readAs(inner, sourceWs, lockA, vA, selfA) === null ||
           !vA.keys.some((k) => k.cert.device === selfA!.device && k.cert.box === myBox);
       }
-      return { answer: sourceNoKey ? "noKey" : "approve", lasts: lastsA() };
+      return Object.freeze({ answer: sourceNoKey ? "noKey" : "approve", lasts: lastsA() });
     }
+    const needsItems = !save && r !== undefined && r.vault !== PLAIN;
+    const itemsRaw = needsItems ? inner.data.record("vaultItems", `${ws}/${r!.vault}`) : undefined;
+    const cacheKey = `${request}\u0000${save ? "1" : "0"}`;
+    const cached = wsMemo!.answers.get(cacheKey);
+    if (cached !== undefined && cached.itemsRaw === itemsRaw) {
+      return cached.answer;
+    }
+    const lastsOf = (): Scope =>
+      r === undefined
+        ? "chat"
+        : r.vault === PLAIN
+          ? (h.plain[r.item]?.listing?.lasts ?? h.plainLasts?.lasts ?? "chat")
+          : ((isObject(itemsRaw) ? (itemsRaw as Record<string, Item>)[r.item]?.listing?.lasts : undefined) ?? h.vaults[r.vault]?.lasts ?? "chat");
     const savePlain =
       save &&
       r?.describe === undefined &&
       r?.remove === undefined &&
       (plain || r?.vault === PLAIN) &&
       !r?.save?.typed;
-    if (unread) return save ? { answer: "approve", ...(savePlain ? { savePlain: true } : {}) } : { answer: "approve", lasts: lastsOf(r) };
-    if (!plain && r?.vault !== PLAIN && untrusted) {
-      return save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf(r) };
-    }
-    const noKey = (): boolean =>
-      !plain && !(lock instanceof CoreError) && vaultNoKey(lock, h, self, mineOf(), boxShown(inner, mineOf()), r, save, activeMemberVaults);
-    if (save) {
-      if (r?.describe !== undefined || r?.remove !== undefined) {
-        return { answer: noKey() ? "noKey" : !plain && !isSetUp() ? "setUp" : "approve" };
+    let ans: AskAnswer;
+    if (unread) {
+      ans = save ? { answer: "approve", ...(savePlain ? { savePlain: true } : {}) } : { answer: "approve", lasts: lastsOf() };
+    } else if (!plain && r?.vault !== PLAIN && untrusted) {
+      ans = save ? { answer: "noKey" } : { answer: "noKey", lasts: lastsOf() };
+    } else {
+      const noKey = (): boolean =>
+        !plain && !(lock instanceof CoreError) && vaultNoKey(lock, h, self, mineOf(), boxForMine(mineOf()), r, save, activeMemberVaults);
+      if (save) {
+        if (r?.describe !== undefined || r?.remove !== undefined) {
+          ans = { answer: noKey() ? "noKey" : !plain && !isSetUp() ? "setUp" : "approve" };
+        } else {
+          const answer =
+            noKey()
+              ? "noKey"
+              : !plain && !isSetUp()
+                ? "setUp"
+                : notHere(r, self?.device ?? null, boxForMine(mineOf()) ?? null)
+                  ? "notHere"
+                  : "approve";
+          const saveTargets = answer === "approve" ? keyedTargets() : undefined;
+          ans = {
+            answer,
+            ...(saveTargets !== undefined ? { saveTargets } : {}),
+            ...(savePlain ? { savePlain: true } : {}),
+          };
+        }
+      } else {
+        ans = { answer: noKey() ? "noKey" : "approve", lasts: lastsOf() };
       }
-      const answer =
-        noKey()
-          ? "noKey"
-          : !plain && !isSetUp()
-            ? "setUp"
-            : notHere(r, self?.device ?? null, boxShown(inner, mineOf()) ?? null)
-              ? "notHere"
-              : "approve";
-      const saveTargets = answer === "approve" ? keyedTargets() : undefined;
-      return {
-        answer,
-        ...(saveTargets !== undefined ? { saveTargets } : {}),
-        ...(savePlain ? { savePlain: true } : {}),
-      };
     }
-    return { answer: noKey() ? "noKey" : "approve", lasts: lastsOf(r) };
+    const frozenAns = Object.freeze(ans);
+    if (wsMemo!.answers.size >= ASK_ANSWERS_MOST) wsMemo!.answers.delete(wsMemo!.answers.keys().next().value!);
+    wsMemo!.answers.set(cacheKey, { itemsRaw, answer: frozenAns });
+    return frozenAns;
   });
 }
 

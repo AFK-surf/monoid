@@ -387,8 +387,12 @@ export class SessionsThreadsStore {
 
   /// A thread's summary if its station lists it.
   listedThread(station: string, id: number): J {
+    const key = K("lthread", station, id);
+    if (this.#env.cache.has(key)) return this.#env.cache.get(key) ?? undefined;
     const r = this.#env.sql.all("SELECT json, last, read, unread FROM thread WHERE station = ? AND id = ? AND listed = 1", [station, id])[0];
-    return r ? this.#threadRow(station, id, r[0], r[1], r[2], r[3]) : undefined;
+    const row = r ? this.#threadRow(station, id, r[0], r[1], r[2], r[3]) : undefined;
+    this.#env.cache.set(key, row ?? null);
+    return row;
   }
 
   /// The station's chat bound to an agent: the still.fail thread it started.
@@ -452,6 +456,7 @@ export class SessionsThreadsStore {
       [station, id, isListed, c.last, c.read, c.unread, c.sortAt, c.createdAt, c.surface, c.first, c.json],
     );
     this.#env.cache.delete(K("thread", station, id));
+    this.#env.cache.delete(K("lthread", station, id));
     const row = this.#threadRow(station, id, c.json, c.last, c.read, c.unread, false);
     const members = membersOf(view);
     const was = before ? membersOf(before) : [];
@@ -480,6 +485,7 @@ export class SessionsThreadsStore {
     this.#env.run("DELETE FROM thread WHERE station = ? AND id = ?", [station, id]);
     this.#env.run("DELETE FROM thread_member WHERE station = ? AND thread = ?", [station, id]);
     this.#env.cache.delete(K("thread", station, id));
+    this.#env.cache.delete(K("lthread", station, id));
     this.#env.loadedList(station, "threads")?.delete(String(id));
     if (r[0] === 1) this.#env.tell({ topic: "threads", station });
     for (const m of new Set(membersOf(before))) this.#tellSession(station, m);
@@ -551,6 +557,7 @@ export class SessionsThreadsStore {
           const cached = this.#env.cache.get(K("thread", station, id));
           const before = cached ?? (unlistedJson.has(id) ? parse(unlistedJson.get(id)!) : undefined);
           this.#env.run("UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", [station, id]);
+          this.#env.cache.delete(K("lthread", station, id));
           this.#env.loadedList(station, "threads")?.delete(String(id));
           this.#env.tell({ topic: "threads", station });
           this.#env.tell({ topic: "thread", station, thread: id });
@@ -586,6 +593,7 @@ export class SessionsThreadsStore {
 
   #threadChanged(station: string, id: number): void {
     this.#env.cache.delete(K("thread", station, id));
+    this.#env.cache.delete(K("lthread", station, id));
     const row = this.thread(station, id);
     if (!row) return;
     const r = this.#env.sql.all("SELECT listed, sort_at, created_at FROM thread WHERE station = ? AND id = ?", [station, id])[0];

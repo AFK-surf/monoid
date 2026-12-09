@@ -754,14 +754,19 @@ export class AccountDb {
 
   /// How often a station's sidebar rows changed (what a change made here waits on: views/local.ts).
   rowsRev(station: string): number {
+    const key = K("rowsRev", station);
+    if (this.#cache.has(key)) return this.#cache.get(key) as number;
     const v = this.sql.all("SELECT rev FROM list WHERE station = ? AND list = 'chats'", [station])[0]?.[0];
-    return typeof v === "number" ? v : 0;
+    const rev = typeof v === "number" ? v : 0;
+    this.#cache.set(key, rev);
+    return rev;
   }
 
   #markListed(station: string, list: ListKind, confirmed: number | null, changed: boolean): void {
     const known = this.listed(station, list);
     this.#run("INSERT INTO list (station, list, confirmed, rev) VALUES (?, ?, ?, ?) ON CONFLICT (station, list) DO UPDATE SET confirmed = coalesce(excluded.confirmed, confirmed), rev = rev + ?", [station, list, confirmed, changed ? 1 : 0, changed ? 1 : 0]);
     this.#cache.set(K("listed", station, list), true);
+    if (list === "chats" && changed) this.#cache.delete(K("rowsRev", station));
     if (!known) {
       this.#tell({ topic: TOPIC_OF[list], station });
       if (list === "chats") this.#changes.firstChats.add(station);
@@ -770,6 +775,7 @@ export class AccountDb {
 
   #bumpRev(station: string, list: ListKind): void {
     this.#run("INSERT INTO list (station, list, confirmed, rev) VALUES (?, ?, NULL, 1) ON CONFLICT (station, list) DO UPDATE SET rev = rev + 1", [station, list]);
+    if (list === "chats") this.#cache.delete(K("rowsRev", station));
   }
 
   /// A list as a topic shows it: its rows in order, undefined while it was never read. Loaded the first time.
