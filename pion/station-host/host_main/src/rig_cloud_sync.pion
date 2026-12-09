@@ -75,7 +75,8 @@ fn sync_rig_person_chains_if_changed(
 ) -> Option[Option[String]] {
   let cur = read_snapshot()
   if last_seen == Some(cur) { return last_seen }
-  if sync().is_ok() { Some(cur) } else { last_seen }
+  // On failure return `None` (pending retry) so even recovery back to the previous snapshot A forces a reload to clear `rig.held`.
+  if sync().is_ok() { Some(cur) } else { None }
 }
 
 fn run_rig_cloud_sync_watcher(
@@ -115,11 +116,26 @@ fn run_rig_cloud_sync_watcher(
       spawn(s, fn() -> Unit {
         let dev = move dev_auth
         let mut seen_person = initial_person_seen
+        let mut retry_ms = 500L
         let read_p = fn() -> Option[String] { read_optional_snapshot(w, p_path) }
         let do_sync = fn() -> Result[Int, String] { dev.sync_rigs_from_cloud_json(data_auth) }
         seen_person = sync_rig_person_chains_if_changed(read_p, seen_person, do_sync)
-        while !host_runtime::cancelled(stop) && authority_latch.wait() {
-          if host_runtime::cancelled(stop) { break }
+        while !host_runtime::cancelled(stop) {
+          let woke = match seen_person {
+            None => {
+              let _ = authority_latch.wait_timeout(retry_ms)
+              if retry_ms < 5000L {
+                let next = retry_ms * 2L
+                retry_ms = if next > 5000L { 5000L } else { next }
+              }
+              !host_runtime::cancelled(stop)
+            }
+            Some(_) => {
+              retry_ms = 500L
+              authority_latch.wait()
+            }
+          }
+          if !woke || host_runtime::cancelled(stop) { break }
           seen_person = sync_rig_person_chains_if_changed(read_p, seen_person, do_sync)
         }
       })

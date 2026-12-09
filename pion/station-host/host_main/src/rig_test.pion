@@ -198,11 +198,12 @@ test "chain.retire Phase 1 (Astra & Opus R9): rig_cloud_sync authority watcher c
     },
   )
   debug_assert(sync_calls[0] == 1, "startup-race retirement triggers sync")
-  debug_assert(seen == Some(pre_sync), "failed sync keeps previous seen snapshot so next notification retries")
+  debug_assert(seen is None, "failed sync clears seen to None (pending retry) even if file later reverts to pre_sync")
 
-  // 3. Subsequent notification retries the same retired snapshot and advances `seen` only after Ok.
-  latch.notify()
-  debug_assert(latch.wait(), "retry notification wakes watcher")
+  // 3. Even if disk reverts back to original pre_sync snapshot A without any new authority notification,
+  //    pending-retry state (`seen is None`) still runs sync to clear `rig.held` and restores `Some(pre_sync)`.
+  let ret_snap = disk[0]
+  disk[0] = pre_sync
   seen = sync_rig_person_chains_if_changed(
     fn() -> Option[String] { disk[0] },
     seen,
@@ -211,10 +212,25 @@ test "chain.retire Phase 1 (Astra & Opus R9): rig_cloud_sync authority watcher c
       Ok(1)
     },
   )
-  debug_assert(sync_calls[0] == 2, "retry succeeds after transient failure")
+  debug_assert(sync_calls[0] == 2, "pending retry syncs even when file reverts to previous snapshot A")
+  debug_assert(seen == Some(pre_sync), "recovery sync marks snapshot A applied again")
+
+  // 4. Subsequent retirement notification advances `seen` to the retired snapshot after Ok.
+  disk[0] = ret_snap
+  latch.notify()
+  debug_assert(latch.wait(), "retirement notification wakes watcher")
+  seen = sync_rig_person_chains_if_changed(
+    fn() -> Option[String] { disk[0] },
+    seen,
+    fn() -> Result[Int, String] {
+      sync_calls[0] = sync_calls[0] + 1
+      Ok(1)
+    },
+  )
+  debug_assert(sync_calls[0] == 3, "retirement sync succeeds")
   debug_assert(seen == Some(disk[0]), "successful sync records applied retired snapshot")
 
-  // 4. Duplicate notification with unchanged snapshot is a no-op (zero redundant sync).
+  // 5. Duplicate notification with unchanged snapshot is a no-op (zero redundant sync).
   seen = sync_rig_person_chains_if_changed(
     fn() -> Option[String] { disk[0] },
     seen,
@@ -223,6 +239,6 @@ test "chain.retire Phase 1 (Astra & Opus R9): rig_cloud_sync authority watcher c
       Ok(1)
     },
   )
-  debug_assert(sync_calls[0] == 2, "unchanged snapshot skips redundant sync")
+  debug_assert(sync_calls[0] == 3, "unchanged snapshot skips redundant sync")
   latch.close()
 }
