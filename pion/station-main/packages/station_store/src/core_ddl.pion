@@ -123,7 +123,7 @@ pub fn core_schema_ddl() -> String {
   "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
   "  ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
   "  need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
-  "  profile TEXT, person TEXT, thread INTEGER" +
+  "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER" +
   ");" +
   "CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, started_at);" +
   "CREATE INDEX IF NOT EXISTS turns_ended ON turns (ended_at);" +

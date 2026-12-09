@@ -3,6 +3,75 @@ import "host_runtime"
 import "host_shim"
 import "mesh_door"
 
+// Non-blocking peer ask for low-priority health probes: enqueues into the dedicated 1-slot `probe_ask`
+// without ever touching the bounded `input` channel (preventing shutdown/handover deadlocks even when
+// `input` is 256/256 full). Re-checks `stopping` inside `probe_ask`'s lock so `stop` + `drain_probe_ask_on_stop`
+// cannot race.
+pub fn PlaneInbox::try_ask_to(self : PlaneInbox, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], to : Reply, allow_rig : Bool = false) -> Bool {
+  let raw = match bytes { Some(b) => Some(b.to_string()); None => None }
+  let cur = self.probe_ask.lock()
+  if self.stopping.load() != 0 {
+    self.probe_ask.unlock()
+    to.tell(Err("station mesh stopped"))
+    return false
+  }
+  if cur.is_some() {
+    self.probe_ask.unlock()
+    to.tell(Err("station mesh busy"))
+    return false
+  }
+  self.probe_ask.set(Some(PlaneMessage::Ask(ws, peer, base_codec::json_stringify(request), raw, allow_rig, to)))
+  self.probe_ask.unlock()
+  // Non-blocking wake via `BoundedChan::try_send`: wakes an idle `Plane` sleeping in `recv_timeout`
+  // immediately (0ms extra RTT) while never blocking if `input` is full (256/256) or closed.
+  let _ = self.input.try_send(PlaneMessage::ProbeWake)
+  true
+}
+
+fn PlaneInbox::drain_probe_ask_on_stop(self : PlaneInbox) -> Unit {
+  let pending = self.probe_ask.lock()
+  self.probe_ask.set(None)
+  self.probe_ask.unlock()
+  match pending {
+    Some(m) => refuse_left(m)
+    None => ()
+  }
+}
+
+/// Receives the next `PlaneMessage`, checking `probe_ask` under its lock BEFORE sleeping in `input.recv_timeout`
+/// so a probe enqueued between `dispatch_probe_ask` and `recv_next` returns immediately without waiting `delay_ms`.
+pub fn PlaneInbox::recv_next(self : PlaneInbox, delay_ms : Int64) -> Result[Option[PlaneMessage], Unit] {
+  let pending = self.probe_ask.lock()
+  let has_probe = pending.is_some()
+  self.probe_ask.unlock()
+  if has_probe {
+    return Ok(Some(PlaneMessage::ProbeWake))
+  }
+  self.input.recv_timeout(delay_ms)
+}
+
+fn Plane::dispatch_probe_ask(self : Plane, w : World, inbox : PlaneInbox) -> Unit {
+  self.dispatch_probe_ask_at(inbox, clock_monotonic_us() / 1000L, clock_now_ms(w) / 1000L)
+}
+
+fn Plane::dispatch_probe_ask_at(self : Plane, inbox : PlaneInbox, now : Int64, secs : Int64) -> Unit {
+  let pending = inbox.probe_ask.lock()
+  if pending.is_none() {
+    inbox.probe_ask.unlock()
+    return
+  }
+  inbox.probe_ask.set(None)
+  inbox.probe_ask.unlock()
+  match pending {
+    Some(Ask(ws, peer, request, bytes, allow_rig, reply)) => {
+      // Low-priority health probes use the background per-peer slot budget so they never crowd out
+      // foreground user/agent RPCs during startup or load spikes.
+      self.ask(ws, peer, decoded(request), match bytes { Some(b) => Some(b.to_bytes()); None => None }, None, reply, now, secs, allow_rig=allow_rig, background=true)
+    }
+    _ => ()
+  }
+}
+
 // `ask_to`, waited for on the calling thread until an answer arrives, `stop` is cancelled, or 75 s elapses.
 pub fn PlaneInbox::ask_cancel_reply(
   self : PlaneInbox,

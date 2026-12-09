@@ -147,6 +147,7 @@ struct MemoEntry {
 pub struct RowsMemo {
   pub archive_counts : Map[String, Int]
   pub archive_search : Map[String, (String, Array[Array[base_codec::Json]])]
+  pub archive_filters : ArchiveFiltersCache
   lists : Map[String, ListReads]
   list_keys : Array[String]
   mut next_list : Int
@@ -165,7 +166,7 @@ let memo_max_entries : Int = 512
 
 pub fn RowsMemo::new() -> RowsMemo {
   RowsMemo::{
-    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(),
+    lists: Map::new(), list_keys: [], next_list: 0, archive_counts: Map::new(), archive_search: Map::new(), archive_filters: ArchiveFiltersCache::new(),
     whole: "",
     scope_wholes: Map::new(),
     rows: Map::new(),

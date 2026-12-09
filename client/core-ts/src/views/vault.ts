@@ -9368,6 +9368,7 @@ export class Vaults {
             }
           });
         };
+        let keyReadError: CoreError | null = null;
         for (const v of vaultsNow) {
           const reanchor = isUntrustedReanchorTarget(v);
           const waits = !reanchor && waitingAs(inner, self.ws, lock, v) !== null;
@@ -9395,7 +9396,10 @@ export class Vaults {
               const existingKey = yield* Effect.result(
                 self.#key(v, who, false, t("core-misc.vault.reason.turnOn"), false, undefined, startCap.vault(self.ws, v.id)),
               );
-              if (existingKey._tag === "Failure") continue;
+              if (existingKey._tag === "Failure") {
+                keyReadError ??= existingKey.failure;
+                continue;
+              }
               key = existingKey.success;
               rewrapRecovery = true;
             }
@@ -9413,7 +9417,10 @@ export class Vaults {
             const existingKey = yield* Effect.result(
               self.#key(v, who, false, t("core-misc.vault.reason.turnOn"), false, undefined, startCap.vault(self.ws, v.id)),
             );
-            if (existingKey._tag === "Failure") continue;
+            if (existingKey._tag === "Failure") {
+              keyReadError ??= existingKey.failure;
+              continue;
+            }
             key = existingKey.success;
             rewrapRecovery = true;
           }
@@ -9741,6 +9748,7 @@ export class Vaults {
           return yield* fail("vault_recovery_unverified", t("core-misc.vault.recoveryUnverified"));
         }
         if (waited !== null) return yield* Effect.fail(waitingError(inner, self.ws, waited));
+        if (keyReadError !== null) return yield* Effect.fail(keyReadError);
         return { recovered, others, ...(unrecoverableCount > 0 ? { unrecoverable: unrecoverableCount } : {}) };
       } finally {
         entropy.fill(0);

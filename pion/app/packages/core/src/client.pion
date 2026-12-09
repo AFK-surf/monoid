@@ -234,7 +234,7 @@ struct Later {
 fn Later::now(self : Later) -> Option[codec::Json] {
   let mut v = self.base
   for i, text in self.raw {
-    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => {
+    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => {
       self.base = Option::None
       self.raw.clear()
       self.whole = false
@@ -1471,13 +1471,31 @@ fn call_params_target(params : codec::Json) -> (String, String, String) {
           }
           _ =>
           match collections::ordered_map_get_mapkey(p, "key") {
-            Some(codec::Json::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => utf16::slice(k, 4, utf16::len(k))
+            Some(codec::Json::String(k)) if k.starts_with("new:") && utf16::len(k) > 4 => {
+              let rest = utf16::slice(k, 4, utf16::len(k))
+              match utf16::find(rest, ":board:") {
+                Some(b) if b > 0 && b + 7 < utf16::len(rest) => utf16::slice(rest, 0, b)
+                _ => rest
+              }
+            }
             Some(codec::Json::String(k)) if k.contains("/") =>
             match utf16::find(k, "/") {
               Some(i) => utf16::slice(k, 0, i)
               None => ""
             }
-            _ => ""
+            _ =>
+            match collections::ordered_map_get_mapkey(p, "stations") {
+              Some(codec::Json::Array(xs)) if xs.length() > 0 =>
+              match xs[0] {
+                codec::Json::String(st) if utf16::len(st) > 0 =>
+                match utf16::find(st, "/") {
+                  Some(i) => utf16::slice(st, 0, i)
+                  None => st
+                }
+                _ => ""
+              }
+              _ => ""
+            }
           }
         }
       }
@@ -2136,7 +2154,7 @@ fn Client::text_wire_check(self : Client, text : String, s : Sub) -> WireCheck {
     }
     Option::None => ()
   }
-  let parsed = match codec::parse_json(text) { Ok(v) => v, Err(_) => return .Corrupt }
+  let parsed = match parse_wire_json(text) { Some(v) => v, Option::None => return .Corrupt }
   match parsed {
     codec::Json::Object(m) => if self.msg_stale_for_resolved(m, s, is_device, is_vault) { .Stale } else { .Fresh }
     _ => .Corrupt
@@ -2261,7 +2279,7 @@ pub fn Client::receive(self : Client, text : String) -> Bool {
   if self.later(text) {
     return true
   }
-  let msg = match codec::parse_json(text) { Ok(v) => v, Err(_) => return false }
+  let msg = match parse_wire_json(text) { Some(v) => v, Option::None => return false }
   self.receive_json(msg)
   true
 }

@@ -560,7 +560,24 @@ fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : 
       None => ()
     }
     let words = if book.markdown {
-      markdown_node(m, fn() { book.text }, nodes=fn() { collections::arr_get(book.parts, k).unwrap_or([]) }, size=fn() { style().size.to_double() }, line=fn() { style().line }, apart=k > 0, ink=fn() { paper().ink }, document=true, found=fn() { if mine.get().length() > 0 { [r.searched.get()] } else { [] } }, on_link=viewer_host().on_link, serif=fn() { style().face == "serif" }, bleed=bleed, loc="src/controls/reader_node.pion@ui")
+      let md_found_at = fn() -> Option[Int] {
+        let ms = mine.get()
+        if ms.length() == 0 {
+          return Option::None
+        }
+        match now.get() {
+          Some(active) => {
+            for i, x in ms {
+              if x == active {
+                return Some(i)
+              }
+            }
+            Some(-1)
+          }
+          Option::None => Some(-1)
+        }
+      }
+      markdown_node(m, fn() { book.text }, nodes=fn() { collections::arr_get(book.parts, k).unwrap_or([]) }, size=fn() { style().size.to_double() }, line=fn() { style().line }, apart=k > 0, ink=fn() { paper().ink }, document=true, found=fn() { if mine.get().length() > 0 { [r.searched.get()] } else { [] } }, found_at=md_found_at, on_link=viewer_host().on_link, serif=fn() { style().face == "serif" }, bleed=bleed, loc="src/controls/reader_node.pion@ui")
     } else {
       m.box(fn(w) {
         w
@@ -981,6 +998,7 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
         (waits.v)()
         if utf16::trim(words, chars=" ") == "" {
           r.searched.set(words)
+          r.search_error.set(Option::None)
           r.matches.set([])
           r.hit.set(-1)
         } else {
@@ -1003,11 +1021,16 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
   col.show(fn() { utf16::trim(r.query.get(), chars=" ") != "" && r.searched.get() == r.query.get() }, fn(n) {
     style_node(n, fn() { desk_panel_note_box() }, loc="src/controls/reader_node.pion@ui")
     words_node(n, fn() {
-      let found = r.matches.get().length()
-      if found == 0 {
-        t("web-pages.drive.reader.notFound")
-      } else {
-        t("web-pages.drive.reader.foundCount", args=[("n", "\{found}")])
+      match r.search_error.get() {
+        Some(err) => err
+        Option::None => {
+          let found = r.matches.get().length()
+          if found == 0 {
+            t("web-pages.drive.reader.notFound")
+          } else {
+            t("web-pages.drive.reader.foundCount", args=[("n", "\{found}")])
+          }
+        }
       }
     }, fn() { desk_panel_note.then(ui::text_style(color=.Data(paper().muted))) }, loc="src/controls/reader_node.pion@ui")
     |> ignore
@@ -1025,7 +1048,7 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
       row.height(.Is(Some(desk_hit_h)), loc="src/controls/reader_node.pion@ui") |> ignore
       headless::button(row, fn() {
         match (m(), r.book.get()) {
-          (Some(x), Some(b)) => collections::arr_map(reader_snippet(b.chunks[x.chunk], x, 0L), fn(run) { run.text }).join("")
+          (Some(x), Some(b)) => collections::arr_map(reader_snippet_for(b, x, 0L), fn(run) { run.text }).join("")
           _ => ""
         }
       }, fn(_) {
@@ -1045,7 +1068,7 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
           .lends(view::runs_picker, fn(_) { .Is((0, 0)) })
           .words_runs(.By(fn() {
             match (m(), r.book.get()) {
-              (Some(x), Some(bk)) => reader_snippet(bk.chunks[x.chunk], x, paper().accent)
+              (Some(x), Some(bk)) => reader_snippet_for(bk, x, paper().accent)
               _ => []
             }
           }), loc="src/controls/reader_node.pion@ui")

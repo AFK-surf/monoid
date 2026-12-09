@@ -290,7 +290,7 @@ fn run_gate_bench(world : World, argv : Array[String]) -> Unit {
 
 ///| Deterministic memory and IR regression gate:
 ///| 1) 20-instance incremental RSS (<= 48 KiB/instance on Linux; fail-closed under `--require-rss`)
-///| 2) Post-lowering IR expansion ratio on `bench.wasm` (<= 2.60x guard; 62/67 funcs / ~90% code bytes exercised)
+///| 2) Post-lowering IR expansion ratio on `bench.wasm` (<= 1.80x guard; 62/67 funcs / ~90% code bytes exercised)
 fn run_gate_mem(world : World, bench_wasm_path : String, require_rss : Bool) -> Unit {
   let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::default(), fuel: true, initial_fuel: 0x3fffffffffffffffL }
   let empty_linker = wasm_vm::HostLinker::new()
@@ -327,7 +327,7 @@ fn run_gate_mem(world : World, bench_wasm_path : String, require_rss : Bool) -> 
 
   // 2. Post-lowering IR expansion ratio on bench.wasm (execute active exports so lazy IR lowers).
   // `bench.wasm` is `wasm-opt`-compressed; these inputs lower 62/67 functions (~90% of code bytes).
-  // 64-bit register IR typically lands ~2.15x here (guard <= 2.6x against accidental IR bloat).
+  // Compact 32-bit register IR (`wasm_vm >= 0.1.6`) typically lands ~1.225x here (guard <= 1.80x).
   let ir_m = oks(wasm_vm::compile(bench_bytes, cfg))
   let ir_i = oks(wasm_vm::instantiate(ir_m, empty_linker, cfg))
   let _ = ok(ir_i.call("ping", []))
@@ -351,8 +351,8 @@ fn run_gate_mem(world : World, bench_wasm_path : String, require_rss : Bool) -> 
   let ir_b = ir_m.compiled_ir_bytes()
   let ratio = ir_b.to_double() / bench_bytes.length().to_double()
   io_println(world, "gate post_lowering_ir: \{ir_b} B / \{bench_bytes.length()} B = \{ratio}x")
-  if ir_b <= 0 || ratio > 2.6 {
-    panic("gate FAILED: post-lowering IR ratio \{ratio}x (ir_b=\{ir_b}) out of (0, 2.6x]")
+  if ir_b <= 0 || ratio > 1.8 {
+    panic("gate FAILED: post-lowering IR ratio \{ratio}x (ir_b=\{ir_b}) out of (0, 1.80x]")
   }
   if rss_checked {
     io_println(world, "gate-mem: ALL 2 CHECKS PASSED (RSS + IR)")

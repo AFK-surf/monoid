@@ -537,6 +537,41 @@ fn ComposerManager::save(self : ComposerManager, key : String, s : ComposerState
   }
 }
 
+/// Commit a draft durably to SQLite before a caller (such as `shareIn.open`) can close the sheet
+/// that owns it (`composer.ts` `persistDraft`): rejects read-only or temporary databases and surfaces
+/// SQLite write failures with `code: "storage"`.
+pub fn ComposerManager::persist_draft(self : ComposerManager, key : String) -> Result[Unit, protocol::CoreError] {
+  let k = self.alias_keys(key)[0]
+  let location = self.resolve_at(k)
+  match location {
+    None => Ok(())
+    Some((st, ch)) => {
+      if self.db.is_read_only() || self.db.is_non_durable() {
+        return Err(protocol::CoreError::{ code: "storage", message: "workspace account database is not on disk" })
+      }
+      let s = match self.try_state_for(k) {
+        Some(st_val) => st_val
+        None => return Err(protocol::CoreError::{ code: "storage", message: "draft read failed" })
+      }
+      self.draft_saves.remove(k)
+      let blank = trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && s.recall.length() == 0
+      let written = if blank {
+        store::delete_draft(self.db, st, ch)
+      } else {
+        let d = self.draft_json(s)
+        store::put_draft(self.db, st, ch, base_codec::json_stringify(d))
+      }
+      match written {
+        sql::SqlResult::Ok(_) => Ok(())
+        sql::SqlResult::Err(e) => {
+          if self.draft_saves.get(k).is_none() { self.draft_saves.set(k, s) }
+          Err(protocol::CoreError::{ code: "storage", message: e.to_string() })
+        }
+      }
+    }
+  }
+}
+
 fn ComposerManager::changed(
   self : ComposerManager,
   key : String,

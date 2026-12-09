@@ -299,6 +299,29 @@ fn md_words_in(b : MdBlock, words : Array[String], rows : Option[(Int, Int)]) ->
       }
       n
     }
+    .CodeBlock(_, code, _) => find_words(code, words).length()
+    MdBlock::Table(t) => {
+      let mut n = 0
+      let within = fn(i : Int) {
+        match rows {
+          Some((from, upto)) => i >= from && i < upto
+          Option::None => true
+        }
+      }
+      if within(0) {
+        for cell in t.head {
+          n = n + find_words(md_plain(cell), words).length()
+        }
+      }
+      for i, row in t.rows {
+        if within(i + 1) {
+          for cell in row {
+            n = n + find_words(md_plain(cell), words).length()
+          }
+        }
+      }
+      n
+    }
     _ => 0
   }
 }
@@ -792,7 +815,7 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
       }, face=md.code_face, scale=fn() {
         let t = (md.typography)()
         t.prose_scale * t.code_scale
-      }, code_cjk=fn() { (md.typography)().code_cjk }, keys=md.code_keys, loc="src/controls/markdown_node.pion@ui")
+      }, code_cjk=fn() { (md.typography)().code_cjk }, keys=md.code_keys, found=md.found, found_at=md.found_at, before=md.before, loc="src/controls/markdown_node.pion@ui")
     }
     // (drawn another way, as its language says: a chart, its code as it changes; another language's made again)
     // (drawn another way, as its language says: a chart, its code as it changes; another language's made again)
@@ -846,6 +869,27 @@ fn md_block_node(p : view::View, md : MdNode, kind : Int, block : () -> Option[M
       Option::None => Option::None
     }, cell_images?=if md.places { Some(fn(cell) { md_cell_images(md, cell) }) } else { Option::None }, cell_runs=fn(cell, head) {
       md_inlines_runs(md, cell, 0, block_ink=Some(if head { web().muted } else { theme().p.text }))
+    }, cell_marks=fn(row_idx, col_idx, runs) {
+      match (md.found_at)() {
+        Some(at) => {
+          let words = (md.found)()
+          if words.is_empty() {
+            []
+          } else if at == found_all {
+            found_marks(runs, words, found_all)
+          } else if at < 0 {
+            found_marks(runs, words, -1)
+          } else {
+            let before_cell = match block() {
+              Some(MdBlock::Table(t)) => md_table_found_before(t, row_idx, col_idx, words)
+              _ => 0
+            }
+            let i = at - ((md.before)() + before_cell)
+            found_marks(runs, words, if i < 0 { -1 } else { i })
+          }
+        }
+        Option::None => []
+      }
     }, line_share=md.line, typography=Some(md.typography), link_cards=md.link_cards, on_link_shown=md.on_link_shown, loc="src/controls/markdown_node.pion@ui")
     20 => {
       // (by what it links to, as it is now: another's card made again in its place)
@@ -1430,13 +1474,16 @@ fn md_task_node(t : view::View, done : () -> Bool, line : () -> Double, loc~ : S
 /// with a finger, which hovers over nothing, on their bar over it; none of them where `keys` is false. The app's one block of code or of a command to copy
 /// (the user, 2026-11-17: 「合成一个组件」).
 
-pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String, colours : () -> Option[String], face? : () -> Option[Int], scale? : () -> Double, code_cjk? : () -> Option[view::CjkOverride], command? : Bool, keys_always? : Bool, keys? : Bool, loc~ : String = "") -> Unit {
+pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String, colours : () -> Option[String], face? : () -> Option[Int], scale? : () -> Double, code_cjk? : () -> Option[view::CjkOverride], command? : Bool, keys_always? : Bool, keys? : Bool, found? : () -> Array[String], found_at? : () -> Option[Int], before? : () -> Int, loc~ : String = "") -> Unit {
   let face = match face { Some(x) => x, None => fn() { Option::None } }
   let scale = match scale { Some(x) => x, None => fn() { 1.0 } }
   let code_cjk = match code_cjk { Some(x) => x, None => fn() { Option::None } }
   let command = match command { Some(x) => x, None => false }
   let keys_always = match keys_always { Some(x) => x, None => false }
   let keys = match keys { Some(x) => x, None => true }
+  let found = match found { Some(x) => x, None => fn() { [] } }
+  let found_at = match found_at { Some(x) => x, None => fn() { Option::None } }
+  let before = match before { Some(x) => x, None => fn() { 0 } }
 
   let over = native_input() is .Mouse
   let key_inset = paint::capsule_in(row_corner, code_key_h)
@@ -1458,22 +1505,31 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   p
   .row(.Is(false), loc="src/controls/markdown_node.pion@ui")
   .lines_up(.Is(Option::None), loc="src/controls/markdown_node.pion@ui")
-  .radius(.Is(row_corner), loc="src/controls/markdown_node.pion@ui")
+  .radius(.Is(look_corner(row_corner)), loc="src/controls/markdown_node.pion@ui")
   .clips(.Is(true), loc="src/controls/markdown_node.pion@ui")
   .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
   |> ignore
   // (its code in a box of its own: wrapped at its width, or on its lines as written in one that scrolls across, what
   // is over it staying)
   let words = fn(w : view::View, wrap : Bool) {
-    let runs = fn() {
+    let runs_now = signals::computed(fn(_) {
       let runs = match colours() {
         Some(ink) => core_ink(code(), ink, theme().dark)
         Option::None => [text::span(code(), mono=true)]
       }
+      let runs = found_weight(runs, found())
       // (in the face tried, where it is told one: code_block's paragraph's `face`)
       match face() {
         Some(f) if f != 0 => collections::arr_map(runs, fn(run) { text::Run::{ ..run, face: Some(f) } })
         _ => runs
+      }
+    }, loc="src/controls/markdown_node.pion@ui")
+    let runs = fn() { runs_now.get() }
+    let marks = fn() {
+      match found_at() {
+        Some(at) =>
+        found_marks(runs(), found(), if at == found_all { at } else if at < 0 { -1 } else { let i = at - before(); if i < 0 { -1 } else { i } })
+        Option::None => []
       }
     }
     let look = fn() -> view::WordsLook {
@@ -1498,6 +1554,8 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         Option::None => view::runs_plain
       } }
     }), loc="src/controls/markdown_node.pion@ui")
+    .runs_marks(.By(marks), loc="src/controls/markdown_node.pion@ui")
+    .sought(fn() { collections::opt_map(sought_part(runs(), marks(), ""), fn(r) { ui::runs_piece(w, r.0, r.1) }) })
     .words_breaks(.Is(true), loc="src/controls/markdown_node.pion@ui")
     .ink(.By(fn() { theme().p.text }), loc="src/controls/markdown_node.pion@ui")
     |> ignore
@@ -1648,7 +1706,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         let key = fn(icon : String, said : () -> String, press : () -> Unit, icon_now : () -> String, on : () -> Bool) {
           t.box(fn(k) {
             style_node(k, fn() { code_tray_key_look() }, loc="src/controls/markdown_node.pion@ui")
-            k.radius(.Is(small_corner), loc="src/controls/markdown_node.pion@ui") |> ignore
+            k.radius(.Is(look_corner(small_corner)), loc="src/controls/markdown_node.pion@ui") |> ignore
             icon_button_node(k, icon, said, press, size=side, icon_size=code_tray_icon, icon_now=icon_now, grounded=false, on=on, loc="src/controls/markdown_node.pion@ui") |> ignore
           }, loc="src/controls/markdown_node.pion@ui")
           |> ignore
@@ -1863,11 +1921,55 @@ fn md_image_rows_node(p : view::View, md : MdNode, images : () -> Array[(String,
 // kept across runs: what each node lends (View::lends), let go with it
 // moved to 00_init_order.pion: md_lits
 
+fn md_table_found_before(t : MdTable, row_idx : Int, col_idx : Int, words : Array[String]) -> Int {
+  let mut n = 0
+  if row_idx == 0 {
+    for c in 0..<col_idx {
+      if c < t.head.length() {
+        n = n + find_words(md_plain(t.head[c]), words).length()
+      }
+    }
+    return n
+  }
+  for cell in t.head {
+    n = n + find_words(md_plain(cell), words).length()
+  }
+  for r in 0..<(row_idx - 1) {
+    if r < t.rows.length() {
+      for cell in t.rows[r] {
+        n = n + find_words(md_plain(cell), words).length()
+      }
+    }
+  }
+  let body_row = row_idx - 1
+  if body_row >= 0 && body_row < t.rows.length() {
+    for c in 0..<col_idx {
+      if c < t.rows[body_row].length() {
+        n = n + find_words(md_plain(t.rows[body_row][c]), words).length()
+      }
+    }
+  }
+  n
+}
+
 fn md_found_in_count(words : Array[String], b : MdBlock) -> Int {
   match b {
     .Paragraph(xs) | MdBlock::Heading(_, xs) => find_words(md_plain(xs), words).length()
     MdBlock::Quote(bs) => collections::arr_fold(bs, 0, fn(n, x) { n + md_found_in_count(words, x) })
     .List(l) => collections::arr_fold(l.items, 0, fn(n, it) { n + collections::arr_fold(it.blocks, 0, fn(k, x) { k + md_found_in_count(words, x) }) })
+    .CodeBlock(_, code, _) => find_words(code, words).length()
+    MdBlock::Table(t) => {
+      let mut n = 0
+      for cell in t.head {
+        n = n + find_words(md_plain(cell), words).length()
+      }
+      for row in t.rows {
+        for cell in row {
+          n = n + find_words(md_plain(cell), words).length()
+        }
+      }
+      n
+    }
     _ => 0
   }
 }
@@ -1921,7 +2023,7 @@ pub fn command_tabs_node(
   }
   parent.box(fn(card) {
     card
-    .radius(.Is(row_corner), loc=l)
+    .radius(.Is(look_corner(row_corner)), loc=l)
     .clips(.Is(true), loc=l)
     .ground(.By(fn() { if theme().dark { alpha(0x000000FFL, 0.24) } else { theme().p.card } }), loc=l)
     .edge(.By(fn() { (1.0, theme().p.line) }), loc=l)
@@ -1947,7 +2049,7 @@ pub fn command_tabs_node(
         .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
         .gap(.Is(4.0), loc=l)
         .lines_up(.Is(Some(.Middle)), loc=l)
-        .radius(.Is(small_corner), loc=l)
+        .radius(.Is(look_corner(small_corner)), loc=l)
         .ground(.By(fn() { if copied.get() { theme().p.green_bg } else { 0L } }), loc=l)
         |> ignore
         hover_ground_node(k, on=fn() { !copied.get() })
@@ -1989,7 +2091,7 @@ pub fn command_tabs_node(
               .height(.Is(Some(key_h)), loc=l)
               .padding(.Is((10.0, 0.0, 10.0, 0.0)), loc=l)
               .lines_up(.Is(Some(.Middle)), loc=l)
-              .radius(.Is(small_corner), loc=l)
+              .radius(.Is(look_corner(small_corner)), loc=l)
               .ground(.By(fn() { if on() { theme().p.secondary_bg } else { 0L } }), loc=l)
               |> ignore
               hover_ground_node(pill, on=fn() { !on() })

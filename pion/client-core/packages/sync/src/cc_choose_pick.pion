@@ -233,7 +233,7 @@ fn choose_invalid(message : String) -> protocol::CoreError {
 /// `#withWorkspace`: a station's own options, said where their accounts are, then the models the workspace's other
 /// stations could lend it (of `runtime` alone where it cannot change).
 fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : Array[base_codec::Json], runtime : Option[String]) -> Array[base_codec::Json] {
-  let stations = self.choose_stations_for_models(choose_scope_of(station))
+  let stations = self.choose_station_metas(choose_scope_of(station))
   let overview = self.choose_model_overview_or_null(station)
   let out = present::sourced_options(own, overview, stations, self.lang)
   let more = present::borrowable_options(
@@ -246,6 +246,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
     make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
       self.choose_lent_models(st, ov, p, fr)
     }),
+    overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }),
   )
   for i in 0..<more.length() {
     out.push(more[i])
@@ -446,13 +447,23 @@ fn ClientCore::choose_liked_first(
   }
   let others = match stations {
     Some(xs) => xs
-    None => self.choose_stations_for_models(scope_ws)
+    None => self.choose_station_metas(scope_ws)
   }
   for i in 0..<others.length() {
-    overviews.push(others[i].overview)
+    let st = others[i].station
+    if station == Some(st) {
+      continue
+    }
+    if !present::cj_none(others[i].overview) {
+      overviews.push(others[i].overview)
+    } else if self.overview_readable_cached(st) != Some(false) {
+      overviews.push(self.overview_profiled_or_null(st))
+    }
   }
   for i in 0..<overviews.length() {
-    let ps = present::cj_arr(overviews[i], "profiles")
+    let raw_ps = present::cj_arr(overviews[i], "profiles")
+    // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
+    let ps = if i == 0 { raw_ps } else { present::sort_raw_overview_profiles(raw_ps) }
     for j in 0..<ps.length() {
       let named = match present::cj_get(ps[j], "named") {
         Some(base_codec::Json::Arr(xs)) => xs
@@ -527,7 +538,7 @@ fn ClientCore::choose_usual(
   history : Array[base_codec::Json],
   history_newest : Option[Map[String, base_codec::Json]] = None,
 ) -> Option[base_codec::Json] {
-  match self.choose_record("ws:" + scope_ws + ":usual:" + m) {
+  match self.choose_usual_record(scope_ws, m) {
     Some(k) => if present::cj_is_obj(k) { return Some(k) }
     None => ()
   }
@@ -683,7 +694,7 @@ fn ClientCore::evaluate_pick_topic(self : ClientCore, id : Int64, topic : protoc
         // (its accounts' words of the moment they were made in this minute while it is the same: `output.ts` `kept`, the
         // very value going out again; what of its station's accounts it does not show, a session's count, a check's time,
         // leaves it as it was, as `choose.ts` projects it)
-        let c = self.made_clock("pick", key, base_codec::json_stringify(v))
+        let c = self.made_clock_json("pick", key, v)
         let out = present::as_shaped("PickView", present::present_times(v, c), tolerant=true)
         self.pick_keep(key, stable, out)
         Some(protocol::CoreEvent::Value(id, out, None))
@@ -737,9 +748,9 @@ fn pick_stable_quota(q : base_codec::Json) -> base_codec::Json {
 fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Option[base_codec::Json] {
   if self.minute_clock.remaking { return None }
   match self.made.entries.get("pickv\u{1}" + key) {
-    Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) && e.of.starts_with(stable + "\u{2}") =>
-    match base_codec::json_parse(e.of.slice(stable.length() + 1, e.of.length())) {
-      base_codec::JsonParseResult::Ok(v) => Some(v)
+    Some(e) if e.holds == made_holds(0L, false, self.utc_offset_min, self.lang) =>
+    match e.of {
+      MadeOf::Pick(s, v) if s == stable => Some(v)
       _ => None
     }
     _ => None
@@ -749,7 +760,7 @@ fn ClientCore::pick_kept(self : ClientCore, key : String, stable : String) -> Op
 fn ClientCore::pick_keep(self : ClientCore, key : String, stable : String, out : base_codec::Json) -> Unit {
   let at = "pickv\u{1}" + key
   self.made.entries.remove(at)
-  let _ = self.made.made(at, stable + "\u{2}" + base_codec::json_stringify(out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
+  let _ = self.made.made(at, MadeOf::Pick(stable, out), made_holds(0L, false, self.utc_offset_min, self.lang), false, 0L)
 }
 
 /// The control `key` asked anew (`handle_wire`'s subscribe): what went out of it is not kept for it.

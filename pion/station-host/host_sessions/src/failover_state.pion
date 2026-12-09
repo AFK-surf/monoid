@@ -77,6 +77,8 @@ struct FailoverState {
   mut afresh_use_point_lookup : Bool
   // Optional deterministic override for the target runtime session ID during subagent carry tests.
   mut afresh_next_id : Option[String]
+  // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
+  deferred_runner_launches : Map[String, DeferredRunnerLaunch]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -103,6 +105,7 @@ fn FailoverState::new() -> FailoverState {
     pending_afresh_carry: Map::new(),
     afresh_use_point_lookup: true,
     afresh_next_id: None,
+    deferred_runner_launches: Map::new(),
   }
 }
 

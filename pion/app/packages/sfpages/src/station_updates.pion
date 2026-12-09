@@ -35,6 +35,11 @@ pub fn station_updates_said(core : settings::Core, ws : String) -> String {
 // moved to 00_init_order.pion: station_updates_in_flight
 
 ///|
+/// 全部开启自动更新's own `software.auto` calls not yet answered: what turns its spinner, a row's own call alone not.
+// kept across runs: emptied by station_updates_reset
+// moved to 00_init_order.pion: station_updates_auto_all_in_flight
+
+///|
 /// Whether a "全部更新" press is waiting for all in-flight station updates to settle before updating this app.
 // kept across runs: emptied by station_updates_reset
 // moved to 00_init_order.pion: station_updates_app_queued
@@ -48,6 +53,40 @@ fn station_updates_reset() -> Unit {
   station_updates_watch_core.v = Option::None
   station_updates_app_queued.set(false)
   station_updates_in_flight.set(0)
+  station_updates_auto_all_in_flight.set(0)
+}
+
+///|
+/// Turn station `station` to update itself (`software.auto` {on: true}, as its page's 自动更新 switch does): what went
+/// wrong said under its row (software_call's `software_failed`); done, it leaves the list (the core lists none that
+/// updates itself unless stale). Counted in flight as an update is, so 全部更新 restarts the app only after it is answered;
+/// asked by 全部开启自动更新 (`bulk`), counted for that foot button too, which turns only while its own calls run.
+fn station_auto_call(core : settings::Core, station : String, bulk? : Bool) -> Unit {
+  let bulk = match bulk { Some(b) => b, None => false }
+  station_updates_in_flight.set(station_updates_in_flight.untracked() + 1)
+  if bulk {
+    station_updates_auto_all_in_flight.set(station_updates_auto_all_in_flight.untracked() + 1)
+  }
+  software_call(core, station, "software.auto", [("on", codec::Json::True)], after=fn() {
+    let n = station_updates_in_flight.untracked()
+    station_updates_in_flight.set(if n > 0 { n - 1 } else { 0 })
+    if bulk {
+      let m = station_updates_auto_all_in_flight.untracked()
+      station_updates_auto_all_in_flight.set(if m > 0 { m - 1 } else { 0 })
+    }
+  })
+}
+
+///|
+/// Whether station `station`'s own 自动更新 is being turned on.
+fn station_auto_busy(core : settings::Core, station : String) -> Bool {
+  settings::is_doing(core, ["software.auto"], [("station", station)])
+}
+
+///|
+/// Whether station `station`'s update is being asked from here.
+fn station_update_busy(core : settings::Core, station : String) -> Bool {
+  settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")])
 }
 
 ///|
@@ -63,7 +102,8 @@ fn station_update_call(core : settings::Core, station : String) -> Unit {
 fn any_station_updating(core : settings::Core) -> Bool {
   station_updates_in_flight.get() > 0 ||
   settings::is_doing(core, ["software.update"], [("id", "station")]) ||
-  settings::is_doing(core, ["software.updateAll"], [])
+  settings::is_doing(core, ["software.updateAll"], []) ||
+  settings::is_doing(core, ["software.auto"], [])
 }
 
 ///|
@@ -128,15 +168,25 @@ fn queue_app_after_stations(src : sfbase::Source, core : settings::Core) -> Unit
 /// The dialog of workspace `ws`'s stations whose newer release waits (a sheet from the foot on 小屏), over what is open:
 /// one card, the app's own newer build first where one is offered too (app_update_row_node), a row a station
 /// (station_update_row_node); a station updated, or turned to update itself, leaves it, and
-/// with the last gone it closes.
+/// with the last gone it closes. Its foot: 全部开启自动更新 where any listed can be turned to update itself, then
+/// 全部更新.
 pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : String) -> Unit {
   let listed = fn() { settings::items(station_updates_now(core, ws), "items") }
   let updatable = fn() {
     collections::arr_filter(listed(), fn(it) {
       let station = settings::text(Some(it), "station")
-      settings::flag(Some(it), "canUpdate") && !settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")])
+      settings::flag(Some(it), "canUpdate") && !station_update_busy(core, station) && !station_auto_busy(core, station)
     })
   }
+  // (those whose 自动更新 can be turned on from here and is not being turned on, nor their update asked: 全部开启自动更新's)
+  let auto_eligible = fn() {
+    collections::arr_filter(listed(), fn(it) {
+      let station = settings::text(Some(it), "station")
+      settings::flag(Some(it), "canAuto") && settings::text(Some(it), "state") != "updating" && !station_auto_busy(core, station) && !station_update_busy(core, station)
+    })
+  }
+  // (of this dialog's stations alone: another page's switch of it is not this foot's)
+  let any_auto_busy = fn() { collections::arr_iter(listed()).any(fn(it) { station_auto_busy(core, settings::text(Some(it), "station")) }) }
   let app_actionable = fn() { !station_updates_app_queued.get() && !sfbase::update.checking.get() && app_has_action() }
   // (更新 where the app's own is among them, else the core's Station 更新)
   let title = fn() {
@@ -168,6 +218,16 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
     }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
   }, foot=fn(f, _) {
+    // (only where a row offers it, or one is being turned on: not for the app alone, nor stale ones updating
+    // themselves already, nor those under way)
+    f.show(fn() { collections::arr_iter(listed()).any(fn(it) { settings::flag(Some(it), "canAuto") && settings::text(Some(it), "state") != "updating" }) || any_auto_busy() }, fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.stationUpdates.enableAutoAll") }, fn() {
+        for it in auto_eligible() {
+          station_auto_call(core, settings::text(Some(it), "station"), bulk=true)
+        }
+      }, tone=.Plain, busy=fn() { station_updates_auto_all_in_flight.get() > 0 && any_auto_busy() }, disabled=fn() { station_updates_app_queued.get() || auto_eligible().is_empty() }, loc="src/sfpages/station_updates.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_updates.pion@stillfail")
     sf::button_node(f, fn() { sf::t("web-pages.stationUpdates.updateAll") }, fn() {
       if station_updates_app_queued.untracked() {
         return
@@ -188,24 +248,82 @@ pub fn station_updates_dialog(src : sfbase::Source, core : settings::Core, ws : 
 ///|
 /// A station of the dialog in `row`, `it` as the core lists it (StationUpdate): its station mark leading on the first
 /// line, its name, what runs and what is out on its own line below (under it, under way where it is; failed, what it
-/// said, or why the press failed here); at its end aligned to the first line 更新 (重试 once failed), under way how far
+/// said, or why the press failed here); at its end aligned to the first line 更新 (重试 once failed), 自动更新 before it
+/// where its auto-update can be turned on, under way how far
 /// where its station says. Not pressed again while its update is asked.
 fn station_update_row_node(row : view::View, core : settings::Core, it : () -> Option[codec::Json], marks : () -> Array[sfbase::Station]) -> Unit {
   let station = settings::text(signals::untracked(it), "station")
-  let busy = fn() { settings::is_doing(core, ["software.update"], [("station", station), ("id", "station")]) }
+  let busy = fn() { station_update_busy(core, station) || station_auto_busy(core, station) }
   let update = fn() { station_update_call(core, station) }
+  let auto_busy = fn() { station_auto_busy(core, station) }
+  // (自动更新 before 更新 or 重试 where it can be turned on, kept while it is being turned on; not while its update
+  // goes, whose end is how far it is, nothing to press)
+  let auto_shown = fn() { (settings::flag(it(), "canAuto") && settings::text(it(), "state") != "updating") || auto_busy() }
+  let auto_off = fn() { station_update_busy(core, station) || station_updates_app_queued.get() }
+  let auto_node = fn(act : view::View) {
+    act.show(auto_shown, fn(a) {
+      sf::button_node(a, fn() { sf::t("web-pages.stationUpdates.autoUpdate") }, fn() { station_auto_call(core, station) }, tone=.Plain, busy=auto_busy, disabled=auto_off, loc="src/sfpages/station_updates.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/station_updates.pion@stillfail")
+  }
   let mark = fn() { sfbase::station_mark_in(marks(), station) }
   let has_end = fn() { settings::text(it(), "state") != "updating" || settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }
   sf::item_row_node(row, fn(r) {
     r.lines_up(.Is(Some(.Start)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
-    sf::first_line_node(r, .Ui, leading=.L6, fn(m) {
-      m.width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+    // (across the middle of its first line, as tall as a button: station_update_row_node's name's)
+    r.box(fn(m) {
+      sf::style_node(m, fn() { su_first_line() }, loc="src/sfpages/station_updates.pion@stillfail")
+      m.min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/station_updates.pion@stillfail").width(.Is(Some(su_mark_side)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       sfbase::station_mark_at_node(m, fn() { station }, fn() { mark().0 }, fn() { mark().1 }, sfbase::StationMarkAt::Row, loc="src/sfpages/station_updates.pion@stillfail")
     }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
     r.box(fn(col) {
       col.grow(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail").gap(.Is(su_lines_gap), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
-      sf::words_node(col, fn() { settings::text(it(), "name") }, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+      // (its name, and at the end of its line what to press: under them what runs and what is out, and how it
+      // stands, across the row whole, never narrowed by the buttons)
+      col.box(fn(line) {
+        sf::style_node(line, fn() { su_first_line() }, loc="src/sfpages/station_updates.pion@stillfail")
+        // (as tall as a button, whichever end it has, so every station's lines under it stand alike)
+        line.min_height(.By(fn() { Some(sf::button_height()) }), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+        line.box(fn(n) {
+          n.grow(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_updates.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+          sf::words_node(n, fn() { settings::text(it(), "name") }, fn() { su_name }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+        }, loc="src/sfpages/station_updates.pion@stillfail")
+        |> ignore
+        line.show(has_end, fn(end) {
+          end.pick(fn() { settings::text(it(), "state") }, fn(act, state) {
+            match state {
+              "updating" =>
+              sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
+                sf::style_node(e, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
+                e.show(fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
+                  bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
+                  sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
+                    sf::theme().p.accent
+                  }, loc="src/sfpages/station_updates.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/station_updates.pion@stillfail")
+              }, loc="src/sfpages/station_updates.pion@stillfail")
+              |> ignore
+              "failed" => {
+                su_end_in_line(act)
+                auto_node(act)
+                sf::button_node(act, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.pion@stillfail")
+                |> ignore
+              }
+              _ => {
+                su_end_in_line(act)
+                auto_node(act)
+                sf::button_node(act, fn() { sf::t("web-main.versions.update") }, update, tone=.Primary, disabled=fn() {
+                  busy() || !settings::flag(it(), "canUpdate")
+                }, loc="src/sfpages/station_updates.pion@stillfail")
+                |> ignore
+              }
+            }
+          }, loc="src/sfpages/station_updates.pion@stillfail")
+        }, loc="src/sfpages/station_updates.pion@stillfail")
+      }, loc="src/sfpages/station_updates.pion@stillfail")
+      |> ignore
       col.show(fn() { settings::text(it(), "versionText") != "" }, fn(v) {
         sf::words_node(v, fn() { settings::text(it(), "versionText") }, fn() { su_version }, loc="src/sfpages/station_updates.pion@stillfail") |> ignore
       }, loc="src/sfpages/station_updates.pion@stillfail")
@@ -220,36 +338,6 @@ fn station_update_row_node(row : view::View, core : settings::Core, it : () -> O
       }, loc="src/sfpages/station_updates.pion@stillfail")
     }, loc="src/sfpages/station_updates.pion@stillfail")
     |> ignore
-    r.show(has_end, fn(end) {
-      end.pick(fn() { settings::text(it(), "state") }, fn(act, state) {
-        match state {
-          "updating" =>
-          sf::first_line_node(act, .Ui, leading=.L6, fn(e) {
-            sf::style_node(e, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
-            e.show(fn() { settings::field(it(), "percent") is Some(codec::Json::Number(_, _)) }, fn(bar) {
-              bar.width(.Is(Some(sw_progress_w)), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
-              sf::progress_node(bar, fn() { Some(settings::number(it(), "percent") / 100.0) }, fn() { ui::tree_theme().line }, fn() {
-                sf::theme().p.accent
-              }, loc="src/sfpages/station_updates.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/station_updates.pion@stillfail")
-          }, loc="src/sfpages/station_updates.pion@stillfail")
-          |> ignore
-          "failed" => {
-            su_end_button_box(act)
-            sf::button_node(act, fn() { sf::t("common.retry") }, update, disabled=fn() { busy() || !settings::flag(it(), "canUpdate") }, loc="src/sfpages/station_updates.pion@stillfail")
-            |> ignore
-          }
-          _ => {
-            su_end_button_box(act)
-            sf::button_node(act, fn() { sf::t("web-main.versions.update") }, update, tone=.Primary, disabled=fn() {
-              busy() || !settings::flag(it(), "canUpdate")
-            }, loc="src/sfpages/station_updates.pion@stillfail")
-            |> ignore
-          }
-        }
-      }, loc="src/sfpages/station_updates.pion@stillfail")
-    }, loc="src/sfpages/station_updates.pion@stillfail")
   }, loc="src/sfpages/station_updates.pion@stillfail")
 }
 
@@ -325,6 +413,13 @@ fn su_end_button_box(act : view::View) -> Unit {
     (0.0, (line - sf::dmax(sf::button_height(), line + 4.0)) / 2.0, 0.0, 0.0)
   }), loc="src/sfpages/station_updates.pion@stillfail")
   |> ignore
+}
+
+///|
+/// A row's buttons at the end of its first line (station_update_row_node's): a row of them, their own height.
+fn su_end_in_line(act : view::View) -> Unit {
+  sf::style_node(act, fn() { sw_rest() }, loc="src/sfpages/station_updates.pion@stillfail")
+  act.shrink(.Is(0.0), loc="src/sfpages/station_updates.pion@stillfail") |> ignore
 }
 
 ///|

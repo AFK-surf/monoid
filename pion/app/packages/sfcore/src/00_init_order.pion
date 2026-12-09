@@ -20,8 +20,13 @@ pub let on_accounts_told : signals::Ref[(Array[String]) -> Unit] = signals::ref_
 
 // origin: signin.mbt:255:1:9:38
 // origin-probes: mbt_val_set_probe=256:33
+let pending_web_auth_checked : signals::Ref[Bool] = signals::ref_new(false)
+
 let init_signin : Unit = {
-  ui::on_reset(fn() { signed_in.v = Option::None })
+  ui::on_reset(fn() {
+    signed_in.v = Option::None
+    pending_web_auth_checked.v = false
+  })
 }
 
 // origin: signin.mbt:336:1:16:25

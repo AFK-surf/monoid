@@ -568,7 +568,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
       card.box(fn(row) {
         row.row(.Is(true), loc="src/sfstorybook/stories.mbt:839:15-839:32@stillfail").height(.Is(Some(160.0)), loc="src/sfstorybook/stories.mbt:839:15-839:56@stillfail") |> ignore
         row.box(fn(side) {
-          side.width(.By(fn() { Some(w.get()) }), loc="src/sfstorybook/stories.mbt:841:17-841:55@stillfail").radius(.Is(sf::small_corner), loc="src/sfstorybook/stories.mbt:841:17-841:84@stillfail").ground(.By(fn() { sf::theme().p.chip }), loc="src/sfstorybook/stories.mbt:841:17-841:124@stillfail") |> ignore
+          side.width(.By(fn() { Some(w.get()) }), loc="src/sfstorybook/stories.mbt:841:17-841:55@stillfail").radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories.mbt:841:17-841:84@stillfail").ground(.By(fn() { sf::theme().p.chip }), loc="src/sfstorybook/stories.mbt:841:17-841:124@stillfail") |> ignore
         }, loc="src/sfstorybook/stories.mbt:840:15-842:17@stillfail")
         |> ignore
         row.box(fn(holder) {
@@ -587,7 +587,7 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
         }, loc="src/sfstorybook/stories.mbt:844:15-867:17@stillfail")
         |> ignore
         row.box(fn(rest) {
-          rest.grow(.Is(1.0), loc="src/sfstorybook/stories.mbt:870:17-870:35@stillfail").radius(.Is(sf::small_corner), loc="src/sfstorybook/stories.mbt:870:17-870:64@stillfail").edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories.mbt:870:17-870:109@stillfail") |> ignore
+          rest.grow(.Is(1.0), loc="src/sfstorybook/stories.mbt:870:17-870:35@stillfail").radius(.Is(sf::look_corner(sf::small_corner)), loc="src/sfstorybook/stories.mbt:870:17-870:64@stillfail").edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfstorybook/stories.mbt:870:17-870:109@stillfail") |> ignore
         }, loc="src/sfstorybook/stories.mbt:869:15-871:17@stillfail")
         |> ignore
       }, loc="src/sfstorybook/stories.mbt:838:13-873:15@stillfail")

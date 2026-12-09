@@ -20,6 +20,7 @@ fn run_tail_e2e_suite(w : World, base : String) -> Int {
     Ok(_) => io_println(w, "PASS: wave15_slack_e2e_all")
     Err(e) => return fail(w, e)
   }
+  if let Err(e) = test_platform_places_perms_e2e(w, base) { return fail(w, e) }
   if let Err(e) = run_q_parity_all(w, base) { return fail(w, e) }
   0
 }

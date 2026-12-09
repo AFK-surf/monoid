@@ -203,8 +203,13 @@ fn cl_stage_restore(src_gen_dir : String, dst_data : String, ws : String, origin
   debug_assert(station_sys::mkdir_p(copy_log) && station_sys::mkdir_p(restore + "/copy/files"), "mkdir restore/copy/gen/log")
   debug_assert(station_sys::write_file_atomic(copy_gen + "/head.json", station_replica::head_to_bytes(head)), "write restore head")
   for b in head.batches {
-    let bytes = match station_sys::read_file_strict(src_gen_dir + "/log/" + b) { Ok(v) => v; Err(_) => panic("read batch " + b) }
-    debug_assert(station_sys::write_file_atomic(copy_log + "/" + b, bytes), "write restore batch")
+    let src_b = src_gen_dir + "/log/" + b
+    let dst_b = copy_log + "/" + b
+    let cloned = match station_sys::clone_file(src_b, dst_b, false) { Ok(_) => true; Err(_) => false }
+    if !cloned {
+      let bytes = match station_sys::read_file_strict(src_b) { Ok(v) => v; Err(_) => panic("read batch " + b) }
+      debug_assert(station_sys::write_file_atomic(dst_b, bytes), "write restore batch")
+    }
   }
   let ready = base_codec::json_obj([
     ("origin", base_codec::json_str(origin)),
@@ -751,105 +756,8 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   debug_assert(post_stop_asks.load() == 0, "in-flight pass resolving with non-empty heads after stop must not level peers")
 }
 
-// 5. replica-heap-bounded.test.ts:11-15,32-43: multi-batch (>10) export -> whole fold (>10) -> restore under bounded RSS.
-fn test_heap_bounded_stream(root : String) -> Unit {
-  let src = root + "/hb-src"
-  let dst = root + "/hb-dst"
-  debug_assert(station_sys::mkdir_p(src + "/replica") && station_sys::mkdir_p(dst), "mkdir hb")
-  let db = cl_init_db(src + "/stillfail.db")
-  debug_assert(
-    db.run(
-      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:big','chat','thread','claude','cc','/w','t-big',1,1,NULL)",
-      [],
-    ).is_ok(),
-    "insert chat:big",
-  )
-  let base_words = "the quick brown fox jumps over the lazy dog "
-  let mut words = ""
-  for _ in 0..<23 { words = words + base_words }
-  let text1000 = words.slice(0, 1000)
-  debug_assert(text1000.length() == 1000, "1000-char payload")
-
-  let threads = 25
-  let each = 480
-  let res_seed = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for ti in 0..<threads {
-      let _ = t.run("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES('ember','C',?1,?2,1)", [
-        base_codec::json_str("big-" + ti.to_string()),
-        base_codec::json_str("Big " + ti.to_string()),
-      ])?
-      let tid = match t.first("SELECT last_insert_rowid() AS id", [])? {
-        Some(r) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => 0L }
-        None => 0L
-      }
-      let _ = t.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'chat:big','chat',1)", [sql_db::int64_to_json(tid)])?
-      for n in 1..<(each + 1) {
-        let _ = t.run(
-          "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,?2,'message','person','p@x',?3,1)",
-          [sql_db::int64_to_json(tid), sql_db::int64_to_json(n.to_int64()), base_codec::json_str(ti.to_string() + "." + n.to_string() + " " + text1000)],
-        )?
-      }
-    }
-    Ok(())
-  })
-  debug_assert(res_seed.is_ok(), "seeded 12,000 messages")
-  db.close()
-
-  let rss_before = host_shim::rss_bytes()
-  let mut now_ms = 1000.0
-  let exp = match builders_replica::Exporter::new(
-    builders_core::ShellClient::new(), "/", src + "/stillfail.db", src + "/replica", src, CL_ORIGIN,
-    fn() -> Double { now_ms = now_ms + 1.0; now_ms },
-    batch_bytes=262144,
-  ) { Ok(e) => e; Err(e) => panic("open hb exporter: " + e) }
-  let places = match js_json::parse("{\"home\":\"" + CL_HOME + "\",\"workspaces\":[{\"workspace\":\"" + CL_HOME + "\",\"name\":\"big\"}]}") { Ok(v) => v; Err(e) => panic(e) }
-  exp.set_places(places)
-  let empty_told = js_json::JValue::Obj([])
-  let mut last_pass = match exp.pass(empty_told) { Ok(v) => v; Err(e) => panic("hb pass 0: " + e) }
-  while cl_jbool(last_pass, "more") {
-    last_pass = match exp.pass(empty_told) { Ok(v) => v; Err(e) => panic("hb pass: " + e) }
-  }
-  let head_json = match base_codec::json_parse(js_json::stringify(last_pass)) {
-    Ok(v) => base_codec::json_get(base_codec::json_get(v, "heads").unwrap_or(base_codec::json_null()), CL_HOME).unwrap_or(base_codec::json_null())
-    Err(e) => panic(e)
-  }
-  let head1 = match station_replica::as_head(head_json) { Some(h) => h; None => panic("hb head1") }
-  debug_assert(head1.batches.length() > 10, "export produced >10 bounded batches: " + head1.batches.length().to_string())
-  debug_assert(head1.messages == threads * each, "export messages == 12000")
-
-  let fold_told = match js_json::parse("{\"removedThreads\":[{\"id\":999999,\"ws\":null}]}") { Ok(v) => v; Err(e) => panic(e) }
-  let mut fold_pass = match exp.pass(fold_told) { Ok(v) => v; Err(e) => panic("hb fold: " + e) }
-  while cl_jbool(fold_pass, "more") {
-    fold_pass = match exp.pass(empty_told) { Ok(v) => v; Err(e) => panic("hb fold more: " + e) }
-  }
-  exp.close()
-  let fold_head_json = match base_codec::json_parse(js_json::stringify(fold_pass)) {
-    Ok(v) => base_codec::json_get(base_codec::json_get(v, "heads").unwrap_or(base_codec::json_null()), CL_HOME).unwrap_or(base_codec::json_null())
-    Err(e) => panic(e)
-  }
-  let head2 = match station_replica::as_head(fold_head_json) { Some(h) => h; None => panic("hb head2") }
-  debug_assert(head2.batches.length() > 10, "whole fold writes >10 batches: " + head2.batches.length().to_string())
-
-  let dst_db = cl_init_db(dst + "/stillfail.db")
-  dst_db.close()
-  cl_stage_restore(src + "/replica/own/" + CL_HOME + "/" + head2.gen, dst, CL_HOME, CL_ORIGIN, head2.gen, head2)
-  let _ = match builders_replica::take_back(builders_core::ShellClient::new(), "/", dst, dst + "/stillfail.db", 2000.0) {
-    Ok(Some(r)) => r
-    Ok(None) => panic("hb restore None")
-    Err(e) => panic("hb restore: " + e)
-  }
-  let verify_db = match sql_db::Db::attach(dst + "/stillfail.db", wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let count_entries = match verify_db.first("SELECT COUNT(*) AS n FROM entries", []) {
-    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }
-    _ => 0
-  }
-  verify_db.close()
-  debug_assert(count_entries == threads * each, "every message taken back: " + count_entries.to_string())
-
-  let rss_after = host_shim::rss_bytes()
-  let rss_delta = if rss_after > rss_before { rss_after - rss_before } else { 0L }
-  debug_assert(rss_delta < 50331648L, "RSS delta stayed bounded: " + rss_delta.to_string())
-}
+// 5. replica-heap-bounded.test.ts:11-15,32-43 runs as its own `copies-heap-bounded`
+// contract test (`copies_heap_bounded.pion`) so `copies-live` stays well within its 90s macOS budget.
 
 fn copies_live_all(w : World, root : String) -> Result[Unit, String] {
   let _ = station_sys::mkdir_p(root + "/shell")
@@ -858,7 +766,6 @@ fn copies_live_all(w : World, root : String) -> Result[Unit, String] {
   test_low_disk_live_failover(w, root)
   test_stations_live_handover(w, root)
   test_transcript_stop_clean(w, root)
-  test_heap_bounded_stream(root)
   host_native::release_shell()
   Ok(())
 }

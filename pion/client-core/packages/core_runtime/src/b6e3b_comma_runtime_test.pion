@@ -339,7 +339,7 @@ test "B6e3b Comma runtime: app session replacement remounts SQLite and fences th
   let vault = r.sess.core.auth.vault_global_gen()
   let active = r.sess.active_account_gen
   let _ = store::put_account_doc(old, "comma-test", "\"old\"")
-  g_session[0] = Some(r.sess)
+  set_current_session(Some(r.sess))
   refresh_comma_runtime()
   let _ = r.answer("/v1/comma/stations/me", "{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\",\"name\":\"Bea\"},\"workspaces\":[],\"relay_urls\":[]}")
   comma_test_must(r.sess.core.db_account_sub == Some("usr_2") && old.is_closed(), "new SQLite binding and old handle closure")
@@ -487,7 +487,7 @@ test "B6e3b Comma R2: account replacement purges the mounted old database even i
   let r = CommaRig::new(kept=true)
   r.start()
   r.disk.remove(COMMA_ACCOUNT_KEY)
-  g_session[0] = Some(r.sess)
+  set_current_session(Some(r.sess))
   refresh_comma_runtime()
   let _ = r.answer("/v1/comma/stations/me", "{\"user\":{\"id\":\"usr_2\",\"email\":\"b@example.com\"}}")
   comma_test_must(r.sess.core.db_account_sub == Some("usr_2"), "replacement mounted")
@@ -526,7 +526,7 @@ test "B6e3b Comma R3: deferred device choice hydration preserves mounted user's 
 test "B6e3b Comma R3: host session replacement proceeds during a stalled identification" {
   let r = CommaRig::new(kept=true, transport=true)
   let old = r.fetch("/v1/comma/stations/me")
-  g_session[0] = Some(r.sess)
+  set_current_session(Some(r.sess))
   refresh_comma_runtime()
   r.storage()
   comma_test_must(r.h.fetches_of(TEST_COMMA_ORIGIN + "/v1/comma/stations/me") == 1, "host refresh starts a replacement request immediately")

@@ -561,17 +561,26 @@ export function sourced(options: J[], overview: J, stations: J): J[] {
 }
 
 /// Whether `borrowable(stations, here, have, runtime, …)` would offer at least one model: stops on the first model not
-/// already in `have` that another online sharing station could lend, making zero model options.
-export function hasBorrowable(stations: J, here: string, have: J[], runtime: string | null): boolean {
+/// already in `have` that another online sharing station could lend, making zero model options. When `overviewOf` is
+/// supplied, overviews are read lazily only for `here` and online eligible stations until the first match.
+export function hasBorrowable(
+  stations: J,
+  here: string,
+  have: J[],
+  runtime: string | null,
+  overviewOf?: (station: string) => J,
+): boolean {
   const all = stationsOf(stations);
   const self = all.find((s) => s.station === here);
   if (self === undefined || self.joined) return false;
   const taken = new Set(have.map((o) => model.key(str(get(o, "model")) ?? "")));
-  const ownHere = copiesHere(self.overview);
+  const ownHere = copiesHere(overviewOf !== undefined ? overviewOf(here) : self.overview);
   const seenRaw = new Set<string>();
   for (const s of all) {
-    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected || get(s.overview, "sharing") !== true) continue;
-    for (const p of profilesOf(s.overview)) {
+    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected) continue;
+    const ov = overviewOf !== undefined ? overviewOf(s.station) : s.overview;
+    if (get(ov, "sharing") !== true) continue;
+    for (const p of profilesOf(ov)) {
       if (!lent(p, ownHere)) continue;
       const rts = arr(get(p, "runtimes"));
       let hasRt = false;
@@ -595,16 +604,25 @@ export function hasBorrowable(stations: J, here: string, have: J[], runtime: str
 /// The models the workspace's other stations up now offer that `here` does not, each with the profile it would borrow
 /// (`borrow`): one of their own (not a copy they borrow themselves), of `runtime` where only it can run. Stations of
 /// other workspaces this one joined lend nothing, and one joined lends to none (sharing is within a workspace).
-export function borrowable(stations: J, here: string, have: J[], runtime: string | null, now: number): J[] {
+export function borrowable(
+  stations: J,
+  here: string,
+  have: J[],
+  runtime: string | null,
+  now: number,
+  overviewOf?: (station: string) => J,
+): J[] {
   const all = stationsOf(stations);
   const self = all.find((s) => s.station === here);
   if (self === undefined || self.joined) return [];
   const taken = new Set(have.map((o) => model.key(str(get(o, "model")) ?? "")));
-  const ownHere = copiesHere(self.overview);
+  const ownHere = copiesHere(overviewOf !== undefined ? overviewOf(here) : self.overview);
   const out: J[] = [];
   for (const s of all) {
-    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected || get(s.overview, "sharing") !== true) continue;
-    for (const p of profilesOf(s.overview)) {
+    if (s.station === here || !s.online || s.joined || s.unprotected !== self.unprotected) continue;
+    const ov = overviewOf !== undefined ? overviewOf(s.station) : s.overview;
+    if (get(ov, "sharing") !== true) continue;
+    for (const p of profilesOf(ov)) {
       if (!lent(p, ownHere)) continue;
       const pRts = arr(get(p, "runtimes"));
       let hasRt = false;
@@ -622,7 +640,7 @@ export function borrowable(stations: J, here: string, have: J[], runtime: string
       if (fresh.length === 0) continue;
       const share = get(p, "share");
       const planText = typeof get(p, "planText") === "string" ? p.planText : present.profilePlanText(p);
-      for (const o of lentModels(s.overview, p, fresh, now)) {
+      for (const o of lentModels(ov, p, fresh, now)) {
         if (runtime !== null && !arr(o.runtimes).includes(runtime)) continue;
         const key = model.key(o.model);
         if (taken.has(key)) continue;

@@ -121,14 +121,29 @@ export type ClientHubPqKey = {
   sign(message: string): string;
 };
 
-export function makeClientHubPqKey(seed: Uint8Array): ClientHubPqKey {
-  const { publicKey, secretKey } = ml_dsa87.keygen(seed);
+export function makeClientHubPqKey(seed: Uint8Array, host?: Pick<Host, "mldsa87Keygen" | "mldsa87Sign">): ClientHubPqKey {
+  const seedCopy = new Uint8Array(seed);
+  const nativePub = host?.mldsa87Keygen?.(seedCopy) ?? null;
+  let secretKey: Uint8Array | null = null;
+  const publicKey = nativePub !== null && nativePub.length === 2592
+    ? nativePub
+    : (() => {
+        const pair = ml_dsa87.keygen(seedCopy);
+        secretKey = pair.secretKey;
+        return pair.publicKey;
+      })();
   const pubB64 = toBase64(publicKey, true);
   const pkSha256 = toHex(sha256(publicKey));
   return {
     publicKey: pubB64,
     pkSha256,
-    sign: (message: string) => toBase64(ml_dsa87.sign(utf8(message), secretKey), true),
+    sign: (message: string) => {
+      const msg = utf8(message);
+      const nativeSig = host?.mldsa87Sign?.(seedCopy, msg) ?? null;
+      if (nativeSig !== null && nativeSig.length === 4627) return toBase64(nativeSig, true);
+      secretKey ??= ml_dsa87.keygen(seedCopy).secretKey;
+      return toBase64(ml_dsa87.sign(msg, secretKey), true);
+    },
   };
 }
 
@@ -1547,7 +1562,7 @@ export class HubStationWire implements StationWire {
             self.#env.host.randomBytes(seed);
             yield* Effect.ignore(self.#env.host.storageSet(HUB_PQ_SEED_KEY, seed));
           }
-          const key = makeClientHubPqKey(seed);
+          const key = makeClientHubPqKey(seed, self.#env.host);
           self.#pqKey = key;
           self.#pqLoading = null;
           Deferred.doneUnsafe(d, Effect.succeed(key));

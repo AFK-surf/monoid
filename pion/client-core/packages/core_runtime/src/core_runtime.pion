@@ -27,12 +27,9 @@ fn log_runtime_warn(msg : String) -> Unit {
   let _ = bs.length()
 }
 
+/// `b`'s bytes as they are (no UTF-8 check or replacement), copied at once.
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn ptr_to_string(p : Ptr, n : Int64) -> String {
@@ -42,7 +39,20 @@ fn ptr_to_string(p : Ptr, n : Int64) -> String {
   bytes_to_str(bytes_from_ptr(p, n.to_int()))
 }
 
-fn emit_wire(json_text : String, payload : Option[Bytes] = None) -> Unit {
+/// `ev`, encoded as `j` / `b`, sent the app. Only an `ok` or an `error` can finish a call: a frame of any other event
+/// (a subscription's value, delta, wait, sameness or end, a fatal) has neither at its top whichever way it was encoded
+/// (`protocol::encode_sub_event_with_auth`, `encode_core_event`), so it goes out without being read again for one.
+fn emit_event_wire(ev : protocol::CoreEvent, j : String, b : Option[Bytes]) -> Unit {
+  let answers = match ev {
+    protocol::CoreEvent::Ok(_, _, _) | protocol::CoreEvent::Err(_, _) => true
+    _ => false
+  }
+  emit_wire(j, payload=b, answers=answers)
+}
+
+/// `json_text` sent the app. `answers`: it may answer a call, so a call it finishes is let go of (`false` only for a
+/// frame known to answer none, `emit_event_wire`).
+fn emit_wire(json_text : String, payload : Option[Bytes] = None, answers : Bool = true) -> Unit {
   // (what another account's slot says to its shadow of a topic of every account's is never the app's: the primary's
   // subscriptions to it said again whole, `slot_peers.pion`)
   match shadow_frame(json_text) {
@@ -52,22 +62,26 @@ fn emit_wire(json_text : String, payload : Option[Bytes] = None) -> Unit {
     }
     None => ()
   }
-  match g_session[0] {
-    Some(sess) if sess.slots.calls.length() > 0 && (json_text.contains("\"ok\":") || json_text.contains("\"error\":")) =>
-    match base_codec::json_parse(json_text) {
-      base_codec::JsonParseResult::Ok(j) =>
-      if base_codec::json_get(j, "ok").is_some() || base_codec::json_get(j, "error").is_some() {
-        match base_codec::json_get(j, "id") {
-          Some(base_codec::Json::Num(n, repr)) => {
-            let cid = match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
-            forget_finished_call(slot_dev(sess), cid)
+  if answers {
+    match current_session() {
+      Some(sess) if sess.slots.calls.length() > 0 =>
+      if json_text.contains("\"ok\":") || json_text.contains("\"error\":") {
+        match base_codec::json_parse(json_text) {
+          base_codec::JsonParseResult::Ok(j) =>
+          if base_codec::json_get(j, "ok").is_some() || base_codec::json_get(j, "error").is_some() {
+            match base_codec::json_get(j, "id") {
+              Some(base_codec::Json::Num(n, repr)) => {
+                let cid = match base_codec::parse_int64_str(repr) { Some(v) => v; None => n.to_int64() }
+                forget_finished_call(slot_dev(sess), cid)
+              }
+              _ => ()
+            }
           }
           _ => ()
         }
       }
       _ => ()
     }
-    _ => ()
   }
   let jb = json_text.to_bytes()
   let jptr = bytes_data_ptr(jb)
@@ -137,7 +151,7 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
 /// non-blockingly drains `shell_native` completions, advances `effect::Runtime` ready fibers/timers,
 /// emits live `FrameOutbox` deltas, and returns the relative delay in ms until the next timer (`-1` if none).
 pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
-  match g_session[0] {
+  match current_session() {
     None => (-1).to_int64()
     Some(sess) => {
       let mut next_due = drain_and_emit(sess)
@@ -218,7 +232,7 @@ pub extern "C" fn pion_core_runtime_send(
   bytes : Ptr,
   blen : Int64,
 ) -> Unit {
-  let sess = match g_session[0] {
+  let sess = match current_session() {
     Some(s) => s
     None => {
       emit_fatal("core runtime not started")
@@ -321,13 +335,23 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
     _ => ()
   }
   dispatch_to_core(sess, req)
+  match req {
+    protocol::CoreRequest::Call(_, "auth.begin", _, _) => {
+      match sess.core.login_flow.pending_oauth() {
+        Some((st, ver, redir, ret)) => persist_pending_login(sess, st, ver, redir, ret)
+        None => ()
+      }
+    }
+    protocol::CoreRequest::Call(_, "auth.cancel", _, _) => clear_persisted_login(sess)
+    _ => ()
+  }
 }
 
 /// Stop the Pion `ClientCore`, `CloudSync`, all `MeshStationTransport` instances,
 /// close SQLite, and stop the native Rust shell handle cleanly.
 pub extern "C" fn pion_core_runtime_stop() -> Unit {
-  match g_session[0] {
+  match current_session() {
     Some(sess) => stop_runtime_session(sess)
-    None => ()
+    None => clear_worker_root()
   }
 }

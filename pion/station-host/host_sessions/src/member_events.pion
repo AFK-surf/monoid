@@ -6,6 +6,7 @@ import "host_shim"
 import "http"
 import "net"
 import "station_common"
+import "station_sessions_host"
 import "sql_db"
 import "station_sys"
 
@@ -52,6 +53,7 @@ struct EventClient {
   running : Bool
   spare : Bool
   live : Array[String]
+  live_subs : Array[() -> Unit]
   host : Bool
   logs : Array[EventJob]
   logins : Map[String,String]
@@ -170,9 +172,9 @@ fn http_decode(s : String) -> String { http::url_decode(s.replace("+"," ")) }
 
 // A member's stream opened (events.ts `open`): when the shared baseline is not yet ready, defers the open until
 // the off-actor `SharedOfJob` completes on `WaitPool` (failing closed with 503 when the pool is unavailable/full or read fails).
-fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }) -> Unit {
+fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_of : (host_mesh::Viewer) -> Option[String], on_opened : (Int64) -> Unit = fn(_) { () }, live_host : Option[station_sessions_host::LiveHost] = None) -> Unit {
   if self.shared.told.is_some() {
-    if self.open_ready(ask, true, overview_of) { on_opened(ask.token()) }
+    if self.open_ready(ask, true, overview_of, live_host=live_host) { on_opened(ask.token()) }
     return
   }
   self.shared.pending_opens.push(ask)
@@ -184,7 +186,7 @@ fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk, overview_
   }
 }
 
-fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String]) -> Bool {
+fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had_shared : Bool, overview_of : (host_mesh::Viewer) -> Option[String], live_host : Option[station_sessions_host::LiveHost] = None) -> Bool {
   let headers_in = match base_codec::json_parse(ask.headers) { Ok(h) => h; Err(_) => base_codec::json_null() }
   let lang = query_param(ask.path,"lang").unwrap_or(station_common::json_str_field(headers_in,"stillfail-lang").unwrap_or("zh"))
   let since = query_param(ask.path,"since")
@@ -193,7 +195,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   if resumes { headers.push(("stillfail-resumed","1")); headers.push(("stillfail-head",self.log.at())); headers.push(("stillfail-replay-end","1")) }
   let running = query_param(ask.path,"running") == Some("1")
   let spare = running && query_param(ask.path,"spare") == Some("1")
-  let live = if spare { query_params(ask.path,"open") } else { query_params(ask.path,"live") }
+  let live = if spare { spare_open_keys(self, ask.viewer, ask.path) } else { query_params(ask.path,"live") }
   if running {
     headers.push(("stillfail-follows","running"))
     if spare { headers.push(("stillfail-spared","1")) }
@@ -202,7 +204,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let overview_patch = query_param(ask.path, "overviewPatch") == Some("1")
   let profile_patch = overview_patch && query_param(ask.path, "profilePatch") == Some("1")
   let client = EventClient::{
-    ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, live,
+    ask, lang, noping: query_param(ask.path,"noping") == Some("1"), running, spare, live, live_subs: [],
     host: query_param(ask.path, "host") == Some("1"), logs: self.job_follows(ask), logins: login_follows(ask),
     overview_patch, profile_patch, compat,
   }
@@ -215,8 +217,10 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   }
   if !ask.stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
   if !client.noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
-  self.clients.set(ask.token(),client)
+  let tok = ask.token()
+  self.clients.set(tok,client)
   self.listened = events_now()
+  if let Some(lh) = live_host { attach_member_live_subs(self, tok, client, ask, lh) }
   true
 }
 
@@ -490,7 +494,14 @@ fn MemberEvents::config_changed(self : MemberEvents, raw : base_codec::Json) -> 
 
 // A stream gone (the plane told it).
 fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
-  if self.clients.contains(token) { let _ = self.clients.remove(token); self.listened = events_now() }
+  match self.clients.get(token) {
+    Some(c) => {
+      for unsub in c.live_subs { unsub() }
+      let _ = self.clients.remove(token)
+      self.listened = events_now()
+    }
+    None => ()
+  }
 }
 
 // Appends what is told to the log and tells it to each stream it is for.

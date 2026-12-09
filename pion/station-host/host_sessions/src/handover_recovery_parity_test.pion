@@ -37,7 +37,7 @@ fn hr_mk_running(turn : String, thread_id : Int64, pending : Option[PendingInput
   let in_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let inbox = match in_r { Ok(m) => m; Err(e) => panic(e) }
   Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: pending,
     tried: [],
     profile: "cc",

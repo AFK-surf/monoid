@@ -790,7 +790,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
           io_eprintln(w,"agy: " + e + "; retrying after " + wait_ms.to_string() + " ms")
         },
         fn(_attempt : Int, turn : WarmTurn, attempt_spec : station_drivers::DriverLaunchSpec, can_retry : Bool) -> (WarmSessionResult, Bool) {
-          let (argv, options) = warm_spawn_params(binary, runners, id, attempt_spec)
+          let (argv, options) = warm_spawn_params(prepare_runner_binary(w, binary), runners, id, attempt_spec)
           spawned(w,runners,id,move argv,move options,stop,leave,box,turn,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
             match write_who(runners,id,link.pid,attempt_spec,signature) { Err(e) => io_eprintln(w,e); Ok(_) => () }
             warm_agent(w,attempt_spec,id,link,turn,stop,leave,false,"",[],true,retry_open=can_retry,profile_id=profile_id)

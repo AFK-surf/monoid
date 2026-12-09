@@ -18,7 +18,8 @@ import { pageLife } from "./page-life.ts";
 import { DriveHeld, type DriveCall } from "./drive-held.ts";
 import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
-import { type KeptIn, ReferralClaimer, taken } from "./referral.ts";
+import { type KeptIn, ReferralClaimer } from "./referral.ts";
+import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
 import { handedOn } from "../login/handed.ts";
 // the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
 // the native hosts carry (apps/mbui src/sfbase/inter_face_js.mbt)
@@ -52,18 +53,8 @@ function kept(): KeptIn | null {
   }
 }
 
-// Someone's referral code the page was opened with, taken off its address and kept before anything reads it (the
-// sign-in it may go to, the link the app is told): claimed as the account that signs in (referral.ts).
-{
-  const ref = taken(location, kept(), Date.now());
-  if (ref.replaceUrl !== null) {
-    try {
-      history.replaceState(history.state, "", ref.replaceUrl);
-    } catch {
-      // Address replacement refused: the code is kept all the same.
-    }
-  }
-}
+// (someone's referral code the page was opened with was taken off its address and kept before this was fetched,
+// boot-gate.ts: claimed as the account that signs in, referral.ts)
 
 /// An error of the page's or of its core's worker, sent to the core as the app's are (its `client.error` span, mbui's
 /// reports.mbt), only while the worker runs.
@@ -417,7 +408,8 @@ function planHere(initial: boolean, revisit: boolean) {
     initial,
     webdriver: Boolean(navigator.webdriver),
     userAgent: navigator.userAgent,
-    storedStay: storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
+    // (chosen on this load before the app came, start.ts, kept in memory too where this tab's storage refused it)
+    storedStay: stayedRoute() ?? storedIn(() => sessionStorage, STAY_IN_WEB_KEY),
     linkOpens: storedIn(() => localStorage, LINK_OPENS_KEY),
     revisit,
   });
@@ -481,7 +473,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
 /// was explicitly opened in the browser from the app (`web=1`).
 function tellLink(): void {
   const navigation = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
-  const revisit = pageHistory.known || (navigation !== undefined && navigation.type !== "navigate");
+  const revisit = isPageRevisit(history.state, navigation?.type);
   const plan = planHere(true, revisit);
   if (plan.appLink === null) return;
   if (plan.saveStay !== null) {

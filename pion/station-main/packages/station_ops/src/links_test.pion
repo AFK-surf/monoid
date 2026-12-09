@@ -46,13 +46,13 @@ fn MemLinkFs::as_link_fs(self : MemLinkFs) -> LinkFs {
         }
       }
     },
-    stat: fn(path : String) -> TargetKind {
+    stat: fn(path : String) -> Result[TargetKind, LinkErr] {
       if self.dirs.contains(path) {
-        TargetKind::Dir
+        Ok(TargetKind::Dir)
       } else if self.files.contains(path) {
-        TargetKind::File
+        Ok(TargetKind::File)
       } else {
-        TargetKind::Missing
+        Ok(TargetKind::Missing)
       }
     },
     copy_file: fn(src : String, dst : String) -> Result[Unit, LinkErr] {
@@ -122,4 +122,17 @@ test "links parity: anything but LinkErr::Refused propagates without fallback (E
   for name in ["/tmp/d/y1", "/tmp/d/y2", "/tmp/d/y3"] {
     debug_assert(!fs.links.contains(name) && !fs.junctions.contains(name) && !fs.files.contains(name), "no fallback created on error for " + name)
   }
+}
+
+test "links parity: non-ENOENT target stat error fails closed instead of returning Missing" {
+  let fs = LinkFs::{
+    make: fn(_t : String, _p : String, _k : Option[station_sys::SymlinkKind]) -> Result[Unit, LinkErr] { Err(LinkErr::Refused) },
+    stat: fn(_p : String) -> Result[TargetKind, LinkErr] { Err(LinkErr::PermissionDenied) },
+    copy_file: fn(_s : String, _d : String) -> Result[Unit, LinkErr] { Ok(()) },
+    is_win: false,
+  }
+  debug_assert(
+    link_with_fs("target", "/tmp/d/link", StandIns::both(), fs) is Err(LinkErr::PermissionDenied),
+    "non-ENOENT stat failure must fail closed, never Made::Missing",
+  )
 }

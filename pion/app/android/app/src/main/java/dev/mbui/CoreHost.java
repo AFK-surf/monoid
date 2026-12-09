@@ -915,8 +915,18 @@ final class CoreHost {
         return make.make(false);
     }
 
+    private static final Object PERSON_KEY_LOCK = new Object();
+    private static final Object SEALING_KEY_LOCK = new Object();
+    private static final Object COLLATOR_LOCK = new Object();
+
     /** Ensures `PERSON` exists and is still valid; returns true when it had to be created anew. */
-    private static synchronized boolean personKeyEnsure() throws Exception {
+    private static boolean personKeyEnsure() throws Exception {
+        synchronized (PERSON_KEY_LOCK) {
+            return personKeyEnsureLocked();
+        }
+    }
+
+    private static boolean personKeyEnsureLocked() throws Exception {
         KeyStore ks = keystore();
         java.security.cert.Certificate cert = ks.getCertificate(PERSON);
         if (cert != null) {
@@ -939,7 +949,13 @@ final class CoreHost {
     }
 
     /** The person's key's public half: made the first time, and again when the one there can no longer be used. */
-    private static synchronized java.security.PublicKey personKey() throws Exception {
+    private static java.security.PublicKey personKey() throws Exception {
+        synchronized (PERSON_KEY_LOCK) {
+            return personKeyLocked();
+        }
+    }
+
+    private static java.security.PublicKey personKeyLocked() throws Exception {
         KeyStore ks = keystore();
         java.security.cert.Certificate cert = ks.getCertificate(PERSON);
         if (cert != null) {
@@ -1124,14 +1140,16 @@ final class CoreHost {
 
     private static volatile SecretKey cachedSealingKey;
 
-    private static synchronized void clearSealingKey() {
-        cachedSealingKey = null;
+    private static void clearSealingKey() {
+        synchronized (SEALING_KEY_LOCK) {
+            cachedSealingKey = null;
+        }
     }
 
     private static SecretKey sealingKey() throws Exception {
         SecretKey cached = cachedSealingKey;
         if (cached != null) return cached;
-        synchronized (CoreHost.class) {
+        synchronized (SEALING_KEY_LOCK) {
             if (cachedSealingKey != null) return cachedSealingKey;
             KeyStore ks = keystore();
             if (ks.getKey(ALIAS, null) instanceof SecretKey k) {
@@ -1170,7 +1188,7 @@ final class CoreHost {
         String tag = locale.toLanguageTag();
         CollatorEntry hit = cachedCollator;
         if (hit != null && tag.equals(hit.tag)) return hit.collator;
-        synchronized (CoreHost.class) {
+        synchronized (COLLATOR_LOCK) {
             hit = cachedCollator;
             if (hit != null && tag.equals(hit.tag)) return hit.collator;
             android.icu.text.Collator c = android.icu.text.Collator.getInstance(locale);

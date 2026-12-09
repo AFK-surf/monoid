@@ -196,6 +196,41 @@ test "its words cut into their cells once as they are said, not again as each fr
 }
 
 ///|
+test "hovering or switching pointing mode changes ink alone and does not re-cut working words into cells" {
+  let words = "改 chat_rows_node.mbt 和 decision.mbt"
+  let live = signals::signal(Some(work_live(words)))
+  let came : signals::Signal[Option[Double]] = signals::signal(Option::None)
+  // Start with Finger pointing so the mounted row also crosses the Finger -> Mouse transition on arrival.
+  let warm = dec_new(760.0, fn() { work_view([]) }, fn(_, _) { })
+  warm.host_says_finger(Some(true))
+  warm.tap(1.0, 1.0)
+  let made = working_cells_made.v
+  let t = work_unclocked(work_src(live, []), ActivitySteadies::new(), came)
+  t.run_for(ui::move_most_ms)
+  if !((working_cells_made.v - made) == 1) { panic("expected 1 initial working_cells cut, got " + (working_cells_made.v - made).to_string()) }
+  let (x, y, w, h) = collections::opt_unwrap(t.rect_of(words))
+  let inks_in = fn() {
+    collections::arr_map(collections::arr_filter(t.drawn_glyphs(), fn(g) { g.0 >= x - 2.0 && g.0 <= x + w + 2.0 && g.1 >= y - 2.0 && g.1 <= y + h + 2.0 }), fn(g) { g.2 })
+  }
+  let muted = ui::style_ink(now_words)
+  let hot = ui::style_ink(now_words_hot)
+  if !(collections::arr_iter(inks_in()).any(fn(c) { c == muted })) { panic("expected unhovered working words in muted ink") }
+  t.host_says_finger(Some(false))
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(inks_in()).any(fn(c) { c == hot })) { panic("expected hovered working words in hot ink") }
+  if !((working_cells_made.v - made) == 1) { panic("hover enter re-cut working_cells: " + (working_cells_made.v - made).to_string()) }
+  t.move_to(1.0, 1.0)
+  t.run_for(ui::move_most_ms)
+  if !(collections::arr_iter(inks_in()).any(fn(c) { c == muted })) { panic("expected unhovered working words to return to muted ink") }
+  if !((working_cells_made.v - made) == 1) { panic("hover leave re-cut working_cells: " + (working_cells_made.v - made).to_string()) }
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  if !((working_cells_made.v - made) > 1) { panic("font scale change should re-cut working_cells: " + (working_cells_made.v - made).to_string()) }
+  if !(t.audit() == []) { panic("expected no audit faults after hover and scale checks") }
+}
+
+///|
 test "its agent's card opens over its picture under a pointer, as over a message's picture, and closes once the pointer has left it" {
   let live = Some(work_live("读 chat_rows.mbt"))
   let t = work_new(760.0, work_src(signals::signal(live), []), fn() { work_view([work_agent_json()]) })

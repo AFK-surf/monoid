@@ -61,6 +61,7 @@ const CHAT_ITEM: Parameters<typeof struct>[0] = [
   ["outside", opt("String"), { said: true, doc: "Another workspace's chat, its name: the `@` menu's `elsewhere` lists them after the workspace's own. Absent for\nthe workspace's own." }],
   ["outsideEmoji", opt("String"), { doc: "With `outside`: that workspace's mark (as a station's), shown before its name; none when none." }],
   ["outsideIcon", opt("String"), { doc: "With `outside`: as a station's icon, shown before the emoji." }],
+  ["outsideWorkspace", opt("String"), { doc: "With `outside`: that workspace's id, switched to before the chat is opened from a search." }],
   ["otherStation", opt("bool"), { doc: "A chat of another of the workspace's stations than the one the `@` menu is written on (`chatSearch`\n`station`): its station's mark and name go after its title. Absent otherwise." }],
   ["archived", opt("bool"), { doc: "A chat a search found in its station's archive (`search`). Absent otherwise." }],
   ["foundText", opt("String"), { said: true, doc: "A chat a search found by words its title shows late or not at all: the part of it that has them, on one line\n(`search`: listed first, its title under it). Absent otherwise." }],

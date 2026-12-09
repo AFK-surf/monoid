@@ -25,10 +25,21 @@ struct UsageCounter {
   done : Channel[UsageCompletion]
   /// Told as calls are counted: the cache statistic's sessions they noted made again (`run_usage_cache_fill`).
   cache_wake : CacheWake
+  /// Sessions whose saved usage was updated by the background counter; drained on the sessions actor to notify `#live`.
+  usage_ready : Mutex[Array[String]]
 }
 
 fn UsageCounter::new() -> UsageCounter {
-  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new()}
+  UsageCounter::{pending:Mutex::new(Map::new()),flushed:Mutex::new(Map::new()),failed:Mutex::new(Map::new()),seq:AtomicInt::new(0),dead:AtomicInt::new(0),wake:Channel::new(1),done:Channel::new(1),cache_wake:CacheWake::new(),usage_ready:Mutex::new([])}
+}
+
+fn UsageCounter::take_counted(self : UsageCounter) -> Array[String] {
+  let q = self.usage_ready.lock()
+  let out : Array[String] = []
+  for k in q { out.push(k) }
+  q.clear()
+  self.usage_ready.unlock()
+  out
 }
 
 fn UsageCounter::is_dead(self : UsageCounter) -> Bool {
@@ -445,7 +456,16 @@ fn UsageCounter::sweep_once(
       self.mark_flushed(ok_batch, on_notify=on_notify)
       self.mark_failed(err_batch)
       if has_usage_chat_dirty(db) { enqueue_usage_maintenance() }
-      if counted.length() > 0 { self.cache_wake.tell() }
+      if counted.length() > 0 {
+        self.cache_wake.tell()
+        let q = self.usage_ready.lock()
+        let mut pushed = false
+        for k in counted {
+          if k != "" && !save_err.contains(k) && !q.contains(k) { q.push(k); pushed = true }
+        }
+        self.usage_ready.unlock()
+        if pushed { wake() }
+      }
       Ok(match base_codec::json_get(answer, "added") { Some(Num(d, _)) => d.to_int(); _ => 0 })
     }
   }

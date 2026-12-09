@@ -28,8 +28,15 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64) -> base_codec::Json {
+fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64, quotes~ : Option[String] = None) -> base_codec::Json {
   let attachments = match files {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(Arr(items)) => base_codec::json_arr(items)
+      _ => base_codec::json_arr([])
+    }
+    None => base_codec::json_arr([])
+  }
+  let quote_items = match quotes {
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(Arr(items)) => base_codec::json_arr(items)
       _ => base_codec::json_arr([])
@@ -46,7 +53,7 @@ fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : Str
     ("author", base_codec::json_str(author)),
     ("text", base_codec::json_str(text)),
     ("attachments", attachments),
-    ("quotes", base_codec::json_arr([])),
+    ("quotes", quote_items),
     ("declared", base_codec::json_null()),
     ("at", sql_db::int64_to_json(at)),
   ])
@@ -95,7 +102,7 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     Ok((n, read_n)) => {
       if events.is_some() || owner.is_some() {
         let ts = station_store::format_message_ts(at, n)
-        let entry = person_thread_entry_json(thread, n, ts, author, text, files, at)
+        let entry = person_thread_entry_json(thread, n, ts, author, text, files, at, quotes=quotes_json)
         match events {
           Some(ev) => {
             let payload = base_codec::json_obj([
@@ -128,6 +135,19 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
     }
     Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message)
   }
+}
+
+fn parse_files_arg(args : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(args, "files") {
+    Some(Arr(xs)) => {
+      for x in xs {
+        match x { Str(s) if s.trim() != "" => out.push(s.trim()); _ => () }
+      }
+    }
+    _ => ()
+  }
+  out
 }
 
 // Whether session `key` takes a letter here now, asked in the letter's own transaction for a letter from here and from

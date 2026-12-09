@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "signals"
+import "ui"
 
 ///|
 fn parse_bar_json(s : Option[String]) -> collections::OrderedMap[String, codec::Json] {
@@ -144,4 +146,95 @@ test "tick flushes pending switch with cut=true at 3000ms timeout" {
   if !(collections::ordered_map_get_mapkey(timed_out, "topics_count") == Some(codec::Json::Number(1.0, Option::None))) { panic("assert_eq failed at bar_timing_wbtest.mbt:111") }
   if !(tr.has_pending() == false) { panic("assert_eq failed at bar_timing_wbtest.mbt:112") }
   if !(tr.tick(5000.0) == Option::None) { panic("assert_eq failed at bar_timing_wbtest.mbt:113") }
+}
+
+///|
+test "BarSwitchTracker carries core_kind and cumulative core_decode_ms across built/decoded and aligns duration_ms" {
+  let tr = BarSwitchTracker::new()
+  // Absent decode_ms and empty core_kind must be omitted (never faked as 0).
+  if !(tr.placed("", "chats", 10.0) == Option::None) { panic("expected none") }
+  let omitted = parse_bar_json(tr.built("chats", 20.0))
+  if !(collections::ordered_map_get_mapkey(omitted, "core_kind") == Option::None) { panic("core_kind must be omitted when empty") }
+  if !(collections::ordered_map_get_mapkey(omitted, "core_decode_ms") == Option::None) { panic("core_decode_ms must be omitted when unprovided") }
+  // Fast build (20 ms, 0 ms decode) + slow topic arrival (300 ms, 8 ms decode) must settle at decoded, not built.
+  if !(tr.placed("chats", "files", 100.0, decode_ms=10.5, core_kind="pion") == Option::None) { panic("expected none") }
+  if !(tr.followed(1, "drive.list", 102.0) == true) { panic("expected followed") }
+  if !(tr.built("files", 120.0, decode_ms=10.5) == Option::None) { panic("must wait for tracked topic before settling") }
+  let raw_done = match tr.decoded(1, 2048, "", 400.0, decode_ms=18.5) {
+    Some(s) => s
+    Option::None => panic("expected settled bar_switch json")
+  }
+  let done = parse_bar_json(Some(raw_done))
+  if !(collections::ordered_map_get_mapkey(done, "core_kind") == Some(codec::Json::String("pion"))) { panic("expected core_kind=pion") }
+  if !(collections::ordered_map_get_mapkey(done, "core_decode_ms") == Some(codec::Json::Number(8.0, Option::None))) { panic("expected core_decode_ms=8.0") }
+  // bar_switch_metric_params forwards duration_ms=300 (slow-switch threshold), core_kind, and core_decode_ms=8.0.
+  guard bar_switch_metric_params(raw_done) is Some(codec::Json::Object(top)) else {
+    panic("expected metric params object")
+  }
+  if !(collections::ordered_map_get_mapkey(top, "duration_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("expected duration_ms=300") }
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
+    panic("expected metric attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(attrs, "core_kind") == Some(codec::Json::String("pion"))) { panic("expected forwarded core_kind") }
+  if !(collections::ordered_map_get_mapkey(attrs, "core_decode_ms") == Some(codec::Json::Number(8.0, Option::None))) { panic("expected forwarded core_decode_ms=8.0") }
+  if !(collections::ordered_map_get_mapkey(attrs, "composed_ms") == Some(codec::Json::Number(20.0, Option::None))) { panic("expected forwarded composed_ms=20.0") }
+
+  // Reverse order: fast topic decode (20 ms) + slow UI build (300 ms) must report duration_ms = max(composed_ms, max_tap_ms) = 300.
+  let rev = BarSwitchTracker::new()
+  if !(rev.placed("chats", "files", 100.0, decode_ms=5.0, core_kind="pion") == Option::None) { panic("expected none") }
+  if !(rev.followed(1, "drive.list", 101.0) == true) { panic("expected followed") }
+  if !(rev.decoded(1, 1024, "", 120.0, decode_ms=6.25) == Option::None) { panic("must wait for built") }
+  let raw_rev = match rev.built("files", 400.0, decode_ms=6.25) {
+    Some(s) => s
+    Option::None => panic("expected settled bar_switch json on built")
+  }
+  guard bar_switch_metric_params(raw_rev) is Some(codec::Json::Object(rev_top)) else {
+    panic("expected rev metric params object")
+  }
+  if !(collections::ordered_map_get_mapkey(rev_top, "duration_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("slow build must not be reported as fast switch") }
+  guard collections::ordered_map_get_mapkey(rev_top, "attrs") is Some(codec::Json::Object(rev_attrs)) else {
+    panic("expected rev metric attrs")
+  }
+  if !(collections::ordered_map_get_mapkey(rev_attrs, "composed_ms") == Some(codec::Json::Number(300.0, Option::None))) { panic("expected composed_ms=300.0") }
+  if !(collections::ordered_map_get_mapkey(rev_attrs, "core_decode_ms") == Some(codec::Json::Number(1.25, Option::None))) { panic("expected core_decode_ms=1.25") }
+}
+
+///|
+test "bind_android_bar_switch_channel causes zero rebuilds alone and delivers once behind a frame-bound message" {
+  let received : Array[String] = []
+  let other_calls = signals::ref_new(0)
+  let builds = signals::ref_new(0)
+  bind_android_bar_switch_channel(fn(j) { received.push(j) })
+  ui::on_message("test:frame.bound", fn(_, _) { other_calls.v = other_calls.v + 1 })
+  let t = ui::Tester::new(fn(c) {
+    builds.v = builds.v + 1
+    c.text("Home", size=15.0, color=0xFFFFFFFFL) |> ignore
+  }, keeps_sources=false)
+  t.check_looks(false)
+  t.run_for(200.0)
+
+  // 1. Arriving alone: consumed by on_message_said with 0 UI rebuilds.
+  let b1 = builds.v
+  let p1 = "{\"to\":\"home\",\"composed_ms\":20,\"frame_ms\":32,\"core_decode_ms\":8}"
+  t.post("native:bar.switch", p1)
+  t.frame()
+  if builds.v != b1 {
+    panic("native:bar.switch arriving alone must cause 0 rebuilds, got " + (builds.v - b1).to_string())
+  }
+  if received.length() != 1 || received[0] != p1 {
+    panic("expected 1 delivered bar_switch payload")
+  }
+
+  // 2. Queued behind a frame-bound message in the same FIFO batch: delivered exactly once via on_message fallback.
+  let p2 = "{\"to\":\"files\",\"composed_ms\":18,\"frame_ms\":24,\"core_decode_ms\":3}"
+  t.post("test:frame.bound", "{}")
+  t.post("native:bar.switch", p2)
+  t.frame()
+  if other_calls.v != 1 {
+    panic("expected frame-bound message delivered once")
+  }
+  if received.length() != 2 || received[1] != p2 {
+    panic("expected bar_switch behind frame-bound message delivered exactly once, got " + received.length().to_string())
+  }
+  t.dispose()
 }

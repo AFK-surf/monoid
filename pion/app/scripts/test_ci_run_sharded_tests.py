@@ -423,7 +423,65 @@ def main() -> int:
             return 1
         print("PASS 12/12: --save-testbin / --reuse-testbin reuse and fail-closed metadata checks")
 
-    print("OK: all 12 ci_run_sharded_tests.py self-tests passed")
+        # 13) prepare_isolated_cas shares sibling git cache and obj/sig/rt/usig/hstat while keeping pins/priv_obj/testbin/testmeta real dirs
+        pion_root = os.path.join(tmp, "pion_home")
+        sibling_git = os.path.join(pion_root, "git")
+        cas_root = os.path.join(pion_root, "cas")
+        os.makedirs(sibling_git)
+        os.makedirs(cas_root)
+        iso_tmp_a = os.path.join(tmp, "iso_a")
+        os.makedirs(iso_tmp_a)
+        iso_a, tb_a, tm_a = runner_mod.prepare_isolated_cas(cas_root, iso_tmp_a)
+        if os.path.realpath(os.path.join(iso_a, "git")) != os.path.realpath(sibling_git):
+            sys.stderr.write(f"CASE 13-sibling-git FAILED: {os.path.realpath(os.path.join(iso_a, 'git'))} != {os.path.realpath(sibling_git)}\n")
+            return 1
+        for sub in ("obj", "sig", "ccver", "ssa", "bin", "rt", "usig", "hstat"):
+            if os.path.realpath(os.path.join(iso_a, sub)) != os.path.realpath(os.path.join(cas_root, sub)):
+                sys.stderr.write(f"CASE 13-sub FAILED for {sub}\n")
+                return 1
+        for real_sub in ("pins", "priv_obj", "testbin", "testmeta"):
+            p = os.path.join(iso_a, real_sub)
+            if not os.path.isdir(p) or os.path.islink(p):
+                sys.stderr.write(f"CASE 13-real-dir FAILED: {real_sub} must be a real directory, not a symlink\n")
+                return 1
+        if os.path.islink(tb_a) or os.path.islink(tm_a):
+            sys.stderr.write("CASE 13-isolated FAILED: testbin/testmeta must not be symlinks\n")
+            return 1
+        # When cas_dir itself has a git/ subdir, prefer it over sibling
+        cas_with_git = os.path.join(pion_root, "custom_cas")
+        os.makedirs(os.path.join(cas_with_git, "git"))
+        iso_tmp_b = os.path.join(tmp, "iso_b")
+        os.makedirs(iso_tmp_b)
+        iso_b, _, _ = runner_mod.prepare_isolated_cas(cas_with_git, iso_tmp_b)
+        if os.path.realpath(os.path.join(iso_b, "git")) != os.path.realpath(os.path.join(cas_with_git, "git")):
+            sys.stderr.write("CASE 13-cas-git FAILED: did not prefer cas_dir/git when present\n")
+            return 1
+        # resolve_shard_tmp_parent always returns a dir on the same st_dev as cas_dir (or None when system temp shares st_dev)
+        parent_a = runner_mod.resolve_shard_tmp_parent(cas_root)
+        eff_tmp_a = parent_a if parent_a is not None else tempfile.gettempdir()
+        if os.stat(eff_tmp_a).st_dev != os.stat(cas_root).st_dev:
+            sys.stderr.write(f"CASE 13-same-dev FAILED: {eff_tmp_a} st_dev != {cas_root} st_dev\n")
+            return 1
+        # Simulate cross-filesystem /tmp (st_dev mismatch) -> must return cas_root's parent dir
+        orig_stat = runner_mod.os.stat
+        fake_tmp = os.path.realpath(tempfile.gettempdir())
+        class _DiffDev:
+            st_dev = orig_stat(cas_root).st_dev + 999999
+        def _fake_stat(path, *a, **kw):
+            if os.path.realpath(path) == fake_tmp:
+                return _DiffDev()
+            return orig_stat(path, *a, **kw)
+        runner_mod.os.stat = _fake_stat
+        try:
+            parent_xdev = runner_mod.resolve_shard_tmp_parent(cas_root)
+        finally:
+            runner_mod.os.stat = orig_stat
+        if parent_xdev != os.path.abspath(pion_root):
+            sys.stderr.write(f"CASE 13-xdev FAILED: expected {os.path.abspath(pion_root)!r}, got {parent_xdev!r}\n")
+            return 1
+        print("PASS 13/13: prepare_isolated_cas & resolve_shard_tmp_parent (same-dev, xdev, real pins/priv_obj, symlinked git+buckets)")
+
+    print("OK: all 13 ci_run_sharded_tests.py self-tests passed")
     return 0
 
 

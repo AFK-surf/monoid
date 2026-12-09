@@ -343,6 +343,40 @@ pub fn unheld_said() -> Array[(String, Int, Int)] {
 // moved to 00_init_order.pion: parsed_left
 
 ///|
+/// Monotonic timestamp for wire JSON decode timing (overridable in white-box tests).
+fn decode_now_ms() -> Double {
+  match decode_clock_override.v {
+    Some(f) => f()
+    Option::None => ffi_now()
+  }
+}
+
+///|
+/// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
+/// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
+fn parse_wire_json(text : String) -> Option[codec::Json] {
+  let t0 = decode_now_ms()
+  let res = codec::parse_json(text)
+  if t0 >= 0.0 {
+    let dt = decode_now_ms() - t0
+    if dt > 0.0 && dt <= decode_single_outlier_ms {
+      decode_total_ms.v = decode_total_ms.v + dt
+      let fg = match decode_fg_check.v {
+        Some(check) => check()
+        Option::None => true
+      }
+      if fg {
+        decode_fg_ms.v = decode_fg_ms.v + dt
+      }
+    }
+  }
+  match res {
+    Ok(x) => Some(x)
+    Err(_) => Option::None
+  }
+}
+
+///|
 /// Message `text` parsed and taken (receive's), what it was said in `name`; its counts kept where `t0` (the record's
 /// clock as it came) is not below 0.
 fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signals::Ref[String]) -> Unit {
@@ -351,7 +385,7 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
       parsed_left.v = Option::None
       m
     }
-    _ => match codec::parse_json(text) { Ok(x) => x, Err(_) => return }
+    _ => match parse_wire_json(text) { Some(x) => x, Option::None => return }
   }
   let what = client.perf_name(msg)
   name.v = what
@@ -359,6 +393,25 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
+}
+
+///|
+/// Cumulative monotonic milliseconds spent parsing inbound core wire JSON on the UI thread (including deferred keeps).
+pub fn decode_ms_total() -> Double {
+  decode_total_ms.v
+}
+
+///|
+/// Cumulative monotonic milliseconds spent parsing inbound core wire JSON while the app is foreground/visible.
+pub fn decode_fg_ms_total() -> Double {
+  decode_fg_ms.v
+}
+
+///|
+/// Registers a non-reactive foreground predicate used to separate foreground decode time (`decode_fg_ms_total`) from
+/// background/hidden wire decoding.
+pub fn set_decode_foreground(check : () -> Bool) -> Unit {
+  decode_fg_check.v = Some(check)
 }
 
 ///|
@@ -591,12 +644,13 @@ fn receive_said_now(text : String, bytes : Option[Bytes]) -> Bool {
   if unheld(text, bytes) {
     return true
   }
-  let t0 = if perf_counts() { ffi_now() } else { -1.0 }
+  let counts = perf_counts()
+  let t0 = if counts { ffi_now() } else { -1.0 }
   // (how long it took, parsed and taken, by what it was, for a hang it is in: @hostapi.work_part; one left for
   // `receive` is said parsed: taken there, read here)
   let name = signals::ref_new("parsed")
   hostapi::work_part(fn() { "core " + name.v }, fn() {
-    let msg = match codec::parse_json(text) { Ok(x) => x, Err(_) => return false }
+    let msg = match parse_wire_json(text) { Some(x) => x, Option::None => return false }
     match msg {
       codec::Json::Object(m) if !collections::ordered_map_contains_mapkey(m, "mbui_auth") && !collections::ordered_map_contains_mapkey(m, "clocked") && (client.topic_said(m) || client.call_said(m)) => {
         let what = client.perf_name(msg)
@@ -744,6 +798,14 @@ pub fn browser_session(url : String, done : (Result[String, String]) -> Unit) ->
 /// The app's own scheme, which its browser session comes back on (`<scheme>://auth/…`).
 pub fn app_scheme() -> String {
   auth_scheme()
+}
+
+///|
+/// Consumes and returns any cold-start OAuth callback URL buffered by the host before `core::start`
+/// (Android `MainActivity.onCreate` -> `WebAuth.takePending()`). Returns `""` when none is pending.
+/// Callers MUST NOT log the returned URL because it carries the one-time OAuth `code`.
+pub fn take_pending_web_auth() -> String {
+  ffi_web_auth_take_pending()
 }
 
 ///|

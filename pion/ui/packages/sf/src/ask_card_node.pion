@@ -22,10 +22,10 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
     k
     .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/controls/ask_card_node.pion@ui")
     .gap(.Is(ask_card_gap), loc="src/controls/ask_card_node.pion@ui")
-    .radius(.Is(card_corner), loc="src/controls/ask_card_node.pion@ui")
+    .radius(.Is(look_corner(card_corner)), loc="src/controls/ask_card_node.pion@ui")
     .ground(.By(ground), loc="src/controls/ask_card_node.pion@ui")
     |> ignore
-    corner_card_node(k, fn() { card_corner }, inset=fn() { card_pad })
+    corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad })
     body(k)
   }, loc="src/controls/ask_card_node.pion@ui")
 }
@@ -38,7 +38,7 @@ pub fn ask_card_node(parent : view::View, body : (view::View) -> Unit, ground? :
 /// contrast without altering the global dark palette. Shared by `ask_glass_card_node`,
 /// `options_card_node` (`!history`), `login_step_card_node` (`glass && !in_sheet`), and `step_card_node`.
 pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::View {
-  let radius = match radius { Some(v) => v, None => card_corner }
+  let radius = match radius { Some(v) => v, None => look_corner(card_corner) }
 
   glass::liquid_sheet_surface_decorate(node, radius=radius, solid=fn() { theme().p.card }, shadow=glass_control_shadow, solid_edge=fn() { (0.5, rule_color()) }).clips(.Is(true), loc="src/controls/ask_card_node.pion@ui")
 }
@@ -51,7 +51,7 @@ pub fn ask_glass_surface_decorate(node : view::View, radius? : Double) -> view::
 pub fn ask_glass_card_node(parent : view::View, body : (view::View) -> Unit, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(k) {
     ask_glass_surface_decorate(k) |> ignore
-    corner_card_node(k, fn() { card_corner }, inset=fn() { card_pad })
+    corner_card_node(k, fn() { look_corner(card_corner) }, inset=fn() { card_pad })
     body(k)
   }, loc="src/controls/ask_card_node.pion@ui")
 }

@@ -48,7 +48,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       .max_height(.By(fn() { Some(dmax(0.0, over_room(layer).1 - dialog_room)) }), loc="src/controls/ask_node.pion@ui")
       // (dialog_box: 24 over its title; 24 in at its sides, each part's own, what it holds scrolling out to them)
       .padding(.Is((0.0, dialog_pad, 0.0, 0.0)), loc="src/controls/ask_node.pion@ui")
-      .radius(.Is(dialog_r), loc="src/controls/ask_node.pion@ui")
+      .radius(.Is(look_corner(dialog_r)), loc="src/controls/ask_node.pion@ui")
       |> ignore
       dialog_surface_decorate(d)
       .alpha(.By(fn() { look().alpha }), loc="src/controls/ask_node.pion@ui")
@@ -129,7 +129,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
       }, loc="src/controls/ask_node.pion@ui")
       |> ignore
       // (another dialog over it: dimmed over all of itself, its corners its own)
-      d.box(fn(v) { v.over(.Is(true), loc="src/controls/ask_node.pion@ui").radius(.Is(dialog_r), loc="src/controls/ask_node.pion@ui").ground(.By(veil), loc="src/controls/ask_node.pion@ui") |> ignore }, loc="src/controls/ask_node.pion@ui") |> ignore
+      d.box(fn(v) { v.over(.Is(true), loc="src/controls/ask_node.pion@ui").radius(.Is(look_corner(dialog_r)), loc="src/controls/ask_node.pion@ui").ground(.By(veil), loc="src/controls/ask_node.pion@ui") |> ignore }, loc="src/controls/ask_node.pion@ui") |> ignore
     }, loc="src/controls/ask_node.pion@ui")
     |> ignore
     collections::opt_unwrap(field.v)

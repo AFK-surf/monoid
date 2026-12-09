@@ -223,11 +223,14 @@ test "comma-adaptive-page: concurrent write on second connection during encoding
   let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let other_index = match RevIndex::open(other, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
   let big = ad_repeat("x", 16384)
-  for n in 1..=20 {
-    let title = if n <= 12 { big } else { "small" }
-    ad_put(db, "stats_index", "chat" + n.to_string(), n.to_int64(), "{\"thread\":" + n.to_string() + ",\"title\":\"" + title + "\"}")
-  }
-  ad_set_rev(db, "stats_index", 20L)
+  match db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for n in 1..=20 {
+      let title = if n <= 12 { big } else { "small" }
+      ad_put(db, "stats_index", "chat" + n.to_string(), n.to_int64(), "{\"thread\":" + n.to_string() + ",\"title\":\"" + title + "\"}")
+    }
+    ad_set_rev(db, "stats_index", 20L)
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
   let sync = IndexSync::new(index)
   let first = match ad_next(sync, index, IndexHeld::{ epoch: None, through: 0L }, index_stats_wire) { Some(p) => p; None => panic("first") }
   let mut held = IndexHeld::{ epoch: Some(field(first, "epoch")), through: ad_num(first, "through") }
@@ -267,7 +270,10 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
     let title = if i <= 13 { big } else { "small" }
     seed.push(("chat" + i.to_string(), "task", "{\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\"}"))
   }
-  let _ = match index.write(seed, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+  match db.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = match index.write(seed, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
   let sync = IndexSync::new(index)
   let mut held = IndexHeld::{ epoch: None, through: 0L }
   let copy : Map[String, String] = Map::new()
@@ -294,7 +300,10 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
         updated.push(("chat" + i.to_string(), "task", "{\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\"}"))
       }
       updated.push(("chat233", "task", "{\"thread\":233,\"title\":\"new\"}"))
-      let _ = match other_index.write(updated, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+      match other.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        let _ = match other_index.write(updated, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+        Ok(())
+      }) { Ok(_) => (); Err(e) => panic(e.message) }
     }
     index_stats_wire(r)
   }
@@ -330,7 +339,10 @@ test "comma-adaptive-page: full-page retry discards tentative snapshot on concur
     let title = if i <= 13 { big } else { "small" }
     seed2.push(("chat" + i.to_string(), "task", "{\"thread\":" + i.to_string() + ",\"title\":\"" + title + "\"}"))
   }
-  let _ = match idx_init.write(seed2, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+  match init2.tx(fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = match idx_init.write(seed2, fn(_j : base_codec::Json) -> Bool { true }) { Ok(n) => n; Err(e) => panic(e) }
+    Ok(())
+  }) { Ok(_) => (); Err(e) => panic(e.message) }
   // Switch to DELETE journal mode while sole connection so EXCLUSIVE lock blocks readers.
   let _ = init2.exec("PRAGMA journal_mode = DELETE")
   init2.close()

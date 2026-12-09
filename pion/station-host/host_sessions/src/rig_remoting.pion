@@ -401,6 +401,7 @@ fn open_rig_remoting(
 ) -> (Remoting, WaitPool) {
   let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, notices, plane, requests, dummy_admin, None, comma_bridge, devices=devices, rig_only=true)
   let waits = attach_rig_jobs_ends(remoting.jobs_ends)
+  remoting.place_waits = Some(waits)
   (remoting, waits)
 }
 
@@ -536,6 +537,7 @@ pub fn run_rig_remoting(
       match requests.receive() {
         Some(Http(_, done)) => { let _ = done.send(reply(503, "the rig is stopping")) }
         Some(RemoteJobsEndsDone(req_id, _)) => remoting.finish_jobs_ends(req_id, Err("the rig is stopping"))
+        Some(PlaceDrain) => remoting.drain_place_checks()
         None => break
         Some(_) => ()
       }

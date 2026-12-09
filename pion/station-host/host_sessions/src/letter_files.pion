@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_runtime"
 import "host_shim"
@@ -30,6 +31,7 @@ struct LetterFilesJob {
   rid : String
   done : host_http::Pending
   box : host_runtime::Mailbox[Request]
+  drive_state : Option[host_connects::DriveHttpState]
 }
 
 // What a LetterFilesJob made: the copies (kept as attachments) or why none.
@@ -67,22 +69,56 @@ fn attachment_copy_name(name : String, now : Int64, n : Int) -> String {
   stamp + (if n == 1 { "" } else { "-" + n.to_string() }) + "-" + safe.to_string()
 }
 
+fn cleanup_staged_dirs(staged : Array[(String, String)]) -> Unit {
+  for pair in staged {
+    let _ = station_sys::unlink(pair.0)
+    let _ = station_sys::rmdir(pair.1)
+  }
+}
+
+fn places_for_session(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  drive_state : Option[host_connects::DriveHttpState],
+) -> host_connects::Places {
+  let home = env_get(w, "HOME").unwrap_or("")
+  match drive_state {
+    Some(d) => d.places_for(w, stop, data, home)
+    None => host_connects::Places::new(
+      station_sys::os_name() == "darwin",
+      home,
+      own=data,
+      mounts=host_connects::platform_mounts_soon(w, stop),
+    )
+  }
+}
+
 // Each file at `paths` (relative ones in `room`) copied into `uploads` (a directory as it really is): its name, where
 // the copy is and its size; the first that is missing, not a file or over 50 MB refuses them all, nothing left behind.
-fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64) -> Result[Array[base_codec::Json],String] {
+// On macOS, protected files route through `Places::file` (Helper or isolated child probe) before copying into `uploads`.
+fn copy_attachments(room : String, uploads : String, paths : Array[String], now : Int64, places : host_connects::Places) -> Result[Array[base_codec::Json],String] {
   let sep = peer_path_sep()
   let sources : Array[(String,String,String,Int64)] = []
+  let staged : Array[(String,String)] = []
   for given in paths {
-    let path = if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[room,given]) }
-    let real = match station_sys::realpath(path) { Some(p) => p; None => return Err("no such file: " + given) }
+    let orig_path = if nodepath::is_absolute(sep,given) { given } else { nodepath::join(sep,[room,given]) }
+    let path = match places.file(orig_path, uploads, host_connects::PlaceAsker::agent(), MAX_UPLOAD.to_int64()) {
+      Ok(p) => {
+        if p != orig_path { staged.push((p, nodepath::dirname(sep, p))) }
+        p
+      }
+      Err(e) => { cleanup_staged_dirs(staged); return Err(e.message) }
+    }
+    let real = match station_sys::realpath(path) { Some(p) => p; None => { cleanup_staged_dirs(staged); return Err("no such file: " + given) } }
     let file = match station_sys::file_open_ro_under_nofollow(nodepath::dirname(sep,real),nodepath::basename(sep,real)) {
       Ok(f) => f
-      Err(code) => return Err(if code == -2 { "no such file: " + given } else { "not a file: " + given })
+      Err(code) => { cleanup_staged_dirs(staged); return Err(if code == -2 { "no such file: " + given } else { "not a file: " + given }) }
     }
     let size = file.size
     let _ = file.close()
-    if size > MAX_UPLOAD.to_int64() { return Err("too large (over 50 MB): " + given) }
-    sources.push((given,real,nodepath::basename(sep,path),size))
+    if size > MAX_UPLOAD.to_int64() { cleanup_staged_dirs(staged); return Err("too large (over 50 MB): " + given) }
+    sources.push((given,real,nodepath::basename(sep,orig_path),size))
   }
   let out : Array[base_codec::Json] = []
   let made : Array[String] = []
@@ -97,6 +133,7 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
         Err(-7) => n += 1
         Err(_) => {
           for m in made { let _ = station_sys::unlink(m) }
+          cleanup_staged_dirs(staged)
           return Err("could not copy " + given + " into the chat's uploads")
         }
       }
@@ -104,17 +141,19 @@ fn copy_attachments(room : String, uploads : String, paths : Array[String], now 
     made.push(copy)
     out.push(base_codec::json_obj([("name",base_codec::json_str(name)),("path",base_codec::json_str(copy)),("size",base_codec::json_int64(size))]))
   }
+  cleanup_staged_dirs(staged)
   Ok(out)
 }
 
-fn LetterFilesJob::run(self : LetterFilesJob) -> Unit {
+fn LetterFilesJob::run(self : LetterFilesJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let places = places_for_session(w, stop, self.data, self.drive_state)
   let files = match uploads_of(self.data,self.dest) {
     None => Err("cannot open the chat's uploads")
     Some(_) => {
       let up = self.dest + "/uploads"
       if station_sys::lstat_raw(up) is None && !station_sys::mkdir_p(up) { Err("cannot open the chat's uploads") } else {
         match uploads_of(self.data,self.dest) {
-          Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms()) { Ok(made) => Ok(base_codec::json_stringify(base_codec::json_arr(made))); Err(e) => Err(e) }
+          Some(real) => match copy_attachments(self.room,real,self.paths,host_shim::wall_ms(),places) { Ok(made) => Ok(base_codec::json_stringify(base_codec::json_arr(made))); Err(e) => Err(e) }
           None => Err("cannot open the chat's uploads")
         }
       }
@@ -130,7 +169,7 @@ fn LetterFilesJob::run(self : LetterFilesJob) -> Unit {
 
 // session_send with files, on the sessions actor: the chat checked as a letter is, then its files copied off this
 // thread (None: the call is answered when they are), else why not at once.
-fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : host_runtime::Mailbox[Request], sender : String, to : String, text : String, paths : Array[String], rid : String, done : host_http::Pending, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "") -> Option[String] {
+fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : host_runtime::Mailbox[Request], sender : String, to : String, text : String, paths : Array[String], rid : String, done : host_http::Pending, now : Int64 = 0L, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", drive_state : Option[host_connects::DriveHttpState] = None) -> Option[String] {
   if is_external_plugin_session(db,sender) { return Some(PLUGIN_EXTERNAL_REFUSAL) }
   if sender == to { return Some("use chat_post for your own conversation") }
   if text.trim() == "" { return Some("a letter needs text") }
@@ -141,7 +180,7 @@ fn send_letter_files(db : sql_db::Db, waits : WaitPool, data : String, box : hos
     Ok(None) => return Some("unknown chat")
     Err(e) => return Some(e.message)
   }
-  let job = LetterFilesJob::{data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box}
+  let job = LetterFilesJob::{data:data,sender:sender,to:to,text:text,caller_ws:caller_ws,target_ws:target_ws,home_ws:home_ws,room:text_column(row,"room"),dest:dest,paths:paths,rid:rid,done:done,box:box,drive_state:drive_state}
   if waits.submit(Job::LetterFiles(job)) { None } else { Some("the station is busy; ask again shortly") }
 }
 
@@ -227,7 +266,7 @@ fn copy_chat_create_stage(data : String, room : String, preferred_id : String, p
       return Err("cannot open the chat's uploads")
     }
   }
-  match copy_attachments(room, uploads_real, paths, now) {
+  match copy_attachments(room, uploads_real, paths, now, host_connects::Places::new(station_sys::os_name() == "darwin", "", own=data)) {
     Ok(items) => Ok((child_id, base_codec::json_stringify(base_codec::json_arr(items))))
     Err(e) => {
       discard_chat_create_stage(data, child_id)

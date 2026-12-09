@@ -30,6 +30,7 @@ test "the archive's note: none reached, reading, nothing found or archived befor
   asn_must(archive_note("zh", 0, ["willow"], 0, true, 0, false) == t("core-views.archive.reading"), "reading over cached")
   asn_must(archive_note("zh", 1, ["willow"], 0, false, 0, true) == t("core-views.archive.no_match"), "no match over cached")
   asn_must(archive_note("zh", 1, ["willow"], 0, false, 0, false) == t("core-views.archive.empty"), "empty over cached")
+  asn_must(archive_note("zh", 1, ["willow"], 0, false, 0, false, filtered=true) == t("core-views.archive.no_match_filter"), "nothing under a filter")
   let cached = Some(i18n::tr("zh", "core-views.archive.cached", [("names", "willow、ash")]))
   asn_must(archive_note("zh", 1, ["willow", "ash"], 2, false, 0, false) == cached, "cached over what is shown")
   asn_must(archive_note("zh", 0, ["willow"], 1, true, 0, true) == Some(i18n::tr("zh", "core-views.archive.cached", [("names", "willow")])), "cached while reading")

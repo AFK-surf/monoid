@@ -141,7 +141,7 @@ fn main() -> Unit {
     h.env = fn(name : String) -> String {
       match name {
         // (MBUI_LOCALE: the words' language a film is drawn in, sf::language's when no core said one)
-        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" | "MBUI_LOCALE" => native_env(name)
+        "MBUI_DARK" | "MBUI_GLASS_MATERIAL" | "MBUI_MOTION_AT" | "MBUI_LOCALE" | "MBUI_LOOK" => native_env(name)
         _ => ""
       }
     }

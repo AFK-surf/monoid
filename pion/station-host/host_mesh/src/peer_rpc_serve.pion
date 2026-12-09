@@ -120,6 +120,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         Some(Arr(a)) => base_codec::json_arr(a)
         _ => base_codec::json_get(decoded(host_shim::shell_sync("iroh.sockets",base_codec::json_stringify(base_codec::json_obj([("id",base_codec::json_int64(handle))])))),"value").unwrap_or(base_codec::json_arr([]))
       }
+      self.set_bound_sockets(sockets)
       self.said.push("mesh listening station="+self.client.key.id+" sockets="+base_codec::json_stringify(sockets))
       // (the ways changed while it was bound: the relays they want now kept, ways_relays.pion)
       self.sync_bound_relays(secs)

@@ -41,6 +41,7 @@ fn w7b_move_handle(data : String) -> MoveHandle {
     logins: host_upkeep::MachineLogins::new(),
     rosters: host_mesh::RosterLatch::new(),
     exchanging: Mutex::new(Map::new()),
+    exchanging_waiter: Mutex::new(Map::new()),
     unanswered: Mutex::new(Map::new()),
     sizes: host_upkeep::MoveSizes::open(data),
     sizes_wake: host_mesh::RosterLatch::new(),

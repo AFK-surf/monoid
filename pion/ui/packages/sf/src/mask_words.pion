@@ -30,7 +30,7 @@ pub fn masked_words_box(parent : view::View, masked : Option[() -> Bool], make :
       h.box(fn(k) {
         k
         .over(.Is(true), edges=(Some(-mask_past), Some(0.0), Some(-mask_past), Some(0.0)), loc="src/controls/mask_words.pion@ui")
-        .radius(.Is(mask_corner), loc="src/controls/mask_words.pion@ui")
+        .radius(.Is(look_corner(mask_corner)), loc="src/controls/mask_words.pion@ui")
         .clips(.Is(true), loc="src/controls/mask_words.pion@ui")
         .says(.By(fn() { if m() { Some(view::said(view::Role::Image, label=t("web-main.share.masked"))) } else { Option::None } }), loc="src/controls/mask_words.pion@ui")
         |> ignore

@@ -564,7 +564,7 @@ fn ftab_folder_node(v : view::View, src : sfbase::Source, ws : String, chat : St
             }), loc="src/sfdesk/drive_tab_node.pion@stillfail")
             |> ignore
           }, grounded=fn(g) {
-            g.radius(.Is(sf::row_corner), loc="src/sfdesk/drive_tab_node.pion@stillfail").padding(.Is((ftab_row_in, ftab_row_in, ftab_row_in, ftab_row_in)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
+            g.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfdesk/drive_tab_node.pion@stillfail").padding(.Is((ftab_row_in, ftab_row_in, ftab_row_in, ftab_row_in)), loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore
           }, loc="src/sfdesk/drive_tab_node.pion@stillfail")
         }, empty=fn(e) { sf::words_node(e, fn() { sf::t("web-pages.drive.emptyFolder") }, fn() { ftab_note }, loc="src/sfdesk/drive_tab_node.pion@stillfail") |> ignore })
       }

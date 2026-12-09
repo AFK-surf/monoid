@@ -2,12 +2,94 @@ import "codec"
 import "collections"
 import "signals"
 
-test "send_refused_code treats sql_error as refused so composer restores draft" {
-  if !send_refused_code("sql_error") {
-    panic("sql_error must restore taken composer draft")
+test "send_refused_code treats pre-outbox refusals including cancelled as refused and excludes outbox_kept" {
+  for code in ["sql_error", "host", "gone", "cancelled", "unauthenticated", "access_revoked", "auth_confirm_pending", "bad_params", "storage", "auth_stale"] {
+    if !send_refused_code(code) {
+      panic(code + " must restore taken composer draft")
+    }
   }
-  if send_refused_code("cancelled") {
-    panic("cancelled must stay excluded")
+  for code in ["outbox_kept", "mesh", "http_500"] {
+    if send_refused_code(code) {
+      panic(code + " must stay excluded from send_refused_code")
+    }
+  }
+}
+
+test "R2-H2: board_start text-only draft restores title into created chat composer when chat.send is refused" {
+  board_reset()
+  writings_reset()
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let src = made_source(call=fn(name, params, k) {
+    calls.push((name, params, k))
+    if name == "composer.append" {
+      k(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
+    }
+  })
+  let d = BoardDraft::{ id: "bd-text-1", title: "必须保留的看板纯文字草稿", station: "ws1/st1", station_name: "Studio", files: [] }
+  board_start(src, "ws1", d)
+  if calls.length() != 1 || calls[0].0 != "newChat.create" {
+    panic("expected newChat.create call first")
+  }
+  (calls[0].2)(Ok(codec::Json::Object(collections::ordered_map_from_array([]))))
+  let mut send_idx = -1
+  for i in 0..<calls.length() {
+    if calls[i].0 == "chat.send" {
+      send_idx = i
+      break
+    }
+  }
+  if send_idx < 0 {
+    panic("expected chat.send after newChat.create")
+  }
+  (calls[send_idx].2)(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("cancelled")), ("message", codec::Json::String("已取消"))]))))
+  let mut saw_append = false
+  for c in calls {
+    if c.0 == "composer.append" && settings::text(Some(c.1), "key") == "ws1/st1:new:bd-text-1" && settings::text(Some(c.1), "words") == "必须保留的看板纯文字草稿" {
+      saw_append = true
+    }
+  }
+  if !saw_append {
+    panic("text-only board draft must restore title via composer.append when chat.send is refused")
+  }
+  if writing(src, "ws1/st1:new:bd-text-1").text.get() != "必须保留的看板纯文字草稿" {
+    panic("created chat composer text must keep board draft title")
+  }
+}
+
+test "R2-U2: chat_path refuses new: pending keys and chat_public_session resolves canonical session" {
+  if chat_path("ws1/st1", "new:chat-1") != "" {
+    panic("chat_path must not emit unopenable new: pending URL")
+  }
+  if chat_path("ws1/st1", "chat:c-1") != "/o/ws1/st1/chat%3Ac-1" {
+    panic("chat_path must encode canonical session")
+  }
+  let chat_sig : signals::Signal[Topic] = signals::signal(Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("pending", codec::Json::True), ("title", codec::Json::String("新对话"))]))),
+    error: Option::None,
+    version: 1,
+  })
+  let base = made_source()
+  let src = Source::{
+    ..base,
+    topic_read: fn(name, _params) {
+      if name == "chat" {
+        chat_sig.get()
+      } else {
+        Topic::{ value: Option::None, error: Option::None, version: 0 }
+      }
+    },
+  }
+  let r = ChatRef::{ station: "ws1/st1", session: "new:chat-1", title: "新对话", station_name: "Studio" }
+  if chat_public_session(src, r) != "" {
+    panic("pending chat without canonical key must resolve to empty public session")
+  }
+  chat_sig.set(Topic::{
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("pending", codec::Json::False), ("key", codec::Json::String("chat:c-real")), ("title", codec::Json::String("新对话"))]))),
+    error: Option::None,
+    version: 2,
+  })
+  if chat_public_session(src, r) != "chat:c-real" {
+    panic("created chat must resolve canonical session from ChatView.key, got: " + chat_public_session(src, r))
   }
 }
 

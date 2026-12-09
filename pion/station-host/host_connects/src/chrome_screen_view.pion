@@ -81,22 +81,61 @@ fn browser_view_fit(doc : base_codec::Json, controls : Bool) -> Option[BrowserVi
 
 let H264_SOURCE_QUALITY : Int = 88
 let JPEG_BASE_QUALITY : Int = 82
+let JPEG_SMOOTH_QUALITY : Int = 70
 let JPEG_MIN_QUALITY : Int = 72
 let H264_AUTO_MAX_WIDTH : Int = 2560
 let H264_AUTO_MAX_HEIGHT : Int = 1600
+let H264_SMOOTH_MAX_WIDTH : Int = 1280
+let H264_SMOOTH_MAX_HEIGHT : Int = 900
 let JPEG_AUTO_MAX_WIDTH : Int = 1280
 let JPEG_AUTO_MAX_HEIGHT : Int = 900
+let JPEG_SMOOTH_MAX_WIDTH : Int = 960
+let JPEG_SMOOTH_MAX_HEIGHT : Int = 675
+let FIT_SCALE_MOST : Double = 2.0
 let JPEG_SUSTAINED_CONGESTION_MS : Int64 = 5000L
 let JPEG_RECAST_COOLDOWN_MS : Int64 = 8000L
 
 struct ScreencastBase { max_width : Int; max_height : Int; quality : Int }
 
-fn browser_screencast_base(max_width : Int, max_height : Int, h264 : Bool) -> ScreencastBase {
-  let cap_w = if h264 { H264_AUTO_MAX_WIDTH } else { JPEG_AUTO_MAX_WIDTH }
-  let cap_h = if h264 { H264_AUTO_MAX_HEIGHT } else { JPEG_AUTO_MAX_HEIGHT }
-  let w = if max_width < cap_w { max_width } else { cap_w }
-  let h = if max_height < cap_h { max_height } else { cap_h }
-  ScreencastBase::{ max_width: w, max_height: h, quality: if h264 { H264_SOURCE_QUALITY } else { JPEG_BASE_QUALITY } }
+fn browser_screencast_base(
+  max_width : Int,
+  max_height : Int,
+  h264 : Bool,
+  quality : String = "",
+  peek : Bool = false,
+  fit : Option[BrowserViewFit] = None,
+) -> ScreencastBase {
+  if !peek {
+    if let Some(f) = fit {
+      let scale = if f.scale > FIT_SCALE_MOST { FIT_SCALE_MOST } else { f.scale }
+      let q = if h264 { H264_SOURCE_QUALITY } else if quality == "smooth" { JPEG_SMOOTH_QUALITY } else { JPEG_BASE_QUALITY }
+      return ScreencastBase::{ max_width: (f.width.to_double() * scale + 0.5).to_int(), max_height: (f.height.to_double() * scale + 0.5).to_int(), quality: q }
+    }
+  }
+  if h264 {
+    if quality == "smooth" {
+      let w = if max_width < H264_SMOOTH_MAX_WIDTH { max_width } else { H264_SMOOTH_MAX_WIDTH }
+      let h = if max_height < H264_SMOOTH_MAX_HEIGHT { max_height } else { H264_SMOOTH_MAX_HEIGHT }
+      return ScreencastBase::{ max_width: w, max_height: h, quality: H264_SOURCE_QUALITY }
+    }
+    if quality == "" {
+      let w = if max_width < H264_AUTO_MAX_WIDTH { max_width } else { H264_AUTO_MAX_WIDTH }
+      let h = if max_height < H264_AUTO_MAX_HEIGHT { max_height } else { H264_AUTO_MAX_HEIGHT }
+      return ScreencastBase::{ max_width: w, max_height: h, quality: H264_SOURCE_QUALITY }
+    }
+    return ScreencastBase::{ max_width, max_height, quality: H264_SOURCE_QUALITY }
+  }
+  if quality == "smooth" {
+    let w = if max_width < JPEG_SMOOTH_MAX_WIDTH { max_width } else { JPEG_SMOOTH_MAX_WIDTH }
+    let h = if max_height < JPEG_SMOOTH_MAX_HEIGHT { max_height } else { JPEG_SMOOTH_MAX_HEIGHT }
+    return ScreencastBase::{ max_width: w, max_height: h, quality: JPEG_SMOOTH_QUALITY }
+  }
+  if quality == "" {
+    let w = if max_width < JPEG_AUTO_MAX_WIDTH { max_width } else { JPEG_AUTO_MAX_WIDTH }
+    let h = if max_height < JPEG_AUTO_MAX_HEIGHT { max_height } else { JPEG_AUTO_MAX_HEIGHT }
+    return ScreencastBase::{ max_width: w, max_height: h, quality: JPEG_BASE_QUALITY }
+  }
+  ScreencastBase::{ max_width, max_height, quality: JPEG_BASE_QUALITY }
 }
 
 // Gentle JPEG quality adaptation for browser fallback mode (`station/src/browser/view.ts` `TabView.rate`):
@@ -109,15 +148,21 @@ struct BrowserJpegQuality {
   mut congested_since : Int64
   mut last_change_at : Int64
   mut min_interval_ms : Int64
+  mut closed : Bool
 }
 
 fn BrowserJpegQuality::new(base_quality : Int = JPEG_BASE_QUALITY) -> BrowserJpegQuality {
-  BrowserJpegQuality::{ base_quality, quality: base_quality, congested_since: -1L, last_change_at: -1L, min_interval_ms: 0L }
+  BrowserJpegQuality::{ base_quality, quality: base_quality, congested_since: -1L, last_change_at: -1L, min_interval_ms: 0L, closed: false }
 }
 
-let JPEG_RECOVER_BPS : Int = 1200000
+fn BrowserJpegQuality::close(self : BrowserJpegQuality) -> Unit {
+  self.closed = true
+}
+
+let JPEG_RECOVER_BPS : Int = 1100000
 
 fn BrowserJpegQuality::rate(self : BrowserJpegQuality, bps : Int, now_ms : Int64) -> Bool {
+  if self.closed { return false }
   self.min_interval_ms = if bps < 300000 { 200L } else if bps < 600000 { 125L } else if bps < 1000000 { 67L } else { 0L }
   let severe = bps < 600000
   if severe {
@@ -192,7 +237,10 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   let viewport = base_codec::json_get(metrics,"cssVisualViewport").unwrap_or(base_codec::json_null())
   let width = match fit { Some(size) => size.width; None => screen_view_bound(viewport,"clientWidth",1280) }
   let height = match fit { Some(size) => size.height; None => screen_view_bound(viewport,"clientHeight",900) }
-  let base = browser_screencast_base(screen_view_bound(doc,"maxWidth",1920),screen_view_bound(doc,"maxHeight",1080),h264)
+  let peek = station_common::json_bool_field(doc,"peek").unwrap_or(false)
+  let quality_opt = tab_string(doc,"quality")
+  let original = quality_opt == "original"
+  let base = browser_screencast_base(screen_view_bound(doc,"maxWidth",1920),screen_view_bound(doc,"maxHeight",1080),h264,quality=quality_opt,peek=peek,fit=fit)
   let jpeg_q = BrowserJpegQuality::new(base.quality)
   let max_width = base.max_width.to_double()
   let max_height = base.max_height.to_double()
@@ -203,8 +251,6 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
   let ratio = member_num(base_codec::json_get(evaluate,"result").unwrap_or(base_codec::json_null()),"value").unwrap_or(1.0)
   let dpr = if ratio > 0.0 { ratio } else { 1.0 }
   let scale = if fit.is_some() { 1.0 } else { (if reduced < 1.0 { reduced } else { 1.0 })/dpr }
-  let peek = station_common::json_bool_field(doc,"peek").unwrap_or(false)
-  let original = tab_string(doc,"quality") == "original"
   let mut last_capture_ms = 0L
   let next = fn(_ : Bool, force : Bool) -> Result[Option[ScreenVideo],String] {
     if !h264 && !peek && !original && !force && jpeg_q.min_interval_ms > 0L && last_capture_ms > 0L {
@@ -241,7 +287,9 @@ fn chrome_capture_frames(request : (String,Array[(String,base_codec::Json)]) -> 
     Ok(())
   }
   let rate : Option[(Int) -> Unit] = if h264 || peek || original { None } else { Some(fn(bps : Int) -> Unit { let _ = jpeg_q.rate(bps,clock_monotonic_us()/1000L) }) }
-  use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
+  let res = use(ScreenCapture::{next,input,volume:None,desktop:None,browser_clip:Some(clipboard),browser_mic:Some(mic),browser_login:Some(login),browser_passkeys:Some(passkeys),rate,screen:id,title:source.title,address:source.url,owner:source.owner,farview:false})
+  jpeg_q.close()
+  res
 }
 
 fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Result[base_codec::Json,String], doc : base_codec::Json, width : Int, height : Int, last_pointer : Option[(Double,Double)] = None) -> Result[Option[(Double,Double)],String] {
@@ -273,7 +321,10 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
       if wheel {
         fields.push(input_num("deltaX",member_num(doc,"dx").unwrap_or(0.0)))
         fields.push(input_num("deltaY",member_num(doc,"dy").unwrap_or(0.0)))
-      } else if kind != "move" { fields.push(input_int("clickCount",1)) }
+      } else if kind != "move" {
+        let clicks = station_common::json_int_field(doc,"clickCount").unwrap_or(1)
+        fields.push(input_int("clickCount",if clicks > 0 { clicks } else { 1 }))
+      }
       let _ = request("Input.dispatchMouseEvent",fields)?
     }
     "key" => {
@@ -289,6 +340,13 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
     _ => ()
   }
   Ok(at_after)
+}
+
+pub fn valid_browser_agent_screen_id(screen : String) -> Bool {
+  match browser_screen_segment(screen) {
+    Some(key) => valid_chrome_target(key) || valid_farview_target(key)
+    None => false
+  }
 }
 
 pub fn serve_browser_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, connects : ConnectsHandle, reader : ScreenReader, screen : String, options : String, read_only : Bool, workspace : String, session_visible : (String) -> Bool, datagrams : Int64 = 0L, assets : String = "", paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {

@@ -659,6 +659,15 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
     marks_said()
     !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown()
   }, fn(h) { whole_offer_node(h, vw, fn() { (sf::viewer_host().room)().1 }, fn() { vw.shown_on(h) }) })
+  // (beside system bars such as iPhone Duo, no own floating/top bar is mounted: show image load & upgrade progress
+  // in a centered floating Liquid Glass capsule above the bottom inset, sharing the same foot slot as 查看原图)
+  n.show(fn() {
+    marks_said()
+    !marking.on && !vw.own_bar() && vw.shown_kind() == Some(KImage) && vw.image_loading()
+  }, fn(h) {
+    h.over(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+    sf::viewer_coming_pill_node(h, fn() { vw.got.get() }, fn() { vw.file.size }, fn() { sf::page_viewer_ink() }, fn() { sf::viewer_page_glass() }, fn() { (sf::viewer_host().room)().1 }, fn(node) { vw.shown_on(node) }, loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
+  }, loc="src/sfbase/viewer_tree.pion@stillfail")
   // (the ways to the pictures beside it, its nodes, while it is not marked: a picture's, one too big to show too)
   n.show(fn() {
     marks_said()
@@ -1638,14 +1647,15 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
   let head = sf::viewer_head_node(h, fn() { vf_title(vw) }, // (its kind and size after its name where the bar has room: wider than a phone, viewer_head_node)
     fn() { vf_meta(vw, src) }, // (as it rests, a tap hides it, while it comes or upgrades it stays)
     fn() { vw.bars_shown() || vw.image_loading() }, fn(node) { vw.shown_on(node) }, fn() { (sf::viewer_host().room)().0 }, fn() { stage().0 }, ink, fn() { sf::viewer_page_glass() }, fn(row) {
-      // while it comes or upgrades, how much of it has, once the core has said: a line of the bar's own as the wide bar's is
-      // (viewer_coming_node), never the stage's card (file_progress_node), taller than the bar and crowding its name out
-      row.show(fn() { !marked() && vw.image_loading() && vw.got.get() is Some(_) }, fn(r) {
+      // while it comes or upgrades, from the start (matching desktop `image_bar` and `viewer_tab`):
+      // a line of the bar's own (`viewer_coming_node`), never the stage's card (`file_progress_node`),
+      // showing "正在打开" + sweeping bar before first bytes arrive and switching to sizes + determinate bar once heard
+      row.show(fn() { !marked() && vw.image_loading() }, fn(r) {
         sf::viewer_coming_node(r, fn() { vw.got.get() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tree.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
-      // (its tools; marking, marking's actions in their place; hidden while upgrading with progress shown on narrow head bar)
-      row.show(fn() { !marked() && !(vw.upgrading() && vw.got.get() is Some(_)) }, fn(r) {
+      // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
+      row.show(fn() { !marked() && !vw.upgrading() }, fn(r) {
         r.row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
         image_tools(r, src, vw, ink, .Is(sf::tool_side / 2.0), tips, seg_most=fn() {
           let w = stage().0
@@ -2049,7 +2059,7 @@ pub fn file_progress_node(parent : view::View, got : () -> (Double, Option[Doubl
     .padding(.Is((ui::Space::px(.S3_5), ui::Space::px(.S3), ui::Space::px(.S3_5), ui::Space::px(.S3))), loc="src/sfbase/viewer_tree.pion@stillfail")
     .gap(.Is(ui::Space::px(.S2)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .radius(.Is(file_progress_corner), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .radius(.Is(sf::look_corner(file_progress_corner)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()
       if t.dark {
@@ -2553,7 +2563,7 @@ fn viewer_facts_node(f : view::View, src : Source, vw : Viewer) -> Unit {
     .width(.Is(Some(card_w)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .height(.Is(Some(card_h)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail")
-    .radius(.Is(card_corner), loc="src/sfbase/viewer_tree.pion@stillfail")
+    .radius(.Is(sf::look_corner(card_corner)), loc="src/sfbase/viewer_tree.pion@stillfail")
     .ground(.By(fn() { p().raised }), loc="src/sfbase/viewer_tree.pion@stillfail")
     .edge(.By(fn() { (1.0, p().line_strong) }), loc="src/sfbase/viewer_tree.pion@stillfail")
     |> ignore

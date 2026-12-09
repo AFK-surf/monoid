@@ -177,6 +177,74 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
     rig_assert(s_rem.contains("waiting on work you started (600 seconds)"), "600s steer text: " + s_rem)
     rig_assert(s_rem.contains("You have not posted in the chat for"), "600s steer carries silent progress reminder: " + s_rem)
 
+    // 2d. SQLITE_BUSY off-actor StateWriteRetryJob causal ordering: HTTP 200 arrives ONLY after
+    //     actor processes StateWriteDone and arms MID_TURN_WAITS at current virtual clock.
+    {
+      let lock_db = rig.db()
+      rig_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock for StateWriteRetryJob")
+      let ch_busy : Channel[host_http::Reply] = Channel::new(1)
+      let req_body = base_codec::json_stringify(base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(99)),
+        ("method", base_codec::json_str("tools/call")),
+        ("params", base_codec::json_obj([
+          ("name", base_codec::json_str("chat_state")),
+          ("arguments", base_codec::json_obj([
+            ("kind", base_codec::json_str("waiting")),
+            ("for", base_codec::json_str("busy retry wait")),
+            ("seconds", base_codec::json_int(60)),
+          ])),
+        ])),
+      ]))
+      rig_assert(rig.box.send(host_sessions::Request::Http(host_sessions::Command::Mcp("Bearer " + t1.credential, req_body), host_http::Pending::waiting(ch_busy))), "dispatch chat_state under write lock")
+      host_sessions::wake()
+      // Synchronous on-actor ListJobs ensures the actor has handled the MCP request and handed it to StateWriteRetryJob.
+      rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs FIFO barrier must return 200 while write lock held")
+      rig_assert(!(ch_busy.try_recv() is Ok(Some(_))), "chat_state stays pending while DB write lock is held")
+      rig_assert(lock_db.exec("COMMIT").is_ok(), "release write lock for StateWriteRetryJob")
+      lock_db.close()
+      let rep_busy = match ch_busy.recv_timeout(15000L) {
+        Ok(Some(r)) => r
+        _ => panic("timeout waiting for StateWriteRetryJob waiting reply")
+      }
+      rig_assert(rep_busy.status == 200 && !rep_busy.body.contains("\"isError\":true"), "busy retry waiting succeeded: " + rep_busy.body)
+      rig.advance_ms(59000L)
+      rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "busy-retried waiting must not steer at 59s")
+      rig.advance_ms(2000L)
+      let s_busy = match t1.take_steer(w, timeout_ms=2000L) {
+        Some(txt) => txt
+        None => panic("expected busy-retried mid-turn waitOver steer after 61s")
+      }
+      rig_assert(s_busy.contains("waiting on work you started (60 seconds)"), "busy-retried steer text: " + s_busy)
+    }
+
+    // 2e. Explicit SQLITE_BUSY during poll_mid_turn_waits expiry: holding BEGIN IMMEDIATE defers the
+    //     timer via 50ms real-time backoff without shifting the logical virtual deadline or dropping
+    //     the timer; once COMMIT releases the lock, the frozen virtual clock at exact 61s steers
+    //     automatically without needing any extra virtual-clock advance.
+    {
+      rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
+        ("kind", base_codec::json_str("waiting")),
+        ("for", base_codec::json_str("poll busy backoff wait")),
+        ("seconds", base_codec::json_int(60)),
+      ])).status == 200, "mid-turn waiting 60s for poll busy backoff")
+      let lock_db = rig.db()
+      rig_assert(lock_db.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock across poll_mid_turn_waits expiry")
+      rig.advance_ms(61000L)
+      // Synchronous ListJobs guarantees the actor ran fire_due_waiting -> poll_mid_turn_waits while
+      // BEGIN IMMEDIATE was held and deferred via 50ms real-time backoff without stalling.
+      rig_assert(rig.http(host_sessions::Command::ListJobs).status == 200, "ListJobs barrier after busy poll must return 200")
+      rig_assert(t1.take_steer(w, timeout_ms=50L).is_none(), "must not steer while DB write lock blocks poll_mid_turn_waits")
+      rig_assert(lock_db.exec("COMMIT").is_ok(), "release write lock after busy poll")
+      lock_db.close()
+      let s_backoff = match t1.take_steer(w, timeout_ms=2000L) {
+        Some(txt) => txt
+        None => panic("expected mid-turn waitOver steer at frozen 61s after releasing lock")
+      }
+      rig_assert(s_backoff.contains("waiting on work you started (60 seconds)"), "poll busy backoff steer text: " + s_backoff)
+      rig_assert(t1.take_steer(w, timeout_ms=100L).is_none(), "poll busy backoff must fire exactly once")
+    }
+
     // 3. Declaring all_done and completing cancels any pending mid-turn wait.
     rig_assert(rig.mcp(t1.credential, "chat_state", base_codec::json_obj([
       ("kind", base_codec::json_str("all_done")),

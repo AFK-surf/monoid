@@ -324,3 +324,40 @@ test("none on the allowlist, the policy in force: a member who never picked is i
   const w = off.view();
   assert.deepEqual([w.autoStation, w.autoPoolCount], [false, 0], JSON.stringify(w));
 });
+
+test("cross-station placement carries Codex ultrafast without false ultrafast_unavailable and carries Claude tui without leaking target tui", () => {
+  const CODEX = "gpt-5.4";
+  const profiles = [
+    { id: "cl", runtimes: ["claude"], enabled: true, models: [OPUS], access: { kind: "subscription" }, check: { state: "ok" } },
+    { id: "cx", runtimes: ["codex"], enabled: true, models: [CODEX], fast: true, access: { kind: "subscription" }, check: { state: "ok", codexUltrafastModels: [CODEX] } },
+  ];
+  const ov = { modelSpeeds: true, claudeTui: true };
+  const r = rig(undefined, undefined, { profiles: { mm1: profiles, office: profiles }, overview: { mm1: ov, office: ov } });
+  // Target station `office` last remembered Claude + tui:true, while shown station `mm1` picks Codex + ultrafast.
+  r.choose.pickNew("ws1", { station: "office", runtime: "claude", model: OPUS, tui: true });
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.choose.pickNew("ws1", { runtime: "codex", model: CODEX, speed: "ultrafast" });
+  const shown1 = r.view().station.station;
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "cx" } }));
+  assert.equal(placed(r.place(shown1)), "ws1/office");
+  const ticket = r.choose.placedTaken("new:k1", "ws1/office", r.gen());
+  assert.ok(ticket !== undefined);
+  const ask = r.choose.create("ws1/office", "new", ticket.carry);
+  assert.equal(ask.runtime, "codex");
+  assert.equal(ask.model, CODEX);
+  assert.equal(ask.speed, "ultrafast");
+  assert.equal(ask.tui, undefined);
+
+  // Now pick Claude + tui:true on mm1 and place onto office (which has tui:false): tui must carry.
+  r.choose.pickNew("ws1", { station: "office", runtime: "claude", model: OPUS, tui: false });
+  r.choose.pickNew("ws1", { autoStation: true });
+  r.choose.pickNew("ws1", { runtime: "claude", model: OPUS, tui: true });
+  const shown2 = r.view().station.station;
+  r.answers(enforce({ action: "admit_now", selected: { targetId: "office", accountId: "cl" } }));
+  assert.equal(placed(r.place(shown2, "new:k2")), "ws1/office");
+  const t2 = r.choose.placedTaken("new:k2", "ws1/office", r.gen());
+  assert.ok(t2 !== undefined);
+  const ask2 = r.choose.create("ws1/office", "new", t2.carry);
+  assert.equal(ask2.runtime, "claude");
+  assert.equal(ask2.tui, true);
+});

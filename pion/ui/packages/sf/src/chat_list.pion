@@ -181,7 +181,7 @@ pub fn list_foot_in(at : ListAt) -> Double {
 /// both sides (its last mark ending there: list_end_column), square.
 pub fn list_row_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=side_row_radius)
+    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=(if comma_look_set.untracked() { .Exact(comma_control_corner) } else { side_row_radius }))
     ListAt::Whole => whole_row_in
   }
 }
@@ -217,7 +217,7 @@ pub fn list_end_column_in(mark : Double, at : ListAt) -> ui::Style {
 /// row's ground's corners where its list stands (list_row_in): rounded in a side column, square across the whole screen.
 pub fn list_row_slot(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => side_row_slot
+    .Side | ListAt::Tape => look_style(side_row_slot, row_corner)
     ListAt::Whole => whole_row_slot
   }
 }
@@ -250,7 +250,7 @@ pub fn list_heading_in(at : ListAt) -> ui::Style {
 /// (mFound: 22 at the left, 16 at the right), square.
 pub fn found_row_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => found_side_row
+    .Side | ListAt::Tape => look_style(found_side_row, row_corner)
     ListAt::Whole => found_whole_row
   }
 }

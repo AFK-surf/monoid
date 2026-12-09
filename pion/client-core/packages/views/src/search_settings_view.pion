@@ -350,6 +350,86 @@ pub fn listed_search_ranked_hits(
   sql::SqlResult::Ok((best, complete))
 }
 
+/// Keep at most `limit` best-ranked hits in sorted `listed_search_cmp` order (O(limit) insert).
+/// Returns `true` if `xs` overflowed `limit` (meaning at least one candidate was dropped).
+fn keep_top_ranked(xs : Array[(Int, Int, store::SearchChatHit)], item : (Int, Int, store::SearchChatHit), limit : Int) -> Bool {
+  let mut pos = xs.length()
+  while pos > 0 && listed_search_cmp(item, xs[pos - 1]) < 0 {
+    pos -= 1
+  }
+  if pos >= limit {
+    return true
+  }
+  xs.push(item)
+  let mut i = xs.length() - 1
+  while i > pos {
+    xs[i] = xs[i - 1]
+    i -= 1
+  }
+  xs[pos] = item
+  if xs.length() > limit {
+    let _ = xs.pop()
+    return true
+  }
+  false
+}
+
+/// Bounded cross-workspace search scan: filters each row by `eligible` (e.g. `!led && search_titled`) before ranking
+/// and retains at most `limit` top shared hits + `limit` top unshared hits in O(1) memory with zero full-list sorting.
+/// `complete` is true only when neither bucket dropped any matching row (safe for narrowing-query cache reuse).
+pub fn listed_search_outside_bounded(
+  db : sql::Sql,
+  briefs : Array[StationBrief],
+  words : Array[String],
+  limit : Int,
+  lang : String,
+  eligible : (base_codec::Json) -> Bool,
+  is_shared : (base_codec::Json) -> Bool,
+  opened : Array[(String, String)] = [],
+) -> sql::SqlResult[(Array[(Int, Int, store::SearchChatHit)], Array[(Int, Int, store::SearchChatHit)], Bool)] {
+  if limit <= 0 || briefs.length() == 0 || words.length() == 0 {
+    return sql::SqlResult::Ok(([], [], true))
+  }
+  let places = listed_search_opened_places(opened)
+  let max_open = opened.length()
+  let shared : Array[(Int, Int, store::SearchChatHit)] = []
+  let rest : Array[(Int, Int, store::SearchChatHit)] = []
+  let mut complete = true
+  for brief in briefs {
+    let mut after = ""
+    while true {
+      let candidates = match store::search_listed_chat_page(db, brief.address, after, "", SEARCH_CHAT_PAGE) {
+        sql::SqlResult::Ok(rows) => rows
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      for row in candidates {
+        after = row.id
+        let doc = parse_json_or_null(row.json)
+        if !eligible(doc) {
+          continue
+        }
+        let rank = listed_search_rank(doc, brief.name, words, lang)
+        if rank <= 0 {
+          continue
+        }
+        let orank = opened_rank_ssv(places, max_open, row.station, row.id, doc)
+        let entry = (rank, orank, row)
+        if is_shared(doc) {
+          if keep_top_ranked(shared, entry, limit) {
+            complete = false
+          }
+        } else if keep_top_ranked(rest, entry, limit) {
+          complete = false
+        }
+      }
+      if candidates.length() < SEARCH_CHAT_PAGE {
+        break
+      }
+    }
+  }
+  sql::SqlResult::Ok((shared, rest, complete))
+}
+
 pub fn listed_search_hits(
   db : sql::Sql, briefs : Array[StationBrief], stations : Array[String], words : Array[String], exclude : String,
   limit : Int, lang : String, eligible : (base_codec::Json) -> Bool = fn(_ : base_codec::Json) -> Bool { true },
@@ -1025,7 +1105,8 @@ pub fn next_station_updates_stale_at(
 
 /// Project `stationUpdates` topic (`station-updates.ts`):
 /// lists stations waiting for a person to update them (omitting auto-updated unless stale >7d,
-/// omitting offline unless currently updating, omitting dismissed non-stale releases).
+/// omitting offline unless currently updating, omitting dismissed non-stale releases), each saying whether its
+/// auto-update can be turned on from here (`canAuto`: up, `auto` false, not overridden).
 pub fn project_station_updates(
   db : sql::Sql,
   ws_scope : String,
@@ -1142,12 +1223,18 @@ pub fn project_station_updates(
         any_stale = true
       }
     }
+    let auto_off = match base_codec::json_get(sw, "auto") {
+      Some(base_codec::Json::Bool(false)) => true
+      _ => false
+    }
+    let can_auto = online && auto_off && !j_bool(sw, "overridden")
     let row : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(r.address)),
       ("name", base_codec::json_str(sname)),
       ("state", base_codec::json_str(state)),
       ("versionText", base_codec::json_str(version_text)),
       ("canUpdate", base_codec::json_bool(online && state != "updating")),
+      ("canAuto", base_codec::json_bool(can_auto)),
     ]
     push_opt_str(row, "detail", detail)
     if stale {

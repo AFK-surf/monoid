@@ -299,7 +299,7 @@ pub fn open_triple_panel(src : sfbase::Source, station : String, of : String, fr
     search_at: signals::signal(0),
   }
   pick_draft(src, station, of, ({ let pairs : Array[(String, codec::Json)] = [("open", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
-  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, gone=fn() {
+  sf::panel_nodes(sf::t("android-chat.new.model"), fn(b, close) { triple_panel_node(b, src, station, of, contents, saved, close) }, from=from, w=dmath::inf(), fits=true, hugs=true, foot=fn(f, close) { triple_foot_node(f, src, station, of, contents, close, saved=saved) }, heads_itself=true, gone=fn() {
     triple.open = ""
     let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
     match triple_selected_accounts(settings::field(cur, "draft")) { Some(xs) => { let arr = xs; if (arr).length() == 0 { {
@@ -970,29 +970,13 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   }
   // the models' room as tall as what it holds at each level, up to a most, scrolling in itself past that (the user,
   // 2026-11-10: 「感觉不用固定高度吧，不能做到撑开吗？定个最大高度」): beside what opened it the web's 360; in a sheet
-  // eleven rows and a half (the half row says there is more), less where the sheet at its most has less for it
+  // eleven rows and a half (the half row says there is more). The sheet itself is capped at sheet_most with hugs=true
+  // (no outer body scroll), so Flex shrinks the inner scroller to the exact room left after search, 全部模型, 思考深度,
+  // any wrapping footer rows, and system bars.
   let row_h = fn() { sf::theme().rows.pick + sf::lit_apart }
   let list_most = fn() {
     if sheet {
-      let ww = sf::over_room(b).0
-      let wh = sf::sheet_window_h_node(b)
-      let vv = v()
-      let foot_chips = 1 +
-      (if !settings::flag(vv, "runtimeFixed") && settings::items(vv, "runtimes").length() > 1 { 1 } else { 0 }) +
-      (if !settings::items(vv, "sidekicks").is_empty() { 1 } else { 0 }) +
-      (if settings::flag(vv, "fastAvailable") { 1 } else { 0 }) +
-      (if !settings::items(vv, "contexts").is_empty() { 1 } else { 0 })
-      let foot_two_lines = (foot_chips >= 2 && ww < 364.0) || (foot_chips >= 3 && ww < 464.0) || foot_chips >= 4
-      let sheet_rest = (if at == "" { 60.0 } else { 72.0 }) +
-      (if at == "" && options().length() > 8 { 42.0 } else { 0.0 }) +
-      (if triple_other_stations(vv) { sf::theme().items.least } else { 0.0 }) +
-      (if all_efforts().length() > 0 { 50.0 } else { 0.0 }) +
-      (if settings::field(vv, "borrow") is Some(codec::Json::Object(_)) { 64.0 } else { 0.0 }) +
-      (if of != "new" && settings::field(vv, "safeModeBlock") is Some(codec::Json::Object(_)) { 72.0 } else { 0.0 }) +
-      59.0 +
-      paint::capsule_in(sf::dialog_r, sf::button_height()) +
-      (if foot_two_lines { 52.0 } else { 0.0 })
-      sf::dmax(3.0 * row_h(), sf::dmin(triple_sheet_rows * row_h(), wh * sf::sheet_most - sheet_rest))
+      triple_sheet_rows * row_h()
     } else {
       triple_list_h
     }
@@ -2221,8 +2205,10 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
         triple_side_by_side().then(ui::style(max_w=.Fixed(beside_w())))
       }
     }, loc="src/sfpages/model_triple.pion@stillfail")
+    side.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
     side.box(fn(mc) {
       sf::style_node(mc, fn() { triple_models_column() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+      mc.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       if sheet {
         triple_column_head_node(mc, sf::t("android-chat.new.model"))
       } else {
@@ -2234,8 +2220,9 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
       }
       mc.box(fn(room) {
         sf::style_node(room, fn() { triple_room() }, loc="src/sfpages/model_triple.pion@stillfail")
+        room.shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
         room.height(.By(fn() { if level_h() { Some(triple_list_h) } else { Option::None } }), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        room.box(fn(rows) {
+        let make_rows = fn(rows : view::View) {
           sf::style_node(rows, fn() { triple_rows() }, loc="src/sfpages/model_triple.pion@stillfail")
           rows.each(groups, fn(g) { g.name }, fn(r, g) {
             let g0 = g.untracked()
@@ -2277,8 +2264,15 @@ fn triple_sidekick_node(parent : view::View, src : sfbase::Source, station : Str
             })
             |> ignore
           }, loc="src/sfpages/model_triple.pion@stillfail")
-        }, loc="src/sfpages/model_triple.pion@stillfail")
-        |> ignore
+        }
+        if sheet {
+          sf::capped_node(room, fn() { triple_sheet_rows * (sf::theme().rows.pick + sf::lit_apart) }, bleed=false, make_rows, loc="src/sfpages/model_triple.pion@stillfail")
+          .shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail")
+          .min_height(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail")
+          |> ignore
+        } else {
+          room.box(make_rows, loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        }
       }, loc="src/sfpages/model_triple.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")

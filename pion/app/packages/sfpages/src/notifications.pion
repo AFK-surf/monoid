@@ -233,8 +233,9 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     }, loc="src/sfpages/notifications.pion@stillfail")
     "kinds" =>
     // (what is told of a chat of a Slack, Feishu or Comma thread, said: what waits on its person or went wrong, its
-    // platform telling the rest)
-    sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, about=fn() { sf::t("web-pages.notifications.kinds.threads") }, fn(sec) {
+    // platform telling the rest; and of a chat someone else started, watching or not: what names them, and while it
+    // keeps watch what went wrong in what they started, notices.ts `noticed`)
+    sf::section_node(b, fn() { sf::t("web-pages.notifications.kinds.title") }, about=fn() { sf::t("web-pages.notifications.kinds.threads") + "\n" + sf::t("web-pages.notifications.kinds.others") }, fn(sec) {
       sf::kinds_card_node(sec, fn(k) {
         // (each its row, apart by its room: no line between)
         for kind in notify_kinds_shown {

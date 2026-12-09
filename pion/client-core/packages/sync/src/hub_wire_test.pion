@@ -2667,3 +2667,87 @@ test "review R19 response beyond the initial window with the first WIN acknowled
 test "review R19 response beyond the initial window with the first WIN acknowledged after 61s" {
   review_r19_windowed_response(61)
 }
+
+test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P while keeping 0-byte sha256 probe and <512KiB whole uploads on Hub" {
+  let h = FakeHub::new()
+  let mesh_reqs : Array[(String, Bool, Int)] = []
+  let mesh_status = [200]
+  let mesh_tr = StationTransport::{
+    request_k: fn(_method : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      mesh_reqs.push((path, header_said(headers, BULK_HEADER) == Some("1"), body.length()))
+      let st = if path.starts_with("/uploads/parts?") { mesh_status[0] } else { 200 }
+      let reply_body = if st == 200 {
+        "{\"file\":{\"path\":\"/up/video.mp4\",\"size\":" + body.length().to_string() + "}}"
+      } else {
+        "{}"
+      }
+      k(effect::Exit::Succeeded(HttpReply::{ status: st, headers: [], body: reply_body.to_bytes() }))
+    },
+    stream_k: fn(_path : String, _headers : Array[(String, String)], _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let station = HubWrappedStation::new(
+    h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    mesh_tr, streams_over(mesh_tr), h.station.mesh_events,
+  )
+  // Bring the Hub link online so non-bulk traffic uses Hub WS.
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let hub_sent_after_warm = h.sent.length()
+
+  // 1) station_upload_k with sha256 hash on a 1 MiB video:
+  //    - 0-byte sha256 dedup probe goes via Hub WS (no BULK_HEADER)
+  //    - 1 MiB chunk carries BULK_HEADER and goes directly to P2P (0 new Hub OPEN frames)
+  let big_len = mesh::speed_min_bytes * 2
+  let big_src = UploadSource::{
+    size: big_len,
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit {
+      k(Ok(Bytes::new(end - start)))
+    },
+    hash_k: Some(fn(k : (Option[String]) -> Unit) -> Unit { k(Some("deadbeef")) }),
+    release: fn() -> Unit {},
+  }
+  let out1 : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "vid", "u-vid", "clip.mp4", big_src, fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out1.push(res) })
+  h.drain()
+  hub_must(h.sent.length() == hub_sent_after_warm + 1 && h.sent[hub_sent_after_warm].kind == HUB_OPEN,
+    "0-byte sha256 dedup probe must go through Hub WS")
+  hub_must(j_str(h.meta(hub_sent_after_warm), "path").contains("/admin/api/uploads/parts?") && j_str(h.meta(hub_sent_after_warm), "path").contains("sha256=deadbeef"),
+    "Hub OPEN must be the sha256 dedup probe")
+  hub_must(mesh_reqs.length() == 0, "0-byte sha256 probe must not touch P2P")
+  // Station says it doesn't have the file yet (`have: 0`) -> chunk upload begins on P2P!
+  h.frame(hub_test_res(h.sent[hub_sent_after_warm].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"have\":0}".to_bytes()))
+  hub_must(h.sent.length() == hub_sent_after_warm + 1, "non-empty upload part must NEVER open a Hub stream")
+  hub_must(mesh_reqs.length() == 1 && mesh_reqs[0].0.starts_with("/uploads/parts?") && mesh_reqs[0].1 && mesh_reqs[0].2 == big_len,
+    "1 MiB upload part must carry BULK_HEADER and route directly to P2P")
+  hub_must(out1.length() == 1 && out1[0] is UploadOut::Up(_), "chunked upload succeeded via P2P")
+
+  // 2) Fallback to POST /uploads when /uploads/parts returns 404:
+  //    - >= 512 KiB (mesh::speed_min_bytes, 1:1 with TS SPEED_MIN_BYTES) routes directly to P2P with BULK_HEADER
+  //    - < 512 KiB (e.g. 64 KiB) stays on Hub WS without BULK_HEADER
+  mesh_status[0] = 404
+  let hub_before_whole = h.sent.length()
+  let out2 : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "big", "u-big-whole", "big.mp4", upload_source_of(Bytes::new(mesh::speed_min_bytes)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out2.push(res) })
+  h.drain()
+  hub_must(h.sent.length() == hub_before_whole, "512 KiB whole fallback upload must route directly to P2P")
+  hub_must(mesh_reqs.length() == 3 && mesh_reqs[2].0.starts_with("/uploads?name=") && mesh_reqs[2].1 && mesh_reqs[2].2 == mesh::speed_min_bytes,
+    "512 KiB POST /uploads fallback must carry BULK_HEADER and route to P2P")
+  hub_must(out2.length() == 1 && out2[0] is UploadOut::Up(_), "512 KiB whole upload succeeded via P2P")
+
+  let small_len = 65536
+  let out3 : Array[UploadOut] = []
+  station_upload_k(h.rt, station.transport(), "small", "u-small-whole", "mid.bin", upload_source_of(Bytes::new(small_len)), fn(_ : Int) -> Unit {}, fn(res : UploadOut) -> Unit { out3.push(res) })
+  h.drain()
+  hub_must(h.sent.length() > hub_before_whole && h.sent[hub_before_whole].kind == HUB_OPEN && j_str(h.meta(hub_before_whole), "path").starts_with("/admin/api/uploads?name="),
+    "<512 KiB POST /uploads fallback matches TS SPEED_MIN_BYTES and stays on Hub WS")
+  let small_sid = h.sent[hub_before_whole].sid
+  h.frame(hub_test_res(small_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"file\":{\"path\":\"/up/mid.bin\",\"size\":65536}}".to_bytes()))
+  hub_must(out3.length() == 1 && out3[0] is UploadOut::Up(_), "<512 KiB whole upload succeeded via Hub")
+  h.stop()
+}

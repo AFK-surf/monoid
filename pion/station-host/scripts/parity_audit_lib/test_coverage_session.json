@@ -472,6 +472,10 @@
         {
           "file": "pion/station/packages/reader_sessions/src/reader_sessions_parity_test.pion",
           "test": "parity(sessions-reader): 65-line same-chunk drainCapQueue, freeze, and Codex 4-tuple replay kept across db rotation"
+        },
+        {
+          "file": "pion/station-main/packages/station_sessions_host/src/station_sessions_host_test.pion",
+          "test": "in-process defect fail-stop: host.flags.failed during drain closes app and triggers on_fail_stop(70)"
         }
       ],
       "bugs_fixed": [],

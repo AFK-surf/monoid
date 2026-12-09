@@ -94,6 +94,7 @@ export type Call =
   | { kind: "chatBring"; station: string; thread: number }
   | { kind: "chatOutlineFind"; station: string; thread: number; query: string; bring: boolean }
   | { kind: "chatOutlineRows"; station: string; thread: number; seqs: number[]; keys?: string[] }
+  | { kind: "archiveFilters"; scope: string; q: string; limit: number; offset: number; version: string }
   /// What the viewer said in a chat, for its composer's history (views.ts `saidMine`): before `before`, up to `ceiling`.
   | { kind: "chatSaidMine"; station: string; thread: number; before: number | null; ceiling: number | null }
   | { kind: "historyOlder"; station: string; key: string }
@@ -435,6 +436,12 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "wait_ws_ms",
   "waiting_seen",
   "cancelled",
+  "core_kind",
+  "core_decode_ms",
+  "worst_frame_ms",
+  "worst_tree_ms",
+  "worst_msgs_ms",
+  "worst_paint_ms",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
@@ -946,6 +953,23 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
       const keys = (p.keys as string[] | null) ?? [];
       if (seqs.length + keys.length > OUTLINE_ROWS) throw CoreError.invalid(t("core-misc.params.invalid", { error: `invalid length ${seqs.length + keys.length}, expected at most ${OUTLINE_ROWS} seqs` }));
       return { kind: "chatOutlineRows", station: p.station as string, thread: p.thread as number, seqs, ...(keys.length > 0 ? { keys } : {}) };
+    }
+    case "archive.filters": {
+      const p = read(params, [
+        ["scope", S, "req"],
+        ["q", S, "opt"],
+        ["limit", "u64", "opt"],
+        ["offset", "u64", "opt"],
+        ["version", S, "opt"],
+      ]);
+      return {
+        kind: "archiveFilters",
+        scope: p.scope as string,
+        q: (p.q as string | null) ?? "",
+        limit: (p.limit as number | null) ?? 50,
+        offset: (p.offset as number | null) ?? 0,
+        version: (p.version as string | null) ?? "",
+      };
     }
     case "chat.said.mine": {
       const p = read(params, [

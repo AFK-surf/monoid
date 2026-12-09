@@ -164,7 +164,7 @@ fn share_look_item(v : view::View, src : sfbase::Source, w : sfbase::Workspace, 
 fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sfbase::Workspace) -> Unit {
   let k = sf::share_look_tile_w / sf::share_w_most
   v.box(fn(tile) {
-    sf::style_node(tile, fn() { sf::share_look_tile }, loc="src/sfpages/share_looks.pion@stillfail")
+    sf::style_node(tile, fn() { sf::look_style(sf::share_look_tile, sf::small_corner) }, loc="src/sfpages/share_looks.pion@stillfail")
     tile.hides(.Is(true), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
     tile.box(fn(whole) {
       whole

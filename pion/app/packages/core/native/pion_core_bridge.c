@@ -267,6 +267,14 @@ void *pion_mbc_auth_scheme(void) {
     return out;
 }
 
+/* Consumes any cold-start OAuth callback URL buffered by the host (malloc'd UTF-8 C string, caller frees; NULL if none). */
+void *pion_mbc_web_auth_take_pending(void) {
+    if (!g_engine || !g_engine->web_auth_take_pending) {
+        return NULL;
+    }
+    return g_engine->web_auth_take_pending();
+}
+
 #ifdef _WIN32
 double pion_mbc_wall_ms(void) {
     FILETIME ft;

@@ -528,6 +528,15 @@ pub fn transcripts_of(
   readops_core::transcripts_of(db, state, data, key)
 }
 
+pub fn transcripts_of_with_current(
+  db : sql_db::Db,
+  state : readops_core::ReaderState,
+  data : String,
+  key : base_codec::Json,
+) -> Result[Option[(String, Array[(String, String)], Bool)], readops_core::ReadError] {
+  readops_core::transcripts_of_with_current(db, state, data, key)
+}
+
 /// sessions.ts `timeline`: entries before `before` (0), up to `limit` (200, 1..1000);
 /// `after` instead, those just after it; `from` and `to` instead (both included, at most 1000);
 /// in brief with `brief=1`. `end`: how many the transcripts have.

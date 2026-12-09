@@ -178,9 +178,11 @@ pub struct ClientCore {
   software_batches : Map[String, SoftwareBatch]
   profile_pace : Map[String, PaceHeld]
   profiles_overview : present::ProfilesOverviewMemo
+  profile_rows_memo : Map[String, ProfileRowsKept]
+  profiles_overview_rows_memo : Map[String, ProfileRowsKept]
   /// A chat's agents' attention as last made (`views.ts` `agent`'s computed): by the agent, what it was made of and
   /// when; the minute alone does not make it again (`cc_topics_chat.pion` `attention_made_at`).
-  attention_made : Map[String, (String, Int64)]
+  attention_made : Map[String, (AttentionOf, Int64)]
   /// What was made for a clock and when, kept while its words hold (`present.ts` `made`, `output.ts` `kept`:
   /// `cc_made.pion`).
   made : MadeKept
@@ -560,6 +562,8 @@ pub fn ClientCore::new(
     software_batches: Map::new(),
     profile_pace: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    profile_rows_memo: Map::new(),
+    profiles_overview_rows_memo: Map::new(),
     attention_made: Map::new(),
     made: MadeKept::new(),
     attention_asked: Map::new(),

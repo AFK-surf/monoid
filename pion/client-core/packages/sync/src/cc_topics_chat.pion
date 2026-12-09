@@ -550,17 +550,23 @@ fn ClientCore::chat_profile_reader(self : ClientCore, station : String, part : b
   }
 }
 
+enum AttentionOf {
+  Pair(base_codec::Json, base_codec::Json)
+  Text(String)
+}
+
 /// When a chat's agent's attention was made (`views.ts` `agent`, called as the chat's view is made, reading
 /// `host.nowMs()`): as it was made while what it is made of is the same; of `now` as that changes. The page made again
 /// of something else makes it again of now too (`chat_attention_again`).
 fn ClientCore::attention_made_at(self : ClientCore, station : String, raw : base_codec::Json, overview : base_codec::Json, now : Int64) -> Int64 {
   let key = station + "\u{1}" + present::cj_text(raw, "key").unwrap_or("")
-  let of = base_codec::json_stringify(raw) + "\u{1}" + base_codec::json_stringify(overview)
   match self.attention_made.get(key) {
-    Some((was, at)) => if was == of { return at }
+    Some((AttentionOf::Pair(r0, o0), at)) =>
+    if protocol::json_equal(r0, raw) && protocol::json_equal(o0, overview) { return at }
+    Some(_) => ()
     None => if self.attention_made.length() >= 256 { self.attention_made.clear() }
   }
-  self.attention_made.set(key, (of, now))
+  self.attention_made.set(key, (AttentionOf::Pair(raw, overview), now))
   now
 }
 
@@ -576,6 +582,15 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
     if held_bots.length() == 0 { held_bots.push(self.slack_names_of(station)) }
     held_bots[0]
   }
+  let viewer_sub = self.membership.effective_sub()
+  let slack_users : Array[String] = []
+  for u in present::cj_arr(part, "slackUsers") {
+    match u {
+      base_codec::Json::Str(s) => slack_users.push(s)
+      _ => ()
+    }
+  }
+  let held_mention_bots : Array[Array[(String, String)]] = []
   views::ChatReads::{
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
     overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
@@ -597,6 +612,30 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       Some(present::person_message_by(raw, members(), host.lang))
     },
     elsewhere: views::no_elsewhere,
+    is_viewer: fn(author : String) -> Bool {
+      if viewer_sub.length() > 0 && author == viewer_sub {
+        return true
+      }
+      for u in slack_users {
+        if u == author {
+          return true
+        }
+      }
+      false
+    },
+    expand_mentions: fn(text : String, agents : Array[base_codec::Json]) -> String {
+      if text.index_of("<@") < 0 {
+        return text
+      }
+      if held_mention_bots.length() == 0 {
+        let all = chat_connect_bots(agents, part)
+        for b in bots() {
+          all.push(b)
+        }
+        held_mention_bots.push(all)
+      }
+      present::mentions(text, held_mention_bots[0], members())
+    },
   }
 }
 
@@ -766,7 +805,14 @@ fn ClientCore::evaluate_chat_search_topic(self : ClientCore, id : Int64, topic :
   ) {
     sql::SqlResult::Ok(j) => {
       let items : Array[base_codec::Json] = []
-      for item in present::cj_arr(j, "items") {
+      // (with `elsewhere`, the viewer's other workspaces' chats whose title has the words too, each saying whose:
+      // `views.ts` `chatSearch`)
+      let listed = if scope_ok && search_elsewhere(topic, words) {
+        with_outside(present::cj_arr(j, "items"), self.outside_found(ws_scope, q, words, active), words, ws_scope, Some(lim))
+      } else {
+        present::cj_arr(j, "items")
+      }
+      for item in listed {
         items.push(if station.length() > 0 && present::cj_text(item, "station") != Some(station) {
           present::cj_with(item, "otherStation", base_codec::json_bool(true))
         } else {
@@ -837,7 +883,7 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
   let hits = self.archive_hits(topic, q, addresses, search_failed)
   match views::project_archive(
     self.db, ws_scope, briefs, self.choose_now(),
-    counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search), query=q, limit=lim,
+    counts=self.rows_memo.archive_counts, search_cache=Some(self.rows_memo.archive_search), filters_cache=Some(self.rows_memo.archive_filters), query=q, limit=lim,
     offset_at=fn(at : Int64) -> Int { match self.utc_offset_at { Some(f) => f(at); None => self.utc_offset_min } },
     lang=self.lang, errors=errors,
     archive_reading=fn(st : String) -> Bool { match self.archives.get(st) { Some(slot) => slot.reading; None => false } },
@@ -847,6 +893,14 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
     search_failed=fn(st) { search_failed.get(st) },
     restoring_of=fn(st) { self.local_outbox.restoring_keys(st) },
     archive_known=fn(st) { self.archive_listed(st) },
+    project=match topic.param("project") {
+      Some(base_codec::Json::Str(p)) => Some(p)
+      _ => None
+    },
+    tag=match topic.param("tag") {
+      Some(base_codec::Json::Str(t)) if t.length() > 0 => Some(t)
+      _ => None
+    },
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -857,24 +911,28 @@ fn ClientCore::evaluate_archive_topic(self : ClientCore, id : Int64, topic : pro
 fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
   match self.own_workspace_marks() {
-    // (as its shape declares it: `output.ts`)
-    Ok(j) => Some(protocol::CoreEvent::Value(id, present::as_shaped("WorkspaceMarksView", self.marks_of_all(j)), None))
+    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
+    // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
+    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j), None))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
 
 /// This core's own account's workspaces' marks (`marks`, of one account).
 fn ClientCore::own_workspace_marks(self : ClientCore) -> Result[base_codec::Json, String] {
-  let prefs_opt : Option[base_codec::Json] = match views::project_prefs(
-    self.db,
-    default_workspace=self.workspace,
-    device_app=self.device_app,
-    device_locale=self.device_locale,
-    device_phone=self.device_phone,
-    stored_override=self.prefs_override,
-  ) {
-    sql::SqlResult::Ok(pj) => Some(pj)
-    sql::SqlResult::Err(_) => None
+  let prefs_opt : Option[base_codec::Json] = match self.prefs_override {
+    Some(_) => match views::project_prefs(
+      self.db,
+      default_workspace=self.workspace,
+      device_app=self.device_app,
+      device_locale=self.device_locale,
+      device_phone=self.device_phone,
+      stored_override=self.prefs_override,
+    ) {
+      sql::SqlResult::Ok(pj) => Some(pj)
+      sql::SqlResult::Err(_) => None
+    }
+    None => views::marks_prefs_cached(self.db, self.workspace_marks)
   }
   match views::project_workspace_marks(
     self.db,

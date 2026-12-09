@@ -506,7 +506,7 @@ fn cn_row_node(r : view::View, core : settings::Core, only : String, station : S
   r.box(fn(row) {
     row.transitions_only() |> ignore
     sf::style_node(row, fn() { cn_row_multi() }, loc="src/sfpages/connects.pion@stillfail")
-    row.radius(.Is(sf::row_corner), loc="src/sfpages/connects.pion@stillfail") |> ignore
+    row.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/connects.pion@stillfail") |> ignore
     if !sample {
       match lit {
         Some(g) => g.bind_top(key, row)

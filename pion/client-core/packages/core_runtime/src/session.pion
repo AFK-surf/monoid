@@ -133,7 +133,108 @@ struct RuntimeSession {
   cred_disk_delete_failed : Map[String, Bool]
 }
 
-let g_session : Array[Option[RuntimeSession]] = [None]
+struct WorkerRoot {
+  mut session : Option[RuntimeSession]
+  secure_waiting : Map[Int64, SecureCall]
+  mut secure_next : Int64
+  mut shadow_saying : Bool
+  mut shadow_holding : Bool
+  shadow_held : Map[String, Bool]
+}
+
+extern "C" fn pion_core_worker_root_has() -> Int
+extern "C" fn pion_core_worker_root_set_from(slot_ptr : Ptr) -> Unit
+extern "C" fn pion_core_worker_root_read_into(slot_ptr : Ptr) -> Int
+extern "C" fn pion_core_worker_root_clear() -> Unit
+extern "C" fn pion_core_slot_owner_tid(slot_ptr : Ptr) -> Int64
+extern "C" fn pion_core_slot_is_frozen(slot_ptr : Ptr) -> Int
+extern "C" fn pion_core_cur_tid() -> Int64
+
+fn new_worker_root() -> WorkerRoot {
+  WorkerRoot::{
+    session: None,
+    secure_waiting: Map::new(),
+    secure_next: 0L,
+    shadow_saying: false,
+    shadow_holding: false,
+    shadow_held: Map::new(),
+  }
+}
+
+// Read-only sentinel used only to seed the 1-slot local transfer array before C overwrites it.
+let s_empty_worker_root : WorkerRoot = new_worker_root()
+
+fn worker_root_opt() -> Option[WorkerRoot] {
+  if pion_core_worker_root_has() != 0 {
+    let slot : Array[WorkerRoot] = [s_empty_worker_root]
+    let ok = pion_core_worker_root_read_into(array_data_ptr(slot))
+    if ok != 0 { Some(slot[0]) } else { None }
+  } else {
+    None
+  }
+}
+
+fn ensure_worker_root() -> WorkerRoot {
+  match worker_root_opt() {
+    Some(r) => r
+    None => {
+      let r = new_worker_root()
+      let slot : Array[WorkerRoot] = [r]
+      pion_core_worker_root_set_from(array_data_ptr(slot))
+      let _ = slot.length()
+      r
+    }
+  }
+}
+
+fn session_owner_tid(sess : RuntimeSession) -> Int64 {
+  let slot : Array[RuntimeSession] = [sess]
+  let tid = pion_core_slot_owner_tid(array_data_ptr(slot))
+  let _ = slot.length()
+  tid
+}
+
+fn session_is_frozen(sess : RuntimeSession) -> Bool {
+  let slot : Array[RuntimeSession] = [sess]
+  let frozen = pion_core_slot_is_frozen(array_data_ptr(slot))
+  let _ = slot.length()
+  frozen != 0
+}
+
+fn current_session() -> Option[RuntimeSession] {
+  match worker_root_opt() {
+    Some(r) => r.session
+    None => None
+  }
+}
+
+fn set_current_session(sess : Option[RuntimeSession]) -> Unit {
+  match sess {
+    Some(_) => {
+      let r = ensure_worker_root()
+      r.session = sess
+    }
+    None => match worker_root_opt() {
+      Some(r) => r.session = None
+      None => ()
+    }
+  }
+}
+
+fn clear_worker_root() -> Unit {
+  match worker_root_opt() {
+    Some(r) => {
+      r.session = None
+      r.secure_waiting.clear()
+      r.shadow_saying = false
+      r.shadow_holding = false
+      r.shadow_held.clear()
+    }
+    None => ()
+  }
+  pion_core_worker_root_clear()
+}
+
 let g_last_device_conn_seq : Array[Int64] = [0L]
 let g_last_conn_seq_persist_err : Array[Option[String]] = [None]
 
@@ -426,7 +527,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
   sess.slots.primary = None
-  g_session[0] = None
+  clear_worker_root()
 }
 
 /// Every database the session holds closed as it stops: each account's and the signed-out one, once each, by the

@@ -47,7 +47,7 @@ pub fn value_slider_node(parent : view::View, label : () -> String, value : () -
         o
         .row(.Is(true), loc="src/controls/slider_node.pion@ui")
         .padding(.Is((vslider_bubble_pad, vslider_bubble_pad / 2.0, vslider_bubble_pad, vslider_bubble_pad / 2.0)), loc="src/controls/slider_node.pion@ui")
-        .radius(.Is(small_corner), loc="src/controls/slider_node.pion@ui")
+        .radius(.Is(look_corner(small_corner)), loc="src/controls/slider_node.pion@ui")
         .ground(.By(fn() { theme().p.text }), loc="src/controls/slider_node.pion@ui")
         .alpha(.By(fn() { seen_at(hold(o)) }), loc="src/controls/slider_node.pion@ui")
         |> ignore

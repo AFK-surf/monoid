@@ -662,6 +662,7 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
   self.lang = lang
   self.queue_view_refresh(fn(_t) { true })
   self.profiles_overview.clear()
+  self.clear_profile_rows_memos()
   self.attention_made.clear()
   self.made.clear()
   self.search_stamps.clear()

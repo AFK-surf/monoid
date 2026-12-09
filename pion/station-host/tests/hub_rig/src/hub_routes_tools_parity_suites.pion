@@ -346,6 +346,8 @@ fn suite_hub_tools_cards_notice_auth_live(w : World) -> Unit {
     ut1.complete()
     let ut2 = rig.wait_turn()
     ut2.mark_written()
+    // Synchronize Request::Written SQLite commit on the sessions actor before querying untold choices.
+    let _ = rig.mcp(ut2.credential, "chat_list", base_codec::json_obj([]))
     let p2 = ut2.prompt
     let idx_cc = p2.index_of("<card-choice")
     let idx_nt = p2.index_of("the CI watch ended")

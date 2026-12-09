@@ -173,13 +173,15 @@ fn capsule_badge_ground() -> Int64 {
 }
 
 ///|
-/// How a station is reached (`via`: direct, relay, offline; none: "") as a dot's ink: online's, warning's, red's.
+/// How a station is reached (`via`: direct, relay, offline, updating; none: "") as a dot's ink: online's, warning's,
+/// red's; one gone for its update muted, as it comes back by itself.
 fn station_via_ink(via : String) -> Int64 {
   let p = sf::theme().p
   match via {
     "direct" => p.online
     "relay" => ui::tree_theme().color(.Warn)
     "offline" => p.red
+    "updating" => p.muted
     _ => p.muted
   }
 }

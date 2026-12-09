@@ -193,59 +193,110 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
     return True, ""
 
 
+def resolve_shard_tmp_parent(cas_dir: str) -> str | None:
+    """Return a writable directory on the same filesystem as `cas_dir` (or `None` to use system temp).
+
+    `pionc` stages compiled objects under `$PION_CACHE_DIR` (`ws_stage/`, `ssa_tmp/`) and atomically
+    `rename()`s them into `$PION_CACHE_DIR/obj/` (which is symlinked to `cas_dir/obj`). When `/tmp`
+    is a separate filesystem (e.g. `tmpfs`), placing `iso_cas` under `/tmp` fails `rename()` with
+    `EXDEV` (`failed to publish CAS object`). Placing the temp dir beside `cas_dir` avoids `EXDEV`
+    without polluting `cas_dir` itself.
+    """
+    abs_cas = os.path.abspath(cas_dir)
+    os.makedirs(abs_cas, exist_ok=True)
+    cas_dev = os.stat(abs_cas).st_dev
+    default_tmp = tempfile.gettempdir()
+    try:
+        if os.stat(default_tmp).st_dev == cas_dev:
+            return None
+    except OSError:
+        pass
+    parent = os.path.dirname(abs_cas)
+    for cand in (parent, abs_cas):
+        try:
+            if (
+                cand
+                and os.path.isdir(cand)
+                and os.stat(cand).st_dev == cas_dev
+                and os.access(cand, os.W_OK | os.X_OK)
+            ):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def prepare_isolated_cas(cas_dir: str, tmp_dir: str) -> tuple[str, str, str]:
+    """Create an isolated `testbin/`+`testmeta/` CAS view sharing cached build artifacts and git checkouts.
+
+    CRITICAL invariants matching `AFK-surf/pion` `compiler/src/cli/main.pion`:
+    - `pins/` (and per-process staging dirs like `priv_obj/`, `testbin/`, `testmeta/`) MUST be real
+      directories (`lstat_kind == 2`), NEVER symlinks: `drv_cas_pin_open` refuses a symlinked `pins/`
+      and returns `lock_handle = -1`, which disables CAS object publication (`can_publish = false`) AND
+      triggers an infinite `chunk_evicted` retry loop in `reap_one_worker` whenever a worker compiles
+      a split package (`sfpages`, `sffixture`, etc.) that reuses any cached chunk `.o` from `obj/`.
+    - When `PION_CACHE_DIR` is set, `pionc` resolves git checkouts at `$PION_CACHE_DIR/git` (and
+      canonicalizes it via `drv_git_cache_root`), so symlinking `git` to `$CAS/git` or sibling
+      `~/.cache/pion/git` avoids re-cloning git deps while preserving a real `<git>/pins/` directory.
+    """
+    abs_cas = os.path.abspath(cas_dir)
+    os.makedirs(abs_cas, exist_ok=True)
+    iso_cas = os.path.join(tmp_dir, "cas")
+    tb_dir = os.path.join(iso_cas, "testbin")
+    tm_dir = os.path.join(iso_cas, "testmeta")
+    os.makedirs(tb_dir, exist_ok=True)
+    os.makedirs(tm_dir, exist_ok=True)
+    for local_sub in ("pins", "priv_obj"):
+        os.makedirs(os.path.join(iso_cas, local_sub), exist_ok=True)
+    for sub in ("obj", "sig", "ccver", "ssa", "bin", "rt", "usig", "hstat"):
+        real_sub = os.path.join(abs_cas, sub)
+        os.makedirs(real_sub, exist_ok=True)
+        os.symlink(real_sub, os.path.join(iso_cas, sub))
+    git_in_cas = os.path.join(abs_cas, "git")
+    sibling_git = os.path.join(os.path.dirname(abs_cas), "git")
+    if os.path.isdir(git_in_cas):
+        real_git = git_in_cas
+    elif os.path.isdir(sibling_git):
+        real_git = sibling_git
+    else:
+        os.makedirs(git_in_cas, exist_ok=True)
+        real_git = git_in_cas
+    os.symlink(real_git, os.path.join(iso_cas, "git"))
+    return iso_cas, tb_dir, tm_dir
+
+
 def build_and_find_testbin(
     pionc: str,
     pkg_dir: str,
     tmp_dir: str,
     all_tests: list[tuple[int, str, str]],
 ) -> str:
-    """Link `<pkg_dir>`'s testbin into an isolated `testbin/`+`testmeta/` dir while sharing CAS `obj`/`sig`/`ccver`,
+    """Link `<pkg_dir>`'s testbin into an isolated `testbin/`+`testmeta/` dir while sharing CAS `obj`/`sig`/`ccver`/`git`,
     and cross-check the compiler's `testmeta` ordered test list against `all_tests`."""
     cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
-    os.makedirs(cas_dir, exist_ok=True)
-    iso_cas = os.path.join(tmp_dir, "cas")
-    tb_dir = os.path.join(iso_cas, "testbin")
-    tm_dir = os.path.join(iso_cas, "testmeta")
-    os.makedirs(tb_dir, exist_ok=True)
-    os.makedirs(tm_dir, exist_ok=True)
-    for sub in ("obj", "sig", "ccver", "ssa", "bin", "pins"):
-        real_sub = os.path.join(cas_dir, sub)
-        os.makedirs(real_sub, exist_ok=True)
-        os.symlink(real_sub, os.path.join(iso_cas, sub))
+    iso_cas, tb_dir, tm_dir = prepare_isolated_cas(cas_dir, tmp_dir)
     env = os.environ.copy()
     env["PION_CACHE_DIR"] = iso_cas
-    r = subprocess.run(
-        [pionc, "test", "--release", "--filter", "__pion_ci_build_only_no_match__", pkg_dir],
+    # Linking only needs the compiled testbin + testmeta; never run motion judge or FPS sweeps on the probe test.
+    env.pop("MBUI_TEST_MOTION", None)
+    env.pop("MBUI_TEST_FPS", None)
+    filter_arg = all_tests[0][2] if all_tests else "__pion_ci_build_only_no_match__"
+    r_link = subprocess.run(
+        [pionc, "test", "--release", "--filter", filter_arg, pkg_dir],
         capture_output=True,
         text=True,
         env=env,
     )
-    if r.returncode != 0:
-        sys.stderr.write(f"FAIL: pionc test build failed for {pkg_dir}:\n{r.stdout}\n{r.stderr}\n")
-        sys.exit(2)
     bins = [
         p
         for p in glob.glob(os.path.join(tb_dir, "*"))
         if os.path.isfile(p) and os.access(p, os.X_OK)
     ]
     if not bins:
-        # `pionc test` skipped linking when 0 tests matched; link once using a real test name.
-        r_link = subprocess.run(
-            [pionc, "test", "--release", "--filter", all_tests[0][2], pkg_dir],
-            capture_output=True,
-            text=True,
-            env=env,
+        sys.stderr.write(
+            f"FAIL: pionc test build failed for {pkg_dir} (rc={r_link.returncode}):\n{r_link.stdout}\n{r_link.stderr}\n"
         )
-        bins = [
-            p
-            for p in glob.glob(os.path.join(tb_dir, "*"))
-            if os.path.isfile(p) and os.access(p, os.X_OK)
-        ]
-        if not bins and r_link.returncode != 0:
-            sys.stderr.write(
-                f"FAIL: pionc test fallback link failed for {pkg_dir}:\n{r_link.stdout}\n{r_link.stderr}\n"
-            )
-            sys.exit(2)
+        sys.exit(2)
     if len(bins) != 1:
         sys.stderr.write(f"FAIL: expected 1 compiled testbin in {tb_dir}, found {len(bins)}: {bins}\n")
         sys.exit(2)
@@ -623,7 +674,9 @@ def main() -> int:
 
     any_failed = False
     t_all = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+    cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
+    tmp_parent = None if args.reuse_testbin else resolve_shard_tmp_parent(cas_dir)
+    with tempfile.TemporaryDirectory(prefix="pion-shard-", dir=tmp_parent) as tmp_dir:
         if args.reuse_testbin:
             testbin = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
         else:

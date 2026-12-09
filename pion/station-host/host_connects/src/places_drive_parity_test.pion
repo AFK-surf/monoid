@@ -60,9 +60,33 @@ test "parity(places-drive-main-thread): drive_root_view and drive_roots_view rep
   }
   debug_assert(states.join(",") == "ok,ok,missing,not_a_directory,ok", "roots states mismatch: " + states.join(","))
 
+  // Cold-start in-memory overview: reads roots from in-memory `cfg` (even after config.json is deleted),
+  // never misreports uncached missing/file roots as "ok", and after off-actor `refresh_roots` reports
+  // all 5 exact states via `cached_only=true` with zero disk I/O.
+  let _ = station_sys::unlink(data + "/config.json")
+  let drive_st = DriveHttpState::open(data, 0L)
+  let in_mem_roots = configured_roots_from_cfg(cfg, viewer)
+  debug_assert(in_mem_roots.length() == 5, "configured_roots_from_cfg read 5 roots from memory without config.json")
+  let cold_before = drive_roots_view_list(in_mem_roots, drive_state=Some(drive_st), cached_only=true)
+  match cold_before {
+    base_codec::Json::Arr(xs) => {
+      debug_assert(pd_str_field(xs[2], "state") != "ok" && pd_str_field(xs[3], "state") != "ok", "uncached missing/file roots must NOT be misreported as ok")
+    }
+    _ => panic("expected cold_before array")
+  }
+  debug_assert(drive_st.refresh_roots(in_mem_roots), "off-actor refresh_roots updated states")
+  let cold_after = drive_roots_view_list(in_mem_roots, drive_state=Some(drive_st), cached_only=true)
+  let cached_states : Array[String] = []
+  match cold_after {
+    base_codec::Json::Arr(xs) => {
+      for x in xs { cached_states.push(pd_str_field(x, "state")) }
+    }
+    _ => panic("expected cold_after array")
+  }
+  debug_assert(cached_states.join(",") == "ok,ok,missing,not_a_directory,ok", "cached_only overview exact states: " + cached_states.join(","))
+
   // Cleanup.
   let _ = station_sys::unlink(file)
-  let _ = station_sys::unlink(data + "/config.json")
   let _ = station_sys::rmdir(data)
   let _ = station_sys::rmdir(work_app)
   let _ = station_sys::rmdir(work)

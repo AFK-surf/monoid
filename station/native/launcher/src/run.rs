@@ -654,7 +654,7 @@ fn run_installer(run: &Path, script: &Path, env: &[(String, String)]) -> bool {
         log::warn(&format!("the installer not copied to {}: {error}", copy.display()));
         return false;
     }
-    let shell = r#"( sh "$1"; echo $? > "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &"#;
+    let shell = r#"( sh "$1"; s=$?; printf '%s\n' "$s" > "$2/update.exit.writing.$$" && mv -f -- "$2/update.exit.writing.$$" "$2/update.exit" ) > "$2/update.log" 2>&1 < /dev/null &"#;
     let started = Command::new("/bin/sh")
         .args(["-c", shell, "sh"])
         .arg(&copy)
@@ -957,6 +957,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(std::fs::read_to_string(&exit).unwrap().trim(), "0");
+        assert!(
+            std::fs::read_dir(&run)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| !e.file_name().to_string_lossy().starts_with("update.exit.writing.")),
+            "atomic update.exit rename left no temp file behind"
+        );
         assert_eq!(std::fs::read_to_string(dir.join("ran")).unwrap(), format!("new {data} none\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }

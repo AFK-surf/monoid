@@ -12,7 +12,7 @@ fn ssl_mk_running(turn : String, thread_id : Int64, trigger_ts : String) -> Runn
   let inp = match inp_r { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
   Running::{
-    progress_post: false,
+    progress_post: false, progress_seq: 0L,
     pending: None,
     tried: [],
     profile: "cc",

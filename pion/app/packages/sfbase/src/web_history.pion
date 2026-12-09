@@ -38,19 +38,48 @@ fn web_tab_here() -> Bool {
 }
 
 ///|
+/// The canonical public session of the topmost chat or history page on `pages` (reactively tracked by
+/// `app.pion` so a newly created `new:` chat updates the browser URL in place once its station assigns
+/// its real session).
+pub fn spot_public_session(src : Source, pages : Array[Page]) -> String {
+  for let mut k = pages.length() - 1; k >= 0; k = k - 1 {
+    match pages[k] {
+      .Chat(r) | .History(r, _, _) => return chat_public_session(src, r)
+      _ => ()
+    }
+  }
+  ""
+}
+
+///|
 /// The address of entry `s`: its topmost chat's (chat_path), a history page's with its agent, `/` where none has one.
-fn spot_path(s : Spot) -> String {
+fn spot_path(s : Spot, src? : Source) -> String {
+  let use_src = match src {
+    Some(x) => Some(x)
+    Option::None => link_src.v
+  }
   for let mut k = s.pages.length() - 1; k >= 0; k = k - 1 {
     let path = match s.pages[k] {
-      .Chat(r) => chat_path(r.station, r.session)
-      .History(r, key, entry) =>
-      match chat_path(r.station, r.session) {
-        "" => ""
-        p =>
-        p + "?history=" + codec::encode_uri_component(key) + (match entry {
-          Some(n) => "&entry=" + n.to_string()
-          Option::None => ""
-        })
+      .Chat(r) => {
+        let session = match use_src {
+          Some(x) => chat_public_session(x, r)
+          Option::None => r.session
+        }
+        chat_path(r.station, session)
+      }
+      .History(r, key, entry) => {
+        let session = match use_src {
+          Some(x) => chat_public_session(x, r)
+          Option::None => r.session
+        }
+        match chat_path(r.station, session) {
+          "" => ""
+          p =>
+          p + "?history=" + codec::encode_uri_component(key) + (match entry {
+            Some(n) => "&entry=" + n.to_string()
+            Option::None => ""
+          })
+        }
       }
       _ => ""
     }
@@ -106,11 +135,11 @@ fn web_place_led_dropped() -> Unit {
 ///|
 /// The entry now noted (history_note; `pushed`: a person's act added it): said to the page where it differs from what
 /// was last said. Nothing while a link the page gave is still to open: the address stays its.
-fn web_place_note(pushed : Bool) -> Unit {
+fn web_place_note(pushed : Bool, src? : Source) -> Unit {
   guard web_tab_here() && !web_place_led.v else { return }
   guard history_now.v is Some(now) else { return }
   let at = history_dropped.v + history_back.length()
-  let path = spot_path(now)
+  let path = spot_path(now, src?=src)
   let by = at - web_place_at.v
   let kind = if web_place_path.v == "" {
     "replace"

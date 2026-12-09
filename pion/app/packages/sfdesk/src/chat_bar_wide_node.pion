@@ -925,9 +925,10 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
       let in_window = if here_wid > 0 { sfbase::window_here_page(here_wid) is Some(.Chat(_)) } else { sfbase::lone_page.v is Some(.Chat(_)) }
       if !in_window && sfbase::web_tab_opens() {
         // (a browser's: a tab of its own, as its row's menu and the rail's have it, never a window of the page's)
-        if sfbase::chat_path(r.station, r.session) != "" {
+        let pub_sess = sfbase::chat_public_session(src, r)
+        if sfbase::chat_path(r.station, pub_sess) != "" {
           sf::icon_button_node(k, "external", fn() { sf::t("web-pages.chatWindow.openTab") }, fn() {
-            sfbase::web_tab_open_chat(r.station, r.session)
+            sfbase::web_tab_open_chat(r.station, pub_sess)
           }, tips=tips)
           |> ignore
         }

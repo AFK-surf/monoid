@@ -12,6 +12,7 @@ struct HubAsk {
   answer : Reply
   fallback : Bool
   telling : Bool
+  background : Bool
   deadline : Int64
 }
 
@@ -27,11 +28,11 @@ struct HubPeerWork {
   mut deadline : Int64
 }
 
-fn Plane::hub_below_capacity(self : Plane, peer : String, method : String) -> Bool {
+fn Plane::hub_below_capacity(self : Plane, peer : String, method : String, background : Bool = false) -> Bool {
   let asks = self.hub.asks
   if asks.length() >= MAX_OUTGOING_EXCHANGES { return false }
   let priority = priority_peer_method(method)
-  let background = background_peer_method(method)
+  let background = background || background_peer_method(method)
   let mut normal = 0
   let mut same_peer = 0
   let mut normal_peer = 0
@@ -43,7 +44,7 @@ fn Plane::hub_below_capacity(self : Plane, peer : String, method : String) -> Bo
     if ordinary { normal += 1 }
     if ask.peer == peer {
       same_peer += 1
-      if ordinary { if background_peer_method(m) { background_peer += 1 } else { normal_peer += 1 } }
+      if ordinary { if ask.background || background_peer_method(m) { background_peer += 1 } else { normal_peer += 1 } }
     }
   }
   same_peer < MAX_EXCHANGES_PER_PEER &&
@@ -179,12 +180,13 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
   true
 }
 
-fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, listed : Option[String], answer : Reply, now : Int64, secs : Int64) -> Bool {
+fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, listed : Option[String], answer : Reply, now : Int64, secs : Int64, background : Bool = false) -> Bool {
   let h = self.hub
   if station_mesh::hub_iroh_only(peer, request, false) { return false }
   let ws = wanted.unwrap_or(hub_text(request, "workspace"))
   let ws = if ws == "" { self.client.store.home().unwrap_or("") } else { ws }
   let method = hub_text(request, "method")
+  let is_bg = background || background_peer_method(method)
   if peer == station_mesh::HUB_PEER && (method == "meshScopes.exchange" || method == "meshRelays.exchange") {
     return self.hub_dir_exchange(ws, method, request, answer, now, secs)
   }
@@ -193,9 +195,14 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
   if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
-  if !h.machine.welcomed || !h.announced.contains(ws) || !self.hub_below_capacity(peer,method) {
+  if !h.machine.welcomed || !h.announced.contains(ws) {
     if cfg.fallback { return false }
-    answer.tell_unreached("the Hub is not connected or is busy")
+    answer.tell_unreached("the Hub is not connected")
+    return true
+  }
+  if !self.hub_below_capacity(peer,method,background=is_bg) {
+    if cfg.fallback { return false }
+    answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return true
   }
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
@@ -204,7 +211,7 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   let frame = station_mesh::hub_ask(id, ws, peer, request, deadline, station_mesh::hub_wakes(method))
   match station_mesh::hub_encode(frame) {
     Ok(text) => {
-      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, deadline: now + deadline })
+      h.asks.set(id, HubAsk::{ ws, peer, request, listed, answer, fallback: cfg.fallback, telling: false, background: is_bg, deadline: now + deadline })
       let _ = self.hub_enqueue(HubText(text), text.length())
     }
     Err(_) if cfg.fallback => return false
@@ -215,7 +222,7 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
 
 fn Plane::hub_fallback(self : Plane, ask : HubAsk, now : Int64, secs : Int64, why : String, then_tell : Bool) -> Unit {
   if ask.fallback {
-    match self.ask_start(Some(ask.ws), ask.peer, ask.request, None, ask.listed, ask.answer, now, secs) {
+    match self.ask_start(Some(ask.ws), ask.peer, ask.request, None, ask.listed, ask.answer, now, secs, background=ask.background) {
       Ok(_) => return
       Err((reason, false)) => { ask.answer.tell(Err(reason)); return }
       Err(_) => ()
@@ -226,8 +233,8 @@ fn Plane::hub_fallback(self : Plane, ask : HubAsk, now : Int64, secs : Int64, wh
 }
 
 fn Plane::hub_peer_tell(self : Plane, ask : HubAsk, now : Int64) -> Unit {
-  if !self.hub_below_capacity(ask.peer,hub_text(ask.request,"method")) {
-    ask.answer.tell_unreached("the Hub is busy")
+  if !self.hub_below_capacity(ask.peer,hub_text(ask.request,"method"),background=ask.background) {
+    ask.answer.tell_unreached(PEER_TRANSPORT_BUSY)
     return
   }
   let msg_id = match station_sys::random_hex(16) {
@@ -507,7 +514,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
   let method = hub_text(request, "method")
   let connector = from == station_mesh::HUB_PEER && self.hub_connectors_in(ws, secs) &&
   (event || (!inbox && method == "connect.list" && hub_text(request, "workspace") == ws))
-  if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_iroh_only(from, request, false)) {
+  if !connector && (!self.hub.announced.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, from, secs).is_none() || station_mesh::hub_inbound_iroh_only(from, request)) {
     self.hub_peer_reply(work, Err("peer not admitted on this Hub"), secs)
     return
   }

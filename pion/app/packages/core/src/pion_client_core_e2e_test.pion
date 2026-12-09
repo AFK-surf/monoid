@@ -919,3 +919,77 @@ test "E2E pion/app <-> pion/client-core: Core restart (new conn) rejects old-con
   let _ = p.rt.run_ready()
   e2e_must(post_done.length() == 1 && (match post_done[0] { Ok(_) => true; Err(_) => false }), "post-restart draft.put succeeded under conn=8: " + p.raw_in[p.raw_in.length() - 1])
 }
+
+test "E2E pion/app <-> pion/client-core: board composer/draft keys (new:<ws>:board:<id>) and scheduling.policy survive workspace authGen bump without auth_stale" {
+  let p = E2ePair::new()
+  // Bump E2E_WS workspace authGen so global_auth_gen (1) != workspace authGen (2),
+  // proving both Client call_params_target and ClientCore call_auth_target resolve E2E_WS identically.
+  let _ = p.core.auth.bump_workspace(E2E_WS)
+  let _ = p.core.emit_auth_handshake()
+  let _ = p.rt.run_ready()
+
+  let board_key = "new:" + E2E_WS + ":board:card-42"
+
+  // 1. Board composer.text + composer.take with BOTH key and station (exact payload from board_node.pion / compose.pion).
+  let ct_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "composer.text",
+    params=e2e_obj([
+      ("key", codec::Json::String(board_key)),
+      ("station", codec::Json::String(E2E_ST)),
+      ("text", codec::Json::String("board task note")),
+    ]),
+    on_done=fn(r) { ct_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(ct_done.length() == 1 && (match ct_done[0] { Ok(_) => true; Err(_) => false }), "board composer.text must not fail auth_stale: " + p.raw_in[p.raw_in.length() - 1])
+
+  let take_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "composer.take",
+    params=e2e_obj([
+      ("key", codec::Json::String(board_key)),
+      ("station", codec::Json::String(E2E_ST)),
+    ]),
+    on_done=fn(r) { take_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(take_done.length() == 1 && (match take_done[0] { Ok(_) => true; Err(_) => false }), "board composer.take must not fail auth_stale: " + p.raw_in[p.raw_in.length() - 1])
+
+  // 2. Board draft.put + draft.get WITHOUT station param (Client derives workspace from key).
+  let dp_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "draft.put",
+    params=e2e_obj([("key", codec::Json::String(board_key)), ("text", codec::Json::String("board draft"))]),
+    on_done=fn(r) { dp_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(dp_done.length() == 1 && (match dp_done[0] { Ok(_) => true; Err(_) => false }), "board draft.put without station must not fail auth_stale: " + p.raw_in[p.raw_in.length() - 1])
+
+  let dg_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "draft.get",
+    params=e2e_obj([("key", codec::Json::String(board_key))]),
+    on_done=fn(r) { dg_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(dg_done.length() == 1 && (match dg_done[0] { Ok(v) => v.stringify().contains("board draft"); Err(_) => false }), "board draft.get must return saved draft without auth_stale")
+
+  // 3. scheduling.policy with stations:[E2E_ST] after workspace authGen bump (P1-19).
+  let reqs_before_sched = p.st.reqs.length()
+  let sp_done : Array[Result[codec::Json, codec::Json]] = []
+  let _ = p.client.call(
+    "scheduling.policy",
+    params=e2e_obj([("stations", codec::Json::Array([codec::Json::String(E2E_ST)]))]),
+    on_done=fn(r) { sp_done.push(r) },
+  )
+  let _ = p.rt.run_ready()
+  e2e_must(p.st.reqs.length() > reqs_before_sched, "scheduling.policy must pass authGen gate and hit station transport (not rejected auth_stale): " + p.raw_in[p.raw_in.length() - 1])
+  (p.st.reqs[p.st.reqs.length() - 1].k)(effect::Exit::Succeeded(sync::HttpReply::{
+    status: 200,
+    headers: [("content-type", "application/json")],
+    body: "{\"policy\":{\"mode\":\"off\"},\"version\":1}".to_bytes(),
+  }))
+  let _ = p.rt.run_ready()
+  e2e_must(sp_done.length() == 1 && (match sp_done[0] { Ok(_) => true; Err(_) => false }), "scheduling.policy must succeed end-to-end after workspace authGen bump: " + p.raw_in[p.raw_in.length() - 1])
+}

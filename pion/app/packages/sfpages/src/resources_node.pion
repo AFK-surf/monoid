@@ -569,7 +569,7 @@ fn rs_row_node(row : view::View, lay : () -> RsLayout, opens? : (() -> String, (
       sf::action_box_node(row, label, expanded=open, fn(_) { press() }, fn(b) {
         rs_row_body(b, lay, names, figures, end)
         // (round, a list's row's: never a square patch standing in from the pane's sides, the corner rule's lit square)
-        b.radius(.Is(sf::row_corner), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+        b.radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
         sf::hover_ground_node(b)
       }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore

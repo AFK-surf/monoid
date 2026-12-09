@@ -150,9 +150,14 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
       let sy = self.wheel_y.to_int()
       self.wheel_x -= sx.to_double()
       self.wheel_y -= sy.to_double()
+      let linux_wheel = if sx == 0 && sy == 0 {
+        base_codec::json_null()
+      } else {
+        base_codec::json_obj([input_word("op","wheel"),input_num("x",x),input_num("y",y),input_int("dx",sx),input_int("dy",sy)])
+      }
       pipe.send(
         base_codec::json_obj([input_word("op","scroll"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy),input_int("flags",port_input_flags(self.modifiers()))]),
-        base_codec::json_obj([input_word("op","wheel"),input_num("x",x),input_num("y",y),input_int("dx",sx),input_int("dy",sy)]),
+        linux_wheel,
         base_codec::json_obj([input_word("t","wheel"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy)]),
       )
     }

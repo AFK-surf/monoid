@@ -276,7 +276,7 @@ fn restart_interrupted_card_node(parent : view::View, src : sfbase::Source, stat
     room.box(fn(k) {
       sf::style_node(k, fn() { restart_card_surface() }, loc="src/sfpages/news_node.pion@stillfail")
       k
-      .radius(.Is(sf::card_corner), loc="src/sfpages/news_node.pion@stillfail")
+      .radius(.Is(sf::look_corner(sf::card_corner)), loc="src/sfpages/news_node.pion@stillfail")
       .ground(.By(fn() { sf::theme().p.card }), loc="src/sfpages/news_node.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/news_node.pion@stillfail")
       |> ignore

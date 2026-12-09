@@ -380,33 +380,22 @@
     },
     {
       "ts_file": "station/test/computer.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "pion_tests": [
-        {
-          "file": "pion/station-host/host_connects/src/connects_test.pion",
-          "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"
-        },
-        {
-          "file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion",
-          "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"
-        }
+        {"file": "pion/station-host/host_connects/src/connects_test.pion", "test": "screens registry enumerates desktop screens and terminal frame codec roundtrips"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): point_in, point_unit scaling/bounds, desktop_button, desktop_key_name, and key_modifier"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): screen_tool_list shapes screen views/links and ScreenViews enforces human takeover vs watch_only"},
+        {"file": "pion/station-host/host_sessions/src/computer_full_parity_test.pion", "test": "parity(computer): per-session view reuse, idle timer close, session archive, shutdown, ended-source reopen, and human-leave unblocking"},
+        {"file": "pion/station-host/host_sessions/src/computer_browser_parity_test.pion", "test": "parity(computer): ComputerPipe portal JSON emits exact button, DOM key, CDP mods, drag steps, and typing newlines"},
+        {"file": "pion/station-host/host_sessions/src/computer_browser_parity_test.pion", "test": "parity(computer): ComputerViews::delay reports earliest 60s expiry and 0 on ended source"}
       ],
       "bugs_fixed": [
-        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 (never locked out by another agent or a human who later leaves), while computer_pixels_gate checks views.acting(screen, false) in real time.",
-        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews reuse with 60s idle timer sweep (Remoting::fire), session archive cleanup (Remoting::archived), station shutdown cleanup (Remoting::close), and ended-source reopen."
+        "host_connects/src/screen_views.pion: fixed ScreenViews::join so agent views always join with control=1 while computer_pixels_gate checks views.acting(screen, false) in real time.",
+        "host_sessions/src/computer_views.pion + computer_pixels.pion + remote.pion: wired per-(session, screen) ComputerViews exclusive in_use/closing lease ownership (abort() wakes in-flight I/O without UAF; WaitPool closes handle in checkin_browser), Remoting::delay 60s timer wakeup, archive/shutdown cleanup, and ended-source reopen.",
+        "host_connects/src/{browser_agent_view,chrome_screen_view}.pion + host_sessions/src/{computer_pixels,computer_input,computer_keyboard}.pion: wired persistent per-(session, screen) BrowserAgentSession (reusing 1 underlying Farview TCP socket or Chrome CDP WebSocket across calls with per-call Chrome layout/DPR/title refresh), gated human control before dialing/sending size, forwarded clickCount to portal and CDP, fixed portal mouse button and DOM key/CDP mods, omitted redundant post-action capture when screenshot:false, and added Also on this screen viewer listing."
       ],
-      "missing_assertions": [
-        "Browser screen (browser:*) capture/input dispatch in host_sessions/src/computer_pixels.pion (currently supports desktop and simulator screens only)"
-      ],
-      "notes": "Pixel-to-unit coordinate scaling/bounds, button/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, and per-session view reuse/60s idle close/archive/shutdown/ended-source reopen are verified; browser:* capture/input in computer_pixels.pion remains partial."
+      "missing_assertions": [],
+      "notes": "Pixel-to-unit coordinate scaling/bounds, button/clickCount/key/modifier mapping, screen listing/links, ScreenViews human-takeover vs watch_only gating, real-time human-leave unblocking, per-session underlying browser connection reuse (1 Farview frame socket / 1 Chrome CDP attach across consecutive calls), 60s idle close/archive/shutdown/ended-source reopen, cold/warm Pat refusal with zero bytes sent, Also-on-this-screen, and cross-workspace/userTab isolation (host_connects/tests --browser-farview-computer) are all verified."
     },
     {"ts_file": "station/test/config-file.test.ts", "status": "partial", "pion_tests": [{"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r2: config.pion does not skip concurrent external edit right after update"}, {"file": "pion/station-main/packages/station_ops/src/r2_regression_test.pion", "test": "r3: config.pion detects sub-millisecond mtime change on same inode and equal length"}, {"file": "pion/station-host/host_upkeep/src/config_parity_test.pion", "test": "parity(config-file): corrupt config refused without clobbering, unknown fields kept, 0600 private write, and failed edit rollback"}, {"file": "pion/station-host/host_upkeep/src/config_parity_test.pion", "test": "parity(config-file): UpkeepConfigDriver single-writer real disk ENOTEMPTY recovery and in-flight update_soon + update race"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unreadable initial config and external edit refused without clobbering, recovery works"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): watched update_soon makes zero sync FS reads, coalesces in order, detects external rename and writeback"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): concurrent update_soon edits coalesce in order, bad check changes nothing, and write failure recovers"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): unwatched update_soon picks up external edits and refuses corrupt file until valid"}, {"file": "pion/station-main/packages/station_ops/src/config_file_parity_test.pion", "test": "parity(config-file): update while update_soon is in-flight keeps both edits in memory and on disk (unwatched and watched)"}], "bugs_fixed": ["pion/station-main/packages/station_ops/src/config.pion: added raw_checked (fail-closed reload I/O errors), on_fs_event_defer/apply_async_reload (zero sync FS on watch callback + pending-write reload_again), try_update_soon/update_soon, and in-flight update reconciliation"], "missing_assertions": ["host_upkeep::update_config still uses direct locked read-modify-write in config.pion:14 rather than routing production callers through ConfigFile::update_soon (station_ops::ConfigFile and package-private UpkeepConfigDriver cover the state-machine and disk invariants)"], "notes": "station_ops::ConfigFile and host_upkeep package-private UpkeepConfigDriver verify corrupt/unreadable refusal, 0600 private write, watched zero-sync-FS-read, coalesced update_soon ordering, ENOTEMPTY recovery, and update-during-update_soon race; honestly kept partial until host_upkeep::update_config routes production writes through ConfigFile."},
     {
@@ -599,27 +588,14 @@
       "ts_file": "station/test/cpu-profile.test.ts",
       "status": "partial",
       "pion_tests": [
-        {
-          "file": "pion/station-main/packages/station_cli/src/station_cli_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"
-        },
-        {
-          "file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion",
-          "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"
-        }
+        {"file": "pion/station-main/packages/station_cli/src/station_cli_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_seconds validates defaults, bounds, flags, and rejects invalid arguments"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): parse_cpu_profile_request validates id, rejects non-finite numbers, and clamps out-of-range seconds"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): single-flight concurrency guard refuses second request, enforces 0600 latest-only retention, and aborts on stop"},
+        {"file": "pion/station-host/host_main/src/cpu_profile_parity_test.pion", "test": "parity(cpu-profile): real supervise_loop_with handles EMFILE, mid-run watcher EOF, stop abort, and CLI cpu-profile dispatch"}
       ],
-      "bugs_fixed": [
-        "host_main/src/cpu_profile.pion + commands.pion + lifecycle.pion: wired station-side cpu-profile.request atomic claim, id validation, non-finite-safe seconds clamping (1..300), single-flight concurrency guard, 0600 latest-only retention, lifecycle.pion shutdown mark_stopping, and explicit Node-only V8 capture error."
-      ],
-      "missing_assertions": [
-        "station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (Node-only)",
-        "station/test/cpu-profile.test.ts:357-431 Node fs.watch EMFILE watcher error/close resilience (Pion host_main uses lifecycle.pion directory watch + answer_requests)"
-      ],
-      "notes": "Station-side cpu-profile.request dispatch, id validation, non-finite-safe seconds clamping, single-flight concurrency guard, 0600 latest-only retention, and station-stopping abort verified in host_main/src/cpu_profile_parity_test.pion; V8 node:inspector capture and Node fs.watch EMFILE remain Node-only."
+      "bugs_fixed": ["host_main/src/cpu_profile.pion + identity.c + lifecycle.c + lifecycle.pion + update_cli.pion: pre-publish 0600/DACL atomic writes without unlinking existing profiles, non-fatal EMFILE watch=-1 + mid-run watcher EOF close-once/heartbeat fallback in supervise_loop_with, and cpu-profile CLI dispatch in is_cli_command."],
+      "missing_assertions": ["station/test/cpu-profile.test.ts:86-146,207-328 V8 node:inspector CPU sampling capture (V8/Node-only; Pion production returns CPU_PROFILE_NODE_ONLY_ERR)"],
+      "notes": "All non-V8 behaviors (direct CLI dispatch via update_cli.pion, request parsing, single-flight guard, pre-publish 0600/DACL, latest-only retention, capture-error lock release, real supervise_loop_with EMFILE & mid-run watcher EOF fallback, and stop abort) verified; main.pion --version intentionally omits cpu-profile so the launcher keeps routing stillfail cpu-profile to Node for V8 node:inspector sampling."
     },
     {
       "ts_file": "station/test/credential-lease.test.ts",

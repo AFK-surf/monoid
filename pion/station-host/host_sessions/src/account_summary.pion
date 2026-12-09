@@ -250,28 +250,33 @@ fn usable_profiles(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, a
   for entry in values(prop(cfg,"profiles")) {
     let id = field(entry,"id")
     if id == "" || prop(entry,"enabled") is Bool(false) || host_upkeep::host_unreachable_in(view,borrowed_host_of(entry)) { continue }
+    let explicit_rt = field(entry,"runtime")
+    let explicit_rts = string_items(prop(entry,"runtimes"))
     for runtime in resolved_profile_runtimes(entry) {
       if has_name(off,runtime) { continue }
+      if (explicit_rt != "" || explicit_rts.length() > 0) && explicit_rt != runtime && !has_name(explicit_rts,runtime) { continue }
       let prof = match parse_profile_config(cfg,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
       let account = resolve_account_key(db,prof)
       let health = candidate_health_at(db,id,Some(owner),now_ms,account_key=account)
       if station_drivers::quota_unavailable(health) { continue }
       let circuit = account_circuit(owner,id,account,health.quota,now_ms)
       match health.check { Some(check) if check.state == "login" || check.state == "failed" => continue; _ => () }
-      let quota = station_drivers::quota_for_model(health.quota,prof.model)
+      if agy_all_live_models_disabled(prof, runtime, health.check) { continue }
+      let eff_prof = apply_agy_live_catalog(prof, runtime, health.check)
+      let quota = station_drivers::quota_for_model(health.quota, eff_prof.model)
       match quota { Some(q) if q.state == "blocked" => continue; _ => () }
       if !circuit.open() && station_drivers::quota_used_max(quota,now_ms) >= 100 && !station_drivers::quota_overage_credits(quota) { continue }
-      let models = profile_models_kept(prof)
+      let models = profile_models_kept(eff_prof)
       match models { Some(ms) if ms.length() == 0 => continue; _ => () }
-      let cap = match (prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
+      let cap = match (eff_prof.max_concurrent_sessions,host_upkeep::remote_cap_in(view,entry)) {
         (Some(a),Some(b)) => Some(if a < b { a } else { b })
         (Some(a),None) => Some(a)
         (None,Some(b)) => Some(b)
         (None,None) => None
       }
       out.push(UsableAccount::{
-        entry:entry,prof:prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(prof) { None } else { cap },
-        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(prof),circuit:circuit,
+        entry:entry,prof:eff_prof,runtime:runtime,account:account,cap:if station_drivers::billed_per_use(eff_prof) { None } else { cap },
+        active:loads.get(account_of(runtime,account)).unwrap_or(0),models:models,disabled:profile_models_off(eff_prof),circuit:circuit,
       })
     }
   }

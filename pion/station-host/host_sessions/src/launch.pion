@@ -36,6 +36,9 @@ fn has_name(names : Array[String], name : String) -> Bool {
   false
 }
 
+let RUNNER_COPIES_SLOT : Mutex[Option[RunnerCopies]] = Mutex::new(None)
+let POSIX_RUNNER_CACHE : Mutex[Map[String, Option[String]]] = Mutex::new(Map::new())
+
 fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
   let out : Array[String] = []
   let argv = world_args(w)
@@ -44,22 +47,44 @@ fn runner_exe_dir_candidates(w : World, name : String) -> Array[String] {
     out.push(dir + "/" + name)
     out.push(dir + "/../station/" + name)
   }
-  let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
-  if exe.starts_with("/") {
-    let dir = runner_parent_dir(exe)
-    out.push(dir + "/" + name)
-    out.push(dir + "/../station/" + name)
+  if station_sys::os_name() == "linux" {
+    let exe = station_sys::readlink("/proc/self/exe").unwrap_or("")
+    if exe.starts_with("/") {
+      let dir = runner_parent_dir(exe)
+      out.push(dir + "/" + name)
+      out.push(dir + "/../station/" + name)
+    }
   }
   out
 }
 
-fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+fn cached_posix_runner(w : World, assets : String) -> RunnerSourceState {
+  let key = env_get(w, "STILLFAIL_RUNNER").unwrap_or("") + "\u{0}" + assets
+  let m = POSIX_RUNNER_CACHE.lock()
+  let hit = m.get(key)
+  POSIX_RUNNER_CACHE.unlock()
+  let found = match hit {
+    Some(v) => v
+    None => {
+      let v = raw_runner_binary(w, assets)
+      let m2 = POSIX_RUNNER_CACHE.lock()
+      m2.set(key, v)
+      POSIX_RUNNER_CACHE.unlock()
+      v
+    }
+  }
+  match found { Some(src) if src != "" => RunnerSourceState::RunnerFound(src); _ => RunnerSourceState::RunnerMissing }
+}
+
+fn raw_runner_binary(w : World, assets : String) -> Option[String] {
   let is_win = station_sys::os_name() == "win32"
   let name = runner_exe_name(is_win)
-  let found = match env_get(w,"STILLFAIL_RUNNER") {
+  match env_get(w,"STILLFAIL_RUNNER") {
     Some(path) if path != "" && fs_exists(w, path) => Some(path)
     _ => if assets != "" && fs_exists(w, assets + "/" + name) {
       Some(assets + "/" + name)
+    } else if assets != "" && fs_exists(w, assets + "/stillfail-runner.exe") {
+      Some(assets + "/stillfail-runner.exe")
     } else {
       let mut hit : Option[String] = None
       for candidate in runner_exe_dir_candidates(w, name) {
@@ -68,23 +93,127 @@ fn runner_binary(w : World, assets : String, data : String = "") -> Option[Strin
       hit
     }
   }
-  match found {
-    Some(path) if is_win && data != "" => match keep_runner_in(runner_cache_dir(data), path) {
-      Ok(staged) => Some(staged)
-      Err(_) => None
+}
+
+pub struct DeferredRunnerLaunch {
+  row : Map[String, base_codec::Json]
+  key : String
+  turn : String
+  profile_id : String
+  spec : station_drivers::DriverLaunchSpec
+  input : RunnerInput
+  prompt : String
+  run : Running
+  steer : host_runtime::Mailbox[String]
+  stop : host_runtime::CancelToken
+  afresh_note : Option[String]
+  pending_long : Bool
+  bin : Option[String]
+}
+
+/// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.
+pub fn start_runner_copies(
+  w : World,
+  s : Scope,
+  data : String,
+  assets : String,
+  is_win : Bool,
+  cache_dir : String = "",
+) -> Option[RunnerCopies] {
+  if !is_win {
+    let worker_assets = assets
+    spawn(s, fn() -> Unit {
+      let _ = cached_posix_runner(w, worker_assets)
+    })
+    return None
+  }
+  let dir = if cache_dir != "" { cache_dir } else { data + "/runner-copies" }
+  let rc = RunnerCopies::new(dir)
+  let _ = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.set(Some(rc))
+  RUNNER_COPIES_SLOT.unlock()
+  let worker_rc = rc
+  let worker_assets = assets
+  spawn(s, fn() -> Unit { run_runner_copies_startup_warm(w, worker_rc, worker_assets) })
+  Some(rc)
+}
+
+/// Non-blocking runner discovery state on the sessions actor:
+/// reuses cached POSIX discovery or Windows `RunnerCopies` state without repeated `fs_exists`/`readlink`.
+fn runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.get_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Awaits Windows startup runner discovery off-actor (returns immediately if already resolved or non-Windows).
+fn wait_runner_binary_state(w : World, assets : String) -> RunnerSourceState {
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.wait_source_state()
+    None => cached_posix_runner(w, assets)
+  }
+}
+
+/// Non-blocking runner path lookup (returns `None` while Windows cold-start discovery is still pending
+/// or when runner is missing; never blocks the sessions actor on `fs_exists`/`readlink`).
+pub fn runner_binary(w : World, assets : String, data : String = "") -> Option[String] {
+  let is_win = station_sys::os_name() == "win32"
+  match runner_binary_state(w, assets) {
+    RunnerSourceState::RunnerFound(src) if src != "" => {
+      if is_win && data != "" {
+        let kept = RUNNER_COPIES_SLOT.lock()
+        RUNNER_COPIES_SLOT.unlock()
+        if kept.is_none() {
+          return match keep_runner_in(runner_cache_dir(data), src) {
+            Ok(staged) => Some(staged)
+            Err(_) => None
+          }
+        }
+      }
+      Some(src)
     }
-    other => other
+    _ => None
+  }
+}
+
+/// Called off-actor inside `warm_start`'s spawned launch fiber right before spawning the runner process:
+/// on Windows, ensures a content-addressed copy exists (cold, hot, or repaired).
+pub fn prepare_runner_binary(_w : World, source : String) -> String {
+  if source == "" { return "" }
+  let kept = RUNNER_COPIES_SLOT.lock()
+  RUNNER_COPIES_SLOT.unlock()
+  match kept {
+    Some(rc) => rc.copy_of(source)
+    None => source
   }
 }
 
 fn optional(s : String) -> Option[String] { if s == "" { None } else { Some(s) } }
 
 // The model a session's turn asks of its runtime: the chat's, else (Antigravity CLI: agy.ts `options.model ??
-// profileModel`) its profile's.
-fn asked_model(w : World, data : String, row : Map[String,base_codec::Json]) -> String {
+// profileModel`) its profile's effective default after live check.models filtering.
+fn asked_model_with_config(cfg : base_codec::Json, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
   let own = text_column(row,"model")
   if own != "" || text_column(row,"runtime") != "agy" { return own }
-  match profile_config(w,data,text_column(row,"profile"),"agy") { Ok(p) => p.model.unwrap_or(""); Err(_) => "" }
+  let pid = text_column(row,"profile")
+  match parse_profile_config(cfg,data,pid,"agy") {
+    Ok(p) => apply_agy_live_catalog(p, "agy", candidate_health(db, pid).check).model.unwrap_or("")
+    Err(_) => ""
+  }
+}
+
+fn asked_model(w : World, db : sql_db::Db, data : String, row : Map[String,base_codec::Json]) -> String {
+  let own = text_column(row,"model")
+  if own != "" || text_column(row,"runtime") != "agy" { return own }
+  match disk_json(w,data + "/config.json") {
+    Ok(cfg) => asked_model_with_config(cfg,db,data,row)
+    Err(_) => ""
+  }
 }
 
 fn profile_config(w : World, data : String, id : String, runtime : String) -> Result[station_drivers::Profile,String] {
@@ -104,7 +233,7 @@ fn parse_profile_config(cfg : base_codec::Json, data : String, id : String, runt
   }
   for j in entries {
     if field(j,"id") != id { continue }
-    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) { return Err("session profile has a different runtime") }
+    if field(j,"runtime") != runtime && !has_name(string_items(prop(j,"runtimes")),runtime) && !resolved_profile_runtimes(j).contains(runtime) { return Err("session profile has a different runtime") }
     match prop(j,"enabled") { Bool(false) => return Err("session profile disabled"); _ => () }
     // (a borrowed copy runs on the login its host lends each process: borrow.pion)
     let access = prop(j,"access")
@@ -381,7 +510,15 @@ fn resolve_served_profile(base_profile : station_drivers::Profile, served_endpoi
 fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, site : String, row : Map[String,base_codec::Json], lent : Option[String], in_process_runner : Bool = false, served_endpoint~ : Option[String] = None) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
-  let profile = resolve_served_profile(profile_config(w,data,profile_id,runtime)?, served_endpoint)
+  let raw_profile = profile_config(w,data,profile_id,runtime)?
+  let check = candidate_health(db, profile_id).check
+  let row_pinned = match sql_db::row_val(row, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
+  match agy_live_catalog_launch_refusal(raw_profile, runtime, check, optional(text_column(row, "model")), row_pinned) {
+    Some(why) => return Err(why)
+    None => ()
+  }
+  let live_profile = apply_agy_live_catalog(raw_profile, runtime, check)
+  let profile = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
   if !session_member(w,data,optional(text_column(row,"ws"))) { return Err("station is not a member of the session workspace") }
@@ -434,9 +571,16 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
-  let spec = build_planned_launch_spec(
+  let wants_tui = (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L
+  let runner_bin_opt = if wants_tui { runner_binary(w, assets, data) } else { None }
+  let spec0 = build_planned_launch_spec(
     kind,
-    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy, agy_upstream_proxy_bin: agy_proxy_bin },
+    station_drivers::OpenOptions::{
+      ..opts,
+      runner_bin: runner_bin_opt.unwrap_or(opts.runner_bin),
+      agy_upstream_proxy: agy_proxy,
+      agy_upstream_proxy_bin: agy_proxy_bin,
+    },
     data,
     profile,
     row,
@@ -453,6 +597,22 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     external,
     session_git_identity(data, db, row, home),
   )?
+  // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
+  // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
+  let spec = if spec0.pty_mode && spec0.args.length() >= 4 {
+    match host_self_executable() {
+      Some(exe) if exe != "" && station_sys::is_executable(exe) && (env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
+        let native_args : Array[String] = ["claude-tui", exe]
+        for i in 2..<spec0.args.length() {
+          native_args.push(spec0.args[i])
+        }
+        station_drivers::DriverLaunchSpec::{ ..spec0, program: exe, args: native_args, bridge_script: None }
+      }
+      _ => spec0
+    }
+  } else {
+    spec0
+  }
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
@@ -531,6 +691,7 @@ fn build_planned_launch_spec(
       fast: fast,
       speed: optional(text_column(row, "speed")),
       context: context_cap,
+      tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
       resume: resume_opt,
       hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
       external_token: external,

@@ -2270,6 +2270,16 @@ fn fixture_experimental_items_json(test_channel : Bool, on : collections::Ordere
 /// The experimental switches a fixture of `mode` begins with on: the board's in the board's modes (a test's of the
 /// board sees it).
 fn fixture_experimental(mode : String) -> collections::OrderedMap[String, Bool] {
+  let on = fixture_experimental_of(mode)
+  // (MBUI_LOOK=comma: a picture or film of any mode in Comma's look)
+  if ui::env("MBUI_LOOK") == "comma" {
+    on.set("commaLook", true)
+  }
+  on
+}
+
+///|
+fn fixture_experimental_of(mode : String) -> collections::OrderedMap[String, Bool] {
   if board_mode(mode) {
     ({ let pairs : Array[(String, Bool)] = [("board", true)]; collections::ordered_map_from_array(pairs) })
   } else if fix_plugins_on(mode) || (plugin_mode(mode) && mode != "chat-plugin-off") {
@@ -3416,6 +3426,9 @@ fn fixture_station_updates(f : Fixture, wholes : Option[codec::Json]) -> codec::
         _ => "offered"
       }
       let item : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(settings::text(Some(s), "station"))), ("name", codec::Json::String(settings::text(Some(s), "name"))), ("state", codec::Json::String(state)), ("versionText", codec::Json::String(settings::text(Some(u), "version") + " → " + settings::text(Some(u), "latest"))), ("canUpdate", (if (state != "updating") { codec::Json::True } else { codec::Json::False }))])
+      // (as views/station-updates.ts says it: up, saying 自动更新 is off, not overridden)
+      let auto_off = settings::field(Some(u), "auto") is Some(codec::Json::False)
+      item.set("canAuto", if auto_off && !settings::flag(Some(u), "overridden") { codec::Json::True } else { codec::Json::False })
       if state == "updating" {
         item.set("percent", codec::Json::Number(40.0, Option::None))
         item.set("detail", codec::Json::String(settings::text(Some(u), "progress")))

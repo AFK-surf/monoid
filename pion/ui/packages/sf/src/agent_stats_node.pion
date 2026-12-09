@@ -74,7 +74,7 @@ pub fn quiet_card_node(parent : view::View, rows : (view::View) -> Unit, last? :
           card
         }
       }, loc="src/controls/agent_stats_node.pion@ui")
-      k.radius(.Is(quiet_card_corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      k.radius(.Is(look_corner(quiet_card_corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     }
     rows(k)
   }, loc="src/controls/agent_stats_node.pion@ui")
@@ -92,7 +92,7 @@ pub fn quiet_row_node(parent : view::View, label : () -> String, body : (view::V
   parent.box(made_for=loc, fn(b) {
     let corner = if in_small_panel_node(b) { small_panel_inner(r_menu) } else { quiet_row_corner }
     style_node(b, fn() { look }, loc="src/controls/agent_stats_node.pion@ui")
-    b.radius(.Is(corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+    b.radius(.Is(look_corner(corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
     match press {
       Some(f) => rippled_node(loc=loc, b, f, corner, label)
       Option::None => ()
@@ -168,7 +168,7 @@ pub fn stats_card_node(parent : view::View, says : () -> Bool, parts : Array[(()
   reveal_part_node(loc=loc, parent, says, look=fn(b) { panel_card_out_node(b) }, fn(c) {
     c.box(fn(k) {
       style_node(k, fn() { quiet_card_style }, loc="src/controls/agent_stats_node.pion@ui")
-      k.radius(.Is(quiet_card_corner), loc="src/controls/agent_stats_node.pion@ui") |> ignore
+      k.radius(.Is(look_corner(quiet_card_corner)), loc="src/controls/agent_stats_node.pion@ui") |> ignore
       for part in parts {
         let (shown, make) = part
         reveal_part_node(loc=loc, k, shown, make)

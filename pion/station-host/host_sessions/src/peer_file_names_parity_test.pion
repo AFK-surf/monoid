@@ -80,7 +80,8 @@ test "peer-file-names parity: local copy_attachments keeps same-named files and 
   debug_assert(station_sys::write_file_atomic(source + "/before/report.txt", "first contents".to_bytes()), "write first")
   debug_assert(station_sys::write_file_atomic(source + "/after/report.txt", "second contents".to_bytes()), "write second")
 
-  let kept = match copy_attachments(source, uploads, ["before/report.txt", "after/report.txt", "before/report.txt"], 1700000000000L) {
+  let plain_places = host_connects::Places::new(false, "")
+  let kept = match copy_attachments(source, uploads, ["before/report.txt", "after/report.txt", "before/report.txt"], 1700000000000L, plain_places) {
     Ok(xs) => xs
     Err(e) => panic(e)
   }
@@ -93,8 +94,8 @@ test "peer-file-names parity: local copy_attachments keeps same-named files and 
   debug_assert(pfn_read(p0) == "first contents" && pfn_read(p1) == "second contents" && pfn_read(p2) == "first contents", "distinct contents preserved")
 
   // Simultaneous posts at identical timestamp never overwrite an earlier copy.
-  let c1 = match copy_attachments(source, uploads, ["before/report.txt"], 1700000005000L) { Ok(xs) => xs; Err(e) => panic(e) }
-  let c2 = match copy_attachments(source, uploads, ["after/report.txt"], 1700000005000L) { Ok(xs) => xs; Err(e) => panic(e) }
+  let c1 = match copy_attachments(source, uploads, ["before/report.txt"], 1700000005000L, plain_places) { Ok(xs) => xs; Err(e) => panic(e) }
+  let c2 = match copy_attachments(source, uploads, ["after/report.txt"], 1700000005000L, plain_places) { Ok(xs) => xs; Err(e) => panic(e) }
   debug_assert(field(c1[0], "path") != field(c2[0], "path"), "same-timestamp copies distinct")
   debug_assert(pfn_read(field(c1[0], "path")) == "first contents" && pfn_read(field(c2[0], "path")) == "second contents", "same-timestamp contents preserved")
 

@@ -383,6 +383,9 @@ jobs:
             cc -std=gnu11 -Wall -Wextra -Werror $SAN -Iclient/hermes-host pion/client-core/packages/core_runtime/native/core_app_calls_open_test.c \
               -lpthread -o "$RUNNER_TEMP/core_app_calls_open_test"
             "$RUNNER_TEMP/core_app_calls_open_test"
+            cc -std=c11 -Wall -Wextra -Werror $SAN pion/client-core/packages/core_runtime/native/core_worker_slot_test.c \
+              -lpthread -o "$RUNNER_TEMP/core_worker_slot_test"
+            "$RUNNER_TEMP/core_worker_slot_test"
           done
 
       - name: Restore Pion CAS
@@ -3429,6 +3432,8 @@ jobs:
             node pion/client-core/scripts/gen-math-font.mjs --check
             # (the Hub OPEN contract the core's test holds its frames to, as the fixture the station's test sends)
             node pion/client-core/scripts/gen-hub-open-contract.mjs --check
+            # (the bench's own checks: a figure not measured fails it, never a green median of what was)
+            node pion/client-core/scripts/core-perf-bench.mjs --self-test
             cc -O2 -Wall -Wextra -Werror pion/client-core/packages/core_runtime/native/core_secure_posix_test.c -lpthread -o "$RUNNER_TEMP/core_secure_posix_test"
             "$RUNNER_TEMP/core_secure_posix_test"
             # core_secure_android.c over a made-up JavaVM and CoreHost (the image's JDK jni.h), under ASan and UBSan
@@ -3457,11 +3462,13 @@ jobs:
           SH
             chmod +x "$RUNNER_TEMP/pionc-parity"
             # (the store's plans and its reads at 1× and 3× the workspace, counted: KNOWN_* and GROWS only fall;
-            # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel)
+            # split into separate files so the real-size replay, wire budgets, and 3-scale view-work run in parallel;
+            # what the hot steps allocate over the real-size pages, counted by the profiling runtime: ALLOC_BUDGET only falls)
             PIONC="$RUNNER_TEMP/pionc-parity" \
               PION_COLD_RUNTIME_FIXTURE_ROOT="$test_root/cold-runtime-fixture" \
               node --test --test-concurrency=3 \
               pion/client-core/test/core-perf-gate.test.mjs \
+              pion/client-core/test/core-alloc-gate.test.mjs \
               pion/client-core/test/parity-b6d2-budgets.test.mjs \
               pion/client-core/test/parity-b6e3-views.test.mjs \
               pion/client-core/test/parity-real-size.test.mjs \

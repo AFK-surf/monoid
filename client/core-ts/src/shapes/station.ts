@@ -429,6 +429,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["stale", opt("bool"), { doc: "Whether this station build is older than 7 days (`STALE_BUILD_MS`). Absent otherwise." }],
     ["percent", opt("i64"), { client: opt("I54"), doc: "Under way, how much of it is in (0–100) where the station says." }],
     ["canUpdate", "bool", { doc: "Its press updates it now (it is up and not under way)." }],
+    ["canAuto", "bool", { default: true, doc: "Whether auto-update can be turned on from here (online, currently off, not locally overridden)." }],
   ], { doc: "A station of `stationUpdates`." }),
   SafeModeBlock: struct([
     ["reason", "String", { doc: "Why safe mode pauses cross-station sharing and remote tasks for this station: `unprotected` or `tooOld` (update required before protecting)." }],

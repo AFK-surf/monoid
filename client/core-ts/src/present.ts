@@ -287,7 +287,7 @@ export function times(value: unknown, c: Clock): unknown {
 /// What `times` puts in a value, for the test that holds it to how it was written before (present.test.ts).
 export const timesParts = { windows, resetsText, presentReset };
 
-const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs"]);
+const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs", "workspaceMarks"]);
 
 /// Whether a topic shows times in words, sent again each minute while shown.
 export function ticks(topic: Topic): boolean {
@@ -1730,8 +1730,91 @@ function messagePeek(answer: J, c: Clock): J | null {
   return { author: str(authorNameOf(entry.authorKind, entry.author, entry.authorName)) ?? "", text: text === "" ? t("core-views.file") : text, ...(typeof at === "number" && at > 0 ? { time: { at: stamp(at, c) } } : {}) };
 }
 
-function overview(value: J, c: Clock, station: string | null): J {
+function rawProfileHasTrouble(p: J): boolean {
+  if (!isObject(p) || p.enabled === false) return false;
+  const qState = get(get(p, "quota"), "state");
+  if (qState === "blocked" || qState === "unavailable") return true;
+  if (get(get(p, "serving"), "state") === "failed") return true;
+  const cState = get(get(p, "check"), "state");
+  return cState === "login" || cState === "failed";
+}
+
+function rawProfileGroup(p: J): (typeof PROFILE_GROUPS)[number] {
+  const access = get(p, "access");
+  if (get(access, "kind") === "env" && typeof get(access, "provider") === "string") {
+    return profileGroup({ ...p, access: { ...access, kind: "api-provider" } });
+  }
+  return profileGroup(p);
+}
+
+/// Stable-sort raw overview profiles into the exact order `overviewProfiledBase` produces, without running full
+/// `profile()` decoration (makers/names/uses/i18n). Used by `Choose` for cross-station borrow & default-liked parity.
+export function sortOverviewProfiles(raw: readonly J[]): J[] {
+  if (raw.length <= 1) return [...raw];
+  const keyed = raw.map((p, idx) => {
+    if (!isObject(p)) return { p, idx, kind: -1, isKey: false, prio: Number.POSITIVE_INFINITY, noTrouble: 0, name: "" };
+    const g = rawProfileGroup(p);
+    const n = get(p, "priority");
+    const prio = typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+    const noTrouble = rawProfileHasTrouble(p) ? 0 : 1;
+    const name = typeof get(p, "name") === "string" ? String(p.name) : profileName(p);
+    return { p, idx, kind: PROFILE_GROUPS.indexOf(g), isKey: g === "key", prio, noTrouble, name };
+  });
+  keyed.sort((a, b) => {
+    const byKind = a.kind - b.kind;
+    if (byKind !== 0) return byKind;
+    if (a.isKey) {
+      if (a.prio !== b.prio) return a.prio < b.prio ? -1 : 1;
+      if (a.prio === Number.POSITIVE_INFINITY) {
+        const byTrouble = a.noTrouble - b.noTrouble;
+        if (byTrouble !== 0) return byTrouble;
+      }
+      if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+      return a.idx - b.idx;
+    }
+    const byTrouble = a.noTrouble - b.noTrouble;
+    return byTrouble !== 0 ? byTrouble : a.idx - b.idx;
+  });
+  return keyed.map((x) => x.p);
+}
+
+/// Decorate and sort `profiles` and compute `machineLogins` `offered`/`planText` without touching any clock or
+/// mutating `value`. Used by `overview` and cached per frozen `overviewProfiled` record across minute ticks.
+export function overviewProfiledBase(value: J): J {
   const v: J = { ...value };
+  const listed = arr(v.profiles);
+  // A stable sort: by kind of account (a station's list is a section each). API keys follow explicit priority (unset last, then name);
+  // other account kinds put those in trouble first.
+  const kindOf = (p: J) => PROFILE_GROUPS.indexOf(get(p, "group"));
+  const keyPrio = (p: J) => {
+    const n = get(p, "priority");
+    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
+  };
+  const profiles = listed?.map(profile).sort((a, b) => {
+    const byKind = kindOf(a) - kindOf(b);
+    if (byKind !== 0) return byKind;
+    if (get(a, "group") === "key") {
+      const pa = keyPrio(a);
+      const pb = keyPrio(b);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      if (pa === Number.POSITIVE_INFINITY) {
+        const byTrouble = Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+        if (byTrouble !== 0) return byTrouble;
+      }
+      const na = String(get(a, "name") ?? "");
+      const nb = String(get(b, "name") ?? "");
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    }
+    return Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
+  });
+  if (profiles) v.profiles = profiles;
+  const logins = arr(v.machineLogins);
+  if (logins) v.machineLogins = loginsOffered(logins, profiles ?? []);
+  return v;
+}
+
+function overview(value: J, c: Clock, station: string | null): J {
+  const v: J = overviewProfiledBase(value);
   // A Mac station's grants to still.fail Helper, in words (permissions.ts); none said, none shown.
   const permissions = station === null ? undefined : permissionsShown(v.permissions, station);
   if (permissions === undefined) delete v.permissions;
@@ -1770,34 +1853,6 @@ function overview(value: J, c: Clock, station: string | null): J {
   if (connects) v.connects = connects.map(connect);
   const updates = arr(v.updates);
   if (updates) v.updates = updates.map((u) => software(get(u, "id") === "station" ? { ...u, name: "Station" } : u));
-  const listed = arr(v.profiles);
-  // A stable sort: by kind of account (a station's list is a section each). API keys follow explicit priority (unset last, then name);
-  // other account kinds put those in trouble first.
-  const kindOf = (p: J) => PROFILE_GROUPS.indexOf(get(p, "group"));
-  const keyPrio = (p: J) => {
-    const n = get(p, "priority");
-    return typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : Number.POSITIVE_INFINITY;
-  };
-  const profiles = listed?.map(profile).sort((a, b) => {
-    const byKind = kindOf(a) - kindOf(b);
-    if (byKind !== 0) return byKind;
-    if (get(a, "group") === "key") {
-      const pa = keyPrio(a);
-      const pb = keyPrio(b);
-      if (pa !== pb) return pa < pb ? -1 : 1;
-      if (pa === Number.POSITIVE_INFINITY) {
-        const byTrouble = Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
-        if (byTrouble !== 0) return byTrouble;
-      }
-      const na = String(get(a, "name") ?? "");
-      const nb = String(get(b, "name") ?? "");
-      return na < nb ? -1 : na > nb ? 1 : 0;
-    }
-    return Number(get(a, "trouble") === null) - Number(get(b, "trouble") === null);
-  });
-  if (profiles) v.profiles = profiles;
-  const logins = arr(v.machineLogins);
-  if (logins) v.machineLogins = loginsOffered(logins, profiles ?? []);
   return v;
 }
 

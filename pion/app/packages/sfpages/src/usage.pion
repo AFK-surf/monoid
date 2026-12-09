@@ -461,8 +461,14 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
     let conc_m = collections::cmp_maximum(0.0, settings::number(Some(bucket), "agent")) +
     collections::cmp_maximum(0.0, settings::number(Some(bucket), "job")) +
     collections::cmp_maximum(0.0, settings::number(Some(bucket), "task"))
+    let peak_opt = wl_opt_number(Some(bucket), "peak")
+    let cpu_opt = wl_opt_number(Some(bucket), "cpu")
+    let mem_opt = wl_opt_number(Some(bucket), "mem")
+    if conc_m == 0.0 && peak_opt is Option::None && cpu_opt is Option::None && mem_opt is Option::None {
+      return ("—", "—", false, "—", false)
+    }
     let p_txt = avg_lbl + " " + wl_tenths_text(((conc_m + 50.0) / 100.0).to_int())
-    let (c_txt, c_warn) = match wl_opt_number(Some(bucket), "cpu") {
+    let (c_txt, c_warn) = match cpu_opt {
       Option::None => ("—", false)
       Some(cm) => {
         let val_s = wl_one_dec(cm / 1000.0)
@@ -473,7 +479,7 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
         }
       }
     }
-    let (m_txt, m_warn) = match wl_opt_number(Some(bucket), "mem") {
+    let (m_txt, m_warn) = match mem_opt {
       Option::None => ("—", false)
       Some(mk) => {
         let val_s = wl_fmt_mem(mk)
@@ -487,7 +493,7 @@ fn wl_station_scrub_display(bucket : codec::Json, st_idx : Int, sv : Option[code
   }
   let st_str = settings::text(Some(bucket), "st")
   if st_str == "" {
-    return (settings::text(sv, "peakText"), settings::text(sv, "cpuText"), settings::flag(sv, "cpuWarn"), settings::text(sv, "memText"), settings::flag(sv, "memWarn"))
+    return ("—", "—", false, "—", false)
   }
   let tok = wl_nth_csv(st_str, st_idx)
   guard wl_parse_b64(tok) is Some(packed) else {

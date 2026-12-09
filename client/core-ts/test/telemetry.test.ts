@@ -164,6 +164,8 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
             to: "a".repeat(80), // truncated to 64
             first: true,
             composed_ms: 12,
+            core_kind: "ts",
+            core_decode_ms: 1.25,
             secret_text: "must-be-dropped",
             nested: { bad: true },
           },
@@ -205,6 +207,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           win_h: 840,
           display_hz: 120,
           worst_page: "Home",
+          core_kind: "ts",
+          core_decode_ms: 3.45,
+          worst_frame_ms: 25.92,
+          worst_tree_ms: 23.05,
+          worst_msgs_ms: 1.82,
+          worst_paint_ms: 1.05,
           chat_title: "must-be-dropped",
         },
       },
@@ -213,33 +221,33 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     // GPU-only frame drops (stalls=0, hangs=0, gpu_dropped>=3) also emit.
     core.receive(ui, { kind: "call", id: 36, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 15000, attrs: { shown_s: 15, hangs: 0, stalls: 0, gpu_dropped: 4, layout: "medium" } } });
 
-    // first_page: each one told, with how long from the splash and its two allowed attributes alone.
+    // first_page: each one told, with how long from the splash and its allowed attributes alone.
     const sinceCore = Math.round(host.monotonicMs() - core.inner.startedAt);
-    core.receive(ui, { kind: "call", id: 33, call: "client.metric", params: { kind: "first_page", duration_ms: 1480.4, attrs: { in_view_ms: 1210, waited: true, chat: "secret" } } });
+    core.receive(ui, { kind: "call", id: 33, call: "client.metric", params: { kind: "first_page", duration_ms: 1480.4, attrs: { in_view_ms: 1210, waited: true, core_kind: "ts", chat: "secret" } } });
 
     // first_page_ready: a first page let in before what it shows was there, then shown whole; chat_open: a chat opened
     // till its words show, its parts timed apart, each told.
-    core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040 } } });
-    core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, title: "secret" } } });
+    core.receive(ui, { kind: "call", id: 34, call: "client.metric", params: { kind: "first_page_ready", duration_ms: 2310.6, attrs: { in_view_ms: 2040, core_kind: "ts" } } });
+    core.receive(ui, { kind: "call", id: 35, call: "client.metric", params: { kind: "chat_open", duration_ms: 812.2, attrs: { cold_start: true, wait_core_ms: 640, wait_ws_ms: 790, waiting_seen: true, cancelled: false, core_kind: "ts", title: "secret" } } });
 
     await host.time.pass(EXPORT_MS + 50, 50);
 
     const all = exportedSpans(bodies);
     const ready = all.filter((s) => s.name === "app.first_page_ready");
     assert.equal(ready.length, 1);
-    assert.deepEqual([attrsOf(ready[0]!)["stillfail.duration_ms"], attrsOf(ready[0]!)["stillfail.in_view_ms"], Number(attrsOf(ready[0]!)["stillfail.since_core_ms"])], [2311, 2040, sinceCore]);
+    assert.deepEqual([attrsOf(ready[0]!)["stillfail.duration_ms"], attrsOf(ready[0]!)["stillfail.in_view_ms"], attrsOf(ready[0]!)["stillfail.core_kind"], Number(attrsOf(ready[0]!)["stillfail.since_core_ms"])], [2311, 2040, "ts", sinceCore]);
     const opened = all.filter((s) => s.name === "ui.chat_open");
     assert.equal(opened.length, 1);
     const o = attrsOf(opened[0]!);
     assert.deepEqual(
-      [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
-      [812, true, 640, 790, true, false, undefined, sinceCore],
+      [o["stillfail.duration_ms"], o["stillfail.cold_start"], o["stillfail.wait_core_ms"], o["stillfail.wait_ws_ms"], o["stillfail.waiting_seen"], o["stillfail.cancelled"], o["stillfail.core_kind"], o["stillfail.title"], Number(o["stillfail.since_core_ms"])],
+      [812, true, 640, 790, true, false, "ts", undefined, sinceCore],
     );
     const firstPage = all.filter((s) => s.name === "app.first_page");
     assert.equal(firstPage.length, 1);
     assert.deepEqual(
-      [attrsOf(firstPage[0]!)["stillfail.duration_ms"], attrsOf(firstPage[0]!)["stillfail.in_view_ms"], attrsOf(firstPage[0]!)["stillfail.waited"], attrsOf(firstPage[0]!)["stillfail.chat"]],
-      [1480, 1210, true, undefined],
+      [attrsOf(firstPage[0]!)["stillfail.duration_ms"], attrsOf(firstPage[0]!)["stillfail.in_view_ms"], attrsOf(firstPage[0]!)["stillfail.waited"], attrsOf(firstPage[0]!)["stillfail.core_kind"], attrsOf(firstPage[0]!)["stillfail.chat"]],
+      [1480, 1210, true, "ts", undefined],
     );
     assert.equal(Number(attrsOf(firstPage[0]!)["stillfail.since_core_ms"]), sinceCore, "timed from the core's own first step too");
     const barSpans = all.filter((s) => s.name === "bar.switch");
@@ -247,6 +255,8 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     const firstAttrs = attrsOf(barSpans[0]!);
     assert.equal(firstAttrs["stillfail.from"], "chats");
     assert.equal((firstAttrs["stillfail.to"] as string).length, 64, "string attrs capped at 64 chars");
+    assert.equal(firstAttrs["stillfail.core_kind"], "ts");
+    assert.equal(firstAttrs["stillfail.core_decode_ms"], 1.25);
     assert.equal(firstAttrs["stillfail.secret_text"], undefined, "disallowed attr stripped");
     assert.equal(firstAttrs["stillfail.nested"], undefined, "non-primitive attr stripped");
 
@@ -270,6 +280,12 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
     assert.equal(hang0["stillfail.display_hz"], 120);
     assert.equal(hang0["stillfail.gpu_max_ms"], 28);
     assert.equal(hang0["stillfail.worst_page"], "Home");
+    assert.equal(hang0["stillfail.core_kind"], "ts");
+    assert.equal(hang0["stillfail.core_decode_ms"], 3.45);
+    assert.equal(hang0["stillfail.worst_frame_ms"], 25.92);
+    assert.equal(hang0["stillfail.worst_tree_ms"], 23.05);
+    assert.equal(hang0["stillfail.worst_msgs_ms"], 1.82);
+    assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);
 

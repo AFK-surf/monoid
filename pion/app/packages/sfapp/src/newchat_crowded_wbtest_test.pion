@@ -625,3 +625,75 @@ test "narrow: the model's sheet holds how hard it thinks wholly in view under th
     }
   })
 }
+
+///|
+test "narrow: stepped model sheet with 3-line footer and Android system_bars keeps search, effort, and bottom combo in view with no outer body scroll" {
+  new_run()
+  let src = sffixture::fixture("chat-agent-unsaid")
+  sffixture::new_fix.crowded = true
+  sffixture::new_fix.providers = true
+  sffixture::new_fix.model = "deepseek-v4-1-flash"
+  sffixture::new_fix.runtime = "claude"
+  sffixture::new_fix.effort = "high"
+  sffixture::new_fix.d_model = "deepseek-v4-1-flash"
+  sffixture::new_fix.d_runtime = "claude"
+  sffixture::new_fix.d_effort = "high"
+  for m in ["claude-opus-5-5", "gpt-6-astra", "deepseek-v4-1-flash", "grok-4-7-build-fast", "gpt-6-1-sol", "claude-sonnet-5"] {
+    sffixture::new_fix.liked.push(m)
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=360.0, h=826.0, platform=2, loc="src/sfapp/newchat_crowded_wbtest.mbt:640:11-640:90@stillfail")
+  t.set_font_scale(1.15)
+  t.post(hostapi::system_channel, "{\"bars\":{\"top\":44,\"bottom\":28,\"left\":0,\"right\":0}}")
+  open_fixture_over("chat-agent-unsaid", src)
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  t.click(.Button, has="模型")
+  t.run_for(ui::move_most_ms)
+  run_to_sheet_rest(t)
+  let dlg = t.get(view::Role::Dialog).rect
+  let search = t.get(.TextField, label="搜索模型").rect
+  let effort = t.get(.Slider, label="思考深度").rect
+  let all_btn = t.get(.Button, label="全部模型").rect
+  let bottom_combo = t.get(.Button, label="GPT-6 Astra · Medium").rect
+  if !(search.1 >= dlg.1 + 50.0 && search.1 + search.3 <= all_btn.1) {
+    panic("search field must sit visible under the sheet header: search=\{repr_tuple([dmath::format_double_shortest(search.0), dmath::format_double_shortest(search.1), dmath::format_double_shortest(search.2), dmath::format_double_shortest(search.3)])} dlg=\{repr_tuple([dmath::format_double_shortest(dlg.0), dmath::format_double_shortest(dlg.1), dmath::format_double_shortest(dlg.2), dmath::format_double_shortest(dlg.3)])}")
+  }
+  if !(wholly_in_view(t, effort)) {
+    panic("思考深度 must remain wholly unclipped above the 3-line footer + system bars: effort=\{repr_tuple([dmath::format_double_shortest(effort.0), dmath::format_double_shortest(effort.1), dmath::format_double_shortest(effort.2), dmath::format_double_shortest(effort.3)])}")
+  }
+  if !(wholly_in_view(t, all_btn) && wholly_in_view(t, bottom_combo)) {
+    panic("全部模型 and bottom combo must remain wholly in view")
+  }
+  // Dragging UP and DOWN on 全部模型 must NOT scroll an outer sheet body (no nested scroll container).
+  t.touch(0, all_btn.0 + 40.0, all_btn.1 + all_btn.3 / 2.0)
+  t.touch(1, all_btn.0 + 40.0, all_btn.1 + all_btn.3 / 2.0 - 80.0)
+  t.touch(2, all_btn.0 + 40.0, all_btn.1 + all_btn.3 / 2.0 - 80.0)
+  t.run_for(ui::move_most_ms)
+  let all_up = t.get(.Button, label="全部模型").rect
+  t.touch(0, all_up.0 + 40.0, all_up.1 + all_up.3 / 2.0)
+  t.touch(1, all_up.0 + 40.0, all_up.1 + all_up.3 / 2.0 + 80.0)
+  t.touch(2, all_up.0 + 40.0, all_up.1 + all_up.3 / 2.0 + 80.0)
+  t.run_for(ui::move_most_ms)
+  let search_after = t.get(.TextField, label="搜索模型").rect
+  let all_after = t.get(.Button, label="全部模型").rect
+  if !((all_up.1 - all_btn.1).abs() <= 0.5 && (all_after.1 - all_btn.1).abs() <= 0.5 && (search_after.1 - search.1).abs() <= 0.5) {
+    panic("outer sheet body must not scroll: all=\{dmath::format_double_shortest(all_btn.1)}->\{dmath::format_double_shortest(all_up.1)}->\{dmath::format_double_shortest(all_after.1)} search=\{dmath::format_double_shortest(search.1)}->\{dmath::format_double_shortest(search_after.1)}")
+  }
+  // Dragging DOWN inside the inner model list must still scroll the models while search, 全部模型, and 思考深度 stay fixed.
+  let list_mid_x = dlg.0 + dlg.2 / 2.0
+  let list_mid_y = (search.1 + search.3 + all_btn.1) / 2.0
+  let combo_y0 = t.get(.Button, label="GPT-6 Astra · Medium").rect.1
+  t.touch(0, list_mid_x, list_mid_y)
+  t.touch(1, list_mid_x, list_mid_y + 120.0)
+  t.touch(2, list_mid_x, list_mid_y + 120.0)
+  t.run_for(ui::move_most_ms)
+  let combo_y1 = t.get(.Button, label="GPT-6 Astra · Medium").rect.1
+  let search_y1 = t.get(.TextField, label="搜索模型").rect.1
+  let effort_y1 = t.get(.Slider, label="思考深度").rect.1
+  if !(combo_y1 > combo_y0 + 10.0) {
+    panic("inner model list must still scroll on touch drag: combo y \{dmath::format_double_shortest(combo_y0)} -> \{dmath::format_double_shortest(combo_y1)}")
+  }
+  if !((search_y1 - search.1).abs() <= 0.5 && (effort_y1 - effort.1).abs() <= 0.5) {
+    panic("search and 思考深度 must stay fixed while inner model list scrolls")
+  }
+}

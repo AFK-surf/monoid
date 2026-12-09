@@ -71,7 +71,7 @@ pub fn doc_notes_list_node(v : view::View, of : DocNotes, opened : () -> Unit) -
       .grow(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
       .basis(.Is(Some(0.0)), loc="src/sfbase/doc_notes_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
-      .radius(.Is(sf::row_corner), loc="src/sfbase/doc_notes_node.pion@stillfail")
+      .radius(.Is(sf::look_corner(sf::row_corner)), loc="src/sfbase/doc_notes_node.pion@stillfail")
       .padding(.Is((10.0, 8.0, 6.0, 8.0)), loc="src/sfbase/doc_notes_node.pion@stillfail")
       .gap(.Is(4.0), loc="src/sfbase/doc_notes_node.pion@stillfail")
       // (dark: fainter, or its muted words fall under 4.5:1 on it: 4.34:1 at 0.22)

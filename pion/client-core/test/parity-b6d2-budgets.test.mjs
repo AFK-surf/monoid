@@ -1559,6 +1559,41 @@ async function listFixture(label, places, per, shown) {
 const listTopic = { topic: "chats", scope: workspace };
 const listItems = value => value.days.flatMap(day => day.items);
 
+test("the search with elsewhere finds the viewer's other workspaces' chats after its own title hits, saying whose", async () => {
+  const sql = nodeSql(path.join(dir, "search-elsewhere.sqlite"));
+  try {
+    const me = { user: { sub: "s1", name: "Lin" }, relay_urls: [], workspaces: [
+      { id: workspace, name: "星火工作室", role: "owner" }, { id: "wc", name: "丙", role: "member", icon: "glyph:leaf" },
+    ] };
+    const call = (op, args) => pion.call(sql, op, args);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true, me });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oak" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    const row = (st, id, i, title) => put.run(st, id, i, i + 1, id, title, now - i * 60000,
+      JSON.stringify({ id, thread: i + 1, session: id, title, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000 }));
+    sql.exec("BEGIN");
+    row(station, "w1", 1, "部署 W");
+    row(station, "w2", 2, "别的 W");
+    row("wc/oak", "c1", 3, "部署 丙 1");
+    row("wc/oak", "c2", 4, "部署 丙 2");
+    row("wc/oak", "c3", 5, "别的 丙");
+    sql.exec("COMMIT");
+    const items = async (id, sub) => (await call("core.wire", { msg: { id, subscribe: { scope: workspace, ...sub } } })).ok.value.items;
+    const found = await items(51, { topic: "search", query: "部署", elsewhere: true });
+    assert.deepEqual(found.map(i => [i.station, i.outside ?? null, i.outsideWorkspace ?? null, i.outsideIcon ?? null]),
+      [[station, null, null, null], ["wc/oak", "丙", "wc", "glyph:leaf"], ["wc/oak", "丙", "wc", "glyph:leaf"]], JSON.stringify(found));
+    // (as without `elsewhere`, which it has unless told not to; with `elsewhere: false`, and with nothing typed: the
+    // workspace's own alone)
+    assert.deepEqual((await items(55, { topic: "search", query: "部署" })).map(i => [i.station, i.outsideWorkspace ?? null]), found.map(i => [i.station, i.outsideWorkspace ?? null]));
+    assert.ok((await items(52, { topic: "search", query: "部署", elsewhere: false })).every(i => i.outside === undefined && i.station === station));
+    assert.ok((await items(53, { topic: "search", query: "", elsewhere: true })).every(i => i.outside === undefined));
+    // (the `@` menu's alike, as the TypeScript core's chatSearch)
+    const menu = await items(54, { topic: "chatSearch", query: "部署", elsewhere: true, limit: 8 });
+    assert.deepEqual(menu.map(i => [i.station, i.outsideWorkspace ?? null]), [[station, null], ["wc/oak", "wc"], ["wc/oak", "wc"]], JSON.stringify(menu));
+  } finally { sql.close(); }
+});
+
 test("chat search changes only the offline station's results", async () => {
   const names = ["maple", "cedar"];
   const { sql, row, call } = await listFixture("search-offline", names, 1, 10);
@@ -1772,7 +1807,7 @@ test("archive search matches json last.text-only ASCII/CJK rows via chat_station
     sql.exec("COMMIT");
     const searchPlans = [];
     const host = { ...sql, all(q, args) {
-      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("LIKE")) {
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("instr(lower(replace")) {
         assertArchiveSeek(sql, q, args);
         sql.exec("ANALYZE");
         assertArchiveSeek(sql, q, args);
@@ -1789,6 +1824,476 @@ test("archive search matches json last.text-only ASCII/CJK rows via chat_station
     assert.equal(searchPlans.length, 3, "ASCII, CJK, and wildcard queries all used LIKE prefilter on chat_station_archive");
     const r4 = await pion.call(host, "core.wire", { msg: { id: 34, subscribe: { topic: "archive", scope: workspace, q: "长".repeat(300), limit: 10 } } });
     assert.equal(r4.ok.value?.total, 0, ">256-char query safely falls back without SQLite LIKE complexity error");
+  } finally { sql.close(); }
+});
+
+test("the search offers the one of 101 found in another workspace that is shared with this one first, and reads that workspace's chats once as words are typed on", async () => {
+  const sql = nodeSql(path.join(dir, "search-elsewhere-101.sqlite"));
+  try {
+    const me = { user: { sub: "s1", name: "Lin" }, relay_urls: [], workspaces: [
+      { id: workspace, name: "星火工作室", role: "owner" }, { id: "wc", name: "丙", role: "member", icon: "glyph:leaf" },
+    ] };
+    const call = (op, args) => pion.call(sql, op, args);
+    await call("budget.open", { workspace, station, sub: "s1", email, openAccount: true, me });
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oak" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    // (101 of 丙's titles have the words, the oldest of them shared with this workspace: `refs.ts` `withOutside` offers
+    // it first, as the TypeScript core does, `xshare.test.ts`)
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 101; i++) {
+      const id = "c" + i;
+      put.run("wc/oak", id, i, i, id, "部署 丙 " + i, now - i * 60000,
+        JSON.stringify({ id, thread: i, session: id, title: "部署 丙 " + i, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000, ...(i === 101 ? { xshare: { to: [workspace], write: false } } : {}) }));
+    }
+    sql.exec("COMMIT");
+    let scans = 0;
+    const host = { ...sql, all(q, args) {
+      if ((args ?? []).some((a) => a === "wc/oak")) scans++;
+      return sql.all(q, args);
+    } };
+    const items = async (id, query) => (await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "search", scope: workspace, query } } })).ok.value.items;
+    const first = await items(61, "部");
+    const offered = first.filter(i => i.outsideWorkspace === "wc").map(i => i.id);
+    assert.equal(offered.length, 3, JSON.stringify(first));
+    assert.equal(offered[0], "c101", "the one shared with this workspace first, though 100 newer have the words too");
+    assert.ok(scans > 0);
+    // (a word typed on: what was found ranked again, 丙's chats not read again; what is offered of them alone made into
+    // rows, a few reads each, however many the words find)
+    const firstScans = scans;
+    scans = 0;
+    const second = await items(62, "部署");
+    assert.deepEqual(second.filter(i => i.outsideWorkspace === "wc").map(i => i.id), offered);
+    assert.ok(scans <= 20, `丙's chats not read again as the words narrow: ${scans} reads of it, ${firstScans} the first time`);
+    assert.ok(firstScans < 101, `the first time, its rows made of what is offered alone: ${firstScans} reads`);
+  } finally { sql.close(); }
+});
+
+test("the archive filtered by a project or a tag lists and counts those alone, walking chat_station_archive_project", async () => {
+  const { sql } = await listFixture("archive-filter", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    const row = (id, i, project, tags) => put.run(station, id, i, 200 + i, id, id, now - i * 1000, project,
+      JSON.stringify({ title: id, ...(project !== null ? { project } : {}), ...(tags.length ? { tags } : {}), archived: { at: now - i * 1000, by: "manual" } }));
+    sql.exec("BEGIN");
+    row("d", 1, "monoid", ["bug"]);
+    row("c", 2, "monoid", []);
+    row("b", 3, null, ["bug"]);
+    row("a", 4, "", []);
+    sql.exec("COMMIT");
+    const filtered = [];
+    const host = { ...sql, all(q, args) {
+      if (/^SELECT (?:c\.)?id, (?:c\.)?thread, (?:c\.)?archived_at/.test(q) && /chat_tag|coalesce\(c\.project/.test(q)) {
+        const plan = sql.all("EXPLAIN QUERY PLAN " + q, args).map(r => r[3]).join("\n");
+        assert.doesNotMatch(plan, /TEMP B-TREE/i, plan);
+        if (q.includes("chat_tag_archive")) assert.match(plan, /\bchat_tag_archive\b/, plan);
+        else if (q.includes("coalesce(c.project, '') = ?")) assert.match(plan, /\bchat_station_archive_project\b/, plan);
+        filtered.push(args);
+      }
+      return sql.all(q, args);
+    } };
+    const ids = async (id, sub) => {
+      const { ok } = await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "archive", scope: workspace, limit: 10, ...sub } } });
+      return [listItems(ok.value).map(r => r.id), ok.value?.total];
+    };
+    assert.deepEqual(await ids(41, {}), [["d", "c", "b", "a"], 4]);
+    assert.deepEqual(await ids(42, { project: "monoid" }), [["d", "c"], 2]);
+    assert.deepEqual(await ids(43, { project: "" }), [["b", "a"], 2]);
+    assert.deepEqual(await ids(44, { tag: "bug" }), [["d", "b"], 2]);
+    assert.deepEqual(await ids(45, { project: "monoid", tag: "bug" }), [["d"], 1]);
+    assert.deepEqual(await ids(46, { project: "monoid", q: "c" }), [["c"], 1]);
+    const { ok } = await pion.call(host, "core.wire", { msg: { id: 47, subscribe: { topic: "archive", scope: workspace, limit: 10, project: "nope" } } });
+    assert.equal(ok.value?.total, 0);
+    assert.match(ok.value?.note ?? "", /./);
+    assert.ok(filtered.length >= 5, "each filter read by its own statement");
+    // (what the filter offers: every project and tag of the archive, whatever it is filtered by now)
+    for (const sub of [{}, { project: "monoid" }, { tag: "bug" }, { project: "nope" }]) {
+      const { ok: v } = await pion.call(host, "core.wire", { msg: { id: 48, subscribe: { topic: "archive", scope: workspace, limit: 10, ...sub } } });
+      assert.deepEqual([v.value?.projects, v.value?.unclassified, v.value?.tags], [["monoid"], true, ["bug"]], JSON.stringify(sub));
+    }
+  } finally { sql.close(); }
+});
+
+test("the archive filtered with no words reads its newest window alone and counts the rest by its index", async () => {
+  const { sql } = await listFixture("archive-filter-big", ["maple"], 0, 10);
+  try {
+    const many = 3000;
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < many; i++) {
+      const id = "k" + i;
+      put.run(station, id, i, 10_000 + i, id, id, now - i * 1000, "big", JSON.stringify({ title: id, project: "big", tags: ["ops"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    for (const [id, sub] of [[71, { project: "big" }], [72, { tag: "ops" }], [73, { project: "big", tag: "ops" }]]) {
+      const gave = [];
+      const host = { ...sql, all(q, args) {
+        const rows = sql.all(q, args);
+        if (/^SELECT (?:c\.)?id, (?:c\.)?thread, (?:c\.)?archived_at/.test(q)) gave.push(rows.length);
+        return rows;
+      } };
+      const { ok } = await pion.call(host, "core.wire", { msg: { id, subscribe: { topic: "archive", scope: workspace, limit: 40, ...sub } } });
+      assert.deepEqual([listItems(ok.value).length, listItems(ok.value)[0]?.id, ok.value?.total, ok.value?.more], [40, "k0", many, true], JSON.stringify(sub));
+      assert.ok(gave.length > 0 && gave.every((n) => n <= 40), `${JSON.stringify(sub)} read its window alone: ${JSON.stringify(gave)}`);
+    }
+  } finally { sql.close(); }
+});
+
+test("P2-1: Pion archive(limit=1) stays < 32KB with 201 long filters and archive.filters reaches item #201", async () => {
+  const { sql } = await listFixture("archive-filter-201", ["maple"], 0, 10);
+  try {
+    const n = 201;
+    const projOf = (i) => `project-${String(i).padStart(3, "0")}-${"x".repeat(31)}`;
+    const tagOf = (i) => `tagname-${String(i).padStart(3, "0")}-${"y".repeat(31)}`;
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= n; i++) {
+      const id = "k" + i;
+      put.run(station, id, i, 20_000 + i, id, "Chat " + i, now - i * 1000, projOf(i),
+        JSON.stringify({ title: "Chat " + i, project: projOf(i), tags: [tagOf(i)], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    const { ok } = await pion.call(sql, "core.wire", { msg: { id: 81, subscribe: { topic: "archive", scope: workspace, limit: 1 } } });
+    const bytes = Buffer.byteLength(JSON.stringify(ok.value), "utf8");
+    assert.ok(bytes < 32768, `Pion archive(limit=1) must stay < 32768 B, got ${bytes}`);
+    assert.equal(ok.value?.moreFilters, true);
+    assert.equal(ok.value?.projects?.length, 4);
+    assert.equal(ok.value?.tags?.length, 4);
+
+    // Search via archive.filters reaches the 201st project and 201st tag.
+    const proj201 = projOf(201);
+    const tag201 = tagOf(201);
+    const rProj = await pion.call(sql, "core.wire", { msg: { id: 82, call: "archive.filters", params: { scope: workspace, q: "project-201", limit: 50 } } });
+    const rTag = await pion.call(sql, "core.wire", { msg: { id: 83, call: "archive.filters", params: { scope: workspace, q: "#tagname-201", limit: 50 } } });
+    assert.deepEqual(rProj.ok?.ok?.items, [{ kind: "project", name: proj201, count: 1 }]);
+    assert.deepEqual(rTag.ok?.ok?.items, [{ kind: "tag", name: tag201, count: 1 }]);
+
+    // Pagination visits all 402 items including #201 of each.
+    const all = [];
+    let off = 0;
+    let cid = 90;
+    for (;;) {
+      const page = (await pion.call(sql, "core.wire", { msg: { id: cid++, call: "archive.filters", params: { scope: workspace, limit: 50, offset: off } } })).ok.ok;
+      assert.equal(page.total, 402);
+      all.push(...page.items);
+      if (!page.more) break;
+      off += page.items.length;
+    }
+    assert.equal(all.length, 402);
+    assert.ok(all.some((it) => it.kind === "project" && it.name === proj201));
+    assert.ok(all.some((it) => it.kind === "tag" && it.name === tag201));
+
+    // Selecting the 201st project / tag filters to that exact archived chat.
+    const fProj = (await pion.call(sql, "core.wire", { msg: { id: 120, subscribe: { topic: "archive", scope: workspace, project: proj201, limit: 10 } } })).ok.value;
+    const fTag = (await pion.call(sql, "core.wire", { msg: { id: 121, subscribe: { topic: "archive", scope: workspace, tag: tag201, limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(fProj).map((r) => r.id), ["k201"]);
+    assert.deepEqual(listItems(fTag).map((r) => r.id), ["k201"]);
+  } finally { sql.close(); }
+});
+
+test("P2-2: Pion rare-tag and project+rare-tag archive queries take constant SQLite VM steps at 1000 vs 10000 rows", async () => {
+  const runSteps = (dbPath, q, args) => JSON.parse(execFileSync("python3", ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+q, args = json.load(sys.stdin)
+db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+steps = 0
+def tick():
+    global steps
+    steps += 1
+    return 0
+db.set_progress_handler(tick, 1)
+rows = db.execute(q, args).fetchall()
+print(json.dumps({"steps": steps, "rows": len(rows)}))
+`, dbPath], { input: JSON.stringify([q, args]), encoding: "utf8" }));
+
+  const results = {};
+  for (const total of [1000, 10000]) {
+    const label = "archive-rare-tag-" + total;
+    const { sql } = await listFixture(label, ["maple"], 0, 10);
+    try {
+      const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+      sql.exec("BEGIN");
+      for (let i = 0; i < total; i++) {
+        const id = "r" + i;
+        const isOldest = i === total - 1;
+        put.run(station, id, i, 30_000 + i, id, id, now - i * 1000, "monoid",
+          JSON.stringify({ title: id, project: "monoid", tags: isOldest ? ["rare-tag"] : ["common"], archived: { at: now - i * 1000, by: "manual" } }));
+      }
+      sql.exec("COMMIT");
+      const captured = {};
+      let active = null;
+      const host = { ...sql, all(q, args) {
+        if (active && q.includes("chat_tag_archive") && q.includes("LIMIT")) captured[active] = [q, args];
+        return sql.all(q, args);
+      } };
+      active = "tagOnly";
+      const r1 = (await pion.call(host, "core.wire", { msg: { id: 131, subscribe: { topic: "archive", scope: workspace, tag: "rare-tag", limit: 1 } } })).ok.value;
+      active = "projTag";
+      const r2 = (await pion.call(host, "core.wire", { msg: { id: 132, subscribe: { topic: "archive", scope: workspace, project: "monoid", tag: "rare-tag", limit: 1 } } })).ok.value;
+      active = null;
+      assert.deepEqual([listItems(r1).map((r) => r.id), r1.total], [["r" + (total - 1)], 1]);
+      assert.deepEqual([listItems(r2).map((r) => r.id), r2.total], [["r" + (total - 1)], 1]);
+      const dbPath = path.join(dir, label + ".sqlite");
+      const m1 = runSteps(dbPath, ...captured.tagOnly);
+      const m2 = runSteps(dbPath, ...captured.projTag);
+      assert.equal(m1.rows, 1);
+      assert.equal(m2.rows, 1);
+      results[total] = { tagOnly: m1.steps, projTag: m2.steps };
+    } finally { sql.close(); }
+  }
+  assert.ok(results[10000].tagOnly < 500, `Pion rare-tag 10k steps: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].projTag < 500, `Pion project+rare-tag 10k steps: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].tagOnly <= results[1000].tagOnly * 2, `must not grow linearly: ${JSON.stringify(results)}`);
+  assert.ok(results[10000].projTag <= results[1000].projTag * 2, `must not grow linearly: ${JSON.stringify(results)}`);
+});
+
+test("P2-3: Pion reuses per-station archive filter stats with 0 GROUP BY queries on pagination, search, and archive.filters", async () => {
+  const { sql } = await listFixture("archive-filter-cache", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 40; i++) {
+      const id = "f" + i;
+      put.run(station, id, i, 40_000 + i, id, "Hello " + i, now - i * 1000, i % 2 === 0 ? "monoid" : "invar",
+        JSON.stringify({ title: "Hello " + i, project: i % 2 === 0 ? "monoid" : "invar", tags: ["ops"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+    let groupBys = 0;
+    const host = { ...sql, all(q, args) {
+      if (/GROUP BY\s+(?:coalesce\(c\.project, ''\)|g\.tag)/i.test(q)) groupBys++;
+      return sql.all(q, args);
+    } };
+    // First subscription populates the per-station cache (2 GROUP BY queries).
+    const first = (await pion.call(host, "core.wire", { msg: { id: 141, subscribe: { topic: "archive", scope: workspace, limit: 10 } } })).ok.value;
+    assert.deepEqual(first.projects, ["invar", "monoid"]);
+    assert.equal(groupBys, 2, "first projection runs both GROUP BY queries once");
+
+    // Pagination (limit change), search (q change), and archive.filters all run 0 GROUP BY queries.
+    groupBys = 0;
+    await pion.call(host, "core.wire", { msg: { id: 142, subscribe: { topic: "archive", scope: workspace, limit: 20 } } });
+    await pion.call(host, "core.wire", { msg: { id: 143, subscribe: { topic: "archive", scope: workspace, limit: 20, q: "Hello 1" } } });
+    const fCall = (await pion.call(host, "core.wire", { msg: { id: 144, call: "archive.filters", params: { scope: workspace, q: "monoid" } } })).ok.ok;
+    assert.equal(groupBys, 0, `expected 0 repeated GROUP BY queries, got ${groupBys}`);
+    assert.deepEqual(fCall.items, [{ kind: "project", name: "monoid", count: 20 }]);
+  } finally { sql.close(); }
+});
+
+test("P2-4: Pion outside search filters non-title station-name hits (>256 chats) before queuing and returns 0", async () => {
+  const { sql } = await listFixture("outside-station-name-300", ["maple"], 0, 10);
+  try {
+    sql.run("INSERT OR REPLACE INTO account_doc(name,json,confirmed) VALUES ('workspaces',?,1)", [JSON.stringify([{ id: workspace, name: "甲" }, { id: "wc", name: "丙" }])]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES (?,?,1)", [workspace, JSON.stringify({ id: workspace, role: "owner", stations: [{ id: "maple", name: "maple" }] })]);
+    sql.run("INSERT OR REPLACE INTO workspace(id,json,confirmed) VALUES (?,?,1)", ["wc", JSON.stringify({ id: "wc", role: "member", stations: [{ id: "oak", name: "oakstation" }] })]);
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,last_active,json) VALUES (?,0,?,?,?,?,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 300; i++) {
+      const id = "s" + i;
+      put.run("wc/oak", id, i, i, id, "普通对话 " + i, now - i * 60000,
+        JSON.stringify({ id, thread: i, session: id, title: "普通对话 " + i, mine: true, unread: false, agents: [], lastActiveAt: now - i * 60000 }));
+    }
+    sql.exec("COMMIT");
+    const res = (await pion.call(sql, "core.wire", { msg: { id: 151, subscribe: { topic: "search", scope: workspace, query: "oakstation" } } })).ok.value;
+    const outsideItems = (res.items ?? []).filter((it) => it.outsideWorkspace === "wc");
+    assert.deepEqual(outsideItems, [], "station-name-only matches must not be offered from outside workspaces");
+  } finally { sql.close(); }
+});
+
+test("R3 P2-2: Pion filtered archive search pushes SQL LIKE (returns 1 of 3000 rows) and scopes remote message hits", async () => {
+  const { sql } = await listFixture("archive-r3-p2-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 3000; i++) {
+      const id = "m" + i;
+      const title = i === 2500 ? "Target needle-r3 title" : "Ordinary archived chat " + i;
+      put.run(station, id, i, 50_000 + i, id, title, now - i * 1000, "monoid",
+        JSON.stringify({ title, project: "monoid", tags: i === 2500 || i === 10 ? ["ops"] : ["common"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    put.run(station, "other-proj", 3001, 99001, "other-proj", "Unrelated title", now + 5000, "other",
+      JSON.stringify({ title: "Unrelated title", project: "other", tags: ["ops"], archived: { at: now + 5000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const projectSqlRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projectSqlRows.push(out.length);
+      return out;
+    } };
+    const res = (await pion.call(host, "core.wire", { msg: { id: 161, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "needle-r3", limit: 1 } } })).ok.value;
+    assert.ok(projectSqlRows.length >= 1, "expected LIKE-prefiltered SQL on chat_station_archive_project");
+    assert.ok(projectSqlRows.every((n) => n === 1), `SQLite must return 1 row (not 3000), got ${JSON.stringify(projectSqlRows)}`);
+    assert.deepEqual(listItems(res).map((r) => r.id), ["m2500"]);
+    assert.equal(res.total, 1);
+
+    // Also verify tag + search pushes SQL LIKE (returns 1 row, not all tagged rows).
+    const tagSqlRows = [];
+    const hostTag = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_tag_archive") && q.includes("instr(lower(replace")) tagSqlRows.push(out.length);
+      return out;
+    } };
+    const resTag = (await pion.call(hostTag, "core.wire", { msg: { id: 162, subscribe: { topic: "archive", scope: workspace, tag: "ops", q: "needle-r3", limit: 1 } } })).ok.value;
+    assert.ok(tagSqlRows.length >= 1 && tagSqlRows.every((n) => n === 1), `tag SQL LIKE must return 1 row, got ${JSON.stringify(tagSqlRows)}`);
+    assert.deepEqual(listItems(resTag).map((r) => r.id), ["m2500"]);
+  } finally { sql.close(); }
+});
+
+test("R3 P3-5 & P3-6: Pion matches localized unclassified in zh and agrees with TS on Unicode code-point tie order", async () => {
+  const { sql } = await listFixture("archive-r3-p3-5-6", ["maple"], 0, 10);
+  try {
+    const names = ["A", "B", "C", "📦", "Ａ"];
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    names.forEach((proj, idx) => {
+      const id = "u" + idx;
+      put.run(station, id, idx, 60_000 + idx, id, "Chat " + idx, now - idx * 1000, proj,
+        JSON.stringify({ title: "Chat " + idx, project: proj, tags: [], archived: { at: now - idx * 1000, by: "manual" } }));
+    });
+    put.run(station, "uncl", 99, 60_099, "uncl", "No project", now - 99_000, null,
+      JSON.stringify({ title: "No project", tags: [], archived: { at: now - 99_000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const top = (await pion.call(sql, "core.wire", { msg: { id: 171, subscribe: { topic: "archive", scope: workspace, limit: 10 } } })).ok.value;
+    assert.deepEqual(top.projects, ["A", "B", "C", "Ａ"]);
+
+    const zhHit = (await pion.call(sql, "core.wire", { msg: { id: 172, call: "archive.filters", params: { scope: workspace, q: "未归类", limit: 50 } } })).ok.ok;
+    const enHit = (await pion.call(sql, "core.wire", { msg: { id: 173, call: "archive.filters", params: { scope: workspace, q: "unclassified", limit: 50 } } })).ok.ok;
+    const all = (await pion.call(sql, "core.wire", { msg: { id: 174, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.deepEqual(zhHit.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    assert.deepEqual(enHit.items, [{ kind: "unclassified", name: "", count: 1 }]);
+    assert.deepEqual(all.items.filter((it) => it.kind === "project").map((it) => it.name), ["A", "B", "C", "Ａ", "📦"]);
+    assert.ok(typeof all.version === "string" && all.version.length > 0);
+  } finally { sql.close(); }
+});
+
+test("R4 P2-1: Pion SQLite LIKE prefilter matches TAKSİM (q='taksi') and KELVIN (q='kelvin') unfiltered and filtered", async () => {
+  const { sql } = await listFixture("archive-r4-p2-1", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    put.run(station, "tr1", 1, 70_001, "tr1", "TAKSİM Square", now - 1000, "monoid",
+      JSON.stringify({ title: "TAKSİM Square", project: "monoid", tags: ["travel"], archived: { at: now - 1000, by: "manual" } }));
+    put.run(station, "k1", 2, 70_002, "k1", "KELVIN Scale", now - 2000, "monoid",
+      JSON.stringify({ title: "KELVIN Scale", project: "monoid", tags: ["science"], archived: { at: now - 2000, by: "manual" } }));
+    put.run(station, "other1", 3, 70_003, "other1", "Unrelated chat", now - 3000, "monoid",
+      JSON.stringify({ title: "Unrelated chat", project: "monoid", tags: ["travel"], archived: { at: now - 3000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const rUnf = (await pion.call(sql, "core.wire", { msg: { id: 181, subscribe: { topic: "archive", scope: workspace, q: "taksi", limit: 10 } } })).ok.value;
+    const rProj = (await pion.call(sql, "core.wire", { msg: { id: 182, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "taksi", limit: 10 } } })).ok.value;
+    const rKelv = (await pion.call(sql, "core.wire", { msg: { id: 183, subscribe: { topic: "archive", scope: workspace, project: "monoid", q: "kelvin", limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(rUnf).map((r) => r.id), ["tr1"]);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["tr1"]);
+    assert.deepEqual(listItems(rKelv).map((r) => r.id), ["k1"]);
+  } finally { sql.close(); }
+});
+
+test("R4 P2-2: Pion filtered archive search (project='big' / tag='big', q='big') returns 1 row of 3000 from SQLite", async () => {
+  const { sql } = await listFixture("archive-r4-p2-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 3000; i++) {
+      const id = "b" + i;
+      const title = i === 2500 ? "One big match here" : "Ordinary archived chat " + i;
+      put.run(station, id, i, 80_000 + i, id, title, now - i * 1000, "big",
+        JSON.stringify({ title, project: "big", tags: ["big"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+
+    const projRows = [];
+    const tagRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projRows.push(out.length);
+      if (q.includes("chat_tag_archive") && q.includes("instr(lower(replace")) tagRows.push(out.length);
+      return out;
+    } };
+    const rProj = (await pion.call(host, "core.wire", { msg: { id: 191, subscribe: { topic: "archive", scope: workspace, project: "big", q: "big", limit: 1 } } })).ok.value;
+    const rTag = (await pion.call(host, "core.wire", { msg: { id: 192, subscribe: { topic: "archive", scope: workspace, tag: "big", q: "big", limit: 1 } } })).ok.value;
+    assert.ok(projRows.length >= 1 && projRows.every((n) => n === 1), `project='big' q='big' must return 1 row, got ${JSON.stringify(projRows)}`);
+    assert.ok(tagRows.length >= 1 && tagRows.every((n) => n === 1), `tag='big' q='big' must return 1 row, got ${JSON.stringify(tagRows)}`);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["b2500"]);
+    assert.deepEqual(listItems(rTag).map((r) => r.id), ["b2500"]);
+  } finally { sql.close(); }
+});
+
+test("R5 P2-1 & P3-3: Pion instr(lower(replace)) keeps kit selective (1 of 3000) and matches embedded NUL last.text", async () => {
+  const { sql } = await listFixture("archive-r5-p2-1", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 0; i < 2999; i++) {
+      const id = "inc" + i;
+      const title = "Incident report " + i;
+      put.run(station, id, i, 90_000 + i, id, title, now - i * 1000, "ops",
+        JSON.stringify({ title, project: "ops", tags: ["incident"], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    put.run(station, "kit1", 2999, 95_000, "kit1", "Kit update", now - 3_000_000, "ops",
+      JSON.stringify({ title: "Kit update", project: "ops", tags: ["release"], archived: { at: now - 3_000_000, by: "manual" } }));
+    put.run(station, "nul1", 3000, 95_001, "nul1", "Ordinary title", now - 3_001_000, "ops",
+      JSON.stringify({ title: "Ordinary title", last: { text: "prefix\u0000error" }, project: "ops", tags: ["nul"], archived: { at: now - 3_001_000, by: "manual" } }));
+    sql.exec("COMMIT");
+
+    const searchRows = [];
+    const projRows = [];
+    const host = { ...sql, all(q, args) {
+      const out = sql.all(q, args);
+      if (/^SELECT id, thread, archived_at/.test(q) && q.includes("instr(lower(replace")) searchRows.push(out.length);
+      if (q.includes("chat_station_archive_project") && q.includes("instr(lower(replace")) projRows.push(out.length);
+      return out;
+    } };
+    const rUnf = (await pion.call(host, "core.wire", { msg: { id: 201, subscribe: { topic: "archive", scope: workspace, q: "kit", limit: 1 } } })).ok.value;
+    const rProj = (await pion.call(host, "core.wire", { msg: { id: 202, subscribe: { topic: "archive", scope: workspace, project: "ops", q: "kit", limit: 1 } } })).ok.value;
+    assert.ok(searchRows.length >= 1 && searchRows.every((n) => n === 1), `unfiltered q='kit' must return 1 row, got ${JSON.stringify(searchRows)}`);
+    assert.ok(projRows.length >= 1 && projRows.every((n) => n === 1), `project='ops' q='kit' must return 1 row, got ${JSON.stringify(projRows)}`);
+    assert.deepEqual(listItems(rUnf).map((r) => r.id), ["kit1"]);
+    assert.deepEqual(listItems(rProj).map((r) => r.id), ["kit1"]);
+
+    const rNulUnf = (await pion.call(sql, "core.wire", { msg: { id: 203, subscribe: { topic: "archive", scope: workspace, q: "error", limit: 10 } } })).ok.value;
+    const rNulProj = (await pion.call(sql, "core.wire", { msg: { id: 204, subscribe: { topic: "archive", scope: workspace, project: "ops", q: "error", limit: 10 } } })).ok.value;
+    const rNulTag = (await pion.call(sql, "core.wire", { msg: { id: 205, subscribe: { topic: "archive", scope: workspace, tag: "nul", q: "error", limit: 10 } } })).ok.value;
+    assert.deepEqual(listItems(rNulUnf).map((r) => r.id), ["nul1"]);
+    assert.deepEqual(listItems(rNulProj).map((r) => r.id), ["nul1"]);
+    assert.deepEqual(listItems(rNulTag).map((r) => r.id), ["nul1"]);
+  } finally { sql.close(); }
+});
+
+test("R5 P3-2: Pion ArchiveView.filtersVersion changes when P07 is added while filtered on P01", async () => {
+  const { sql } = await listFixture("archive-r5-p3-2", ["maple"], 0, 10);
+  try {
+    const put = sql.raw.prepare("INSERT INTO chat(station,archived,id,ord,thread,session,title,archived_mark,archived_at,project,json) VALUES (?,1,?,?,?,?,?,1,?,?,?)");
+    sql.exec("BEGIN");
+    for (let i = 1; i <= 6; i++) {
+      const id = "p" + i;
+      const proj = "P0" + i;
+      put.run(station, id, i, 96_000 + i, id, "Chat " + proj, now - i * 1000, proj,
+        JSON.stringify({ title: "Chat " + proj, project: proj, tags: [], archived: { at: now - i * 1000, by: "manual" } }));
+    }
+    sql.exec("COMMIT");
+
+    const v1 = (await pion.call(sql, "core.wire", { msg: { id: 211, subscribe: { topic: "archive", scope: workspace, project: "P01", limit: 10 } } })).ok.value;
+    const f1 = (await pion.call(sql, "core.wire", { msg: { id: 212, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.equal(v1.total, 1);
+    assert.deepEqual(v1.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v1.moreFilters, true);
+    assert.ok(typeof v1.filtersVersion === "string" && v1.filtersVersion.length > 0);
+    assert.equal(v1.filtersVersion, f1.version);
+
+    put.run(station, "p7", 7, 96_007, "p7", "Chat P07", now - 7000, "P07",
+      JSON.stringify({ title: "Chat P07", project: "P07", tags: [], archived: { at: now - 7000, by: "manual" } }));
+    // Reopen core against the updated SQLite DB so archive_filters cache reflects the newly synced P07 row.
+    await pion.call(sql, "core.reopen", {});
+
+    const v2 = (await pion.call(sql, "core.wire", { msg: { id: 213, subscribe: { topic: "archive", scope: workspace, project: "P01", limit: 10 } } })).ok.value;
+    const f2 = (await pion.call(sql, "core.wire", { msg: { id: 214, call: "archive.filters", params: { scope: workspace, limit: 50 } } })).ok.ok;
+    assert.equal(v2.total, 1);
+    assert.deepEqual(v2.projects, ["P01", "P02", "P03", "P04"]);
+    assert.equal(v2.moreFilters, true);
+    assert.notEqual(v2.filtersVersion, v1.filtersVersion, "filtersVersion must change when P07 arrives");
+    assert.equal(v2.filtersVersion, f2.version);
+    assert.equal(f2.items.length, 7);
   } finally { sql.close(); }
 });
 
@@ -4184,11 +4689,17 @@ test("entry_person upgrades in place to covering index, read-only legacy account
     sql.exec("COMMIT");
   } finally { sql.close(); }
 
-  // 1) Reopen with Pion: upgrades entry_person in place to covering index; next cold open writes nothing.
+  // 1) Reopen with Pion: defers stale entry_person upgrade off cold open (0 writes on non-empty entry table),
+  // then upgrades entry_person in place during background maintenance; next cold open writes nothing.
   const upgraded = nodeSql(dbPath);
   try {
     const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
-    assert.ok(firstOpen.count.writes > 0, "first open upgrades stale entry_person index");
+    assert.equal(firstOpen.count.writes, 0, `first open defers stale entry_person rebuild off cold start: ${JSON.stringify(firstOpen.count.by)}`);
+    const ddlBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(!ddlBefore.includes("$.at"), `expected legacy entry_person still intact on cold open: ${ddlBefore}`);
+
+    const deferred = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.ok(deferred.ok.indexSteps >= 1, `expected deferred upgrade step for entry_person: ${JSON.stringify(deferred.ok)}`);
     const ddl = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
     assert.ok(ddl.includes("$.at") && ddl.includes("$.author") && ddl.includes("$.authorKind"), `upgraded DDL: ${ddl}`);
     const plan = upgraded.all(
@@ -4245,4 +4756,116 @@ test("entry_person upgrades in place to covering index, read-only legacy account
     assert.equal(outRo.count.writes, 0);
     assert.equal(outRo.ok.value?.count, 120);
   } finally { ro.close(); }
+});
+
+test("pre-bot slack_said and missing large indexes defer off cold open and backfill resumably", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-upgrade-defer-"));
+  const dbPath = path.join(dir, "account.db");
+  const station = "ws/st-up";
+
+  // 1) Create a fresh Pion DB, populate entry/said/transcript/slack_said, then downgrade to pre-#11187 schema.
+  const seed = nodeSql(dbPath);
+  try {
+    await pion.call(seed, "l5real.initPionDb", {});
+    seed.exec("BEGIN");
+    const putEntry = seed.raw.prepare("INSERT INTO entry(station, thread, n, json) VALUES (?, 7, ?, ?)");
+    for (let i = 1; i <= 25; i++) {
+      putEntry.run(station, i, JSON.stringify({
+        thread: 7, n: i, kind: "message", ts: `${i}.0`,
+        authorKind: i % 2 === 0 ? "person" : "agent",
+        author: i % 2 === 0 ? "alice@example.com" : "k1",
+        text: `entry ${i}`, at: 1000 + i,
+      }));
+    }
+    const bigBlob = "x".repeat(32_768);
+    const putTr = seed.raw.prepare("INSERT INTO transcript(station, session, i, json) VALUES (?, ?, ?, ?)");
+    putTr.run(station, "s1", 0, JSON.stringify({ kind: "user", text: '<message via="slack" thread="C1/1.0" from="U_HUMAN" ts="100.0">hi</message>' }));
+    putTr.run(station, "s1", 1, JSON.stringify({ kind: "tool_result", output: bigBlob }));
+    putTr.run(station, "s1", 2, JSON.stringify({ kind: "user", text: '<message via="slack" thread="C1/1.0" from="B_BOT" bot ts="101.0">bot</message>' }));
+    putTr.run(station, "s2", 0, JSON.stringify({ kind: "tool_result", output: bigBlob }));
+    putTr.run(station, "s2", 1, JSON.stringify({ kind: "user", text: '<message via="group" thread="G1/2.0" from="U_GRP" ts="200.0">grp</message>' }));
+    putTr.run(station, "s2", 2, JSON.stringify({ kind: "user", text: '<message via="comma" thread="M1/3.0" from="U_COM" ts="201.0">com</message>' }));
+    putTr.run(station, "s2", 99, "{malformed-json");
+
+    // Downgrade schema: legacy 3-col entry_person, missing said_station_at/said_at/slack_said_at, slack_said without bot.
+    seed.exec(`
+      DROP INDEX IF EXISTS entry_person;
+      CREATE INDEX entry_person ON entry (station, thread, n)
+        WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person';
+      DROP INDEX IF EXISTS said_station_at;
+      DROP INDEX IF EXISTS said_at;
+      DROP INDEX IF EXISTS slack_said_at;
+      DROP TABLE IF EXISTS slack_said;
+      CREATE TABLE slack_said (
+        station TEXT NOT NULL,
+        session TEXT NOT NULL,
+        i INTEGER NOT NULL,
+        k INTEGER NOT NULL,
+        out INTEGER NOT NULL,
+        call TEXT,
+        user TEXT,
+        who TEXT,
+        at INTEGER NOT NULL,
+        dest TEXT NOT NULL,
+        text TEXT NOT NULL,
+        failed INTEGER NOT NULL DEFAULT 0,
+        refused INTEGER NOT NULL DEFAULT 0,
+        agent_identity TEXT,
+        PRIMARY KEY (station, session, i, k)
+      );
+      INSERT INTO slack_said VALUES ('${station}', 's1', 0, 0, 0, NULL, 'U_HUMAN', NULL, 100000, 'C1/1.0', 'hi', 0, 0, NULL);
+      DELETE FROM meta WHERE key = 'slack_said_bot_backfill';
+    `);
+    seed.exec("COMMIT");
+  } finally { seed.close(); }
+
+  // 2) Cold open: adds bot column + marker atomically without reading transcript rows or building large-table indexes.
+  const upgraded = nodeSql(dbPath);
+  try {
+    const firstOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    const transcriptReads = Object.entries(firstOpen.count.by).filter(([sql]) => /\bFROM\s+transcript\b/i.test(sql));
+    assert.deepEqual(transcriptReads, [], `cold open must not read transcript rows: ${JSON.stringify(transcriptReads)}`);
+    assert.ok(firstOpen.count.bytes < 60_000, `cold open must not scan 64 KB transcript blobs, read ${firstOpen.count.bytes} B: ${JSON.stringify(firstOpen.count.by)}`);
+    const missingIdx = upgraded.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at')");
+    assert.equal(missingIdx.length, 0, `large-table indexes must be deferred off cold open, got ${JSON.stringify(missingIdx)}`);
+    const epBefore = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(!epBefore.includes("$.at"), `entry_person upgrade must be deferred off cold open: ${epBefore}`);
+    const cols = upgraded.all("PRAGMA table_info(slack_said)").map((r) => String(r[1]));
+    assert.ok(cols.includes("bot"), "bot column added on cold open");
+    const marker = upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'");
+    assert.deepEqual(marker, [], "done sentinel absent until background backfill finishes");
+
+    // 3) Background maintenance creates all deferred indexes and completes resumable bot/group/comma backfill.
+    const deferred = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.ok(deferred.ok.indexSteps >= 4, `expected >= 4 deferred index steps, got ${JSON.stringify(deferred.ok)}`);
+    assert.equal(deferred.ok.backfillSteps, 2, `expected 2 session backfill steps, got ${JSON.stringify(deferred.ok)}`);
+    const idxs = upgraded
+      .all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('said_station_at', 'said_at', 'slack_said_at') ORDER BY name")
+      .map((r) => String(r[0]));
+    assert.deepEqual(idxs, ["said_at", "said_station_at", "slack_said_at"]);
+    const epAfter = String(upgraded.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'")[0][0]);
+    assert.ok(epAfter.includes("$.at") && epAfter.includes("$.fromBot"), `upgraded entry_person: ${epAfter}`);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
+    const rows = upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i");
+    assert.deepEqual(rows, [
+      ["s1", 0, "C1/1.0", "U_HUMAN", 0],
+      ["s1", 2, "C1/1.0", "B_BOT", 1],
+      ["s2", 1, "G1/2.0", "U_GRP", 0],
+      ["s2", 2, "M1/3.0", "U_COM", 0],
+    ]);
+
+    // 4) Subsequent cold open performs 0 writes and 0 transactions.
+    const steady = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(steady.count.writes, 0, `steady cold open must write nothing: ${JSON.stringify(steady.count.by)}`);
+    assert.equal(steady.count.transactions, 0);
+
+    // 5) Recovery case: DB already has `bot` column (killed mid-#11187 fill) with missing done sentinel heals in background.
+    upgraded.exec("DELETE FROM slack_said WHERE dest NOT LIKE 'C%'; UPDATE slack_said SET bot = 0; DELETE FROM meta WHERE key = 'slack_said_bot_backfill'");
+    const healOpen = await pion.call(upgraded, "l5real.initPionDb", {});
+    assert.equal(healOpen.count.writes, 0, "cold open on pre-sentinel bot-column DB performs 0 writes");
+    const healed = await pion.call(upgraded, "l5real.runDeferredUpgrades", {});
+    assert.equal(healed.ok.backfillSteps, 2, `expected 2 heal backfill steps: ${JSON.stringify(healed.ok)}`);
+    assert.deepEqual(upgraded.all("SELECT value FROM meta WHERE key = 'slack_said_bot_backfill'"), [["done"]]);
+    assert.deepEqual(upgraded.all("SELECT session, i, dest, user, bot FROM slack_said ORDER BY session, i"), rows);
+  } finally { upgraded.close(); }
 });

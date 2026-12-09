@@ -79,12 +79,16 @@ test("bytes, a file asked whole, the roster, a station of no shared workspace an
   const bytes = (async function* () {})();
   const withBytes = Object.assign({ method: "replica.put", workspace: WS }, { [BYTES]: bytes });
   assert.equal(irohOnly(B, withBytes), true);
+  assert.equal(irohOnly(B, { method: "replica.hello", workspace: WS }), true);
+  assert.equal(irohOnly(B, { method: "replica.drop", workspace: WS }), true);
   await a.call(B, WS, withBytes);
+  await a.call(B, WS, { method: "replica.hello", workspace: WS, formerly: [], acceptCopies: true });
+  await a.call(B, WS, { method: "replica.drop", workspace: WS, origin: A, gen: "1-11111111", batches: [], files: [] });
   await a.call(B, WS, { method: "session.file", whole: true });
   await a.call("", null, { method: "peers", workspace: WS });
   await a.call(B, WS, { method: "file.get", path: "x" });
   await a.call(C, WS, { method: "session.read" });
-  assert.deepEqual(a.byIroh.map((r) => `${r.station.slice(0, 1)}:${r.request.method}`), ["b:replica.put", "b:session.file", ":peers", "b:file.get", "c:session.read"]);
+  assert.deepEqual(a.byIroh.map((r) => `${r.station.slice(0, 1)}:${r.request.method}`), ["b:replica.put", "b:replica.hello", "b:replica.drop", "b:session.file", ":peers", "b:file.get", "c:session.read"]);
   assert.equal(hub.frames("in", "ask"), 0);
 });
 

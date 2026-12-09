@@ -242,7 +242,7 @@ pub fn tile_avatar_node(parent : view::View, id : () -> String, name : () -> Str
     d
     .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
     .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
-    .radius(.Is(corner), loc="src/controls/mark_node.pion@ui")
+    .radius(.Is(look_corner(corner)), loc="src/controls/mark_node.pion@ui")
     .row(.Is(true), loc="src/controls/mark_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/mark_node.pion@ui")
     .lies_along(.Is(.Middle), loc="src/controls/mark_node.pion@ui")
@@ -252,7 +252,7 @@ pub fn tile_avatar_node(parent : view::View, id : () -> String, name : () -> Str
       p
       .width(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
       .height(.Is(Some(size)), loc="src/controls/mark_node.pion@ui")
-      .radius(.Is(corner), loc="src/controls/mark_node.pion@ui")
+      .radius(.Is(look_corner(corner)), loc="src/controls/mark_node.pion@ui")
       .image(.By(fn() { Some((key(), "", 8192)) }), loc="src/controls/mark_node.pion@ui")
       .image_covers(.Is(true), loc="src/controls/mark_node.pion@ui")
       |> ignore

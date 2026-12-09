@@ -1554,6 +1554,17 @@ test("pion-station-main token and engines jobs reuse multi-call stillfail-pion s
   const portAcq = portBody.match(/acquire-pipeline-natives\.sh[^\n]+/)?.[0] ?? "";
   assert.match(portAcq, /\blauncher\b/, `station-host-portable must acquire launcher in parallel: ${portAcq}`);
   assert.match(portBody, /STILLFAIL_NATIVE_INBOX="\$RUNNER_TEMP\/natives-e2e"[\s\\]*\n?\s*node scripts\/native\.ts fetch launcher/, "station-host-portable must fetch launcher from natives-e2e inbox");
+  // station-host runs launcher-install-guards-parity.test.ts, so it must acquire/ensure launcher even on branches
+  // that modify station/native/launcher (where the new key is not yet published).
+  const hostStart = mainPion.indexOf("\n  station-host:\n");
+  assert.ok(hostStart >= 0, "missing station-host job");
+  const hostRest = mainPion.slice(hostStart + 16);
+  const hostNext = /\n  [a-z0-9_-]+:\n/.exec(hostRest);
+  const hostBody = hostNext ? hostRest.slice(0, hostNext.index) : hostRest;
+  const hostAcq = hostBody.match(/acquire-pipeline-natives\.sh[^\n]+/)?.[0] ?? "";
+  assert.match(hostAcq, /\blauncher\b/, `station-host must acquire launcher in parallel: ${hostAcq}`);
+  assert.match(hostBody, /native\.ts ensure[^\n]*launcher:linux-x64/, "station-host must ensure launcher:linux-x64");
+  assert.match(hostBody, /STILLFAIL_LAUNCHER=\$\(node scripts\/native\.ts file launcher linux-x64\)/, "station-host must export STILLFAIL_LAUNCHER");
 });
 
 test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {

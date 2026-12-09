@@ -13,6 +13,7 @@ test("the archive's note: none reached, reading, nothing found or archived befor
   assert.equal(archiveNote(0, ["willow"], 0, true, 0, false), t("core-views.archive.reading"));
   assert.equal(archiveNote(1, ["willow"], 0, false, 0, true), t("core-views.archive.no_match"));
   assert.equal(archiveNote(1, ["willow"], 0, false, 0, false), t("core-views.archive.empty"));
+  assert.equal(archiveNote(1, ["willow"], 0, false, 0, false, true), t("core-views.archive.no_match_filter"));
   // (something shown: that some of it is this device's cache)
   assert.equal(archiveNote(1, ["willow", "ash"], 2, false, 0, false), t("core-views.archive.cached", { names: "willow、ash" }));
   assert.equal(archiveNote(0, ["willow"], 1, true, 0, true), t("core-views.archive.cached", { names: "willow" }));

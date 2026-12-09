@@ -5,7 +5,7 @@ import { get } from "../util.ts";
 import { work } from "../work.ts";
 import { Cache, type DbEnv, type J, K, type LogTable, frozen, like, logColumns, logId, parse } from "./collection.ts";
 import { LogIndex, LogIndices } from "./log-index.ts";
-import { type SchemaSnapshot, ensureKept, ensureSaid } from "./schema.ts";
+import { type SchemaSnapshot, ensureKept, ensureSaidOnOpen } from "./schema.ts";
 import type { SlackSaidStore } from "./slack-said.ts";
 
 /// How many items of a log a read takes from SQLite one by one, beside those parsed already; more, it reads the range.
@@ -32,6 +32,8 @@ export class LogsStore {
   readonly #slack: SlackSaidStore;
   /// Whether what was said can be found (`said` is there; it could not be made without room).
   #said = false;
+  /// Whether `entry_person` exists (either legacy or current covering); false only while a missing index is deferred.
+  #hasEntryPerson = true;
   /// SQLite `PRAGMA page_size` (immutable for an opened database) and last measured `used()` bytes, cleared on write/commit/vacuum.
   #pageSize: number | null = null;
   #used: number | null = null;
@@ -59,20 +61,30 @@ export class LogsStore {
     this.#slack = slack;
   }
 
-  openSaid(readOnly: boolean, snapshot?: SchemaSnapshot): void {
+  openSaid(readOnly: boolean, snapshot?: SchemaSnapshot): string[] {
     const sql = this.#env.sql;
     if (!readOnly) {
       try {
-        ensureSaid(sql, snapshot);
+        const deferred = ensureSaidOnOpen(sql, snapshot);
         this.#said = true;
+        this.#hasEntryPerson = !deferred.includes("entry_person") || (snapshot !== undefined && snapshot.indexes.has("entry_person"));
+        return deferred;
       } catch {
         // No room to make it: messages are not found by their words this time.
+        this.#hasEntryPerson = snapshot ? snapshot.indexes.has("entry_person") : true;
+        return [];
       }
-      return;
     }
     if (snapshot ? snapshot.tables.has("said") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'").length > 0) {
       this.#said = true;
     }
+    this.#hasEntryPerson = snapshot ? snapshot.indexes.has("entry_person") : true;
+    return [];
+  }
+
+  /// Marks `entry_person` available after its deferred background creation finishes.
+  markEntryPersonReady(): void {
+    this.#hasEntryPerson = true;
   }
 
   openEvicted(snapshot?: SchemaSnapshot): void {
@@ -586,8 +598,9 @@ export class LogsStore {
   /// `entry_person` (zero `entry` table reads, zero `JSON.parse`, zero edit lookups), excluding external bots (`fromBot`).
   peopleOutline(station: string, thread: number, upTo: number): PersonMeta[] {
     if (upTo <= 0) return [];
+    const from = this.#hasEntryPerson ? "FROM entry INDEXED BY entry_person" : "FROM entry";
     const rows = this.#env.sql.all(
-      "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      `SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') ${from} WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n`,
       [station, thread, upTo],
     );
     work.logNumbers += rows.length;
@@ -674,8 +687,9 @@ export class LogsStore {
   /// chat's every entry, its agents' replies most of its bytes (672 KB read for an outline of a few, 2026-11-18).
   peopleEntries(station: string, thread: number, upTo: number): { held: Map<number, J>; edits: Map<number, number[]> } {
     const id = String(thread);
+    const from = this.#hasEntryPerson ? "FROM entry INDEXED BY entry_person" : "FROM entry";
     const people = this.#env.sql.all(
-      "SELECT n FROM entry INDEXED BY entry_person WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n",
+      `SELECT n ${from} WHERE station = ? AND thread = ? AND n BETWEEN 1 AND ? AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n`,
       [station, thread, upTo],
     ).map((r) => r[0] as number);
     const editRows = this.#env.sql.all(

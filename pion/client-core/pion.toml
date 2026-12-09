@@ -11,6 +11,7 @@ members = [
   "packages/sync",
   "packages/views",
   "packages/parity_cli",
+  "packages/alloc_gate",
 ]
 
 [workspace.dependencies]
@@ -34,6 +35,7 @@ wire = { path = "../base/packages/wire" }
 shell = { path = "../base/packages/shell" }
 sql = { path = "../base/packages/sql" }
 mesh = { path = "../base/packages/mesh" }
+prop = { path = "../base/packages/prop" }
 form = { path = "../rules/packages/form" }
 fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }

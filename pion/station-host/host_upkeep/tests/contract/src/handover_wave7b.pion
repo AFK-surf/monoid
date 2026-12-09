@@ -49,6 +49,7 @@ fn w7b_run_handover(
   hid : String,
   keys : Array[String],
   no_history : Bool,
+  flushing : Option[(String) -> Result[Unit, String]] = Some(contract_noop_flush),
 ) -> Result[Unit, String] {
   let ins = w7b_mk_ins(w, to_dir, to_id)
   let o = host_upkeep::HandOut::{
@@ -69,10 +70,10 @@ fn w7b_run_handover(
     o,
     w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes)
+      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), bytes, flushing=flushing)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f))
+      ins.answer_from(w, from_id, "w1", base_codec::json_stringify(req), None, spool=spooled(to_dir, f), flushing=flushing)
     },
   )
   ins.release_all_update_holds()
@@ -220,7 +221,9 @@ fn w7b_handover_conversation_case(w : World, root : String) -> Result[Unit, Stri
 }
 
 fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
-  // 1. 30 and 60 files: packed puts (puts >= 1 && puts < n / 5), each placing writes `flushed` marker after files are placed and before handover.place returns.
+  // 1. 30 and 60 files: packed puts (puts >= 1 && puts < n / 5), each placing flushes once after files are placed
+  //    and before handover.place returns (matching station/test/chat-handover-flush.test.ts controllable flush hook;
+  //    real OS flush_once/syncfs/flushed marker is covered in chat_handover_upkeep_parity_test.pion).
   for n in [30, 60] {
     let tag = n.to_string()
     let a1 = root + "/flush-a-" + tag
@@ -233,9 +236,15 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
       fs_write(w, ws_a1 + "/f" + i.to_string() + ".md", "file " + i.to_string() + " of " + tag)?
     }
     let ins1 = w7b_mk_ins(w, b1, "B")
-    let mut place_count = 0
+    let order : Array[String] = []
     let mut put_count = 0
     let hid = "h-flush-ok-" + tag
+    let flush1 = Some(fn(dir : String) -> Result[Unit, String] {
+      debug_assert(dir.contains("/replica/handover/in/" + hid), "flush dir in handover/in: " + dir)
+      debug_assert(w7b_file_exists(ws_b1 + "/f" + (n - 1).to_string() + ".md"), "placed files present before flush runs")
+      order.push("flush")
+      Ok(())
+    })
     let o1 = host_upkeep::HandOut::{
       data: a1, here: "A", home: "w1", id: hid, to: "B", to_name: "beta",
       ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a1), stopped_for: "", no_history: false,
@@ -245,29 +254,21 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
       fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
         let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
         if m == "handover.put" { put_count = put_count + 1 }
-        let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
+        let ans = ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush1)?
         if m == "handover.place" {
-          place_count = place_count + 1
-          let flushed_path = b1 + "/replica/handover/in/" + hid + "/flushed"
-          debug_assert(w7b_file_exists(flushed_path), "flushed marker exists right after place #" + place_count.to_string())
-          debug_assert(w7b_file_exists(ws_b1 + "/f" + (n - 1).to_string() + ".md"), "placed files present before flush returns")
-          // Remove marker after first placing so the second placing MUST execute a real second flush_once.
-          if place_count == 1 {
-            let _ = fs_remove(w, flushed_path)
-            debug_assert(!w7b_file_exists(flushed_path), "flushed marker cleared before second placing")
-          }
+          order.push("placed")
         }
         Ok(ans)
       },
       fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
         let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
         if m == "handover.put" { put_count = put_count + 1 }
-        ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f))
+        ins1.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b1, f), flushing=flush1)
       },
     )
     ins1.release_all_update_holds()
     r1?
-    debug_assert(place_count == 2, "two placings (first + held) for n=" + tag + ", got " + place_count.to_string())
+    debug_assert(order.join(",") == "flush,placed,flush,placed", "flush before place return for n=" + tag + ", got " + order.join(","))
     debug_assert(put_count >= 1 && put_count < n / 5, "packed puts for n=" + tag + ": got " + put_count.to_string())
   }
 
@@ -277,6 +278,11 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   station_dir(w, a2, true)?
   station_dir(w, b2, false)?
   let ins2 = w7b_mk_ins(w, b2, "B")
+  let mut fail_flushes = 0
+  let flush_fail = Some(fn(_dir : String) -> Result[Unit, String] {
+    fail_flushes = fail_flushes + 1
+    Err("the test's flush failed")
+  })
   let o2 = host_upkeep::HandOut::{
     data: a2, here: "A", home: "w1", id: "h-flush-fail", to: "B", to_name: "beta",
     ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a2), stopped_for: "", no_history: false,
@@ -284,18 +290,14 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   let r2 = host_upkeep::hand_over(
     w, o2, w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
-      let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
-      if m == "handover.place" {
-        // Creating a directory at `flushed` makes `flush_once`'s `write_file_atomic(flushed, ...)` fail cleanly.
-        let _ = fs_mkdir_p(w, b2 + "/replica/handover/in/h-flush-fail/flushed")
-      }
-      ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)
+      ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush_fail)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f))
+      ins2.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b2, f), flushing=flush_fail)
     },
   )
   ins2.release_all_update_holds()
+  debug_assert(fail_flushes == 1, "first placing invoked flush once, got " + fail_flushes.to_string())
   debug_assert(r2.is_err(), "flush failure must fail handover")
   debug_assert(said(one(a2, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"<none>\"", "A stays unhanded after flush failure")
   debug_assert(said(one(b2, "SELECT key AS v FROM sessions WHERE key=?1")) == "\"<none>\"", "B has no session after flush failure")
@@ -324,6 +326,12 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   for i in 0..<5 { fs_write(w, ws_a3 + "/f" + i.to_string() + ".md", "file " + i.to_string())? }
   let ins3 = w7b_mk_ins(w, b3, "B")
   let mut rebooted = false
+  let mut reboot_flushes = 0
+  let flush_reboot = Some(fn(dir : String) -> Result[Unit, String] {
+    debug_assert(dir.contains("/replica/handover/in/h-flush-reboot"), "reboot flush dir: " + dir)
+    reboot_flushes = reboot_flushes + 1
+    Ok(())
+  })
   let o3 = host_upkeep::HandOut::{
     data: a3, here: "A", home: "w1", id: "h-flush-reboot", to: "B", to_name: "beta",
     ws: "w1", keys: [KEY], lang: host_upkeep::config_lang(w, a3), stopped_for: "", no_history: false,
@@ -332,7 +340,7 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
     w, o3, w7b_mk_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
       let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
-      let ans = ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes)?
+      let ans = ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), bytes, flushing=flush_reboot)?
       if m == "handover.place" && !rebooted {
         rebooted = true
         debug_assert(w7b_file_exists(ws_b3 + "/f4.md"), "first placing placed files before reboot")
@@ -342,10 +350,11 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
       Ok(ans)
     },
     fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
-      ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f))
+      ins3.answer_from(w, "A", "w1", base_codec::json_stringify(req), None, spool=spooled(b3, f), flushing=flush_reboot)
     },
   )
   ins3.release_all_update_holds()
+  debug_assert(reboot_flushes == 1, "reboot handover flushed once before drop, got " + reboot_flushes.to_string())
   match r3 {
     Err(msg) => debug_assert(msg.contains("dropped") || msg.contains("撤回") || msg.contains("stayed"), "reboot refusal: " + msg)
     Ok(_) => return Err("handover must fail after receiver reboot drop")
@@ -356,7 +365,14 @@ fn w7b_handover_flush_case(w : World, root : String) -> Result[Unit, String] {
   debug_assert(said(one(a3, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"<none>\"", "A still unhanded after reboot drop")
 
   // Retry handover A3 -> B3 succeeds whole!
-  w7b_run_handover(w, a3, "A", b3, "B", "beta", "h-flush-retry", [KEY], false)?
+  let mut retry_flushes = 0
+  let flush_retry = Some(fn(dir : String) -> Result[Unit, String] {
+    debug_assert(dir.contains("/replica/handover/in/h-flush-retry"), "retry flush dir: " + dir)
+    retry_flushes = retry_flushes + 1
+    Ok(())
+  })
+  w7b_run_handover(w, a3, "A", b3, "B", "beta", "h-flush-retry", [KEY], false, flushing=flush_retry)?
+  debug_assert(retry_flushes == 2, "retry handover flushed twice (first + held), got " + retry_flushes.to_string())
   debug_assert(w7b_file_exists(ws_b3 + "/f4.md"), "retry handover placed all files whole")
   debug_assert(said(one(a3, "SELECT station AS v FROM handed_over WHERE session=?1")) == "\"B\"", "handed to B on retry")
   Ok(())

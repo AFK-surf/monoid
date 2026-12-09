@@ -75,6 +75,25 @@ test "b6e3 asks: link.parse cross-brand URL & ?message= matrix, relayed_picture/
   // Wire `link.parse` RPC round-trip
   let wire_lp = ak_ok(core, 91, "link.parse", "{\"url\":\"https://app.still.fail/o/ws1/st1/chat%3Ac-1?message=11\"}")
   b6e3_am_must(b6e3_am_str(wire_lp, "session") == "chat:c-1" && b6e3_am_int(wire_lp, "message") == 11, "wire link.parse")
+  // `call_workspace` extracts workspace from `link.parse` URLs for multi-account slot routing (P0-2)
+  b6e3_am_must(
+    core.call_workspace("link.parse", base_codec::json_obj([("url", base_codec::json_str("https://app.still.fail/w/ws-company/s/st2/chats/9"))])) == Some("ws-company"),
+    "call_workspace(link.parse) must route to URL workspace",
+  )
+  b6e3_am_must(
+    core.call_workspace("link.parse", base_codec::json_obj([("url", base_codec::json_str("https://app.still.fail/invite#tok123"))])).is_none(),
+    "call_workspace(link.parse) for /invite returns None",
+  )
+  // Signed-out / invalidated `link.parse` still parses `/invite#<token>` and deep links purely by URL syntax (P0-2)
+  let signed_out = ak_core(AkHost::new())
+  signed_out.set_cloud_origin("https://app.still.fail")
+  signed_out.membership.mark_session_invalidated()
+  let inv_lp = ak_ok(signed_out, 92, "link.parse", "{\"url\":\"https://app.still.fail/invite#tok-abc\"}")
+  b6e3_am_must(b6e3_am_str(inv_lp, "opens") == "invite" && b6e3_am_str(inv_lp, "token") == "tok-abc", "signed-out link.parse invite")
+  let deep_lp = ak_ok(signed_out, 93, "link.parse", "{\"url\":\"https://app.still.fail/w/ws9/s/st9/chats/42\"}")
+  b6e3_am_must(b6e3_am_str(deep_lp, "opens") == "chat" && b6e3_am_str(deep_lp, "workspace") == "ws9" && b6e3_am_str(deep_lp, "chat") == "42", "signed-out link.parse deep link")
+  // Board composer key extracts workspace cleanly for multi-account routing (P0-1)
+  b6e3_am_must(composer_key_workspace("new:ws-company:board:card-1") == Some("ws-company"), "composer_key_workspace strips :board:")
 
   // relayed_picture & picture_relay (asks.test.ts test 5)
   let slack_pic = "https://avatars.slack-edge.com/2026-09-27/1_ab_72.jpg"

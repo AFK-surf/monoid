@@ -67,6 +67,10 @@ fn Mesh::dial_main_raced_k(
   )
 }
 
+/// How long a relay that timed out before connecting is passed over, unless a new network comes first (`mesh.ts`
+/// `DEAD_RELAY_MS`).
+pub let dead_relay_ms : Int = 240000
+
 // A relay that timed out before connecting may work again after four minutes or on a new network.
 fn Mesh::live_relays(self : Mesh, candidates : Array[String], other_way : Bool) -> Array[String] {
   let now = self.now_ms()
@@ -136,7 +140,7 @@ fn Mesh::dial_pinned_k(
                 Some(false) => {
                   let failures = self.relay_timeouts.get(key).unwrap_or(0) + 1
                   if failures >= 2 || !self.on_a_relay(endpoint) {
-                    self.dead_relays.set(key, self.now_ms() + 240000L)
+                    self.dead_relays.set(key, self.now_ms() + dead_relay_ms.to_int64())
                     self.relay_timeouts.remove(key)
                   } else { self.relay_timeouts.set(key, failures) }
                 }

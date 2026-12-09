@@ -106,7 +106,46 @@ fn format_search_groups(raw : String, station_id : String = "") -> String {
   sb.to_string()
 }
 
+pub struct PlaceCheckJob {
+  pub token : Int64
+  pub path : String
+  pub data : String
+  pub home : String
+  pub is_mac : Bool
+  pub mounts : Array[String]
+  pub drive_state : Option[host_connects::DriveHttpState]
+  pub flight : host_connects::PlaceFlight
+  pub place_done : Mutex[Array[(Int64, String, String)]]
+  pub box : host_runtime::Mailbox[Request]
+}
+
+fn PlaceCheckJob::deliver(self : PlaceCheckJob, reason : String, msg : String) -> Unit {
+  let q = self.place_done.lock()
+  q.push((self.token, reason, msg))
+  self.place_done.unlock()
+  let _ = self.box.try_send(Request::PlaceDrain)
+  wake()
+}
+
+fn PlaceCheckJob::run(self : PlaceCheckJob, w : World, stop : host_runtime::CancelToken) -> Unit {
+  let places = match self.drive_state {
+    Some(d) => d.places_for(w, stop, self.data, self.home)
+    None => {
+      let ms = if self.mounts.length() > 0 { self.mounts } else { host_connects::platform_mounts_soon(w, stop) }
+      host_connects::Places::new(self.is_mac, self.home, own=self.data, mounts=ms, flight=Some(self.flight))
+    }
+  }
+  let (reason, msg) = match places.directory(self.path, host_connects::PlaceAsker::agent(self_read=true)) {
+    Ok(_) => ("", "")
+    Err(r) => (r.reason, r.message)
+  }
+  self.deliver(reason, msg)
+}
+
 enum Job {
+  PlaceCheck(PlaceCheckJob)
+  DiskLow(DiskLowJob)
+  PostFiles(PostFilesJob)
   PeerRead(PeerRead)
   PeerConnectCall(PeerConnectCall)
   PeerConnectForward(PeerConnectForward)
@@ -209,6 +248,7 @@ enum Job {
   PrepareCardPosts(CardPostsPrepJob)
   CarrySubagents(CarrySubagentsJob)
   DeleteSessionFiles(DeleteSessionFilesJob)
+  StateWriteRetry(StateWriteRetryJob)
 }
 
 // A member's drive request (members.pion `drive_route`), answered with the headers the drive gives.
@@ -319,6 +359,7 @@ struct ConnectPostJob {
   // The mesh, for a post in a thread of a connect another station runs (remote_connects.pion).
   plane : Option[host_mesh::PlaneInbox]
   stands : Option[Mutex[Map[String, String]]]
+  drive_state : Option[host_connects::DriveHttpState]
   data : String
   box : host_runtime::Mailbox[Request]
   comma_bridge : host_connects::CommaBridge
@@ -337,7 +378,7 @@ struct ConnectPostJob {
   reply_ts_opt : Option[String]
   explicit_reply_to : Option[String]
   edit_ts_opt : Option[String]
-  opening_fold : Option[PendingOpening]
+  can_fold_opening : Bool
   existing_tid : Int64
   to : String
   text : String
@@ -347,6 +388,7 @@ struct ConnectPostJob {
   kind : String
   state : String
   why : String
+  about : Option[String]
   turn_id : String
   identity : String
   is_progress : Bool
@@ -380,6 +422,7 @@ struct EmptyWorkspaceJob {
   rooms : RoomUses
   inflight : AtomicInt
   finished : AtomicInt
+  on_done : Option[host_runtime::BoundedChan[String]]
 }
 
 struct WaitPool {
@@ -388,6 +431,7 @@ struct WaitPool {
   stopped : AtomicInt
   empty_inflight : AtomicInt
   empty_finished : AtomicInt
+  on_empty_done : Option[host_runtime::BoundedChan[String]]
   stop_tok : host_runtime::CancelToken
   threads : Int
   most : Int
@@ -398,7 +442,7 @@ struct WaitPool {
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, assets~ : String = "") -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
+fn WaitPool::new(threads : Int, most : Int, assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),put_fwd:PeerPutForwardPool::new()} }
 
 fn WaitPool::take_empty_finished(self : WaitPool) -> Bool {
   if self.empty_finished.load() == 0 { return false }
@@ -411,7 +455,7 @@ fn WaitPool::try_submit_empty_workspace(self : WaitPool, stop : host_runtime::Ca
     let _ = self.empty_inflight.fetch_add(-1)
     return false
   }
-  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished }
+  let job = EmptyWorkspaceJob::{ stop: stop, data: data, key: key, room: room, raw_room: raw_room, box: box, rooms: rooms, inflight: self.empty_inflight, finished: self.empty_finished, on_done: self.on_empty_done }
   if !self.submit(Job::EmptyWorkspace(job)) {
     let _ = self.empty_inflight.fetch_add(-1)
     return false
@@ -467,7 +511,10 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(Password(job)) => job.run(w)
           Some(PasswordAsked(job)) => job.run(w)
           Some(SettingsAsked(job)) => job.run()
-          Some(LetterFiles(job)) => job.run()
+          Some(PlaceCheck(job)) => job.run(w, stop_tok)
+          Some(DiskLow(job)) => job.run()
+          Some(PostFiles(job)) => job.run(w, stop_tok)
+          Some(LetterFiles(job)) => job.run(w, stop_tok)
           Some(ChatCreateFiles(job)) => job.run()
           Some(SyncAgentSkills(job)) => job.run(w)
           Some(BoardAsked(job)) => job.run()
@@ -540,6 +587,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
             let _ = j.inflight.fetch_add(-1)
             j.finished.store(1)
             release_room(j.box, j.rooms, j.key)
+            if let Some(ch) = j.on_done { let _ = ch.try_send(j.key) }
           }
           Some(JobLogRead(log_path, lines, rid, done)) => {
             let res = read_job_log_tail_ro(log_path, lines)
@@ -559,6 +607,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(PrepareCardPosts(job)) => job.run()
           Some(CarrySubagents(job)) => job.run()
           Some(DeleteSessionFiles(job)) => job.run()
+          Some(StateWriteRetry(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }
@@ -612,6 +661,9 @@ fn refuse_wait_job(job : Job) -> Unit {
     Password(j) => j.refuse("station stopping")
     PasswordAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     SettingsAsked(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    PlaceCheck(j) => j.deliver("error", "station stopping")
+    DiskLow(j) => j.deliver(Err("station stopping"))
+    PostFiles(j) => answer(j.rid, Err("the station is stopping; try again shortly"), j.done)
     LetterFiles(j) => answer(j.rid, Err("station stopping"), j.done)
     ChatCreateFiles(j) => answer(j.rid, Err("station stopping"), j.done)
     SyncAgentSkills(j) => j.syncer.cancel_inflight()
@@ -708,6 +760,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     }
     CarrySubagents(j) => j.refuse()
     DeleteSessionFiles(j) => j.refuse()
+    StateWriteRetry(j) => answer(j.rid, Err("station stopping"), j.done)
   }
 }
 
@@ -732,13 +785,8 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   if self.name == "relays" { return relays_tool(w,self,home,params) }
   if self.name == "station_rescue" { return rescue_tool(w,self,home,params) }
   if self.name == "skill_read" {
-    // (an external user's chat reads no skill, here or on another station: plugin_external.pion)
     let external = match sql_db::Db::attach(self.data + "/stillfail.db") {
-      Ok(db) => {
-        let x = is_external_plugin_session(db, self.session)
-        db.close()
-        x
-      }
+      Ok(db) => { let x = is_external_plugin_session(db, self.session); db.close(); x }
       Err(_) => true
     }
     if external { return Err(PLUGIN_EXTERNAL_REFUSAL) }
@@ -746,30 +794,16 @@ fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
     let ws = self.workspace.unwrap_or(home.unwrap_or(""))
     let stations = collect_workspace_stations(self.plane, ws, cloud)
     return skill_read_with(
-      stations,
-      raw_station,
-      params,
+      stations, raw_station, params,
       fn() -> Result[String, String] { local_skill(w, self.data, self.assets, home, self.workspace, params) },
       fn(peer : String, p_args : base_codec::Json) -> Result[base_codec::Json, String] {
         let p = match self.plane { Some(value) => value; None => return Err("station directory unavailable") }
-        let fields : Array[(String, base_codec::Json)] = [
-          ("method", base_codec::json_str("skill.read")),
-          ("name", prop(p_args, "name")),
-          ("session", base_codec::json_str(self.session)),
-        ]
+        let fields : Array[(String, base_codec::Json)] = [("method", base_codec::json_str("skill.read")), ("name", prop(p_args, "name")), ("session", base_codec::json_str(self.session))]
         match base_codec::json_get(p_args, "file") { Some(v) => fields.push(("file", v)); None => () }
-        let answer = p.ask_cancel(self.stop, self.workspace, peer, base_codec::json_obj(fields), None)?
-        Ok(answer.json())
+        Ok(p.ask_cancel(self.stop, self.workspace, peer, base_codec::json_obj(fields), None)?.json())
       },
     )
   }
-  let station = if raw_station == "" {
-    ""
-  } else {
-    match workspace_station(self.plane,self.workspace,raw_station) {
-      Ok(s) => s
-      Err(_) => raw_station
-    }
-  }
+  let station = if raw_station == "" { "" } else { match workspace_station(self.plane,self.workspace,raw_station) { Ok(s) => s; Err(_) => raw_station } }
   match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
 }

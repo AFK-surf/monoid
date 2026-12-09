@@ -70,6 +70,21 @@ let perf_ins : collections::OrderedMap[String, (Int, Int, Double)] = collections
 // origin: core.mbt:396:1:36:55
 let perf_outs : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
+/// Cumulative monotonic ms spent parsing inbound core wire JSON on the UI thread (all states).
+let decode_total_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+/// Cumulative monotonic ms spent parsing inbound core wire JSON while the app is foreground/visible.
+let decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
+/// Foreground predicate for `decode_fg_ms` (default: always true until host wires visibility).
+let decode_fg_check : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
+
+/// Optional clock override for deterministic unit tests of `parse_wire_json`.
+let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
+
+/// Single-parse outlier cap (ms): a single JSON parse exceeding 60 s reflects OS sleep / clock jump.
+let decode_single_outlier_ms : Double = 60000.0
+
 // origin: core.mbt:519:1:42:42
 let ahead_void : Array[(String, Bool)] = []
 

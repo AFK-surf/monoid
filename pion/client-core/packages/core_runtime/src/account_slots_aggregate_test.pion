@@ -116,8 +116,14 @@ test "multi-account B8b: the places are every account's, each read of its owner;
   sl_must(physical_equal(sess.core.core_of_workspace(SL_WS), sess.core), "the shared one its first account's")
   sl_must(physical_equal(sess.core.waited(), cs.core.waited()), "one count for the device")
   // a call naming another slot's download or notice by its id goes to that slot; an unknown id to the primary
-  sl_must(physical_equal(route_call(sess, "download.cancel", base_codec::json_obj([("id", base_codec::json_str("dl-none"))])), sess), "an id none holds: the primary")
-  sl_must(physical_equal(route_call(sess, "notify.set", base_codec::json_obj([("on", base_codec::json_bool(true))])), sess), "the device's notifications by the primary, told to the others")
+  let routed_to = fn(name : String, params : base_codec::Json) -> RuntimeSession {
+    match route_call(sess, name, params) {
+      SlotRoute::To(s) => s
+      _ => panic(name + " expected SlotRoute::To")
+    }
+  }
+  sl_must(physical_equal(routed_to("download.cancel", base_codec::json_obj([("id", base_codec::json_str("dl-none"))])), sess), "an id none holds: the primary")
+  sl_must(physical_equal(routed_to("notify.set", base_codec::json_obj([("on", base_codec::json_bool(true))])), sess), "the device's notifications by the primary, told to the others")
 }
 
 test "multi-account B8b: a shadow's frames never reach the app and a slot that is the primary holds none" {

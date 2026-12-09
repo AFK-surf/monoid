@@ -25,6 +25,7 @@ export function installChoose(inner: Inner): Choose {
     data: inner.data,
     now: () => inner.host.nowMs(),
     agent: (station, key) => inner.views.agent(station, key),
+    overviewUnreadable: (station) => inner.views.overviewUnreadable(station),
     who: (scope) => whoIn(inner, scope),
     othersFound: (scope, id) => inner.presets?.othersFound(scope, id),
     starsChanged: (scope) => carryAll(inner, scope, "stars"),

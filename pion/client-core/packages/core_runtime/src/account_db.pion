@@ -301,8 +301,9 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
     }
   }
   let recent = objects.get("chat_recent").unwrap_or("")
+  let marks_sql = objects.get("chat_marks").unwrap_or("")
   if recent.contains("WHERE archived = 0") && objects.get("chat_client").is_some() &&
-  objects.get("chat_marks").is_some() && !objects.get("chat_marked").is_some() {
+  marks_sql.contains("coalesce(led, 0) = 0") && !objects.get("chat_marked").is_some() {
     return Ok((acct.db, false))
   }
   // Ensure derived `chat` columns (`hidden`, `led`, `watched`) and covering `chat_recent` index exist.
@@ -333,10 +334,13 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       if recent.length() > 0 && !recent.contains("WHERE archived = 0") {
         let _ = acct.db.exec("DROP INDEX chat_recent")
       }
+      if marks_sql.length() > 0 && !marks_sql.contains("coalesce(led, 0) = 0") {
+        let _ = acct.db.exec("DROP INDEX chat_marks")
+      }
       let _ = acct.db.exec(
         "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
         "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;\n" +
-        "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
+        "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
         "DROP INDEX IF EXISTS chat_marked;"
       )
     }

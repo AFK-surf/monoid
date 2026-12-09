@@ -379,10 +379,18 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
   match kind {
     "station" => Plan::Unable("", [])
     "hermes" => Plan::Unable("station.updates.hermesExternal", [])
-    "claude" => how("/bin/sh", ["-c", "curl -fsSL https://claude.ai/install.sh | bash"])
-    "agy" => how("/bin/sh", ["-c", "curl -fsSL https://antigravity.google/cli | bash"])
+    "claude" => if os == "win32" {
+      how("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"])
+    } else {
+      how("/bin/sh", ["-c", "curl -fsSL https://claude.ai/install.sh | bash"])
+    }
+    "agy" => if os == "win32" {
+      how("powershell", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "irm https://antigravity.google/cli/install.ps1 | iex"])
+    } else {
+      how("/bin/sh", ["-c", "curl -fsSL https://antigravity.google/cli | bash"])
+    }
     "kiro" => if os == "win32" { Plan::Unable("station.updates.kiroUnsupported", []) } else { how("/bin/sh", ["-c", "curl -fsSL https://cli.kiro.dev/install | bash"]) }
-    "devin" => devin_install()
+    "devin" => devin_install_for_os(os)
     "dsh" | "grok" => npm_install_for_os(path, node, ["install", "-g", kind_package(kind) + "@latest"], kind_name(kind), os)
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)
     _ => {

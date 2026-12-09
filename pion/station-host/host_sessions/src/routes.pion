@@ -72,13 +72,17 @@ pub enum Request {
   CardPostsPrepared(Int64, Result[Unit, String])
   SubagentsCarried(SubagentsCarried)
   DeleteSessionDone(Int64, String, host_http::Reply)
-  PostProgress(String, Bool)
+  PostProgress(String, String, Bool)
+  StateWriteDone(String, String, String, Int64, Bool, Bool, Int64, Int64, Option[(host_http::Pending, host_http::Reply)])
   PublishOverview
   CatalogRepriced(String)
   CatalogNewModels(String)
   DeleteConnectFinish(host_http::Pending)
   JobUpkeepDone
   RemoteJobsEndsDone(Int64, Result[String, String])
+  PlaceDrain
+  PostFiled(PostFiled)
+  RunnerReady(String, String, Option[String])
   // Real actor-side rig downgrade stop: (due_workspaces_csv, home_ws, rig_only, persons_by_ws_json, reply)
   RigDowngrade(String, String, Bool, String, Channel[Result[Unit, String]])
   RuntimeId(String,String,String)

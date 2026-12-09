@@ -96,6 +96,7 @@ fn ArchiveSlot::cancel(self : ArchiveSlot) -> Unit {
 
 fn ClientCore::archive_forget(self : ClientCore, st : String) -> Unit {
   self.rows_memo.archive_search.remove(st)
+  self.rows_memo.archive_filters.remove(st)
   match self.archives.get(st) {
     Some(slot) => {
       self.archives.remove(st)
@@ -324,24 +325,30 @@ fn ClientCore::archive_answer(self : ClientCore, r : ArchiveRead, cursor : Strin
   let result = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) { archive_page_put(b, r.station, page, self.choose_now()) })
   let changed = match result {
     sql::SqlResult::Err(e) => { self.archive_retry(r, cursor, attempt, e.to_string()); return }
-    sql::SqlResult::Ok((ord, by, changed)) => {
+    sql::SqlResult::Ok(put) => {
       if page.clear { self.archives_unconfirmed.remove(r.station) }
-      r.ord = ord
+      r.ord = put.last
       r.upper = end
       for row in rows {
         let id = j_str(row, "id")
         if id != "" { r.seen.set(id, true) }
       }
-      if by != 0 {
+      if put.count_by != 0 {
         match self.rows_memo.archive_counts.get(r.station) {
-          Some(n) => self.rows_memo.archive_counts.set(r.station, n + by)
+          Some(n) => self.rows_memo.archive_counts.set(r.station, n + put.count_by)
           None => ()
         }
       }
-      if changed || page.clear {
+      if put.changed || page.clear {
         self.rows_memo.archive_search.remove(r.station)
       }
-      changed
+      if put.projects_changed || page.clear {
+        self.rows_memo.archive_filters.invalidate_projects(r.station)
+      }
+      if put.tags_changed || page.clear {
+        self.rows_memo.archive_filters.invalidate_tags(r.station)
+      }
+      put.changed
     }
   }
   if next.is_none() || floor.is_some() {

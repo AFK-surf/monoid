@@ -144,6 +144,7 @@ fn ClientCore::forget_drawn_chats_pages(self : ClientCore, st : String, ids : Ar
   self.rows_memo.archive_search.remove(st)
   let prefix = st + "\u{1}"
   if ids.length() == 0 {
+    self.rows_memo.archive_filters.remove(st)
     return self.forget_drawn_named_pages(prefix)
   }
   let touched : Map[String, Bool] = Map::new()

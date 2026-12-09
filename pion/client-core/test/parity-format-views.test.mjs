@@ -153,7 +153,7 @@ fn make_mem_db(
         }
         return shell::AskResult::Ok(base_codec::json_arr(rows))
       }
-      if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
+      if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)" {
         for i in 0..<chats.length() {
           if chats[i].0 == p0 {
             rows.push(base_codec::json_arr([
@@ -163,6 +163,12 @@ fn make_mem_db(
               base_codec::json_int(chats[i].4),
             ]))
           }
+        }
+        return shell::AskResult::Ok(base_codec::json_arr(rows))
+      }
+      if stmt == store::sql_outbox_all() {
+        for i in 0..<outboxes.length() {
+          rows.push(base_codec::json_arr([base_codec::json_str(outboxes[i].0), base_codec::json_int(outboxes[i].1), base_codec::json_str(outboxes[i].2)]))
         }
         return shell::AskResult::Ok(base_codec::json_arr(rows))
       }
@@ -298,7 +304,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
       sql::SqlResult::Ok(_) => ()
       sql::SqlResult::Err(e) => return base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str(e.message))]))
     }
-    match db.exec("CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1); DROP INDEX IF EXISTS chat_marked;") {
+    match db.exec("CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1); DROP INDEX IF EXISTS chat_marked;") {
       sql::SqlResult::Ok(_) => ()
       sql::SqlResult::Err(e) => return base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str(e.message))]))
     }
@@ -1157,10 +1163,11 @@ test("Real SQLite 3,000-row EXPLAIN QUERY PLAN: marks_view hits chat_marks parti
       last_active INTEGER NOT NULL DEFAULT 0, pinned_at INTEGER,
       unread INTEGER, mine INTEGER NOT NULL DEFAULT 0, running INTEGER NOT NULL DEFAULT 0,
       tone TEXT, asks INTEGER NOT NULL DEFAULT 0, desk INTEGER NOT NULL DEFAULT 0,
+      led INTEGER NOT NULL DEFAULT 0,
       json TEXT NOT NULL,
       PRIMARY KEY (station, archived, id)
     );
-    CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1);
+    CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);
   `);
   const ins = db.prepare(
     "INSERT INTO chat (station, id, archived, ord, last_active, unread, mine, tone, asks, json) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)"
@@ -1177,7 +1184,7 @@ test("Real SQLite 3,000-row EXPLAIN QUERY PLAN: marks_view hits chat_marks parti
 
   const planRows = db
     .prepare(
-      "EXPLAIN QUERY PLAN SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND (tone IS NOT NULL OR asks = 1)"
+      "EXPLAIN QUERY PLAN SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"
     )
     .all("ws/st-1");
   const planText = planRows.map((r) => r.detail).join("\n");

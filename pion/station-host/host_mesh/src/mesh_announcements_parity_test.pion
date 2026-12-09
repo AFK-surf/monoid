@@ -586,3 +586,61 @@ test "parity(mesh-announcements): live MeshDir::apply_rosters async suspended di
   st.dir.db.close()
   mep_cleanup_md_db("hydr-live")
 }
+
+test "parity(mesh-announcements): cold-cache read-only short-circuit under SQLite write lock and batched take_announcements" {
+  let st = md_station(63, "d158")
+  let sid = workspace_scope(MD_ORIGIN, MD_WS)
+  let node = st.dir.id
+  let lock_path = station_sys::tmpdir() + "/mesh-ann-d158-" + station_sys::random_hex(6).unwrap_or("000000") + ".db"
+  let target = match sql_db::Db::create(lock_path, wait_ms=1) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(target.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let blocker = match sql_db::Db::attach(lock_path, wait_ms=1) { Ok(d) => d; Err(e) => panic(e.message) }
+
+  let rev1 = match sign_announcement(sid, node, 1L, md_descriptor(st.seed, sid, 1234L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let rev2 = match sign_announcement(sid, node, 2L, md_descriptor(st.seed, sid, 1235L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+  debug_assert(announcement_take(blocker, rev2, sid, [node], 0L) == Ok(true), "pre-seed rev2 in DB")
+
+  // 1) Cold cache (NO prior hydrate): under blocker BEGIN IMMEDIATE, read-only DB check must avoid SQLITE_BUSY and warm cache.
+  let cold = AnnouncementCache::new()
+  debug_assert(blocker.exec("BEGIN IMMEDIATE").is_ok(), "blocker BEGIN IMMEDIATE")
+  debug_assert(announcement_take_cached(cold, target, rev2, sid, [node], 0L) == Ok(false), "cold-cache rev2 short-circuits under write lock via read-only DB check")
+  debug_assert(cold.entries.contains(cache_key(sid, node)), "cold-cache read-only hit warms cache with DB rev2")
+  debug_assert(announcement_take_cached(cold, target, rev1, sid, [node], 0L) == Ok(false), "cold-cache rev1 hits warmed cache")
+  debug_assert(blocker.exec("ROLLBACK").is_ok(), "blocker ROLLBACK")
+
+  // 2) Batched MeshDir::take_announcements: 2 distinct peers + duplicate lower/higher rev in one batch + bad-sig atomic rejection.
+  let st2 = md_station(64, "d158-p2")
+  let p2 = st2.dir.id
+  let p2_r1 = match sign_announcement(sid, p2, 1L, md_descriptor(st2.seed, sid, 2234L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let p2_r2 = match sign_announcement(sid, p2, 2L, md_descriptor(st2.seed, sid, 2235L), st2.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let rev3 = match sign_announcement(sid, node, 3L, md_descriptor(st.seed, sid, 1236L), st.seed) { Ok(r) => r; Err(e) => panic(e) }
+  let ldir = MeshDir::{ ..st.dir, db: target, cache: AnnouncementCache::new(), said: [], scopes: Map::new(), by_ws: Map::new(), applied: Map::new(), known: [], jobs: Map::new(), asks: Map::new(), watchers: Map::new() }
+  ldir.last_rosters = md_rosters([node, p2])
+  debug_assert(ldir.apply_rosters().is_ok(), "apply_rosters")
+
+  // Atomic refusal: bad sig on second record leaves DB & cache untouched (node stays at rev2, p2 absent).
+  let bad = SignedRecord::{ body: p2_r1.body, signature: mpe_hex_rep("00") + mpe_hex_rep("00") }
+  debug_assert(ldir.take_announcements(sid, [rev3, bad]).is_err(), "bad signature rejects entire batch")
+  debug_assert(ldir.records(sid).length() == 1 && ldir.records(sid)[0].number("revision") == 2L, "rejected batch persisted nothing")
+
+  // Dedup + batch write: [p2_r1, rev3, p2_r2] persists node@3 and p2@2 cleanly.
+  debug_assert(ldir.take_announcements(sid, [p2_r1, rev3, p2_r2]).is_ok(), "batched take_announcements succeeds")
+  let db_rows = match announcements(target, sid, [node, p2]) { Ok(xs) => xs; Err(e) => panic(e) }
+  let db_revs : Map[String, Int64] = Map::new()
+  for r in db_rows { db_revs.set(r.node(), r.number("revision")) }
+  debug_assert(db_rows.length() == 2 && db_revs.get(node) == Some(3L) && db_revs.get(p2) == Some(2L), "DB has node@3 and p2@2")
+  let cache_rows = ldir.records(sid)
+  let cache_revs : Map[String, Int64] = Map::new()
+  for r in cache_rows { cache_revs.set(r.node(), r.number("revision")) }
+  debug_assert(cache_rows.length() == 2 && cache_revs.get(node) == Some(3L) && cache_revs.get(p2) == Some(2L), "cache has node@3 and p2@2")
+
+  blocker.close()
+  target.close()
+  let _ = station_sys::unlink(lock_path)
+  let _ = station_sys::unlink(lock_path + "-wal")
+  let _ = station_sys::unlink(lock_path + "-shm")
+  st2.dir.db.close()
+  st.dir.db.close()
+  mep_cleanup_md_db("d158-p2")
+  mep_cleanup_md_db("d158")
+}

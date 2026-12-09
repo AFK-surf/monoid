@@ -96,6 +96,28 @@ fn search_personal_enabled_from(cfg_text : Option[String]) -> Bool {
   }
 }
 
+fn run_mdfind(w : World, query : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
+  if query == "" || dirs.length() == 0 || lim <= 0 || host_runtime::cancelled(tok) { return [] }
+  let argv : Array[String] = ["mdfind", "-0"]
+  for d in dirs {
+    argv.push("-onlyin")
+    argv.push(d)
+  }
+  argv.push(query)
+  match command(w, tok, argv, FILE_SEARCH_MS.to_int()) {
+    Ok(out) => {
+      let paths : Array[String] = []
+      for p in out.split("\x00") {
+        if p == "" { continue }
+        paths.push(p)
+        if paths.length() >= lim { break }
+      }
+      paths
+    }
+    Err(_) => []
+  }
+}
+
 fn search_files_group_with(
   data : String,
   home_env : Option[String],
@@ -107,6 +129,10 @@ fn search_files_group_with(
   deadline : Int64,
   state : FileSearchState = GLOBAL_FILE_SEARCH,
   now : () -> Int64 = fn() -> Int64 { host_shim::now_ms() },
+  typist : Option[String] = None,
+  again : Bool = false,
+  spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = None,
+  helper : Option[FileSearchHelper] = None,
 ) -> Result[Option[base_codec::Json], String] {
   let scopes = viewer.scopes.to_array()
   let pinned = drive_roots_for_viewer_from(cfg_text, viewer)
@@ -118,12 +144,16 @@ fn search_files_group_with(
   let now_ms = now()
   let rem = deadline - now_ms
   let walk_ms = if rem < FILE_SEARCH_MS { rem } else { FILE_SEARCH_MS }
+  let eff_typist = match typist {
+    Some(t) if t != "" => Some(t)
+    _ => None
+  }
   let asker = FileSearchAsker::{
     workspace: viewer.workspace,
     home: viewer.home,
     scopes: scopes,
-    typist: None,
-    again: false,
+    typist: eff_typist,
+    again: again,
   }
   Ok(file_search_query(
     state,
@@ -136,13 +166,46 @@ fn search_files_group_with(
     limit,
     stop,
     now,
+    spotlight=spotlight,
+    helper=helper,
     walk_ms=walk_ms,
   ))
 }
 
-fn search_files_group(w : World, data : String, viewer : UpkeepViewer, words : Array[String], limit : Int, stop : host_runtime::CancelToken, deadline : Int64) -> Result[Option[base_codec::Json], String] {
+fn search_files_group(
+  w : World,
+  data : String,
+  viewer : UpkeepViewer,
+  words : Array[String],
+  limit : Int,
+  stop : host_runtime::CancelToken,
+  deadline : Int64,
+  typist : Option[String] = None,
+  again : Bool = false,
+  file_helper : Option[FileSearchHelper] = None,
+) -> Result[Option[base_codec::Json], String] {
   let cfg_text = match fs_read(w, data + "/config.json") { Ok(t) => Some(t); Err(_) => None }
-  search_files_group_with(data, env_get(w, "HOME"), cfg_text, viewer, words, limit, stop, deadline)
+  let spotlight : Option[(String, Array[String], Int, host_runtime::CancelToken) -> Array[String]] = if station_sys::os_name() == "darwin" {
+    Some(fn(q : String, dirs : Array[String], lim : Int, tok : host_runtime::CancelToken) -> Array[String] {
+      run_mdfind(w, q, dirs, lim, tok)
+    })
+  } else {
+    None
+  }
+  search_files_group_with(
+    data,
+    env_get(w, "HOME"),
+    cfg_text,
+    viewer,
+    words,
+    limit,
+    stop,
+    deadline,
+    typist=typist,
+    again=again,
+    spotlight=spotlight,
+    helper=file_helper,
+  )
 }
 
 fn is_protected_path(p : String, protect : Array[String]) -> Bool {
@@ -204,7 +267,21 @@ fn try_enqueue_search_index(db : sql_db::Db, scope_pending : Bool, list_pending 
 
 // Take bounded preparation steps for each dirty index so search_scope_meta
 // finishes promptly without monopolizing the actor.
-pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_runtime::CancelToken, viewer : UpkeepViewer, raw : String) -> Result[String, String] {
+pub fn run_local_search(
+  w : World,
+  db : sql_db::Db,
+  data : String,
+  stop : host_runtime::CancelToken,
+  viewer : UpkeepViewer,
+  raw : String,
+  file_helper : Option[FileSearchHelper] = None,
+) -> Result[String, String] {
+  let raw_json = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let req_typist = match station_common::json_str_field(raw_json, "typist") {
+    Some(s) if s != "" => Some(s)
+    _ => None
+  }
+  let req_again = base_codec::json_get(raw_json, "again") is Some(Bool(true))
   run_local_search_with(
     db,
     data,
@@ -213,7 +290,7 @@ pub fn run_local_search(w : World, db : sql_db::Db, data : String, stop : host_r
     raw,
     fn(p : String) -> Result[String, String] { fs_read(w, p) },
     fn(v : UpkeepViewer, words : Array[String], limit : Int, t : host_runtime::CancelToken, deadline : Int64) -> Result[Option[base_codec::Json], String] {
-      search_files_group(w, data, v, words, limit, t, deadline)
+      search_files_group(w, data, v, words, limit, t, deadline, typist=req_typist, again=req_again, file_helper=file_helper)
     },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
   )

@@ -344,6 +344,7 @@ test "comma-stats-age-fair: build finishes under concurrent old-writer bursts an
     let dir = age_test_tmp("comma-stats-fair")
     let path = dir + "/stats.db"
     let db = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+    let _ = db.exec("PRAGMA synchronous=OFF")
     let stats = match RevIndex::open(db, "stats_index") { Ok(v) => v; Err(e) => panic(e) }
     let tasks = match RevIndex::open(db, "task_index") { Ok(v) => v; Err(e) => panic(e) }
     let writer = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -394,9 +395,11 @@ test "comma-stats-age-fair: build finishes under concurrent old-writer bursts an
   let dir2 = age_test_tmp("comma-stats-burst")
   let path2 = dir2 + "/stats.db"
   let db2 = match sql_db::Db::create(path2, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db2.exec("PRAGMA synchronous=OFF")
   let stats2 = match RevIndex::open(db2, "stats_index") { Ok(v) => v; Err(e) => panic(e) }
   let tasks2 = match RevIndex::open(db2, "task_index") { Ok(v) => v; Err(e) => panic(e) }
   let writer2 = match sql_db::Db::attach(path2, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer2.exec("PRAGMA synchronous=OFF")
   age_tx(writer2, fn(t : sql_db::Db) -> Unit {
     for i in 0..<1024 {
       let _ = t.run("INSERT INTO stats_index (key, source, kind, rev, json) VALUES (?1, 'stillfail', 'usage', ?2, ?3)", [base_codec::json_str("old-" + i.to_string()), base_codec::json_int(i + 1), base_codec::json_str("{\"day\":\"1900-01-01\",\"marker\":\"old-" + i.to_string() + "\"}")])
@@ -466,7 +469,9 @@ test "comma-stats-age-fair: VACUUM, rowid renumbering, second schema change, and
   let dir = age_test_tmp("comma-stats-rebuild")
   let path = dir + "/stats.db"
   let db = match sql_db::Db::create(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous=OFF")
   let writer = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = writer.exec("PRAGMA synchronous=OFF")
   age_test_schema(db)
   age_tx(writer, fn(t : sql_db::Db) -> Unit {
     for i in 1..<257 {

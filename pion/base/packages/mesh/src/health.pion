@@ -329,11 +329,10 @@ fn Mesh::race_k(
       Won::Neither =>
       match self.links.get(place.map_key()) {
         Some(cur) =>
+        // (neither answered: the place let go of whole, its other ways with it, as `mesh.ts` `#dropIf` drops the
+        // link: a way left behind with no link to steer it is pinged no more, and keeps a dial from trying its kind)
         if cur.uid == opening.uid {
-          old.close()
-          self.links.remove(place.map_key())
-          self.changed()
-          self.tell_health(place)
+          self.let_go(place, "closed")
         }
         None => ()
       }

@@ -665,11 +665,25 @@ pub fn sent_quote_ids_take(key : String) -> Array[String] {
 ///|
 /// Whether a `chat.send` error `code` means the core refused the call before putting the message in
 /// the chat's outbox, so the composer must restore the taken draft rather than discarding it.
-/// `"cancelled"` is intentionally excluded because `Core.close()` interrupts in-flight sends after
-/// they are already persisted in the outbox.
+/// Post-outbox interruptions emit `"outbox_kept"`, so `"cancelled"` strictly means the call was
+/// cancelled before outbox persistence (for example during account/owner verification).
 pub fn send_refused_code(code : String) -> Bool {
   match code {
-    "invalid_params" | "core_restarted" | "closed" | "auth_stale" | "storage_failed" | "sql_error" | "bad_message" => true
+    "invalid_params"
+    | "bad_params"
+    | "core_restarted"
+    | "closed"
+    | "auth_stale"
+    | "unauthenticated"
+    | "access_revoked"
+    | "auth_confirm_pending"
+    | "storage"
+    | "storage_failed"
+    | "sql_error"
+    | "host"
+    | "gone"
+    | "bad_message"
+    | "cancelled" => true
     _ => false
   }
 }

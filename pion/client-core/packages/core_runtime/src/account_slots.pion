@@ -47,6 +47,16 @@ struct WaitingSub {
   mut refused : Bool
 }
 
+/// A call whose target workspace or account slot is still opening (`SlotRoute::Wait`): dispatched as soon as its slot
+/// mounts or all accounts settle (`take_up_waiting`), or cancelled cleanly on `Cancel`.
+struct WaitingCall {
+  id : Int64
+  name : String
+  params : base_codec::Json
+  raw : base_codec::Json
+  req : protocol::CoreRequest
+}
+
 /// The slots of the accounts signed in here and what the device holds once for them.
 struct SlotSet {
   /// The slot the app's calls reach first (`g_session[0]`).
@@ -68,6 +78,7 @@ struct SlotSet {
   told : Map[String, (String, base_codec::Json)]
   held : Map[Int64, HeldSub]
   waiting : Array[WaitingSub]
+  waiting_calls : Array[WaitingCall]
   /// The calls let go to another slot than the primary, by id, so a `cancel` reaches it (the last
   /// `CALLS_KEPT` alone).
   calls : Map[Int64, String]
@@ -102,6 +113,7 @@ fn SlotSet::new() -> SlotSet {
     leaving: [],
     held: Map::new(),
     waiting: [],
+    waiting_calls: [],
     calls: Map::new(),
     call_order: [],
     owners_seen: Map::new(),
@@ -197,6 +209,19 @@ fn slots_settled(sess : RuntimeSession) -> Bool {
       Some(s) => if !s.core.membership.cloud_me_loaded { return false }
       // (one whose slot could not be mounted this run answers nothing: never waited for)
       None => if !dev.slots.failed.contains(a.sub) { return false }
+    }
+  }
+  true
+}
+
+/// Whether every signed-in account's local slot has finished its local mount attempt (opened or failed to mount):
+/// bounded by local disk alone, never waiting on network `/v1/me`. Used by imperative calls (`route_call_workspace`)
+/// so actions never stall offline while still waiting for deferred slots to open locally on cold start.
+fn slots_mounted(sess : RuntimeSession) -> Bool {
+  let dev = slot_dev(sess)
+  for a in dev.accounts {
+    if slot_of(dev, a.sub).is_none() && !dev.slots.failed.contains(a.sub) {
+      return false
     }
   }
   true
@@ -750,7 +775,7 @@ fn promote_slot(old : RuntimeSession, next : RuntimeSession) -> Unit {
   }
   set.others.push(old)
   set.primary = Some(next)
-  g_session[0] = Some(next)
+  set_current_session(Some(next))
   // (what the device reads once: what changed in still.fail, the approving face to face endpoint; every account's
   // workspaces said by it)
   wire_workspaces_merge(next)
@@ -785,6 +810,7 @@ fn stop_other_slots(sess : RuntimeSession) -> Unit {
   }
   dev.slots.others.clear()
   dev.slots.waiting.clear()
+  dev.slots.waiting_calls.clear()
   dev.slots.held.clear()
   dev.core.set_slot_peers(None)
 }

@@ -231,7 +231,7 @@ pub fn start_comma_runtime(dir : String, cloud_origin : String, options : CommaO
 
 /// Tell the runtime the app's session changed. Call on the core thread.
 pub fn refresh_comma_runtime() -> Unit {
-  match g_session[0] {
+  match current_session() {
     Some(sess) => match sess.comma {
       Some(comma) => {
         if !comma.initializing && (!comma.identifying || comma.reading_me) {

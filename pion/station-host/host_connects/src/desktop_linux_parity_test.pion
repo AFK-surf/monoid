@@ -174,4 +174,50 @@ test "parity(x11-h264): H.264 avcC config description, keyframe request packet, 
   // 9-byte header + 4-byte BE NAL length + 3-byte IDR payload (SPS/PPS stripped from sample).
   let nal_len = ((sample[9].to_int() & 0xFF) << 24) | ((sample[10].to_int() & 0xFF) << 16) | ((sample[11].to_int() & 0xFF) << 8) | (sample[12].to_int() & 0xFF)
   debug_assert(sample[0].to_int() == 1 && nal_len == 3 && 9 + 4 + nal_len == sample.length(), "length-prefixed NAL boundary exact")
+
+  // 5. LinuxFlvParser parses split FLV tags, extracts avcC sequence header, and distinguishes IDR vs P-frame.
+  let mk_flv_tag = fn(payload : Bytes) -> Bytes {
+    let n = payload.length()
+    let hdr = Bytes::new(11)
+    hdr[0] = (9).to_byte()
+    hdr[1] = ((n >> 16) & 255).to_byte()
+    hdr[2] = ((n >> 8) & 255).to_byte()
+    hdr[3] = (n & 255).to_byte()
+    let prev = Bytes::new(4)
+    let tot = 11 + n
+    prev[0] = ((tot >> 24) & 255).to_byte()
+    prev[1] = ((tot >> 16) & 255).to_byte()
+    prev[2] = ((tot >> 8) & 255).to_byte()
+    prev[3] = (tot & 255).to_byte()
+    linux_x11_concat(hdr, linux_x11_concat(payload, prev))
+  }
+  let flv_hdr = Bytes::new(13)
+  flv_hdr[0] = (70).to_byte(); flv_hdr[1] = (76).to_byte(); flv_hdr[2] = (86).to_byte()
+  flv_hdr[3] = (1).to_byte(); flv_hdr[4] = (1).to_byte(); flv_hdr[8] = (9).to_byte()
+  let avcc_tag = Bytes::new(5 + desc.length())
+  avcc_tag[0] = (0x17).to_byte()
+  for i in 0..<desc.length() { avcc_tag[5 + i] = desc[i] }
+  let idr_tag = Bytes::new(9)
+  idr_tag[0] = (0x17).to_byte(); idr_tag[1] = (1).to_byte(); idr_tag[8] = (0x65).to_byte()
+  let p_tag = Bytes::new(9)
+  p_tag[0] = (0x27).to_byte(); p_tag[1] = (1).to_byte(); p_tag[8] = (0x41).to_byte()
+  let stream = linux_x11_concat(flv_hdr, linux_x11_concat(mk_flv_tag(avcc_tag), linux_x11_concat(mk_flv_tag(idr_tag), mk_flv_tag(p_tag))))
+  let flv = LinuxFlvParser::new()
+  let mut off = 0
+  let emitted : Array[(Bool, Bool)] = []
+  while off < stream.length() {
+    let end = if off + 5 < stream.length() { off + 5 } else { stream.length() }
+    debug_assert(flv.push(stream.slice(off, end)).is_ok(), "flv push")
+    while true {
+      match flv.take_frame() {
+        Ok(Some((is_key, _, d_opt))) => emitted.push((is_key, d_opt.is_some()))
+        Ok(None) => break
+        Err(e) => panic("flv parse failed: " + e)
+      }
+    }
+    off = end
+  }
+  debug_assert(emitted.length() == 2, "two complete FLV video frames emitted")
+  debug_assert(emitted[0].0 == true && emitted[0].1 == true, "first FLV frame is IDR with avcC")
+  debug_assert(emitted[1].0 == false && emitted[1].1 == true, "second FLV frame is delta P-frame")
 }

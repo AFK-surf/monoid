@@ -143,6 +143,7 @@ fn ClientCore::profiles_overview_hidden(self : ClientCore, topic : protocol::Top
       if ex is effect::Exit::Succeeded(_) {
         refresh.idle_profiles.remove(ws)
         self.profiles_overview.forget_scope(ws)
+        self.profiles_overview_rows_memo.remove(ws)
       }
       done(ex)
     })

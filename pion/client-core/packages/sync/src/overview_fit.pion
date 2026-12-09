@@ -230,14 +230,22 @@ fn project_borrow_profile(p : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(out)
 }
 
+/// Shared sentinel for non-sharing stations (`choose.ts` `NOT_SHARING_BORROW_OVERVIEW`).
+let NOT_SHARING_BORROW_OVERVIEW : base_codec::Json = base_codec::json_obj([
+  ("sharing", base_codec::json_bool(false)),
+  ("profiles", base_codec::json_arr([])),
+])
+
 /// Project an overview to only the cross-station borrow/star fields (`{ sharing, profiles }`),
-/// stripping volatile quota percentages (<100%), `checkedAt`, `pace`, `login`, etc.
+/// sorting profiles into `present_overview` order (`sort_raw_overview_profiles`) and stripping
+/// volatile quota percentages (<100%), `checkedAt`, `pace`, `login`, etc.
 pub fn project_borrow_overview(raw : base_codec::Json) -> base_codec::Json {
   match present::cj_get(raw, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
+      let sorted = present::sort_raw_overview_profiles(ps)
       let out : Array[base_codec::Json] = []
-      for i in 0..<ps.length() {
-        out.push(project_borrow_profile(ps[i]))
+      for i in 0..<sorted.length() {
+        out.push(project_borrow_profile(sorted[i]))
       }
       base_codec::json_obj([
         ("sharing", base_codec::json_bool(present::cj_true(raw, "sharing"))),
@@ -272,6 +280,12 @@ pub struct OverviewCache {
   agent : Map[String, Option[base_codec::Json]]
   connects : Map[String, Option[base_codec::Json]]
   profiled_shown : Map[String, OverviewProfiledShown]
+  mut borrow_db_id : Int
+  mut borrow_st_gen : Int64
+  mut borrow_pp_gen : Int64
+  mut borrow_fit_gen : Int64
+  borrow_overviews : Map[String, base_codec::Json]
+  fit_readable : Map[String, Option[Bool]]
   pub mut overviews_read : Int
   pub mut overviews_decorated : Int
   pub mut profiled_parts_decorated : Int
@@ -295,6 +309,12 @@ pub fn OverviewCache::new() -> OverviewCache {
     agent: Map::new(),
     connects: Map::new(),
     profiled_shown: Map::new(),
+    borrow_db_id: -1,
+    borrow_st_gen: -1L,
+    borrow_pp_gen: -1L,
+    borrow_fit_gen: -1L,
+    borrow_overviews: Map::new(),
+    fit_readable: Map::new(),
     overviews_read: 0,
     overviews_decorated: 0,
     profiled_parts_decorated: 0,
@@ -316,6 +336,8 @@ pub fn OverviewCache::clear_transient(self : OverviewCache) -> Unit {
 pub fn OverviewCache::clear_entries(self : OverviewCache) -> Unit {
   self.clear_transient()
   self.profiled_shown.clear()
+  self.borrow_overviews.clear()
+  self.fit_readable.clear()
 }
 
 pub fn OverviewCache::reset_counters(self : OverviewCache) -> Unit {
@@ -335,6 +357,8 @@ pub fn OverviewCache::drop_station(self : OverviewCache, station : String) -> Un
   self.agent.remove(station)
   self.connects.remove(station)
   self.profiled_shown.remove(station)
+  self.borrow_overviews.remove(station)
+  self.fit_readable.remove(station)
 }
 
 pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Bool) -> Unit {
@@ -344,6 +368,8 @@ pub fn OverviewCache::drop_stations(self : OverviewCache, owns : (String) -> Boo
   for st in self.agent.keys() { if owns(st) { self.agent.remove(st) } }
   for st in self.connects.keys() { if owns(st) { self.connects.remove(st) } }
   for st in self.profiled_shown.keys() { if owns(st) { self.profiled_shown.remove(st) } }
+  for st in self.borrow_overviews.keys() { if owns(st) { self.borrow_overviews.remove(st) } }
+  for st in self.fit_readable.keys() { if owns(st) { self.fit_readable.remove(st) } }
 }
 
 fn ClientCore::sync_overview_cache(self : ClientCore) -> Unit {
@@ -374,8 +400,14 @@ pub fn ClientCore::with_overview_read_scope[T](self : ClientCore, f : () -> T) -
 pub fn ClientCore::invalidate_overview_cache(self : ClientCore, station : String) -> Unit {
   if station.length() == 0 {
     self.overview_cache.clear_entries()
+    self.clear_profile_rows_memos()
   } else {
     self.overview_cache.drop_station(station)
+    self.forget_profile_rows_workspace(choose_scope_of(station))
+    let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+    if ws.length() > 0 {
+      self.forget_profile_rows_workspace(ws)
+    }
   }
 }
 
@@ -407,16 +439,16 @@ pub fn ClientCore::overview_raw_cached(self : ClientCore, station : String) -> O
   parsed
 }
 
-/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
-/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
+/// Raw profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`, BEFORE optimistic
+/// `profile_models.edits` overlays are applied: projects in-memory from cached full overview when loaded,
 /// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
-pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
+fn ClientCore::overview_profiled_raw(self : ClientCore, station : String) -> Option[base_codec::Json] {
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return None
   }
   self.sync_overview_cache()
   let scoped = self.overview_cache.scope_depth > 0
-  let raw = match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
+  match (if scoped { self.overview_cache.profiled.get(station) } else { None }) {
     Some(cached) => cached
     None => {
       let computed = match (if scoped { self.overview_cache.full.get(station) } else { None }) {
@@ -433,10 +465,95 @@ pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Opt
       computed
     }
   }
-  match raw {
+}
+
+/// Profiled overview projection (`OVERVIEW_PROFILED_FIELDS`) for `station`:
+/// when the full overview is already cached in memory, projects in-memory without touching SQLite;
+/// otherwise reads `station_part_profiles.profiled` without reading or counting the full overview.
+pub fn ClientCore::overview_profiled(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  match self.overview_profiled_raw(station) {
     Some(v) => Some(self.overview_profiles_shown(station, v))
     None => None
   }
+}
+
+fn ClientCore::sync_borrow_cache(self : ClientCore) -> Unit {
+  let st_gen = self.db.table_generation("station")
+  let pp_gen = self.db.table_generation("station_part_profiles")
+  let fit_gen = self.db.table_generation("station_fit")
+  if self.overview_cache.borrow_db_id != self.db.id || self.overview_cache.borrow_st_gen != st_gen || self.overview_cache.borrow_pp_gen != pp_gen || self.overview_cache.borrow_fit_gen != fit_gen {
+    self.overview_cache.borrow_overviews.clear()
+    self.overview_cache.fit_readable.clear()
+    self.overview_cache.borrow_db_id = self.db.id
+    self.overview_cache.borrow_st_gen = st_gen
+    self.overview_cache.borrow_pp_gen = pp_gen
+    self.overview_cache.borrow_fit_gen = fit_gen
+  }
+}
+
+/// Cached `overview_readable(station)` across `pick` reopens & draft edits, invalidated by
+/// `(db.id, station/station_part_profiles/station_fit table_generation)` and explicit station drops.
+fn ClientCore::overview_readable_cached(self : ClientCore, station : String) -> Option[Bool] {
+  if !self.db.verified_tables.contains("station_fit") {
+    return None
+  }
+  self.sync_borrow_cache()
+  match self.overview_cache.fit_readable.get(station) {
+    Some(cached) => return cached
+    None => ()
+  }
+  let res = self.overview_readable(station)
+  if self.overview_cache.fit_readable.length() >= 512 {
+    self.overview_cache.fit_readable.clear()
+  }
+  self.overview_cache.fit_readable.set(station, res)
+  res
+}
+
+/// Cross-call cached borrow-relevant overview projection for `station` (`choose.ts` `#stationBorrowOverviewOf`):
+/// survives `with_overview_read_scope` exit so `pick` reopens & draft edits perform 0 SQLite reads while
+/// `station`/`station_part_profiles`/`station_fit` table generations stay unchanged. Short-circuits `!sharing`
+/// to `NOT_SHARING_BORROW_OVERVIEW`; for sharing stations, sorts & projects via `project_borrow_overview`
+/// (preserving `profile_name_of` fallback, `present_overview` profile order, and volatile `<100%` quota stripping
+/// for `choose_lent_models` cache isolation). While optimistic `profile_models.edits` are in flight, applies
+/// `overview_profiles_shown` before projecting and bypasses cache write so edits stay live without poisoning cache.
+pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -> base_codec::Json {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
+    return base_codec::Json::Null
+  }
+  self.sync_borrow_cache()
+  let has_edits = self.profile_models.edits.length() > 0
+  if !has_edits {
+    match self.overview_cache.borrow_overviews.get(station) {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
+  let computed = if self.overview_readable_cached(station) == Some(false) {
+    base_codec::Json::Null
+  } else {
+    match self.overview_profiled_raw(station) {
+      Some(raw) => {
+        let prof = if has_edits { self.overview_profiles_shown(station, raw) } else { raw }
+        if !present::cj_true(prof, "sharing") {
+          match present::cj_get(prof, "profiles") {
+            Some(base_codec::Json::Arr(_)) => NOT_SHARING_BORROW_OVERVIEW
+            _ => base_codec::Json::Null
+          }
+        } else {
+          project_borrow_overview(prof)
+        }
+      }
+      None => base_codec::Json::Null
+    }
+  }
+  if !has_edits {
+    if self.overview_cache.borrow_overviews.length() >= 512 {
+      self.overview_cache.borrow_overviews.clear()
+    }
+    self.overview_cache.borrow_overviews.set(station, computed)
+  }
+  computed
 }
 
 fn ClientCore::overview_profiled_or_null(self : ClientCore, station : String) -> base_codec::Json {

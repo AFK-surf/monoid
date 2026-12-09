@@ -206,7 +206,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     // (confirm_box: 24 in at its sides, 28 over its title, 8 between its title, its words and its foot)
     .padding(.Is((dialog_pad, confirm_top, dialog_pad, 0.0)), loc="src/controls/confirm_node.pion@ui")
     .gap(.Is(ui::Space::px(.S2)), loc="src/controls/confirm_node.pion@ui")
-    .radius(.Is(dialog_r), loc="src/controls/confirm_node.pion@ui")
+    .radius(.Is(look_corner(dialog_r)), loc="src/controls/confirm_node.pion@ui")
     |> ignore
     dialog_surface_decorate(d)
     .alpha(.By(fn() { look().alpha }), loc="src/controls/confirm_node.pion@ui")
@@ -304,7 +304,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     }, loc="src/controls/confirm_node.pion@ui")
     |> ignore
     // (another dialog over it: dimmed over all of itself, its corners its own)
-    d.box(fn(v) { v.over(.Is(true), loc="src/controls/confirm_node.pion@ui").radius(.Is(dialog_r), loc="src/controls/confirm_node.pion@ui").ground(.By(veil), loc="src/controls/confirm_node.pion@ui") |> ignore }, loc="src/controls/confirm_node.pion@ui") |> ignore
+    d.box(fn(v) { v.over(.Is(true), loc="src/controls/confirm_node.pion@ui").radius(.Is(look_corner(dialog_r)), loc="src/controls/confirm_node.pion@ui").ground(.By(veil), loc="src/controls/confirm_node.pion@ui") |> ignore }, loc="src/controls/confirm_node.pion@ui") |> ignore
   }, loc="src/controls/confirm_node.pion@ui")
   |> ignore
   collections::opt_unwrap(cancel_at.v)

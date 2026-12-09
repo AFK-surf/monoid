@@ -57,6 +57,8 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     rate_overlay_told.v = ro
     rate_overlay_feature.set(ro)
   }
+  // (Comma's look: sf's own signal, the same told twice nothing)
+  sf::set_comma_look(settings::feature_from(prefs, "commaLook"))
   let pl = settings::feature_from(prefs, "plugins")
   if pl != plugins_told.v {
     plugins_told.v = pl
@@ -242,7 +244,8 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
     _ => Option::None
   })
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by mbui
-  ui::set_glass_material(glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))))
+  // (Comma's look has no glass: its surfaces solid whatever is chosen)
+  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)
@@ -532,6 +535,14 @@ fn system_said(json : String) -> Unit {
       // whether the default network is cellular: kept so startup reports before attend are sent once a source exists
       // whether the default network is cellular: kept so startup reports before attend are sent once a source exists
       .Cellular(on) => cellular_pending.v = Some(on)
+      // outgoing file share failed asynchronously (Web navigator.share / Android ActivityNotFoundException)
+      hostapi::SystemSaid::ShareFailed(_, _) =>
+      toast_later(sf::t(if ui::platform() == 4 { "android-misc.drive.shareUseDownload" } else { "android-misc.drive.noApp" }))
+      // one or more files in a multi-select or folder drop were unreadable or exceeded the size cap
+      hostapi::SystemSaid::PickSkipped(_, names) =>
+      if !names.is_empty() {
+        toast_later(sf::t("android-misc.pick.skipped", args=[("names", names.join(", "))]))
+      }
       // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
       // (how far the bars reach in over the view: mbui keeps it, @ui.system_bars, bars.mbt)
       _ => ()
@@ -743,6 +754,23 @@ fn app_frame_reset() -> Unit {
 /// Whether the app is shown (what it last told the core: `client.focus`); before it told anything, shown.
 pub fn app_in_front() -> Bool {
   !attention.told || attention.visible
+}
+
+///|
+/// Whether any window of this process (primary or secondary) is currently visible (non-reactive).
+pub fn any_window_in_front() -> Bool {
+  if app_in_front() {
+    return true
+  }
+  let it = collections::ordered_map_iter_lazy(window_attention)
+  while true {
+    match (it.next)() {
+      Some((_, (visible, _, _))) if visible => return true
+      Some(_) => ()
+      None => return false
+    }
+  }
+  false
 }
 
 ///|

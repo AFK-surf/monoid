@@ -1887,7 +1887,7 @@ fn card_ground(card : view::View, picked : () -> Bool, lit : () -> Bool, lifted 
   }
   card
   .ground(.By(ground), loc="src/sfpages/board_node.pion@stillfail")
-  .radius(.Is(sf::card_corner), loc="src/sfpages/board_node.pion@stillfail")
+  .radius(.Is(sf::look_corner(sf::card_corner)), loc="src/sfpages/board_node.pion@stillfail")
   .padding(.Is((card_pad, card_pad, card_pad, card_pad)), loc="src/sfpages/board_node.pion@stillfail")
   .gap(.Is(6.0), loc="src/sfpages/board_node.pion@stillfail")
   |> ignore

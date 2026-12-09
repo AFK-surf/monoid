@@ -36,7 +36,7 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `agent`: what is said of its process, Node's agent snapshot (acp_warm.pion), "" for none: then it is taken up as one
 // found after a crash, its output read again.
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None) -> base_codec::Json {
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None) -> base_codec::Json {
   let told : Array[base_codec::Json] = []
   for n in notices { told.push(base_codec::json_str(n)) }
   let fields : Array[(String, base_codec::Json)] = [
@@ -53,9 +53,12 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
   ]
   match mid_waiting {
-    Some((ms, secs)) => {
+    Some((ms, secs, decl_seq)) => {
       fields.push(("midWaitingMs", base_codec::json_int64(ms)))
       fields.push(("midWaitingSeconds", base_codec::json_int64(secs)))
+      if decl_seq > 0L {
+        fields.push(("midWaitingDeclSeq", base_codec::json_int64(decl_seq)))
+      }
     }
     None => ()
   }
@@ -81,7 +84,7 @@ fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Resu
 // process) are looked up, one by one, each told as of its runner's runtime; then each session waiting (`waiting`) whose
 // runner is not left; then each session with notices told it and not taken (`notices`, hub.ts `handOver` snapshots every
 // actor that has any), its notices with it.
-fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64)]] = None, tools : Option[ToolsReachState] = None) -> Array[base_codec::Json] {
+fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(String, String, String)], handed : Map[String, String], now_mono : Int64 = 0L, waiting : Option[Map[String, WaitingTimer]] = None, notices : Map[String, Array[String]] = Map::new(), mid_waiting : Option[Map[String, (Int64, Int64, Int64)]] = None, tools : Option[ToolsReachState] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let told = fn(key : String) -> Array[String] {
     let raw = notices.get(key).unwrap_or([])
@@ -260,8 +263,8 @@ struct ClaimedHandover {
   agents : Map[String, String]
   // Sessions handed over with an active wait timer: key -> (remaining_ms, waiting_seconds).
   waiting : Map[String, (Int64, Int64)]
-  // Sessions handed over with an active mid-turn wait timer: key -> (turn_id, remaining_ms, mid_waiting_seconds).
-  mid_waiting : Map[String, (String, Int64, Int64)]
+  // Sessions handed over with an active mid-turn wait timer: key -> (turn_id, remaining_ms, mid_waiting_seconds, decl_seq).
+  mid_waiting : Map[String, (String, Int64, Int64, Int64)]
   // The notices each handed-over session was told and had not taken (`snap.notices`), given to it again here.
   notices : Map[String, Array[String]]
   // True when a valid handover snapshot was parsed (false on cold start / crash / corrupt / oversized).
@@ -370,9 +373,9 @@ fn settle_and_restore_handed(db : sql_db::Db, owner : TurnOwner, handed : Claime
   restore_handed(db, owner, handed, now, now_mono)
 }
 
-// The mid-turn waiting timers each handed-over active-turn session names (key -> (turn_id, midWaitingMs, midWaitingSeconds)).
-fn handed_mid_waiting(sessions : Array[base_codec::Json]) -> Map[String, (String, Int64, Int64)] {
-  let out : Map[String, (String, Int64, Int64)] = Map::new()
+// The mid-turn waiting timers each handed-over active-turn session names (key -> (turn_id, midWaitingMs, midWaitingSeconds, midWaitingDeclSeq)).
+fn handed_mid_waiting(sessions : Array[base_codec::Json]) -> Map[String, (String, Int64, Int64, Int64)] {
+  let out : Map[String, (String, Int64, Int64, Int64)] = Map::new()
   for snap in sessions {
     let key = match base_codec::json_get(snap, "key") { Some(Str(k)) if k != "" => k; _ => continue }
     let turn_id = match base_codec::json_get(snap, "turn") {
@@ -386,8 +389,12 @@ fn handed_mid_waiting(sessions : Array[base_codec::Json]) -> Map[String, (String
           Some(Num(s, _)) if s > 0.0 => s.to_int64()
           _ => 0L
         }
+        let decl_seq = match base_codec::json_get(snap, "midWaitingDeclSeq") {
+          Some(Num(q, _)) if q > 0.0 => q.to_int64()
+          _ => 0L
+        }
         if secs > 0L {
-          out.set(key, (turn_id, left_ms, secs))
+          out.set(key, (turn_id, left_ms, secs, decl_seq))
         }
       }
       _ => ()
@@ -549,6 +556,15 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Some(l) => { let _ = l.apply_read(db, key, ver, n, owner.mono_ms()) }
         None => ()
       }
+      // Apply committed off-actor state writes before `hand_over()` snapshots `MID_TURN_WAITS`
+      // so an acknowledged mid-turn `waiting` timer is captured in `handover.json`.
+      Some(StateWriteDone(key, turn_id, kind, wait_secs, is_watch, set_progress, decl_seq, progress_seq, done_opt)) => {
+        apply_state_write_post_commit(owner, key, turn_id, kind, wait_secs, is_watch, owner.mono_ms(), set_progress, kind == "", decl_seq=decl_seq, progress_seq=progress_seq, db=Some(db))
+        match done_opt {
+          Some((done, rep)) => { let _ = done.send(rep) }
+          None => ()
+        }
+      }
       Some(req) => drain_stopping_request(owner, req)
       None => break
     }
@@ -568,7 +584,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
       continue
     }
-    match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind) {
+    match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, owner=Some(owner)) {
       Ok(_) => if error.is_none() { let _ = owner.active.remove(key); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
       Err(why) => log_err("handover: a turn under way not ended: " + why)
     }

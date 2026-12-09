@@ -69,12 +69,9 @@ pub struct HttpReply {
   pub body : Bytes
 }
 
+/// `b`'s bytes as they are (no UTF-8 check or replacement), copied at once.
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 /// Pluggable station request & SSE stream transport. Production uses `StationTransport::from_link`
@@ -710,7 +707,7 @@ pub struct StationEvents {
   // the chat rows a burst changed, each before and after, once committed (`data.onChats`; `notices.ts` hears them)
   mut on_rows_changed : (String, Array[RowTold], Bool) -> Unit
   mut on_rows_untracked : (String) -> Unit
-  mut on_rows_archived : () -> Unit
+  mut on_rows_archived : (String, Bool, Bool) -> Unit
   mut on_search_rows_committed : (String, Array[RowTold], Int64, Int64) -> Unit
   mut on_opened_rows_committed : (String, Array[RowTold], Int64, Int64, Bool) -> Unit
   mut chat_gen_of : Option[() -> Int64]
@@ -719,6 +716,8 @@ pub struct StationEvents {
   rows_told_at : Map[String, Int]
   mut rows_told_untracked : Bool
   mut rows_told_archived_touched : Bool
+  mut rows_told_archived_projects : Bool
+  mut rows_told_archived_tags : Bool
   mut rows_told_chat_gen : Int64
   mut rows_told_chat_writes : Int64
   mut on_chat_peek_invalidate : (Array[String], Array[Int], Bool) -> Unit
@@ -864,7 +863,7 @@ pub fn StationEvents::new(
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_rows_untracked: fn(_st : String) -> Unit {},
-    on_rows_archived: fn() -> Unit {},
+    on_rows_archived: fn(_st : String, _proj : Bool, _tags : Bool) -> Unit {},
     on_search_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64) -> Unit {},
     on_opened_rows_committed: fn(_st : String, _rows : Array[RowTold], _before : Int64, _after : Int64, _archived : Bool) -> Unit {},
     chat_gen_of: None,
@@ -872,6 +871,8 @@ pub fn StationEvents::new(
     rows_told_at: Map::new(),
     rows_told_untracked: false,
     rows_told_archived_touched: false,
+    rows_told_archived_projects: false,
+    rows_told_archived_tags: false,
     rows_told_chat_gen: -1L,
     rows_told_chat_writes: 0L,
     on_chat_peek_invalidate: fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit {},
@@ -1198,6 +1199,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.chat_gen_of = None
   self.rows_told_untracked = false
   self.rows_told_archived_touched = false
+  self.rows_told_archived_projects = false
+  self.rows_told_archived_tags = false
   self.rows_told_chat_gen = -1L
   self.rows_told_chat_writes = 0L
   self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }

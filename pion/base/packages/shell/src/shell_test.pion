@@ -486,3 +486,23 @@ test "ws_open_k sends duplex: false by default for binary sockets and duplex: tr
     base_codec::json_get(seen_args[1], "duplex") is Some(base_codec::Json::Bool(true)),
     "explicit duplex=true ws.open must send duplex: true")
 }
+
+test "an answer's text is its bytes as they came: multi-byte UTF-8, NUL and bytes no UTF-8 reads, copied at once" {
+  let raw : Array[Int] = [0x61, 0xE4, 0xB8, 0xAD, 0x00, 0xF0, 0x9F, 0x98, 0x80, 0xFF, 0xC3, 0x28, 0x7A]
+  let b = Bytes::new(raw.length())
+  for i in 0..<raw.length() {
+    b[i] = raw[i] as Byte
+  }
+  let s = bytes_to_utf8_str(b)
+  if s.length() != raw.length() {
+    panic("length " + s.length().to_string())
+  }
+  for i in 0..<raw.length() {
+    if s.code_unit_at(i) != raw[i] {
+      panic("byte " + i.to_string())
+    }
+  }
+  if bytes_to_utf8_str(Bytes::new(0)) != "" {
+    panic("empty")
+  }
+}

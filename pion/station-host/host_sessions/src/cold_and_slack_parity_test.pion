@@ -279,6 +279,21 @@ test "parity(cold-shared-transcripts): production pack_session_history_in packs 
   debug_assert(station_sys::lstat_raw(in_data_target).is_some() && station_sys::lstat_raw(in_data_target + ".zst").is_none(), "in-data symlink target preserved untouched")
   debug_assert(station_sys::lstat_raw(sym_main + ".zst").is_none(), "no .zst created for symlinked main transcript")
 
+  // 5) Cancelled token passed into pack_session_history_in stops immediately without compressing.
+  let f_cancel = pdir + "/cancel-main.jsonl"
+  debug_assert(station_sys::write_file_atomic(f_cancel, "{\"type\":\"user\",\"text\":\"cancel\"}\n".to_bytes()), "write cancel-main")
+  cst_run(
+    db,
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, runtime_session_id, workspace, token, running, created_at, last_active_at, archived_at) VALUES('cancel-sess', 'chat', 'chat', 'claude', 'cc', 'cancel-main', ?1, 't-can', 0, 1, 1, 10)",
+    [base_codec::json_str(ws)],
+  )
+  cst_run(db, "INSERT INTO runtime_sessions(session_key, id, runtime, profile, at) VALUES('cancel-sess', 'cancel-main', 'claude', 'cc', 1)", [])
+  let cancelled_tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_tok)
+  let cancel_res = pack_session_history_in(cancelled_tok, db, dir, "cancel-sess", segment_bytes=32768)
+  debug_assert(cancel_res == Ok(0), "cancelled token packs 0 files")
+  debug_assert(station_sys::lstat_raw(f_cancel).is_some() && station_sys::lstat_raw(f_cancel + ".zst").is_none(), "cancelled token leaves original untouched")
+
   db.close()
   let _ = host_upkeep::remove_tree_under_root(del_dirname(outside), outside)
   let _ = host_upkeep::remove_tree_under_root(del_dirname(dir), dir)

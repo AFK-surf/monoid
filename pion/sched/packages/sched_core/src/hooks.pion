@@ -115,18 +115,18 @@ fn Ctx::batch_of(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account]
   }
 }
 
-///| Which of `pairs` the plugin filter keeps (all of them with none plugged in); each one refused is said in the
-///| trace as `PLUGIN_FILTER`.
-pub fn Ctx::hook_filter(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account])]) -> Array[Bool] {
-  let keep : Array[Bool] = []
+///| Why the plugin filter refuses each of `pairs` (`None`: kept; all kept with none plugged in), asked in batches of
+///| `hook_batch_most`, a batch answered with another count kept whole. Nothing is said in the trace here.
+pub fn Ctx::hook_verdicts(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account])]) -> Array[Option[String]] {
+  let out : Array[Option[String]] = []
   let mut i = 0
   while i < pairs.length() {
-    keep.push(true)
+    out.push(None)
     i = i + 1
   }
   let f = match self.hooks.custom_filter {
     Some(f) => f
-    None => return keep
+    None => return out
   }
   let mut start = 0
   while start < pairs.length() {
@@ -141,27 +141,45 @@ pub fn Ctx::hook_filter(self : Ctx, tier : Tier, pairs : Array[(Target, Option[A
     if verdicts.length() == part.length() {
       i = 0
       while i < part.length() {
-        match verdicts[i] {
-          Some(why) => {
-            keep[start + i] = false
-            let (t, a) = part[i]
-            self.refuse(
-              t.id,
-              match a {
-                Some(x) => x.id
-                None => ""
-              },
-              tier.name,
-              "PLUGIN_FILTER",
-              why,
-            )
-          }
-          None => ()
-        }
+        out[start + i] = verdicts[i]
         i = i + 1
       }
     }
     start = end
+  }
+  out
+}
+
+///| `pair`'s refusal by the plugin filter (`why`), said in the trace as `PLUGIN_FILTER`.
+pub fn Ctx::refuse_by_plugin(self : Ctx, tier : Tier, pair : (Target, Option[Account]), why : String) -> Unit {
+  let (t, a) = pair
+  self.refuse(
+    t.id,
+    match a {
+      Some(x) => x.id
+      None => ""
+    },
+    tier.name,
+    "PLUGIN_FILTER",
+    why,
+  )
+}
+
+///| Which of `pairs` the plugin filter keeps (all of them with none plugged in); each one refused is said in the
+///| trace as `PLUGIN_FILTER`.
+pub fn Ctx::hook_filter(self : Ctx, tier : Tier, pairs : Array[(Target, Option[Account])]) -> Array[Bool] {
+  let verdicts = self.hook_verdicts(tier, pairs)
+  let keep : Array[Bool] = []
+  let mut i = 0
+  while i < pairs.length() {
+    match verdicts[i] {
+      Some(why) => {
+        keep.push(false)
+        self.refuse_by_plugin(tier, pairs[i], why)
+      }
+      None => keep.push(true)
+    }
+    i = i + 1
   }
   keep
 }

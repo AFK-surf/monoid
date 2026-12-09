@@ -25,12 +25,29 @@ fn css_kept(slot : Int, text : String) -> ui::Style {
 ///|
 /// The style `make` makes, made the first time slot `slot` is asked for and kept there.
 fn style_kept(slot : Int, make : () -> ui::Style) -> ui::Style {
+  styles_look_held()
   match styles_kept[slot] {
     Some(st) => st
     Option::None => {
       let st = make()
       styles_kept[slot] = Some(st)
       st
+    }
+  }
+}
+
+///|
+/// The look the kept styles were made in (set_comma_look): a made style is made again once the look is another, its
+/// corners being the look's.
+let styles_look : FixedArray[Bool] = FixedArray::make(1, false)
+
+///|
+fn styles_look_held() -> Unit {
+  let now = comma_look_set.untracked()
+  if styles_look[0] != now {
+    styles_look[0] = now
+    for i in 0..<styles_kept.length() {
+      styles_kept[i] = Option::None
     }
   }
 }

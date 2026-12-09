@@ -35,6 +35,7 @@ function runSuite(name) {
 test("hub-rig(smoke): real actor.pion::run loop, MCP chat_post + chat_state, virtual clock 60s waitOver", () => runSuite("smoke"));
 test("hub-rig(notice-code-e2e): live failed model turn persists station.notice.modelWhy in entries.notice", () => runSuite("notice-code-e2e"));
 test("hub-rig(long-chat): mid-turn compaction steer, unsteerable one-shot prompt, short chat skip, cleared long chat", () => runSuite("long-chat"));
+test("hub-rig(steer-ack): a steer posted mid-turn is given once after Written and Read in either order, never on a stale ack", () => runSuite("steer-ack"));
 test("hub-rig(actor-afresh-source): live account-switch failover across 513 runtime_sessions rows clears resume and switches profile", () => runSuite("actor-afresh-source"));
 test("hub-rig(background-work-read): restart recovery dispatches rate_limit refill and restores 600s waiting timer", () => runSuite("background-work-read"));
 test("hub-rig(many-threads-bounded): 10x extra joined threads keeps cleared prompt and tool execution bounded", () => runSuite("many-threads-bounded"));
@@ -159,3 +160,5 @@ test("hub-rig(hub-workspace-leave-rejoin-live): mid-turn WorkspaceLeft suspend (
 test("hub-rig(hub-warm-evict-real-proc-live): real stillfail-runner OS child process termination on LRU cap, grace expiry, and running-turn protection", () => runSuite("hub-warm-evict-real-proc-live"));
 test("hub-rig(hub-e2e-dsh-handover-crash-live): real host_sessions::run + stillfail-runner DSH handover & crash (no handover.json) adoption + steer-to-end", () => runSuite("hub-e2e-dsh-handover-crash-live"));
 test("hub-rig(model-server-live-e2e): real host_sessions::run + stillfail-runner + fake llama-server start, /health 200, /v1/models, handover detach & take_up re-attach", () => runSuite("model-server-live-e2e"));
+test("hub-rig(updates-cancel-and-registry-live): live http_request_cancel loopback probe, mid-flight cancel, blocked UpdatesDoor waiter wakeup, and unsubscribe", () => runSuite("updates-cancel-and-registry-live"));
+test("hub-rig(worktree-cow-reclaim): relieve_repos_now reclaims idle shared clone containing .git/cow with zero worktrees", () => runSuite("worktree-cow-reclaim"));

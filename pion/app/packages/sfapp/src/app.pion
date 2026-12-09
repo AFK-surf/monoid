@@ -69,6 +69,7 @@ pub fn reset() -> Unit {
   place_switch.put(1.0, loc="src/sfapp/app.pion@stillfail")
   home_sheet_at_start.v = false
   sfbase::peeks_reset()
+  share_files_handed.v = false
   share_in.shared.set(Option::None)
   share_in.files.set([])
   share_in.raised.set(false)
@@ -528,7 +529,7 @@ fn view_in(c : ui::Ctx, src : sfbase::Source) -> Unit {
   let over = sfbase::share_over.get()
   let shell = if !over && app_is(src) is .SignedIn { Some(shell_is(src, c.window_size().0)) } else { None }
   if over {
-    share_in_frame(c)
+    share_in_frame(c, src)
   } else {
     match shell {
       Some(s) => shell_under(c, src, s)
@@ -870,7 +871,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
-    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"))
+    (p, settings::feature_from(p, "board"), settings::feature_from(p, "plugins"), settings::feature_from(p, "commaLook"))
   }, fn(t) { sfbase::features_from_prefs(t.0) })
   // (the plugins' switch turned off: their pages left in each window's own stack)
   root.reacts(fn() { sfbase::plugins_feature.get() }, fn(on) { if !on { sfbase::plugin_pages_left() } })
@@ -1197,10 +1198,12 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
             Option::None => ""
           }
           let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
-          (ws, sfbase::app.nav.pages(), wide, sfbase::history_acts_ended())
+          let pages = sfbase::app.nav.pages()
+          let pub_sess = sfbase::spot_public_session(src, pages)
+          (ws, pages, wide, sfbase::history_acts_ended(), pub_sess)
         }, fn(said) {
-          let (ws, pages, wide, _) = said
-          sfbase::history_note(ws, wide && pages == [.Home])
+          let (ws, pages, wide, _, _) = said
+          sfbase::history_note(ws, wide && pages == [.Home], src=src)
         })
         // the first page's wait, at the moments its causes come (first_page_node)
         first_page_node(v, src)

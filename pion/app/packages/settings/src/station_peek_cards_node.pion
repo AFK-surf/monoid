@@ -29,19 +29,7 @@ pub fn station_peek_card_node(v : view::View, address : String, stint : () -> In
         w.box(fn(h) {
           sf::style_node(h, fn() { peek_card_head() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
           // (the same dot as on its tile in the chat's bar: how this device reaches it, not only whether it is up)
-          sf::state_dot_node(h, fn() {
-            if offline_note() != "" {
-              "error"
-            } else {
-              match station_via((st.s)()) {
-                "direct" => "online"
-                "relay" => "busy"
-                "offline" => "error"
-                "waiting" => "waiting"
-                _ => "online"
-              }
-            }
-          }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+          sf::state_dot_node(h, fn() { station_peek_dot((st.s)(), offline_note()) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
           peek_mark_node(h, st, stint, fn() { t().p.muted })
           sf::words_node(h, st.name, fn() { peek_card_name }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
         }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
@@ -88,7 +76,7 @@ pub fn station_peek_part_node(v : view::View, address : String, stint : () -> In
         w.box(fn(h) {
           sf::style_node(h, fn() { peek_part_head() }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
           h.box(fn(q) {
-            sf::style_node(q, fn() { peek_part_square().then(ui::style(radius=sf::small_radius)) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
+            sf::style_node(q, fn() { peek_part_square().then(ui::style(radius=sf::look_radius(sf::small_radius))) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
             q.pick(fn() { sf::has_station_mark(text((st.s)(), "emoji"), text((st.s)(), "icon")) }, fn(m, marked) {
               if marked {
                 sf::station_mark_node(m, fn() { text((st.s)(), "emoji") }, fn() { text((st.s)(), "icon") }, peek_card_mark, fn() {
@@ -231,3 +219,25 @@ fn peek_ways_node(p : view::View, core : Core, address : String, st : PeekTopics
 /// What a station's part says: what its dot leaves of the row (peek_part_words' w=Full).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: peek_card_said_room
+
+///|
+/// The dot of a station's card (station_peek_card_node's), as `s` (its `stations` row) says how it is reached, with the
+/// note the chat it was opened from says of it being down (`offline_note`, "" none): as its tile's dot in the chat's
+/// bar (station_via), one down for its update the muted dot of one coming back, whatever the note says, never 离线's
+/// red; one down otherwise, or the chat saying it is, red.
+pub fn station_peek_dot(s : Option[codec::Json], offline_note : String) -> String {
+  let via = station_via(s)
+  if via == "updating" {
+    "waiting"
+  } else if offline_note != "" {
+    "error"
+  } else {
+    match via {
+      "direct" => "online"
+      "relay" => "busy"
+      "offline" => "error"
+      "waiting" => "waiting"
+      _ => "online"
+    }
+  }
+}

@@ -616,7 +616,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     Some(o) => o
     None => base_codec::Json::Null
   }
-  let (_, r) = match self.choose_on_station_for(station, of_name) {
+  let (options, r) = match self.choose_on_station_for(station, of_name) {
     Ok(x) => x
     Err(e) => return Err(invalid_params(e))
   }
@@ -659,6 +659,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       chosen_model = match present::cj_text(c, "model") { Some(x) => Some(x); None => chosen_model }
       effort = present::cj_text(c, "effort")
       fast = present::cj_bool(c, "fast")
+      tui = present::cj_true(c, "tui")
       context = present::cj_num(c, "context")
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = present::model_speed_of(present::cj_get(c, "speed"))
@@ -675,7 +676,13 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       Some(ps) => Some(ps)
       None => match profile { Some(p) => if p.length() > 0 { Some([p]) } else { None }; None => None }
     }
-    if runtime != Some("codex") || !present::offers_ultrafast(ov, chosen_model, r.accounts, allowed=allowed) {
+    let accounts = if carry.is_some() {
+      let opt = match present::option_of(options, chosen_model, lang) { Some(o) => o; None => base_codec::Json::Null }
+      present::cj_arr(present::cj_at(opt, "accounts"), "codex")
+    } else {
+      r.accounts
+    }
+    if runtime != Some("codex") || !present::offers_ultrafast(ov, chosen_model, accounts, allowed=allowed) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
     }
   }

@@ -19,6 +19,7 @@ struct PendingAsk {
   source : Option[station_sys::ReadOnlyFile]
   allow_rig : Bool
   keep_on_no_bytes : Bool
+  background : Bool
   deadline_ms : Int64
 }
 
@@ -99,7 +100,7 @@ fn Plane::attach_transport(self : Plane, handle : Int64, now : Int64, secs : Int
   self.inbox.listening.store(1)
   let queued = self.net.bus.drain_on_attach()
   for q in queued {
-    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes)
+    self.ask(q.wanted, q.peer, q.request, q.body, q.listed, q.answer, now, secs, source=q.source, allow_rig=q.allow_rig, keep_on_no_bytes=q.keep_on_no_bytes, background=q.background)
   }
 }
 
@@ -108,6 +109,7 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
     return false
   }
   self.net.endpoint = -1L
+  self.net.lan.sockets = []
   self.inbox.listening.store(0)
   self.pool_detach_all()
   true

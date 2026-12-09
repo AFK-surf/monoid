@@ -1584,3 +1584,52 @@ test("overlapping share update and stop on the same chat serialize cleanly witho
   );
   await x.close();
 });
+
+test("updating share recipients preserves existing roster when untouched recipient omits stations, still rejects new empty recipient", async () => {
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const dir = mkdtempSync(join(tmpdir(), "stillfail-xshare-preserve-"));
+  const shares = new Shares();
+  const x = new ChatShares({
+    data: dir,
+    store: shares as any,
+    cloud: w1.cloudFor(X),
+    ask: async () => ({ ok: true }),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => c,
+    touches: (r) => {
+      const m = String(r.method ?? "");
+      if (m === "session.read") return [String((r.args as any)?.chat ?? "")];
+      return [String(r.to ?? "")];
+    },
+    inbox: async () => ({ ok: true }),
+  });
+
+  // Initial share with W2 using station P.
+  await x.share("chatA", [{ workspace: W2, name: "Target", stations: [{ id: P, name: "laptop" }] }], false, "lin@example.com");
+
+  // Update share to add W3 (with station Q) while passing empty stations for existing recipient W2.
+  const W3 = "w3";
+  const updated = await x.share(
+    "chatA",
+    [
+      { workspace: W2, name: "", stations: [] },
+      { workspace: W3, name: "Third", stations: [{ id: Q, name: "desk" }] },
+    ],
+    true,
+    "lin@example.com",
+  );
+  assert.ok(updated);
+  assert.deepEqual(updated.to, [{ workspace: W2, name: "Target" }, { workspace: W3, name: "Third" }]);
+  // W2 kept its existing station P and can still read; W3 gained station Q.
+  const rW2 = await x.outside(P, { method: "session.read", as: W2, tool: "chat_read", args: { chat: "chatA" } }, W1);
+  assert.deepEqual(rW2, { ok: true });
+  const rW3 = await x.outside(Q, { method: "session.read", as: W3, tool: "chat_read", args: { chat: "chatA" } }, W1);
+  assert.deepEqual(rW3, { ok: true });
+
+  // Adding a brand-new workspace with empty stations must still fail validation.
+  await assert.rejects(
+    x.share("chatA", [{ workspace: "w-brand-new", name: "New", stations: [] }], false, "lin@example.com"),
+    /stations: 1 to 64/,
+  );
+  await x.close();
+});

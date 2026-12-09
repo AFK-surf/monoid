@@ -57,6 +57,7 @@ fn sl_session(h : Harness, primary : AccountInfo, accounts : Array[AccountInfo])
   let cred_disk_delete_failed : Map[String, Bool] = Map::new()
   let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token=primary.access, bound_sub=primary.sub, bound_session=primary.session, shared_delete_failed=Some(cred_disk_delete_failed))
   let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.set_cloud_origin(IT_ORIGIN)
   let _ = core.set_db_account_sub(primary.sub, host_purges_shared=false, host_purges_read=Some(sync::HostStorageRead::Absent))
   core.set_viewer(primary.email, sub=primary.sub, role="member")
   let stored : Array[views::StoredAccount] = []
@@ -75,7 +76,7 @@ fn sl_session(h : Harness, primary : AccountInfo, accounts : Array[AccountInfo])
   wire_live_cloud_sync(sess, cs, primary.sub, primary.session)
   // (the device's preferences kept as `start_runtime` keeps them: the workspace in view among them)
   wire_places_and_prefs(core, h.sh, sess.prefs, sess.device_writes, StorageRead::Absent)
-  g_session[0] = Some(sess)
+  set_current_session(Some(sess))
   sess
 }
 
@@ -227,9 +228,15 @@ test "multi-account P0: the company workspace of the second account signed in is
   sl_must(sl_loaded(pe) && sl_loaded(ce), "both loaded: " + all)
   sl_must(base_codec::json_stringify(base_codec::json_get(ce, "ownedWorkspaces").unwrap_or(base_codec::json_null())) == "[\"" + SL_WC + "\"]", "the company owns its workspace: " + all)
   // what is asked of each workspace goes to its owner's slot, the device's to the primary
-  sl_must(physical_equal(route_call(sess, "chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WC + "/" + SL_STC))])), sess), "a company chat sent by the company's slot")
-  sl_must(physical_equal(route_call(sess, "chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WP + "/" + SL_STP))])), ps), "a personal chat sent by the personal slot")
-  sl_must(physical_equal(route_call(sess, "prefs.set", base_codec::json_obj([("lang", base_codec::json_str("en"))])), sess), "the device's preferences by the primary")
+  let routed_to = fn(name : String, params : base_codec::Json) -> RuntimeSession {
+    match route_call(sess, name, params) {
+      SlotRoute::To(s) => s
+      _ => panic(name + " expected SlotRoute::To")
+    }
+  }
+  sl_must(physical_equal(routed_to("chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WC + "/" + SL_STC))])), sess), "a company chat sent by the company's slot")
+  sl_must(physical_equal(routed_to("chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WP + "/" + SL_STP))])), ps), "a personal chat sent by the personal slot")
+  sl_must(physical_equal(routed_to("prefs.set", base_codec::json_obj([("lang", base_codec::json_str("en"))])), sess), "the device's preferences by the primary")
   send(h, sess, "{\"id\":14,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + SL_WP + "\"}}")
   send(h, sess, "{\"id\":15,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + SL_WC + "\"}}")
   sl_must(sl_held_by(sess, 14) == p.sub && sl_held_by(sess, 15) == c.sub, "each chat list by its owner's slot: " + sl_held_by(sess, 14) + " " + sl_held_by(sess, 15) + " " + emitted_text())
@@ -284,7 +291,7 @@ test "multi-account shared workspace: the first signed in owns it and links it a
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(bs)
   sl_must(emitted("\"id\":33,\"ok\"") == 1, "signed out: " + emitted_text())
-  sl_must(match g_session[0] { Some(g) => physical_equal(g, bs); None => false } && is_primary_slot(bs) && sess.stopped, "b the primary, a's slot let go of")
+  sl_must(match current_session() { Some(g) => physical_equal(g, bs); None => false } && is_primary_slot(bs) && sess.stopped, "b the primary, a's slot let go of")
   sl_must(slots_owner_of(bs, SL_WS) == Some(b.sub) && sl_held_by(bs, 31) == b.sub, "the shared workspace b's now, its page with it")
   let after = sl_auth_gens(31)
   sl_must(after.length() > before.length(), "its page told again by b: " + emitted_text())
@@ -324,7 +331,11 @@ test "multi-account isolation: each account's workspace read from its own databa
   sl_must(emitted("\"id\":43,\"ok\"") == 1 && cs.stopped && slot_of(sess, c.sub).is_none(), "its slot let go of: " + emitted_text())
   sl_must(emitted("\"id\":42,\"error\":{\"code\":\"not_found\"") == 1, "its workspace refused: " + emitted_text())
   sl_must(emitted("\"id\":41,") == 0, "the personal workspace untouched: " + emitted_text())
-  sl_must(physical_equal(route_call(sess, "chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WC + "/" + SL_STC))])), sess) && none_of(sess.core.db, SL_WC), "nothing of it readable or writable here")
+  let routed_after = match route_call(sess, "chat.send", base_codec::json_obj([("station", base_codec::json_str(SL_WC + "/" + SL_STC))])) {
+    SlotRoute::To(s) => s
+    _ => panic("signed-out workspace expected SlotRoute::To(primary)")
+  }
+  sl_must(physical_equal(routed_after, sess) && none_of(sess.core.db, SL_WC), "nothing of it readable or writable here")
   sl_must(h.deleted.contains(encode_account_db_name(c.sub)), "its database deleted")
 }
 
@@ -486,12 +497,17 @@ test "multi-account R3: a composer, a draft, a chat list's window and a view's c
   sl_must(sl_held_by(sess, 121) == c.sub && sl_held_by(sess, 122) == p.sub, "each composer by its workspace's owner")
   let at = fn(name : String, params : String) -> RuntimeSession {
     match base_codec::json_parse(params) {
-      base_codec::JsonParseResult::Ok(j) => route_call(sess, name, j)
+      base_codec::JsonParseResult::Ok(j) => match route_call(sess, name, j) {
+        SlotRoute::To(s) => s
+        _ => panic("expected SlotRoute::To for " + name)
+      }
       _ => panic("params")
     }
   }
   let st = SL_WC + "/" + SL_STC
   sl_must(physical_equal(at("composer.text", "{\"key\":\"new:" + SL_WC + "\",\"text\":\"x\"}"), cs), "composer.text")
+  sl_must(physical_equal(at("composer.text", "{\"key\":\"new:" + SL_WC + ":board:b1\",\"text\":\"x\"}"), cs), "board composer.text")
+  sl_must(physical_equal(at("link.parse", "{\"url\":\"" + IT_ORIGIN + "/o/" + SL_WC + "/" + SL_STC + "/chat:c1\"}"), cs), "link.parse to secondary slot")
   sl_must(physical_equal(at("composer.text", "{\"key\":\"" + st + ":c1\",\"text\":\"x\"}"), cs), "a chat's composer")
   sl_must(physical_equal(at("draft.put", "{\"key\":\"" + st + ":c1\",\"text\":\"x\"}"), cs), "draft.put")
   sl_must(physical_equal(at("chats.window", "{\"scope\":\"" + SL_WC + "\",\"rows\":30}"), cs), "chats.window by its scope")
@@ -893,4 +909,214 @@ test "review R27 an acknowledged Android locale survives a prefs read before acc
 
 test "review R27 an acknowledged Android locale survives a prefs read after account handoff" {
   review_r27_device_after_handoff(false)
+}
+
+test "multi-account: auth.deleteAccount and auth.signOut still answer null when concurrent 401 eviction retires the secondary slot" {
+  // Case 1: DELETE /v1/me succeeded and POST /v1/auth/logout is in flight when a concurrent 401 eviction retires the slot.
+  let h1 = Harness::new()
+  let p1 = sl_account("personal")
+  let c1 = sl_account("company")
+  let sess1 = sl_session(h1, p1, [p1, c1])
+  let cs1 = sl_open(h1, sess1, c1.sub)
+  sl_me_came(h1, sess1, p1, [SL_WP], [SL_STP])
+  sl_me_came(h1, cs1, c1, [SL_WC], [SL_STC])
+  send(h1, sess1, "{\"id\":5101,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c1.sub + "\"}}")
+  let del1 = match rcc_take(h1, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 1: no DELETE /v1/me held")
+  }
+  h1.reply(del1, 200, "{\"deleted\":true}")
+  let out1 = so_logout(h1)
+  // Concurrent 401 refresh eviction retires cs1 while POST /v1/auth/logout is still in flight.
+  send(h1, cs1, "{\"id\":5102,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c1.sub + "\"}}")
+  match h1.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h1.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 1: no refresh asked")
+  }
+  let _ = h1.rt.run_ready()
+  let _ = drain_and_emit(sess1)
+  sl_must(cs1.stopped && !sess1.stopped && slot_of(sess1, c1.sub).is_none(), "case 1: secondary slot retired while primary runs")
+  h1.reply(out1, 401, "{\"error\":\"invalid_session\"}")
+  let _ = h1.rt.run_ready()
+  let _ = drain_and_emit(sess1)
+  sl_must(emitted("\"id\":5101,\"ok\":null") == 1, "case 1: auth.deleteAccount answered null after slot retirement: " + emitted_text())
+
+  // Case 2: DELETE /v1/me itself is still in flight when a concurrent 401 eviction retires the secondary slot.
+  let h2 = Harness::new()
+  let p2 = sl_account("personal")
+  let c2 = sl_account("company")
+  let sess2 = sl_session(h2, p2, [p2, c2])
+  let cs2 = sl_open(h2, sess2, c2.sub)
+  sl_me_came(h2, sess2, p2, [SL_WP], [SL_STP])
+  sl_me_came(h2, cs2, c2, [SL_WC], [SL_STC])
+  send(h2, sess2, "{\"id\":5103,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c2.sub + "\"}}")
+  let del2 = match rcc_take(h2, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 2: no DELETE /v1/me held")
+  }
+  send(h2, cs2, "{\"id\":5104,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c2.sub + "\"}}")
+  match h2.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h2.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 2: no refresh asked")
+  }
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  sl_must(cs2.stopped && !sess2.stopped && slot_of(sess2, c2.sub).is_none(), "case 2: secondary slot retired before DELETE /v1/me answered")
+  h2.reply(del2, 200, "{\"deleted\":true}")
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  sl_must(emitted("\"id\":5103,\"ok\":null") == 1, "case 2: auth.deleteAccount answered null when DELETE /v1/me returned after slot retirement: " + emitted_text())
+
+  // Case 3: auth.signOut POST /v1/auth/logout is in flight when a concurrent 401 eviction retires the secondary slot.
+  let h3 = Harness::new()
+  let p3 = sl_account("personal")
+  let c3 = sl_account("company")
+  let sess3 = sl_session(h3, p3, [p3, c3])
+  let cs3 = sl_open(h3, sess3, c3.sub)
+  sl_me_came(h3, sess3, p3, [SL_WP], [SL_STP])
+  sl_me_came(h3, cs3, c3, [SL_WC], [SL_STC])
+  send(h3, sess3, "{\"id\":5105,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c3.sub + "\"}}")
+  let out3 = so_logout(h3)
+  send(h3, cs3, "{\"id\":5106,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + c3.sub + "\"}}")
+  match h3.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h3.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 3: no refresh asked")
+  }
+  let _ = h3.rt.run_ready()
+  let _ = drain_and_emit(sess3)
+  sl_must(cs3.stopped && !sess3.stopped, "case 3: secondary slot retired while auth.signOut logout was in flight")
+  h3.reply(out3, 200, "{}")
+  let _ = h3.rt.run_ready()
+  let _ = drain_and_emit(sess3)
+  sl_must(emitted("\"id\":5105,\"ok\":null") == 1, "case 3: auth.signOut answered null after slot retirement: " + emitted_text())
+
+  // Case 4: target account c has no open slot (deferred) so primary a handles auth.signOut/auth.deleteAccount for c;
+  // primary a retires via concurrent 401 eviction (promoting b to primary) while c's cloud call is in flight.
+  // Sign-out/delete MUST still remove c from memory and disk on the new primary b, leave b intact, and reply once.
+  let h4 = Harness::new()
+  let a4 = sl_account("a")
+  let b4 = sl_account("b")
+  let c4 = sl_account("c")
+  let sess4 = sl_session(h4, a4, [a4, b4, c4])
+  let bs4 = sl_open(h4, sess4, b4.sub)
+  sl_me_came(h4, sess4, a4, [SL_WP], [SL_STP])
+  sl_me_came(h4, bs4, b4, [SL_WC], [SL_STC])
+  sl_must(slot_of(sess4, c4.sub).is_none(), "case 4: c has no slot of its own")
+  send(h4, sess4, "{\"id\":5107,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + c4.sub + "\"}}")
+  let out4 = so_logout(h4)
+  // Concurrent 401 eviction retires primary a and promotes b to primary while c's logout is in flight.
+  send(h4, sess4, "{\"id\":5108,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + a4.sub + "\"}}")
+  match h4.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h4.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 4: no refresh asked for primary a")
+  }
+  let _ = h4.rt.run_ready()
+  let _ = drain_and_emit(bs4)
+  sl_must(sess4.stopped && is_primary_slot(bs4) && !bs4.stopped && session_now(bs4, c4.sub) == Some(c4.session), "case 4: a retired, b promoted, c still signed in before logout returns")
+  h4.reply(out4, 200, "{}")
+  let _ = h4.rt.run_ready()
+  let _ = drain_and_emit(bs4)
+  sl_must(emitted("\"id\":5107,\"ok\":null") == 1, "case 4: auth.signOut replied once: " + emitted_text())
+  sl_must(session_now(bs4, c4.sub).is_none() && bs4.accounts.length() == 1 && bs4.accounts[0].sub == b4.sub, "case 4: c removed from memory, b intact")
+  sl_must(!so_disk_text().contains(c4.sub) && so_disk_text().contains(b4.sub), "case 4: c removed from disk, b intact: " + so_disk_text())
+
+  // Case 5: same primary-delegated handoff for auth.deleteAccount when primary a retires while DELETE /v1/me is in flight.
+  let h5 = Harness::new()
+  let a5 = sl_account("a")
+  let b5 = sl_account("b")
+  let c5 = sl_account("c")
+  let sess5 = sl_session(h5, a5, [a5, b5, c5])
+  let bs5 = sl_open(h5, sess5, b5.sub)
+  sl_me_came(h5, sess5, a5, [SL_WP], [SL_STP])
+  sl_me_came(h5, bs5, b5, [SL_WC], [SL_STC])
+  send(h5, sess5, "{\"id\":5109,\"call\":\"auth.deleteAccount\",\"params\":{\"account\":\"" + c5.sub + "\"}}")
+  let del5 = match rcc_take(h5, "DELETE", IT_ORIGIN + "/v1/me") {
+    Some(f) => f
+    None => panic("case 5: no DELETE /v1/me held")
+  }
+  send(h5, sess5, "{\"id\":5110,\"call\":\"auth.refresh\",\"params\":{\"sub\":\"" + a5.sub + "\"}}")
+  match h5.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(f) => h5.reply(f, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("case 5: no refresh asked for primary a")
+  }
+  let _ = h5.rt.run_ready()
+  let _ = drain_and_emit(bs5)
+  sl_must(sess5.stopped && is_primary_slot(bs5) && session_now(bs5, c5.sub) == Some(c5.session), "case 5: a retired, b promoted, c still signed in before DELETE /v1/me returns")
+  h5.reply(del5, 200, "{\"deleted\":true}")
+  let out5 = so_logout(h5)
+  h5.reply(out5, 200, "{}")
+  let _ = h5.rt.run_ready()
+  let _ = drain_and_emit(bs5)
+  sl_must(emitted("\"id\":5109,\"ok\":null") == 1, "case 5: auth.deleteAccount replied once: " + emitted_text())
+  sl_must(session_now(bs5, c5.sub).is_none() && bs5.accounts.length() == 1 && bs5.accounts[0].sub == b5.sub, "case 5: c removed from memory, b intact")
+  sl_must(!so_disk_text().contains(c5.sub) && so_disk_text().contains(b5.sub), "case 5: c removed from disk, b intact: " + so_disk_text())
+}
+
+test "multi-account P1-11: cold-start SlotRoute::Wait queues until local mount (FIFO + Cancel), never stalls offline or on mount failure" {
+  // Case 1: deferred secondary slot with persisted local /v1/me — calls queue while mounting locally,
+  // Cancel removes & emits cancelled, and local mount dispatches remaining calls in FIFO order WITHOUT waiting for network /v1/me.
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  // Persist company's /v1/me in its own local DB and workspaceOwners in device/choice (offline returning device).
+  let c_db = match sql::Sql::open(h.sh, encode_account_db_name(c.sub)) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let _ = store::put_account_doc(c_db, "me", sl_me(c, [SL_WC]))
+  let _ = c_db.close()
+  sess.core.set_device_choice(base_codec::json_obj([("workspaceOwners", base_codec::json_obj([(SL_WC, base_codec::json_str(c.sub)), (SL_WP, base_codec::json_str(p.sub))]))]))
+  open_startup_slots(sess, true)
+  sl_must(sess.slots.deferred == [c.sub] && slot_of(sess, c.sub).is_none(), "company slot deferred at cold start")
+  pion_rt_test_emitted_clear()
+  let url = IT_ORIGIN + "/o/" + SL_WC + "/" + SL_STC + "/chat:c1"
+  send(h, sess, "{\"id\":5201,\"call\":\"link.parse\",\"params\":{\"url\":\"" + url + "\"}}")
+  send(h, sess, "{\"id\":5202,\"call\":\"link.parse\",\"params\":{\"url\":\"" + url + "\"}}")
+  send(h, sess, "{\"id\":5203,\"call\":\"composer.text\",\"params\":{\"key\":\"new:" + SL_WC + ":board:b1\",\"text\":\"fifo\"}}")
+  sl_must(emitted("\"id\":5201,") == 0 && emitted("\"id\":5202,") == 0 && emitted("\"id\":5203,") == 0, "all three calls queued while deferred slot opens locally: " + emitted_text())
+  sl_must(sess.slots.waiting_calls.length() == 3, "three waiting calls recorded")
+  send(h, sess, "{\"id\":5202,\"cancel\":true}")
+  sl_must(emitted("\"id\":5202,\"error\":{\"code\":\"cancelled\"") == 1, "cancelled waiting call emits cancelled: " + emitted_text())
+  sl_must(sess.slots.waiting_calls.length() == 2, "cancelled call removed from waiting_calls")
+  // Complete local mount ONLY (zero network /v1/me replies!): both remaining calls must dispatch in FIFO order to cs.
+  sl_stage(h, c.sub)
+  let cs = match slot_of(sess, c.sub) {
+    Some(s) => s
+    None => panic("company slot did not mount locally")
+  }
+  sl_must(!cs.core.membership.cloud_me_loaded, "still offline: no network /v1/me loaded yet")
+  sl_must(sess.slots.waiting_calls.length() == 0, "waiting_calls drained immediately on local mount")
+  let out1 = emitted_text()
+  let i5201 = out1.index_of("\"id\":5201,\"ok\":{\"opens\":\"item\",\"workspace\":\"" + SL_WC + "\"")
+  let i5203 = out1.index_of("\"id\":5203,\"ok\"")
+  sl_must(i5201 >= 0 && i5203 > i5201, "5201 then 5203 dispatched in FIFO order to company slot offline: " + out1)
+  sl_must(emitted("\"id\":5202,\"ok\"") == 0, "cancelled call never dispatched after mount: " + out1)
+
+  // Case 2: offline cold start where all slots are mounted locally (no network /v1/me), unknown workspace —
+  // calls MUST NOT hang in waiting_calls; they fall back to primary immediately (NoAccess -> primary).
+  pion_rt_test_emitted_clear()
+  let unknown_url = IT_ORIGIN + "/o/" + SL_WS + "/" + SL_STS + "/chat:c9"
+  send(h, sess, "{\"id\":5204,\"call\":\"link.parse\",\"params\":{\"url\":\"" + unknown_url + "\"}}")
+  sl_must(sess.slots.waiting_calls.length() == 0, "unknown workspace never stalls offline once all slots mounted")
+  sl_must(emitted("\"id\":5204,\"ok\":") == 1, "offline unknown link.parse answered immediately by primary: " + emitted_text())
+  // Once both slots settle with /v1/me and neither reaches SL_WS, route_call returns NoAccess and dispatches to primary.
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [SL_WC], [SL_STC])
+  sl_must(match route_call(sess, "link.parse", base_codec::json_obj([("url", base_codec::json_str(unknown_url))])) { SlotRoute::NoAccess => true; _ => false }, "settled unreachable workspace routes as NoAccess")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":5206,\"call\":\"link.parse\",\"params\":{\"url\":\"" + unknown_url + "\"}}")
+  sl_must(sess.slots.waiting_calls.length() == 0 && emitted("\"id\":5206,\"ok\":") == 1, "settled NoAccess falls back to primary immediately: " + emitted_text())
+
+  // Case 3: deferred slot fails to mount locally -> queued call immediately falls back to primary.
+  let h2 = Harness::new()
+  h2.fail_open.push(encode_account_db_name(c.sub))
+  let s2 = sl_session(h2, p, [p, c])
+  open_startup_slots(s2, true)
+  sl_me_came(h2, s2, p, [SL_WP], [SL_STP])
+  pion_rt_test_emitted_clear()
+  send(h2, s2, "{\"id\":5205,\"call\":\"link.parse\",\"params\":{\"url\":\"" + url + "\"}}")
+  let _ = h2.rt.run_ready()
+  sl_must(s2.slots.failed.contains(c.sub) && s2.slots.waiting_calls.length() == 0, "failed slot mount drains waiting_calls")
+  sl_must(emitted("\"id\":5205,\"ok\":") == 1, "failed slot mount falls back to primary immediately: " + emitted_text())
 }

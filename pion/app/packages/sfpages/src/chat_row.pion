@@ -776,7 +776,7 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   let items : Array[Option[sf::MenuItem]] = match found {
     Some(item) => chat_menu_items(src, item, share_from=share_from, page=extra, along=along, goes_on?=goes_on)
     Option::None => {
-      let link = sfbase::chat_link(r.station, r.session)
+      let link = sfbase::chat_link(r.station, sfbase::chat_public_session(src, r))
       let shared : Array[Option[sf::MenuItem]] = []
       if link != "" {
         shared.push(Some(sf::menu_item_of(sf::t("web-main.chat.copyLink"), icon="copy", fn() {

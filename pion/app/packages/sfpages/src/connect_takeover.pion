@@ -119,7 +119,7 @@ fn review_pair_node(card : view::View, a : (view::View) -> Unit, b : (view::View
 fn review_card_node(v : view::View, lines : (view::View) -> Unit) -> Unit {
   v.box(fn(card) {
     sf::style_node(card, fn() { ot_review().then(sf::panel_card_out_node(card)) })
-    card.radius(.Is(sf::card_corner)) |> ignore
+    card.radius(.Is(sf::look_corner(sf::card_corner))) |> ignore
     lines(card)
   })
   |> ignore

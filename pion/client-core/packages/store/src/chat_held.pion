@@ -71,21 +71,65 @@ pub fn ensure_log_numbers_on_open(db : sql::Sql, names : Map[String, Bool]) -> s
   sql::SqlResult::Ok(())
 }
 
-/// Creates at most one missing `log_numbers` index starting at `from` (background step after open); returns the next
-/// index position to check, or `None` once all entries have been checked or created (strictly bounded by `log_numbers().length()`).
+/// Creates or upgrades at most one deferred large-table index starting at `from` (background step after open):
+/// `LOG_NUMBERS` (`entry_n`, `letter_n`, `transcript_n`), then `entry_person`, `said_station_at`, `said_at`, and
+/// `slack_said_at`. Returns the next slot to check, or `None` once all slots are checked/done.
 pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
   let made = log_numbers()
+  let total = made.length() + 4
   let mut i = if from < 0 { 0 } else { from }
-  while i < made.length() {
-    let (name, stmt) = made[i]
-    let exists = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
-      sql::SqlResult::Ok(rows) => rows.length() > 0
-      sql::SqlResult::Err(_) => return None
-    }
-    if !exists {
-      return match db.exec(stmt) {
-        sql::SqlResult::Ok(_) => if i + 1 < made.length() { Some(i + 1) } else { None }
-        sql::SqlResult::Err(_) => None
+  while i < total {
+    if i < made.length() {
+      let (name, stmt) = made[i]
+      let exists = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", params=[base_codec::json_str(name)]) {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        sql::SqlResult::Err(_) => return None
+      }
+      if !exists {
+        return match db.exec(stmt) {
+          sql::SqlResult::Ok(_) => Some(i + 1)
+          sql::SqlResult::Err(_) => None
+        }
+      }
+    } else if i == made.length() {
+      let has_entry = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry'") {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        sql::SqlResult::Err(_) => false
+      }
+      let needs = if has_entry {
+        match db.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'entry_person'") {
+          sql::SqlResult::Ok(rows) => rows.length() == 0 || !sql_entry_person_current(sql::col_text(rows[0], 0))
+          sql::SqlResult::Err(_) => false
+        }
+      } else {
+        false
+      }
+      if needs {
+        upgrade_entry_person(db)
+        return Some(i + 1)
+      }
+    } else if i == made.length() + 1 {
+      let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        sql::SqlResult::Err(_) => false
+      }
+      if has_said && !ss_has_index(db, "said_station_at") {
+        let _ = db.exec(sql_said_station_at_index())
+        return Some(i + 1)
+      }
+    } else if i == made.length() + 2 {
+      let has_said = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'said'") {
+        sql::SqlResult::Ok(rows) => rows.length() > 0
+        sql::SqlResult::Err(_) => false
+      }
+      if has_said && !ss_has_index(db, "said_at") {
+        let _ = db.exec(sql_said_at_index())
+        return Some(i + 1)
+      }
+    } else if i == made.length() + 3 {
+      if has_slack_said(db) && !ss_has_index(db, "slack_said_at") {
+        let _ = db.exec(SLACK_SAID_AT_DDL)
+        return Some(i + 1)
       }
     }
     i += 1
@@ -171,7 +215,13 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
     return sql::SqlResult::Ok([])
   }
   let q = "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry INDEXED BY entry_person WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n"
-  match db.all(q, params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to)]) {
+  let q_params = [base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_int(up_to)]
+  let first = match db.all(q, params=q_params) {
+    sql::SqlResult::Err(e) if e.message.contains("no such index") =>
+    db.all("SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN 1 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", params=q_params)
+    other => other
+  }
+  match first {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
       let out : Array[(Int, Option[Double], String)] = []

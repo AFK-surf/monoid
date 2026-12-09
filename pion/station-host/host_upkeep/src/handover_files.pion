@@ -251,7 +251,7 @@ fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_s
 }
 
 // What a hand-over's files are placed by: its index, read by the hash it was sent as, for the rooms of its own keys.
-pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String, stop : Option[host_runtime::CancelToken] = None) -> Result[base_codec::Json,String] {
+pub fn place_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json, from_data : String, stop : Option[host_runtime::CancelToken] = None, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
   let dir = handover_dir(data) + "/in/" + id
   with_files(data,fn(files : builders_replica::Files) -> Result[base_codec::Json,String] {
     let index_path = match files.safe_blob(in_files(data,id),carry)? { Some(p) => p; None => return Err("missing or unsafe copy index") }
@@ -290,7 +290,10 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
       }
       _ => ()
     }
-    let _ = flush_once(dir)?
+    match flushing {
+      Some(f) => f(dir)?
+      None => { let _ = flush_once(dir)? }
+    }
     Ok(jv(placed))
   })
 }

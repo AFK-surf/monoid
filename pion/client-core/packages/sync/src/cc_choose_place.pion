@@ -24,7 +24,7 @@ struct ChoosePlacement {
 }
 
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
-let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "context"]
+let CHOOSE_CARRIED : Array[String] = ["runtime", "model", "effort", "fast", "speed", "tui", "context"]
 
 /// `autoMode`: whether `scope_ws`'s new chats are placed by automatic assignment now.
 fn ClientCore::choose_auto_mode(self : ClientCore, scope_ws : String) -> Bool {

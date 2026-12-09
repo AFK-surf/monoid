@@ -637,6 +637,36 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       ])))
     }
   }
+  if op == "l5real.runDeferredUpgrades" {
+    let rt = effect::Runtime::new()
+    let sh = make_real_sqlite_shell(rt, world)
+    let db = match sql::Sql::open(sh, "real") {
+      sql::SqlResult::Err(e) => return Some(err_resp("sql open failed: " + e.to_string()))
+      sql::SqlResult::Ok(d) => d
+    }
+    let mut idx_steps = 0
+    let mut pos = 0
+    while true {
+      match store::ensure_log_number_step(db, pos) {
+        Some(next) => {
+          idx_steps += 1
+          pos = next
+        }
+        None => break
+      }
+    }
+    let mut backfill_steps = 0
+    while true {
+      match store::slack_said_backfill_step(db, sync::slack_read_item) {
+        Some(_) => backfill_steps += 1
+        None => break
+      }
+    }
+    return Some(ok_resp(base_codec::json_obj([
+      ("indexSteps", base_codec::json_int(idx_steps)),
+      ("backfillSteps", base_codec::json_int(backfill_steps)),
+    ])))
+  }
 
   // (the transcripts' room on a real database: `store`'s `transcript_room.pion`)
   if op == "l5real.room" {
