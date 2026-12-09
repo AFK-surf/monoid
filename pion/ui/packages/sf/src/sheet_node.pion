@@ -224,7 +224,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       let all = pages()
       all[all.length() - 1]
     }
-    let capped_of = fn(x : PanelOf) { x.tall > 0.0 && !x.form }
+    let capped_of = fn(x : PanelOf) { (x.tall > 0.0 && !x.form) || (x.ruled && x.nodes.foot is Some(_) && x.nodes.hugs) }
     let hugs_of = fn(pg : SheetPage) { pg.x.nodes.hugs }
     let held : signals::Signal[Option[Double]] = signals::signal(Option::None)
     // (how long its way from as tall as it stood takes, `own` tall: as long as that is far, `least` at least (a page's
@@ -522,7 +522,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     // (whether a page's resting floating-vs-docked state depends on measured layout height rather than its declared
     // `tall` alone: auto-height/form pages, or `hugs` pages whose cap can reach `sheet_dock_share`)
     let sheet_measures_float = fn(pg : SheetPage) -> Bool {
-      !capped_of(pg.x) || (hugs_of(pg) && pg.x.tall >= sheet_dock_share)
+      !capped_of(pg.x) || (hugs_of(pg) && (pg.x.tall <= 0.0 || pg.x.tall >= sheet_dock_share))
     }
     let page_floats : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
     let page_resolved : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -916,7 +916,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
           let wh = body_win_h()
           let dragging = tall_held.get() is Some(_) || sized.get()
           let most = wh * (if pg.x.grows && dragging { 1.0 } else { sheet_most }) + under
-          Some(if !dragging && capped_of(pg.x) && hugs_of(pg) { dmin(most, pg.x.tall * wh + under) } else { most })
+          Some(if !dragging && capped_of(pg.x) && hugs_of(pg) && pg.x.tall > 0.0 { dmin(most, pg.x.tall * wh + under) } else { most })
         }), loc="src/controls/sheet_node.pion@ui")
         .height(.By(fn() {
           let pg = top()
@@ -1036,7 +1036,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             if float_t <= 0.001 {
               if is_ground {
                 let cover = recede.shown(layer)
-                let dh = -(reach.get() - sheet_under * (1.0 - cover)) + dmax(0.0, -fb) * (1.0 - cover)
+                let dh = -(reach.get() - sheet_under * (1.0 - cover)) - fb * (1.0 - cover)
                 return view::GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: dh, corners: Option::None }
               } else {
                 return view::ground_as_laid
@@ -1048,9 +1048,8 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
             // `sheet_under = dialog_r` below the viewport instead of passing through intermediate [22, 34] radii
             // that violate corner concentricity against 36pt footer controls during interactive drag.
             let bottom_r = dialog_r
-            let extra = if is_ground { dmax(0.0, -fb) * (1.0 - float_t) } else { 0.0 }
             let dh = if is_ground {
-              -(reach.get() - sheet_under * (1.0 - float_t) + foot_clear) - fb * float_t + extra
+              -(reach.get() - sheet_under * (1.0 - float_t) + foot_clear) - fb
             } else {
               -(reach.get() * float_t + foot_clear) - fb * float_t
             }
@@ -1414,7 +1413,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                   if !shows() {
                     let wh = win_h()
                     let most = wh * (if x.grows { 1.0 } else { sheet_most })
-                    let lim = if capped && hugs_of(pg) { dmin(most, x.tall * wh) } else { most }
+                    let lim = if capped && hugs_of(pg) && x.tall > 0.0 { dmin(most, x.tall * wh) } else { most }
                     Some(dmax(0.0, lim - (sheet_grab_h - sheet_stack_over) - (if capped { ui::system_bars().bottom } else { 0.0 })))
                   } else {
                     Option::None
@@ -1487,10 +1486,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     None => ()
                   }
                 }
-                // (iOS 27 concentric sheet header: 44pt circular Liquid Glass `<` at top-left (16, 16) when stepped,
-                // centered 17pt title right under the grabber at y_mid = 38pt, and, only when stepped, 44pt circular
-                // Liquid Glass `×` overlaid at top-right (sw - 60, 16) matching `steps_centred_node` so wrapped titles
-                // clear the close key without false beside-row squeeze; a root sheet has neither key)
+                // (concentric sheet header: flat 44pt `<` at top-left (16, 16) when stepped, centered 17pt title right
+                // under the grabber at y_mid = 38pt, and, only when stepped, flat 44pt `×` overlaid at top-right
+                // (sw - 60, 16) matching `steps_centred_node` so wrapped titles clear the close key without false
+                // beside-row squeeze; a root sheet has neither key)
                 let bar_row = fn(r : view::View, stepped : Bool) {
                   let has_custom_end = x.nodes.head_end is Some(_)
                   style_node(r, fn() { sheet_bar_row_style(r, stepped, has_custom_end) }, loc="src/controls/sheet_node.pion@ui")
@@ -1573,11 +1572,23 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
                     b.grow(.Is(1.0), loc="src/controls/sheet_node.pion@ui").shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                     said(b)
                     b.box(fn(col) {
-                      style_node(col, fn() { sheet_capped_room() }, loc="src/controls/sheet_node.pion@ui")
-                      col.min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
+                      let ruled_foot = footed && x.ruled
+                      style_node(col, fn() {
+                        if ruled_foot {
+                          sheet_grows().then(ui::style(px=room(sheet_row_sides)))
+                        } else {
+                          sheet_capped_room()
+                        }
+                      }, loc="src/controls/sheet_node.pion@ui")
+                      col.shrink(.Is(1.0), loc="src/controls/sheet_node.pion@ui").min_height(.Is(Some(0.0)), loc="src/controls/sheet_node.pion@ui") |> ignore
                       // (laid out as the host's sheet lays out a capped panel's body: narrow, its words a sheet's own in,
-                      // sheet_step's; sheet_capped_room: none in from its sides)
-                      panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                      // sheet_step's; a ruled-foot capped sheet keeps row sides with no extra bottom padding over the rule,
+                      // while plain capped sheets use sheet_capped_room with sides=0.0)
+                      if ruled_foot {
+                        panel_in_lend(col, .Narrow, sheet_panel_sides - sheet_row_sides, sides=sheet_row_sides, rows_out=dmax(0.0, sheet_row_sides - panel_card_in), round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                      } else {
+                        panel_in_lend(col, .Narrow, sheet_panel_sides, sides=0.0, round_foot=fn() { sheet_float_t(col) }, round_across=page_across)
+                      }
                       col.lends(sheet_win_lent, body_win_h) |> ignore
                       // (what it holds come to another height for a cause of its own: the sheet from as tall as it is
                       // seen, where it shows, panel_reshaped_node)
@@ -1969,9 +1980,8 @@ impl Eq for SheetItem {
 // moved to 00_init_order.pion: sheet_stack_over
 
 ///|
-/// Diameter of a phone sheet step's circular Liquid Glass back button matching real iOS 27 (`CASDFElementLayer
-/// 44×44 r=22`): 44pt (`radius = 22`), so `@ui.capsule_in(38, 44) = 16` sits snugly at `(16, 16)` concentric with
-/// `dialog_r` (38pt).
+/// Diameter of a phone sheet step's flat circular back button (`44×44`, `radius = 22`), so
+/// `@ui.capsule_in(38, 44) = 16` sits snugly at `(16, 16)` concentric with `dialog_r` (38pt).
 // moved to 00_init_order.pion: sheet_step_back_side
 
 ///|
@@ -1979,8 +1989,8 @@ impl Eq for SheetItem {
 // moved to 00_init_order.pion: sheet_step_back_icon
 
 ///|
-/// Close glyph size inside `sheet_close_key_node` (20pt optical weight inside the 44pt circular Liquid Glass disc,
-/// matching iOS 27 `NavigationBarPlatterContainer_v2` `×` and scaling proportionally from 16pt on 36pt desktop dialogs).
+/// Close glyph size inside `sheet_close_key_node` (20pt optical weight inside the 44pt flat circular target,
+/// scaling proportionally from 16pt on 36pt desktop dialogs).
 // moved to 00_init_order.pion: sheet_close_key_icon
 
 ///|
@@ -2043,18 +2053,60 @@ fn corner_pill_key_node(parent : view::View, icon : String, label : () -> String
 }
 
 ///|
-/// Circular 44pt Liquid Glass back button for phone sheet step headers standing in the 38pt top-left corner at (16, 16).
+/// Flat circular corner button with subtle fill ground for phone sheet headers (`Color::Tint` at rest,
+/// easing to `Color::TintStrong` on hover/press/focus with `press_feel` and ripple, primary `p.text` ink,
+/// keeping the concentric 44pt target at `(16, 16)` / `(sw - 60, 16)`).
 
-fn sheet_step_back_node(parent : view::View, press : () -> Unit, loc~ : String = "") -> view::View {
-  corner_pill_key_node(loc=loc, parent, "chevron-left", fn() { t("common.back") }, press, side=sheet_step_back_side, icon_size=sheet_step_back_icon)
+fn sheet_flat_key_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, side~ : Double, icon_size~ : Double, tab_stop? : Bool, loc~ : String = "") -> view::View {
+  let tab_stop = match tab_stop { Some(v) => v, None => true }
+  let feel_of : signals::Ref[Option[motion::PressFeel]] = signals::ref_new(Option::None)
+  let btn = headless::button(made_for=loc, parent, label, fn(_) { press() }, hold=headless::Hold::new(ui::touch_slop(), ui::long_press_ms, fn() { false }, down=fn(d) { if feel_of.v is Some(f) { f.down(d) } }), fn(k, b) {
+    let hand = motion::NodeWay::new(0.0)
+    k.reacts(fn() { b.focus_shown() || b.hovered() || b.pressed() }, fn(on) { hand.go_ms(k, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/sheet_node.pion@ui") })
+    let feel = motion::press_feel(k, hovers=false, loc="src/controls/sheet_node.pion@ui")
+    feel_of.v = Some(feel)
+    k
+    .width(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
+    .height(.Is(Some(side)), loc="src/controls/sheet_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/sheet_node.pion@ui")
+    .radius(.Is(side / 2.0), loc="src/controls/sheet_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/sheet_node.pion@ui")
+    .lies_along(.Is(.Middle), loc="src/controls/sheet_node.pion@ui")
+    .ground(.By(fn() {
+      let t = ui::tree_theme()
+      let p = hand.shown(k)
+      if p <= 0.0 {
+        t.color(.Tint)
+      } else if p >= 1.0 {
+        t.color(.TintStrong)
+      } else {
+        mix_seen(t.color(.TintStrong), p, t.color(.Tint))
+      }
+    }), loc="src/controls/sheet_node.pion@ui")
+    .focus_ring_theme(loc="src/controls/sheet_node.pion@ui")
+    |> ignore
+    rippled_look(loc=loc, k, .Is(side / 2.0), fn() { b.press() }, pointer=true)
+    icon_node(k, icon, icon_size, .By(fn() { theme().p.text }), weighed=true, loc="src/controls/sheet_node.pion@ui") |> ignore
+  }, loc="src/controls/sheet_node.pion@ui")
+  if !tab_stop {
+    btn.tab_stop(.Is(false)) |> ignore
+  }
+  btn
 }
 
 ///|
-/// Circular 44pt Liquid Glass close button for phone sheet headers standing in the 38pt top-right corner at (sw - 60, 16)
+/// Flat circular 44pt back button for phone sheet step headers standing in the 38pt top-left corner at (16, 16).
+
+fn sheet_step_back_node(parent : view::View, press : () -> Unit, loc~ : String = "") -> view::View {
+  sheet_flat_key_node(loc=loc, parent, "chevron-left", fn() { t("common.back") }, press, side=sheet_step_back_side, icon_size=sheet_step_back_icon)
+}
+
+///|
+/// Flat circular 44pt close button for phone sheet headers standing in the 38pt top-right corner at (sw - 60, 16)
 /// (`tab_stop=false`).
 
 fn sheet_close_key_node(parent : view::View, cancel : () -> Unit, loc~ : String = "") -> view::View {
-  corner_pill_key_node(loc=loc, parent, "close", fn() { t("common.close") }, cancel, side=sheet_step_back_side, icon_size=sheet_close_key_icon, tab_stop=false)
+  sheet_flat_key_node(loc=loc, parent, "close", fn() { t("common.close") }, cancel, side=sheet_step_back_side, icon_size=sheet_close_key_icon, tab_stop=false)
 }
 
 ///|
@@ -2073,7 +2125,7 @@ fn dialog_close_key_node(parent : view::View, cancel : () -> Unit, loc~ : String
 
 ///|
 /// Layout style for an iOS 27 concentric sheet header row (`bar_row`): `AFirstLine` aligns the centered title's first
-/// line with the 44pt circular Liquid Glass `<`/`×` keys at `(16, 16)` / `(sw - 60, 16)` across 0.85x–2.0x font scales,
+/// line with the 44pt flat circular `<`/`×` keys at `(16, 16)` / `(sw - 60, 16)` across 0.85x–2.0x font scales,
 /// keeping both keys strictly concentric with `dialog_r` (38pt). At extreme scales (>2.0x) where first-line centering
 /// would push the title into the grabber (`y = 6..10pt`) or displace the corner keys from `y = 16pt`, switches to
 /// `AStart` at `y = 16pt`. Symmetric `68pt` (`16 + 44 + 8`) side insets keep the centered title dead-center under the
