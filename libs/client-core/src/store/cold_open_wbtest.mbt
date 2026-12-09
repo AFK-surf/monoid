@@ -169,7 +169,7 @@ test "a tree not kept is drawn from an older reading's in one more statement, or
   db.md.remove("s1 \{key_last}")
   db.md.remove("s1 \{key_before}")
   let old_key = older_md_keys(key_last)[0]
-  assert_true(old_key.has_prefix("14."))
+  assert_true(old_key.has_prefix("15."))
   db.put_tree(station, old_key, "[\"old\"]", now)
   let store = MdStore::new(@sql.Sql::open(db.shell, "acct"), station)
   let (view, all, w, md) = opened(db, store, 3)

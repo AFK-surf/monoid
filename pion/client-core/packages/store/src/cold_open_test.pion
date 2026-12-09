@@ -282,7 +282,7 @@ test "older reading fallback in one extra statement, then put_prepared and repla
   db.md.remove("s1 " + key_last)
   db.md.remove("s1 " + key_before)
   let old_key = older_md_keys(key_last)[0]
-  cold_open_must(old_key.starts_with("14."), "older key starts with 14.")
+  cold_open_must(old_key.starts_with("15."), "older key starts with 15.")
   db.put_tree(test_station(), old_key, "[\"old\"]", test_now())
 
   let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), test_station())
