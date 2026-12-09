@@ -244,6 +244,31 @@ test "parity(ops-health): peer probe filters formerly alias, times out on real d
   let parsed = match base_codec::json_parse(raw_json) { Ok(j) => j; Err(e) => panic(e) }
   let lp = match base_codec::json_get(parsed, "loopLag") { Some(j) => j; None => panic("loopLag missing") }
   debug_assert(match base_codec::json_get(lp, "maxMs") { Some(base_codec::Json::Num(v, _)) => v >= 200.0; _ => false }, "loopLag.maxMs reflects 200ms between-heartbeat event stall")
+
+  // 7) Local "peer transport busy" during startup background saturation does NOT mark peerProbe ok=false
+  //    and restores last_probe_at so the next probe is not stuck behind the 15s cooldown.
+  let busy_mon = HealthMonitor::new()
+  let mut busy_clock = 50000L
+  let busy_now = fn() -> Int64 { busy_clock }
+  let busy_tp = ProbeTransport::{
+    on_mesh: fn() -> Bool { true },
+    sample_peer_rtts: fn() -> Array[(String, Double)] { [] },
+    ask_describe: fn(_ws : String, _peer : String, q : host_mesh::ReplyQueue, tok : Int64) -> Bool {
+      let _ = q.send(host_mesh::PeerReply::{ token: tok, result: Err("peer transport busy"), unreached: true, stopped: false, stopping: false, no_bytes: false })
+      true
+    },
+  }
+  let busy_res = run_live_peer_probe_once(dir, busy_tp, stop, busy_mon, busy_now, true)
+  debug_assert(busy_res is None, "all-busy probe returns None without false-red peerProbe")
+  debug_assert(busy_mon.current_peer_probe() is None, "all-busy probe leaves peerProbe untouched")
+  debug_assert(busy_mon.last_probe_at_ms() == 0L, "all-busy probe restores last_probe_at so next probe runs without cooldown")
+  busy_clock += 100L
+  let after_busy = run_live_peer_probe_once(dir, transport, stop, busy_mon, busy_now, false)
+  match after_busy {
+    Some(p) => debug_assert(p.ok, "probe right after busy succeeds without 15s cooldown wait")
+    None => panic("expected probe immediately after local busy to succeed")
+  }
+
   let _ = station_sys::unlink(dir + "/mesh/cloud.json")
   let _ = station_sys::unlink(dir + "/replica/formerly.json")
 }

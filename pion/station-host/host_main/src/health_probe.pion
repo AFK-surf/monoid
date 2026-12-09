@@ -252,16 +252,18 @@ fn run_live_peer_probe_once(
   let queue = host_mesh::ReplyQueue::new(4)
   let mut last_err = "peer describe failed"
   let mut last_peer = targets[0].id
+  let mut all_busy = true
   for target in targets {
     if host_runtime::cancelled(stop) {
       queue.close()
       monitor.probe_in_flight.store(0)
       return None
     }
-    last_peer = target.id
     let tok = monitor.probe_seq.fetch_add(1).to_int64()
     let t0 = now_ms()
     if !(transport.ask_describe)(target.workspace, target.id, queue, tok) {
+      all_busy = false
+      last_peer = target.id
       last_err = "station mesh stopped"
       continue
     }
@@ -281,8 +283,27 @@ fn run_live_peer_probe_once(
         monitor.probe_in_flight.store(0)
         return Some(res)
       }
-      Err(err) => { last_err = err }
+      Err(err) => {
+        if err != "peer transport busy" {
+          all_busy = false
+          last_peer = target.id
+          last_err = err
+        } else if all_busy {
+          last_peer = target.id
+          last_err = err
+        }
+      }
     }
+  }
+  if all_busy {
+    // Local background peer budget was saturated (e.g. startup sync burst); do not mark the mesh
+    // unreachable or consume the cooldown window for a pre-dial local busy refusal.
+    let _ = monitor.last_probe_at.lock()
+    monitor.last_probe_at.set(prev)
+    monitor.last_probe_at.unlock()
+    queue.close()
+    monitor.probe_in_flight.store(0)
+    return None
   }
   let fail = station_ops::PeerProbe::{
     ok: false,

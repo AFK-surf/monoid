@@ -65,7 +65,7 @@ fn MoveHandle::ask_directory(self : MoveHandle, plane : host_mesh::PlaneInbox, w
   self.unanswered.unlock()
   if still { return None }
   let queue = host_mesh::ReplyQueue::new(1)
-  let _ = plane.ask_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
+  let _ = plane.ask_background_to(Some(ws),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   match queue.recv_timeout(ms) {
     Ok(Some(r)) => match r.result { Ok(a) => Some(a.json()); Err(_) => None }
     Ok(None) => None
