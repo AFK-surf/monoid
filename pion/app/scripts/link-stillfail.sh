@@ -1,17 +1,17 @@
 #!/bin/sh
 # Link the pure-Pion still.fail UI (`STILLFAIL_CORE=ts`, `packages/stillfail_host_ts`, `STILLFAIL_CORE=pion`,
-# `packages/stillfail_host`, or Android's `STILLFAIL_CORE=dual`, `packages/stillfail_host_dual`) into an app's program
+# `packages/stillfail_host`, or `STILLFAIL_CORE=dual`, `packages/stillfail_host_dual`) into an app's program
 # or Android JNI library: what
 # `scripts/{mac-app,ios,linux,win,android-pion}.sh` run. It builds the
 # static library (`build-stillfail.sh`), holds `STILLFAIL_CORE=ts` to the symbol gate (`check-ui-ts-symbols.sh`),
 # builds Pion's runtime for the target and links the three with the system libraries the native code takes and the
 # core's own parts, given after the output path as the linker takes them (for `ts`: the core's objects and archives,
-# Hermes, the shell, rpaths; for `pion`: `-lstillfail_shell` and allocator object). The link leaves no symbol
-# unresolved, or fails.
+# Hermes, the shell, rpaths; for `pion`: `-lstillfail_shell` and allocator object; for `dual`: `ts`'s, its Hermes core
+# built `-DSTILLFAIL_CORE_DUAL`). The link leaves no symbol unresolved, or fails.
 #
 # The system libraries are read, never written here: every `[link]`, `[link.<os>]` and `[link.<target>]` (`libs`,
-# `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of the host package (`stillfail_host_ts` or
-# `stillfail_host`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
+# `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of the host package (`stillfail_host_ts`,
+# `stillfail_host` or `stillfail_host_dual`) and the packages it depends on (`[dependencies]`, as `pionc fetch pion/app` resolves them: invar's
 # `packages/host` at the pinned rev among them), the very lists pionc compiled the library's C for. Only what is the
 # platform's own way of linking is said below (macOS's weak MetricKit, GNU ld's archive group, Windows' stack,
 # Android's JNI library).
@@ -26,7 +26,7 @@
 #
 # Environment:
 #   STILLFAIL_CORE     ts (default, matching link-stillfail-ts.sh), pion (pure-Pion client core, zero Hermes) or dual
-#                      (Android alone: both cores, one chosen a process)
+#                      (both cores, one chosen a process)
 #   PIONC              pionc (as build-stillfail.sh)
 #   STILLFAIL_UI_LIB   the static library already built for this platform (default: built in STILLFAIL_UI_WORK)
 #   STILLFAIL_UI_WORK  where the static library and the runtime are built (default: beside the program; an app bundle's
@@ -69,7 +69,6 @@ case "$STILLFAIL_CORE" in
     HOST_PKG="$APP_DIR/packages/stillfail_host_dual"
     LIB_TAG="_ui_dual"
     CORE_DESC="both pion/client-core and its core_api.h core in Hermes (STILLFAIL_UI=pion, STILLFAIL_CORE=dual)"
-    [ "$PLATFORM" = android ] || { echo "link-stillfail.sh: STILLFAIL_CORE=dual is Android's alone, not $PLATFORM's" >&2; exit 2; }
     ;;
   *)
     echo "link-stillfail.sh: STILLFAIL_CORE must be ts, pion or dual, not $STILLFAIL_CORE" >&2

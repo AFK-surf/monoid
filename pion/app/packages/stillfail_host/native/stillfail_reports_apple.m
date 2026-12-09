@@ -210,6 +210,17 @@ static NSString *sf_platform_prefix(NSDictionary *here) {
 #endif
 }
 
+/// The event a `host_tell` of JSON goes up as at once (`sf_hang`, Android's Crashes.hang): the window thread's hang and
+/// its summary, the bar's switch, and an app carrying both cores falling back to Hermes (`core_pion_fallback`, its
+/// reason and build: `pion/app/packages/stillfail/src/core_mode.pion`); nil for anything else.
+static NSString *sf_said_event(NSString *what) {
+  if ([what isEqual:@"hang"]) return @"ui_hang";
+  if ([what isEqual:@"hang_summary"]) return @"ui_hang_summary";
+  if ([what isEqual:@"bar_switch"]) return @"bar_switch";
+  if ([what isEqual:@"core_pion_fallback"]) return @"core_pion_fallback";
+  return nil;
+}
+
 /// Pure main-thread watchdog state machine (tested under SF_REPORTS_PURE): fires once per stall when the app is
 /// foreground/active, at least 2 consecutive probes went unanswered, and awake uptime (CLOCK_UPTIME_RAW) elapsed
 /// >= 2000 ms; rate-limited to at most 5 reports per 10-minute sliding window.
@@ -2061,25 +2072,19 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
     sf_handled(@"UiFault", a, @"ui_fault");
     return 0;
   }
-  // the window thread's hang, and what the app did while shown as it is hidden, as JSON (sf_hang)
   // a long hang as the journal says it, for this device's own log (never sent)
   if ([what isEqual:@"hang_local"]) {
     sf_hang_local([@"hang: " stringByAppendingString:a]);
     return 1;
   }
-  if ([what isEqual:@"hang"]) {
-    sf_hang(a, @"ui_hang");
-    return 0;
-  }
-  if ([what isEqual:@"hang_summary"]) {
-    sf_hang(a, @"ui_hang_summary");
+  // the window thread's hang, what the app did while shown as it is hidden, the bar's switch, a fallback to Hermes, as
+  // JSON (sf_hang)
+  NSString *event = sf_said_event(what);
+  if (event) {
+    sf_hang(a, event);
     return 0;
   }
   if ([what isEqual:@"bar_switch_ready"]) return sf_has_key() ? 1 : 0;
-  if ([what isEqual:@"bar_switch"]) {
-    sf_hang(a, @"bar_switch");
-    return 0;
-  }
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
   // the theme the person chose, kept for the window's ground as the app next starts (sf_set_theme_pref): 1 taken
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, a);

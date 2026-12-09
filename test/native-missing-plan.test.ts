@@ -1565,6 +1565,12 @@ test("pion-station-main token and engines jobs reuse multi-call stillfail-pion s
   assert.match(hostAcq, /\blauncher\b/, `station-host must acquire launcher in parallel: ${hostAcq}`);
   assert.match(hostBody, /native\.ts ensure[^\n]*launcher:linux-x64/, "station-host must ensure launcher:linux-x64");
   assert.match(hostBody, /STILLFAIL_LAUNCHER=\$\(node scripts\/native\.ts file launcher linux-x64\)/, "station-host must export STILLFAIL_LAUNCHER");
+  // station-host also runs builders-carry-permit-parity.test.ts, which reads STILLFAIL_PION_READER (else
+  // `native.ts path pion-reader` cold-builds standalone pion-reader with Zig inside the 3m job whenever
+  // client/shell or pion/station/packages change): reuse the multi-call stillfail-pion symlink.
+  assert.doesNotMatch(hostBody, /native\.ts ensure[^\n]*pion-reader:linux-x64/, "station-host must not build/ensure standalone pion-reader:linux-x64");
+  assert.match(hostBody, /ln -sf "\$binary" "\$reader_bin"/, "station-host must link multi-call stillfail-pion -> $binary");
+  assert.match(hostBody, /STILLFAIL_PION_READER="\$reader_bin"/, "station-host must pass STILLFAIL_PION_READER=$reader_bin to host.tap");
 });
 
 test("pion-station gate jobs skip when build-linux was skipped due to wait-shell failure", () => {

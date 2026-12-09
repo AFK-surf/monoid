@@ -398,6 +398,8 @@ impl Inner {
                     std::io::Write::write_all(&mut file, &value).and_then(|()| file.sync_all()).map_err(err)?;
                     drop(file);
                     std::fs::rename(&partial, &path).map_err(err)?;
+                    #[cfg(unix)]
+                    sync_parent_dir(&path).map_err(err)?;
                     Ok(Answer::json(json!({})))
                 })
                 .await
@@ -705,6 +707,7 @@ impl Inner {
             let path = PathBuf::from(str_of(a, "path")?);
             let text = str_of(a, "text")?.as_bytes();
             let mode = optional_mode(a)?;
+            let sync_dir = optional_bool(a, "syncDir", true)?;
             let bytes = if a.get("zstd").and_then(Value::as_bool).unwrap_or(false) { zstd::encode_all(text, 3).map_err(err)? } else { text.to_vec() };
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(err)?;
@@ -717,6 +720,12 @@ impl Inner {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(err(e));
             }
+            #[cfg(unix)]
+            if sync_dir {
+                sync_parent_dir(&path).map_err(err)?;
+            }
+            #[cfg(not(unix))]
+            let _ = sync_dir;
             return Ok(Some(json!({ "sha256": hex::encode(sha2::Sha256::digest(&bytes)), "size": bytes.len() })));
         }
         // A file's SHA-256 (hex), read a MiB at a time; null when it does not open.
@@ -934,7 +943,19 @@ impl Inner {
             return gone.map(|_| Some(Value::Null)).map_err(err);
         }
         if op == "fs.rename" {
-            std::fs::rename(str_of(a, "from")?, str_of(a, "to")?).map_err(err)?;
+            let from = PathBuf::from(str_of(a, "from")?);
+            let to = PathBuf::from(str_of(a, "to")?);
+            let sync_dir = optional_bool(a, "syncDir", false)?;
+            std::fs::rename(&from, &to).map_err(err)?;
+            #[cfg(unix)]
+            if sync_dir {
+                sync_parent_dir(&to).map_err(err)?;
+                if from.parent() != to.parent() {
+                    sync_parent_dir(&from).map_err(err)?;
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = sync_dir;
             return Ok(Some(Value::Null));
         }
         if op == "fs.copy" {
@@ -1042,6 +1063,53 @@ pub(crate) fn optional_mode(a: &Value) -> Result<Option<u32>, String> {
     let Some(v) = a.get("mode") else { return Ok(None) };
     let m = v.as_u64().filter(|&m| m <= 0o777).ok_or_else(|| "mode must be an integer 0..=0o777".to_string())?;
     Ok(Some(m as u32))
+}
+
+/// Parse an optional boolean field, failing closed on non-boolean values before touching disk.
+pub(crate) fn optional_bool(a: &Value, key: &str, default: bool) -> Result<bool, String> {
+    let Some(v) = a.get(key) else { return Ok(default) };
+    v.as_bool().ok_or_else(|| format!("{key} must be a boolean"))
+}
+
+/// Fsync `path`'s parent directory so a preceding `rename()` entry survives power loss / hard reboot
+/// (required on Btrfs/XFS/ext4 where `fsync(file)` only persists the pre-rename dentry).
+/// Permission / unsupported-operation errors (e.g. write-only dirs, SMB/FUSE/virtual mounts) are
+/// ignored after `rename()` has already succeeded so we never fail a completed atomic publish or
+/// trigger a spurious rename retry; real storage errors (such as EIO/ENOSPC/EDQUOT) still propagate.
+#[cfg(unix)]
+pub(crate) fn sync_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    let is_ignorable = |e: &std::io::Error| {
+        // On Linux `ENOTSUP == EOPNOTSUPP`, whereas on macOS they are distinct errno values.
+        #[allow(unreachable_patterns)]
+        matches!(
+            e.raw_os_error(),
+            Some(
+                libc::EINVAL
+                    | libc::EROFS
+                    | libc::EBADF
+                    | libc::ENOTSUP
+                    | libc::EOPNOTSUPP
+                    | libc::ENOSYS
+                    | libc::EPERM
+                    | libc::EACCES
+            )
+        )
+    };
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir) {
+        Ok(f) => f,
+        Err(e) if is_ignorable(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e) if is_ignorable(&e) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Exclusively create `tmp`, apply optional Unix `mode`, write `bytes`, and fsync. Only removes `tmp` if creation

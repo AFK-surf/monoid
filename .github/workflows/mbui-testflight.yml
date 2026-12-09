@@ -164,7 +164,7 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      # (the device's engine, libmbui_core.a, as preview.yml's ios job keeps it on main: the same key, so the same inputs
+      # (the device's engine, libmbui_core_dual.a (STILLFAIL_CORE=dual's), as preview.yml's ios job keeps it on main: the same key, so the same inputs
       # alone; compiled here when it has none)
       - name: The iOS engine's key
         id: ios-engine-key
@@ -176,15 +176,15 @@ jobs:
             client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
-          echo "key=mbui-ios-engine-$key" >> "$GITHUB_OUTPUT"
+          echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: ios-engine
         with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
           key: ${{ steps.ios-engine-key.outputs.key }}
       # (newer than every source and than core.sh, as engine() asks)
       - if: steps.ios-engine.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
       # (link-stillfail-ts.sh ios: ios_arm64's Mach-O objects, pionc's own); a release's first, or one of a new pin, from
       # what main's newest preview.yml ios kept of the same link

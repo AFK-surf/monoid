@@ -148,7 +148,7 @@ SHA=$(command -v sha256sum > /dev/null && echo sha256sum || echo "shasum -a 256"
 # apps, and the four change about twice a day (station/package.json's packages, 2026-11) without changing the core.
 # One that does change it ships with the next release, its core made anew because the key changed. Do not make the
 # two agree: a file the bundle takes goes in both, a config file here alone (decided in #6106, 2026-11-14).
-HBC_TREES="client/core-ts client/i18n rules/js shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/bitwarden-match.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json package.json tsconfig.json"
+HBC_TREES="client/core-ts client/i18n rules/js shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json package.json tsconfig.json"
 # What the key is of in the checkout: HBC_TREES and, for each of them and for this module's core/ where it lies in the
 # checkout, the package.json, tsconfig.json and jsconfig.json of every directory above it, up to the checkout's own:
 # every place the config esbuild makes a file of theirs by can be, now or after a later commit. Worked out of
@@ -461,8 +461,10 @@ hermes_fw() {
 # the shell's C ABI, secure.* and listen.*) as out/core/<target>/libmbui_core.a, which the apps with the core link
 # beside the shell's .a and Hermes's framework (pion/app/scripts/mac-app.sh, ios-core.sh). Made again only when its
 # sources (or this script) are newer: 1-2 s in the measured build, not worth a native part of its own as the shell is.
+# `engine TARGET dual`: the same built -DSTILLFAIL_CORE_DUAL (its names hermes_mb_core_*, beside the Pion core in an app
+# carrying both: STILLFAIL_CORE=dual) as libmbui_core_dual.a, libmbui_core.a (ts's, the programs of core/) left as it is.
 engine() {
-  local target=${1:-aarch64-apple-darwin} cc
+  local target=${1:-aarch64-apple-darwin} variant=${2:-} cc
   hermes_apple || return 1
   case $target in
     aarch64-apple-darwin) cc="xcrun --sdk macosx clang++ -arch arm64" ;;
@@ -470,15 +472,18 @@ engine() {
     aarch64-apple-ios) cc="xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=17.0" ;;
     *) echo "engine: no target $target"; return 1 ;;
   esac
-  local lib=$OUT/$target/libmbui_core.a
+  local tag= def=
+  [ "$variant" != dual ] || { tag=_dual; def=-DSTILLFAIL_CORE_DUAL; }
+  local lib=$OUT/$target/libmbui_core$tag.a
   if [ -f $lib ] && [ $lib -nt apple_core.mm ] && [ $lib -nt engine/ready_queue.h ] && [ $lib -nt engine/fatal.h ] && [ $lib -nt apple_collate.h ] && [ $lib -nt "$NATIVE/electron_sealed.h" ] && [ $lib -nt core_api.h ] && [ $lib -nt listen_api.h ] && [ $lib -nt "$D/core.sh" ]; then
     return 0
   fi
   mkdir -p $OUT/$target
-  $cc -std=c++20 -fobjc-arc -fexceptions -frtti -O2 -Wall -I. -I"$NATIVE" -I$OUT/hermes/include \
-    -c apple_core.mm -o $OUT/$target/apple_core.o || { echo "engine: $target did not compile"; return 1; }
-  rm -f $lib && ar rcs $lib $OUT/$target/apple_core.o
-  echo "engine $target: $lib ($(wc -c < $lib | tr -d ' ') bytes)"
+  # shellcheck disable=SC2086 # def is one flag or none
+  $cc -std=c++20 -fobjc-arc -fexceptions -frtti -O2 -Wall $def -I. -I"$NATIVE" -I$OUT/hermes/include \
+    -c apple_core.mm -o $OUT/$target/apple_core$tag.o || { echo "engine: $target did not compile"; return 1; }
+  rm -f $lib && ar rcs $lib $OUT/$target/apple_core$tag.o
+  echo "engine $target$tag: $lib ($(wc -c < $lib | tr -d ' ') bytes)"
 }
 
 # What an Apple app with the core needs for TARGET: Hermes, the engine (when stale), the shell's .a (still.fail's natives
@@ -486,14 +491,15 @@ engine() {
 # bytecode (ENTRY, by default still.fail's own, as Android's). apple-native is what the app's link takes (all
 # but the bytecode, which only its bundle carries: mac-app.sh makes that beside the app's link, `hermes apple`).
 APPLE_ENTRY=$ROOT/core/hermes.ts
+# (`apple-native-dual` / `apple-dual`: the engine an app carrying both cores links, libmbui_core_dual.a)
 apple_native() {
   local target=${1:-aarch64-apple-darwin}
-  engine $target || return 1
+  engine $target "${2:-}" || return 1
   shell_prebuilt $target || [ -f $OUT/$target/libstillfail_shell.a ] || shell $target
 }
 
 apple() {
-  apple_native "${1:-}" || return 1
+  apple_native "${1:-}" "${2:-}" || return 1
   ENTRY=${ENTRY:-$APPLE_ENTRY} hermes
 }
 
@@ -790,8 +796,11 @@ case "${1:-all}" in
   profiles-overview) profiles_overview ;;
   hermes-apple) hermes_apple ;;
   engine) engine "${2:-aarch64-apple-darwin}" ;;
+  engine-dual) engine "${2:-aarch64-apple-darwin}" dual ;;
   apple) apple "${2:-aarch64-apple-darwin}" ;;
+  apple-dual) apple "${2:-aarch64-apple-darwin}" dual ;;
   apple-native) apple_native "${2:-aarch64-apple-darwin}" ;;
+  apple-native-dual) apple_native "${2:-aarch64-apple-darwin}" dual ;;
   # the shell alone, for an app on the Pion core (STILLFAIL_CORE=pion: no engine, no Hermes), and its link line
   shell-apple) t=${2:-aarch64-apple-darwin}; shell_prebuilt $t || [ -f $OUT/$t/libstillfail_shell.a ] || shell $t ;;
   shell-libs) libs "${2:-aarch64-apple-darwin}" ;;
@@ -816,5 +825,5 @@ case "${1:-all}" in
   sizes) sizes ;;
   clean) rm -rf "$CARGO_TARGET_DIR"; echo "removed $CARGO_TARGET_DIR (out/core kept)" ;;
   all) deps; shell; smoke_build; smoke_run; sizes ;;
-  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET] | apple-native [TARGET] | shell-apple [TARGET] | shell-libs [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
+  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine[-dual] [TARGET] | apple[-dual] [TARGET] | apple-native[-dual] [TARGET] | shell-apple [TARGET] | shell-libs [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
 esac

@@ -10,7 +10,9 @@
 #include <string.h>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <errno.h>
@@ -264,6 +266,11 @@ static void core_mode_fall(core_mode_state *s, const char *build, core_reason wh
 }
 
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced) {
+  return core_mode_decide_ex(dir, build, is_beta, env_override, forced, 0);
+}
+
+core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
+                                int defer_pending) {
   if (forced) *forced = 0;
   if (env_override && strcmp(env_override, "ts") == 0) {
     if (forced) *forced = 1;
@@ -297,15 +304,33 @@ core_engine core_mode_decide(const char *dir, const char *build, int is_beta, co
     (void)core_mode_store(dir, &s);
     return CORE_ENGINE_TS;
   }
-  /* (none left, or another build's, which says nothing of this one: this build tries) */
+  /* (none left, or another build's, which says nothing of this one: this build tries; deferred, its `pending` is written
+   * as its core first starts) */
+  if (defer_pending) return CORE_ENGINE_PION;
   core_mode_pend(&s, build);
   return core_mode_store(dir, &s) == 0 ? CORE_ENGINE_PION : CORE_ENGINE_TS;
 }
 
-#ifndef _WIN32
+/* ── The process's choice and watchdog: one lock and one condition, a thread of its own; POSIX's (pthreads,
+ * CLOCK_MONOTONIC) or Windows' (an SRW lock and a condition variable, both statically initialized, CreateThread,
+ * GetTickCount64), the same code over both. ── */
+#ifdef _WIN32
+typedef SRWLOCK core_mode_lock_t;
+typedef CONDITION_VARIABLE core_mode_cond_t;
+typedef HANDLE core_mode_thread_t;
+#define CORE_MODE_LOCK_INIT SRWLOCK_INIT
+#define CORE_MODE_COND_INIT CONDITION_VARIABLE_INIT
+#else
+typedef pthread_mutex_t core_mode_lock_t;
+typedef pthread_cond_t core_mode_cond_t;
+typedef pthread_t core_mode_thread_t;
+#define CORE_MODE_LOCK_INIT PTHREAD_MUTEX_INITIALIZER
+#define CORE_MODE_COND_INIT PTHREAD_COND_INITIALIZER
+#endif
+
 static struct {
-  pthread_mutex_t lock;
-  pthread_cond_t wake;
+  core_mode_lock_t lock;
+  core_mode_cond_t wake;
   int wake_ready;
   int chosen;  /* -1 until chosen */
   int forced;
@@ -330,14 +355,48 @@ static struct {
   int manual;  /* (tests: no thread, `core_mode_rt_tick` by hand) */
   int thread_up;
   int quit;
-  pthread_t thread;
-} R = {.lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .chosen = -1};
+  core_mode_thread_t thread;
+} R = {.lock = CORE_MODE_LOCK_INIT, .wake = CORE_MODE_COND_INIT, .chosen = -1};
 
+#ifdef _WIN32
+static void core_mode_lock(void) { AcquireSRWLockExclusive(&R.lock); }
+static void core_mode_unlock(void) { ReleaseSRWLockExclusive(&R.lock); }
+static void core_mode_signal(void) { WakeConditionVariable(&R.wake); }
+/* (under R.lock) Woken, or `ms` gone (-1: none to wait for). */
+static void core_mode_wait(int64_t ms) {
+  (void)SleepConditionVariableSRW(&R.wake, &R.lock, ms < 0 ? INFINITE : (DWORD)(ms < 0x7ffffffe ? ms : 0x7ffffffe), 0);
+}
+static int64_t core_mode_mono_ms(void) { return (int64_t)GetTickCount64(); }
+#else
+static void core_mode_lock(void) { pthread_mutex_lock(&R.lock); }
+static void core_mode_unlock(void) { pthread_mutex_unlock(&R.lock); }
+static void core_mode_signal(void) { pthread_cond_signal(&R.wake); }
+static void core_mode_wait(int64_t ms) {
+  if (ms < 0) {
+    pthread_cond_wait(&R.wake, &R.lock);
+    return;
+  }
+  struct timespec at;
+#if defined(__APPLE__)
+  /* (macOS: no monotonic condition clock; its timed waits take the realtime clock) */
+  clock_gettime(CLOCK_REALTIME, &at);
+#else
+  clock_gettime(CLOCK_MONOTONIC, &at);
+#endif
+  at.tv_sec += (time_t)(ms / 1000);
+  at.tv_nsec += (long)(ms % 1000) * 1000000L;
+  if (at.tv_nsec >= 1000000000L) {
+    at.tv_sec++;
+    at.tv_nsec -= 1000000000L;
+  }
+  (void)pthread_cond_timedwait(&R.wake, &R.lock, &at);
+}
 static int64_t core_mode_mono_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+#endif
 
 static int64_t core_mode_now(void) { return R.clock ? R.clock() : core_mode_mono_ms(); }
 
@@ -348,7 +407,7 @@ static int core_mode_rt_load(core_mode_state *s) { return core_mode_load(R.dir, 
 static void core_mode_rt_fall(core_reason why) {
   core_mode_state s;
   R.done = 1;
-  if (R.thread_up) pthread_cond_signal(&R.wake);
+  if (R.thread_up) core_mode_signal();
   R.armed = 0;
   R.pending_on = 0;
   if (core_mode_rt_load(&s) != 0) return;
@@ -368,7 +427,7 @@ static int core_mode_rt_commit(void) {
   s.fallback_reason = CORE_REASON_NONE;
   if (core_mode_store(R.dir, &s) != 0) return -1;
   R.done = 1;
-  if (R.thread_up) pthread_cond_signal(&R.wake);
+  if (R.thread_up) core_mode_signal();
   R.armed = 0;
   R.pending_on = 0;
   return 0;
@@ -409,53 +468,61 @@ static int64_t core_mode_rt_tick_locked(int64_t now) {
 }
 
 int64_t core_mode_rt_tick(int64_t now) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int64_t next = core_mode_rt_tick_locked(now);
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return next;
 }
 
-static void *core_mode_rt_watch(void *unused) {
-  (void)unused;
-  pthread_mutex_lock(&R.lock);
+static void core_mode_rt_watch_loop(void) {
+  core_mode_lock();
   while (!R.quit) {
     int64_t next = core_mode_rt_tick_locked(core_mode_now());
     if (next < 0 && R.done) {
       /* (healthy or fallen back: nothing more is watched this process, the thread goes, detached as nobody joins it;
        * one told to quit is joined instead) */
       R.thread_up = 0;
+#ifdef _WIN32
+      CloseHandle(R.thread);
+      R.thread = NULL;
+#else
       pthread_detach(pthread_self());
+#endif
       break;
     }
     if (next < 0) {
-      pthread_cond_wait(&R.wake, &R.lock);
+      core_mode_wait(-1);
       continue;
     }
     int64_t wait = next - core_mode_now();
     if (wait <= 0) continue;
-    struct timespec at;
-#if defined(__APPLE__)
-    /* (macOS: no monotonic condition clock; its timed waits take the realtime clock) */
-    clock_gettime(CLOCK_REALTIME, &at);
-#else
-    clock_gettime(CLOCK_MONOTONIC, &at);
-#endif
-    at.tv_sec += (time_t)(wait / 1000);
-    at.tv_nsec += (long)(wait % 1000) * 1000000L;
-    if (at.tv_nsec >= 1000000000L) {
-      at.tv_sec++;
-      at.tv_nsec -= 1000000000L;
-    }
-    (void)pthread_cond_timedwait(&R.wake, &R.lock, &at);
+    core_mode_wait(wait);
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
+}
+
+#ifdef _WIN32
+static DWORD WINAPI core_mode_rt_watch(LPVOID unused) {
+  (void)unused;
+  core_mode_rt_watch_loop();
+  return 0;
+}
+#else
+static void *core_mode_rt_watch(void *unused) {
+  (void)unused;
+  core_mode_rt_watch_loop();
   return NULL;
 }
+#endif
 
 /* (under R.lock) The watchdog's thread up (once), or told to look again. */
 static void core_mode_rt_wake(void) {
   if (R.manual) return;
   if (!R.thread_up) {
+#ifdef _WIN32
+    R.thread = CreateThread(NULL, 0, core_mode_rt_watch, NULL, 0, NULL);
+    if (R.thread) R.thread_up = 1;
+#else
     if (!R.wake_ready) {
       pthread_condattr_t attr;
       pthread_condattr_init(&attr);
@@ -468,50 +535,56 @@ static void core_mode_rt_wake(void) {
       R.wake_ready = 1;
     }
     if (pthread_create(&R.thread, NULL, core_mode_rt_watch, NULL) == 0) R.thread_up = 1;
+#endif
     return;
   }
-  pthread_cond_signal(&R.wake);
+  core_mode_signal();
 }
 
 core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta, const char *env_override) {
-  pthread_mutex_lock(&R.lock);
+  return core_mode_rt_choose_ex(dir, build, is_beta, env_override, 0);
+}
+
+core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
+                                   int defer_pending) {
+  core_mode_lock();
   if (R.chosen < 0) {
     snprintf(R.dir, sizeof R.dir, "%s", dir ? dir : "");
     snprintf(R.build, sizeof R.build, "%s", build ? build : "");
     R.is_beta = is_beta;
     int forced = 0;
-    R.chosen = (int)core_mode_decide(dir, build, is_beta, env_override, &forced);
+    R.chosen = (int)core_mode_decide_ex(dir, build, is_beta, env_override, &forced, defer_pending);
     R.forced = forced;
-    R.pending_on = R.chosen == CORE_ENGINE_PION && !forced;
+    R.pending_on = R.chosen == CORE_ENGINE_PION && !forced && !defer_pending;
   }
   core_engine e = (core_engine)R.chosen;
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return e;
 }
 
 void core_mode_rt_place(const char *dir, const char *build) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (!R.dir[0] && dir) snprintf(R.dir, sizeof R.dir, "%s", dir);
   if (!R.build[0] && build && core_mode_ver_ok(build, strlen(build))) snprintf(R.build, sizeof R.build, "%s", build);
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 int core_mode_rt_needs_place(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int needs = R.forced && (!R.dir[0] || !R.build[0]);
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return needs;
 }
 
 int core_mode_rt_engine(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int e = R.chosen;
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return e;
 }
 
 void core_mode_rt_pion_started(int foreground) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (core_mode_rt_tracked()) {
     if (!R.pending_on && !R.done) {
       /* (started again after a clean stop: died before healthy, the next process falls back) */
@@ -531,11 +604,11 @@ void core_mode_rt_pion_started(int foreground) {
       core_mode_rt_wake();
     }
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_background_ready(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (core_mode_rt_tracked() && !R.foreground_entered && !R.armed && !R.done && R.pending_on) {
     core_mode_state s;
     if (core_mode_rt_load(&s) == 0) {
@@ -543,11 +616,11 @@ void core_mode_rt_background_ready(void) {
       if (core_mode_store(R.dir, &s) == 0) R.pending_on = 0;
     }
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_foreground_enter(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   R.foreground_entered = 1;
   if (core_mode_rt_tracked() && !R.done && !R.pending_on) {
     core_mode_state s;
@@ -556,27 +629,27 @@ void core_mode_rt_foreground_enter(void) {
       R.pending_on = core_mode_store(R.dir, &s) == 0;
     }
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_boot_ready(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (core_mode_rt_tracked() && !R.ready) {
     R.ready = 1;
     R.ready_at = core_mode_now();
     if (R.armed) core_mode_rt_wake();
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_fatal(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (core_mode_rt_tracked() && !R.done && !R.healthy) core_mode_rt_fall(CORE_REASON_FATAL);
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_stopped(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   if (core_mode_rt_tracked()) {
     int was_armed = R.armed;
     R.armed = 0;
@@ -590,11 +663,11 @@ void core_mode_rt_stopped(void) {
       }
     }
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 int core_mode_rt_status(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int bits = CORE_MODE_SUPPORTED;
   if (R.chosen == CORE_ENGINE_PION) bits |= CORE_MODE_ACTIVE_PION;
   if (R.forced) bits |= CORE_MODE_FORCED;
@@ -606,12 +679,12 @@ int core_mode_rt_status(void) {
     if (fell && !s.notice_shown && R.chosen == CORE_ENGINE_TS) bits |= CORE_MODE_NOTICE;
     if (core_mode_desired(&s, R.is_beta) && !fell) bits |= CORE_MODE_ON;
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return bits;
 }
 
 int core_mode_rt_set(int on) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int rc = -1;
   core_mode_state s;
   if (R.dir[0] && core_mode_rt_load(&s) == 0) {
@@ -628,24 +701,24 @@ int core_mode_rt_set(int on) {
     }
     rc = core_mode_store(R.dir, &s);
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return rc;
 }
 
 void core_mode_rt_notice_seen(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   core_mode_state s;
   if (R.dir[0] && core_mode_rt_load(&s) == 0 && !s.notice_shown) {
     s.notice_shown = 1;
     (void)core_mode_store(R.dir, &s);
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 size_t core_mode_rt_fallback(char *buf, size_t cap) {
   if (!buf || cap == 0) return 0;
   buf[0] = '\0';
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   core_mode_state s;
   size_t n = 0;
   if (R.dir[0] && R.build[0] && core_mode_rt_load(&s) == 0 && strcmp(s.fallback_ver, R.build) == 0) {
@@ -653,32 +726,39 @@ size_t core_mode_rt_fallback(char *buf, size_t cap) {
     if (w > 0 && (size_t)w < cap) n = (size_t)w;
     else buf[0] = '\0';
   }
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
   return n;
 }
 
 void core_mode_rt_front(core_mode_front_fn front) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   R.front = front;
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_test_clock(core_mode_clock_fn clock) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   R.clock = clock;
   R.manual = clock != NULL;
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
 
 void core_mode_rt_reset(void) {
-  pthread_mutex_lock(&R.lock);
+  core_mode_lock();
   int joined = R.thread_up;
-  pthread_t t = R.thread;
+  core_mode_thread_t t = R.thread;
   R.quit = 1;
-  if (joined) pthread_cond_signal(&R.wake);
-  pthread_mutex_unlock(&R.lock);
+  if (joined) core_mode_signal();
+  core_mode_unlock();
+#ifdef _WIN32
+  if (joined) {
+    WaitForSingleObject(t, INFINITE);
+    CloseHandle(t);
+  }
+#else
   if (joined) pthread_join(t, NULL);
-  pthread_mutex_lock(&R.lock);
+#endif
+  core_mode_lock();
   R.thread_up = 0;
   R.quit = 0;
   R.chosen = -1;
@@ -698,6 +778,5 @@ void core_mode_rt_reset(void) {
   R.done = 0;
   R.foreground_entered = 0;
   R.front = NULL;
-  pthread_mutex_unlock(&R.lock);
+  core_mode_unlock();
 }
-#endif

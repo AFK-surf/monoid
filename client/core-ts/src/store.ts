@@ -12,7 +12,7 @@
 // Code inside the core can
 // `watch` a topic; a derived topic is `invalidate`d and computed by its source when its emission goes out. While no page
 // is in view (`inView`), what changed is kept from the subscribers and goes out as one difference per topic once one is.
-import { Effect } from "effect";
+import { Effect, Scope } from "effect";
 import { computed, observe, signal, tracking, untracked, type Derived, type Source as ReactiveSource } from "./reactive.ts";
 import { type AnyOp, diffKeyed, heavier, type Kept, share, specOf } from "./collections.ts";
 import { diff, largerThan, type Op } from "./delta.ts";
@@ -237,6 +237,7 @@ export class Store {
     this.#tracer = tracer;
     this.#moments = new Moments(() => host.nowMs(), runner);
     this.authGen.onBoundary((event) => this.#onAuthBoundary(event));
+    Effect.runSync(Scope.addFinalizer(runner.root.scope, Effect.sync(() => this.#dispose())));
   }
 
   /// Registers a connected client with its unique connection instance id and emits (or schedules) the authoritative auth snapshot.
@@ -1568,5 +1569,26 @@ export class Store {
     if (this.#updatesPending.get(key) === entry) this.#updatesPending.delete(key);
     this.#source?.stop(topic);
     if (holds(topic)) this.#release_?.(topic);
+  }
+
+  /// Detaches every live topic's reactive observer and output watch when the runner shuts down so module-level
+  /// reactive sources (clock signals, unknownWords marks) never retain a shut-down store.
+  #dispose(): void {
+    for (const entry of this.#topics.values()) {
+      entry.stop?.();
+      entry.stop = undefined;
+      entry.output?.stop();
+      entry.job = undefined;
+    }
+    this.#topics.clear();
+    this.#subscriptions.clear();
+    this.#from.clear();
+    this.#have.clear();
+    this.#firstPending.clear();
+    this.#updatesPending.clear();
+    this.#whenAnswered.length = 0;
+    this.#kept.clear();
+    this.#tokenScope.clear();
+    this.#deferredEmits.clear();
   }
 }

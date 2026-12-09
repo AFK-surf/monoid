@@ -338,6 +338,28 @@ export type HeldWith = {
   after?: (parts: { host: FakeHost; store: Store; data: Data; inner: Inner }) => (topic: Topic, value: Value | undefined) => Value | undefined;
 };
 
+const liveCache = new Map<string, [Topic, unknown][]>();
+/// Non-held live station topics for `(base, chat)`, memoized per worker so cold starts reuse the same immutable
+/// fixture payloads instead of rebuilding the full workspace fixture on every measured topic.
+export function liveOf(base: number, chat: number): [Topic, unknown][] {
+  const k = `${base}:${chat}`;
+  let v = liveCache.get(k);
+  if (v === undefined) {
+    v = [...fixture(base, chat), ...more(base)].filter(([topic]) => !holds(topic));
+    liveCache.set(k, v);
+  }
+  return v;
+}
+const devicesCache = new Map<number, J[]>();
+function devicesOf(base: number): J[] {
+  let v = devicesCache.get(base);
+  if (v === undefined) {
+    v = UP.map((_, i) => devicesSaid(base, i));
+    devicesCache.set(base, v);
+  }
+  return v;
+}
+
 export async function held(long = false, on: { host?: FakeHost; cold?: boolean } & HeldWith = {}) {
   const chat = long ? CHAT_MESSAGES : OPENS;
   // (the workspace's devices as core.ts makes them: what each up station says, the rigs' none here)
@@ -415,10 +437,13 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
   };
   if (on.cold) {
     // (what comes of the network as the sync reads it: the topics no table holds, and each up station's devices)
+    const cachedLive = liveOf(base, chat);
+    const cachedDevices = devicesOf(base);
+    const cachedRates = ratesOf();
     const setLive = () => {
-      for (const [topic, value] of [...fixture(base, chat), ...more(base)]) if (!holds(topic)) t.set(topic, value);
-      t.set({ topic: "stationRates", station }, ratesOf());
-      for (const [i, station] of UP.entries()) devices!.heard(station, "devices", devicesSaid(base, i));
+      for (const [topic, value] of cachedLive) t.set(topic, value);
+      t.set({ topic: "stationRates", station }, cachedRates);
+      for (const [i, station] of UP.entries()) devices!.heard(station, "devices", cachedDevices[i]!);
     };
     return { t, base, chat, first: new Map<string, J>(), during: async (_f: () => void, _ms: number) => new Map<string, J[]>(), notices: notices!, devices: devices!, presets: presetViews!, screensAre, setLive, names };
   }

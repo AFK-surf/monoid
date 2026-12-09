@@ -1,5 +1,5 @@
 # The Actions caches a newer one of the same kind replaced, deleted (pion/app/scripts/platform/chk cache-prune,
-# pion/app/tools/chk/cache_prune.mbt): the build caches saved each commit, run or content otherwise fill the repository's 10 GB, and GitHub
+# pion/tools/apptools/packages/chk/src/cache_prune.pion): the build caches saved each commit, run or content otherwise fill the repository's 10 GB, and GitHub
 # then evicts what is read seldom and needed (WARP, the emulator's images, MoonBit; e.g. 12.15 GB eviction of
 # mbui-moon-build-app and mbui-mac-moon on 2026-11-17), which the jobs that need them fail without. Runs each quarter
 # hour (and manually) rather than on every workflow_run completion to avoid exhausting the installation REST API rate
@@ -31,10 +31,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            .github/actions
-            pion/app/tools
+            .github/actions/apptools
+            pion/tools/apptools
+            pion/app/TOOLCHAIN
             pion/app/scripts/platform
-      - uses: ./.github/actions/moonbit
+            pion/station/scripts/ensure-pionc.sh
+      - uses: ./.github/actions/apptools
+        with: { token: "${{ secrets.PION_TOKEN }}" }
       - run: sh pion/app/scripts/platform/chk cache-prune
         env:
           GH_TOKEN: ${{ github.token }}

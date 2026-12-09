@@ -9,8 +9,10 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
                        tests + sf motion, wasm32)
   ui_suites            9 pure-UI/app Linux test/build jobs (no pion/client-core, base or rules; the plugins' protocol and
                        registry, which settings links, are theirs)
-  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + Android arm64)
-  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link)
+  host                 pion-app-host-build (Linux sffilm + stillfail_host + stillfail_host_ts + stillfail_host_dual link +
+                       Android arm64)
+  host_win             pion-app-host-windows + pion-app-host-windows-arm64 (stillfail_host + x64 TS UI link + the
+                       dual-core switch's and host's C)
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules, the plugins'
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)

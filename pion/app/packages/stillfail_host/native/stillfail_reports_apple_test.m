@@ -236,8 +236,20 @@ static void test_state_machine_late_signin_isolation(void) {
            "late sign-in leaves current-run persisted detail intact");
 }
 
+// What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
+static void test_said_events(void) {
+  check_eq(sf_said_event(@"hang"), @"ui_hang", "hang");
+  check_eq(sf_said_event(@"hang_summary"), @"ui_hang_summary", "hang_summary");
+  check_eq(sf_said_event(@"bar_switch"), @"bar_switch", "bar_switch");
+  check_eq(sf_said_event(@"core_pion_fallback"), @"core_pion_fallback", "core_pion_fallback");
+  check_eq(sf_said_event(@"bar_switch_ready"), nil, "bar_switch_ready: none");
+  check_eq(sf_said_event(@"boot_ready"), nil, "boot_ready: none");
+  check_eq(sf_said_event(@"core_pion"), nil, "a prefix: none");
+}
+
 int main(void) {
   @autoreleasepool {
+    test_said_events();
     test_trace_summary_trigger_and_full();
     test_trace_summary_caps_and_utf8();
     test_state_machine_crash_before_snapshot();
