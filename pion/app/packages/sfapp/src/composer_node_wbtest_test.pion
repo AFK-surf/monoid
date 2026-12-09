@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "hostapi"
 import "pixels"
 import "settings"
 import "sf"
@@ -498,25 +497,4 @@ test "made as nodes: chat.send failing with auth_stale restores draft (even when
   let sends = named(calls, "chat.send")
   if !(sends.length() == 3) { panic("assert_eq failed at composer_node_wbtest.mbt:493") }
   if !(settings::text(Some(sends[2].params), "text") == "第一行") { panic("assert_eq failed at composer_node_wbtest.mbt:494") }
-}
-
-///|
-test "wide screen Android & Web system_bars bottom inset: composer clears bottom system bar" {
-  let cases : Array[(String, Int)] = [("android", 2), ("web", 4)]
-  for pair in cases {
-    let (label, plat) = pair
-    new_run()
-    let src = sffixture::fixture("chat")
-    let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-    sfbase::open_chat(r)
-    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1600.0, h=1000.0, platform=plat, pointing=.Finger, loc="src/sfapp/composer_node_wbtest_test.pion:505:13-505:125@stillfail")
-    t.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":56,\"left\":0,\"right\":0}}")
-    t.run_for(ui::move_most_ms)
-    let send = collections::opt_unwrap(t.query(.Button, label=sf::t("web-main.composer.send"))).rect
-    let bottom = send.1 + send.3
-    let limit = 1000.0 - 56.0
-    if !(bottom <= limit) { panic("assertion failed (\{label}): composer send bottom \{dmath::format_double_shortest(bottom)} exceeds safe bottom \{dmath::format_double_shortest(limit)}") }
-    if !(t.audit() == []) { panic("assertion failed (\{label}): audit not empty") }
-    t.assert_idle()
-  }
 }

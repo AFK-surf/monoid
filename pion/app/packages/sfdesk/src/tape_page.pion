@@ -747,6 +747,15 @@ fn tape_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
         // (shown as the page is in front on the tape: behind its sidebar, its composer takes no cursor yet,
         // brought up it does, as a page come into sight does)
         sfpages::chat_composer_node(n, s, r, shows=fn() { shows() && (!wide.tape.get() || wide.tape_at.get() == Page) }, laid=laid, tips=tips, apart=fn() { wide.tape.get() }, pane=fn() { Some(tape_page_round()) }, over_it=fn(o) { wide_composer_bar_node(o, s, r, tips, stint) }, over_tall=fn() { 36.0 })
+        // (on edge-to-edge touch devices where the card's ground extends under the bottom system bar to the window's
+        // foot, keep the composer clear of the remaining bottom bar height)
+        n.box(fn(bar) {
+          bar
+          .height(.By(fn() { Some(sf::dmax(0.0, ui::system_bars().bottom - tape_room_now().foot - bar_in_now())) }), loc="src/sfdesk/tape_page.pion@stillfail")
+          .points(.Is(false))
+          |> ignore
+        }, loc="src/sfdesk/tape_page.pion@stillfail")
+        |> ignore
       }, narrower=fn(_s, n) { tape_page_narrower(n) }, new_node=fn(n, s) {
         n.hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail") |> ignore
         match signals::untracked(fn() { sfbase::workspace_in_view(s).0 }) {
