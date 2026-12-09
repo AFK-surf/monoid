@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_mesh"
 import "host_upkeep"
+import "proc"
 import "station_replica"
 import "station_sys"
 
@@ -140,38 +141,72 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     if n.starts_with("chat-") { return Err("replica chat cancel: scratch left: " + n) }
   }
 
-  // 2. Timeout (NOT cancelled): start with default timeout so OS spawn delay can never race with scratch creation.
-  //    Wait until the child creates `--work` + `-wal` and publishes `started_to`, verify those files exist on disk,
-  //    then tighten `reads_t` timeout to 0ms to trigger an immediate deterministic timeout, verify cleanup right away,
-  //    and restore the default timeout on the SAME `ChatReads` instance for slot release, refusal, and answered-then-hang.
-  let started_to = root + "/timeout.work"
-  let _ = station_sys::unlink(started_to)
-  let _ = station_sys::unlink(started_to + ".tmp")
+  // 2. Timeout (fixed positive 1000ms deadline, controllable monotonic clock, NOT cancelled):
+  //    Wait on a kernel FIFO ready event (no polling cap; outer contract timeout bounds failures) until the child
+  //    has created `--work` + `-wal` on disk, verify pre-deadline (+999ms) does NOT time out, then advance to the
+  //    exact +1000ms boundary, verify timeout message + 1000ms telemetry + immediate scratch removal, and keep the
+  //    clock frozen on the SAME `ChatReads` instance for slot release (93), refusal (94), and answered-then-hang (95).
+  let ready_fifo = root + "/timeout.ready"
+  let _ = station_sys::unlink(ready_fifo)
+  let opts = proc::spawn_options()
+  match proc::child_spawn(w, ["mkfifo", ready_fifo], opts) {
+    Ok(mk) => {
+      let _ = proc::child_wait(w, mk)
+      proc::child_close(w, mk)
+    }
+    Err(e) => return Err("replica chat timeout: mkfifo failed: " + e)
+  }
   fs_write(
     w,
     reader,
-    "#!/bin/sh\nwork=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--work\" ]; then work=\"$2\"; break; fi\n  shift\ndone\nif [ -n \"$work\" ]; then\n  printf 'x' > \"$work\"\n  printf 'x' > \"${work}-wal\"\n  printf '%s' \"$work\" > '" + started_to + ".tmp'\n  mv -f '" + started_to + ".tmp' '" + started_to + "'\nfi\nexec sleep 600\n",
+    "#!/bin/sh\nwork=\"\"\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = \"--work\" ]; then work=\"$2\"; break; fi\n  shift\ndone\nif [ -n \"$work\" ]; then\n  printf 'x' > \"$work\"\n  printf 'x' > \"${work}-wal\"\n  printf '%s\\n' \"$work\" > '" + ready_fifo + "'\nfi\nexec sleep 600\n",
   )?
   cc_want(station_sys::chmod(reader, 493), "make timeout script executable")?
+  let fifo_rd = match proc::child_spawn(w, ["cat", ready_fifo], opts) {
+    Ok(c) => c
+    Err(e) => return Err("replica chat timeout: spawn fifo reader failed: " + e)
+  }
+  let fake_ms : AtomicInt = AtomicInt::new(10000)
   let plane_t = host_mesh::PlaneInbox::new()
-  let reads_t = host_upkeep::ChatReads::new()
+  let reads_t = host_upkeep::ChatReads::new(timeout_ms=1000L, clock_ms=Some(fake_ms))
   let to_err : Channel[String] = Channel::new(1)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { reads_t.serve(w, data) })
     cc_ask(reads_t, kept, plane_t, 92)
-    if !cc_wait_file(w, started_to) {
-      reads_t.close()
-      let _ = to_err.send("replica chat timeout: fake reader did not record --work path")
-      return
+    let work_buf = StringBuilder()
+    while true {
+      match proc::child_read_stdout_timeout(w, fifo_rd, 4096, 200) {
+        Ok(Data(b)) => work_buf.write_string(b.to_string())
+        Ok(Timeout) => ()
+        Ok(Eof) | Err(_) => break
+      }
     }
-    let work_path = match station_sys::read_file_strict(started_to) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+    let _ = proc::child_wait(w, fifo_rd)
+    proc::child_close(w, fifo_rd)
+    let work_path = work_buf.to_string().trim()
     if work_path == "" || !fs_exists(w, work_path) || !fs_exists(w, work_path + "-wal") {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: expected scratch files to exist before timeout: " + work_path)
       return
     }
+    // +999ms (< 1000ms deadline): must NOT expire yet.
+    fake_ms.store(10999)
+    match plane_t.input.recv_timeout(80L) {
+      Err(_) => ()
+      Ok(_) => {
+        reads_t.close()
+        let _ = to_err.send("replica chat timeout: fired prematurely at +999ms before 1000ms deadline")
+        return
+      }
+    }
+    if reads_t.failed_count() != 0 {
+      reads_t.close()
+      let _ = to_err.send("replica chat timeout: failed_count incremented before 1000ms deadline")
+      return
+    }
+    // +1000ms (exact positive deadline): must time out and kill child promptly.
     let t_trig = clock_monotonic_us() / 1000L
-    reads_t.set_timeout_ms(0L)
+    fake_ms.store(11000)
     let (tid, msg) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }
     let elapsed_after_trig = clock_monotonic_us() / 1000L - t_trig
     if tid != -1L || msg != "the chat's reading took too long" {
@@ -190,12 +225,12 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
       return
     }
     let tel_to = reads_t.flush_telemetry()
-    if tel_to.spawns != 1 || tel_to.ops != 1 || tel_to.errors != 1 || tel_to.max_ms.is_none() {
+    if tel_to.spawns != 1 || tel_to.ops != 1 || tel_to.errors != 1 || tel_to.max_ms != Some(1000L) {
       reads_t.close()
       let _ = to_err.send("replica chat timeout telemetry mismatch: spawns=" + tel_to.spawns.to_string() + " ops=" + tel_to.ops.to_string() + " errors=" + tel_to.errors.to_string())
       return
     }
-    // Verify `read_chat_copy` unlinked `--work` + `-wal` right away (before any second serve or subsequent read).
+    // Verify `read_chat_copy` unlinked `--work` + `-wal` right away (before any subsequent read).
     if fs_exists(w, work_path) || fs_exists(w, work_path + "-wal") {
       reads_t.close()
       let _ = to_err.send("replica chat timeout: scratch files not removed after timeout: " + work_path)
@@ -208,9 +243,8 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
         return
       }
     }
-    // Restore default timeout on the SAME `reads_t` instance so subsequent slot-release, refusal, and
-    // answered-then-hang checks cannot spuriously trip a short timeout under CI load.
-    reads_t.set_timeout_ms(120000L)
+    // Keep `fake_ms` frozen at 11000 on the SAME `reads_t` instance (`elapsed == 0 < 1000ms`) so subsequent
+    // slot-release, refusal, and answered-then-hang checks cannot spuriously time out under CI load.
     let _ = cc_reader(w, reader, root + "/reader-after-to.log", gate)
     cc_ask(reads_t, kept, plane_t, 93)
     let (tid2, msg2) = match cc_answer(plane_t) { Ok(v) => v; Err(e) => (-1L, e) }

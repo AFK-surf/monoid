@@ -62,7 +62,9 @@ pub struct ChatReads {
   jobs : Channel[ChatJob]
   waiting : AtomicInt
   stop : host_runtime::CancelToken
-  timeout_ms : Mutex[Int64]
+  timeout_ms : Int64
+  // Optional controllable monotonic clock in milliseconds (None -> production `clock_monotonic_us() / 1000L`).
+  clock_ms : Option[AtomicInt]
   // Count of failed readings (`TimedOut` and `Failed`), excluding external cancellations (`Cancelled`),
   // aligned with Node `chat.ts` `CHAT_READ_TIMEOUT` vs plain abort accounting.
   failed_reads : AtomicInt
@@ -77,12 +79,13 @@ pub struct ChatReads {
   reading : Mutex[Map[String, Array[host_mesh::PeerRequest]]]
 }
 
-pub fn ChatReads::new(timeout_ms~ : Int64 = CHAT_READ_MS) -> ChatReads {
+pub fn ChatReads::new(timeout_ms~ : Int64 = CHAT_READ_MS, clock_ms~ : Option[AtomicInt] = None) -> ChatReads {
   ChatReads::{
     jobs: Channel::new(CHAT_READS_WAITING + 1),
     waiting: AtomicInt::new(0),
     stop: host_runtime::CancelToken::new(),
-    timeout_ms: Mutex::new(timeout_ms),
+    timeout_ms: timeout_ms,
+    clock_ms: clock_ms,
     failed_reads: AtomicInt::new(0),
     telemetry: Mutex::new(ChatReadTelemetryWindow::{
       window_start_ms: 0L,
@@ -114,16 +117,11 @@ pub fn parse_telemetry_window_ms(raw : Option[String]) -> Int64 {
   }
 }
 
-pub fn ChatReads::set_timeout_ms(self : ChatReads, timeout_ms : Int64) -> Unit {
-  let _ = self.timeout_ms.lock()
-  self.timeout_ms.set(timeout_ms)
-  self.timeout_ms.unlock()
-}
-
-fn ChatReads::current_timeout_ms(self : ChatReads) -> Int64 {
-  let ms = self.timeout_ms.lock()
-  self.timeout_ms.unlock()
-  ms
+fn ChatReads::now_ms(self : ChatReads) -> Int64 {
+  match self.clock_ms {
+    Some(c) => c.load().to_int64()
+    None => clock_monotonic_us() / 1000L
+  }
 }
 
 pub fn ChatReads::failed_count(self : ChatReads) -> Int { self.failed_reads.load() }
@@ -409,7 +407,7 @@ pub fn ChatReads::serve(self : ChatReads, w : World, data : String) -> Unit {
     } else {
       match self.kept(job.key) {
         Some(text) => Ok(text)
-        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, fn() -> Int64 { self.current_timeout_ms() }, fn() -> Unit { self.record_spawn() }) {
+        None => match read_chat_copy(w, data, job.dir, job.thread, self.stop, self.timeout_ms, fn() -> Int64 { self.now_ms() }, fn() -> Unit { self.record_spawn() }) {
           Ok((text, elapsed_ms)) => {
             // Aligned with Node `readChatSoon`: the builder returned a valid chat JSON line (`ok: true`),
             // even if the caller later rejects an origin/gen mismatch.
@@ -494,7 +492,8 @@ fn read_chat_copy(
   dir : String,
   thread : Int64,
   stop : host_runtime::CancelToken,
-  get_timeout_ms : () -> Int64,
+  timeout_ms : Int64,
+  now_ms : () -> Int64,
   on_spawn : () -> Unit,
 ) -> Result[(String, Int64), ChatReadError] {
   if host_runtime::cancelled(stop) { return Err(ChatReadError::Cancelled) }
@@ -503,7 +502,7 @@ fn read_chat_copy(
   let argv = [chat_program(w), "--builder", "replica-chat", "--dir", dir, "--work", work, "--thread", thread.to_string(), "--entries", CHAT_ENTRIES.to_string(), "--text", CHAT_TEXT.to_string(), "--bytes", CHAT_BYTES.to_string(), "--sep", "/", "--shell-dir", data + "/shell"]
   let line : Mutex[Map[String, String]] = Mutex::new(Map::new())
   let reason = AtomicInt::new(0)
-  let started = clock_monotonic_us() / 1000L
+  let started = now_ms()
   on_spawn()
   let ran = host_runtime::with_child(w, argv, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
     proc::child_close_stdin(w, child)
@@ -513,8 +512,7 @@ fn read_chat_copy(
         reason.store(1)
         return Err("called off")
       }
-      let timeout_ms = get_timeout_ms()
-      let elapsed = clock_monotonic_us() / 1000L - started
+      let elapsed = now_ms() - started
       if elapsed >= timeout_ms {
         reason.store(2)
         return Err("the chat's reading took too long")
@@ -535,7 +533,7 @@ fn read_chat_copy(
     }
     Ok(())
   })
-  let elapsed_ms = clock_monotonic_us() / 1000L - started
+  let elapsed_ms = now_ms() - started
   let _ = station_sys::unlink(work)
   for s in ["-wal", "-shm", "-journal"] { let _ = station_sys::unlink(work + s) }
   match ran {
