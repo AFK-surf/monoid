@@ -1459,6 +1459,12 @@ pub fn comma_shadow_xs() -> (Double, Double, Int64) {
 }
 
 ///|
+/// Comma's sm shadow under a card or popover (blur, down, colour), light or dark as the theme.
+pub fn comma_shadow_sm() -> (Double, Double, Int64) {
+  if theme().dark { (4.0, 2.0, 0x0000005CL) } else { (3.0, 1.0, 0x10182814L) }
+}
+
+///|
 /// A surface's corner in the look the app is drawn in as it is made: its own, or in Comma's look the step of Comma's
 /// scale for it (a pane's 16, a card's or a menu's 12, a row's 8, a small box's 6); a capsule's stays a capsule's.
 /// Read once as the node is made (not followed): a surface made before the look changed keeps its corner till it is

@@ -243,7 +243,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
           view::transition(within=o, fn() { shown_keys.set(ks) })
         }
       }, at_start=false)
-      o.show(fn() { shown_open.get() }, leave=motion::pop_out_ms, fn(shown) {
+      o.show(fn() { shown_open.get() }, leave=pop_out_ms_for(), fn(shown) {
         shown.over(.Is(true), loc="src/controls/offers_node.pion@ui") |> ignore
         live.v = true
         shown.owns(fn() { live.v = false }) |> ignore
@@ -252,7 +252,7 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
         shown.reacts(fn() { shown.leaving() }, fn(going) {
           if going {
             live.v = false
-            way.go_ms(shown, 0.0, motion::pop_out_ms, ease=signals::untracked(fn() { pop_out_ease_for(shown) }), loc="src/controls/offers_node.pion@ui")
+            way.go_ms(shown, 0.0, pop_out_ms_for(), ease=signals::untracked(fn() { pop_out_ease_for(shown) }), loc="src/controls/offers_node.pion@ui")
           } else {
             live.v = true
             way.go_ms(shown, 1.0, motion::pop_ms, loc="src/controls/offers_node.pion@ui")

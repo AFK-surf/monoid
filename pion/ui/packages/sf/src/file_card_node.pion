@@ -48,6 +48,9 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
           card_box().then(card_box_round())
         }
       }, loc="src/controls/file_card_node.pion@ui")
+      if comma_look_set.untracked() {
+        card.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/file_card_node.pion@ui") |> ignore
+      }
       hover_ground_node(card, on=open)
     }
     card.says(.By(fn() { Some(view::said(.Group, label=name())) }), loc="src/controls/file_card_node.pion@ui") |> ignore
