@@ -464,3 +464,88 @@ test "dirty db: an account an older core wrote, before the indexes and tables ma
   core.stop()
   s.dispose()
 }
+
+/// The `meta` rows an unreadable outbox row's text was set aside in (`outbox_kept.pion`): key and text.
+fn dk_aside(s : sqlite_shell::SqliteShell) -> Array[(String, String)] {
+  let db = dk_beside(s)
+  let out : Array[(String, String)] = []
+  match db.prepare("SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%' ORDER BY key") {
+    Ok(st) => {
+      while st.step() == sqlite_ffi::SQLITE_ROW {
+        out.push((st.column_text(0), st.column_text(1)))
+      }
+      let _ = st.finalize()
+    }
+    Err(e) => panic("dirty db: aside: " + e.message)
+  }
+  let _ = db.close()
+  out
+}
+
+test "dirty db: an outbox row that cannot be read is set aside whole, never written over by the next message" {
+  for spoil in ["UPDATE outbox SET json = '{'", "UPDATE outbox SET json = json_extract(json, '$[0]')"] {
+    let (core, s, rt, _seen) = dk_spoiled(spoil)
+    let raw = dk_outbox(s, 101)
+    // (not read as messages: nothing of it sent again, nothing of it shown)
+    dk_must(core.local_outbox.total_outbox_count() == 0, spoil + ": a row not of the list the cores write was read as messages")
+    dk_must(dk_outbox(s, 101) == raw, spoil + ": the row was written over at open")
+    match core.send_message(101, "ck-after", "alice@example.com", "sent after it", rt.now()) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("dirty db: send: " + e.message)
+    }
+    rt.advance(10)
+    dk_must(dk_outbox(s, 101).contains("ck-after") && !dk_outbox(s, 101).contains("ck-queued"), spoil + ": the new message's row: " + dk_outbox(s, 101))
+    let aside = dk_aside(s)
+    dk_must(aside.length() == 1 && aside[0].0 == outbox_aside_key(DL_ST, 101, raw) && aside[0].1 == raw, spoil + ": the unreadable text was not kept whole beside it: " + aside.length().to_string())
+    core.stop()
+    s.dispose()
+  }
+}
+
+test "dirty db: an outbox aside key is the TypeScript core's" {
+  // (`client/core-ts/test/data.test.ts` holds the same two)
+  dk_must(outbox_aside_key("w/a", 102, "{") == "outbox-aside:w/a:102:021fb596db81e6d0", outbox_aside_key("w/a", 102, "{"))
+  dk_must(outbox_aside_key("ws/st", 7, "中文") == "outbox-aside:ws/st:7:72726d8818f69306", outbox_aside_key("ws/st", 7, "中文")) // non-ui: a test vector
+}
+
+test "dirty db: an older account whose chat document is broken JSON refuses to open as it is with SQLite's malformed JSON, the open core_runtime makes again" {
+  // (`core_runtime` `account_recovery.pion` `unreadable_rows` makes it again, what this device did itself kept, as
+  // `data.ts` `#openFile` does: never left unopened)
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = dk_beside(s)
+  dk_exec(db, store::migrations()[0])
+  dk_exec(db, "PRAGMA user_version = " + store::schema_version().to_string())
+  for i in 0..<DK_CHATS {
+    let chat = if i == 3 { "{" } else { base_codec::json_stringify(dk_chat(i)) }
+    dk_exec(db, "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, json) VALUES ('" + DL_ST + "', 'c-" + i.to_string() + "', 0, " + i.to_string() + ", " + (100 + i).to_string() + ", 'k-" + i.to_string() + "', " + (2000 + i * 10).to_string() + ", 0, '" + chat + "')")
+  }
+  let _ = db.close()
+  match store::open_account_db(s.sh, DK_ACCT) {
+    sql::SqlResult::Ok(_) => panic("dirty db: an account whose chat document is broken JSON opened as it is")
+    sql::SqlResult::Err(e) => dk_must(e.message.contains("malformed JSON"), "not SQLite's malformed JSON: " + e.message)
+  }
+  s.dispose()
+}
+
+test "dirty db: an outbox row of one object, a failed message's too, shows as no row at all: nothing pending, no failure marked" {
+  // (no core writes that shape: the chat page, its row, the list and the workspace's marks read it as they read no row,
+  // as `client/core-ts/src/views/local.ts` reads only a list)
+  let failed_obj = "UPDATE outbox SET json = json_set(json_extract(json, '$[0]'), '$.state', 'failed', '$.error', 'refused')"
+  let (gone, gs, _grt, gone_seen) = dk_spoiled("DELETE FROM outbox")
+  for spoil in ["UPDATE outbox SET json = json_extract(json, '$[0]')", failed_obj] {
+    let (core, s, _rt, seen) = dk_spoiled(spoil)
+    dk_must(!dk_chat_value(core, 1).contains("queued while away"), spoil + ": the chat shows the object as a message: " + dk_cut(dk_chat_value(core, 1)))
+    for name in ["chat", "chatRow", "composer"] {
+      dk_must(dk_page(core, name, 1) == dk_page(gone, name, 1), spoil + ": " + name + " shows otherwise than with no row:\n  none: " + dk_cut(dk_page(gone, name, 1)) + "\n  now:  " + dk_cut(dk_page(core, name, 1)))
+    }
+    for key in ["{\"scope\":\"" + OPS_WS + "\",\"topic\":\"chats\"}", "{\"scope\":\"" + OPS_WS + "\",\"topic\":\"workspaceMarks\"}"] {
+      dk_must(seen.get(key).is_some(), spoil + ": no " + key)
+      dk_must(seen.get(key) == gone_seen.get(key), spoil + ": " + key + " shows otherwise than with no row:\n  none: " + dk_cut(gone_seen.get(key).unwrap_or("")) + "\n  now:  " + dk_cut(seen.get(key).unwrap_or("")))
+    }
+    core.stop()
+    s.dispose()
+  }
+  gone.stop()
+  gs.dispose()
+}

@@ -241,9 +241,9 @@ fn MarksMemo::failed_outbox_map(self : MarksMemo, db : sql::Sql) -> sql::SqlResu
     let ob_key = st + ":" + th.to_string()
     if seen.get(ob_key).is_some() { continue }
     let ob_json = parse_json_or_null(sql::col_text(rows[i], 2))
+    // (the list the cores write, none where the row is not one: `sync` `outbox_kept.pion`)
     let ob_items : Array[base_codec::Json] = match ob_json {
       base_codec::Json::Arr(xs) => xs
-      base_codec::Json::Obj(_) => [ob_json]
       _ => []
     }
     for mi in 0..<ob_items.length() {

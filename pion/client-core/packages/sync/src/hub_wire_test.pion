@@ -2093,10 +2093,20 @@ test "hub wire 30s timeout after slow OPEN releases outgoing write permit for ne
   h.drain()
   hub_must(out.length() == 1 && h.fallback.contains("/slow"), "slow request handed to mesh")
   let old = h.held_sends[0]
+  // (the missed head's probe answered: a healthy socket whose one write was acknowledged late, not let go of)
+  hub_must(j_str(h.text[h.text.length() - 1], "type") == "ping", "the missed head sends a probe at once")
+  for id in h.held_sends.copy() {
+    if id != old { h.sh.answer(id, base_codec::json_obj([])) }
+  }
+  h.held_sends.clear()
+  h.held_sends.push(old)
+  h.drain()
+  h.control("{\"type\":\"pong\",\"id\":\"" + j_str(h.text[h.text.length() - 1], "id") + "\"}")
   h.rt.advance(6000)
   h.hold_sends = false
   h.sh.answer(old, base_codec::json_obj([]))
   h.drain()
+  hub_must(h.closed == 0, "the socket that answered its probe is kept")
   let after : Array[effect::Exit[HttpReply]] = []
   h.get("/after", after)
   let link = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }

@@ -771,6 +771,8 @@ pub struct StationEvents {
   mut next_hub_bypass : Bool
   // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
   pub mut hub_alive : Option[() -> Bool]
+  // told as a stream over the Hub is established, its first event come (`HubWrappedStation::note_events_established`)
+  pub mut hub_established : Option[() -> Unit]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
   mut heard_wall_at : Int64
   // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
@@ -912,6 +914,7 @@ pub fn StationEvents::new(
     hub_live: false,
     next_hub_bypass: false,
     hub_alive: None,
+    hub_established: None,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
     link: StreamLink::new(),
@@ -1471,5 +1474,14 @@ fn sse_event_establishes_stream(
       ev.name != "login-screen" &&
       ev.name != "log"
     }
+  }
+}
+
+/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
+/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
+fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
+  match self.hub_established {
+    Some(tell) => tell()
+    None => ()
   }
 }

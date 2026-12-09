@@ -240,6 +240,8 @@ export class AccountDb {
       try {
         this.chatColumnsMade = ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }) }), snapshot);
       } catch (e) {
+        // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
+        if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }

@@ -926,6 +926,43 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
   })
 }
 
+/// A stream's head missed its deadline on a socket not yet under suspicion (`hub-wire.ts` `#suspectOnTimeout`): it
+/// falls under suspicion at once (`hub_alive` false, so nothing new is handed to it and a stream it carries is read
+/// again), a probe sent now unless one is still inside its grace, and the keepalive woken to judge that probe after its
+/// grace alone. A socket whose upstream died while its downstream still talks is let go of within the head's deadline
+/// and one grace, never a whole keepalive wake later; a real round trip (`note_roundtrip`) clears it, so a healthy
+/// socket that only answered one stream slowly stays.
+fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
+  if !self.welcomed || self.closed || self.suspect {
+    return
+  }
+  let now = self.sh.rt.now()
+  let grace = self.probe_grace_ms.to_int64()
+  let in_grace = self.probe_sent_at >= 0L && self.pong_at < self.probe_sent_at && now - self.probe_sent_at < grace
+  if !in_grace {
+    // (a probe write still held by the shell is let go of so this one is sent: `heartbeat_k`)
+    match self.ping {
+      Some(f) => {
+        self.ping = None
+        f.interrupt()
+      }
+      None => ()
+    }
+    self.probe_sent_at = now
+    self.send_probe(now)
+  }
+  self.suspect = true
+  match self.heartbeat {
+    Some(f) => f.interrupt()
+    None => ()
+  }
+  let rem = grace - (now - self.probe_sent_at)
+  let wait = if rem > 1L { rem.to_int() } else { 1 }
+  self.heartbeat = Some(self.sh.rt.fork_quiet_named("hub-heartbeat", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.heartbeat_k(done, wait_ms_opt=Some(wait))
+  }))
+}
+
 /// Whether the socket is under suspicion (`hub-wire.ts` `suspect`): a probe went unanswered a whole keepalive wake
 /// (`heartbeat_k`), the next one's grace running.
 fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {

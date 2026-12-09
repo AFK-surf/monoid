@@ -93,10 +93,9 @@ fn ClientCore::chat_outbox_kept(self : ClientCore, station : String, thread : Op
   }
   match store::get_outbox(self.db, station, th) {
     sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => outbox_kept_of(xs)
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => outbox_kept_of([base_codec::Json::Obj(fs)])
-      _ => outbox_kept_of([])
+    match outbox_list_of(row.json) {
+      Some(xs) => outbox_kept_of(xs)
+      None => outbox_kept_of([])
     }
     _ => outbox_kept_of([])
   }
@@ -921,6 +920,10 @@ fn rows_moved(parts : Array[base_codec::Json], moved : (base_codec::Json) -> bas
 
 /// Persist the change before retiring the FIFO entries. The view reads and settles in one synchronous turn.
 fn ClientCore::settle_chat_outbox(self : ClientCore, station : String, th : Int, settled : views::SettledOutbox) -> sql::SqlResult[Unit] {
+  match outbox_set_aside_on(self.db, station, th) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   let args = [base_codec::json_str(station), base_codec::json_int(th)]
   let stmt = if settled.kept.length() == 0 { sql_outbox_delete() } else {
     args.push(base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(settled.kept))))

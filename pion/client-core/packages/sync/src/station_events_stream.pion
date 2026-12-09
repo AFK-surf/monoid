@@ -1159,6 +1159,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                 established[0] = true
                 if hub_watched[0] {
                   self.stop_idle_watch()
+                  self.note_hub_established()
                 }
                 break
               }
@@ -1272,6 +1273,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.woke.hub_watched_last = true
             if established[0] {
               self.stop_idle_watch()
+              self.note_hub_established()
             }
             stop_local_health()
           }
