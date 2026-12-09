@@ -539,7 +539,7 @@ fn write_batch_direct(
     write_js_utf8_inner(sb, line)
     sb.write_string("\\n")
   }
-  sb.write_string("\",\"zstd\":true}")
+  sb.write_string("\",\"zstd\":true,\"syncDir\":false}")
   let payload = sb.to_string()
   let raw = host_shim::shell_sync("fs.write", payload)
   host_shim::malloc_trim()

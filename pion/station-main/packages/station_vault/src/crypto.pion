@@ -238,6 +238,15 @@ pub fn sig_shape_ok(sig : Option[form::Json]) -> Bool {
     Some(form::Json::Str(s)) => s
     _ => return false
   }
+  if alg == "ML-DSA-87" {
+    if !key.starts_with("ml-dsa-87:") || key.length() != 3466 || sig_s.length() != 6170 {
+      return false
+    }
+    let last = sig_s.code_unit_at(6169)
+    return (last == 65 || last == 81 || last == 103 || last == 119) &&
+    is_b64url_chars(key.slice(10, key.length())) &&
+    is_b64url_chars(sig_s)
+  }
   if key.length() > 200 || sig_s.length() > 256 {
     return false
   }

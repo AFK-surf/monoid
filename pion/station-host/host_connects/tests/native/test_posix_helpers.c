@@ -6,6 +6,17 @@
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+#include <stdlib.h>
+
+void hc_disable_adb_if_unset(void) {
+    const char *cur = getenv("STILLFAIL_ADB");
+    if (cur != NULL && cur[0] != '\0') return;
+#if defined(_WIN32)
+    _putenv_s("STILLFAIL_ADB", "C:\\nonexistent-stillfail-adb.exe");
+#else
+    setenv("STILLFAIL_ADB", "/nonexistent-stillfail-adb", 1);
+#endif
+}
 
 int hc_open_wronly_retry(const char *path) {
 #if defined(__linux__)

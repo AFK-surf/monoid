@@ -190,3 +190,17 @@ pub fn VerifiedCache::p256_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pu
     })
   })
 }
+
+/// A FIPS 204 ML-DSA-87 signature (4627 bytes) by a 2592-byte public key over `msg`.
+/// Fails closed (`false`) when no host verifier answers for `"ML-DSA-87"`.
+pub fn VerifiedCache::mldsa87_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
+  if pub_key.length() != 2592 || sig.length() != 4627 {
+    return false
+  }
+  once(self, "ML-DSA-87", pub_key, sig, msg, fn() {
+    match self.verify_host("ML-DSA-87", pub_key, sig, msg) {
+      Some(ok) => ok
+      None => false
+    }
+  })
+}

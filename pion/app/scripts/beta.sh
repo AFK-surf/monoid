@@ -2,9 +2,9 @@
 # pion/app's packages (the pure-Pion UI on still.fail's core in Hermes): still.fail preview's (fail.still.mbui: the Windows and Linux apps, the build of every push to
 # main), built, signed and put in the releases bucket as .github/workflows/preview.yml does; and the released and beta
 # Android and Mac apps' builds for scripts/release.sh (MBUI_VARIANT=stable or beta):
-#   pion/app/scripts/beta.sh tools      MoonBit, its latest release (installed again only when cli.moonbitlang.com
-#                                        has a newer one: its ETag), for the APK's packer; the core's packages
-#   pion/app/scripts/beta.sh tools mac  the core's packages alone: the Mac app builds with no MoonBit
+#   pion/app/scripts/beta.sh tools      the APK's packer (platform/apk, built where none is from its sources); the
+#                                        core's packages
+#   pion/app/scripts/beta.sh tools mac  the core's packages alone
 #   pion/app/scripts/beta.sh build      the APK (scripts/android.sh, VARIANT=$MBUI_VARIANT: stable or beta, still.fail's
 #                                        Android app's own): versionCode the build (git rev-list --count HEAD), signed
 #                                        with ANDROID_DEBUG_KEYSTORE_B64 (every still.fail Android release's key;
@@ -92,7 +92,7 @@ APP_SRC=(pion/app/packages pion/app/native pion/app/android pion/app/ios pion/ap
   pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock
   pion/plugin_registry/packages/plugin_registry pion/plugin_sdk/packages/plugin_proto client libs/mesh-transport media vendor
   pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
-  rules/js shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/bitwarden-match.ts
+  rules/js shared/release-keys.ts shared/revocations.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/bitwarden-match.ts
   shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts web/public/avatars/index.json
   ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md')
@@ -108,67 +108,17 @@ changed() {
   if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
 
-# The latest MoonBit, in $C/moon/<its ETag's hash>, MBUI_TOOLS=$C/tools (tools/moon: that one) for the APK's packer (platform/apk, pion/app/tools/apk in MoonBit): the
-# ETags of the release's two downloads (the binaries and the core) asked each run (a HEAD each), the install only when
-# they changed; the one before is kept.
-moon_tools() {
-  local base=https://cli.moonbitlang.com tag dir
-  mkdir -p "$C/moon" "$C/tools"
-  # (a curl that fails is an answer missing: the MoonBit already present is kept below)
-  tag=$( { curl -sfI --max-time 5 $base/binaries/latest/moonbit-darwin-aarch64.tar.gz || true; curl -sfI --max-time 5 $base/cores/core-latest.tar.gz || true; } \
-    | tr -d '\r' | awk -F': ' 'tolower($1) == "etag" { print $2 }' | tr -d '\n')
-  if [ "$(printf '%s' "$tag" | tr -cd '"' | wc -c | tr -d ' ')" != 4 ]; then
-    dir=$(readlink "$C/tools/moon" 2>/dev/null || true)
-    [ -n "$dir" ] || { echo "beta: no MoonBit, and cli.moonbitlang.com does not answer" >&2; exit 1; }
-    echo "beta: cli.moonbitlang.com did not answer; MoonBit as it is ($(basename "$dir"))"
-  else
-    dir=$C/moon/$(printf '%s' "$tag" | shasum -a 256 | cut -c1-16)
-    if [ ! -x "$dir/bin/moon" ]; then
-      local t0=$(now) tmp=$C/moon/new.$$ ok=0 attempt=1 prev
-      echo "beta: MoonBit has a new release ($tag): installing it"
-      # install/unix.sh runs curl without --retry, so a transient TLS reset (curl 35) aborts the download mid-install;
-      # retry cleanly and fall back to the existing MoonBit if cli.moonbitlang.com stays unreachable.
-      while [ "$attempt" -le 3 ]; do
-        rm -rf "$tmp" && mkdir -p "$tmp"
-        if curl -fsSL --max-time 60 --retry 2 https://cli.moonbitlang.com/install/unix.sh -o "$tmp/install.sh" \
-          && HOME=$tmp MOON_HOME=$tmp PATH="$tmp/bin:$PATH" bash "$tmp/install.sh" > "$C/moon/install.log" 2>&1; then
-          ok=1
-          break
-        fi
-        tail -20 "$C/moon/install.log" 2>/dev/null || true
-        attempt=$((attempt + 1))
-        [ "$attempt" -le 3 ] && echo "beta: MoonBit install attempt $((attempt - 1)) failed; retrying"
-      done
-      if [ "$ok" != 1 ]; then
-        rm -rf "$tmp"
-        prev=$(readlink "$C/tools/moon" 2>/dev/null || true)
-        if [ -n "$prev" ] && [ -x "$prev/bin/moon" ]; then
-          echo "beta: MoonBit install failed; keeping MoonBit as it is ($(basename "$prev"))"
-          return 0
-        fi
-        exit 1
-      fi
-      rm -f "$tmp/install.sh"
-      mv "$tmp" "$dir" 2>/dev/null || rm -rf "$tmp"
-      [ -x "$dir/bin/moon" ] || { echo "beta: MoonBit install did not produce $dir/bin/moon" >&2; exit 1; }
-      echo "beta: MoonBit installed in $(secs $t0) s"
-    fi
-    ln -sfn "$dir" "$C/tools/moon.new" && mv -fh "$C/tools/moon.new" "$C/tools/moon"
-    ls -dt "$C"/moon/*/ | tail -n +3 | xargs rm -rf
-  fi
-}
-
 tools() {
   local t0=$(now)
   if [ "${1:-}" = mac ]; then
     (cd "$REPO/client/core-ts" && pnpm install --frozen-lockfile --prefer-offline 2>&1 | tail -1)
-    summary "- the core's packages (no MoonBit: the Mac app's); in $(secs $t0) s"
+    summary "- the core's packages (the Mac app's); in $(secs $t0) s"
     return
   fi
-  moon_tools
-  setenv MBUI_TOOLS "$C/tools"
+  # (the APK's packer, pion/tools/apptools' apk, built now by pionc at pion/app/TOOLCHAIN, kept by its sources)
+  sh "$A/scripts/platform/apk" path > /dev/null
   (cd "$REPO/client/core-ts" && pnpm install --frozen-lockfile --prefer-offline 2>&1 | tail -1)
-  summary "- MoonBit $("$C/tools/moon/bin/moon" version | head -1) (the APK's packer); the core's packages; in $(secs $t0) s"
+  summary "- the APK's packer (Pion); the core's packages; in $(secs $t0) s"
 }
 
 # feed PART N NAME FILE [SIGNED]: $RELEASE_DIR/PART/PART/mbui/latest.json (still.fail's AppRelease) for FILE, put as

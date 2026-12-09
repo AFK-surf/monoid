@@ -1,6 +1,7 @@
 import "base_codec"
 import "sql_db"
 import "host_http"
+import "host_native"
 import "host_runtime"
 import "station_jobs"
 import "station_store"
@@ -78,7 +79,7 @@ fn runtime_id_of(db : sql_db::Db, key : String) -> String {
 
 test "a clear asked while a turn waits stops that turn and clears its context once it ends" {
   let dir = scratch("context-clear-waiting")
-  let (_engine, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   let jobs = waiting_jobs(dir)
   let key = "chat:c1"
@@ -102,11 +103,12 @@ test "a clear asked while a turn waits stops that turn and clears its context on
   debug_assert(owner.read_back.contains(key), "readBack kept")
   debug_assert(!owner.clearing.contains(key), "nothing kept to clear again")
   debug_assert(clear_after_stopped_at(db, owner, key, "t-wait", "cleared", 400L) is Ok(false), "a second end clears nothing")
+  engine.close()
 }
 
 test "a clear asked while a turn runs without waiting is refused as busy" {
   let dir = scratch("context-clear-busy")
-  let (_engine, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   let key = "chat:c1"
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-run',?1,'input',100)", [base_codec::json_str(key)]).is_ok(), "running turn")
@@ -120,11 +122,12 @@ test "a clear asked while a turn runs without waiting is refused as busy" {
   debug_assert(match asked { Err((code, e)) => code == 409 && e == "busy"; Ok(_) => false }, "busy")
   debug_assert(stops == 0 && !host_runtime::cancelled(stop_tok) && !owner.clearing.contains(key), "nothing stopped or kept")
   debug_assert(runtime_id_of(db, key) == "rs-1", "nothing cleared")
+  engine.close()
 }
 
 test "a clear kept for a turn is let go when its stop fails or another turn ends" {
   let dir = scratch("context-clear-other")
-  let (_engine, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   let key = "chat:c1"
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,declared,wait_seconds) VALUES('t-wait',?1,'input',100,'waiting',600)", [base_codec::json_str(key)]).is_ok(), "waiting turn")
@@ -137,6 +140,7 @@ test "a clear kept for a turn is let go when its stop fails or another turn ends
   debug_assert(clear_after_stopped_at(db, owner, key, "t-other", "cleared", 300L) is Ok(false), "another turn's end clears nothing")
   debug_assert(!owner.clearing.contains(key), "and lets the kept clear go")
   debug_assert(runtime_id_of(db, key) == "rs-1", "nothing cleared")
+  engine.close()
 }
 
 test "a turn's end keeps a clear only for that same turn ending stopped" {
@@ -163,11 +167,12 @@ test "a turn's end keeps a clear only for that same turn ending stopped" {
   owner.clearing.set("s-c", ("t-2", true))
   let _ = actor_handle_ended_with(None, None, engine, db, owner, "s-c", "t-2", None, dir, 260L, 260L, on_stopping=on_stopping)
   debug_assert(settled == 2 && owner.clearing.contains("s-c"), "the stopped turn's own clear stays for its settling")
+  engine.close()
 }
 
 test "a clear asked while a turn waits with no context, or while the turn is being suspended, stops nothing" {
   let dir = scratch("context-clear-empty")
-  let (_engine, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let owner = wt_test_owner(dir)
   let key = "chat:c1"
   debug_assert(db.run("UPDATE sessions SET runtime_session_id=NULL WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "no context")
@@ -186,11 +191,12 @@ test "a clear asked while a turn waits with no context, or while the turn is bei
   let busy = clear_session_at(db, owner, key, false, 200L, "busy", "empty", "cleared", stop)
   debug_assert(match busy { Err((code, e)) => code == 409 && e == "busy"; Ok(_) => false }, "refused as busy while suspended")
   debug_assert(stops == 0 && !owner.clearing.contains(key), "nothing stopped or kept")
+  engine.close()
 }
 
 test "a turn's wait written or left is told as its session's change, other states are not" {
   let dir = scratch("context-state-told")
-  let (_engine, db) = clear_engine(dir)
+  let (engine, db) = clear_engine(dir)
   let told : Array[String] = []
   let owner = wt_test_owner(dir, told=Some(fn(rows : Array[base_codec::Json]) -> Unit {
     for i in 0..<rows.length() { told.push(base_codec::json_stringify(rows[i])) }
@@ -217,4 +223,26 @@ test "a turn's wait written or left is told as its session's change, other state
   debug_assert(!written(""), "a post saying no state tells nothing")
   debug_assert(owner.waited.get(key) == Some("t-wait"), "and keeps the wait")
   debug_assert(written("all_done"), "waiting, a post, then all_done")
+  engine.close()
+}
+
+test "host_release_shell underflow guard and idempotent SessionEngine::close keep process shell reusable" {
+  // Extra release_shell when owners == 0 must never underflow unsigned owners or segfault the next acquire_shell.
+  host_native::release_shell()
+  host_native::release_shell()
+  let d1 = scratch("shell-guard-1")
+  let d2 = scratch("shell-guard-2")
+  debug_assert(host_native::acquire_shell(d1), "acquire_shell after unowned releases")
+  host_native::release_shell()
+  host_native::release_shell()
+  debug_assert(host_native::acquire_shell(d2), "acquire_shell on second dir after double release")
+  host_native::release_shell()
+
+  // Attached SessionEngine releases once on close and is safe to close twice.
+  let (engine, _db) = clear_engine(scratch("shell-guard-engine"))
+  engine.close()
+  engine.close()
+  let d3 = scratch("shell-guard-3")
+  debug_assert(host_native::acquire_shell(d3), "acquire_shell after double SessionEngine::close")
+  host_native::release_shell()
 }

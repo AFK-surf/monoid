@@ -230,12 +230,17 @@ jobs:
               timeout 60 node pion/station-host/tests/plugin_mcp.mjs "$binary" || { echo "FAILED: plugin_mcp.mjs rc=$?"; rc_s=1; }
               exit "$rc_s"
             ) & p_sm=$!
+            # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
+            # so `builders-carry-permit-parity.test.ts` reuses the host just built instead of cold-building standalone
+            # `pion-reader:linux-x64` with Zig inside this 3-minute job whenever `client/shell` or reader sources change.
+            reader_bin="$RUNNER_TEMP/stillfail-pion"
+            ln -sf "$binary" "$reader_bin"
             # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly.
             (
               set -o pipefail
               rc_cli=0
               env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-                STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap --test-concurrency=2 \
+                STILLFAIL_MB_STATION_BIN="$binary" STILLFAIL_PION_READER="$reader_bin" node --test --test-reporter=tap --test-concurrency=2 \
                 station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts \
                 pion/station-host/tests/e2e/live-hooks-parity.test.ts \
                 pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts \

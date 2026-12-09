@@ -363,7 +363,7 @@ for platform in $platforms; do
       # fail.still.android on android/latest.json; with --beta fail.still.android.beta on android/beta/latest.json. The
       # beta app is the pure-Pion app (pion/app) in the place of the one in Kotlin: the same package, signed with
       # the same key, so an installed beta updates to it, its files and sign-ins taken as they are (its CoreHost);
-      # built by pion/app/scripts/beta.sh build (MoonBit for the APK's packer alone, the engine and shell prebuilt). The
+      # built by pion/app/scripts/beta.sh build (its APK's packer in Pion, the engine and shell prebuilt). The
       # stable app is too (the Kotlin one stopped at 0.1.4520): apk.json's `stable` variant, fail.still.android, the
       # same key, updating the Kotlin app in place.
       variant=${beta:+beta}
@@ -381,7 +381,7 @@ for platform in $platforms; do
           bash "$root/pion/app/scripts/beta.sh" tools
           node "$root/scripts/native.ts" fetch engine android-arm64 > /dev/null
           node "$root/scripts/native.ts" fetch shell android-arm64 > /dev/null
-          MBUI_TOOLS=$MBUI_CACHE/tools bash "$root/pion/app/scripts/beta.sh" build
+          bash "$root/pion/app/scripts/beta.sh" build
         '
       apk="$out/mbui/android/app-$variant.apk"
       # its signature verified before anything is uploaded: one that does not verify is not released (it was, printed
