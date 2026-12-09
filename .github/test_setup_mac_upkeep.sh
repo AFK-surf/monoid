@@ -72,6 +72,7 @@ touch -t 202001010000 \
 mkdir -p "$fake_systmp_real/sft-old" "$fake_systmp_real/sft-fresh" \
          "$fake_tmpdir/selfhost-side-old" "$fake_tmpdir/selfhost-side-fresh" \
          "$fake_tmpdir/sf-empty-db-old" "$fake_tmpdir/sf-empty-db-fresh" \
+         "$fake_tmpdir/sf-dmg.old123" "$fake_tmpdir/sf-dmg.fresh1" \
          "$fake_tmpdir/station-host-build-darwin-arm64.old" "$fake_tmpdir/station-host-build-darwin-arm64.fresh" \
          "$fake_tmpdir/host-upkeep-old" "$fake_tmpdir/host-upkeep-fresh" \
          "$fake_tmpdir/host-upkeep-active/sub" \
@@ -85,6 +86,7 @@ touch -t 202001010000 \
   "$fake_systmp_real/sft-old" \
   "$fake_tmpdir/selfhost-side-old" \
   "$fake_tmpdir/sf-empty-db-old" \
+  "$fake_tmpdir/sf-dmg.old123" \
   "$fake_tmpdir/station-host-build-darwin-arm64.old" \
   "$fake_tmpdir/host-upkeep-old" \
   "$fake_tmpdir/host-upkeep-active" \
@@ -159,6 +161,8 @@ grep -qxF "lock:<unset>|1280|512|cache prune" "$lock_log" || fail "upkeep must d
 [ -e "$fake_tmpdir/selfhost-side-fresh" ] || fail "fresh selfhost-side-* should be kept"
 [ ! -e "$fake_tmpdir/sf-empty-db-old" ] || fail "old sf-empty-db-* should be removed"
 [ -e "$fake_tmpdir/sf-empty-db-fresh" ] || fail "fresh sf-empty-db-* should be kept"
+[ ! -e "$fake_tmpdir/sf-dmg.old123" ] || fail "old sf-dmg.* should be removed"
+[ -e "$fake_tmpdir/sf-dmg.fresh1" ] || fail "fresh sf-dmg.* should be kept"
 [ ! -e "$fake_tmpdir/station-host-build-darwin-arm64.old" ] || fail "old station-host-build-* should be removed"
 [ -e "$fake_tmpdir/station-host-build-darwin-arm64.fresh" ] || fail "fresh station-host-build-* should be kept"
 [ ! -e "$fake_tmpdir/host-upkeep-old" ] || fail "old host-upkeep-* should be removed"
@@ -250,5 +254,19 @@ out_sc_diag=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_sys
 echo "$out_sc_diag" | grep -q "upkeep low-disk sccache: max=4 GiB" || fail "low-disk diag must report live sccache max size: $out_sc_diag"
 grep -qxF -- "--show-stats" "$sc_log" || fail "upkeep must only query sccache --show-stats: $(cat "$sc_log")"
 if grep -q -- "--stop-server\|--start-server" "$sc_log"; then fail "upkeep must never stop or start sccache during job-start upkeep: $(cat "$sc_log")"; fi
+
+# 8. Low-disk tmp breakdown reports top entries >= UPKEEP_TMP_DIAG_MIN_MB in both TMPDIR and sys_tmp (including spaces) and skips empty dirs safely.
+mkdir -p "$fake_tmpdir/big dir" "$fake_systmp_real/sys-big" "$tmp/empty-tmp"
+dd if=/dev/zero of="$fake_tmpdir/big dir/payload.bin" bs=1048576 count=2 2>/dev/null
+dd if=/dev/zero of="$fake_systmp_real/sys-big/payload.bin" bs=1048576 count=2 2>/dev/null
+out_tmp_diag=$(HOME="$fake_home" TMPDIR="$fake_tmpdir" UPKEEP_TMP_ROOT="$fake_systmp_link" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
+  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_FREE_KB=10000000 UPKEEP_FORCE_DIAG=1 UPKEEP_PIONC="$fake_pionc" \
+  UPKEEP_TMP_DIAG_MIN_MB=1 sh "$upkeep" "$fake_checkout")
+echo "$out_tmp_diag" | grep -q "upkeep low-disk tmp:.*TMPDIR/big_dir=" || fail "low-disk tmp diag must report TMPDIR big entry with spaces escaped: $out_tmp_diag"
+echo "$out_tmp_diag" | grep -q "upkeep low-disk tmp:.*sys_tmp/sys-big=" || fail "low-disk tmp diag must report sys_tmp big entry: $out_tmp_diag"
+out_empty_tmp=$(HOME="$fake_home" TMPDIR="$tmp/empty-tmp" UPKEEP_TMP_ROOT="$tmp/empty-tmp" UPKEEP_SIM_VAR_TMP="$fake_simtmp" \
+  UPKEEP_SKIP_SIMCTL=1 UPKEEP_FORCE=1 UPKEEP_FREE_KB=10000000 UPKEEP_FORCE_DIAG=1 UPKEEP_PIONC="$fake_pionc" \
+  UPKEEP_TMP_DIAG_MIN_MB=1 sh "$upkeep" "$fake_checkout")
+if echo "$out_empty_tmp" | grep -q "upkeep low-disk tmp:"; then fail "empty TMPDIR must not emit low-disk tmp line or measure CWD: $out_empty_tmp"; fi
 
 echo "setup-mac upkeep test ok"

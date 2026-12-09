@@ -158,11 +158,15 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sft-*' -o \
     -name 'sf-empty-db-*' -o \
+    -name 'sf-dmg.*' -o \
     -name 'selfhost-side-*' -o \
     -name 'release-delta-old-*' -o \
     -name 'stillfail-native-*' -o \
     -name 'stillfail-prebuild-*' -o \
     -name 'stillfail-store-sync-*' -o \
+    -name 'stillfail-cold-start-web-*' -o \
+    -name 'stillfail-posthog.*' -o \
+    -name 'stillfail-ui.*' -o \
     -name 'stillfail-deploy.*' -o \
     -name 'stillfail-release.*' -o \
     -name 'station-host-build-*' -o \
@@ -172,6 +176,15 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     -name 'host_mesh_*' -o \
     -name 'launcher-test-*' -o \
     -name 'pion-comma-e2e-*' -o \
+    -name 'mbui-core-smoke.*' -o \
+    -name 'mbui-chat-open.*' -o \
+    -name 'mbui-ws-switch.*' -o \
+    -name 'mbui-new-chat.*' -o \
+    -name 'mbui-mermaid-smoke.*' -o \
+    -name 'mbui-core-listen.*' -o \
+    -name 'mbui-core-exit.*' -o \
+    -name 'mbui-key.*' -o \
+    -name 'mbui-posthog.*' -o \
     -name 'test-setup-mac-upkeep.*' -o \
     -name 'download-artifact.*' \
   \) -mmin +240 2>/dev/null |
@@ -255,6 +268,32 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     [ -n "$mb" ] && [ "$mb" -ge 100 ] && sub_summary="${sub_summary} ${d#"$HOME"/}=${mb}MB"
   done
   if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
+  tmp_min_mb=${UPKEEP_TMP_DIAG_MIN_MB:-100}
+  tmp_summary=""
+  for pair in "TMPDIR:$tmp_primary" "sys_tmp:$sys_tmp"; do
+    label=${pair%%:*}
+    root=${pair#*:}
+    [ "$label" = "sys_tmp" ] && [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && continue
+    [ -d "$root" ] || continue
+    has_entry=$(find -H "$root" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)
+    [ -n "$has_entry" ] || continue
+    top=$(find -H "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null \
+      | xargs -0 du -sm 2>/dev/null \
+      | awk -v lbl="$label" -v min="$tmp_min_mb" '
+          $1 + 0 >= min + 0 {
+            mb = $1
+            sub(/^[0-9]+[[:space:]]+/, "")
+            sub(/\/+$/, "")
+            n = split($0, parts, "/")
+            name = parts[n]
+            gsub(/[[:space:]]+/, "_", name)
+            printf "%d\t%s/%s\n", mb, lbl, name
+          }' \
+      | sort -rn | head -n 10 \
+      | awk -F '\t' '{ printf " %s=%sMB", $2, $1 }')
+    tmp_summary="${tmp_summary}${top}"
+  done
+  if [ -n "$tmp_summary" ]; then echo "upkeep low-disk tmp:${tmp_summary}"; fi
   sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
   sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
   if [ -z "$sccache_running" ]; then
