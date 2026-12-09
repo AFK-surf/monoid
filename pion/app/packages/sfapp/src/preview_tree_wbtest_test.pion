@@ -1146,7 +1146,7 @@ test "viewer on the tree, a wide window: a picture as it comes says how much has
 }
 
 ///|
-test "viewer on the tree, a phone's screen: a picture as it comes, its floating bar its nodes: its name and ×, nothing of how much before the core has said; then, in the bar beside its name, how much in words and a bar at that share, read again as more comes, its name drawn whole; whole, they are gone and its tools there; nothing of it reading the clock once it is gone" {
+test "viewer on the tree, a phone's screen: a picture as it comes, its floating bar its nodes: its name and ×, 正在打开 and a sweeping bar before the core has said; then, in the bar beside its name, how much in words and a bar at that share, read again as more comes, its name drawn whole; whole, they are gone and its tools there; nothing of it reading the clock once it is gone" {
   new_run()
   let base = sffixture::fixture("chat-preview-step")
   // (its whole held: how much of it has come told by the test, then the whole given)
@@ -1170,10 +1170,13 @@ test "viewer on the tree, a phone's screen: a picture as it comes, its floating 
   let close = sf::t("web-main.preview.closeKey")
   if !(t.all(.Button, label=close).length() == 1) { panic("assert_eq failed at preview_tree_wbtest.mbt:1192: its ×, once: the old bar's not drawn as well") }
   if !(t.locate("icon:close").length() == 1) { panic("assertion failed at preview_tree_wbtest.mbt:1193: its × the node's") }
-  if !(t.all(.ProgressBar).length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:1194: nothing of how much before the core has said") }
+  let opening_bars = t.all(.ProgressBar)
+  if !(opening_bars.length() == 1 && opening_bars[0].value == "" && opening_bars[0].range == None) { panic("assert_eq failed: sweeping indeterminate bar before the core has said") }
+  if !(t.find(sf::t("common.opening")) is Some(_)) { panic("assertion failed: 正在打开 before the core has said") }
   if !(t.find("正在读取") is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:1195: expected true") }
   if !(t.all(.Button, label=sf::t("common.copy")).length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:1196: no tools while it comes") }
   if !(t.all(.Button, label=sf::t("web-main.preview.download")).length() == 0) { panic("assert_eq failed at preview_tree_wbtest.mbt:1197: no download while it comes") }
+  if !(t.audit() == []) { panic("audit failed during mobile initial opening bar") }
   (collections::opt_unwrap(collections::ordered_map_get_mapkey(said, v.file.name)))(codec::Json::Object(collections::ordered_map_from_array([("loaded", codec::Json::Number(Double::from_bits(0x4090000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x40B0000000000000UL.reinterpret_as_int64()), Option::None))])))
   // (said as the core says it, no frame drawn for it)
   let now = t.all(.ProgressBar)
@@ -4463,4 +4466,100 @@ test "W5-M: viewer_tree registers on @headless.overlays_open and dismisses on Es
   t.run_for(ui::move_most_ms)
   if !(sfbase::viewer.get() is Option::None) { panic("assertion failed at preview_tree_wbtest.mbt:4477: expected true") }
   if !(w5_overlays_open() == base) { panic("assert_eq failed at preview_tree_wbtest.mbt:4478") }
+}
+
+///|
+test "viewer on the tree, Android phone: upgrading from preview to full image immediately shows 正在打开 sweeping bar and hides tools, transitions to determinate sizes, then restores tools" {
+  new_run()
+  let base = sffixture::fixture("chat-preview-step")
+  let upgrade_said : signals::Ref[Option[(codec::Json) -> Unit]] = signals::ref_new(Option::None)
+  let upgrade_done : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let src : sfbase::Source = sfbase::Source::{ ..base, read_going: fn(name, params, on_value, done) {
+    if name == "station.file" {
+      let is_preview = match params {
+        codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, "preview") == Some(codec::Json::True)
+        _ => false
+      }
+      if is_preview {
+        // Answer preview immediately as {preview: true} bytes so viewer enters previewed state.
+        (base.read_going)(name, params, on_value, fn(res) {
+          match res {
+            Ok((_, b)) => done(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), b)))
+            Err(e) => done(Err(e))
+          }
+        })
+      } else {
+        // Hold full-res upgrade so we can assert both pre-progress (got==None) and determinate progress states.
+        upgrade_said.v = Some(on_value)
+        upgrade_done.v = Some(fn() { (base.read_going)(name, params, on_value, done) })
+      }
+    } else {
+      (base.read_going)(name, params, on_value, done)
+    }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/preview_tree_wbtest.mbt:android_upgrade@stillfail")
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  // Re-open the fixture's existing image with a large size (> 300 KB) so Viewer::fetch requests preview first.
+  if !v.previewed.get() {
+    let big = sfbase::Attachment::{ ..v.file, size: 4096000.0 }
+    sfbase::open_preview("ws1/st1", "s-c1", big)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+  }
+  let vw = collections::opt_unwrap(sfbase::viewer.get())
+  if !(vw.previewed.get() && !vw.coming() && !vw.upgrading()) {
+    panic("expected previewed state before upgrade")
+  }
+  if !(t.all(.ProgressBar).length() == 0) {
+    panic("no progress bar while resting on preview")
+  }
+  // Trigger upgrade to full image (as zooming or clicking 查看原图 does).
+  vw.want_whole()
+  t.draw()
+  if !(vw.upgrading() && vw.image_loading()) {
+    panic("expected vw.upgrading() && vw.image_loading() right after want_whole()")
+  }
+  // Immediately shows sweeping bar + 正在打开 and hides tools while upgrading.
+  let open_bars = t.all(.ProgressBar)
+  if !(open_bars.length() == 1 && open_bars[0].value == "" && open_bars[0].range == None) {
+    panic("expected sweeping progress bar on mobile head while upgrading before first bytes")
+  }
+  if !(t.find(sf::t("common.opening")) is Some(_)) {
+    panic("expected 正在打开 on mobile head while upgrading before first bytes")
+  }
+  if !(t.all(.Button, label=sf::t("web-main.preview.download")).length() == 0) {
+    panic("tools must be hidden while upgrading on narrow head bar")
+  }
+  if !(t.audit() == []) { panic("audit failed during Android upgrading indeterminate bar") }
+  // Progress arrives -> determinate 25% + sizes.
+  (collections::opt_unwrap(upgrade_said.v))(codec::Json::Object(collections::ordered_map_from_array([
+    ("loaded", codec::Json::Number(1024.0, Option::None)),
+    ("total", codec::Json::Number(4096.0, Option::None)),
+  ])))
+  t.draw()
+  let det_bars = t.all(.ProgressBar)
+  if !(det_bars.length() == 1 && det_bars[0].value == "25%" && det_bars[0].range == Some((0.0, 25.0, 100.0))) {
+    panic("expected 25% determinate progress bar during upgrade")
+  }
+  if !(t.find("1 KB / 4 KB") is Some(_)) {
+    panic("expected 1 KB / 4 KB during upgrade")
+  }
+  if !(t.audit() == []) { panic("audit failed during Android upgrading determinate bar") }
+  // Full image completes -> progress clears and tools return.
+  (collections::opt_unwrap(upgrade_done.v))()
+  t.draw()
+  t.run_for(motion::progress_known_ms)
+  if !(!vw.upgrading() && !vw.image_loading()) {
+    panic("expected upgrade finished")
+  }
+  if !(t.all(.ProgressBar).length() == 0) {
+    panic("expected progress bar gone after upgrade completes")
+  }
+  if !(t.all(.Button, label=sf::t("web-main.preview.download")).length() == 1) {
+    panic("expected download tool restored after upgrade completes")
+  }
+  if !(t.audit() == []) { panic("audit failed after Android upgrade completion") }
 }

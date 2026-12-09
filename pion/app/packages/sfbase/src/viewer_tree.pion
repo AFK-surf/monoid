@@ -1638,14 +1638,15 @@ fn image_head(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, 
   let head = sf::viewer_head_node(h, fn() { vf_title(vw) }, // (its kind and size after its name where the bar has room: wider than a phone, viewer_head_node)
     fn() { vf_meta(vw, src) }, // (as it rests, a tap hides it, while it comes or upgrades it stays)
     fn() { vw.bars_shown() || vw.image_loading() }, fn(node) { vw.shown_on(node) }, fn() { (sf::viewer_host().room)().0 }, fn() { stage().0 }, ink, fn() { sf::viewer_page_glass() }, fn(row) {
-      // while it comes or upgrades, how much of it has, once the core has said: a line of the bar's own as the wide bar's is
-      // (viewer_coming_node), never the stage's card (file_progress_node), taller than the bar and crowding its name out
-      row.show(fn() { !marked() && vw.image_loading() && vw.got.get() is Some(_) }, fn(r) {
+      // while it comes or upgrades, from the start (matching desktop `image_bar` and `viewer_tab`):
+      // a line of the bar's own (`viewer_coming_node`), never the stage's card (`file_progress_node`),
+      // showing "正在打开" + sweeping bar before first bytes arrive and switching to sizes + determinate bar once heard
+      row.show(fn() { !marked() && vw.image_loading() }, fn(r) {
         sf::viewer_coming_node(r, fn() { vw.got.get() }, fn() { vw.file.size }, ink, lead=false, track=sf::vfr_head_coming_track, loc="src/sfbase/viewer_tree.pion@stillfail")
         |> ignore
       }, loc="src/sfbase/viewer_tree.pion@stillfail")
-      // (its tools; marking, marking's actions in their place; hidden while upgrading with progress shown on narrow head bar)
-      row.show(fn() { !marked() && !(vw.upgrading() && vw.got.get() is Some(_)) }, fn(r) {
+      // (its tools; marking, marking's actions in their place; hidden while upgrading so the narrow head bar keeps progress whole)
+      row.show(fn() { !marked() && !vw.upgrading() }, fn(r) {
         r.row(.Is(true), loc="src/sfbase/viewer_tree.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfbase/viewer_tree.pion@stillfail").gap(.Is(sf::keys_apart()), loc="src/sfbase/viewer_tree.pion@stillfail") |> ignore
         image_tools(r, src, vw, ink, .Is(sf::tool_side / 2.0), tips, seg_most=fn() {
           let w = stage().0

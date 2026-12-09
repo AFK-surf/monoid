@@ -325,11 +325,16 @@ fn Plane::hub_door_request(self : Plane, stream : HubMember, path : String, head
   self.hub_result(stream, status, "application/json", answer, true, true)
 }
 
-fn Plane::hub_res(self : Plane, id : Int64, priority : Int, status : Int, kind : String, bytes : Bytes, fin : Bool, early : Bool = false) -> Unit {
+fn Plane::hub_res(self : Plane, id : Int64, priority : Int, status : Int, kind : String, bytes : Bytes, fin : Bool, early : Bool = false, content_length : Option[Int] = None) -> Unit {
   let headers : Array[(String, String)] = []
   let fields = told_headers(kind)
   base_codec::json_obj_set(fields, "stillfail-idempotent", base_codec::json_str("1"))
   base_codec::json_obj_set(fields, "stillfail-build", base_codec::json_str(self.version))
+  match content_length {
+    Some(n) if !headers_has_ci(fields, "content-length") && !headers_has_ci(fields, "content-encoding") =>
+      base_codec::json_obj_set(fields, "content-length", base_codec::json_str(n.to_string()))
+    _ => ()
+  }
   for pair in fields { match pair.1 { Str(text) => headers.push((pair.0, text)); _ => () } }
   let meta = station_mesh::HubResMeta::{ status, headers }
   let frame = station_mesh::HubFrame::{ id, flags: priority | (if fin { station_mesh::HUB_FIN } else { 0 }), payload: station_mesh::HubPayload::Res(meta, bytes) }
@@ -343,12 +348,13 @@ fn Plane::hub_result(self : Plane, st : HubMember, status : Int, kind : String, 
   if head {
     if st.res { return }
     st.res = true
+    let cl : Option[Int] = if end { Some(bytes.length()) } else { None }
     if end && bytes.length() <= station_mesh::HUB_CHUNK_MAX {
       st.sent_fin = true
-      self.hub_res(st.id, st.priority, status, kind, bytes, true)
+      self.hub_res(st.id, st.priority, status, kind, bytes, true, content_length=cl)
       return
     }
-    self.hub_res(st.id, st.priority, status, kind, Bytes::new(0), false)
+    self.hub_res(st.id, st.priority, status, kind, Bytes::new(0), false, content_length=cl)
   } else if !st.res { return }
   if bytes.length() > 0 {
     st.parts.push(bytes)

@@ -343,6 +343,7 @@ fn ClientCore::station_file_parts(
     return
   }
   let from = at
+  let head_total : Array[Int64] = [size[0]]
   let length = if size[0] > 0L {
     if size[0] - at < DOWNLOAD_PART { size[0] - at } else { DOWNLOAD_PART }
   } else {
@@ -383,7 +384,18 @@ fn ClientCore::station_file_parts(
         self.station_file_parts(c, size, pieces, type_, whole, progress, k, next)
       }
     }
-  }, heard=Some(fn(loaded : Int64) -> Unit { progress(from + loaded, Some(size[0])) }))
+  }, heard=Some(fn(loaded : Int64) -> Unit {
+    let t = if head_total[0] > 0L { Some(head_total[0]) } else if size[0] > 0L { Some(size[0]) } else { None }
+    progress(from + loaded, t)
+  }), on_head=Some(fn(h : PartHead) -> Unit {
+    if h.total > 0L {
+      let was_known = head_total[0] > 0L
+      head_total[0] = h.total
+      if from == 0L || !was_known {
+        progress(from, Some(h.total))
+      }
+    }
+  }))
 }
 
 /// The whole-window viewer's preview of a chat's image (`preview`): the image itself where it is kept whole, the
@@ -540,11 +552,17 @@ fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) ->
   let stop = self.preview_part_k(c.st, c.key, c.name, from, length, fn(piece : Bytes) -> Unit {
     came.push(piece)
     came_bytes[0] = came_bytes[0] + piece.length().to_int64()
-    progress(from + came_bytes[0], Some(match head[0] {
+    let t = match head[0] {
       Some(h) => h.total
       None => total[0]
-    }))
-  }, fn(h : PreviewHead) -> Unit { head[0] = Some(h) }, fn(got : Result[PreviewHead, FileFail]) -> Unit {
+    }
+    progress(from + came_bytes[0], if t > 0L { Some(t) } else { None })
+  }, fn(h : PreviewHead) -> Unit {
+    head[0] = Some(h)
+    if h.total > 0L && (from == 0L || total[0] == 0L) {
+      progress(from, Some(h.total))
+    }
+  }, fn(got : Result[PreviewHead, FileFail]) -> Unit {
     // What it was asked under moved (its account, the station's readability, its workspace's `authGen`): nothing
     // of what came is kept or said, nothing asked again.
     match got {

@@ -34,6 +34,7 @@ fn ClientCore::chat_part_k(
   no_hedge : Bool = false,
   heard : Option[(Int64) -> Unit] = None,
   sink : Option[(Bytes) -> Unit] = None,
+  on_head : Option[(PartHead) -> Unit] = None,
   lane : Option[Int] = None,
   foreground : Option[() -> Option[Int]] = None,
 ) -> Unit {
@@ -46,7 +47,7 @@ fn ClientCore::chat_part_k(
               Ok(got) => k(Ok((got.head, got.bytes)))
               Err(f) => k(Err(f))
             }
-          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, lane=file_attempt_lane(lane, foreground, 0))
+          }, quiet=quiet, no_hedge=no_hedge, heard=heard, sink=sink, said=on_head, lane=file_attempt_lane(lane, foreground, 0))
         })
       }
       Some(listed) => {
@@ -64,8 +65,15 @@ fn ClientCore::chat_part_k(
           },
           fn(at : Int64, end : Int64) -> Int64 { if size > 0L { self.drive_kept.next_kept(id, 0L, size, at, end) } else { end } },
           fn(at : Int64, n : Int64, before : Int64, attempt : Int, take : (Bytes) -> Unit, said : (PartHead) -> Unit, kk : (Result[PartGot, FileFail]) -> Unit) -> RangeRead {
+            let on_part_head = fn(h : PartHead) -> Unit {
+              said(h)
+              match on_head {
+                Some(f) => f(h)
+                None => ()
+              }
+            }
             file_held_read(held, fn() -> RangeRead {
-              self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(said), lane=file_attempt_lane(lane, foreground, attempt))
+              self.file_part_k(st, key, name, at, n, kk, quiet=quiet, no_hedge=no_hedge, heard=heard_after(heard, before), sink=Some(take), said=Some(on_part_head), lane=file_attempt_lane(lane, foreground, attempt))
             })
           },
           fn(head : PartHead, at : Int64, bytes : Bytes, done : () -> Unit) -> Unit {
