@@ -318,11 +318,13 @@ const STATION: Target[] = ["darwin-arm64", "linux-x64", "linux-arm64"];
 const STATION_BINS: Target[] = [...STATION, "win32-x64", "win32-arm64"];
 const exe = (name: string) => (t: Target) => (WIN(t) ? `${name}.exe` : name);
 
-/// Rust < 1.98's bundled llvm-objcopy (invoked by Cargo `strip = true`) writes Mach-O
-/// `LC_SYMTAB.stroff` without 8-byte alignment when `nindirectsyms` is odd
-/// (rust-lang/rust#157750, llvm/llvm-project#203680), which macOS 27 dyld rejects on
-/// `dlopen` with `(mis-aligned LINKEDIT string pool)`. Strip via Apple's ld instead until
-/// TOOLCHAIN >= 1.98.0.
+/// Rust < 1.98's bundled llvm-objcopy (invoked by Cargo `strip = true` or `strip = "debuginfo"`)
+/// writes Mach-O `LC_SYMTAB.stroff` without 8-byte alignment when `nindirectsyms` is odd
+/// (rust-lang/rust#157750, llvm/llvm-project#203680, fixed in Rust 1.98.0), which macOS 27 dyld
+/// rejects on `dlopen` of SDK 27+ dylibs with `(mis-aligned LINKEDIT string pool)`.
+/// Delegate stripping to Apple's ld instead; safe to keep permanently alongside the Mach-O guard.
+/// Note: even if a caller sets global `RUSTFLAGS` (which shadows `CARGO_TARGET_*_RUSTFLAGS`),
+/// `CARGO_PROFILE_RELEASE_STRIP=none` still prevents llvm-objcopy from misaligning `__LINKEDIT`.
 export const DARWIN_LD_STRIP_RUSTFLAGS = "-C link-arg=-Wl,-x -C link-arg=-Wl,-S";
 
 export function darwinStripEnv(t: Target, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
@@ -1013,10 +1015,13 @@ const PARTS: Record<string, Part> = {
     env: "STILLFAIL_MESH_RELAY_BIN",
     inputs: ["libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "libs/mesh-transport/Cargo.lock", ...VENDORED],
     // (the same key wherever it is built: which cargo builds it is the machine's, not what it is made of)
-    recipe: (t) => ({ cargo: cargoCommand(t, ["--bin", "mesh-relay"]) }),
+    recipe: (t) => ({
+      cargo: cargoCommand(t, ["--bin", "mesh-relay"]),
+      ...(t === "darwin-arm64" ? { strip: "ld", rustflags: DARWIN_LD_STRIP_RUSTFLAGS } : {}),
+    }),
     build(t, out) {
       const target = stationTargetDir("libs/mesh-transport", t);
-      cargo(meshRelayCargo(t), join(ROOT, "libs/mesh-transport"), { CARGO_TARGET_DIR: target });
+      cargo(meshRelayCargo(t), join(ROOT, "libs/mesh-transport"), { CARGO_TARGET_DIR: target, ...darwinStripEnv(t) });
       copyFileSync(join(target, TRIPLE(t), "release", "mesh-relay"), join(out, "mesh-relay"));
     },
   },
