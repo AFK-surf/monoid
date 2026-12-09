@@ -4,6 +4,7 @@
 // every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
 // and pin monotonically.
 import { type Entry, entryHash, personChain, personFold } from "../../shared/lock.ts";
+import { preservesRevocations } from "../../shared/revocations.ts";
 import type { LockHead } from "./types.ts";
 
 export type PersonalEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: any; sig: any };
@@ -102,8 +103,8 @@ function tryLinearAppend(sub: string, chain: PersonalEntry[], adding: PersonalEn
 
 /**
  * A same-root fork settled by the rules' own fork choice (`personChain`), never by the cloud: `adding` hangs off an entry
- * of `kept` (its genesis, or a `prev` kept), and the chain the rules choose among both holds every entry of `adding` and
- * differs from `kept`. Returns that chain, or null where `adding` does not beat `kept` (a lower branch, a device taken
+ * of `kept` (its genesis, or a `prev` kept), the chain the rules choose among both holds every entry of `adding`, differs
+ * from `kept` and keeps every revocation `kept` made (shared/revocations.ts). Returns that chain, or null where `adding` does not beat `kept` (a lower branch, a device taken
  * off coming back, another root), so the caller keeps `kept` and answers 409. Every device and station chooses the same
  * chain from the same entries, so the cloud only stops holding a branch they all leave: it chooses nothing.
  */
@@ -140,6 +141,8 @@ function tryReconcile(sub: string, kept: PersonalEntry[], adding: PersonalEntry[
   const on = new Set(chosen.hashes);
   if (!addingHashes.every((h) => on.has(h))) return null;
   if (win.length === kept.length && chosen.hashes.every((h, i) => keptHashes.has(h) && hashOf(kept[i]!) === h)) return null;
+  // (never a branch bringing back a device or web page the kept chain took off, or signed after the fork by one)
+  if (!preservesRevocations(kept, win, (e) => hashOf(e as PersonalEntry))) return null;
   checkPersonFold(win, sub);
   return win;
 }
@@ -164,7 +167,7 @@ export function coordinatePersonal(
   opts: { cas?: boolean; replace?: string; reconcile?: boolean } = {},
 ): ExtendPersonalResult {
   const adding = parseAdding(raw);
-  const strict = state.strict || opts.cas === true || opts.replace !== undefined;
+  const strict = state.strict || opts.cas === true || opts.replace !== undefined || opts.reconcile === true;
   const kept = state.entries;
   const keptRoot = kept.length > 0 ? hashOf(kept[0]!) : null;
   const baseSeq = adding[0]!.seq;

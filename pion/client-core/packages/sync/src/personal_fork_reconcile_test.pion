@@ -72,3 +72,44 @@ test "personal fork reconcile: a cloud that refuses the reconcile too fails the 
   pr_must(answers.length() == 1 && answers[0] != "ok", "the write failed")
   pr_must(lw_hash(w.core.personal_pinned()[2]) == lw_hash(mine[2]), "the device on its branch")
 }
+
+test "personal fork reconcile: a cloud branch a device taken off signed from before its removal is never pinned; the pinned branch goes to the cloud in one write" {
+  let (w, mine, _) = pfr_setup("personal-fork-revoked")
+  let signer = lw_seed(172)
+  let seed = lw_seed(171)
+  // `signer`, taken off by `mine[2]`, signs at seq 2 a removal of this device
+  let evil = pr_device_entry(signer, 2, lw_hash(mine[1]), "device.remove", seed)
+  let theirs = [mine[0], mine[1], evil]
+  pr_must(!personal_preserves_revocations(mine, theirs, native_lock_crypto()), "it would bring back the device taken off")
+  let answers : Array[String] = []
+  pfr_add(w, answers)
+  w.cloud.reply(409, lw_conflict("lock_conflict", theirs))
+  pr_must(lw_hash(w.core.personal_pinned()[2]) == lw_hash(mine[2]), "never over to the branch of the device taken off")
+  pr_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].3.contains("\"reconcile\":true"), "the pinned branch put to the cloud")
+  pr_must(pl_last_post(w.cloud).length() == 1, "in one write")
+  w.cloud.reply(409, lw_conflict("lock_conflict", theirs))
+  let _ = w.rt.run_ready()
+  pr_must(answers.length() == 1 && answers[0] != "ok", "the write failed")
+  pr_must(w.cloud.asked.length() == 2, "nothing more asked")
+  pr_must(lw_hash(w.core.personal_pinned()[2]) == lw_hash(mine[2]), "still the pinned branch")
+}
+
+test "personal carry: a station keeping none of the person's lock is carried it whole, though it says no forks" {
+  let (w, mine, _) = pfr_setup("personal-carry-empty")
+  let c = native_lock_crypto()
+  let rd = w.core.lock_writes.personal.read
+  let one : Map[String, Bool] = Map::new()
+  one.set(lock_entry_hash(mine[0], c), true)
+  rd.shown_last.set(LW_WS + "/" + LW_ST, one)
+  rd.shown_last.set(LW_WS + "/" + LW_ST2, Map::new())
+  let before = w.s2.seen.length()
+  w.core.personal_carry(mine)
+  let _ = w.rt.run_ready()
+  let mut posted = false
+  for i in before..<w.s2.seen.length() {
+    if w.s2.seen[i].starts_with("POST /lock/person") && !w.s2.seen[i].contains("\"keep\"") {
+      posted = true
+    }
+  }
+  pr_must(posted, "the empty station carried the chain without keep")
+}

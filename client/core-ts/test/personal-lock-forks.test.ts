@@ -308,3 +308,35 @@ test("what is pinned is stored as before (the chain, an array from the genesis),
   await again.runner.run(again.lock.refresh(SUB));
   assert.equal(w.said(again.lock.entries(SUB)), "g,P,Y,Z");
 });
+
+test("a cloud answer whose branch a device taken off signed from before its removal is never pinned, though the fork choice takes it", async () => {
+  const c = cloud();
+  const st = stations();
+  const a = device(c, "a", st);
+  await a.runner.run(a.lock.signGrant(SUB, grantBody, "why"));
+  const g = a.lock.entries(SUB)[0]!;
+  const keyOf = (n: string) => `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(n.charCodeAt(0))))}`;
+  // (a device whose removal of a, from before a took it off, wins at their parent by the tie value)
+  let picked: { addN: Entry; off: Entry; evil: Entry } | null = null;
+  for (const n of "bcdefghijklmnopqrstuvwxyz") {
+    const addN = signed([g], "a", "device", { key: keyOf(n), id: n.charCodeAt(0).toString(16).repeat(32), label: n });
+    const off = signed([g, addN], "a", "device.remove", { key: keyOf(n) });
+    const evil = signed([g, addN], n, "device.remove", { key: keyOf("a") });
+    if (personRules(SUB, entryHash(g)).chain([g, addN, off, evil]).hashes.at(-1) === entryHash(evil)) {
+      picked = { addN, off, evil };
+      break;
+    }
+  }
+  assert.ok(picked !== null, "a device whose removal wins by the tie value");
+  const { addN, off, evil } = picked;
+  st.say.follow = false;
+  st.say.chains = [[g, addN, off]];
+  await a.runner.run(a.lock.refresh(SUB));
+  assert.deepEqual(a.lock.entries(SUB).map(entryHash), [g, addN, off].map(entryHash), "pinned: it took the device off");
+  c.kept.entries = [g, addN, evil];
+  const out = await a.runner.run(Effect.result(a.lock.addDevice(SUB, other("66"), "why")));
+  assert.equal(out._tag, "Failure");
+  assert.deepEqual(a.lock.entries(SUB).map(entryHash), [g, addN, off].map(entryHash), "never over to the branch of the device it took off");
+  assert.equal(a.lock.standing(SUB), "member");
+});
+

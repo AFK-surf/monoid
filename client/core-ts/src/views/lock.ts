@@ -3815,7 +3815,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         const has = last.get(at.toString());
         if (has === undefined || chain.every((e) => has.has(hashOf(e)))) continue;
         const canFork = part(inner, at.workspace).forks.has(at.station);
-        const linearAhead = has.size > 0 && has.has(genesis) && [...has].every((h) => chainHashes.has(h));
+        // (a station keeping none of it is brought it whole from its genesis: linear, no `keep` needed)
+        const linearAhead = has.size === 0 || (has.has(genesis) && [...has].every((h) => chainHashes.has(h)));
         if (!canFork && !linearAhead) continue;
         const what = `${sub}/${at.toString()}/${head}`;
         if (m.carried.has(what)) continue;

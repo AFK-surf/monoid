@@ -229,7 +229,8 @@ fn ClientCore::personal_advance_k(
   let behind = entries.length() <= latest.length() && lock_prefix_of(entries, latest, c)
   if !behind {
     match self.personal_chosen(entries) {
-      Some((chain, aside, true)) => {
+      // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+      Some((chain, aside, true)) if personal_preserves_revocations(latest, chain, c) => {
         self.personal_pin_k(fence, chain, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           match r {
             Ok(_) => k(Ok(PersonalAdvance::Advanced))
@@ -458,14 +459,34 @@ fn ClientCore::personal_commit_k(
                   rk(Ok(PersonalCommit::Failed(err2, false)))
                   return
                 }
-                let settled = fn(ok : Bool) -> Unit {
-                  if !ok || stale().is_some() {
-                    rk(Ok(PersonalCommit::Failed(err2, false)))
-                    return
-                  }
+                let again = fn() -> Unit {
                   self.personal_commit_k(fence, chain, adding, once, k, stands=stands, reconciled=true, deadline_at=deadline)
                 }
-                self.personal_settle_step(PersonalSettle::{ chunks: chunk_lock_entries(tail), post, verify_committed, done: settled }, 0)
+                // (one write, never chunks: the cloud is never left on a head part of the way along the branch)
+                post(tail, None, true, fn(st : CloudLockStep) -> Unit {
+                  match stale() {
+                    Some(e) => {
+                      rk(Ok(PersonalCommit::Failed(e, true)))
+                      return
+                    }
+                    None => ()
+                  }
+                  match st {
+                    CloudLockStep::Done(_) => again()
+                    CloudLockStep::Refused(e3, s3, _) =>
+                    if is_personal_conflict(e3.code) {
+                      rk(Ok(PersonalCommit::Failed(err2, false)))
+                    } else {
+                      verify_committed(e3, s3, tail, None, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
+                        match ok {
+                          Ok(true) => again()
+                          Ok(false) => rk(Ok(PersonalCommit::Failed(err2, false)))
+                          Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
+                        }
+                      })
+                    }
+                  }
+                })
               })
             }
             // The cloud behind on this very chain (it kept less of it, all of it this one's): caught up, the prefix in
@@ -625,38 +646,102 @@ fn personal_fork_tail(pinned : Array[form::Json], cloud : Array[form::Json], c :
   out
 }
 
-/// What `personal_settle_step` carries write to write.
-struct PersonalSettle {
-  chunks : Array[Array[form::Json]]
-  post : (Array[form::Json], Option[String], Bool, (CloudLockStep) -> Unit) -> Unit
-  verify_committed : (protocol::CoreError, Int, Array[form::Json], Option[String], (Result[Bool, protocol::CoreError]) -> Unit) -> Unit
-  done : (Bool) -> Unit
+/// The devices (by `key`, with the `sign_key` each said) and web pages (by `id`) a chain leaves on, and every device
+/// key, `sign_key` and web id it took off, as its entries say in order (shared/revocations.ts `standing`).
+struct PersonalStanding {
+  devices : Map[String, String]
+  webs : Map[String, Bool]
+  removed_keys : Map[String, Bool]
+  removed_sign_keys : Map[String, Bool]
+  removed_webs : Map[String, Bool]
 }
 
-/// The pinned branch put to the cloud from where it parts (`settleFork`): the `i`-th chunk posted, the first with
-/// `reconcile` (cloud/src/personal-lock.ts `tryReconcile` takes it only where the rules choose it over its own), the
-/// rest linearly after it; past the last, settled; a refusal, not settled.
-fn ClientCore::personal_settle_step(self : ClientCore, a : PersonalSettle, i : Int) -> Unit {
-  if i >= a.chunks.length() {
-    (a.done)(true)
-    return
-  }
-  (a.post)(a.chunks[i], None, i == 0, fn(st : CloudLockStep) -> Unit {
-    match st {
-      CloudLockStep::Done(_) => self.personal_settle_step(a, i + 1)
-      CloudLockStep::Refused(e, status, _) =>
-      if is_personal_conflict(e.code) {
-        (a.done)(false)
-      } else {
-        (a.verify_committed)(e, status, a.chunks[i], None, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
-          match ok {
-            Ok(true) => self.personal_settle_step(a, i + 1)
-            _ => (a.done)(false)
+fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
+  let st = PersonalStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new() }
+  for e in chain {
+    let kind = form_str(e, "kind").unwrap_or("")
+    let body = form::json_field(Some(e), "body")
+    if kind == "genesis" || kind == "device" {
+      let d = if kind == "genesis" { form::json_field(body, "device") } else { body }
+      match form::json_field(d, "key") {
+        Some(form::Json::Str(key)) => {
+          let sk = match form::json_field(d, "sign_key") { Some(form::Json::Str(x)) => x; _ => "" }
+          st.devices.set(key, sk)
+        }
+        _ => ()
+      }
+    } else if kind == "device.remove" {
+      match form::json_field(body, "key") {
+        Some(form::Json::Str(key)) => {
+          st.removed_keys.set(key, true)
+          match st.devices.get(key) {
+            Some(sk) if sk != "" => st.removed_sign_keys.set(sk, true)
+            _ => ()
           }
-        })
+          let _ = st.devices.remove(key)
+        }
+        _ => ()
+      }
+    } else if kind == "web" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => st.webs.set(id, true)
+        _ => ()
+      }
+    } else if kind == "web.remove" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => {
+          st.removed_webs.set(id, true)
+          let _ = st.webs.remove(id)
+        }
+        _ => ()
       }
     }
-  })
+  }
+  st
+}
+
+/// shared/revocations.ts `preservesRevocations`: true where `next` goes on from `kept`, or, branching off it, brings
+/// back no device or web page `kept` took off and is not on again, and holds no entry after the fork signed by such a
+/// device. The chain pinned never goes over to a branch that fails it (`personal_advance_k`).
+fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::Json], c : lock::Crypto) -> Bool {
+  let mut fork = 0
+  while fork < kept.length() && fork < next.length() && lock_entry_hash(kept[fork], c) == lock_entry_hash(next[fork], c) {
+    fork = fork + 1
+  }
+  if fork >= kept.length() {
+    return true
+  }
+  let was = personal_standing(kept)
+  let now = personal_standing(next)
+  let live_sign : Map[String, Bool] = Map::new()
+  for key in was.devices.keys() {
+    match was.devices.get(key) {
+      Some(sk) if sk != "" => live_sign.set(sk, true)
+      _ => ()
+    }
+  }
+  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
+  for key in now.devices.keys() {
+    if revoked(key) {
+      return false
+    }
+    match now.devices.get(key) {
+      Some(sk) if sk != "" && was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) => return false
+      _ => ()
+    }
+  }
+  for id in now.webs.keys() {
+    if was.removed_webs.contains(id) && !was.webs.contains(id) {
+      return false
+    }
+  }
+  for i in fork..<next.length() {
+    match form::json_field(form::json_field(Some(next[i]), "sig"), "key") {
+      Some(form::Json::Str(by)) if revoked(by) => return false
+      _ => ()
+    }
+  }
+  true
 }
 
 /// One POST of `personal_commit_k`'s, sent again where the cloud limited it (`rate_limited`), within the deadline.

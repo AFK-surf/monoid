@@ -1166,3 +1166,57 @@ test "person_sync: a station on the losing branch of a fork from before the clou
   let r7 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000130L)
   match retries.whole_ask(r7.person_whole) { Some(_) => (); None => assert_true(false) }
 }
+
+test "person_sync: a cloud branch signed by a device taken off from before its removal changes nothing; the whole asked again after a retry, and at most PERSON_WHOLE_PER_ROOT_MAX times a root" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_revoked"), fs)
+  let store = CloudStore::open("/d", fs)
+  let retries = PersonLockRetries::new()
+  let dev1_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let g = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let gh = hash_of_entry(g)
+  let add_b = ps_make_add_device("alice", ps_dev1_seed, 1.0, gh, 1700000010.0, dev2_pub, "dev-2")
+  let add_c = ps_make_add_device("alice", ps_dev1_seed, 2.0, hash_of_entry(add_b), 1700000020.0, dev3_pub, "dev-3")
+  let remove_b = ps_make_remove_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000030.0, dev2_pub)
+  let kept = [g, add_b, add_c, remove_b]
+  store.set_person_chains([(gh, kept)])
+  let _ = store.save_person_chains()
+  let kept_h = ps_kept_hashes(store, gh)
+  // dev-2, taken off, signs at seq 2 a removal of dev-1 (a removal beats an addition at their parent)
+  let kill_a = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(add_b), 1700000021.0, dev1_pub)
+  assert_true(!preserves_revocations(kept, [g, add_b, kill_a]))
+  let r = apply_text_frame(store, ps_reply("alice", 2.0, hash_of_entry(kill_a), gh, [g, add_b, kill_a]), 1700000100L)
+  assert_true(r.person_changed.length() == 0)
+  assert_true(ps_kept_hashes(store, gh) == kept_h)
+  assert_true(ps_kept_hashes(CloudStore::open("/d", fs), gh) == kept_h)
+  // a fork that brings back nobody taken off is no refusal
+  let add_d = ps_make_add_device("alice", ps_dev1_seed, 3.0, hash_of_entry(add_c), 1700000031.0, ps_pub_of("8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0"), "dev-4")
+  assert_true(preserves_revocations([g, add_b, add_c, add_d], [g, add_b, add_c, remove_b]))
+  assert_true(preserves_revocations(kept, [g, add_b, add_c, remove_b, add_d]))
+
+  // the whole asked once, again after the cloud says it failed to read the root, and at most the budget in all
+  let fake = "abababababababababababababababababababababababababababababababab"
+  let r1 = apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000110L)
+  assert_true(retries.whole_ask(r1.person_whole) is Some(_))
+  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000111L).person_whole) is None)
+  assert_true(retries.schedule(store, "alice", gh, 1000L, 1700000112.0))
+  assert_true(retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, fake, gh, []), 1700000113L).person_whole) is Some(_))
+  let heads = [
+    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+    "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+    "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+  ]
+  let mut asked = 2
+  for i in 0..<heads.length() {
+    match retries.whole_ask(apply_text_frame(store, ps_reply("alice", 9.0, heads[i], gh, []), 1700000120L + i.to_int64()).person_whole) {
+      Some(_) => asked = asked + 1
+      None => ()
+    }
+  }
+  assert_true(asked == PERSON_WHOLE_PER_ROOT_MAX)
+}

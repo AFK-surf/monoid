@@ -22,6 +22,8 @@ pub let PERSON_LOCK_RETRY_MAX_MS : Int64 = 60000L
 pub let PERSON_LOCK_RETRY_MAX_ATTEMPTS : Int = 8
 /// At most this many roots remembered as asked whole (`PersonLockRetries::whole_once`), all let go past it.
 let PERSON_WHOLE_ASKED_MOST : Int = 1024
+/// At most this many whole reads of one root a socket, until this station's head of it moves.
+pub let PERSON_WHOLE_PER_ROOT_MAX : Int = 4
 
 pub struct PersonLockRetrySlot {
   pub sub : String
@@ -35,8 +37,9 @@ pub struct PersonLockRetrySlot {
 pub struct PersonLockRetries {
   pub mut entries : Map[String, PersonLockRetrySlot]
   pub mut armed_count : Int
-  /// Per kept root, the cloud head and local head a whole read (`after: -1`) was last asked for.
-  pub mut whole : Map[String, (String, String)]
+  /// Per kept root, the cloud head and local head a whole read (`after: -1`) was last asked for, and how many were
+  /// asked since this station's head of it last moved.
+  pub mut whole : Map[String, (String, String, Int)]
 }
 
 pub fn PersonLockRetries::new() -> PersonLockRetries {
@@ -44,16 +47,21 @@ pub fn PersonLockRetries::new() -> PersonLockRetries {
 }
 
 /// person-sync.ts `PersonLockRetries.wholeOnce`: whether a whole read of kept root `root` may be asked for the cloud's
-/// head `head` while this station's is `local`: once for each such pair until the socket closes (`clear`).
+/// head `head` while this station's is `local`: once for each such pair until the socket closes (`clear`) or the cloud
+/// says it failed to read the root (`schedule`), and at most PERSON_WHOLE_PER_ROOT_MAX times in all until this
+/// station's head of it moves.
 pub fn PersonLockRetries::whole_once(self : PersonLockRetries, root : String, head : String, local : String) -> Bool {
-  match self.whole.get(root) {
-    Some((h, l)) if h == head && l == local => return false
-    _ => ()
+  let (count, same) = match self.whole.get(root) {
+    Some((h, l, n)) => if l == local { (n, h == head) } else { (0, false) }
+    None => (0, false)
+  }
+  if same || count >= PERSON_WHOLE_PER_ROOT_MAX {
+    return false
   }
   if !self.whole.contains(root) && self.whole.length() >= PERSON_WHOLE_ASKED_MOST {
     self.whole = Map::new()
   }
-  self.whole.set(root, (head, local))
+  self.whole.set(root, (head, local, count + 1))
   true
 }
 
@@ -140,6 +148,11 @@ pub fn PersonLockRetries::schedule(
   match person_sync_find_kept(store.person_chains, root) {
     Some(kept) if kept.length() > 0 && person_sync_sub_of(kept) == Some(sub) => ()
     _ => return false
+  }
+  // (what was asked whole may have failed with it: asked again once the cloud reads it, within the root's budget)
+  match self.whole.get(root) {
+    Some((_, l, n)) => self.whole.set(root, ("", l, n))
+    None => ()
   }
   let prev_attempts = match self.entries.get(root) {
     Some(slot) => {
@@ -911,6 +924,12 @@ pub fn handle_person_lock_frame(
   if took.kept.entries.length() == 0 {
     return empty_person_lock_outcome()
   }
+  // (another branch only where it brings back nothing the kept chain took off: shared/revocations.ts; else nothing
+  // taken, the chain, its aside and the file as they were)
+  if had_entries.length() > 0 && !preserves_revocations(had_entries, took.kept.entries) {
+    let whole = if first_seq != 0 { person_whole_if_apart(sub, genesis, head_hash, had_entries, had_aside) } else { None }
+    return PersonLockFrameOutcome::{ ..empty_person_lock_outcome(), whole }
+  }
   // (a delta whose parents this station lacks: the cloud and it parted before the head it asked from)
   let whole = if first_seq != 0 { person_whole_if_apart(sub, genesis, head_hash, took.kept.entries, took.kept.aside) } else { None }
   let last_raw_hash = hash_of_entry(raw_entries[raw_entries.length() - 1])
@@ -1011,4 +1030,102 @@ pub fn apply_text_frame(store : CloudStore, text : String, now_secs : Int64) -> 
     base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs)
     base_codec::JsonParseResult::Err(_) => plain_frame_res([])
   }
+}
+
+/// The devices (by `key`, with the `sign_key` each said) and web pages (by `id`) a chain leaves on, and every device
+/// key, `sign_key` and web id it took off, as its entries say in order (shared/revocations.ts `standing`).
+struct PersonStanding {
+  devices : Map[String, String]
+  webs : Map[String, Bool]
+  removed_keys : Map[String, Bool]
+  removed_sign_keys : Map[String, Bool]
+  removed_webs : Map[String, Bool]
+}
+
+fn person_standing(chain : Array[form::Json]) -> PersonStanding {
+  let st = PersonStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new() }
+  for e in chain {
+    let kind = entry_kind(e)
+    let body = form::json_field(Some(e), "body")
+    if kind == "genesis" || kind == "device" {
+      let d = if kind == "genesis" { form::json_field(body, "device") } else { body }
+      match form::json_field(d, "key") {
+        Some(form::Json::Str(k)) => {
+          let sk = match form::json_field(d, "sign_key") { Some(form::Json::Str(x)) => x; _ => "" }
+          st.devices.set(k, sk)
+        }
+        _ => ()
+      }
+    } else if kind == "device.remove" {
+      match form::json_field(body, "key") {
+        Some(form::Json::Str(k)) => {
+          st.removed_keys.set(k, true)
+          match st.devices.get(k) {
+            Some(sk) if sk != "" => st.removed_sign_keys.set(sk, true)
+            _ => ()
+          }
+          let _ = st.devices.remove(k)
+        }
+        _ => ()
+      }
+    } else if kind == "web" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => st.webs.set(id, true)
+        _ => ()
+      }
+    } else if kind == "web.remove" {
+      match form::json_field(body, "id") {
+        Some(form::Json::Str(id)) => {
+          st.removed_webs.set(id, true)
+          let _ = st.webs.remove(id)
+        }
+        _ => ()
+      }
+    }
+  }
+  st
+}
+
+/// shared/revocations.ts `preservesRevocations`: true where `next` goes on from `kept`, or, branching off it, brings
+/// back no device or web page `kept` took off and is not on again, and holds no entry after the fork signed by such a
+/// device. Every keeper checks it before it changes branch, beside the rules' fork choice.
+pub fn preserves_revocations(kept : Array[form::Json], next : Array[form::Json]) -> Bool {
+  let mut fork = 0
+  while fork < kept.length() && fork < next.length() && hash_of_entry(kept[fork]) == hash_of_entry(next[fork]) {
+    fork = fork + 1
+  }
+  if fork >= kept.length() {
+    return true
+  }
+  let was = person_standing(kept)
+  let now = person_standing(next)
+  let live_sign : Map[String, Bool] = Map::new()
+  for k in was.devices.keys() {
+    match was.devices.get(k) {
+      Some(sk) if sk != "" => live_sign.set(sk, true)
+      _ => ()
+    }
+  }
+  let revoked = fn(k : String) -> Bool { was.removed_keys.contains(k) && !was.devices.contains(k) }
+  for k in now.devices.keys() {
+    if revoked(k) {
+      return false
+    }
+    match now.devices.get(k) {
+      Some(sk) if sk != "" && was.removed_sign_keys.contains(sk) && !live_sign.contains(sk) => return false
+      _ => ()
+    }
+  }
+  for id in now.webs.keys() {
+    if was.removed_webs.contains(id) && !was.webs.contains(id) {
+      return false
+    }
+  }
+  for i in fork..<next.length() {
+    match form::json_field(form::json_field(Some(next[i]), "sig"), "key") {
+      Some(form::Json::Str(by)) if revoked(by) => return false
+      _ => ()
+    }
+  }
+  true
 }

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Entry, entryHash, personChain, signedBytes } from "../../shared/lock.ts";
-import { PersonLockRetries, applyPersonLockFrame } from "../src/cloud/person-sync.ts";
+import { PERSON_WHOLE_PER_ROOT_MAX, PersonLockRetries, applyPersonLockFrame, applyPersonLockRetryFrame } from "../src/cloud/person-sync.ts";
 import { Cloud, personChainsOf, writeState } from "../src/cloud/state.ts";
 
 const WS = "01HPERSONFORKPERSONFORKPER";
@@ -162,4 +162,60 @@ test("a lying cloud: a head of no entry anywhere asks the whole once for each pa
   assert.equal(w.whole().length, 2);
   await chains.durableWritten();
   assert.deepEqual(keptOf(s, f.genesis), [f.g, f.addB, f.win2].map(h), "what is kept as it was");
+});
+
+test("a cloud that brings a branch signed by a device taken off from before its removal changes nothing, though the fork choice would take it", async () => {
+  const a = ed(), b = ed(), c = ed(), evil = ed();
+  const g = entry(0, null, "genesis", { sub: SUB, device: dev(a) }, a);
+  const addB = entry(1, h(g), "device", dev(b), a);
+  const addC = entry(2, h(addB), "device", dev(c), a);
+  const removeB = entry(3, h(addC), "device.remove", { key: b.id }, a);
+  const kept = [g, addB, addC, removeB];
+  const killA = entry(2, h(addB), "device.remove", { key: a.id }, b);
+  const addEvil = entry(2, h(addB), "device", dev(evil), b);
+  const selfOff = entry(3, h(addEvil), "device.remove", { key: b.id }, b);
+  assert.equal(personChain([...kept, killA], h(g)).hashes.at(-1), h(killA), "the fork choice alone would take it");
+  const s = station();
+  const chains = personChainsOf(s);
+  chains.take(h(g), SUB, kept, WS, true);
+  await chains.written();
+  const before = onDisk(s);
+  const w = wire(s);
+  // (the removal of a wins at its parent: refused whole, nothing taken, the file as it was)
+  assert.equal(await w.reply(killA, [g, addB, killA], h(g)), false);
+  await chains.durableWritten();
+  assert.deepEqual(keptOf(s, h(g)), kept.map(h), "still the chain that took b off");
+  assert.equal(chains.asideOf(h(g)), 0, "nothing of it kept aside");
+  assert.equal(onDisk(s), before, "the file as it was");
+  // (a device of b's and b taking itself off: never the chain, whichever way the fork choice goes at their parent)
+  await w.reply(selfOff, [g, addB, addEvil, selfOff], h(g));
+  await chains.durableWritten();
+  assert.deepEqual(keptOf(s, h(g)), kept.map(h), "still the chain that took b off");
+  assert.ok(!chains.kept(h(g))!.some((e) => h(e as Entry) === h(addEvil)), "b's device never on the chain");
+});
+
+test("the whole asked again once the cloud could read the root again (`person_lock_retry`), and at most PERSON_WHOLE_PER_ROOT_MAX times a root until its head here moves", async () => {
+  const f = forked();
+  const s = station();
+  const chains = personChainsOf(s);
+  chains.take(f.genesis, SUB, [f.g, f.addB, f.win2], WS, true);
+  await chains.written();
+  const w = wire(s);
+  const apart = (hash: string) => applyPersonLockFrame(s, { type: "person_lock", sub: SUB, head: { seq: 9, hash, genesis: f.genesis }, entries: [] }, w.send, { retries: w.retries });
+  await apart("ab".repeat(32));
+  assert.equal(w.whole().length, 1);
+  // the cloud failed to read it meanwhile: the same head asks again once it can
+  assert.equal(applyPersonLockRetryFrame(s, { type: "person_lock_retry", sub: SUB, root: f.genesis }, w.send, w.retries), true);
+  await apart("ab".repeat(32));
+  assert.equal(w.whole().length, 2, "asked again after the retry");
+  await apart("ab".repeat(32));
+  assert.equal(w.whole().length, 2, "and once only");
+  // made-up heads, one after another: asked up to the root's budget, then never again on this socket
+  for (const hash of ["c1", "c2", "c1", "c2", "c3", "c4", "c5"]) await apart(hash.repeat(32));
+  assert.equal(w.whole().length, PERSON_WHOLE_PER_ROOT_MAX);
+  // this station's head moving gives it its budget again
+  chains.take(f.genesis, SUB, [f.g, f.addB, f.win2, f.win3], WS, true);
+  await chains.written();
+  await apart("c6".repeat(32));
+  assert.equal(w.whole().length, PERSON_WHOLE_PER_ROOT_MAX + 1);
 });

@@ -286,7 +286,8 @@ export class PersonChains {
   /// Serialized durable-before-publish commit for cloud presence sync: shares `#evalTake` and the single `#writing`
   /// serialization slot with `#flush`, so a candidate write NEVER races with or overwrites a newer acknowledged `take`,
   /// and a disk failure leaves memory and listeners untouched at the durable head. `fork` as `take`'s: what the cloud's
-  /// CAS ordered is another keeper's (cloud/person-sync.ts), chosen among with all kept, so nothing kept is lost.
+  /// CAS ordered is another keeper's (cloud/person-sync.ts), chosen among with all kept, so nothing kept is lost; `keeps`
+  /// may refuse the chain it would go to (shared/revocations.ts), which leaves everything as it was.
   takeDurable(
     genesis: string,
     sub: string,
@@ -294,6 +295,7 @@ export class PersonChains {
     ws: string | null = null,
     write: (path: string, data: string) => Promise<void> = writePrivateSoon,
     fork = false,
+    keeps?: (had: Entry[], next: Entry[]) => boolean,
   ): Promise<{ took: PersonTook; changed: boolean }> {
     const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
       for (;;) {
@@ -301,6 +303,8 @@ export class PersonChains {
         const versionBefore = this.#version;
         const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, false);
         if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
+        // (a change of branch `keeps` refuses: nothing taken, the chain, its aside and the file as they were)
+        if (had !== undefined && keeps !== undefined && !keeps(had, t.kept.entries)) return { took: { chain: had, taken: 0, off: t.off, on: false }, changed: false };
         if (past) throw new PersonFull(sub);
         const heardSet = new Set(this.#heard.get(genesis) ?? []);
         const newlyHeard = ws !== null && !heardSet.has(ws);

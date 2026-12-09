@@ -594,8 +594,9 @@ test("carrying: a station that lacks what another showed is brought it with keep
 });
 
 test("carrying a person's own lock: a station of theirs that lacks what another showed is brought the chain with keep, once; one that does not say forks is not", async () => {
-  const w = await setUp([S, T, U]);
+  const w = await setUp([S, T, U, N]);
   w.st(U).say.forks = false;
+  w.st(N).say.forks = false;
   w.st(S).say.takesPerson = true;
   await w.run(read(w.inner, "ws"));
   const personal = w.inner.adb.personal();
@@ -612,10 +613,16 @@ test("carrying a person's own lock: a station of theirs that lacks what another 
   await w.run(personal.refresh("s1"));
   await w.settle(500);
   assert.deepEqual(personal.entries("s1").map(entryHash), [pg, pY].map(entryHash), "pinned");
-  const keeps = (id: string) => w.st(id).personPosts.filter((p) => p.keep);
+  // (the genesis was brought to every station with keep, committed to the cloud first: views/lock.ts `bringPerson`)
+  for (const id of [T, U, N]) assert.ok(w.st(id).personPosts.some((p) => p.keep && p.chain.length === 1), `${id} brought the genesis with keep`);
+  const carried = (id: string) => w.st(id).personPosts.filter((p) => p.chain.length === 2);
+  const keeps = (id: string) => carried(id).filter((p) => p.keep);
   assert.equal(keeps(T).length, 1, "T brought it");
   assert.deepEqual(keeps(T)[0]!.chain.map(entryHash), [pg, pY].map(entryHash));
   assert.equal(keeps(U).length, 0, "U says no forks");
+  // N keeps none of it and says no forks: carried it whole from its genesis all the same, a linear first upload
+  assert.equal(carried(N).length, 1, "N carried it");
+  assert.equal(keeps(N).length, 0, "without keep");
   await w.run(personal.refresh("s1"));
   await w.settle(500);
   assert.equal(keeps(T).length, 1, "once");

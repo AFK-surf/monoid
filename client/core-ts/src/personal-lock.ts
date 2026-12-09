@@ -20,6 +20,7 @@ import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
 import { ed25519Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, chunkLockEntries, isUncertainCloudTransport, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -2645,7 +2646,8 @@ export class PersonalLock {
       const behindOrEqual = entries.length <= latest.length && entries.every((e, i) => entryHash(e) === entryHash(latest[i]!));
       if (!behindOrEqual) {
         const t = this.#chosen(sub, entries);
-        if (t !== null && t.changed) {
+        // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+        if (t !== null && t.changed && (!t.moved || preservesRevocations(latest, t.kept.entries, (e) => entryHash(e as Entry)))) {
           yield* this.#pin(sub, t.kept.entries, t.kept.aside);
           this.#cloudSeen.delete(sub);
           this.#env.changed();
@@ -2666,7 +2668,7 @@ export class PersonalLock {
   ///   Cloud is strictly behind `prefixLen = adding[0].seq` and chunks ONLY the historical prefix, then submits the
   ///   entire `adding` batch in ONE atomic CAS POST so sibling `device.remove` or multi-statement batches never split.
   /// - A fork from before the cloud's CAS whose branch the cloud holds loses by the rules to the one pinned here: the
-  ///   pinned branch from where they part (never `adding`) goes to the cloud once with `reconcile: true`
+  ///   pinned branch from where they part (never `adding`) goes to the cloud in one write with `reconcile: true`
   ///   (`settleFork`), then `adding` goes by the strict linear CAS as ever; at most once a commit.
   /// - Per-root linearized old-root revocation: if Cloud returns a verified foreign active root (e.g. stolen-login
   ///   `replace`) while `adding` (and any unpinned tail) consists solely of monotonic `device.remove`, coordinates
@@ -2735,14 +2737,12 @@ export class PersonalLock {
           let forkSeq = 0;
           while (forkSeq < latest.length && forkSeq < cloudEntries.length && entryHash(latest[forkSeq]!) === entryHash(cloudEntries[forkSeq]!)) forkSeq++;
           if (forkSeq === 0 || forkSeq >= latest.length || forkSeq >= cloudEntries.length) return false;
-          const chunks = chunkLockEntries(latest.slice(forkSeq));
-          for (let i = 0; i < chunks.length; i++) {
-            const step = yield* Effect.result(post(chunks[i]!, 3_000, undefined, i === 0));
-            if (step._tag === "Success") continue;
-            if (!isConflict(step.failure) && (yield* verifyCommitted(step.failure, chunks[i]!))) continue;
-            return false;
-          }
-          return true;
+          // (one write, never chunks: the cloud is never left on a head part of the way along the branch)
+          const branch = latest.slice(forkSeq);
+          const step = yield* Effect.result(post(branch, 3_000, undefined, true));
+          if (step._tag === "Success") return true;
+          if (isConflict(step.failure)) return false;
+          return yield* verifyCommitted(step.failure, branch);
         });
 
       const runOnRoot = (targetRoot?: string, reconciled = false): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { foreignRoot: CoreError }, CoreError> =>

@@ -93,3 +93,46 @@ test("reconcile never crosses roots: another genesis is still lock_exists", () =
   const r = coordinatePersonal(SUB, { entries: [], strict: true }, [f.g], { cas: true, reconcile: true });
   assert.deepEqual(r.entries.map(hashOf), [hashOf(f.g)]);
 });
+
+/// Devices `a`, `b` and `c` on the lock, then `a` takes `b` off: `[g, addB, addC, removeB]`.
+function revoked() {
+  const a = key(), b = key(), c = key(), evil = key();
+  const g = entry(a, 0, null, "genesis", { sub: SUB, device: device(a, "aa".repeat(32)) });
+  const addB = entry(a, 1, hashOf(g), "device", device(b, "bb".repeat(32)));
+  const addC = entry(a, 2, hashOf(addB), "device", device(c, "cc".repeat(32)));
+  const removeB = entry(a, 3, hashOf(addC), "device.remove", { key: b.id });
+  return { a, b, c, evil, g, addB, addC, removeB, kept: [g, addB, addC, removeB] };
+}
+
+test("a device taken off never comes back by a branch it signs from before its removal, whatever the fork choice says of it", () => {
+  const r = revoked();
+  const state = { entries: r.kept, strict: true };
+  // 1. b, taken off, signs at seq 2 a removal of a (a removal beats an addition at their parent).
+  const killA = entry(r.b, 2, hashOf(r.addB), "device.remove", { key: r.a.id });
+  assert.equal(personChain([...r.kept, killA], hashOf(r.g)).hashes.at(-1), hashOf(killA), "the fork choice alone would take it");
+  assert.throws(() => coordinatePersonal(SUB, state, [killA], { cas: true, reconcile: true }), conflict("lock_conflict"));
+  // 2. b signs at seq 2 a device of its own, then takes itself off (so it is no longer revived by name).
+  const addEvil = entry(r.b, 2, hashOf(r.addB), "device", device(r.evil, "ee".repeat(32)));
+  const selfOff = entry(r.b, 3, hashOf(addEvil), "device.remove", { key: r.b.id });
+  assert.throws(() => coordinatePersonal(SUB, state, [addEvil, selfOff], { cas: true, reconcile: true }), conflict("lock_conflict"));
+  // 3. on `[g, addB, removeB]`, b signs a removal of a at the very seq of its own removal.
+  const short = [r.g, r.addB, entry(r.a, 2, hashOf(r.addB), "device.remove", { key: r.b.id })];
+  const clash = entry(r.b, 2, hashOf(r.addB), "device.remove", { key: r.a.id });
+  assert.throws(() => coordinatePersonal(SUB, { entries: short, strict: true }, [clash], { cas: true, reconcile: true }), conflict("lock_conflict"));
+  assert.deepEqual(state.entries.map(hashOf), r.kept.map(hashOf), "the kept chain as it was");
+});
+
+test("a fork that brings back nobody taken off still settles: two additions, or the same removal on both branches", () => {
+  const r = revoked();
+  const d = key();
+  // [g, addB, addC] kept; the other branch puts d on instead of c and takes b off: b is off on both.
+  const kept = [r.g, r.addB, r.addC];
+  const removeB = entry(r.a, 2, hashOf(r.addB), "device.remove", { key: r.b.id });
+  const addD = entry(r.a, 3, hashOf(removeB), "device", device(d, "dd".repeat(32)));
+  const win = personChain([...kept, removeB, addD], hashOf(r.g)).hashes;
+  assert.equal(win.at(-1), hashOf(addD));
+  const out = coordinatePersonal(SUB, { entries: kept, strict: true }, [removeB, addD], { cas: true, reconcile: true });
+  assert.deepEqual(out.entries.map(hashOf), [r.g, r.addB, removeB, addD].map(hashOf));
+  // a reconcile write latches strict mode, as `cas` does
+  assert.equal(coordinatePersonal(SUB, { entries: [], strict: false }, [r.g], { reconcile: true }).strict, true);
+});
