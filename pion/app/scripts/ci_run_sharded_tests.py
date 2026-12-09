@@ -193,6 +193,39 @@ def match_known_fail(spec: dict, returncode: int, full_detail: str) -> tuple[boo
     return True, ""
 
 
+def resolve_shard_tmp_parent(cas_dir: str) -> str | None:
+    """Return a writable directory on the same filesystem as `cas_dir` (or `None` to use system temp).
+
+    `pionc` stages compiled objects under `$PION_CACHE_DIR` (`ws_stage/`, `ssa_tmp/`) and atomically
+    `rename()`s them into `$PION_CACHE_DIR/obj/` (which is symlinked to `cas_dir/obj`). When `/tmp`
+    is a separate filesystem (e.g. `tmpfs`), placing `iso_cas` under `/tmp` fails `rename()` with
+    `EXDEV` (`failed to publish CAS object`). Placing the temp dir beside `cas_dir` avoids `EXDEV`
+    without polluting `cas_dir` itself.
+    """
+    abs_cas = os.path.abspath(cas_dir)
+    os.makedirs(abs_cas, exist_ok=True)
+    cas_dev = os.stat(abs_cas).st_dev
+    default_tmp = tempfile.gettempdir()
+    try:
+        if os.stat(default_tmp).st_dev == cas_dev:
+            return None
+    except OSError:
+        pass
+    parent = os.path.dirname(abs_cas)
+    for cand in (parent, abs_cas):
+        try:
+            if (
+                cand
+                and os.path.isdir(cand)
+                and os.stat(cand).st_dev == cas_dev
+                and os.access(cand, os.W_OK | os.X_OK)
+            ):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
 def prepare_isolated_cas(cas_dir: str, tmp_dir: str) -> tuple[str, str, str]:
     """Create an isolated `testbin/`+`testmeta/` CAS view sharing cached build artifacts and git checkouts.
 
@@ -641,7 +674,9 @@ def main() -> int:
 
     any_failed = False
     t_all = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
+    cas_dir = os.environ.get("PION_CACHE_DIR") or os.path.expanduser("~/.cache/pion/cas")
+    tmp_parent = None if args.reuse_testbin else resolve_shard_tmp_parent(cas_dir)
+    with tempfile.TemporaryDirectory(prefix="pion-shard-", dir=tmp_parent) as tmp_dir:
         if args.reuse_testbin:
             testbin = verify_reused_testbin(args.reuse_testbin, args.pkg_dir, all_tests)
         else:
