@@ -309,6 +309,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   core.set_vault_verification(dev.slots.verified, vault_core::HostCheck::{
     check: fn(alg : String, key : Bytes, sig : Bytes, msg : Bytes) -> Option[Bool] { vault_host_verify(dev.sh, alg, key, sig, msg) },
   })
+  core.set_vault_kem(Some(vault_host_kem(dev.sh)))
   match dev.slots.keys_shown {
     Some(fields) => wire_vault_keys_fields(core, dev.sh, dev.device_writes, fields)
     None => ()

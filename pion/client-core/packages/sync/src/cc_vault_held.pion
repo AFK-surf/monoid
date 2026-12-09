@@ -832,7 +832,7 @@ fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
   }
   let make = fn() -> Unit {
     let priv_key = host.random(32)
-    let pub_key = match vault_core::box_public(priv_key) {
+    let pub_key = match vault_core::box_public(priv_key, kem=self.vault_kem()) {
       Ok(p) => p
       Err(e) => {
         vault_core::zero_bytes(priv_key)

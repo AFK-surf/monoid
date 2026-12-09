@@ -268,7 +268,7 @@ fn ClientCore::vault_grant(
   box_key : String,
 ) -> Result[base_codec::Json, protocol::CoreError] {
   let eph = self.vault_random(32)
-  let sealed = vault_core::seal_with(box_key, bytes, vault_core::grant_context(ws, vj_text(r, "id")), eph)
+  let sealed = vault_core::seal_with(box_key, bytes, vault_core::grant_context(ws, vj_text(r, "id")), eph, kem=self.vault_kem())
   vault_core::zero_bytes(eph)
   let secret = match sealed {
     Ok(s) => s
@@ -373,9 +373,9 @@ fn ClientCore::vault_key_fresh_k(self : ClientCore, ws : String, v : base_codec:
       }
     }
     let cert_box = match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box"); None => "" }
-    let opened = match vault_core::box_public(priv_key) {
+    let opened = match vault_core::box_public(priv_key, kem=self.vault_kem()) {
       Ok(p) => if p != cert_box { Err(no_key) } else {
-        match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
+        match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch")), kem=self.vault_kem()) {
           Ok(key) => Ok(key)
           Err(e) => Err(vault_err("vault_invalid", e))
         }
@@ -561,7 +561,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
           Some(b) =>
           match vault_key_of_device(b, device) {
             Some(mine) =>
-            match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(b, "epoch"))) {
+            match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(b, "epoch")), kem=self.vault_kem()) {
               Ok(old) => known.push((vj_num(b, "epoch"), old))
               Err(_) => ()
             }
@@ -642,7 +642,7 @@ fn ClientCore::vault_renewed_k(
       return
     }
   }
-  let opened = match vault_core::open_seal(priv_key, secret, vault_core::save_context(ws, vj_text(renewal, "id"))) {
+  let opened = match vault_core::open_seal(priv_key, secret, vault_core::save_context(ws, vj_text(renewal, "id")), kem=self.vault_kem()) {
     Ok(b) => b
     Err(_) => {
       k(bytes)
@@ -1098,10 +1098,10 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
       let cert_box = match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box"); None => "" }
       let bytes = if !ok() {
         Err(self.vault_stale())
-      } else if vault_core::box_public(priv_key) != Ok(cert_box) {
+      } else if vault_core::box_public(priv_key, kem=self.vault_kem()) != Ok(cert_box) {
         Err(no_key)
       } else {
-        match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(src, vid, vj_num(key_vault, "epoch"))) {
+        match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(src, vid, vj_num(key_vault, "epoch")), kem=self.vault_kem()) {
           Err(e) => Err(vault_err("vault_invalid", e))
           Ok(vk) => {
             let d = vault_core::decrypt(vk, vj_text(item, "ct"), vault_core::item_context(src, vid, iid, vj_num(item, "version"), vj_num(item, "epoch")))

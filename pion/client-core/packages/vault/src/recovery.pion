@@ -32,6 +32,31 @@ pub fn recovery_pair(entropy : Bytes) -> Result[(String, Bytes), String] {
   }
 }
 
+/// The hybrid X25519 + ML-KEM-768 recovery key pair derived from the same 32-byte recovery entropy (`hybridRecoveryPair`).
+pub fn hybrid_recovery_pair(entropy : Bytes, kem : HostKem) -> Result[(String, Bytes), String] {
+  let x_priv = match hkdf_empty_salt(entropy, "stillfail-vault-recovery/1") {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  let kem_seed = match crypto::hkdf_sha256(Bytes::new(0), entropy, "stillfail-vault-recovery-mlkem768/1".to_bytes(), 64) {
+    Ok(k) => k
+    Err(_) => {
+      zero_bytes(x_priv)
+      return Err("vault_invalid: recovery hkdf failed")
+    }
+  }
+  let priv_key = concat_all([x_priv, kem_seed])
+  zero_bytes(x_priv)
+  zero_bytes(kem_seed)
+  match box_public(priv_key, kem=Some(kem)) {
+    Ok(p) => Ok((p, priv_key))
+    Err(e) => {
+      zero_bytes(priv_key)
+      Err(e)
+    }
+  }
+}
+
 /// The Ed25519 key the words make (`recoverySignPair`): `(ed25519:<hex>, seed)`, which attests `recovery_pub` and
 /// `recovery_succeeds` on `person:<sub>`.
 pub fn recovery_sign_pair(entropy : Bytes) -> Result[(String, Bytes), String] {

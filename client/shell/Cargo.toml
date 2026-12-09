@@ -54,8 +54,9 @@ noq-udp = { version = "=1.3.0", default-features = false }
 # libcrux: HACL*'s Ed25519 and P-256, proved in F*), not the core's JS (@noble's), and off Hermes' slow arithmetic.
 libcrux-ed25519 = { version = "=0.0.10", default-features = false }
 libcrux-ecdsa = { version = "=0.0.9", default-features = false }
-# The Hub's challenge signatures, in the raw FIPS 204 format.
+# The Hub's challenge signatures, in the raw FIPS 204 format, and FIPS 203 ML-KEM-768 hybrid vault/password boxes.
 ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+ml-kem = { version = "=0.3.7", default-features = false, features = ["alloc", "zeroize"] }
 zeroize = "1"
 # A station's replies are decompressed here, off the core's JS thread (zstd.*).
 zstd = { version = "0.13", default-features = false }

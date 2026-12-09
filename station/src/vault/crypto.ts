@@ -5,9 +5,9 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
 import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
-import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
+import { BOX, type Sig, boxBytes, boxPublic, isBoxKeyShape, newBoxPair, newHybridBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
-export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, signersOf, usableBoxKey };
+export { type Sig, boxBytes, boxPublic, isBoxKeyShape, newBoxPair, newHybridBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, signersOf, usableBoxKey };
 
 /// A device's box key, signed by that device's lock `sign_key`.
 export type BoxCert = { v: 1; ws: string; device: string; box: string; recovery?: string; at: number; sig: Sig };
@@ -226,7 +226,7 @@ export function askOk(lock: LockState, raw: unknown, ever = false): string | nul
   if (a.v !== 1 || a.ws !== lock.ws) return "a key ask is {v: 1, ws, vault, device, box, to?, at, sig} of this workspace";
   if (typeof a.vault !== "string" || !VAULT_ID.test(a.vault)) return "a key ask's vault is v_<ULID>";
   if (typeof a.device !== "string" || !HEX32.test(a.device)) return "a key ask's device is a 32-byte hex id";
-  if (typeof a.box !== "string" || !BOX.test(a.box)) return "a key ask's box is an x25519 key";
+  if (typeof a.box !== "string" || !isBoxKeyShape(a.box)) return "a key ask's box is an x25519 key";
   if (a.to !== undefined && (typeof a.to !== "string" || a.to === "" || a.to.length > 200)) return "a key ask's to is invalid";
   if (typeof a.at !== "number" || !Number.isSafeInteger(a.at) || a.at < 0) return "a key ask's at is a whole number";
   if (!sigShapeOk(a.sig)) return "a key ask's sig is invalid";

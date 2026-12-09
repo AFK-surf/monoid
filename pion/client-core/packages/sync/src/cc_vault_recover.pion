@@ -177,7 +177,7 @@ fn ClientCore::vault_reveal_match(self : ClientCore, ws : String, sub : String, 
       Some(id) => if id != f.0 { continue }
       None => ()
     }
-    match vault_core::open_seal(rpriv, vj_text(v, "recovery"), vault_core::key_context(ws, f.0, vj_num(v, "epoch"))) {
+    match vault_core::open_seal(rpriv, vj_text(v, "recovery"), vault_core::key_context(ws, f.0, vj_num(v, "epoch")), kem=self.vault_kem()) {
       Ok(dek) => {
         let any = dek.length() > 0
         vault_core::zero_bytes(dek)
@@ -590,7 +590,7 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
   // (sealed to these words; else, of a vault keyed here whose words were another's while these are the ones pinned
   // on the person's own lock, its key read here and its recovery brought onto these words)
   let opened = match base_codec::json_get(v, "recovery") {
-    Some(base_codec::Json::Str(seal)) => match vault_core::open_seal(r.rpriv, seal, ctx) { Ok(key) => Some(key); Err(_) => None }
+    Some(base_codec::Json::Str(seal)) => match vault_core::open_seal(r.rpriv, seal, ctx, kem=self.vault_kem()) { Ok(key) => Some(key); Err(_) => None }
     _ => None
   }
   match opened {
@@ -751,7 +751,7 @@ fn ClientCore::vault_recover_one(
     }
     if !keyed {
       let eph = self.vault_random(32)
-      let sealed = vault_core::try_seal_with(here_box, key, ctx, eph)
+      let sealed = vault_core::try_seal_with(here_box, key, ctx, eph, kem=self.vault_kem())
       vault_core::zero_bytes(eph)
       match sealed {
         Some(w) => keys.push(base_codec::json_obj([("cert", mine), ("wrapped", base_codec::json_str(w))]))
@@ -764,7 +764,7 @@ fn ClientCore::vault_recover_one(
     let set : Array[(String, base_codec::Json)] = [("keys", base_codec::json_arr(keys))]
     if rewrap {
       let eph = self.vault_random(32)
-      let sealed = vault_core::try_seal_with(r.rpub, key, ctx, eph)
+      let sealed = vault_core::try_seal_with(r.rpub, key, ctx, eph, kem=self.vault_kem())
       vault_core::zero_bytes(eph)
       match sealed {
         Some(w) => set.push(("recovery", base_codec::json_str(w)))
