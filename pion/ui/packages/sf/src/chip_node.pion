@@ -119,6 +119,18 @@ pub fn badge_node(parent : view::View, words : () -> String, tone? : PillTone, l
 }
 
 ///|
+/// Node `b` made a state said on a row's line after other words (an account's after its station's name): `words` in
+/// `tone`'s ink on its ground, as `tone` says it now, a tag (static_tag_in's: round as a tag is, Radius::Base) a tag's
+/// height, which is the line of the meta words it stands beside, and of their size, medium, 5 in at either end, growing
+/// with the system's size of words, cut short where its row has not the room. Said, not pressed. `b` is the tag itself
+/// (a `show`'s node, say), with no box of its own around it, and a change of tone sets its colours again, making nothing
+/// anew: what a list of rows each with one makes and binds no more than it must.
+
+pub fn state_tag_node(b : view::View, words : () -> String, tone : () -> PillTone, loc~ : String = "") -> Unit {
+  static_tag_in(b, state_tag_kind, words, fn() { tone_colours(tone()).1 }, ground=fn() { tone_colours(tone()).0 }, cuts=true, in_row=true, loc=loc)
+}
+
+///|
 /// A borderless full-capsule toggle chip in `parent`: soft neutral capsule while off, accented capsule while `active`;
 /// optional leading `icon` and trailing `chevron` (flipping up/down with `active`). Used for compact switches and
 /// filter toggles so interactive controls read cleanly as buttons at rest without stiff square borders.
