@@ -337,8 +337,7 @@ fn dispatch_routed_call(
   }
   if is_told_call(name) {
     // (said again to a slot opened after it: `replay_device_calls`)
-    let window = match opt_str_param(params, "window") { Some(w) => w; None => "" }
-    dev.slots.told.set(name + "\u{0}" + window, (name, params))
+    record_told_call(dev, name, params)
   }
   if physical_equal(s, dev) && slots_multi(dev) && !told_first {
     tell_other_slots(dev, name, params, req)
@@ -492,6 +491,134 @@ fn tell_other_slots(dev : RuntimeSession, name : String, params : base_codec::Js
 let TOLD_CALLS : Array[String] = [
   "client.device", "client.reports", "client.attend", "client.focus", "notify.permission", "adb.on", "adb.ports",
 ]
+
+fn told_window_key(params : base_codec::Json) -> String {
+  match base_codec::json_get(params, "window") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let v = n.to_int64()
+      if v == 0L { "" } else { v.to_string() }
+    }
+    Some(base_codec::Json::Str(w)) => if w == "0" { "" } else { w }
+    _ => ""
+  }
+}
+
+fn told_chat_matches(chat : base_codec::Json, left : base_codec::Json) -> Bool {
+  let cs = match base_codec::json_get(chat, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let ls = match base_codec::json_get(left, "station") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  if cs.length() == 0 || cs != ls {
+    return false
+  }
+  let ct = match base_codec::json_get(chat, "thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+  let lt = match base_codec::json_get(left, "thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()); _ => None }
+  if ct.is_some() && ct == lt {
+    return true
+  }
+  let c_sess = match base_codec::json_get(chat, "session") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None }
+  let l_sess = match base_codec::json_get(left, "session") { Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s); _ => None }
+  c_sess.is_some() && c_sess == l_sess
+}
+
+fn merge_told_focus(prev : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+  let merged : Array[(String, base_codec::Json)] = match prev {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 != "left" && f.0 != "closed" {
+          out.push(f)
+        }
+      }
+      out
+    }
+    _ => []
+  }
+  let set_key = fn(k : String, v : base_codec::Json) -> Unit {
+    for i in 0..<merged.length() {
+      if merged[i].0 == k {
+        merged[i] = (k, v)
+        return
+      }
+    }
+    merged.push((k, v))
+  }
+  let drop_key = fn(k : String) -> Unit {
+    let kept : Array[(String, base_codec::Json)] = []
+    for f in merged {
+      if f.0 != k {
+        kept.push(f)
+      }
+    }
+    merged.clear()
+    for f in kept {
+      merged.push(f)
+    }
+  }
+  match base_codec::json_get(next, "left") {
+    Some(left) => {
+      let mut prev_chat : Option[base_codec::Json] = None
+      for f in merged {
+        if f.0 == "chat" {
+          prev_chat = Some(f.1)
+          break
+        }
+      }
+      match prev_chat {
+        Some(chat) if told_chat_matches(chat, left) => {
+          drop_key("chat")
+          drop_key("thread")
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  match next {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "left" || f.0 == "closed" {
+          continue
+        }
+        if f.0 == "chat" {
+          match f.1 {
+            base_codec::Json::Null => {
+              drop_key("chat")
+              drop_key("thread")
+            }
+            _ => {
+              drop_key("thread")
+              set_key("chat", f.1)
+            }
+          }
+        } else {
+          set_key(f.0, f.1)
+        }
+      }
+    }
+    _ => ()
+  }
+  base_codec::json_obj(merged)
+}
+
+fn record_told_call(dev : RuntimeSession, name : String, params : base_codec::Json) -> Unit {
+  let window = told_window_key(params)
+  let key = name + "\u{0}" + window
+  if name == "client.focus" {
+    match base_codec::json_get(params, "closed") {
+      Some(base_codec::Json::Bool(true)) => {
+        dev.slots.told.remove(key)
+        return
+      }
+      _ => ()
+    }
+    let next = match dev.slots.told.get(key) {
+      Some((_, prev)) => merge_told_focus(prev, params)
+      None => params
+    }
+    dev.slots.told.set(key, (name, next))
+    return
+  }
+  dev.slots.told.set(key, (name, params))
+}
 
 fn is_told_call(name : String) -> Bool {
   TOLD_CALLS.contains(name)

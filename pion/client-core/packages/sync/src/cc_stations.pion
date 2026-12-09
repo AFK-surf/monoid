@@ -85,6 +85,7 @@ pub fn ClientCore::attach_station_transport(
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
   // (whether the Hub carrying it is heard now, where a Hub wraps it: `HubWrappedStation::hub_alive`)
   hub_alive : Option[() -> Bool] = None,
+  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
   if !self.membership.is_workspace_readable(target_ws) {
@@ -107,6 +108,27 @@ pub fn ClientCore::attach_station_transport(
   match streams {
     Some(x) => self.set_station_streams(station, x)
     None => self.station_streams.remove(station)
+  }
+  match upload_wrote_k {
+    Some(writer) => {
+      let own = self.build_said
+      self.station_upload_writers.set(station, fn(
+        method_name : String,
+        path : String,
+        headers : Array[(String, String)],
+        body : Bytes,
+        wrote : (Int) -> Unit,
+        k : (effect::Exit[HttpReply]) -> Unit,
+      ) -> Unit {
+        writer(method_name, path, with_station_headers(headers, path, own.build, lang=own.lang), body, wrote, fn(ex : effect::Exit[HttpReply]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(r) => if station_too_old(r.headers, path) { k(effect::Exit::Succeeded(station_too_old_reply())) } else { k(ex) }
+            _ => k(ex)
+          }
+        })
+      })
+    }
+    None => self.station_upload_writers.remove(station)
   }
   if station == self.station {
     let was_running = self.events.is_running()
@@ -640,6 +662,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   }
   self.local_outbox.unregister_station_transport(station)
   self.station_streams.remove(station)
+  self.station_upload_writers.remove(station)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
   // (its link's memory and how it was reached go with it: `link.ts`)

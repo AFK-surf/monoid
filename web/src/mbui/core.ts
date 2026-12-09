@@ -229,9 +229,9 @@ pageLife(globalThis, {
     return true;
   },
   rejoin: () => {
-    // (the accounts still waiting handed again: the core let go of the page's asks as it was hidden)
-    cores.rejoined();
+    // Tell the app to enter `awaiting_auth_sync` BEFORE posting `{ join: true }` to the worker so the fresh `{ auth }` snapshot cannot race ahead of `rejoin`.
     host()?.post("core", JSON.stringify({ rejoin: true }));
+    cores.rejoined();
   },
 });
 

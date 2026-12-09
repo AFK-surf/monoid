@@ -5398,6 +5398,119 @@ test("TS/Pion parity: samePendingRequest checks reason/command, m.settled is wor
   core.close();
 });
 
+test("Bitwarden sync 401 clears cached access token and retries once; 5th wrong PIN persists lockout even if secureDelete throws", async () => {
+  const email = "retry-pin@example.com";
+  const masterPassword = "retry-pin-master-pass";
+  const kdf = { kdf: 0 as const, kdfIterations: 5000 };
+  const masterKey = deriveMasterKey(masterPassword, email, kdf);
+  const stretched = stretchMasterKey(masterKey);
+  const rawUserKey = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) rawUserKey[i] = (i * 7 + 3) & 0xff;
+  const userKey = splitSymmetricKey(rawUserKey);
+  const protectedKey = encryptEncString(rawUserKey, stretched, new Uint8Array(16).fill(0x55));
+  const enc = (s: string) => encryptEncString(utf8(s), userKey, new Uint8Array(16).fill(0x56));
+  const expectedHash = deriveMasterPasswordHash(masterKey, masterPassword);
+
+  const secureStore = new Map<string, Uint8Array>();
+  let failPinDelete = false;
+  let rejectOldTokenOnce = false;
+  let tokenSeq = 0;
+  const syncAuthHeaders: string[] = [];
+
+  const { host, core } = await started({ "GET /passwords/requests": { requests: [] } }, 0, undefined, ({ host: h }) => {
+    h.appKeys = true;
+    h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+    h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+    h.secureDelete = (key) => {
+      if (failPinDelete && key === "pw-bw-user-key-pin") return Effect.fail(new HostError("keychain delete failed"));
+      return Effect.sync(() => void secureStore.delete(key));
+    };
+    h.secureAsk = () => Effect.void;
+  });
+  stationLater(host, (req) => {
+    if (req.url.startsWith("https://bw.retry.local/identity/accounts/prelogin")) return Promise.resolve(jsonResponse(200, kdf));
+    if (req.url.startsWith("https://bw.retry.local/identity/connect/token")) {
+      const form = fromUtf8(req.body ?? new Uint8Array());
+      if (!form.includes("grant_type=refresh_token") && !form.includes(encodeURIComponent(expectedHash))) {
+        return Promise.resolve(jsonResponse(400, { error_description: "bad creds" }));
+      }
+      tokenSeq += 1;
+      return Promise.resolve(jsonResponse(200, {
+        access_token: `tok-${tokenSeq}`,
+        refresh_token: `ref-${tokenSeq}`,
+        expires_in: 3600,
+        Key: protectedKey,
+        Kdf: 0,
+        KdfIterations: 5000,
+      }));
+    }
+    if (req.url.startsWith("https://bw.retry.local/api/sync")) {
+      const auth = req.headers.find(([k]) => k.toLowerCase() === "authorization")?.[1] ?? "";
+      syncAuthHeaders.push(auth);
+      if (rejectOldTokenOnce && auth === "Bearer tok-1") {
+        rejectOldTokenOnce = false;
+        return Promise.resolve(jsonResponse(401, { error: "revoked" }));
+      }
+      return Promise.resolve(jsonResponse(200, {
+        profile: { email, key: protectedKey },
+        folders: [],
+        ciphers: [{
+          id: "c1",
+          type: 1,
+          folderId: null,
+          organizationId: null,
+          deletedDate: null,
+          name: enc("Rotated Token"),
+          login: { username: enc("u"), password: enc("p"), uris: [] },
+          fields: [],
+        }],
+      }));
+    }
+    return undefined;
+  });
+
+  const ui = core.connect();
+  const conn = await askCall(host, core, ui, 1, "password.connect", {
+    workspace: "ws",
+    serverUrl: "https://bw.retry.local",
+    email,
+    masterPassword,
+    unlockMethod: "pin",
+    pin: "2468",
+  });
+  assert.equal(conn.ok?.status, "connected");
+  assert.deepEqual(syncAuthHeaders, ["Bearer tok-1"]);
+
+  // 1) Revoked access token before local expiry: password.sync hits 401, clears cached token, refreshes, and succeeds.
+  rejectOldTokenOnce = true;
+  const synced = await askCall(host, core, ui, 2, "password.sync", { workspace: "ws" });
+  assert.equal(synced.error, undefined, JSON.stringify(synced.error));
+  assert.equal(synced.ok?.itemCount, 1);
+  assert.deepEqual(syncAuthHeaders, ["Bearer tok-1", "Bearer tok-1", "Bearer tok-2"]);
+
+  // 2) 5th wrong PIN when secureDelete throws must persist failures=5 so PIN remains locked even after restart.
+  await askCall(host, core, ui, 3, "password.lock", { workspace: "ws" });
+  failPinDelete = true;
+  for (let i = 0; i < 5; i++) {
+    const wrong = await askCall(host, core, ui, 10 + i, "password.unlock", { workspace: "ws", pin: "9999" });
+    assert.ok(wrong.error);
+  }
+  const blobAfter = JSON.parse(fromUtf8(secureStore.get("pw-bw-user-key-pin")!)) as { failures: number };
+  assert.equal(blobAfter.failures, 5, "failures=5 must be persisted when secureDelete fails");
+  core.close();
+
+  // Restart Core against the same host & secureStore: even the correct PIN must remain locked out.
+  const { Core } = await import("../src/core.ts");
+  const again = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  try {
+    const ui2 = again.connect();
+    const afterRestart = await askCall(host, again, ui2, 20, "password.unlock", { workspace: "ws", pin: "2468" });
+    assert.equal(afterRestart.error?.code, "password_unlock_password", "persisted failures=5 must survive restart");
+  } finally {
+    again.close();
+  }
+});
+
 
 
 

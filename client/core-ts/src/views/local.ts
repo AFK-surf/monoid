@@ -350,11 +350,13 @@ export class Local {
     return id;
   }
 
-  /// Drops a message waiting for its chat to be made; a chat whose every message is dropped after it failed is given
-  /// up (true then).
-  pendingDiscard(key: string, id: string): boolean {
+  /// Drops a message waiting for its chat to be made, returning any pending uploads it held so the caller can release
+  /// them; a chat whose every message is dropped after it failed is given up.
+  pendingDiscard(key: string, id: string): { id: string }[] {
     const chat = this.#pending.get(key);
-    if (!chat || chat.made) return false;
+    if (!chat || chat.made) return [];
+    const removed = chat.queue.find((m) => m.id === id);
+    const uploads = removed ? (arr(get(removed, "uploads")) as { id: string }[]) : [];
     chat.queue = chat.queue.filter((m) => m.id !== id);
     const gone = chat.queue.length === 0 && chat.failed !== null;
     if (gone) {
@@ -363,7 +365,7 @@ export class Local {
       this.#data.putLocal(PENDING, chat.station, key, undefined);
     } else this.#savePending(key);
     this.#changed({ kind: "pending", key });
-    return gone;
+    return uploads;
   }
 
   /// Gives up a chat asked for here that its station has not made and is not being asked to make (archived from its
@@ -561,15 +563,19 @@ export class Local {
     this.#changed({ kind: "first", station, key });
   }
 
-  firstDiscard(station: string, key: string, id: string): void {
+  firstDiscard(station: string, key: string, id: string): { id: string }[] {
     const k = this.#firstKey(station, key);
     const first = this.#firsts.get(k);
+    let uploads: { id: string }[] = [];
     if (first) {
+      const removed = first.queue.find((m) => m.id === id);
+      if (removed) uploads = arr(get(removed, "uploads")) as { id: string }[];
       first.queue = first.queue.filter((m) => m.id !== id);
       if (first.queue.length === 0 && !first.making) this.#firsts.delete(k);
       this.#saveFirst(k);
     }
     this.#changed({ kind: "first", station, key });
+    return uploads;
   }
 
   firstMade(station: string, key: string, thread: number): [string, J][] {

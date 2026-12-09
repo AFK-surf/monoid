@@ -45,6 +45,7 @@ fn LocalOutbox::hold_overlay(self : LocalOutbox, ov : ChangingOverlay) -> Unit {
     }
   })
   (self.on_overlay_changed)(ov.station)
+  finish_overlay_done(ov, Ok(base_codec::json_obj([("waiting", base_codec::json_bool(true))])))
 }
 
 /// Its link up (`stationBack`): the archives held for `station` go, held still in their records till answered.

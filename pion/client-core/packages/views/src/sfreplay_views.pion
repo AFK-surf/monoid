@@ -319,6 +319,7 @@ pub fn project_chat_row_of_record(
   for key in ["card", "decision", "need"] {
     match base_codec::json_get(raw, key) {
       Some(c) => match j_opt_int(c, "seq") {
+        Some(n) if key != "need" && overlay.closed_cards.contains(n) => asked_of = nv_set(asked_of, key, base_codec::json_null())
         Some(n) if overlay.dismissed.contains(n) => asked_of = nv_set(asked_of, key, nv_set(c, "dismissed", base_codec::json_bool(true)))
         _ => ()
       }

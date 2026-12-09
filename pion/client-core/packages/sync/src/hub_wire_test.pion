@@ -2427,3 +2427,50 @@ test "hub wire routes station_upload_k parts and >=512KiB whole uploads to P2P w
   hub_must(out3.length() == 1 && out3[0] is UploadOut::Up(_), "<512 KiB whole upload succeeded via Hub")
   h.stop()
 }
+
+test "hub wire: HUB_TOKEN_REFUSED halts infinite keygen/retry loop until auth_gen or routes change" {
+  let rt = effect::Runtime::new()
+  let keygens = [0]
+  let grants = [0]
+  let refuse = [true]
+  let sh = shell::Shell::stood_in(rt, fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {}, fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+    if op == "crypto.mldsa87Keygen" {
+      keygens[0] = keygens[0] + 1
+      return shell::AskResult::Ok(base_codec::json_obj([
+        ("seed", base_codec::json_str(base_codec::hex_encode(Bytes::new(32)))),
+        ("publicKey", base_codec::json_str(base_codec::hex_encode(Bytes::new(2592)))),
+      ]))
+    }
+    shell::AskResult::Ok(base_codec::json_obj([]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let pool = HubClientPool::new(sh, fn(_hash : String, _may : () -> Bool, _on_abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
+    grants[0] = grants[0] + 1
+    if refuse[0] {
+      k(effect::Exit::Failed(effect::EffectError::Custom(HUB_TOKEN_REFUSED)))
+    } else {
+      k(effect::Exit::Succeeded(hub_test_json("{\"hub_url\":\"wss://hub.example.com/v1/hub/ws\",\"client_id\":\"c1\",\"token\":\"t1\",\"workspaces\":[\"a\"]}")))
+    }
+  })
+  let routes : Map[String, String] = Map::new()
+  routes.set("a", "wss://hub.example.com/v1/hub/ws")
+  pool.configure(routes)
+  pool.probe_connectors("a", auth_gen=1)
+  let _ = rt.run_ready()
+  hub_must(keygens[0] == 1 && grants[0] == 1, "initial attempt ran keygen and grant once")
+  let st_json = match pool.hub_status("a") { Some(j) => base_codec::json_stringify(j); None => "" }
+  hub_must(st_json.contains("\"reconnecting\":false"), "token refusal must not report reconnecting=true: " + st_json)
+  // Advancing timers across multiple retry windows and re-probing at the same auth_gen must NOT trigger further keygens or grant fetches.
+  rt.advance(120000)
+  let _ = rt.run_ready()
+  pool.probe_connectors("a", auth_gen=1)
+  let _ = rt.run_ready()
+  hub_must(pool.link("a").is_none(), "link() must stay stopped while URL is refused")
+  hub_must(keygens[0] == 1 && grants[0] == 1, "no retry loop or repeated ML-DSA-87 keygen after HUB_TOKEN_REFUSED")
+  // Once auth_gen advances (re-login / token refresh), probe_connectors clears the refusal and retries once.
+  refuse[0] = false
+  pool.probe_connectors("a", auth_gen=2)
+  let _ = rt.run_ready()
+  hub_must(grants[0] == 2 && keygens[0] == 2, "auth_gen bump clears refusal and resumes connecting")
+  pool.close()
+  let _ = rt.run_ready()
+}

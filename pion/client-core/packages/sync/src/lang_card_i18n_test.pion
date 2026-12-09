@@ -24,6 +24,33 @@ fn lc_call(core : ClientCore, id : Int64, name : String, params : base_codec::Js
   }
 }
 
+fn lc_call_async_ok(core : ClientCore, rt : effect::Runtime, id : Int64, name : String, params : base_codec::Json) -> base_codec::Json {
+  match core.handle_request(protocol::CoreRequest::Call(id, name, params, None)) {
+    Some(protocol::CoreEvent::Ok(_, v, _)) => v
+    Some(protocol::CoreEvent::Err(_, e)) => panic("call " + name + " failed: " + e.code + " " + e.message)
+    None => {
+      rt.advance(40)
+      let evs = core.drain_pending_wire_events()
+      for i in 0..<evs.length() {
+        match base_codec::json_parse(evs[i].0) {
+          base_codec::JsonParseResult::Ok(j) =>
+          match base_codec::json_get(j, "id") {
+            Some(base_codec::Json::Num(n, _)) if n.to_int64() == id =>
+            match base_codec::json_get(j, "ok") {
+              Some(v) => return v
+              None => panic("call " + name + " failed async: " + evs[i].0)
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      panic("call " + name + " never answered asynchronously")
+    }
+    _ => panic("call " + name + " returned unexpected event")
+  }
+}
+
 fn lc_str(j : base_codec::Json, key : String) -> String {
   match base_codec::json_get(j, key) {
     Some(base_codec::Json::Str(s)) => s
@@ -153,19 +180,15 @@ test "decision.answer names a station card's option back as the station keeps it
   let _ = lc_call(core, 1L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("en"))]))
 
   // Picked by the words it was shown in (English), with `reply` said: the card says it closes.
-  let v = lc_call(core, 2L, "decision.answer", base_codec::json_obj([
+  let _ = lc_call_async_ok(core, rt, 2L, "decision.answer", base_codec::json_obj([
     ("thread", base_codec::json_int(42)),
     ("seq", base_codec::json_int(3)),
     ("option", base_codec::json_str("Approve and apply")),
     ("action", base_codec::json_str("reply")),
   ]))
-  lang_card_i18n_must(lc_str(v, "action") == "close", "closes the card")
-  lang_card_i18n_must(lc_str(v, "option") == "批准并应用", "the station's own label, got " + lc_str(v, "option"))
   // Picked by its id, in Korean.
   let _ = lc_call(core, 3L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("ko"))]))
-  let v2 = lc_call(core, 4L, "decision.answer", lc_answer(43, 4, "decline"))
-  lang_card_i18n_must(lc_str(v2, "option") == "拒绝", "decline by id")
-  rt.advance(40)
+  let _ = lc_call_async_ok(core, rt, 4L, "decision.answer", lc_answer(43, 4, "decline"))
   let mut confirm = false
   let mut decline = false
   for i in 0..<station.requests_seen.length() {
@@ -234,9 +257,7 @@ test "decision.answer refuses an option the card does not have, a `need`'s text 
   lang_card_i18n_must(lc_err(core, 5L, "decision.answer", lc_answer(53, 7, "Ship it")).code == "no_option", "a reply needs a message")
   lang_card_i18n_must(lc_err(core, 6L, "decision.answer", lc_answer(50, 3, "  ")).code == "invalid_params", "an empty option")
   // (closing needs no message)
-  let v = lc_call(core, 7L, "decision.answer", lc_answer(53, 7, "Stop"))
-  lang_card_i18n_must(lc_str(v, "action") == "close", "a closing option of a card with no message closes")
-  rt.advance(40)
+  let _ = lc_call_async_ok(core, rt, 7L, "decision.answer", lc_answer(53, 7, "Stop"))
   for t in [50, 51, 52] {
     lang_card_i18n_must(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
   }
@@ -266,8 +287,7 @@ test "decision.answer replies with the words an option was shown in, quoting the
   // A row's `decision` (options and no card): a reply option replies, a closing one closes, one it lacks is refused.
   let v2 = lc_call(core, 2L, "decision.answer", lc_answer(61, 7, "Left"))
   lang_card_i18n_must(lc_str(v2, "action") == "reply" && lc_str(v2, "option") == "Left", "decision reply")
-  let v3 = lc_call(core, 3L, "decision.answer", lc_answer(62, 7, " Right "))
-  lang_card_i18n_must(lc_str(v3, "action") == "close" && lc_str(v3, "option") == "Right", "decision close")
+  let _ = lc_call_async_ok(core, rt, 3L, "decision.answer", lc_answer(62, 7, " Right "))
   lang_card_i18n_must(lc_err(core, 4L, "decision.answer", lc_answer(62, 7, "Up")).code == "no_option", "decision refusal")
   rt.advance(40)
   let mut replied = false

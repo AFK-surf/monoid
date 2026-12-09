@@ -356,7 +356,6 @@ test "r3_probe 6/6: empty chatSearch(query='', limit=1) ranks freshest unpinned 
 test "r3_extra 7/9: chat_view_params optimistic unarchive overrides stale chat_doc.archived true" {
   let rt = effect::Runtime::new()
   let (core, sim, _st, station) = b6e1a_cc_rig(rt, "r3-unchatted-unarchive")
-  core.set_online(false)
   let ck = station + ":1:u-arch"
   sim.chat_order.push(ck)
   sim.chats.set(ck, SimChatRow::{

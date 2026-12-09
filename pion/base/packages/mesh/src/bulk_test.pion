@@ -36,3 +36,17 @@ test "mesh ways: a move must beat both the cost threshold and the observed varia
     panic("mesh ways: scored a slow low-RTT way ahead of the faster transfer")
   }
 }
+
+test "bulk mesh: bulk_used_at activates bulk_active window and clears on network wake" {
+  let net = SimNet::new()
+  let (client, server) = lfx_pair(net, [], [])
+  let current = lfx_link(net, client, server.id, "bulk-used", Some(["direct"]))
+  let peer = server.id
+  net.rt.advance(bulk_explore_ms.to_int() + 1000)
+  lfx_must(!client.bulk_active(peer), "bulk_active is false once initial exploration window elapsed")
+  let _ = client.bulk_link_at(current, Some(0))
+  lfx_must(client.bulk_active(peer), "bulk_link_at marks bulk_used_at so bulk_active stays true")
+  client.wake(network=true)
+  lfx_must(!client.bulk_active(peer), "wake(network=true) clears bulk_used_at")
+  lfx_close(net, client, server)
+}

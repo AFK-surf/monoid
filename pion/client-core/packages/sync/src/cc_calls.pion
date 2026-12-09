@@ -86,11 +86,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   if !call_name.starts_with("client.") {
     self.use_count_call(call_name)
   }
-  let params = if call_name == "chat.send" || moved_operation(call_name) {
-    self.aim_chat_write(params)
-  } else {
-    params
-  }
+  let params = self.aim_moved_call(params)
   if call_name.starts_with("composer.") {
     match self.composer_call_gate(id, call_name, params) {
       Some(ev) => return Some(ev)
@@ -327,10 +323,23 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
 }
 
+fn is_overlay_station_op(name : String) -> Bool {
+  name == "chat.rename" ||
+  name == "chat.pin" ||
+  name == "chat.archive" ||
+  name == "chat.unarchive" ||
+  name == "chat.keep" ||
+  name == "chat.hide" ||
+  name == "chat.mute" ||
+  name == "decision.dismiss" ||
+  name == "decision.close"
+}
+
 /// A call no local reader answered that names an operation (`ops_request`): a cloud operation goes to the
-/// host's cloud executor (`cc_calls_ops.pion`), a station read (`GET`) goes once over the station's
-/// transport, and a station write is queued in the local outbox at once (Rule 5). `None` when it names none,
-/// else `Some` of what is answered at once (`Some(None)`: answered later, through `emit_wire_out`).
+/// host's cloud executor (`cc_calls_ops.pion`), optimistic chat/decision overlay operations apply a local
+/// SQLite `changing` overlay and await the real station reply, and every other station read or write goes
+/// directly over the station's transport. `None` when it names none, else `Some` of what is answered at once
+/// (`Some(None)`: answered later, through `emit_wire_out`).
 fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[Option[protocol::CoreEvent]] {
   let enriched = match base_codec::json_get(params, "station") {
     Some(base_codec::Json::Str(_)) => params
@@ -340,7 +349,7 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
   let with_lang = if call_name == "workspace.addMembers" || call_name == "workspace.enroll" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
   if call_name == "chat.archive" {
     match self.archive_local_chat(id, with_lang) {
-      Some(answer) => return Some(Some(answer))
+      Some(answer) => return Some(answer)
       None => ()
     }
     // (taken out again before its archive was asked of its station, held for it: taken back here alone, nothing sent:
@@ -372,16 +381,15 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if st_target.length() == 0 {
             return Some(Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station"))))
           }
-          if !self.can_read_station(st_target) {
+          if req.method != "GET" {
+            match self.write_refused(st_target) {
+              Some(e) => return Some(Some(protocol::CoreEvent::Err(id, e)))
+              None => ()
+            }
+          } else if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          // (a read; `memory.put`, where a 409 refusal must reach the page; `move.start`/`move.back`/`move.stop`,
-          // which go to the station at once and surface 409 refusals; and `signin.fill`, which carries
-          // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
-          if req.method == "GET" || req.effect is OpEffect::Drive(_, _) || call_name == "memory.put" || call_name == "signin.fill" || call_name == "move.start" || call_name == "move.back" || call_name == "move.stop" {
-            return Some(self.call_station_read(id, call_name, req, st_target))
-          }
-          if call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body) {
+          if req.method != "GET" && (call_name == "copies.restore" || is_credential_changing_op(call_name) || is_credential_changing_path(req.path) || is_credential_changing_body(req.body)) {
             self.choose_perform_k(call_name, with_lang, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
               match r {
                 Ok(v) => self.reply_later(protocol::CoreEvent::Ok(id, v, None))
@@ -390,27 +398,27 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
             })
             return Some(None)
           }
-        }
-      }
-      let chat_id = match proto_str(params, "session") {
-        Some(s) => s
-        None =>
-        match proto_str(params, "key") {
-          Some(s) => s
-          None =>
-          match proto_str(params, "id") {
-            Some(s) => s
-            None =>
-            match proto_int(params, "thread") {
-              Some(th) => "thread:" + th.to_string()
-              None => ""
+          if is_overlay_station_op(call_name) {
+            let chat_id = match proto_str(params, "session") {
+              Some(s) => s
+              None =>
+              match proto_str(params, "key") {
+                Some(s) => s
+                None =>
+                match proto_str(params, "id") {
+                  Some(s) => s
+                  None =>
+                  match proto_int(params, "thread") {
+                    Some(th) => "thread:" + th.to_string()
+                    None => ""
+                  }
+                }
+              }
             }
+            return Some(self.call_overlay_op(id, call_name, call_name, with_lang, req, st_target, chat_id))
           }
+          return Some(self.call_station_read(id, call_name, req, st_target, params=Some(with_lang)))
         }
-      }
-      match self.perform_op(call_name, params, chat_id=chat_id) {
-        Ok(op_id) => return Some(Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("opId", base_codec::json_int(op_id))]), None)))
-        Err(msg) => return Some(Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: msg })))
       }
     }
     OpResult::Unknown => ()

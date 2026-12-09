@@ -463,13 +463,14 @@ fn build_listed_chat(
   if overlay.hidden_override.is_some() {
     hidden = overlay.hidden_override
   }
-  let cards = if overlay.dismissed.length() == 0 {
+  let cards = if overlay.dismissed.length() == 0 && overlay.closed_cards.length() == 0 {
     raw
   } else {
     let mut patched = raw
     for key in ["card", "decision", "need"] {
       match base_codec::json_get(raw, key) {
         Some(card) => match j_opt_int(card, "seq") {
+          Some(n) if key != "need" && overlay.closed_cards.contains(n) => patched = nv_set(patched, key, base_codec::json_null())
           Some(n) if overlay.dismissed.contains(n) => patched = nv_set(patched, key, nv_set(card, "dismissed", base_codec::json_bool(true)))
           _ => ()
         }

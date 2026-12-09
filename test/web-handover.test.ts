@@ -101,10 +101,25 @@ test("a page shown again from the back/forward cache with the accounts still wai
   const cores = new CoreWorker<FakeWorker>();
   const w = cores.start(() => new FakeWorker())!;
   cores.rejoined();
-  assert.equal(w.posted.length, 2);
+  assert.deepEqual(w.posted, [
+    { id: HANDOVER, call: "migrate", params: { accounts: [lin] } },
+    { join: true },
+    { id: HANDOVER, call: "migrate", params: { accounts: [lin] } },
+  ]);
   cores.stop();
   assert.deepEqual(w.posted.at(-1), { bye: true });
   put([]);
+});
+
+test("a page shown again from the back/forward cache with no waiting accounts still sends join to trigger auth sync", () => {
+  put([]);
+  const cores = new CoreWorker<FakeWorker>();
+  const w = cores.start(() => new FakeWorker())!;
+  assert.deepEqual(w.posted, []);
+  cores.rejoined();
+  assert.deepEqual(w.posted, [{ join: true }]);
+  cores.stop();
+  assert.deepEqual(w.posted.at(-1), { bye: true });
 });
 
 test("a worker that ends before the host is there is let go of: the next start makes another, handed the accounts again", async () => {

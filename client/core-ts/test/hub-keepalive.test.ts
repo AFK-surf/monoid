@@ -22,7 +22,7 @@ function hub(t: import("node:test").TestContext, opts: { welcome?: boolean } = {
   const host = new FakeHost();
   const runner = new Runner(host.time.clock);
   t.after(() => runner.shutdown());
-  const state = { pongs: true, dials: 0, sent: [] as Record<string, unknown>[], inbox: null as Queue.Queue<WsFrame | null> | null };
+  const state = { pongs: true, welcome: opts.welcome !== false, dials: 0, sent: [] as Record<string, unknown>[], inbox: null as Queue.Queue<WsFrame | null> | null };
   const tell = (frame: object) => { if (state.inbox !== null) Queue.offerUnsafe(state.inbox, JSON.stringify(frame)); };
   (host as unknown as { websocketDuplex: unknown }).websocketDuplex = () => Effect.gen(function* () {
     state.dials++;
@@ -35,7 +35,7 @@ function hub(t: import("node:test").TestContext, opts: { welcome?: boolean } = {
         if (typeof frame !== "string") return;
         const msg = JSON.parse(frame) as Record<string, unknown>;
         state.sent.push(msg);
-        if (msg.type === "hello" && opts.welcome !== false) Queue.offerUnsafe(inbox, JSON.stringify({ type: "welcome", caps: ["streams-v1"] }));
+        if (msg.type === "hello" && state.welcome) Queue.offerUnsafe(inbox, JSON.stringify({ type: "welcome", caps: ["streams-v1"] }));
         if (msg.type === "client.stations") {
           Queue.offerUnsafe(inbox, JSON.stringify({ type: "client.stations.ok", id: msg.id, workspace: WS, stations: [{ station: "station", status: "online" }] }));
         }
@@ -146,4 +146,44 @@ test("the Hub is alive for a stream it carries (`hubAlive`) while heard or a pro
   h.tell({ type: "client.life", workspace: WS, station: "station", status: "online", at: 1 });
   await flush();
   assert.equal(h.wire.hubAlive(ST), true, "heard again");
+});
+
+test("noteWake(checks) interrupts the idle keepalive sleep to probe at once and closes after HUB_PROBE_GRACE_MS if silent", async (t) => {
+  const h = hub(t);
+  h.state.pongs = false;
+  await connected(h);
+  assert.equal(h.pings(), 0);
+  // Foreground/wake check while socket is silent: probes immediately instead of waiting HUB_PING_MS.
+  h.wire.noteWake(false, true);
+  await flush();
+  assert.equal(h.pings(), 1, "checks wake sends a probe ping immediately");
+  assert.equal(h.online(), true);
+  await h.host.time.pass(HUB_PROBE_GRACE_MS - 1);
+  assert.equal(h.online(), true, "stays online until HUB_PROBE_GRACE_MS elapses");
+  await h.host.time.pass(1);
+  assert.equal(h.online(), false, "silent socket closes after HUB_PROBE_GRACE_MS instead of 55s");
+});
+
+test("noteWake(checks) keeps the socket when a frame arrives within HUB_PROBE_GRACE_MS", async (t) => {
+  const h = hub(t);
+  h.state.pongs = false;
+  await connected(h);
+  h.wire.noteWake(false, true);
+  await flush();
+  assert.equal(h.pings(), 1);
+  h.tell({ type: "client.life", workspace: WS, station: "station", status: "online", at: 2 });
+  await h.host.time.pass(HUB_PROBE_GRACE_MS);
+  assert.equal(h.online(), true, "frame heard inside grace clears wake probe suspicion");
+});
+
+test("noteWake(suspect) tears down a half-open Hub socket immediately on network change and redials", async (t) => {
+  const h = hub(t);
+  await connected(h);
+  assert.equal(h.online(), true);
+  assert.equal(h.state.dials, 1);
+  // Hold the redial's welcome so we observe the immediate teardown + fresh dial cleanly.
+  h.state.welcome = false;
+  h.wire.noteWake(true, false);
+  assert.equal(h.online(), false, "suspect wake closes stale Hub socket synchronously");
+  assert.ok(await h.host.time.passUntil(1_000, () => h.state.dials === 2), "suspect wake immediately redials a fresh Hub socket");
 });

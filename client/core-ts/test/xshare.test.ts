@@ -668,3 +668,37 @@ test("a_row_offers_in_its_menu_what_its_page_does_sharing_it_and_a_picture_of_it
     core.close();
   }
 });
+
+test("otherWorkspaces_off_still_reads_and_temporarily_holds_target_workspace_for_xshare", async () => {
+  const { host, core, wire } = await setUp("admin", threadView(7, 3), undefined, "member");
+  try {
+    const bodies = shareAnswers(host);
+    const ui = core.connect();
+    const values = new Map<number, unknown>();
+    // Disable otherWorkspaces and focus `ws` only so `wc` is NOT linked by normal focus/otherWorkspaces policy.
+    call(core, ui, 1, "prefs.set", { otherWorkspaces: "off" });
+    call(core, ui, 2, "client.focus", { workspace: "ws", active: true });
+    await host.settle();
+    assert.equal(core.inner.stations.linksWorkspace("wc"), false, "otherWorkspaces=off must not link unfocused wc");
+    const askedBefore = wire.asked.length;
+    let heldDuringRequest = false;
+    const origRequest = wire.request.bind(wire);
+    wire.request = (station, head, body) => {
+      if (station.workspace === "wc" && head.path.endsWith("/xshare/hosts")) {
+        heldDuringRequest = core.inner.stations.linksWorkspace("wc");
+      }
+      return origRequest(station, head, body);
+    };
+    call(core, ui, 3, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wc"], write: false });
+    await host.settle();
+    const reply = answerOf(host, values, 3);
+    assert.ok("ok" in reply, `expected ok, got ${JSON.stringify(reply)}`);
+    assert.equal(bodies.length, 1);
+    assert.equal(wire.asked.length, askedBefore + 1);
+    assert.equal(wire.asked[askedBefore]!.station, "wc/c1");
+    assert.equal(heldDuringRequest, true, "target workspace must be temporarily held linked during /xshare/hosts");
+    assert.equal(core.inner.stations.linksWorkspace("wc"), false, "hold must be released once xshare finishes");
+  } finally {
+    core.close();
+  }
+});

@@ -206,7 +206,12 @@ pub fn admin_api_path(path : String) -> String {
 
 /// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
 /// door under `/admin/api` (`admin_api_path`).
-pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) -> String] = None, may : () -> Bool = fn() -> Bool { true }) -> StationTransport {
+pub fn StationTransport::from_link(
+  link : mesh::Link,
+  trace : Option[(String) -> String] = None,
+  may : () -> Bool = fn() -> Bool { true },
+  wrote : Option[(Int) -> Unit] = None,
+) -> StationTransport {
   StationTransport::{
     request_k: fn(
       method_name : String,
@@ -252,6 +257,7 @@ pub fn StationTransport::from_link(link : mesh::Link, trace : Option[(String) ->
         headers=headers,
         headers_at_send=station_headers_at_send(headers, trace),
         may_send=may,
+        wrote=wrote,
         body=if adb.is_some() { Bytes::new(0) } else { body },
         more=match adb { Some(ask) => [("adb", ask)]; None => [] },
       )
