@@ -337,8 +337,7 @@ fn ClientCore::station_file_stream(
   no_hedge : Bool = false,
   bulk : Bool = false,
   lane : Option[Int] = None,
-  bypass_hub : Bool = false,
-  via_hub : Option[Array[Bool]] = None, hub_drop : Option[Array[Bool]] = None,
+  bypass_hub : String = "", via_hub : Option[Array[Bool]] = None, hub_drop : Option[Array[String]] = None,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   if !self.station_is_accounts(st) {
@@ -380,8 +379,8 @@ fn ClientCore::station_file_stream(
     headers.push((BULK_HEADER, "1"))
     match lane { Some(n) => headers.push((BULK_LANE_HEADER, n.to_string())); None => () }
   }
-  if bypass_hub {
-    headers.push((HUB_BYPASS_HEADER, "1"))
+  if bypass_hub.length() > 0 {
+    headers.push((HUB_BYPASS_HEADER, bypass_hub))
   } else if via_hub.is_some() {
     headers.push((HUB_PROBE_HEADER, "1"))
   }
@@ -483,9 +482,22 @@ fn ClientCore::station_file_stream(
           end(Ok(HttpReply::{ status: status[0], headers: head_said[0], body: join_pieces(other) }))
           effect::Exit::Failed(e) => {
             let err_text = effect_error_text(e)
-            if err_text == IDLE_TIMEOUT || err_text == HUB_TIMEOUT || err_text == HUB_UNAVAILABLE || err_text == "hub_rst:1" || err_text == "hub_rst:4" || err_text == "hub_rst:6" {
+            let drop_reason = if err_text == IDLE_TIMEOUT || err_text == HUB_TIMEOUT {
+              HUB_TIMEOUT
+            } else if err_text == HUB_UNAVAILABLE {
+              HUB_FALLBACK_DOWN
+            } else if err_text == "hub_rst:1" {
+              "station_offline"
+            } else if err_text == "hub_rst:4" {
+              "unsupported"
+            } else if err_text == "hub_rst:6" {
+              "overloaded"
+            } else {
+              ""
+            }
+            if drop_reason.length() > 0 {
               match hub_drop {
-                Some(flag) => { flag[0] = true }
+                Some(reason) => { reason[0] = drop_reason }
                 None => ()
               }
             }

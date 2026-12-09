@@ -318,37 +318,41 @@ fn HubRead::body_k(
           st.received_fin = true
           k(effect::Exit::Succeeded(()))
         } else if !st.remote_ended && st.lane == 0 && consumed > 0L {
-          let settled = [false]
+          let win_done : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
           let stop_watch = self.link.sh.rt.fork_quiet_named("hub-win-stop", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             st.stopped.wait_k(fn(ex : effect::Exit[effect::Exit[Unit]]) -> Unit {
-              if !settled[0] {
-                settled[0] = true
-                match ex {
-                  effect::Exit::Succeeded(inner) => k(inner)
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                }
+              match ex {
+                effect::Exit::Succeeded(inner) => { let _ = win_done.succeed(inner) }
+                effect::Exit::Failed(e) => { let _ = win_done.succeed(effect::Exit::Failed(e)) }
+                effect::Exit::Interrupted => { let _ = win_done.succeed(effect::Exit::Interrupted) }
               }
               done(effect::Exit::Succeeded(()))
             })
           })
-          self.link.send_binary_k(HubFrame::{
-            kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed, 4),
-          }, fn() -> Bool {
-            if st.error.is_some() || !self.may_send() {
-              return false
-            }
-            // WIN replenishes the peer's window in decoded bytes.
-            st.read_granted_total += consumed
-            st.read_wire_credit += body.length()
-            true
-          }, fn(sent : effect::Exit[Unit]) -> Unit {
-            if settled[0] {
-              return
-            }
-            settled[0] = true
+          let _ = self.link.sh.rt.fork_quiet_named("hub-win-send", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.link.send_binary_k(HubFrame::{
+              kind: HUB_WIN, flags: 0, sid: st.sid, payload: hub_number(consumed, 4),
+            }, fn() -> Bool {
+              if st.error.is_some() || !self.may_send() {
+                return false
+              }
+              // WIN replenishes the peer's window in decoded bytes.
+              st.read_granted_total += consumed
+              st.read_wire_credit += body.length()
+              true
+            }, fn(sent : effect::Exit[Unit]) -> Unit {
+              let _ = win_done.succeed(sent)
+              done(effect::Exit::Succeeded(()))
+            })
+          })
+          win_done.wait_k(fn(waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
             stop_watch.interrupt()
-            if st.remote_ended {
+            let sent = match waited {
+              effect::Exit::Succeeded(inner) => inner
+              effect::Exit::Failed(e) => effect::Exit::Failed(e)
+              effect::Exit::Interrupted => effect::Exit::Interrupted
+            }
+            if st.remote_ended && st.error.is_none() {
               self.next_k(k)
             } else {
               match sent {
@@ -567,9 +571,9 @@ fn SharedHubLink::exchange_k(
       // timer: bound silence after response head on a finite buffered Hub request.
       effect::sleep_k(req.body_idle_ms, fn(ex : effect::Exit[Unit]) -> Unit {
         match ex {
-          effect::Exit::Succeeded(_) => if body_timer_gen[0] == my_gen && !st.received_fin && st.error.is_none() && !st.remote_ended && !aborted[0] {
-            st.stop(hub_error(HUB_TIMEOUT))
-            if open_finished[0] {
+          effect::Exit::Succeeded(_) => if body_timer_gen[0] == my_gen && !st.received_fin && st.error.is_none() && !aborted[0] {
+            st.stop(hub_error(if st.remote_ended { HUB_UNAVAILABLE } else { HUB_TIMEOUT }))
+            if open_finished[0] && !st.remote_ended {
               self.reset_stream(st, HUB_CANCEL)
             }
           }
@@ -786,8 +790,21 @@ fn SharedHubLink::exchange_k(
                 done(effect::Exit::Succeeded(()))
               })
             })
+            let open_stop_watch = self.sh.rt.fork_quiet_named("hub-open-stop", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+              st.stopped.wait_k(fn(ex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+                if !open_finished[0] {
+                  match ex {
+                    effect::Exit::Succeeded(inner) => { let _ = write_done.succeed(inner) }
+                    effect::Exit::Failed(e) => { let _ = write_done.succeed(effect::Exit::Failed(e)) }
+                    effect::Exit::Interrupted => { let _ = write_done.succeed(effect::Exit::Interrupted) }
+                  }
+                }
+                done(effect::Exit::Succeeded(()))
+              })
+            })
             write_done.wait_k(fn(sent_waited : effect::Exit[effect::Exit[Unit]]) -> Unit {
               open_finished[0] = true
+              open_stop_watch.interrupt()
               cancel_open_stall()
               let open_ex = match sent_waited {
                 effect::Exit::Succeeded(ex) => ex

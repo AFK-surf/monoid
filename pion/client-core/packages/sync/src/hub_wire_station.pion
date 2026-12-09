@@ -553,14 +553,18 @@ fn HubWrappedStation::route_k(
     return
   }
   let mut bypass_hub = false
+  let mut bypass_reason = HUB_TIMEOUT
   for h in req.headers {
     if se_ascii_lower(h.0) == HUB_BYPASS_HEADER {
       bypass_hub = true
+      if h.1.length() > 0 && h.1 != "1" {
+        bypass_reason = h.1
+      }
       break
     }
   }
   if (req.sse || req.method_name == "GET" || req.method_name == "HEAD") && bypass_hub && !known {
-    fallback(HUB_TIMEOUT)
+    fallback(bypass_reason)
     return
   }
   let link = match self.pool.link(req.workspace) {

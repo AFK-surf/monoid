@@ -1022,10 +1022,12 @@ for (const returnsHead of [false, true, "partial", "offline", "eof", "marks-no-h
   const filePath = marks ? "/chats?marks=1&own=1&thread=7" : "/sessions/k/files?name=thumb.png&thumb=1";
   const bytes = new Uint8Array([9, 8, 7]);
   const s = stationHost({ ...base(), [`GET ${filePath}`]: true });
+  const fallbackCodes: (string | undefined)[] = [];
   let meshImages = 0;
   stationReplies(s.host, (req) => {
     if (!req.url.endsWith(filePath)) return undefined;
     meshImages++;
+    fallbackCodes.push(req.headers.find(([key]) => key === "stillfail-hub-fallback")?.[1]);
     if (marks) return { reads: { "7": 42 } };
     return new Raw({ status: 200, headers: [["content-type", "image/png"]], body: bytes });
   });
@@ -1083,6 +1085,10 @@ for (const returnsHead of [false, true, "partial", "offline", "eof", "marks-no-h
     }
     assert.ok(hubOpens >= 2 && (returnsHead === "eof" || pongs > 0), JSON.stringify({hubOpens, pongs}));
     assert.deepEqual(results, marks ? Array(2).fill(JSON.stringify({ reads: { "7": 42 } })) : ["9,8,7", "9,8,7"], JSON.stringify({results, meshImages, hubOpens, pongs}));
+    if (returnsHead === "offline" || returnsHead === "eof") {
+      const expected = returnsHead === "offline" ? "station_offline" : "hub_down";
+      assert.deepEqual(fallbackCodes, [expected, expected], "reason on the P2P dial");
+    }
   } finally {
     core.close();
   }

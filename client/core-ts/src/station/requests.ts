@@ -20,6 +20,9 @@ import { fromBase64, get, hex, isObject, parseJson, toJsonBytes } from "../util.
 import type { StationAddr } from "./addr.ts";
 import { concat, readAll, replyHeader, type RequestHead, type ScreenAsk, type StationWire, type TerminalAsk, type WireReply, type WireSocket } from "./wire.ts";
 import { HUB_FALLBACK } from "./hub-wire.ts";
+const hubFallbackReason = (code: string): string =>
+  code === "timeout" ? "hub_timeout" : code;
+
 const isHubBodyFallback = (code: string): boolean => code === "timeout" || HUB_FALLBACK.has(code);
 import { timed } from "../spent.ts";
 import { BUILD_HEADER, ownBuild, stationTooOld } from "./oldest.ts";
@@ -316,12 +319,12 @@ export class Requests {
           }
         };
         let firstViaHub = false;
-        const runOnce = (bypassHub: boolean) => Effect.scoped(
+        const runOnce = (bypassReason: string | null) => Effect.scoped(
           Effect.gen({ self: this }, function* () {
             came = 0;
-            const reqHead: RequestHead = bypassHub ? { ...head, headers: [...head.headers, [HUB_BYPASS, "1"] as [string, string]] } : head;
+            const reqHead: RequestHead = bypassReason !== null ? { ...head, headers: [...head.headers, [HUB_BYPASS, bypassReason] as [string, string]] } : head;
             const reply = yield* within(this.wire.request(station, reqHead, body, gone, guard), headIdleMs);
-            if (!bypassHub) firstViaHub = reply.via === "hub";
+            if (bypassReason === null) firstViaHub = reply.via === "hub";
             span.set("stillfail.head_ms", Math.round(host.monotonicMs() - began));
             answered(span, reply);
             const tooOld = stationTooOld(reply.headers, path);
@@ -379,10 +382,10 @@ export class Requests {
         );
         const result = yield* Effect.result(
           Effect.gen(function* () {
-            const first = yield* Effect.result(runOnce(false));
+            const first = yield* Effect.result(runOnce(null));
             if (first._tag === "Success") return first.success;
             if (isRead && !sink && !onHead && firstViaHub && isHubBodyFallback(first.failure.code)) {
-              return yield* runOnce(true);
+              return yield* runOnce(hubFallbackReason(first.failure.code));
             }
             return yield* Effect.fail(first.failure);
           }).pipe(
@@ -665,11 +668,11 @@ export class Requests {
       const isBulk = thumb === false || thumb === "preview";
       const [span, head] = this.#head(station, "GET", path, isBulk ? [[BULK, "1"]] : [], 0, ctx);
       const firstAttempt = { viaHub: false, received: 0 };
-      const attempt = (bypassHub: boolean): Effect.Effect<[string, Uint8Array], CoreError, Scope.Scope> =>
+      const attempt = (bypassReason: string | null): Effect.Effect<[string, Uint8Array], CoreError, Scope.Scope> =>
         Effect.gen({ self: this }, function* () {
-          const reqHead: RequestHead = bypassHub ? { ...head, headers: [...head.headers, [HUB_BYPASS, "1"]] } : head;
+          const reqHead: RequestHead = bypassReason !== null ? { ...head, headers: [...head.headers, [HUB_BYPASS, bypassReason]] } : head;
           const reply = yield* within(this.wire.request(station, reqHead, empty), JSON_IDLE_MS);
-          if (!bypassHub) firstAttempt.viaHub = reply.via === "hub";
+          if (bypassReason === null) firstAttempt.viaHub = reply.via === "hub";
           answered(span, reply);
           if (reply.status !== 200) return yield* Effect.fail(new CoreError(`http_${reply.status}`, t("station.core.fileUnreadable"), reply.status));
           const kind = replyHeader(reply, "content-type") ?? "";
@@ -683,7 +686,7 @@ export class Requests {
           let told = 0;
           const counted = { ...reply, body: { take: Effect.tap(within(reply.body.take, BODY_IDLE_MS), (chunk) => Effect.sync(() => {
             if (chunk && chunk.length > 0) {
-              if (!bypassHub) firstAttempt.received += chunk.length;
+              if (bypassReason === null) firstAttempt.received += chunk.length;
               waiting.received(chunk.length);
             }
           })) } };
@@ -699,12 +702,12 @@ export class Requests {
         });
       const result = yield* Effect.result(
         Effect.gen(function* () {
-          const first = yield* Effect.result(Effect.scoped(attempt(false)));
+          const first = yield* Effect.result(Effect.scoped(attempt(null)));
           if (first._tag === "Success") return first.success;
           if (firstAttempt.viaHub && isHubBodyFallback(first.failure.code)) {
-            return yield* Effect.scoped(attempt(true));
+            return yield* Effect.scoped(attempt(hubFallbackReason(first.failure.code)));
           }
-          if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt(false));
+          if (isBulk && (first.failure.cause === "bulk_crawl" || first.failure.code === "timeout")) return yield* Effect.scoped(attempt(null));
           return yield* Effect.fail(first.failure);
         }).pipe(Effect.ensuring(Effect.sync(() => waiting.end()))),
       );

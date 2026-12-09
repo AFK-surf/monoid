@@ -1953,10 +1953,11 @@ export class HubStationWire implements StationWire {
         ? Effect.fail(new CoreError("p2p_not_dialed", "no P2P link is up to the station and nothing waits on this read"))
         : self.#inner.request(station, head, body, wrote, guard));
       if (direct && !sleeping()) return yield* p2p;
-      const bypassHub = head.headers.some(([key]) => key.toLowerCase() === HUB_BYPASS);
-      if (bypassHub && (head.method === "GET" || head.method === "HEAD") && !isEventsRequest(head) && !direct && fallback && !sleeping()) {
+      const bypassEntry = head.headers.find(([key]) => key.toLowerCase() === HUB_BYPASS);
+      if (bypassEntry !== undefined && (head.method === "GET" || head.method === "HEAD") && !isEventsRequest(head) && !direct && fallback && !sleeping()) {
         const stripped = head.headers.filter(([key]) => key.toLowerCase() !== HUB_BYPASS);
-        const fellBack: RequestHead = { ...head, headers: [...stripped, [HUB_FALLBACK_CODE, "hub_timeout"]] };
+        const reason = bypassEntry[1] && bypassEntry[1] !== "1" ? bypassEntry[1] : "hub_timeout";
+        const fellBack: RequestHead = { ...head, headers: [...stripped, [HUB_FALLBACK_CODE, reason]] };
         return yield* self.#inner.request(station, fellBack, body, wrote, guard);
       }
       const stKey = `${station.workspace}/${station.station}`;

@@ -1316,3 +1316,44 @@ test "review R14 an Android device following the system uses the new locale afte
   rat_must(base_codec::json_stringify(current).contains("\"locale\":\"en-US\""), "accepted metadata missing: " + base_codec::json_stringify(current))
   rat_must(base_codec::json_get(current, "lang") is Some(base_codec::Json::Str("en")), "no explicit language, current locale is en-US: " + base_codec::json_stringify(current))
 }
+
+test "review R15 live rows follow the same language as the recovered device prefs" {
+  let h = Harness::new()
+  let a = signed_in_session(h)
+  wire_places_and_prefs(a.core, h.sh, a.prefs, a.device_writes, StorageRead::Absent, prefs_unread=a.prefs_unread)
+  send(h, a, "{\"id\":1200,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"dark\",\"reports\":\"off\"}}")
+  rat_must(!a.prefs_unread[0], "host document available")
+  send(h, a, "{\"id\":1300,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"zh-CN\"}}")
+  h.fail_sql.push(store::sql_account_doc_one())
+  send(h, a, "{\"id\":1201,\"call\":\"client.device\",\"params\":{\"app\":\"android\",\"locale\":\"en-US\"}}")
+  h.fail_sql.clear()
+  send(h, a, "{\"id\":1202,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\"}}")
+  rat_must(emitted("\"id\":1201,\"ok\"") == 1 && emitted("\"id\":1202,\"ok\"") == 1, emitted_text())
+  let current = match a.core.current_prefs_doc() { sql::SqlResult::Ok(j) => j; _ => panic("prefs read") }
+  rat_must(base_codec::json_stringify(current).contains("\"locale\":\"en-US\""), "accepted metadata missing: " + base_codec::json_stringify(current))
+  rat_must(base_codec::json_get(current, "lang") is Some(base_codec::Json::Str("en")), "no explicit language, current locale is en-US: " + base_codec::json_stringify(current))
+  rat_must(a.core.lang == "en", "render language after successful prefs.set: " + a.core.lang)
+}
+
+test "review R15 the next ordinary edit preserves a local default whose initial SQLite read failed" {
+  let h = Harness::new()
+  let a = signed_in_session(h)
+  wire_places_and_prefs(a.core, h.sh, a.prefs, a.device_writes, StorageRead::Absent)
+  let _ = store::put_account_doc(a.db, "prefs", "{\"appearance\":\"light\"}")
+  let _ = store::upsert_workspace(a.db, "a1", "{\"id\":\"a1\",\"stations\":[]}")
+  let _ = store::upsert_workspace(a.db, "a2", "{\"id\":\"a2\",\"stations\":[]}")
+  let _ = store::put_account_doc(a.db, "prefs", "{\"workspace\":\"a2\"}")
+  let doc = base_codec::json_obj([("device", base_codec::json_obj([("reports", base_codec::json_str("off")), ("appearance", base_codec::json_str("dark"))]))])
+  let (pm, unread) = device_prefs_from_read(StorageRead::Found(doc))
+  for k in pm.keys() { a.prefs.set(k, pm.get(k).unwrap_or(base_codec::Json::Null)) }
+  rat_must(!unread, "host prefs were readable")
+  h.fail_sql.push(store::sql_account_doc_one())
+  let _ = seed_core_prefs(a.db, a.prefs, a.core, prefs_read=StorageRead::Found(doc), keep_foreign_ws=true)
+  h.fail_sql.clear()
+  send(h, a, "{\"id\":1511,\"call\":\"prefs.set\",\"params\":{\"appearance\":\"light\"}}")
+  rat_must(emitted("\"id\":1511,\"ok\"") == 1, emitted_text())
+  let kept = match store::get_device_prefs(a.db) { sql::SqlResult::Ok(j) => j; _ => panic("A unreadable") }
+  let resolved = resolve_account_default_workspace(a.db, a.prefs)
+  rat_must(resolved == "a2", "default after reopening: " + resolved + ", mirror: " + base_codec::json_stringify(kept))
+  rat_must(base_codec::json_get(kept, "workspace") is Some(base_codec::Json::Str("a2")), "lost saved A2: " + base_codec::json_stringify(kept))
+}

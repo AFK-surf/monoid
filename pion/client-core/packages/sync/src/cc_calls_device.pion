@@ -52,7 +52,7 @@ fn ClientCore::prefs_workspace_ownership(self : ClientCore, ws : String) -> Pref
 /// Persist `next_prefs` to host `device/prefs` FIRST (fail-closed before mutating SQLite or in-memory override),
 /// then mirror into SQLite only when ownership and prior account workspace are readable (never clobbering or
 /// polluting SQLite on transient read errors, while keeping `prefs_override` authoritative in memory).
-fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json) -> Result[Unit, String] {
+fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json, ws_explicit : Bool = false) -> Result[base_codec::Json, String] {
   let mut applied_lang : Option[String] = None
   let next_prefs = match self.pending_device_meta {
     Some((told_obj, eff_lang)) => {
@@ -85,55 +85,75 @@ fn ClientCore::commit_prefs_doc(self : ClientCore, next_prefs : base_codec::Json
   }
   if self.db.is_read_only() {
     self.prefs_override = Some(next_prefs)
-    return Ok(())
+    return Ok(next_prefs)
   }
-  let same_as_existing_ws = next_ws.length() > 0 && (match store::get_device_prefs(self.db) {
+  let cur_db = store::get_device_prefs(self.db)
+  let existing_ws = match cur_db {
     sql::SqlResult::Ok(cur) => match base_codec::json_get(cur, "workspace") {
-      Some(base_codec::Json::Str(s)) => s == next_ws
-      _ => false
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
     }
-    sql::SqlResult::Err(_) => false
-  })
+    sql::SqlResult::Err(_) => ""
+  }
+  let same_as_existing_ws = next_ws.length() > 0 && existing_ws == next_ws
   let ownership = if same_as_existing_ws { PrefsWorkspaceOwnership::Owned } else { self.prefs_workspace_ownership(next_ws) }
   match ownership {
     PrefsWorkspaceOwnership::Unknown => {
       // Ownership cannot be verified due to a transient SQLite read error: never pollute the account mirror.
       self.prefs_override = Some(next_prefs)
+      Ok(next_prefs)
     }
     PrefsWorkspaceOwnership::Foreign => {
-      match store::get_device_prefs(self.db) {
-        sql::SqlResult::Ok(cur) => {
-          let existing_ws = match base_codec::json_get(cur, "workspace") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
-          let sqlite_pairs : Array[(String, base_codec::Json)] = []
-          match next_prefs {
-            base_codec::Json::Obj(fs) => {
-              for i in 0..<fs.length() {
-                let (k, v) = fs[i]
-                if k != "workspace" { sqlite_pairs.push((k, v)) }
-              }
+      if cur_db is sql::SqlResult::Ok(_) {
+        let sqlite_pairs : Array[(String, base_codec::Json)] = []
+        match next_prefs {
+          base_codec::Json::Obj(fs) => {
+            for i in 0..<fs.length() {
+              let (k, v) = fs[i]
+              if k != "workspace" { sqlite_pairs.push((k, v)) }
             }
-            _ => ()
           }
-          if existing_ws.length() > 0 {
-            sqlite_pairs.push(("workspace", base_codec::json_str(existing_ws)))
-          }
-          let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)))
+          _ => ()
         }
-        sql::SqlResult::Err(_) => ()
+        if existing_ws.length() > 0 {
+          sqlite_pairs.push(("workspace", base_codec::json_str(existing_ws)))
+        }
+        let _ = store::put_account_doc(self.db, "prefs", base_codec::json_stringify(base_codec::json_obj(sqlite_pairs)))
       }
       self.prefs_override = Some(next_prefs)
+      Ok(next_prefs)
     }
     PrefsWorkspaceOwnership::Owned => {
-      match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
-        sql::SqlResult::Ok(_) => { self.prefs_override = None }
-        sql::SqlResult::Err(_) => { self.prefs_override = Some(next_prefs) }
+      if next_ws.length() == 0 && !ws_explicit {
+        // An ordinary edit that did not touch `workspace` must not wipe a saved account default workspace in SQLite
+        // (for example, when boot-time SQLite prefs read failed and `prefs_override` lacked `workspace`).
+        match cur_db {
+          sql::SqlResult::Err(_) => {
+            self.prefs_override = Some(next_prefs)
+            Ok(next_prefs)
+          }
+          sql::SqlResult::Ok(_) => {
+            let sqlite_doc = if existing_ws.length() > 0 {
+              j_set_field(next_prefs, "workspace", base_codec::json_str(existing_ws))
+            } else {
+              next_prefs
+            }
+            match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(sqlite_doc)) {
+              sql::SqlResult::Ok(_) => { self.prefs_override = None }
+              sql::SqlResult::Err(_) => { self.prefs_override = Some(sqlite_doc) }
+            }
+            Ok(sqlite_doc)
+          }
+        }
+      } else {
+        match store::put_account_doc(self.db, "prefs", base_codec::json_stringify(next_prefs)) {
+          sql::SqlResult::Ok(_) => { self.prefs_override = None }
+          sql::SqlResult::Err(_) => { self.prefs_override = Some(next_prefs) }
+        }
+        Ok(next_prefs)
       }
     }
   }
-  Ok(())
 }
 
 /// Single authoritative read-modify-write path for partial prefs patches across `sync`:
@@ -154,8 +174,8 @@ fn ClientCore::patch_prefs_doc(
       return Err((code, msg))
     }
   }
-  match self.commit_prefs_doc(next) {
-    Ok(_) => Ok(next)
+  match self.commit_prefs_doc(next, ws_explicit=base_codec::json_get(patch, "workspace").is_some()) {
+    Ok(committed) => Ok(committed)
     Err(msg) => Err(("storage_error", msg))
   }
 }
@@ -195,9 +215,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: err_code, message: msg }))
     }
     Ok(next_prefs) => {
-      match self.commit_prefs_doc(next_prefs) {
+      let committed = match self.commit_prefs_doc(next_prefs, ws_explicit=base_codec::json_get(params, "workspace").is_some()) {
         Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
-        Ok(_) => ()
+        Ok(doc) => doc
       }
       if base_codec::json_get(params, "reports") is Some(base_codec::Json::Str("off")) {
         self.stop_client_reporting()
@@ -207,11 +227,11 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         (None, None) => ()
         _ => self.fill_poke()
       }
-      match base_codec::json_get(next_prefs, "lang") {
+      match base_codec::json_get(committed, "lang") {
         Some(base_codec::Json::Str(s)) => { self.set_row_language(i18n::normalize_lang(s)) }
         _ => ()
       }
-      match base_codec::json_get(next_prefs, "workspace") {
+      match base_codec::json_get(committed, "workspace") {
         Some(base_codec::Json::Str(ws)) => if ws.length() > 0 {
           match self.prefs_workspace_ownership(ws) {
             PrefsWorkspaceOwnership::Owned => self.switch_workspace(ws)
@@ -227,7 +247,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       self.device_touch("prefs")
       self.push_topic_changes("prefs")
       match previous_archive_hint {
-        Some(previous) if previous != store::archive_hint_of(next_prefs) => {
+        Some(previous) if previous != store::archive_hint_of(committed) => {
           for name in ["chats", "chatRow"] {
             self.device_touch(name)
             self.push_topic_changes(name)
