@@ -797,3 +797,55 @@ test "review R25 an explicit workspace edit supersedes the choice awaiting membe
 test "review R25 Android startup identification preserves the workspace awaiting membership" {
   review_r25_pending_workspace("android")
 }
+
+fn review_r26_account_handoff(edit : String) -> Unit {
+  let h = Harness::new()
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let dev = sl_session(h, p, [p, c])
+  let company = sl_open(h, dev, c.sub)
+  sl_me_came(h, dev, p, [SL_WP], [SL_STP])
+  sl_me_came(h, company, c, [SL_WC], [SL_STC])
+  let _ = store::put_account_doc(company.db, "prefs", "{\"workspace\":\"" + SL_WC + "\",\"otherWorkspaces\":\"off\"}")
+  let original = "{\"device\":{\"workspace\":\"" + SL_WS + "\",\"otherWorkspaces\":\"off\"}}"
+  dev.prefs_unread[0] = true
+  let boot = start_boot_reads(h.sh, p.sub)
+  boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(dev, got) })
+  let read = match h.take_storage_get("device/prefs") { Some(r) => r; None => panic("missing prefs read") }
+  h.rt.advance(2100)
+  h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(original.to_bytes()))
+  let _ = h.rt.run_ready()
+  send(h, dev, "{\"id\":2600,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + p.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  let _ = h.rt.run_ready()
+  sl_must(is_primary_slot(company) && dev.stopped && emitted("\"id\":2600,\"ok\"") == 1, "remaining account takes over: " + emitted_text())
+  sl_must(match company.prefs.get("workspace") { Some(base_codec::Json::Str(s)) => s == SL_WS; _ => false }, "saved choice after sign out")
+  if edit != "none" {
+    let params = if edit == "select" { "{\"workspace\":\"" + SL_WC + "\"}" } else { "{\"appearance\":\"dark\"}" }
+    send(h, company, "{\"id\":2601,\"call\":\"prefs.set\",\"params\":" + params + "}")
+    sl_must(emitted("\"id\":2601,\"ok\"") == 1, emitted_text())
+  }
+  sl_me_came(h, company, c, [SL_WC, SL_WS], [SL_STC, SL_STS])
+  sl_must(slot_owns_workspace(company.db, SL_WS), "refreshed company roster")
+  let disk : Map[String, Bytes] = Map::new()
+  disk.set("device/prefs", original.to_bytes())
+  for _ in 0..<40 { let _ = h.rt.run_ready(); rat_storage_one(h, disk) }
+  let raw = rv_text(disk, "device/prefs")
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; _ => panic("invalid device prefs") }
+  let saved = match device_prefs_map(Some(doc)).get("workspace") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let wanted = if edit == "select" { SL_WC } else { SL_WS }
+  if edit == "appearance" { sl_must(raw.contains("\"appearance\":\"dark\""), "acknowledged appearance on disk") }
+  sl_must(saved == wanted && company.core.workspace == wanted, "remaining account after " + edit + ": selected=" + company.core.workspace + " disk=" + raw)
+}
+
+test "review R26 remaining account restores its workspace after signing out the first account" {
+  review_r26_account_handoff("none")
+}
+
+test "review R26 remaining account can save its appearance while workspace ownership is loading" {
+  review_r26_account_handoff("appearance")
+}
+
+test "review R26 remaining account can select a different workspace before the roster arrives" {
+  review_r26_account_handoff("select")
+}

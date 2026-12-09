@@ -310,7 +310,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
   })
   // (the device's preferences written by the primary's core alone, each slot's told the same calls: a slot's own
   // database may hold an older copy of them)
-  core.set_on_prefs_saved(fn(next_prefs : base_codec::Json) -> Result[Unit, String] {
+  core.set_on_prefs_saved_with_explicit(fn(next_prefs : base_codec::Json, ws_explicit : Bool) -> Result[Unit, String] {
     let d = slot_dev(slot)
     if d.prefs_unread[0] {
       return Err("device/prefs unreadable")
@@ -333,16 +333,7 @@ fn new_slot_session(dev : RuntimeSession) -> Result[RuntimeSession, String] {
       }
       return Ok(())
     }
-    match next_prefs {
-      base_codec::Json::Obj(pairs) => {
-        slot.prefs.clear()
-        for pair in pairs {
-          slot.prefs.set(pair.0, pair.1)
-        }
-      }
-      _ => ()
-    }
-    slot.device_writes.queue(slot.sh, "device/prefs", device_prefs_table_doc(slot.device_writes.prefs_siblings, next_prefs))
+    save_primary_device_prefs(slot.prefs, slot.device_writes, slot.sh, next_prefs, ws_explicit)
     Ok(())
   })
   wire_slot_identity(slot)
