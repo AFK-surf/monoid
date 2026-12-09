@@ -424,6 +424,10 @@ fn apply_late_device_prefs(sess : RuntimeSession, got : sync::HostStorageRead) -
     sql::SqlResult::Ok(rs) => (rs, false)
     sql::SqlResult::Err(_) => ([], true)
   }
+  let prev_ws = sess.core.workspace
+  let prev_other_ws = sess.core.other_workspaces_on()
+  let prev_dht = slot_dev(sess).core.prefs_dht_on()
+  let prev_dscp = slot_dev(sess).core.prefs_mesh_dscp()
   let account_prefs = seed_core_prefs(
     sess.db,
     sess.prefs,
@@ -448,11 +452,35 @@ fn apply_late_device_prefs(sess : RuntimeSession, got : sync::HostStorageRead) -
   }
   for other in all_slots(sess) {
     if !physical_equal(other, sess) {
+      let other_prev_ow = other.core.other_workspaces_on()
       let _ = sync_device_prefs_into_account_db(other.db, sess.prefs, core_opt=Some(other.core), preserve_unmentioned_ws=true)
+      if !other.core.membership.is_unauthenticated() && other.core.other_workspaces_on() != other_prev_ow {
+        reconcile_workspace_prefs_change(other)
+      }
     }
   }
   sess.core.refresh_prefs_topic()
+  if !sess.core.membership.is_unauthenticated() && (sess.core.workspace != prev_ws || sess.core.other_workspaces_on() != prev_other_ws) {
+    reconcile_workspace_prefs_change(sess)
+  }
+  let dht_changed = slot_dev(sess).core.prefs_dht_on() != prev_dht
+  let dscp_changed = pion_core_dscp_supported() != 0 && slot_dev(sess).core.prefs_mesh_dscp() != prev_dscp
+  if dht_changed || dscp_changed {
+    match sess.slots.station_mesh {
+      Some(sm) => if !sm.is_closed() { sm.relook() }
+      None => ()
+    }
+  }
   drain_pending_prefs_calls(slot_dev(sess))
+}
+
+/// Reconcile linked stations, workspace reads, feedback sync, and delayed autodial
+/// whenever effective `workspace` or `otherWorkspaces` preferences change.
+fn reconcile_workspace_prefs_change(sess : RuntimeSession) -> Unit {
+  let _ = reconcile_station_autodial(sess)
+  read_linked_workspaces(sess, only_unfetched=true)
+  sess.core.feedback_sync_linked()
+  autodial_focus_moved(sess)
 }
 
 /// Sync device-level preferences (`prefs_map`) into an account DB's `account_doc("prefs")` (or `core.prefs_override`

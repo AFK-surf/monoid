@@ -238,10 +238,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   match req {
     protocol::CoreRequest::Call(_, call_name, params, _) => if call_name == "prefs.set" && call_ok {
       if base_codec::json_get(params, "otherWorkspaces").is_some() || base_codec::json_get(params, "workspace").is_some() {
-        let _ = reconcile_station_autodial(sess)
-        read_linked_workspaces(sess, only_unfetched=true)
-        sess.core.feedback_sync_linked()
-        autodial_focus_moved(sess)
+        reconcile_workspace_prefs_change(sess)
       }
       match prev_net_prefs {
         Some((was_dht, was_dscp)) => {

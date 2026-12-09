@@ -272,3 +272,74 @@ test "review R21 an attached station serves a job card before preferences arrive
 test "review R21 an attached station serves a job card after it becomes the restored default" {
   review_r21_restored_job(true)
 }
+
+fn review_r22_restored_route(late : Bool) -> Unit {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  sess.core.rebind_default_station(IT_WS1 + "/" + IT_ST1, IT_WS1)
+  let _ = store::put_account_doc(sess.db, "prefs", "{\"workspace\":\"" + IT_WS1 + "\",\"otherWorkspaces\":\"off\"}")
+  sess.prefs_unread[0] = late
+  let _ = reconcile_station_autodial(sess)
+  rbc_must(linked(sess, IT_WS1, IT_ST1) && !linked(sess, IT_WS2, IT_ST2), "only the cached workspace should be linked at boot")
+  if late {
+    let doc = base_codec::json_obj([("device", base_codec::json_obj([
+      ("workspace", base_codec::json_str(IT_WS2)), ("otherWorkspaces", base_codec::json_str("off")),
+    ]))])
+    let boot = start_boot_reads(h.sh, "u-a")
+    boot.prefs_late = Some(fn(got : sync::HostStorageRead) -> Unit { apply_late_device_prefs(sess, got) })
+    let read = match h.take_storage_get("device/prefs") { Some(c) => c; None => panic("missing boot read") }
+    h.rt.advance(2100)
+    h.sh.answer(read.id, base_codec::json_obj([]), bytes=Some(base_codec::json_stringify(doc).to_bytes()))
+  } else {
+    send(h, sess, "{\"id\":2201,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\",\"otherWorkspaces\":\"off\"}}")
+    rbc_must(emitted("\"id\":2201,\"ok\"") == 1, emitted_text())
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rbc_must(sess.core.links_workspace_now(IT_WS2) && !sess.core.links_workspace_now(IT_WS1), "prefers only B")
+  if late {
+    rbc_must(sess.core.station == IT_WS2 + "/" + IT_ST2, "restored default station")
+    send(h, sess, "{\"id\":2202,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + IT_WS2 + "/" + IT_ST2 + "\",\"id\":\"restored-job\"}}")
+  }
+  rbc_must(!linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2),
+    "station links after selecting B: A=" + linked(sess, IT_WS1, IT_ST1).to_string() + " B=" + linked(sess, IT_WS2, IT_ST2).to_string() + " frames: " + emitted_text())
+}
+
+test "review R22 choosing the only linked workspace attaches its station" {
+  review_r22_restored_route(false)
+}
+
+test "review R22 restoring the only linked workspace attaches its station" {
+  review_r22_restored_route(true)
+}
+
+test "review R22 both attached stations serve their own job cards after restoring the default" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let first = IT_WS1 + "/" + IT_ST1
+  let second = IT_WS2 + "/" + IT_ST2
+  sess.core.rebind_default_station(first, IT_WS1)
+  sess.prefs_unread[0] = true
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  let a = rlh_station()
+  let b = rlh_station()
+  sess.core.attach_station_transport(first, a.transport(), workspace=IT_WS1)
+  sess.core.attach_station_transport(second, b.transport(), workspace=IT_WS2)
+  let doc = base_codec::json_obj([("device", base_codec::json_obj([("workspace", base_codec::json_str(IT_WS2))]))])
+  apply_late_device_prefs(sess, sync::HostStorageRead::Found(doc))
+  rbc_must(sess.core.station == second, "second station promoted")
+  for st in [first, second] {
+    sess.core.note_station_link(st, sync::ConnectionState::Connected)
+  }
+  send(h, sess, "{\"id\":2203,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + first + "\",\"id\":\"old-default-job\"}}")
+  send(h, sess, "{\"id\":2204,\"subscribe\":{\"topic\":\"job\",\"station\":\"" + second + "\",\"id\":\"new-default-job\"}}")
+  let path = "/jobs?chats=0"
+  rbc_must(a.count(path) == 1 && b.count(path) == 1, "both station routes must serve the request")
+}
