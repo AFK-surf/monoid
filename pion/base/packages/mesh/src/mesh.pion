@@ -553,6 +553,27 @@ pub fn Mesh::link_k(
   traceparent : () -> Option[String] = fn() -> Option[String] { None },
   said : Array[(String, String)] = [],
 ) -> Unit {
+  // (held while it is dialled or joined, as `mesh.ts` `link` holds it `connect`: its idle limit counts from the link
+  // handed over, never from before it was lost, and a link lost meanwhile is dialled again for the one asking)
+  let given = self.lease_take(Place::{ link_scope: link_scope, peer: peer })
+  self.link_held_k(peer, credentials, fn(ex : effect::Exit[Link]) -> Unit {
+    given()
+    k(ex)
+  }, link_scope=link_scope, theirs=theirs, off=off, asker=asker, traceparent=traceparent, said=said)
+}
+
+fn Mesh::link_held_k(
+  self : Mesh,
+  peer : String,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  k : (effect::Exit[Link]) -> Unit,
+  link_scope : String = "",
+  theirs : Option[Array[String]] = None,
+  off : Option[Array[String]] = None,
+  asker : String = "",
+  traceparent : () -> Option[String] = fn() -> Option[String] { None },
+  said : Array[(String, String)] = [],
+) -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   if theirs.is_some() || off.is_some() {
     if !self.closed {
@@ -577,7 +598,7 @@ pub fn Mesh::link_k(
               if !unanswered || self.sh.rt.now() - asked >= connect_timeout_ms.to_int64() {
                 k(effect::Exit::Failed(e))
               } else {
-                self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+                self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
               }
             }
           }
@@ -637,7 +658,7 @@ pub fn Mesh::link_k(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Succeeded(_) =>
-        self.link_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
+        self.link_held_k(peer, credentials, k, link_scope=link_scope, asker=asker, traceparent=traceparent, said=said)
       }
     })
     return

@@ -110,6 +110,11 @@ struct SimNet {
   connects : Array[base_codec::Json]
   // when true, hold client-side `istream.finish` shell replies so tests can interrupt `Out::finish_k` in flight
   mut hold_finish : Bool
+  // when true, an endpoint dials only through the relays it was not told to take off (`iroh.removeRelay`) nor to keep
+  // off for the station dialled (`iroh.disabledRelays`); by endpoint uid, the relay keys off and, by station, disabled
+  mut honor_relay_ops : Bool
+  relays_removed : Map[Int, Map[String, Bool]]
+  relays_disabled : Map[Int, Map[String, Array[String]]]
 }
 
 fn SimNet::new() -> SimNet {
@@ -136,6 +141,9 @@ fn SimNet::new() -> SimNet {
     keys: [[], []],
     next_draw: 0,
     hold_finish: false,
+    honor_relay_ops: false,
+    relays_removed: Map::new(),
+    relays_disabled: Map::new(),
   }
   for side in 0..<2 {
     let s = side
@@ -269,6 +277,9 @@ fn SimNet::route(self : SimNet, end : SimEnd, addr : base_codec::Json) -> Option
   }
   for i in 0..<end.relays.length() {
     let r = end.relays[i]
+    if self.honor_relay_ops && self.relay_kept_off(end, id, r) {
+      continue
+    }
     if str_array_contains(asked, r) && str_array_contains(tgt.relays, r) {
       match self.ways.get(r) {
         Some(w) =>
@@ -280,6 +291,70 @@ fn SimNet::route(self : SimNet, end : SimEnd, addr : base_codec::Json) -> Option
     }
   }
   None
+}
+
+/// Whether `end` was told to take relay `r` off or keep it off for station `peer` (`honor_relay_ops`).
+fn SimNet::relay_kept_off(self : SimNet, end : SimEnd, peer : String, r : String) -> Bool {
+  match self.relays_removed.get(end.uid) {
+    Some(m) => if m.contains(r) { return true }
+    None => ()
+  }
+  match self.relays_disabled.get(end.uid) {
+    Some(m) =>
+    match m.get(peer) {
+      Some(rs) => return str_array_contains(rs, r)
+      None => ()
+    }
+    None => ()
+  }
+  false
+}
+
+/// What a relay control said of the endpoint it names, kept by that endpoint's uid.
+fn SimNet::note_relay_op(self : SimNet, side : Int, op : String, args : base_codec::Json) -> Unit {
+  let end = match self.handles[side].get(sim_handle_id(args)) {
+    Some(SimHandle::End(e)) => e
+    _ => return
+  }
+  if op == "iroh.disabledRelays" {
+    let peer = json_get_str(args, "peer").unwrap_or("")
+    let rs : Array[String] = []
+    match json_get_arr(args, "relays") {
+      Some(xs) => {
+        for x in xs {
+          match x {
+            base_codec::Json::Str(r) => rs.push(relay_key(r))
+            _ => ()
+          }
+        }
+      }
+      None => ()
+    }
+    let m = match self.relays_disabled.get(end.uid) {
+      Some(m) => m
+      None => {
+        let m : Map[String, Array[String]] = Map::new()
+        self.relays_disabled.set(end.uid, m)
+        m
+      }
+    }
+    m.set(peer, rs)
+    return
+  }
+  let url = relay_key(json_get_str(args, "url").unwrap_or(""))
+  let m = match self.relays_removed.get(end.uid) {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      self.relays_removed.set(end.uid, m)
+      m
+    }
+  }
+  if op == "iroh.removeRelay" {
+    m.set(url, true)
+  } else {
+    m.remove(url)
+  }
 }
 
 fn sim_handle_id(args : base_codec::Json) -> Int {
@@ -438,6 +513,12 @@ fn SimNet::end_conn_side(self : SimNet, conn : SimConn, role : Int, why : base_c
         self.shells[side].refuse(sid, "connection closed")
       }
       None => ()
+    }
+    // (a closed connection's streams let go with it, as the shell's `release_conn` does)
+    let shid = st.handles[role]
+    if shid != 0 {
+      self.handles[side].remove(shid)
+      st.handles[role] = 0
     }
   }
 }
@@ -602,6 +683,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       None => json_get_str(args, "url").unwrap_or("")
     }
     self.relay_ops.push(op + " " + what)
+    self.note_relay_op(side, op, args)
     self.shells[side].answer(id, base_codec::json_obj([]))
     return
   }

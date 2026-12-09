@@ -240,6 +240,22 @@ pub fn Mesh::with_hold_k[X](
   })
 }
 
+/// `place` held without a word in the recording (`mesh.ts` `link`'s `connect` hold): the place looked at again as it is
+/// taken and as what it gives back is called (once).
+fn Mesh::lease_take(self : Mesh, place : Place) -> () -> Unit {
+  let lease = self.lease_of(place)
+  lease.holds += 1
+  self.lease_check(place)
+  let given = [false]
+  fn() -> Unit {
+    if !given[0] {
+      given[0] = true
+      lease.holds -= 1
+      self.lease_check(place)
+    }
+  }
+}
+
 /// How many hold `peer` now.
 pub fn Mesh::holds(self : Mesh, peer : String, link_scope : String = "") -> Int {
   match self.leases.get(Place::{ link_scope: link_scope, peer: peer }.map_key()) {
