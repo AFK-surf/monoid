@@ -246,7 +246,196 @@ fn ClientCore::notify_usage_consumers(self : ClientCore, st : String) -> Unit {
   self.queue_view_refresh(fn(t) { (t.name == "usage" || t.name == "fleet") && topic_scope(self, t) == ws })
 }
 
+struct UsageDocCached {
+  raw_json : Option[String]
+  raw_doc : base_codec::Json
+  read : present::UsageRead
+  index : Option[present::StationUsageIndex]
+  rev : Int64
+}
+
+struct UsageWsDocCached {
+  db_id : Int
+  ws_gen : Int64
+  ws : String
+  doc : base_codec::Json
+  members_rev : Int64
+}
+
+struct UsageSummaryKept {
+  today : String
+  offset : Int
+  title : String
+  lang : String
+  brand : String
+  sources_sig : String
+  value : Option[base_codec::Json]
+}
+
+struct UsageViewKept {
+  days : Int
+  today : String
+  offset : Int
+  lang : String
+  me_sig : String
+  members_rev : Int64
+  account_meta_sig : String
+  sources_sig : String
+  core : present::UsageViewCore
+}
+
+struct UsageMemoState {
+  mut db_id : Int
+  mut next_rev : Int64
+  docs : Map[String, UsageDocCached]
+  mut ws_usage_doc : Option[(Int, Int64, String, UsageDocCached)]
+  mut ws_doc : Option[UsageWsDocCached]
+  summary_cache : Map[String, UsageSummaryKept]
+  view_cache : Map[String, UsageViewKept]
+}
+
+fn UsageMemoState::new() -> UsageMemoState {
+  UsageMemoState::{
+    db_id: -1,
+    next_rev: 0L,
+    docs: Map::new(),
+    ws_usage_doc: None,
+    ws_doc: None,
+    summary_cache: Map::new(),
+    view_cache: Map::new(),
+  }
+}
+
+fn UsageMemoState::clear(self : UsageMemoState) -> Unit {
+  self.db_id = -1
+  self.docs.clear()
+  self.ws_usage_doc = None
+  self.ws_doc = None
+  self.summary_cache.clear()
+  self.view_cache.clear()
+}
+
+fn UsageMemoState::drop_workspace(self : UsageMemoState, ws : String, stations : Array[String]) -> Unit {
+  let prefix = if ws.length() > 0 { ws + "/" } else { "" }
+  for st in stations {
+    self.docs.remove(st)
+  }
+  if prefix.length() > 0 {
+    for k in self.docs.keys() {
+      if k.starts_with(prefix) {
+        self.docs.remove(k)
+      }
+    }
+  }
+  match self.ws_usage_doc {
+    Some((_, _, w, _)) if w == ws => self.ws_usage_doc = None
+    _ => ()
+  }
+  match self.ws_doc {
+    Some(wd) if wd.ws == ws => self.ws_doc = None
+    _ => ()
+  }
+  self.summary_cache.remove(ws)
+  let vprefix = ws + "\u{0}"
+  for k in self.view_cache.keys() {
+    if k.starts_with(vprefix) {
+      self.view_cache.remove(k)
+    }
+  }
+}
+
+fn UsageMemoState::drop_stations(self : UsageMemoState, stations : Array[String]) -> Unit {
+  if stations.length() == 0 {
+    return
+  }
+  for st in stations {
+    self.docs.remove(st)
+  }
+  self.summary_cache.clear()
+  self.view_cache.clear()
+}
+
+fn usage_doc_cached_make(raw_json : Option[String], doc : base_codec::Json, rev : Int64) -> UsageDocCached {
+  if present::cj_is_obj(doc) {
+    match (present::cj_num(doc, "__errStatus"), present::cj_string(doc, "__errMessage")) {
+      (Some(st_n), Some(msg)) =>
+      UsageDocCached::{ raw_json, raw_doc: doc, read: present::UsageRead::Refused(st_n.to_int(), msg), index: None, rev }
+      _ => {
+        let stamped = if base_codec::json_get(doc, "from").is_some() {
+          doc
+        } else {
+          present::cj_with(doc, "from", base_codec::json_int64(0L))
+        }
+        UsageDocCached::{
+          raw_json,
+          raw_doc: doc,
+          read: present::UsageRead::Said(stamped),
+          index: Some(present::usage_station_index_of(stamped)),
+          rev,
+        }
+      }
+    }
+  } else {
+    UsageDocCached::{ raw_json, raw_doc: base_codec::Json::Null, read: present::UsageRead::Unread, index: None, rev }
+  }
+}
+
+fn ClientCore::usage_memo_note_station_doc(self : ClientCore, st : String, doc_opt : Option[base_codec::Json], before_gen : Int64) -> Unit {
+  if !self.db.verified_tables.contains("station_fit") || self.db.is_read_only() || self.usage_memo.db_id != self.db.id {
+    return
+  }
+  match self.db.row_caches.get("station_usage_gen") {
+    Some((cached_gen, _)) if cached_gen == before_gen => {
+      self.usage_memo.next_rev += 1L
+      let rev = self.usage_memo.next_rev
+      match doc_opt {
+        Some(doc) => self.usage_memo.docs.set(st, usage_doc_cached_make(None, doc, rev))
+        None => self.usage_memo.docs.set(st, UsageDocCached::{ raw_json: None, raw_doc: base_codec::Json::Null, read: present::UsageRead::Unread, index: None, rev })
+      }
+      store::station_usage_cache_preserved(self.db, before_gen)
+    }
+    _ => ()
+  }
+}
+
+fn ClientCore::usage_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = topic_scope(self, topic)
+  let tkey = protocol::topic_key(topic)
+  if !self.topic_held_now(tkey) {
+    self.usage_memo.view_cache.remove(ws + "\u{0}" + tkey)
+  }
+  let subs = self.all_active_topics()
+  let mut has_usage = false
+  let mut has_profiles = false
+  for i in 0..<subs.length() {
+    let t = subs[i]
+    if topic_scope(self, t) == ws {
+      if t.name == "usage" || t.name == "fleet" {
+        has_usage = true
+      } else if t.name == "profiles" {
+        has_profiles = true
+      }
+    }
+  }
+  if !has_usage {
+    self.usage_memo.drop_workspace(ws, [])
+    if !has_profiles {
+      self.profile_rows_memo.remove(ws)
+    }
+  }
+}
+
 fn ClientCore::read_held_station_usage_json(self : ClientCore, st : String) -> base_codec::Json {
+  if self.db.verified_tables.contains("station_fit") && !self.db.is_read_only() && self.usage_memo.db_id == self.db.id {
+    if store::station_usage_cache_sync(self.db) {
+      match self.usage_memo.docs.get(st) {
+        Some(hit) => return hit.raw_doc
+        None => ()
+      }
+    } else {
+      self.usage_memo.docs.clear()
+    }
+  }
   match store::get_station_doc(self.db, st, kind="usage") {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
@@ -259,7 +448,11 @@ fn ClientCore::read_held_station_usage_json(self : ClientCore, st : String) -> b
 
 fn ClientCore::write_held_station_usage_json(self : ClientCore, st : String, doc : base_codec::Json) -> Unit {
   self.station_usage.errors.remove(st)
-  let _ = store::upsert_station_doc(self.db, st, "usage", base_codec::json_stringify(doc), confirmed=Some(self.rt.now()))
+  let before_gen = self.db.table_generation("station")
+  match store::upsert_station_doc(self.db, st, "usage", base_codec::json_stringify(doc), confirmed=Some(self.rt.now())) {
+    sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, Some(doc), before_gen)
+    sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
+  }
   self.notify_usage_consumers(st)
 }
 
@@ -291,7 +484,11 @@ fn ClientCore::handle_station_usage_failure(
     Some((status, body_json)) if status >= 400 && status < 500 => {
       cur_slot.inflight_req_id = 0L
       cur_slot.retry_attempt = 0
-      let _ = self.db.run(store::sql_station_doc_delete(), params=[base_codec::json_str(st), base_codec::json_str("usage")])
+      let before_gen = self.db.table_generation("station")
+      match store::delete_station_doc(self.db, st, "usage") {
+        sql::SqlResult::Ok(_) => self.usage_memo_note_station_doc(st, None, before_gen)
+        sql::SqlResult::Err(_) => self.usage_memo.drop_stations([st])
+      }
       let err = station_http_error(self.lang, status, base_codec::json_stringify(body_json).to_bytes(), origin=self.cloud_origin)
       self.station_usage.errors.set(st, (status, err.message, self.station_gen(st)))
       self.notify_usage_consumers(st)
@@ -430,9 +627,8 @@ pub fn ClientCore::fetch_station_usage(self : ClientCore, st : String) -> Unit {
   let offset = self.utc_offset_min
   let (_, today_from) = usage_day_of(now, offset)
   let from_ms = today_from - 59L * USAGE_DAY_MS
-  let held_before = self.read_held_station_usage_json(st)
 
-  if changed > 0L && changed >= from_ms && usage_holds_whole(held_before, from_ms) {
+  if changed > 0L && changed >= from_ms && usage_holds_whole(self.read_held_station_usage_json(st), from_ms) {
     let (part_day, part_from) = usage_day_of(changed, offset)
     let path = "/usage?from=" + part_from.to_string() + "&tz=" + offset.to_string()
     let sent = self.station_get_k(st, path, "usage", fn(got : StationGot) -> Unit {
