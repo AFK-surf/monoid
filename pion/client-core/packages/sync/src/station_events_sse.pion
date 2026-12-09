@@ -556,6 +556,9 @@ fn StationEvents::apply_one_sse_event(
     match set_read_in_burst(b, self.station, th, n) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(pos_opt) => {
+        // (the thread's own page says it too, as `sync.ts` `putRead`'s `#remake` of its thread has it: a read told by
+        // the station, another device's, is no read of this one's, which says its pages itself)
+        if !self.told_reads.contains(th) { self.told_reads.push(th) }
         match pos_opt {
           Some((rn, un)) => {
             let unread_ev = if un < 0 { 0 } else { un }

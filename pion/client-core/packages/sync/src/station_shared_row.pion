@@ -675,6 +675,9 @@ pub fn ClientCore::set_row_language(self : ClientCore, lang : String) -> Unit {
   if !self.db.is_read_only() { self.reword_shared_rows(lang) }
   self.push_topic_changes("workspaceMarks")
   self.push_topic_changes("profiles")
+  // (every page shown is said again in its words now, as the TypeScript core says every topic again as the language
+  // changes: the heavy ones above as they come up, the rest at once, not at the next minute's tick)
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { !protocol::evaluate_topic_policy(t).lazy_when_idle })
 }
 
 fn ClientCore::reword_shared_rows(self : ClientCore, lang : String) -> Unit {

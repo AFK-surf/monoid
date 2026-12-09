@@ -647,6 +647,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         let cb = self.on_read_partial
         cb(th)
       }
+      let told = self.told_reads.copy()
+      self.told_reads.clear()
+      for th in told {
+        let cb = self.on_read_told
+        cb(th)
+      }
       if missed_flag[0] {
         self.woke.missed_in_stream = true
         self.resync_needed += 1

@@ -289,6 +289,13 @@ fn ClientCore::wire_station_hooks(
     let want_whole = scoped_sessions.length() == 0 && scoped_threads.length() == 0
     self.schedule_marks_read(station, sync, scoped_sessions, scoped_threads, want_whole)
   })
+  // (a read the station told: the page of its thread says how far it is read now; its row and the marks go by the
+  // read's own `ThreadReadChanged`)
+  events.set_read_told_hook(fn(th : Int) -> Unit {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+      t.name == "chat" && topic_text(t, "station") == station && (match t.param("thread") { Some(base_codec::Json::Num(n, _)) => n.to_int() == th; _ => false })
+    })
+  })
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
     self.schedule_read_summary(station, th, self.rt.now())

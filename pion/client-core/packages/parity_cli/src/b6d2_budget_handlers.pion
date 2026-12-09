@@ -603,7 +603,8 @@ fn budget_call(op : String, args : base_codec::Json, sess : ParityCoreSession, w
     let parsed = if j_b(args, "shortFixtureIds") {
       // The real-size fixture calls its workspace "ws" and uses bare station names.
       let id = j_s(view, "id")
-      if id != sess.core.workspace { return err_resp("fixture workspace mismatch") }
+      // (another of the account's workspaces only where the rig says it has several, `stateful` rigs)
+      if id != sess.core.workspace && !j_b(args, "otherWorkspace") { return err_resp("fixture workspace mismatch") }
       let stations : Array[sync::CloudStation] = []
       for row in get_arr(view, "stations") {
         stations.push(sync::CloudStation::{

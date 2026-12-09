@@ -14,7 +14,7 @@ emits `key=true|false` lines for `GITHUB_OUTPUT`:
   ui_win               pion-app-ui-windows-arm64 (STILLFAIL_CORE=ts ARM64 UI link; no client-core/base/rules, the plugins'
                        protocol and registry as ui_suites)
   client_core_test     pion-client-core-test (pion/client-core, pion/rules, pion/sched + what sched_plugin links, schema/perf/math-font parity)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src)
+  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; both cores fed one station)
   fullstack            pion-app-pages-test's full-stack step (`pion/fullstack`: the app over the real core
                        over the station's own store and reads), run where any of them changes
 
@@ -84,9 +84,19 @@ CONTRACT_PREFIXES = (
     # (the TypeScript core's own database layer, which writes and reads the account databases the cross-core test
     # opens: `pion/client-core/test/ts-account-db.mjs`)
     "client/core-ts/src/db/",
+    # (the TypeScript core whole, its tests' station and what it reads beside it: both cores fed one station in
+    # `pion/client-core/test/parity-stateful.test.mjs`)
+    "client/core-ts/src/",
+    "client/i18n/",
+    "shared/",
+    "rules/js/",
 )
 
 CONTRACT_EXACT = frozenset({
+    "client/core-ts/test/station-fixture.ts",
+    "client/core-ts/test/helpers.ts",
+    "client/core-ts/package.json",
+    "client/core-ts/pnpm-lock.yaml",
     "station/src/agents/runtime.ts",
     "station/src/read/runtime-view.ts",
     "pion/station-host/host_sessions/src/runtime_compat.pion",

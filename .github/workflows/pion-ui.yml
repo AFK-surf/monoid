@@ -46,7 +46,13 @@ on:
       - "client/shell/src/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
+      - "client/core-ts/test/station-fixture.ts"
+      - "client/core-ts/test/helpers.ts"
+      - "client/core-ts/package.json"
+      - "client/core-ts/pnpm-lock.yaml"
       - "client/i18n/**"
+      - "shared/**"
+      - "rules/js/**"
       - ".github/workflows/pion-ui.yml"
       - ".github/win-warm.py"
       - ".github/test_win_warm.py"
@@ -3781,17 +3787,22 @@ jobs:
             pion/station-host/host_sessions/src/plugins_door.pion
             pion/station-host/host_plugins/src/install.pion
             pion/station-host/host_plugins/src/asks.pion
-            client/core-ts/src/station
-            client/core-ts/src/shapes
-            # (the TypeScript core's database layer the cross-core test writes and reads with: ts-account-db.mjs)
-            client/core-ts/src/db
-            client/core-ts/src/titles.ts
-            client/core-ts/src/util.ts
-            client/core-ts/src/whitespace.ts
-            client/core-ts/src/work.ts
-            # (the TypeScript core's plugin module request the contract pins beside the Pion core's)
-            client/core-ts/src/views/plugin-module.ts
+            # (the TypeScript core whole: its database layer the cross-core test writes and reads with, ts-account-db.mjs;
+            # its plugin module request the contract pins; and the core itself with its tests' station, which the stateful
+            # parity feeds beside the Pion core's, with what it reads beside it)
+            client/core-ts/src
+            client/core-ts/test/station-fixture.ts
+            client/core-ts/test/helpers.ts
+            client/core-ts/package.json
+            client/core-ts/pnpm-lock.yaml
+            client/core-ts/pnpm-workspace.yaml
+            client/core-ts/tsconfig.json
+            client/core-ts/no-cssom
+            client/core-ts/no-default-font
             client/i18n
+            shared
+            rules/js
+            web/public/avatars
             scripts
 
       - uses: ./.github/actions/node
@@ -3861,12 +3872,31 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Live contract against the cloud's and the station's sources
+      # (the TypeScript core's packages, for the stateful parity: it runs that core itself)
+      - uses: ./.github/actions/setup
+        with:
+          node: 'false'
+          pnpm-save: 'false'
+
+      - name: Live contract against the cloud's and the station's sources, and both cores fed one station
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          # (the stateful parity's half beside the contract: the TypeScript core's packages, parity_cli, its scenarios)
+          (
+            set -euo pipefail
+            (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline --reporter=append-only)
+            T1="$(date +%s)"
+            node --test --test-timeout=90000 pion/client-core/test/parity-stateful.test.mjs
+            echo "Stateful parity: $(( $(date +%s) - T1 ))s"
+          ) > "$RUNNER_TEMP/stateful.log" 2>&1 &
+          PID_STATEFUL=$!
           node --test --test-timeout=60000 pion/client-core/test/live-contract-cloud-station.test.mjs
           echo "Live contract: $(( $(date +%s) - T0 ))s"
+          rc=0
+          wait "$PID_STATEFUL" || rc=$?
+          cat "$RUNNER_TEMP/stateful.log"
+          exit "$rc"
 
       - name: Warn if job exceeded 60s budget
         if: always()
