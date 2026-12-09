@@ -534,5 +534,6 @@ test("fenced math code blocks render as math when valid TeX and fall back to cod
   assert.ok((parse("```math\nx^2\n```")[0] as any)[1].drawing, "fenced math carries drawing");
   assert.deepEqual(read("```math\n\n```"), [["pre", { code: "", lang: "math" }]]);
   assert.deepEqual(read("```math\n   \n```"), [["pre", { code: "   ", lang: "math" }]]);
+  assert.deepEqual(read("```math\n\u3000\n```"), [["pre", { code: "\u3000", lang: "math" }]]);
   assert.deepEqual(read("```math\n\\documentclass{article}\n```"), [["pre", { code: "\\documentclass{article}", lang: "math", ink: "a14ca7c" }]]);
 });

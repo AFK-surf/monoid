@@ -509,6 +509,10 @@ test "markdown preview renders mermaid diagrams via mermaid.chart instead of raw
           if restored.file.path != path {
             panic("expected closing mermaid chart to restore markdown viewer, got: " + restored.file.path)
           }
+          let restored_words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+          if !restored_words.contains("Diagram") {
+            panic("expected restored markdown viewer to render document heading, got: " + restored_words)
+          }
         }
         Option::None => panic("expected closing mermaid chart to restore markdown viewer, got None")
       }

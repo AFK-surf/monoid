@@ -8300,6 +8300,7 @@ let init_window_shell : Unit = {
   // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
+  shell_kept_signal(pv_under, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
   shell_kept_ref(pv_info_panel, fn() { 0 })
   shell_kept_ref(marks_tab, fn() { Option::None })
