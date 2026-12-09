@@ -270,6 +270,21 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   }
   assert.ok(hostPairs.some(([, sd]) => sd === "std/net"), "host lockfile includes AFK-surf/pion std/net");
 
+  const cleanGitEnv = (): NodeJS.ProcessEnv => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const k of [
+      "GIT_DIR",
+      "GIT_INDEX_FILE",
+      "GIT_WORK_TREE",
+      "GIT_COMMON_DIR",
+      "GIT_OBJECT_DIRECTORY",
+      "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ]) {
+      delete env[k];
+    }
+    return env;
+  };
+
   const runGitBudget = (home: string, scope: "host" | "station", cwd: string = root) => {
     const ghOut = join(home, "gh-out");
     writeFileSync(ghOut, "");
@@ -277,7 +292,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       cwd,
       encoding: "utf8",
       env: {
-        ...process.env,
+        ...cleanGitEnv(),
         HOME: home,
         GITHUB_REF: "refs/heads/main",
         GITHUB_OUTPUT: ghOut,
@@ -384,9 +399,9 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       join(rootPkgRepo, "pion/station-host/pion.lock"),
       `[[package]]\nname = "rootpkg"\nrev = "${rootRev}"\n`,
     );
-    const gi = spawnSync("git", ["init", "-q"], { cwd: rootPkgRepo, encoding: "utf8" });
+    const gi = spawnSync("git", ["init", "-q"], { cwd: rootPkgRepo, encoding: "utf8", env: cleanGitEnv() });
     assert.equal(gi.status, 0, gi.stderr);
-    const ga = spawnSync("git", ["add", "pion/station-host/pion.lock"], { cwd: rootPkgRepo, encoding: "utf8" });
+    const ga = spawnSync("git", ["add", "pion/station-host/pion.lock"], { cwd: rootPkgRepo, encoding: "utf8", env: cleanGitEnv() });
     assert.equal(ga.status, 0, ga.stderr);
 
     const gitRoot = join(rootPkgHome, ".cache/pion/git");

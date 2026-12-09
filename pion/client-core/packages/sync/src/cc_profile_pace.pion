@@ -294,8 +294,9 @@ fn ClientCore::evaluate_profile_pace_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_station(st) {
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
+  // (as the station said them last; none said yet, or a station down, as no profiles: `station/topics.ts` `profilePace`)
   match self.profile_pace_value(st) {
-    base_codec::Json::Null => Some(protocol::CoreEvent::Waiting(id))
+    base_codec::Json::Null => Some(protocol::CoreEvent::Value(id, base_codec::json_obj([("profiles", base_codec::json_obj([]))]), None))
     value => Some(protocol::CoreEvent::Value(id, value, None))
   }
 }

@@ -86,6 +86,11 @@ struct SlotSet {
   /// Each workspace's owner as last decided (`recomputeOwners`), to tell a workspace moving between accounts.
   owners_seen : Map[String, String]
   mut reowning : Bool
+  /// Whether the topics every account's say were last said with several accounts running (`slots_shape_said`).
+  mut multi_said : Bool
+  /// Each workspace's owner as read in the round of routing under way (`owner_memo_begin`): `""` none. Rounds nest.
+  owner_memo : Map[String, String]
+  mut owner_memo_depth : Int
   /// The stations' one mesh (`mesh-wire.ts` `meshWire`) and which of them is the session's now.
   mut station_mesh : Option[sync::StationMesh]
   mut station_mesh_gen : Int
@@ -118,6 +123,9 @@ fn SlotSet::new() -> SlotSet {
     call_order: [],
     owners_seen: Map::new(),
     reowning: false,
+    multi_said: false,
+    owner_memo: Map::new(),
+    owner_memo_depth: 0,
     station_mesh: None,
     station_mesh_gen: 0,
     beta: false,
@@ -492,9 +500,17 @@ fn open_account_slot_k(sess : RuntimeSession, sub : String, done : (Option[Runti
   share_device_records(dev)
   wire_shared_resolvers(dev)
   wire_slot_peers(dev)
+  slots_shape_said(dev)
   mount_slot_account_k(slot, a, fn(r : Result[Unit, String]) -> Unit {
     let opened = match r {
-      Ok(_) => Some(slot)
+      // (the account mounted on another slot meanwhile, the primary moved to it as the one it ran beside signed out:
+      // one session an account, this one let go of)
+      Ok(_) => if mounted_elsewhere(dev, slot, sub) {
+        retire_slot(slot)
+        None
+      } else {
+        Some(slot)
+      }
       Err(e) => {
         log_runtime_warn("account slot not mounted (" + sub + "): " + e)
         retire_slot(slot)
@@ -504,6 +520,45 @@ fn open_account_slot_k(sess : RuntimeSession, sub : String, done : (Option[Runti
     }
     slot_opened(dev, sub, opened)
   })
+}
+
+/// Whether account `sub` is mounted on a slot running other than `slot`.
+fn mounted_elsewhere(dev : RuntimeSession, slot : RuntimeSession, sub : String) -> Bool {
+  for s in all_slots(dev) {
+    if !physical_equal(s, slot) && !s.stopped && s.core.db_account_sub == Some(sub) {
+      return true
+    }
+  }
+  false
+}
+
+/// Account `sub` just mounted on `keep` (the primary moved to it, or signed in on it): another slot of it beside
+/// (one that opened meanwhile) let go of.
+fn retire_mounted_beside(keep : RuntimeSession, sub : String) -> Unit {
+  let dev = slot_dev(keep)
+  for s in dev.slots.others {
+    if !physical_equal(s, keep) && !physical_equal(s, dev) && !s.stopped && s.core.db_account_sub == Some(sub) {
+      retire_slot(s)
+      slots_changed(dev)
+      return
+    }
+  }
+}
+
+/// One account running or several since the topics every account's say were last said (a second's slot begins, the
+/// last other one goes): `workspaces` (each entry with the workspaces it owns where several run) and the aggregate
+/// topics said again at once, in the shape they have now.
+fn slots_shape_said(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  let multi = slots_multi(dev)
+  if dev.stopped || multi == dev.slots.multi_said {
+    return
+  }
+  dev.slots.multi_said = multi
+  emit_topic_refresh(dev, "workspaces")
+  for name in AGGREGATE_TOPICS {
+    emit_topic_refresh(dev, name)
+  }
 }
 
 fn slot_wait_opening(dev : RuntimeSession, sub : String, done : (Option[RuntimeSession]) -> Unit) -> Unit {
@@ -517,6 +572,7 @@ fn slot_wait_opening(dev : RuntimeSession, sub : String, done : (Option[RuntimeS
 /// waited for an owner was taken up (`slots_changed`).
 fn slot_opened(dev : RuntimeSession, sub : String, opened : Option[RuntimeSession]) -> Unit {
   dev.slots.opening.remove(sub)
+  slots_shape_said(dev)
   let waiting = dev.slots.opening_waiters.get(sub).unwrap_or([])
   dev.slots.opening_waiters.remove(sub)
   slots_changed(dev)
@@ -907,8 +963,9 @@ fn add_account_slot_k(
   share_device_records(dev)
   wire_shared_resolvers(dev)
   wire_slot_peers(dev)
+  slots_shape_said(dev)
   finish_verified_auth_complete_k(slot, id, slot.login_gen, req_origin, new_stored, session_id, return_to, answer_null=answer_null, answer_account=answer_account, mount_refresh=true, reply_sess=Some(reply_to), fn() -> Unit {
-    let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) {
+    let opened = if slot.stopped || slot.core.db_account_sub != Some(new_stored.sub) || mounted_elsewhere(dev, slot, new_stored.sub) {
       retire_slot(slot)
       None
     } else {
@@ -926,8 +983,8 @@ fn add_account_slot_k(
   })
 }
 
-/// Account `sub` signed out (or deleted) while other accounts run in slots of their own: its own slot let go of, the
-/// primary handed to the first slot left where it was the primary. Says whether it was so (false: the one slot,
+/// Account `sub` signed out (or deleted) while other accounts run in slots of their own, or in a slot of its own beside
+/// the primary: its own slot let go of, the primary handed to the first slot left where it was the primary. Says whether it was so (false: the one slot,
 /// mounted or switched as before, `sign_out_found`).
 fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
   let dev = slot_dev(sess)
@@ -940,6 +997,12 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
     if !physical_equal(s, slot) && !s.stopped && s.core.db_account_sub.is_some() && next.is_none() {
       next = Some(s)
     }
+  }
+  // (one beside the primary signed out while the primary runs no account (its own signed out, or still moving to
+  // another): let go of all the same, the primary staying as it is; never left running for an account no longer here)
+  let next = match next {
+    None => if physical_equal(slot, dev) { return false } else { Some(dev) }
+    some => some
   }
   match next {
     None => false

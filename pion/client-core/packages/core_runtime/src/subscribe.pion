@@ -89,6 +89,9 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
     }
     _ => ()
   }
+  // (what waits for its workspace's owner, or was refused for none reaching it, said again under the new
+  // authorization: the app drops what it holds of what the boundary covers, `client.pion` `invalidate_scope`)
+  retell_waiting_after_boundary(sess, ev)
   for i in 0..<sess.runtime_subs.length() {
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {

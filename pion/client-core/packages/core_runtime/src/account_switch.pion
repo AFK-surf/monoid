@@ -187,11 +187,10 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
   })
 }
 
-/// Every runtime topic a mounted account's change changes.
+/// Every runtime topic a mounted account's change changes (`emit_account_switch_refresh`, its prefs and vaults among
+/// them).
 fn emit_account_mount_refresh(sess : RuntimeSession) -> Unit {
   emit_account_switch_refresh(sess)
-  emit_topic_refresh(sess, "prefs")
-  emit_topic_refresh(sess, "vaults")
 }
 
 /// `account.switch` of an account signed in here but not mounted: its database mounted (`switch_mounted_account_k`),
@@ -403,6 +402,15 @@ fn sign_out_found(
         answered()
         return
       }
+      // (the primary mounting it now, whichever slot the call came to: handed on to the one left, or none, as the
+      // primary that mounted it then would have been)
+      let primary = slot_dev(act)
+      let (act, next) = if !physical_equal(primary, act) && primary.core.db_account_sub == Some(sub) {
+        let (_, n) = sign_out_plan(primary.accounts, Some(sub), sub)
+        (primary, n)
+      } else {
+        (act, next)
+      }
       match next {
         None => {
           // (another account signed out: the one mounted stays, what this phone's adb kept of it let go of)
@@ -420,7 +428,9 @@ fn sign_out_found(
         Some(Some(other)) => {
           switch_mounted_account_k(act, other, fn(r : Result[Unit, (String, String)]) -> Unit {
             match r {
-              Ok(_) => ()
+              // (its own slot, opening beside the primary as the sign-out began, opened meanwhile: one session an
+              // account, that one let go of)
+              Ok(_) => retire_mounted_beside(slot_dev(act), other.sub)
               Err((code, msg)) => log_runtime_warn("auth.signOut: " + other.sub + " not mounted (" + code + "): " + msg)
             }
             answered()

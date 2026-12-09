@@ -22,6 +22,9 @@ pub fn ClientCore::history_focus(self : ClientCore, params : base_codec::Json) -
   if self.attend_shown() != was_shown || base_codec::json_get(params, "visible").is_some() {
     self.resources_tune()
   }
+  if self.attend_shown() && !was_shown {
+    self.hub_shown_again()
+  }
   if self.focus_workspaces() != was {
     self.history_focus_moved()
   }

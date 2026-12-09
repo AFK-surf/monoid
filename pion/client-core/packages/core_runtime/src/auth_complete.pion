@@ -46,7 +46,18 @@ fn finish_verified_auth_complete_k(
       // `account_slots.pion`; one signed in again, on the slot it runs in — always replying on the initiating slot)
       match slot_of(sess, new_stored.sub) {
         Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
-        None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+        // (its slot still opening, from a sign-in of it before this one: that one waited for and signed in again,
+        // never a second slot of the same account beside it)
+        None => if slot_dev(sess).slots.opening.get(new_stored.sub).is_some() {
+          slot_wait_opening(slot_dev(sess), new_stored.sub, fn(opened : Option[RuntimeSession]) -> Unit {
+            match opened {
+              Some(s) => finish_verified_auth_complete_k(s, id, s.login_gen, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, mount_refresh=mount_refresh, reply_sess=Some(reply_to))
+              None => add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+            }
+          })
+        } else {
+          add_account_slot_k(slot_dev(sess), id, req_origin, new_stored, session_id, return_to, done, answer_null=answer_null, answer_account=answer_account, reply_sess=Some(reply_to))
+        }
       }
       return
     }
@@ -228,6 +239,8 @@ fn finish_verified_auth_complete_k(
               sess.core.start()
             }
             let _ = sess.core.auth.bump_all()
+            // (one session an account: a slot of it that opened beside this one meanwhile let go of)
+            retire_mounted_beside(sess, new_stored.sub)
             if mount_refresh { emit_account_mount_refresh(sess) } else { emit_account_switch_refresh(sess) }
             if answer_null {
               emit_reply(reply_to, protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))

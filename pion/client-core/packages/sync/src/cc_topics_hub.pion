@@ -22,7 +22,8 @@ fn ClientCore::hub_wanted(self : ClientCore, ws : String) -> Bool {
 }
 
 fn hub_topic_ws(topic : protocol::Topic) -> String {
-  match topic.param("scope") {
+  // (`hub` says its workspace as `scope`, the raw link's `hubNet` as `workspace`)
+  match topic.param(if topic.name == "hubNet" { "workspace" } else { "scope" }) {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
@@ -36,7 +37,7 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
   let shown : Array[String] = []
   for t in self.all_active_topics() {
     let ws = hub_topic_ws(t)
-    if t.name == "hub" && ws != "" && !shown.contains(ws) {
+    if (t.name == "hub" || t.name == "hubNet") && ws != "" && !shown.contains(ws) {
       shown.push(ws)
     }
   }
@@ -47,6 +48,7 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
         None => ()
       }
       held.hub_samplers.remove(ws)
+      held.hub_paused.remove(ws)
       held.hub_values.remove(ws)
       held.hub_last.remove(ws)
       held.hub_samples.remove(ws)
@@ -61,13 +63,19 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
       })
       None => ()
     }
+    // (one already sampling goes on as it was: a page more or less of it takes no sample of its own, `hub-shown.ts`
+    // `start`)
     if held.hub_samplers.get(ws).is_some() {
-      self.hub_sample(ws)
       continue
     }
     held.hub_turn += 1L
     let turn = held.hub_turn
     held.hub_samplers.set(ws, turn)
+    // (begun while every page is hidden: its first sample waits for one shown, `hub_shown_again`)
+    if !self.attend_shown() {
+      held.hub_paused.set(ws, turn)
+      continue
+    }
     self.hub_sample(ws)
     self.hub_sample_later(ws, turn)
   }
@@ -79,9 +87,50 @@ fn ClientCore::hub_sample_later(self : ClientCore, ws : String, turn : Int64) ->
     if self.hub_connects.hub_samplers.get(ws) != Some(turn) {
       return
     }
+    // (sampled while a page is shown: hidden, it waits for one shown again, `hub_shown_again`, and no figure of the
+    // time between is made)
+    if !self.attend_shown() {
+      self.hub_connects.hub_paused.set(ws, turn)
+      return
+    }
     self.hub_sample(ws)
     self.hub_sample_later(ws, turn)
   }, true, "hub:" + ws)
+}
+
+/// Every Hub row's sampler let go of with the core (`ClientCore::stop`): its watcher, its turn (a timer due finds none),
+/// what waited for a page shown, and what was sampled.
+fn ClientCore::hub_samplers_let_go(self : ClientCore) -> Unit {
+  let held = self.hub_connects
+  for ws in held.hub_samplers.keys() {
+    match held.pool {
+      Some(pool) => pool.unwatch("hub-row:" + ws)
+      None => ()
+    }
+  }
+  held.hub_samplers.clear()
+  held.hub_paused.clear()
+  held.hub_values.clear()
+  held.hub_last.clear()
+  held.hub_samples.clear()
+}
+
+/// A page shown again (`client.focus`): each Hub row that waited for it sampled at once and every `NET_EVERY_MS` after,
+/// as `hub-shown.ts`'s sampler goes on past `untilShown`.
+pub fn ClientCore::hub_shown_again(self : ClientCore) -> Unit {
+  let held = self.hub_connects
+  for ws in held.hub_paused.keys() {
+    match held.hub_paused.get(ws) {
+      Some(turn) => {
+        held.hub_paused.remove(ws)
+        if held.hub_samplers.get(ws) == Some(turn) {
+          self.hub_sample(ws)
+          self.hub_sample_later(ws, turn)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 fn hub_flag(v : base_codec::Json, k : String) -> Bool {
@@ -185,6 +234,15 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
   }
   held.hub_values.set(ws, value)
   self.station_cards.touch("hub")
+  self.station_cards.touch("hubNet")
+}
+
+/// Every Hub row shown sampled again at once, as the workspaces the Hub carries moved (`hub-shown.ts` `changed`): one
+/// the Hub no longer carries says so now, never its last figures.
+pub fn ClientCore::hub_routes_moved(self : ClientCore) -> Unit {
+  for ws in self.hub_connects.hub_values.keys() {
+    self.hub_sample(ws)
+  }
 }
 
 /// The `hub` topic (`views.ts` `hub`): the workspace's Hub on its own row, null where it has none (or safe mode keeps
@@ -195,8 +253,12 @@ fn ClientCore::evaluate_hub_topic(self : ClientCore, id : Int64, topic : protoco
     return Some(protocol::CoreEvent::Err(id, self.gate_err()))
   }
   // (its first value as it is first shown, as `HubShown`'s `start` reads it before the topic is made: the sampler
-  // that keeps it after begins as the subscriptions move, `hub_samplers_again`)
+  // that keeps it after begins as the subscriptions move, `hub_samplers_again`; while every page is hidden, none
+  // before one is shown, as `evaluate_hub_net_topic` waits)
   if self.hub_connects.hub_values.get(ws).is_none() {
+    if !self.attend_shown() && self.hub_workspace_allowed(ws) {
+      return Some(protocol::CoreEvent::Waiting(id))
+    }
     self.hub_sample(ws)
   }
   let raw = match self.hub_connects.hub_values.get(ws) {

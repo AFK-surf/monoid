@@ -188,8 +188,9 @@ pub fn host_moving_topic(name : String) -> Bool {
   name == "fleet" ||
   name == "stationNet" ||
   name == "stationDiag" ||
-  // (the Hub's own row, sampled with the ways: `cc_topics_hub.pion`)
-  name == "hub"
+  // (the Hub's own row and its raw link, sampled with the ways: `cc_topics_hub.pion`)
+  name == "hub" ||
+  name == "hubNet"
 }
 
 /// A topic shown or let go of (here or by the runtime's own subscriptions): the streams and the ways' reads follow it.

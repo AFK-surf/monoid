@@ -60,6 +60,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       // `profilesOverview`'s `#stationsOr`: made again, of now, as they are said again)
       out.push("profiles")
       out.push("profilesOverview")
+      // (and its vaults' page, which names the stations that refused it by their names in the view: `vault.ts`)
+      out.push("vaults")
       // (and the long jobs, whose are whose of the workspace's members: `views.ts` `longJobs`; and the searches, who said
       // each message found of them: `#foundMessages`)
       out.push("longJobs")
