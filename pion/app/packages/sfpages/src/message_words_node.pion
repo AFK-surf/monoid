@@ -1022,7 +1022,7 @@ fn sent_flight(delay : Double) -> view::Flight {
 fn sent_far_ms(far : Double) -> Double {
   if far <= 0.5 {
     0.0
-  } else if sf::comma_look() {
+  } else if sf::comma_look_now() {
     440.0
   } else {
     sf::dmin(sfbase::flight_way_ms(true, far), sfbase::flight_desk_ms)
