@@ -115,7 +115,12 @@ test "multi-account B8c: adbShare says every account's grants, each station's by
 test "multi-account B8c: each account's own lock by its own slot; a station's grant by its workspace's owner; the device's switch by the primary" {
   let h = Harness::new()
   let (sess, cs, p, c) = ab_signed_in(h)
-  let call = fn(name : String, params : base_codec::Json) -> RuntimeSession { route_call(sess, name, params) }
+  let call = fn(name : String, params : base_codec::Json) -> RuntimeSession {
+    match route_call(sess, name, params) {
+      SlotRoute::To(s) => s
+      _ => panic(name + " expected SlotRoute::To")
+    }
+  }
   let sub = fn(s : String) -> base_codec::Json { base_codec::json_obj([("sub", base_codec::json_str(s))]) }
   let station = fn(st : String) -> base_codec::Json { base_codec::json_obj([("station", base_codec::json_str(st)), ("request", base_codec::json_str("r"))]) }
   for name in ["adb.personalOpen", "adb.personalJoin", "adb.personalRemove", "adb.personalPendingDismiss", "adb.personalForget", "adb.personalRestart", "adb.personalNotMine", "adb.personalNotMineUndo"] {

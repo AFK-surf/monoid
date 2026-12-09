@@ -1720,7 +1720,7 @@ export class Choose implements Owner {
     const lent = this.#lentFor(station, oName);
     if (lent !== undefined) throw CoreError.invalid(t("core-logic.choose.borrow.coming", { model: model.name(String(lent.model)) }));
     const overview = this.#env.store.get({ topic: "overview", station });
-    const [, r] = this.#onStationFor(station, oName);
+    const [options, r] = this.#onStationFor(station, oName);
     let runtime = r.runtime;
     let chosenModel: string | null = r.entry?.model ?? null;
     let effort = r.effort;
@@ -1752,6 +1752,7 @@ export class Choose implements Owner {
       chosenModel = text(get(carry, "model")) ?? chosenModel;
       effort = text(get(carry, "effort"));
       fast = typeof get(carry, "fast") === "boolean" ? Boolean(carry.fast) : null;
+      tui = carry.tui === true;
       context = typeof get(carry, "context") === "number" ? Number(carry.context) : null;
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = modelSpeed(get(carry, "speed")) ?? undefined;
@@ -1760,7 +1761,8 @@ export class Choose implements Owner {
     }
     if (speed === "ultrafast") {
       if (get(overview, "modelSpeeds") !== true) throw CoreError.invalid(t("core-logic.choose.error.station_model_speeds"));
-      if (runtime !== "codex" || !offersUltrafast(overview, chosenModel, r.accounts, profiles ?? (profile ? [profile] : null))) {
+      const accounts = carry !== undefined ? arr(get(get(optionOf(options, chosenModel), "accounts"), "codex")) : r.accounts;
+      if (runtime !== "codex" || !offersUltrafast(overview, chosenModel, accounts, profiles ?? (profile ? [profile] : null))) {
         throw CoreError.invalid(t("core-logic.choose.error.ultrafast_unavailable"));
       }
     }

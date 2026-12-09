@@ -122,6 +122,15 @@ export function registerMultiAccountTests({ Loopback, Core, signedIn, signedInTo
       assert.ok(companyVault.ok !== undefined, JSON.stringify(companyVault));
       assert.equal(companyVault.conn, latestAuth.conn, `company vault.state ok must carry conn: ${JSON.stringify(companyVault)}`);
       assert.equal(companyVault.authGen, companyAuthGen, `company vault.state ok must carry WS_COMPANY authGen: ${JSON.stringify(companyVault)}`);
+      // Secondary-account `link.parse` must route to `u-company` slot instead of primary `dev` returning null (P0-2).
+      const companyLink = await core.call(30, "link.parse", { url: `${server.origin}/w/${WS_COMPANY}/s/${STATION_ID}/chats/7` });
+      assert.equal(companyLink.ok?.opens, "chat", `secondary link.parse must resolve: ${JSON.stringify(companyLink)}`);
+      assert.equal(companyLink.ok?.workspace, WS_COMPANY, JSON.stringify(companyLink));
+      assert.equal(companyLink.ok?.station, STATION_ID, JSON.stringify(companyLink));
+      assert.equal(companyLink.ok?.chat, "7", JSON.stringify(companyLink));
+      // Secondary-account board composer key `new:<ws>:board:<id>` must route to `u-company` without `auth_stale` (P0-1).
+      const companyBoard = await core.call(31, "composer.text", { key: `new:${WS_COMPANY}:board:card-7`, station: `${WS_COMPANY}/${STATION_ID}`, text: "company board note" });
+      assert.ok(!companyBoard.error, `secondary board composer.text must succeed: ${JSON.stringify(companyBoard)}`);
       assert.ok(!core.messages.some((m) => typeof m.id === "number" && m.id < 0), "nothing said of the slots' own shadows");
       await core.stop();
       // each account's station read and kept by its own slot, in its own database

@@ -3,7 +3,7 @@ import "collections"
 import "signals"
 
 test "send_refused_code treats pre-outbox refusals including cancelled as refused and excludes outbox_kept" {
-  for code in ["sql_error", "cancelled", "unauthenticated", "access_revoked", "auth_confirm_pending", "bad_params", "storage", "auth_stale"] {
+  for code in ["sql_error", "host", "gone", "cancelled", "unauthenticated", "access_revoked", "auth_confirm_pending", "bad_params", "storage", "auth_stale"] {
     if !send_refused_code(code) {
       panic(code + " must restore taken composer draft")
     }

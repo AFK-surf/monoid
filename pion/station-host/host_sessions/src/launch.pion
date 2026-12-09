@@ -571,9 +571,16 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
-  let spec = build_planned_launch_spec(
+  let wants_tui = (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L
+  let runner_bin_opt = if wants_tui { runner_binary(w, assets, data) } else { None }
+  let spec0 = build_planned_launch_spec(
     kind,
-    station_drivers::OpenOptions::{ ..opts, agy_upstream_proxy: agy_proxy, agy_upstream_proxy_bin: agy_proxy_bin },
+    station_drivers::OpenOptions::{
+      ..opts,
+      runner_bin: runner_bin_opt.unwrap_or(opts.runner_bin),
+      agy_upstream_proxy: agy_proxy,
+      agy_upstream_proxy_bin: agy_proxy_bin,
+    },
     data,
     profile,
     row,
@@ -590,6 +597,22 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     external,
     session_git_identity(data, db, row, home),
   )?
+  // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
+  // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
+  let spec = if spec0.pty_mode && spec0.args.length() >= 4 {
+    match host_self_executable() {
+      Some(exe) if exe != "" && station_sys::is_executable(exe) && (env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
+        let native_args : Array[String] = ["claude-tui", exe]
+        for i in 2..<spec0.args.length() {
+          native_args.push(spec0.args[i])
+        }
+        station_drivers::DriverLaunchSpec::{ ..spec0, program: exe, args: native_args, bridge_script: None }
+      }
+      _ => spec0
+    }
+  } else {
+    spec0
+  }
   let base_path = env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
@@ -668,6 +691,7 @@ fn build_planned_launch_spec(
       fast: fast,
       speed: optional(text_column(row, "speed")),
       context: context_cap,
+      tui: (kind is station_drivers::RuntimeKind::Claude) && int_column(row, "tui") == 1L,
       resume: resume_opt,
       hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
       external_token: external,

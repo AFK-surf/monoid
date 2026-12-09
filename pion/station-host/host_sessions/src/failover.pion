@@ -103,6 +103,40 @@ fn profile_is_api_key(prof : station_drivers::Profile) -> Bool {
   }
 }
 
+/// Whether `prof` supports Codex Ultrafast for `model` (`accounts.ts` `supportsUltrafast` + `model-speed.ts` `ultrafastModel`):
+/// requires `AccessKind::Subscription` and a model in the profile's reported `codexUltrafastModels` (or legacy fallback
+/// `gpt-6-astra` / `gpt-6.1-sol` when the cached check has no `codexUltrafastModels` array).
+fn profile_supports_ultrafast(db : sql_db::Db, prof : station_drivers::Profile, model : Option[String]) -> Bool {
+  if !(prof.access_kind is station_drivers::AccessKind::Subscription) { return false }
+  let eff = match model {
+    Some(m) if m.trim() != "" => station_sessions::model_key(m.trim())
+    _ => match prof.model { Some(m) if m.trim() != "" => station_sessions::model_key(m.trim()); _ => "" }
+  }
+  if eff == "" { return false }
+  let reported : Option[Array[String]] = match db.first("SELECT check_json FROM profile_status WHERE profile=?1 LIMIT 1", [base_codec::json_str(prof.id)]) {
+    Ok(Some(saved)) => match base_codec::json_parse(text_column(saved, "check_json")) {
+      Ok(j) => match prop(j, "codexUltrafastModels") {
+        Arr(items) => {
+          let xs : Array[String] = []
+          for item in items { match item { Str(s) => xs.push(s); _ => () } }
+          Some(xs)
+        }
+        _ => None
+      }
+      _ => None
+    }
+    _ => None
+  }
+  let allowed = match reported {
+    Some(xs) => xs
+    None => ["gpt-6-astra", "gpt-6.1-sol"]
+  }
+  for id in allowed {
+    if station_sessions::model_key(id.trim()) == eff { return true }
+  }
+  false
+}
+
 fn failover_profile_config(w : Option[World], cfg : base_codec::Json, data : String, id : String, runtime : String) -> Result[station_drivers::Profile, String] {
   match w {
     Some(world) => profile_config(world, data, id, runtime)
@@ -231,6 +265,7 @@ fn select_profile_with_config(
   // (a new chat's, which the policy's rule for its placement narrows the pick of: session_admit_sched.pion)
   admit~ : Option[SessionAdmit] = None,
   only_paid~ : Bool = false,
+  require_ultrafast~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -255,6 +290,7 @@ fn select_profile_with_config(
     let prof_raw = match failover_profile_config(w_opt, cfg, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
     if !profile_allowed_in(entry, prof_raw, ws, home) || !failover_borrowed_serves(w_opt, cfg, owner.data, id, ws, home) { continue }
     if only_paid && station_drivers::billed_per_use(prof_raw) { continue }
+    if require_ultrafast && !profile_supports_ultrafast(db, prof_raw, model) { continue }
     if !allow_unhealthy_fallback && owner.failover.tools.is_tools_out(id, runtime, now_ms) { continue }
     let remote = match w_opt { Some(world) => owner.borrow.remote_active(world, owner.data, id); None => 0 }
     let remote_cap = match w_opt { Some(world) => owner.borrow.remote_cap(world, owner.data, id); None => None }

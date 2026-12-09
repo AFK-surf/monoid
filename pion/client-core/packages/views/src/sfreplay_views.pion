@@ -781,16 +781,9 @@ pub fn read_station_now(db : sql::Sql, address : String) -> sql::SqlResult[Strin
   sql::SqlResult::Ok(address)
 }
 
-/// Parse an in-app `still.fail` / `monoid` link into its structured destination and follow
-/// both replaced stations (`copies.formerly` via `resolve_station_now`) and multi-hop moved chats
-/// (`store::resolve_chat_now`), matching `asks.ts:461-525` (`linkTarget` + `linkNow`) 1:1.
-pub fn parse_link_target(
-  db : sql::Sql,
-  url : String,
-  cloud_origin : String,
-  allow_workspace : Option[(String) -> Bool] = None,
-  allow_station : Option[(String) -> Bool] = None,
-) -> base_codec::Json {
+/// Pure URL parser for `still.fail` / `monoid` links (`asks.ts` `linkTarget`): touches no SQLite rows so it is safe
+/// while signed out (invitations and pending deep links) and for extracting a link's target workspace before slot routing.
+pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_codec::Json {
   if url.starts_with("?") {
     let (q, _) = cut_once(url.slice(1, url.length()), "#")
     match query_param(q, "history") {
@@ -844,7 +837,6 @@ pub fn parse_link_target(
       ("token", base_codec::json_str(u.fragment)),
     ])
   }
-  let mut target_opt : Option[base_codec::Json] = None
   if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "chats" {
     let fs : Array[(String, base_codec::Json)] = [
       ("opens", base_codec::json_str("chat")),
@@ -853,54 +845,54 @@ pub fn parse_link_target(
       ("chat", base_codec::json_str(s[5])),
     ]
     append_history_and_message(fs, u.query)
-    target_opt = Some(base_codec::json_obj(fs))
+    return base_codec::json_obj(fs)
   } else if s.length() == 5 && s[0] == "w" && s[2] == "s" && s[4] == "adb" {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("adbShare")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
-    ]))
+    ])
   } else if s.length() == 5 && s[0] == "w" && s[2] == "s" && s[4] == "profiles" {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("profiles")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
-    ]))
+    ])
   } else if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "services" && s[5].length() > 0 {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("service")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
       ("service", base_codec::json_str(s[5])),
-    ]))
+    ])
   } else if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "screen" && s[5].length() > 0 {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("screen")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
       ("screen", base_codec::json_str(s[5])),
-    ]))
+    ])
   } else if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "terminal" && s[5].length() > 0 {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("terminal")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
       ("terminal", base_codec::json_str(s[5])),
-    ]))
+    ])
   } else if s.length() == 6 && s[0] == "w" && s[2] == "s" && s[4] == "login" && s[5].length() > 0 {
-    target_opt = Some(base_codec::json_obj([
+    return base_codec::json_obj([
       ("opens", base_codec::json_str("login")),
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
       ("login", base_codec::json_str(s[5])),
-    ]))
+    ])
   } else if s.length() == 4 && s[0] == "o" {
     if s[3].starts_with("profile:") || s[3].starts_with("billed:") {
-      target_opt = Some(base_codec::json_obj([
+      return base_codec::json_obj([
         ("opens", base_codec::json_str("profiles")),
         ("workspace", base_codec::json_str(s[1])),
         ("station", base_codec::json_str(s[2])),
-      ]))
+      ])
     } else {
       let svc = match query_param(u.query, "service") {
         Some(v) => if v.length() > 0 { base_codec::json_str(v) } else { base_codec::json_null() }
@@ -914,12 +906,32 @@ pub fn parse_link_target(
         ("service", svc),
       ]
       append_history_and_message(fs, u.query)
-      target_opt = Some(base_codec::json_obj(fs))
+      return base_codec::json_obj(fs)
     }
   }
-  let target = match target_opt {
-    Some(t) => t
-    None => return base_codec::json_null()
+  base_codec::json_null()
+}
+
+/// Workspace id named by `url` under `cloud_origin`, or `None` for non-workspace links (e.g. `/invite#...`).
+pub fn link_target_workspace(url : String, cloud_origin : String) -> Option[String] {
+  let target = parse_link_target_syntax(url, cloud_origin)
+  let ws = j_str(target, "workspace")
+  if ws.length() > 0 { Some(ws) } else { None }
+}
+
+/// Parse an in-app `still.fail` / `monoid` link into its structured destination and follow
+/// both replaced stations (`copies.formerly` via `resolve_station_now`) and multi-hop moved chats
+/// (`store::resolve_chat_now`), matching `asks.ts:461-525` (`linkTarget` + `linkNow`) 1:1.
+pub fn parse_link_target(
+  db : sql::Sql,
+  url : String,
+  cloud_origin : String,
+  allow_workspace : Option[(String) -> Bool] = None,
+  allow_station : Option[(String) -> Bool] = None,
+) -> base_codec::Json {
+  let target = parse_link_target_syntax(url, cloud_origin)
+  if target is base_codec::Json::Null {
+    return base_codec::json_null()
   }
   // Follow replaced stations (`stationNow`) and moved-chat pointers (`linkNow`, up to 16 hops),
   // enforcing authorization on source workspace/station AND every resolved destination hop!
