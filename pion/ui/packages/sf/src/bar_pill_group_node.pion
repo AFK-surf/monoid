@@ -120,8 +120,8 @@ fn bar_pill_group_with(parent : view::View, body : (view::View) -> Unit, height?
   let solid_edge = match solid_edge { Some(v) => v, None => fn() { (control_edge_w, panel_edge()) } }
   let adaptive = match adaptive { Some(v) => v, None => false }
 
-  let r = height / 2.0
   let comma_made = comma_look_set.untracked()
+  let r = if comma_made { comma_control_corner } else { height / 2.0 }
   let eff_solid = if comma_made { fn() { if comma_look() { theme().p.raised } else { solid() } } } else { solid }
   let eff_edge = if comma_made { fn() { if comma_look() { (1.0, theme().p.line) } else { solid_edge() } } } else { solid_edge }
   let eff_shadow = if comma_made { fn() { if comma_look() { comma_shadow_xs() } else { glass_control_shadow() } } } else { glass_control_shadow }

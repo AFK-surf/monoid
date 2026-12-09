@@ -1,3 +1,4 @@
+import "glass"
 import "ui"
 import "view"
 
@@ -98,4 +99,48 @@ test "comma look: a field and a button made in it lose its shadow and hairline a
   comma_look_must(comma_shadows_drawn(own) == 0, "a button made before takes no shadow, \{comma_shadows_drawn(own)}")
   comma_look_must(edged(own, w=0.0).length() == 1, "nor a hairline, \{edges_said(own)}")
   set_comma_look(false)
+}
+
+test "comma look: bar_pill_group buttons match Comma corners on hover instead of circular discs" {
+  let check_hover_r = fn(on : Bool, want_close_r : Double, want_back_r : Double, want_round_r : Double) {
+    ui::set_glass_solid(Some(true))
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, dark=true, platform=0, tree=fn(root) {
+      set_comma_look(on)
+      root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui").row(.Is(true), loc="src/comma_look_test.pion@ui").gap(.Is(16.0), loc="src/comma_look_test.pion@ui").ground(.By(fn() { theme().p.raised }), loc="src/comma_look_test.pion@ui") |> ignore
+      dialog_close_key_node(root, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+      nav_back_circle_node(root, fn() { "返回" }, fn() { }, loc="src/comma_look_test.pion@ui")
+      bar_pill_group_node(root, height=40.0, pad=3.0, gap=2.0, fn(g) {
+        round_key_node(g, "search", fn() { "搜索" }, fn() { }, loc="src/comma_look_test.pion@ui")
+      }, loc="src/comma_look_test.pion@ui")
+      |> ignore
+    }, loc="src/comma_look_test.pion@ui")
+    t.draw()
+    let hover_ink = glass::liquid_pill_hover_ink(solid=true)
+    let verify_target = fn(role : view::Role, label : String, want_r : Double, tag : String) {
+      let s = t.get(role, label=label)
+      let cx = s.rect.0 + s.rect.2 / 2.0
+      let cy = s.rect.1 + s.rect.3 / 2.0
+      t.move_to(cx, cy)
+      t.run_for(dur_ms + 40.0)
+      t.draw()
+      let mut found_r : Option[Double] = Option::None
+      for rc in t.drawn_rect_corners() {
+        if rc.4 == hover_ink {
+          let cs = rc.5
+          found_r = Some(cs.0)
+        }
+      }
+      match found_r {
+        Some(r) => comma_look_must((r - want_r).abs() < 0.01, "\{tag} (comma=\{on}): expected hover corner \{want_r}, got \{r}")
+        Option::None => panic("comma look: \{tag} (comma=\{on}): expected hover overlay rect")
+      }
+    }
+    verify_target(.Button, t("common.close"), want_close_r, "dialog_close_key_node")
+    verify_target(.Link, "返回", want_back_r, "nav_back_circle_node")
+    verify_target(.Button, "搜索", want_round_r, "round_key_node")
+    set_comma_look(false)
+    ui::set_glass_solid(Option::None)
+  }
+  check_hover_r(true, comma_control_corner, comma_control_corner, 6.0)
+  check_hover_r(false, dialog_corner_key_side / 2.0, pg_back_pill_h / 2.0, 17.0)
 }
