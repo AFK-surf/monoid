@@ -46,8 +46,9 @@ const cloudOf = (station: string, peers: string[], more: Record<string, unknown>
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), "rig-transport-"));
   const mesh = memoryMesh();
-  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
-  const [station, rig] = await Promise.all([bind(), bind()]);
+  const rigKey = randomBytes(32);
+  const bind = (secretKey = randomBytes(32)) => mesh.bind({ secretKey, alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [station, rig] = await Promise.all([bind(), bind(rigKey)]);
   const owner = person("pat");
   const rigCloud = cloudOf(rig.id(), [station.id()], { rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: owner.genesis } });
   const stationCloud = cloudOf(station.id(), [], { rigs: [{ id: rig.id(), name: "build-box", owner: "pat", owner_email: "pat@example.com", owner_name: "Pat" }] });
@@ -297,8 +298,9 @@ test("chain.retire Phase 1 (Astra R6 P1-1): mesh lock.person.offer tombstone rev
   const dir = mkdtempSync(join(tmpdir(), "rig-mesh-retire-"));
   const restartDir = mkdtempSync(join(tmpdir(), "rig-mesh-retire-restart-"));
   const mesh = memoryMesh();
-  const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
-  const [station, rig] = await Promise.all([bind(), bind()]);
+  const rigKey = randomBytes(32);
+  const bind = (secretKey = randomBytes(32)) => mesh.bind({ secretKey, alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+  const [station, rig] = await Promise.all([bind(), bind(rigKey)]);
   const key = ed();
   const g0u = { v: 1, ws: "person:pat", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "pat", device: { key: key.id, id: ed().hex, label: "first" } } } as Omit<Entry, "sig">;
   const g0 = { ...g0u, sig: { key: key.id, alg: "Ed25519" as const, sig: key.sign(entryBytes(entryHash(g0u as Entry))) } } as Entry;
@@ -354,18 +356,46 @@ test("chain.retire Phase 1 (Astra R6 P1-1): mesh lock.person.offer tombstone rev
       "existing session s1 denied after mesh tombstone",
     );
 
-    // Cold restart with pre-retirement grants.json on disk while PersonChains already holds [g0, ret]
+    // Cold restart with fresh process objects: pre-retirement grants.json + post-retirement mesh/person-chains.json on disk,
+    // brand-new Cloud / PersonChains / Rig bound to the same rig identity (zero in-memory state reused!).
+    await rig.close();
+    cpSync(join(dir, "mesh", "person-chains.json"), join(restartDir, "mesh", "person-chains.json"));
+    const restartCloud = Object.assign(
+      cloudOf(rig.id(), [station.id()], { provider: "comma", rig: { owner: "pat", owner_email: "pat@example.com", owner_name: "Pat", person: genesis } }),
+      { data: restartDir },
+    );
     const restartBus = new PeerBus({ sleep });
+    restartBus.otherwise(async (_peer, request) => ({ ok: request.method, session: request.session }));
     restarted = new Rig({
       data: restartDir,
-      cloud: rigCloud,
+      cloud: restartCloud,
       bus: restartBus,
       busy: () => false,
       stop: () => {},
       running: () => [],
     });
-    assert.equal(restarted.grants.open("ws"), false, "cold restart aligns with PersonChains and closes stale open mode");
-    assert.notEqual(restarted.grants.refusal("ws", station.id(), "s1"), null, "cold restart purges stale persisted grant");
+    assert.equal(restarted.grants.open("ws"), false, "cold restart from disk aligns with PersonChains and closes stale open mode");
+    assert.notEqual(restarted.grants.refusal("ws", station.id(), "s1"), null, "cold restart from disk purges stale persisted grant");
+    const rig2 = await bind(rigKey);
+    const stopRig2 = (async () => {
+      for (;;) {
+        const conn = await rig2.accept();
+        if (!conn) return;
+        void servePeer(conn, restartCloud, restartBus).catch(() => conn.close(0, "refused"));
+      }
+    })();
+    try {
+      const stationCloud2 = cloudOf(station.id(), [rig2.id()], { provider: "comma", rigs: [{ id: rig2.id(), name: "build-box", owner: "pat", owner_email: "pat@example.com", owner_name: "Pat" }] });
+      const toRig2 = peerCall(station, stationCloud2, () => ({ id: rig2.id(), ips: [`127.0.0.1:${rig2.sockets()[0]!.split(":").at(-1)}`] }));
+      await assert.rejects(
+        toRig2(rig2.id(), "ws", { method: "task.prepare", session: "s1", key: "k3", spec: { command: "echo cold-blocked" } }),
+        (e) => e instanceof Refused && /no grant/.test(e.message),
+        "first request after cold restart from disk is denied immediately",
+      );
+    } finally {
+      await rig2.close();
+      await stopRig2;
+    }
   } finally {
     await restarted?.close();
     await made.close();

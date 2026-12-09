@@ -5,6 +5,7 @@ import "lock"
 import "station_cloud"
 import "station_common"
 import "station_rig"
+import "station_rules_bridge"
 
 test "rig_store: build_roster_json projects rigs, persist_rig_pending_lock_in_store uses lock-pending.json, persist_rig_full_pending_in_store writes and rolls back" {
   let root = "/rig-store-test"
@@ -134,4 +135,23 @@ test "chain.retire Phase 1 (Astra R6 P1-2): host_mesh verify_rig_add_in_store an
   store.set_person_chains([(p_root, [p_gen, p_ret])])
   debug_assert(verify_rig_add_in_store(store, ws, signed_add, 1700000030L) == Some(false), "retired personal chain MUST fail verify_rig_add_in_store")
   debug_assert(chain_for_rig_add_in_store(store, "u1", key_id, Some(p_root)) is None, "retired personal chain MUST NOT be returned by chain_for_rig_add")
+
+  // Mesh lock.person.offer on a rig without workspace lock (person_bound_in via rig_memberships):
+  // unseen retired chain for the rig's own owner/person MUST be accepted, persisted to mesh/person-chains.json, and report changed=true!
+  let root2 = "/rig-store-mesh-offer-test"
+  let cloud_doc2 = "{\"origin\":\"http://127.0.0.1:1\",\"provider\":\"comma\",\"station\":\"" + rig_id + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"Ret\",\"name\":\"rig\",\"relay_url\":\"\",\"relay_urls\":[],\"peers\":[],\"rigs\":[],\"rig\":{\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\",\"person\":\"" + p_root + "\"},\"revocations\":[],\"joined\":[]}"
+  let fs2 = MemFs::{ files: Map::new() }
+  fs2.files.set(root2 + "/mesh/cloud.json", cloud_doc2)
+  let store2 = station_cloud::CloudStore::open(root2, fs2.as_fs())
+  let offer_req = base_codec::json_obj([
+    ("method", base_codec::json_str("lock.person.offer")),
+    ("genesis", base_codec::json_str(p_root)),
+    ("entries", base_codec::json_arr([station_rules_bridge::form_to_base(p_gen), station_rules_bridge::form_to_base(p_ret)])),
+  ])
+  match handle_peer_person_rpc_in_store(store2, ws, "peer-1", offer_req, 1700000030L) {
+    Some(Ok((_, changed))) => debug_assert(changed, "lock.person.offer of rig owner's retirement must report changed=true")
+    _ => panic("expected Ok((_, true)) for rig owner's mesh lock.person.offer retirement")
+  }
+  let saved_doc = fs2.files.get(root2 + "/mesh/person-chains.json").unwrap_or("")
+  debug_assert(saved_doc.contains(p_root) && saved_doc.contains("chain.retire"), "mesh/person-chains.json persisted rig owner's retirement chain")
 }
