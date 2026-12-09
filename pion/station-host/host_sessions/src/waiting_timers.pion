@@ -140,8 +140,13 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
         if snap_decl_seq > 0L {
           if dseq != snap_decl_seq { continue }
         } else {
+          // Legacy snapshot without `midWaitingDeclSeq`: only trust its remaining time when this
+          // turn has at most one declaration (`dseq <= 1`, covering legacy v13 schemas with dseq=0
+          // and first-time waits with dseq=1) and persisted seconds match. When `dseq > 1`, a
+          // legacy snapshot cannot distinguish a same-seconds post-snapshot re-declaration, so
+          // re-arm from the persisted wait rather than risking early clearance.
           let db_secs = wait_seconds_of(row)
-          if db_secs > 0L && db_secs != secs { continue }
+          if dseq > 1L || (db_secs > 0L && db_secs != secs) { continue }
         }
         let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
         let sk = carry_slot_key(owner.data, key)

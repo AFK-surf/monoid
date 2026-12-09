@@ -323,32 +323,34 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
   }
   debug_assert(poll_mid_turn_waits(db, next_owner, 5120000L) == 0, "Part D: no duplicate steer")
 
-  // Part E: Legacy snapshot format without `midWaitingDeclSeq` (decl_seq=0) preserves remaining 35s
-  // when DB wait_seconds matches (60s), and falls back to DB when wait_seconds changed (300s).
+  // Part E: Legacy snapshot format without `midWaitingDeclSeq` (decl_seq=0):
+  //   E1) first-time wait (`state_seq=1`) with matching seconds (60s) preserves remaining 35s;
+  //   E2) mismatched wait_seconds (snapshot 60s/5s left vs DB 300s) falls back to DB 300s;
+  //   E3) multi-declaration turn (`state_seq=21 > 1`, same-seconds 60s -> 60s) refuses stale 5s
+  //       snapshot and re-arms fresh 60s from DB so a post-snapshot re-declare is never cleared early.
   let legacy_mid : Map[String, (Int64, Int64, Int64)] = Map::new()
   legacy_mid.set(key, (35000L, 60L, 0L))
   let exported_e = left_running(db, dir, 1700000400000L, [(key, rid, "")], handed, now_mono=900000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid))
-  debug_assert(write_handover_file(run_dir, exported_e).is_ok(), "write handover.json (Part E legacy without midWaitingDeclSeq)")
-  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=30 WHERE id='turn-ho-1'", []).is_ok(), "legacy compat 60s seq=30")
+  debug_assert(write_handover_file(run_dir, exported_e).is_ok(), "write handover.json (Part E1 legacy first wait)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=1 WHERE id='turn-ho-1'", []).is_ok(), "legacy compat first wait 60s seq=1")
   let (claimed_e, _) = claim_handover_file(run_dir)
   match claimed_e.mid_waiting.get(key) {
-    Some((tid, left_ms, secs, dseq)) => debug_assert(tid == "turn-ho-1" && left_ms == 35000L && secs == 60L && dseq == 0L, "Part E legacy snapshot parsed with decl_seq=0")
-    None => panic("Part E: expected legacy mid_waiting")
+    Some((tid, left_ms, secs, dseq)) => debug_assert(tid == "turn-ho-1" && left_ms == 35000L && secs == 60L && dseq == 0L, "Part E1 legacy snapshot parsed with decl_seq=0")
+    None => panic("Part E1: expected legacy mid_waiting")
   }
   restore_handed(db, next_owner, claimed_e, 1700000400000L, 6000000L)
   claimed_e.settle()
-  debug_assert(poll_mid_turn_waits(db, next_owner, 6034000L) == 0, "Part E: legacy snapshot does not fire before 35s")
-  debug_assert(poll_mid_turn_waits(db, next_owner, 6036000L) == 1, "Part E: legacy snapshot steers once after 35s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 6034000L) == 0, "Part E1: legacy first-wait snapshot does not fire before 35s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 6036000L) == 1, "Part E1: legacy first-wait snapshot steers once after 35s")
   match next_steer.try_recv() {
-    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part E steer text: " + msg)
-    _ => panic("Part E: expected legacy 60s steer")
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part E1 steer text: " + msg)
+    _ => panic("Part E1: expected legacy 60s steer")
   }
-  // Legacy snapshot with mismatched wait_seconds (snapshot 60s/5s left vs DB 300s) falls back to DB 300s.
   let legacy_mid2 : Map[String, (Int64, Int64, Int64)] = Map::new()
   legacy_mid2.set(key, (5000L, 60L, 0L))
   let exported_e2 = left_running(db, dir, 1700000450000L, [(key, rid, "")], handed, now_mono=950000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid2))
   debug_assert(write_handover_file(run_dir, exported_e2).is_ok(), "write handover.json (Part E2 legacy mismatch)")
-  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=300, state_seq=31 WHERE id='turn-ho-1'", []).is_ok(), "legacy mismatch 300s seq=31")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=300, state_seq=1 WHERE id='turn-ho-1'", []).is_ok(), "legacy mismatch 300s seq=1")
   let (claimed_e2, _) = claim_handover_file(run_dir)
   restore_handed(db, next_owner, claimed_e2, 1700000450000L, 7000000L)
   claimed_e2.settle()
@@ -359,6 +361,22 @@ test "parity(waiting-progress): active runner first waiting crossing handover pr
     Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (300 seconds)"), "Part E2 steer text: " + msg)
     _ => panic("Part E2: expected DB fallback 300s steer")
   }
+  let legacy_mid3 : Map[String, (Int64, Int64, Int64)] = Map::new()
+  legacy_mid3.set(key, (5000L, 60L, 0L))
+  let exported_e3 = left_running(db, dir, 1700000500000L, [(key, rid, "")], handed, now_mono=980000L, waiting=Some(owner.waiting), mid_waiting=Some(legacy_mid3))
+  debug_assert(write_handover_file(run_dir, exported_e3).is_ok(), "write handover.json (Part E3 legacy 60->60 seq 20->21)")
+  debug_assert(db.run("UPDATE turns SET declared='waiting', wait_seconds=60, state_seq=21 WHERE id='turn-ho-1'", []).is_ok(), "legacy 60->60 re-declare seq=21")
+  let (claimed_e3, _) = claim_handover_file(run_dir)
+  restore_handed(db, next_owner, claimed_e3, 1700000500000L, 8000000L)
+  claimed_e3.settle()
+  debug_assert(poll_mid_turn_waits(db, next_owner, 8006000L) == 0, "Part E3: legacy 5s snapshot must NOT clear same-seconds re-declare seq=21 early")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 8059000L) == 0, "Part E3: DB fallback 60s does not fire at 59s")
+  debug_assert(poll_mid_turn_waits(db, next_owner, 8061000L) == 1, "Part E3: DB fallback 60s fires once at 61s")
+  match next_steer.try_recv() {
+    Ok(Some(msg)) => debug_assert(msg.contains("waiting on work you started (60 seconds)"), "Part E3 steer text: " + msg)
+    _ => panic("Part E3: expected DB fallback 60s steer for seq=21")
+  }
+  debug_assert(poll_mid_turn_waits(db, next_owner, 8120000L) == 0, "Part E3: no duplicate steer")
 
   engine.close()
   db.close()
