@@ -998,3 +998,17 @@ test "an account whose open meets a document SQLite cannot read as JSON is made 
     Err(_) => rap_must(h2.deleted.length() == 0, "deleted for another error")
   }
 }
+
+test "a damaged account with no meta table yet is made again all the same" {
+  // (as an outbox, pending or other table of its own missing: nothing set aside to keep, `rescue_account`)
+  let h = Harness::new()
+  h.fail_until_deleted.push(("SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'", "no such table: meta"))
+  h.canned.set("PRAGMA wal_checkpoint(TRUNCATE)", [base_codec::json_arr([base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0)])])
+  match rebuild_account(h.sh, "account-u-a", "") {
+    Ok((db, ro)) => {
+      rap_must(!ro && h.deleted == ["account-u-a"], "made again")
+      db.close()
+    }
+    Err(e) => panic("a missing meta table stopped the rebuild: " + e)
+  }
+}

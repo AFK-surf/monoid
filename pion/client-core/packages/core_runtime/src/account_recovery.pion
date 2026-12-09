@@ -71,7 +71,7 @@ fn rescue_account(db : sql::Sql) -> Result[Array[RescuedTable], String] {
   // (and the text of every outbox row that could not be read, set aside beside them: `sync` `outbox_kept.pion`)
   match db.all(rescued_aside_sql()) {
     sql::SqlResult::Ok(rows) => kept.push(RescuedTable::{name: "meta", columns: "key, value", rows})
-    sql::SqlResult::Err(e) => if !corrupt_database(e.message) { return Err(e.message) }
+    sql::SqlResult::Err(e) => if !corrupt_database(e.message) && e.message != "no such table: meta" { return Err(e.message) }
   }
   Ok(kept)
 }
