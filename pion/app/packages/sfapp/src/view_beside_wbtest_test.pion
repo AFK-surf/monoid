@@ -1853,3 +1853,55 @@ test "side-tab maximized to full-window retries 查看原图 immediately while f
   t.run_for(ui::move_most_ms)
   if t.find("查看原图") is Some(_) { panic("retry did not recover") }
 }
+
+///|
+fn detached_window_original_retry(wait_toast : Bool) -> Unit {
+  let (t, _, asked, _, done, sample) = beside_preview_async("compare.png", 1280.0, 800.0)
+  beside_windows(t)
+  let (x, y) = chat_picture(t)
+  press_held(t, x, y, ui::mod_cmd)
+  let v = tab_viewer_named(t, "compare.png")
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.screen.window"))
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 1 { panic("setup: detached window missing") }
+  let wid = t.windows_beside()[0].0
+  t.in_window(wid, fn() {
+    v.zoom.zoom_to(v.zoom.fit() * 2.0, v.zoom.bw / 2.0, v.zoom.bh / 2.0, false, at=t.time())
+  })
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: missing original read from detached window") }
+  t.in_window(wid, fn() {
+    (done.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  })
+  t.run_for(ui::move_most_ms)
+  if wait_toast {
+    t.run_for(sf::toast_ms + ui::move_most_ms)
+  }
+  t.in_window(wid, fn() {
+    let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+    if !wait_toast {
+      let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+      if !(ty + 24.0 < by) { panic("detached window toast must sit cleanly above 查看原图 button") }
+    }
+    t.tap(bx, by)
+  })
+  t.draw()
+  if asked != [true, false, false] { panic("clicking 查看原图 in detached window must retry original immediately") }
+  (done.v)(Ok((codec::Json::Object(collections::ordered_map_new()), sample.v)))
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() {
+    if t.find("查看原图") is Some(_) { panic("detached window retry did not recover") }
+  })
+}
+
+///|
+test "detached window retries 查看原图 immediately while failure toast is visible" {
+  detached_window_original_retry(false)
+}
+
+///|
+test "detached window retries 查看原图 after failure toast fades (control)" {
+  detached_window_original_retry(true)
+}

@@ -1760,7 +1760,36 @@ fn image_bar(h : view::View, src : Source, vw : Viewer, stage : () -> (Double, D
 /// 查看原图 in `h`, over viewer `vw`'s stage, in the middle of its foot `foot` clear of what is there (the system's bar):
 /// the image itself read in its preview's place once it is pressed (Viewer::want_whole), never before; as far in as
 /// `shown` says the viewer is, taking no press while it goes (pv_leaving); the picture's presses its own elsewhere.
+let whole_offer_rooms : Array[(Int, Int, () -> Double)] = []
+let whole_offer_next : signals::Ref[Int] = signals::ref_new(0)
+let whole_offer_told : signals::Signal[Int] = signals::signal(0)
+
+fn viewer_offer_toast_reset() -> Unit {
+  if whole_offer_rooms.length() > 0 {
+    whole_offer_rooms.clear()
+    whole_offer_told.set(whole_offer_told.untracked() + 1)
+  }
+}
+
 pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown : () -> Double) -> Unit {
+  let wid = ui::current_window_id()
+  whole_offer_next.v += 1
+  let tok = whole_offer_next.v
+  whole_offer_rooms.push((tok, wid, foot))
+  whole_offer_told.set(whole_offer_told.untracked() + 1)
+  h.owns_while(fn() {
+    let kept : Array[(Int, Int, () -> Double)] = []
+    for entry in whole_offer_rooms {
+      if entry.0 != tok {
+        kept.push(entry)
+      }
+    }
+    whole_offer_rooms.clear()
+    for entry in kept {
+      whole_offer_rooms.push(entry)
+    }
+    whole_offer_told.set(whole_offer_told.untracked() + 1)
+  }) |> ignore
   h
   .over(.Is(true))
   .lines_up(.Is(Some(.Middle)))
@@ -1778,28 +1807,21 @@ pub fn whole_offer_node(h : view::View, vw : Viewer, foot : () -> Double, shown 
 }
 
 ///|
-/// Bottom clearance for global toasts when a full-window viewer (modal or full-window tab) displays
-/// the centered bottom `查看原图` button (`whole_offer_node`), so failure feedback never overlaps
-/// or intercepts pointer clicks on it.
-pub fn viewer_offer_toast_bottom() -> Double {
-  marks_said()
-  match viewer.get() {
-    Some(vw) if !marking.on && vw.whole_offered() && !vw.image_loading() && vw.bars_shown() =>
-    return (sf::viewer_host().room)().1 + ui::Space::px(.S6) + 52.0
-    _ => ()
-  }
-  match tab_full.get() {
-    Some(f) => {
-      let chat_id = f.chat.station + ":" + f.chat.session
-      match collections::ordered_map_get_mapkey(tab_viewers, tab_viewer_id(chat_id, f.tab)) {
-        Some(t) if !marking.on && t.viewer.whole_offered() && !t.viewer.image_loading() =>
-        return ui::Space::px(.S6) + 52.0
-        _ => ()
+/// Bottom clearance for global toasts in window `wid` while any mounted `whole_offer_node` in that
+/// window displays the bottom `查看原图` button, preventing visual overlap and pointer interception
+/// across modal viewers, maximized tabs, and detached windows alike.
+pub fn viewer_offer_toast_bottom(wid : Int) -> Double {
+  whole_offer_told.get() |> ignore
+  let mut best = 0.0
+  for entry in whole_offer_rooms {
+    if entry.1 == wid {
+      let room = (entry.2)() + ui::Space::px(.S6) + 52.0
+      if room > best {
+        best = room
       }
     }
-    Option::None => ()
   }
-  0.0
+  best
 }
 
 ///|
