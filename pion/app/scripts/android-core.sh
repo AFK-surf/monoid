@@ -7,8 +7,8 @@
 H="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SF_SRC=${SF_SRC:-$(cd "$H/../../.." && pwd)}
 
-# A .so of an AAR on Maven Central (GROUP/ARTIFACT VERSION FILE LIB SHA-256), fetched once and checked (mbui's
-# platform/apk fetch: kept in $APK_CACHE), into $jni.
+# A .so of an AAR on Maven Central (GROUP/ARTIFACT VERSION FILE LIB SHA-256), fetched once and checked
+# (platform/apk fetch: kept in $APK_CACHE), into $jni.
 aar_lib() {
   local aar
   aar=$("$H/platform/apk" fetch "$(echo ${1%/*} | tr . /)/${1#*/}/$2/$3" "$5") || exit 1

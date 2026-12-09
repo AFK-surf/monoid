@@ -13,7 +13,7 @@
 # app's as before. The JNI library is the UI's library, Pion's runtime and client/hermes-host/android_core.c (still.fail's
 # dev.mbui.CoreHost natives), linked by pion/app/scripts/link-stillfail-ts.sh android with the engine
 # (libstillfail_hermes.so), beside which go the core's other .so files and core.hbc as mbui's APK has them
-# (scripts/android-core.sh app_libs, app_assets). The APK is packed by platform/apk (pion/app/tools/apk) from
+# (scripts/android-core.sh app_libs, app_assets). The APK is packed by platform/apk (pion/tools/apptools' apk) from
 # out/pion-ui/android/apk.json: android/apk.json with invar's namespace (R in dev.invar, which the app's Java sees
 # through its import), these Java sources and resources (invar's first, then mbui's and the app's over them), the app's
 # manifest with its components named whole (still.fail's dev.mbui.*, the host's dev.invar.*; each of the host's
@@ -48,8 +48,6 @@ case "$STILLFAIL_CORE" in
   *) echo "android-pion.sh: STILLFAIL_CORE must be ts, pion or dual, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac
 if [ "$STAGE_ONLY" != 1 ]; then
-  # (the APK's packer, platform/apk, built in out/mbui-tools where none is built from its sources)
-  export MBUI_TOOLS_OUT=${MBUI_TOOLS_OUT:-$A/out/mbui-tools}
   SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
   NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$SDK/ndk/28.2.13676358}}
   [ -d "$NDK" ] || NDK=$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1)
