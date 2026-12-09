@@ -174,15 +174,42 @@ fn cc_cancel_and_timeout(w : World, root : String, data : String, kept : String,
     spawn(s, fn() -> Unit { reads_t.serve(w, data) })
     cc_ask(reads_t, kept, plane_t, 92)
     let work_buf = StringBuilder()
+    let mut early_err : Option[String] = None
+    let mut saw_eof = false
     while true {
-      match proc::child_read_stdout_timeout(w, fifo_rd, 4096, 200) {
+      match proc::child_read_stdout_timeout(w, fifo_rd, 4096, 50) {
         Ok(Data(b)) => work_buf.write_string(b.to_string())
-        Ok(Timeout) => ()
-        Ok(Eof) | Err(_) => break
+        Ok(Timeout) => match plane_t.input.recv_timeout(0L) {
+          Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => {
+            early_err = Some(e)
+            break
+          }
+          Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(a), _))) => {
+            early_err = Some("unexpected early answer: " + base_codec::json_stringify(a.json()))
+            break
+          }
+          _ => ()
+        }
+        Ok(Eof) => {
+          saw_eof = true
+          break
+        }
+        Err(_) => break
       }
+    }
+    if !saw_eof {
+      let _ = proc::child_kill_tree(w, fifo_rd)
     }
     let _ = proc::child_wait(w, fifo_rd)
     proc::child_close(w, fifo_rd)
+    match early_err {
+      Some(e) => {
+        reads_t.close()
+        let _ = to_err.send("replica chat timeout: reader exited before ready: " + e)
+        return
+      }
+      None => ()
+    }
     let work_path = work_buf.to_string().trim()
     if work_path == "" || !fs_exists(w, work_path) || !fs_exists(w, work_path + "-wal") {
       reads_t.close()
