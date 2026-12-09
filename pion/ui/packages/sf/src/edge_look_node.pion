@@ -14,8 +14,9 @@ import "view"
 /// A column's edge's look in a node of `parent`'s (as tall as it, `handle_w` across, its middle that of `parent`), as
 /// edge_look draws it: its bar while `over()` its column, longer while `on()` it (pointed at, in hand), in the field's
 /// edge grey while `active()` (pressed, dragged), else the strong line's grey; its line while on it (unless `line()` says
-/// no, as that changes: a sidebar folded) or active. Its bar's showing moves over edge_bar_ms, its height on snappy_damped, its grey over edge_ink_ms, its line over
-/// edge_line_ms, each eased out, from the moment its state changed. `pull`: dragged past its end (edge_node's `pull`),
+/// no, as that changes: a sidebar folded) or active. Its bar's showing moves over edge_bar_ms, its grey over
+/// edge_ink_ms, and its line over edge_line_ms (each eased out), while its height moves on `motion::snappy_damped`,
+/// from the moment its state changed. `pull`: dragged past its end (edge_node's `pull`),
 /// its line a string drawn aside where the hand is (@paint.tension_line), its bar aside with it; at rest, as ever.
 /// Taking nothing. The node.
 

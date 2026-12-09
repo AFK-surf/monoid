@@ -136,7 +136,7 @@ test "an edge's look as nodes, made as each state is (nothing moving): hidden, s
 }
 
 ///|
-test "an edge's look as nodes, turned back before a move's end: on from where it was then; the end the first move would have had (at 180) nothing of it" {
+test "an edge's look as nodes, turned back before a move's end: on from where it was then, carrying its speed" {
   // (from hidden: on it at 0, off it at 30, on it again at 60; its bar's height on the way they say, worked out
   // alongside from the run's own moment)
   let steps : Array[EdgeState] = [EdgeState::{ at: 0.0, over: true, on: true, active: false }, EdgeState::{ at: 30.0, over: true, on: false, active: false }, EdgeState::{ at: 60.0, over: true, on: true, active: false }]
