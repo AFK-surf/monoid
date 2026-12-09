@@ -802,12 +802,13 @@ pub fn preview_rest() -> Double {
 /// menu's 在侧边打开, the preview's 移到侧边), or, false, over everything in the viewer of its own. Anything not put in a tab opens over everything in that
 /// viewer, what the tabs beside the page play paused; `start`: where a film or a song starts there (ms), else where it
 /// was left.
-pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double) -> Unit {
+pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool) -> Unit {
   let drive = match drive { Some(x) => x, None => Option::None }
   let steps = match steps { Some(x) => x, None => .NoSteps }
   let named = match named { Some(x) => x, None => false }
   let at = match at { Some(x) => x, None => "" }
   let start = match start { Some(x) => x, None => -1.0 }
+  let return_to_viewer = match return_to_viewer { Some(x) => x, None => false }
 
   // (pressed, the command key not held: a picture, a film or a song in the viewer of its own, flown from its thumbnail
   // and back into it, not its tab over the whole window; asked so by name, full=true, its tab still)
@@ -836,7 +837,26 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if key != "" && tab_window_front(ChatRef::{ station: station, session: key, title: "", station_name: "" }, view_tab_key(station, key, a, drive, named)) is Some(_) {
     return
   }
-  close_now()
+  if return_to_viewer {
+    match viewer.get() {
+      Some(prev) => {
+        close_viewer_info()
+        marks_leave()
+        pv_strip.leaving = Option::None
+        pv_strip.way.put(0.0, loc="src/sfbase/viewer.pion@stillfail")
+        pv_strip.wheel.reset()
+        leaving_done()
+        match pv_under.get() {
+          Some(old) => old.let_go()
+          Option::None => ()
+        }
+        pv_under.set(Some(prev))
+      }
+      Option::None => close_now()
+    }
+  } else {
+    close_now()
+  }
   tab_players_pause()
   pv_strip.leaving = Option::None
   let v = new_viewer(station, key, a, drive, steps, named=named, at=at)
@@ -1278,6 +1298,11 @@ pub fn close_now() -> Unit {
     Option::None => ()
   }
   viewer.set(Option::None)
+  match pv_under.get() {
+    Some(u) => u.let_go()
+    Option::None => ()
+  }
+  pv_under.set(Option::None)
   leaving_done()
 }
 
@@ -2255,8 +2280,14 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
         self.set_close_phase(ClosePhase::Leaving)
       }
     }
-    // (closed: the one going from here, its way said: what follows its going reads where it goes)
-    viewer.set(Option::None)
+    // (closed: restore any viewer parked underneath, else clear; the one going fades out over it)
+    match pv_under.get() {
+      Some(prev) => {
+        pv_under.set(Option::None)
+        viewer.set(Some(prev))
+      }
+      Option::None => viewer.set(Option::None)
+    }
     pv_leaving.set(Some(self))
     // (said to move from its cause on, as what moves is: what waits on it, Tester::moving, and once it is gone a
     // test's preview_rest)

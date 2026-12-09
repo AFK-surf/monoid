@@ -2332,15 +2332,7 @@ fn chat_sent_unseen_said(listed : Bool, row : Bool, staged : Bool, held : Bool, 
 
 ///|
 fn chat_code_block(src : sfbase::Source, here : MessageNodeHere, lang : String) -> Option[(view::View, () -> String) -> Unit] {
-  let tag = utf16::to_lower((match utf16::find(lang, " ") {
-    Some(i) => utf16::clamped_view(lang, end=i)
-    None => lang
-  }))
-  if tag == "mermaid" {
-    Some(fn(b, code) { sfbase::viz_mermaid_node(b, src, here.station, code, fn() { sf::theme().p.subtle }, here.tips) })
-  } else {
-    Option::None
-  }
+  (sfbase::viz_mermaid_code(src, here.station, fn() { sf::theme().p.subtle }, here.tips))(lang)
 }
 fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[String, Double], due_at : signals::Ref[Option[Double]], due_cancel : signals::Ref[Option[() -> Unit]], due_token : signals::Ref[Int], held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], held_told : signals::Signal[Int], linger_rows : collections::OrderedMap[String, ChatBodyRow], out_plans : collections::OrderedMap[String, AgentOutPlan], recompute_bridged_pairs : () -> Unit, stage : motion::ListStage, turns : ChatTurnsOut, v_ : view::View) -> Unit {
   match stage.next_due_at() {

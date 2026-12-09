@@ -282,7 +282,7 @@ test "older reading fallback in one extra statement, then put_prepared and repla
   db.md.remove("s1 " + key_last)
   db.md.remove("s1 " + key_before)
   let old_key = older_md_keys(key_last)[0]
-  cold_open_must(old_key.starts_with("14."), "older key starts with 14.")
+  cold_open_must(old_key.starts_with("15."), "older key starts with 15.")
   db.put_tree(test_station(), old_key, "[\"old\"]", test_now())
 
   let store = MdStore::new(unwrap_s(sql::Sql::open(db.shell, "acct")), test_station())
@@ -331,16 +331,16 @@ test "after flush same store reads back with zero extra statements and no re-tou
 }
 
 test "md_key matches TypeScript markdown.ts mdKey byte-for-byte (ASCII, CJK, emoji)" {
-  cold_open_must(md_key("") == "15.0.ztntfp.9zloz", "empty key")
-  cold_open_must(md_key("hello") == "15.5.m3bicr.1nhy8oo", "hello key")
-  cold_open_must(md_key("中文 **粗体**\n```js\nx\n```") == "15.21.1g3pc5c.13brcon", "cjk key")
-  cold_open_must(md_key("😀 emoji") == "15.8.vhhzna.4gxozi", "emoji surrogate pair key")
+  cold_open_must(md_key("") == "16.0.ztntfp.9zloz", "empty key")
+  cold_open_must(md_key("hello") == "16.5.m3bicr.1nhy8oo", "hello key")
+  cold_open_must(md_key("中文 **粗体**\n```js\nx\n```") == "16.21.1g3pc5c.13brcon", "cjk key")
+  cold_open_must(md_key("😀 emoji") == "16.8.vhhzna.4gxozi", "emoji surrogate pair key")
   cold_open_must(
     strs_eq(
-      older_md_keys("15.5.a.b"),
+      older_md_keys("16.5.a.b"),
       [
-        "14.5.a.b", "13.5.a.b", "12.5.a.b", "11.5.a.b", "10.5.a.b", "9.5.a.b", "8.5.a.b", "7.5.a.b",
-        "6.5.a.b", "5.5.a.b", "4.5.a.b", "3.5.a.b", "2.5.a.b", "1.5.a.b",
+        "15.5.a.b", "14.5.a.b", "13.5.a.b", "12.5.a.b", "11.5.a.b", "10.5.a.b", "9.5.a.b", "8.5.a.b",
+        "7.5.a.b", "6.5.a.b", "5.5.a.b", "4.5.a.b", "3.5.a.b", "2.5.a.b", "1.5.a.b",
       ],
     ),
     "older_md_keys",
