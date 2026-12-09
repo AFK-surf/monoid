@@ -136,11 +136,17 @@ export const direct: Fs = {
   async renameNoReplace(from, to) {
     const s = await lstat(from);
     if (s.isFile()) {
+      let linked = false;
       try {
         await link(from, to);
+        linked = true;
         await unlink(from);
         return;
       } catch (e) {
+        if (linked) {
+          await unlink(to).catch(() => {});
+          throw e;
+        }
         const code = (e as NodeJS.ErrnoException).code;
         if (code === "EEXIST") throw e;
         if (code !== "EXDEV" && code !== "EPERM" && code !== "ENOSYS" && code !== "ENOTSUP" && code !== "EINVAL") throw e;

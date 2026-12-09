@@ -663,6 +663,14 @@ fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
   result
 }
 
+fn with_drive_upload_locks[T](a : String, b : String, work : () -> T) -> T {
+  if a == b {
+    return with_drive_upload_lock(a, work)
+  }
+  let (first, second) = if a < b { (a, b) } else { (b, a) }
+  with_drive_upload_lock(first, fn() -> T { with_drive_upload_lock(second, work) })
+}
+
 fn drive_op_upload_with_prot(
   data : String,
   prot : Array[String],
@@ -773,9 +781,14 @@ fn write_drive_upload(
     return Err(d_err(500, "io_error", "cannot finish upload"))
   }
   with_drive_upload_lock(drive_upload_lock_key(full), fn() -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
-    if !replace && stat_nofollow(full) is Ok(_) {
+    if !replace {
+      if stat_nofollow(full) is Ok(_) {
+        let _ = hc_path_unlink(tmp.as_cstr())
+        return Err(d_err(409, "exists", "file already exists"))
+      }
+    } else if stat_nofollow(full) is Ok(st) && st.is_dir {
       let _ = hc_path_unlink(tmp.as_cstr())
-      return Err(d_err(409, "exists", "file already exists"))
+      return Err(d_err(409, "is_a_directory", "target is a directory"))
     }
     let published = hc_path_publish(tmp.as_cstr(), full.as_cstr(), if replace { 1 } else { 0 })
     if published == -17 {
@@ -818,13 +831,31 @@ fn drive_op_rename_with_prot(data : String, prot : Array[String], viewer : Drive
   if is_protected_or_ancestor(src_real, prot) || is_protected_or_ancestor(src_full, prot) || is_protected_or_ancestor(dst_real, prot) || is_protected_or_ancestor(dst_full, prot) {
     return Err(d_err(403, "protected", "cannot rename protected station directory or its ancestor"))
   }
-  if src_real == dst_real {
+  let src_key = drive_upload_lock_key(src_full)
+  let dst_key = drive_upload_lock_key(dst_full)
+  with_drive_upload_locks(src_key, dst_key, fn() -> Result[base_codec::Json, DriveErr] {
+    if src_full == dst_full {
+      let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: 0L })
+      return Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
+    }
+    let same_ci_entry = src_real == dst_real && src_key == dst_key
+    if same_ci_entry {
+      if hc_path_rename(src_full.as_cstr(), dst_full.as_cstr()) != 0 { return Err(d_err(500, "io_error", "rename failed")) }
+    } else {
+      if stat_nofollow(dst_full) is Ok(_) {
+        return Err(d_err(409, "exists", "target already exists"))
+      }
+      let rc = hc_path_publish(src_full.as_cstr(), dst_full.as_cstr(), 0)
+      if rc == -17 {
+        return Err(d_err(409, "exists", "target already exists"))
+      }
+      if rc != 0 {
+        return Err(d_err(500, "io_error", "rename failed"))
+      }
+    }
     let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: 0L })
-    return Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
-  }
-  if hc_path_rename(src_full.as_cstr(), dst_full.as_cstr()) != 0 { return Err(d_err(500, "io_error", "rename failed")) }
-  let st = stat_follow(dst_full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: 0L, mtime_ms: 0L })
-  Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
+    Ok(entry_json(drive_base_name(dst_full), dst_clean, st))
+  })
 }
 
 pub fn drive_op_rename(w : World, data : String, viewer : DriveViewer, root : String, from_rel : String, to_rel : String, anywhere : Bool, helper_files : Option[HelperFiles] = None, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, DriveErr] {

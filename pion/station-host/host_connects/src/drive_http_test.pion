@@ -233,3 +233,48 @@ test "a transfer cancelled is never taken up to run, and one cancelled as it run
   debug_assert(DriveTransfers::open(dir + "/drive-transfers", 5L).get(b.id).unwrap_or(taken).state == "cancelled", "kept on disk so")
   let _ = remove_path_tree_strict(dir, [])
 }
+
+test "Drive rename and non-replacing publish refuse existing targets without clobbering" {
+  let base = make_temp_dir("drv-noreplace")
+  let data = base + "/data"
+  let root = base + "/root"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p(root.as_cstr()) == 0, "mkdir dirs")
+  debug_assert(write_atomic_bytes(data + "/config.json", ("{\"drive\":{\"roots\":[\"" + root + "\"]}}").to_bytes()), "write config")
+  debug_assert(write_atomic_bytes(root + "/src.txt", "from-src".to_bytes()), "write src.txt")
+  debug_assert(write_atomic_bytes(root + "/dst.txt", "keep-dst".to_bytes()), "write dst.txt")
+  let prot = protected_dirs_in_data(data, "")
+  let v_home = DriveViewer::local_home()
+
+  // hc_path_publish(..., replace=0) refuses overwriting dst.txt with -17 (-EEXIST).
+  let src_p = root + "/src.txt"
+  let dst_p = root + "/dst.txt"
+  let pub_rc = hc_path_publish(src_p.as_cstr(), dst_p.as_cstr(), 0)
+  debug_assert(pub_rc == -17, "publish replace=0 refuses existing target, got " + pub_rc.to_string())
+  let dst_after_pub = match read_file_bytes(root + "/dst.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  let src_after_pub = match read_file_bytes(root + "/src.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(dst_after_pub == "keep-dst" && src_after_pub == "from-src", "publish replace=0 leaves both files intact")
+
+  // drive_op_rename_with_prot refuses overwriting existing dst.txt with 409 exists.
+  match drive_op_rename_with_prot(data, prot, v_home, root, "src.txt", "dst.txt", false) {
+    Err(e) => debug_assert(e.status == 409 && e.code == "exists", "rename onto existing returns 409 exists")
+    Ok(_) => panic("rename must not overwrite an existing target")
+  }
+  let dst_after_ren = match read_file_bytes(root + "/dst.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  let src_after_ren = match read_file_bytes(root + "/src.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(dst_after_ren == "keep-dst" && src_after_ren == "from-src", "refused rename preserves both files")
+
+  // drive_op_upload_with_prot(replace=false) onto existing dst.txt refuses with 409 exists.
+  match drive_op_upload_with_prot(data, prot, v_home, root, "dst.txt", "up_noreplace_1", 0L, 4L, "over".to_bytes(), false, false, 1700000000000L) {
+    Err(e) => debug_assert(e.status == 409 && e.code == "exists", "upload replace=false returns 409 exists")
+    Ok(_) => panic("upload replace=false must not overwrite existing file")
+  }
+  let dst_after_up = match read_file_bytes(root + "/dst.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(dst_after_up == "keep-dst", "refused upload preserves existing file")
+
+  // Renaming to a free name succeeds.
+  debug_assert(drive_op_rename_with_prot(data, prot, v_home, root, "src.txt", "moved.txt", false).is_ok(), "rename to free name succeeds")
+  let moved_body = match read_file_bytes(root + "/moved.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(moved_body == "from-src", "moved file keeps source content")
+
+  let _ = remove_path_tree_strict(base, [])
+}

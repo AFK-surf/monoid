@@ -1188,8 +1188,8 @@ fn ScreenSess::control(self : ScreenSess, src : sfbase::Source, on : Bool) -> Un
 }
 
 ///|
-/// Input for the station (`screen.input`): only while this viewer drives it.
-fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Json) -> Unit {
+/// Shared gate and dispatch for `screen.input`: drops silently when `on_err` is None, otherwise forwards refusal.
+fn ScreenSess::input_with(self : ScreenSess, src : sfbase::Source, input : codec::Json, on_err : Option[(codec::Json) -> Unit]) -> Unit {
   if !self.is_active_principal() {
     return
   }
@@ -1199,26 +1199,29 @@ fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Jso
     return
   }
   // (its call: where the engine's shell drives the view itself, the input goes from there, as screen_ack's)
-  screen_tell(src, "screen.input", ({ let pairs : Array[(String, codec::Json)] = [("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) }))
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))])
+  match on_err {
+    Some(handle) =>
+    (src.call)("screen.input", codec::Json::Object(params), fn(res) {
+      match res {
+        Err(e) => handle(e)
+        Ok(_) => ()
+      }
+    })
+    Option::None => screen_tell(src, "screen.input", params)
+  }
+}
+
+///|
+/// Input for the station (`screen.input`): only while this viewer drives it.
+fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Json) -> Unit {
+  self.input_with(src, input, Option::None)
 }
 
 ///|
 /// Input for the station (`screen.input`) that reports refusal via `on_err` instead of discarding it silently.
 fn ScreenSess::input_or(self : ScreenSess, src : sfbase::Source, input : codec::Json, on_err : (codec::Json) -> Unit) -> Unit {
-  if !self.is_active_principal() {
-    return
-  }
-  let window = settings::text(Some(input), "t") == "window"
-  if !(self.input_goes() || (window && self.call != 0 && self.heard)) {
-    return
-  }
-  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))])
-  (src.call)("screen.input", codec::Json::Object(params), fn(res) {
-    match res {
-      Err(e) => on_err(e)
-      Ok(_) => ()
-    }
-  })
+  self.input_with(src, input, Some(on_err))
 }
 
 ///|

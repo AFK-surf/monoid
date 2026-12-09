@@ -251,7 +251,6 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
             dv_pump(src)
           }
         } else {
-          u.rewinds = 0
           u.sent.set(next)
           let more = if next == have + len {
             if planned * 2 > dv_part_max {
@@ -267,7 +266,7 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
       }
       Err(e) => {
         let code = settings::text(Some(e), "code")
-        let taken = code == "exists" || (code == "" && settings::number(Some(e), "status") == 409.0)
+        let taken = code == "exists" || code == "http_409" || (code == "" && settings::number(Some(e), "status") == 409.0)
         if taken && !u.replace {
           u.state.set("taken")
         } else {

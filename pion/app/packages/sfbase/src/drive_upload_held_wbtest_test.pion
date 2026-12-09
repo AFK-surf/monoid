@@ -189,6 +189,25 @@ test "drive upload rewinds and resumes on upload_lost (next <= have), caps repea
   if u2.state.untracked() != "failed" || stuck_calls != 8 {
     panic("expected manual retry to reset rewinds and attempt 4 more calls, got calls=\{stuck_calls}")
   }
+
+  // Ping-pong progress -> upload_lost(0) does not reset u.rewinds and fails after 3 total rewinds.
+  ups_reset()
+  let mut ping_calls = 0
+  let ping_src = made_source(call=fn(_, params, done) {
+    ping_calls += 1
+    let off = settings::number(Some(params), "offset").to_int()
+    if off == 0 {
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("have", codec::Json::Number(262144.0, Option::None)), ("entry", codec::Json::Null)]))))
+    } else {
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("have", codec::Json::Number(0.0, Option::None)), ("entry", codec::Json::Null)]))))
+    }
+  })
+  let u3 = dv_upload_of("ws/st", "/r", "", "ping.bin", hostapi::Picked::{ name: "ping.bin", bytes: collections::bytes_make(400000, 1.to_byte()), held: 0, size: 400000.0, src: "" })
+  dv_upload_add(ping_src, u3)
+  dv_pump(ping_src)
+  if u3.state.untracked() != "failed" || ping_calls != 8 {
+    panic("expected ping-pong progress->rewind to cap at 3 rewinds (8 calls), got calls=\{ping_calls} state=" + u3.state.untracked())
+  }
   ups_reset()
 }
 
@@ -220,6 +239,19 @@ test "drive upload 409 is_a_directory fails instead of entering taken/replace st
   dv_pump(exists_src)
   if u2.state.untracked() != "taken" {
     panic("exists 409 must still enter taken state, got state=" + u2.state.untracked())
+  }
+
+  let http409_src = made_source(call=fn(_, _, done) {
+    done(Err(codec::Json::Object(collections::ordered_map_from_array([
+      ("code", codec::Json::String("http_409")),
+      ("status", codec::Json::Number(409.0, Option::None)),
+    ]))))
+  })
+  let u3 = dv_upload_of("ws/st", "/r", "", "old409.txt", hostapi::Picked::{ name: "old409.txt", bytes: "hi".to_bytes(), held: 0, size: 2.0, src: "" })
+  dv_upload_add(http409_src, u3)
+  dv_pump(http409_src)
+  if u3.state.untracked() != "taken" {
+    panic("http_409 fallback must enter taken state, got state=" + u3.state.untracked())
   }
   ups_reset()
 }
