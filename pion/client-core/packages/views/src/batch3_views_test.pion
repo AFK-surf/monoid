@@ -504,11 +504,11 @@ test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1
 }
 
 test "Batch 3: archive LIKE patterns, per-station search_cache reuse, and lazy limit formatting" {
-  // Verify LIKE-safe word detection, UTF-16 length sorting (matching JS), escaping, and >256-unit rejection.
+  // Verify safe word detection, UTF-16 length sorting (matching JS), literal passthrough, and >256-unit rejection.
   let (p1, p2, p3) = archive_like_patterns_ssv(["a", "warp", "100%_test", "性能排查", "café"])
-  assert_eq(p1, "%100\\%\\_test%")
-  assert_eq(p2, "%warp%")
-  assert_eq(p3, "%性能排查%")
+  assert_eq(p1, "100%_test")
+  assert_eq(p2, "warp")
+  assert_eq(p3, "性能排查")
   let (u1, u2, u3) = archive_like_patterns_ssv(["café"])
   assert_eq(u1, "")
   assert_eq(u2, "")

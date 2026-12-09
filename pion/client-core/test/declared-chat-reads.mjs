@@ -7,7 +7,7 @@ export async function checkDeclaredReads(db, pion) {
     pairs: [[station, "a"]], from: 0, to: 10000, offset: 0, day: 10000,
     project: "p", projects: ["p", ""], hasNull: true, tag: "red", projectMode: 2, limit: 2, hidden: 0, mine: false, watching: false,
     archived: false, threads: [], sessions: [],
-    p1: "%Archived%", p2: "", p3: "", ids: ["a"], threadIds: [7] };
+    p1: "archived", p2: "", p3: "", ids: ["a"], threadIds: [7] };
   const apart = { ...base, hidden: 2, mine: true, threads: [station + "\u00017"], sessions: [station + "\u0001s1"] };
   const reads = Object.values(CHAT_READS).flatMap(read => [base, apart].map((p, i) => {
     const bound = read.params(p);

@@ -679,7 +679,8 @@ export class Data {
   readonly #markedStations = new Map<string, MarkedStationEntry>();
   /// Per-station cached archived project & tag counts (`archiveFiltersOf`), shared between the reactive `archive`
   /// topic and non-reactive `archive.filters` calls so repeated search/pagination executes 0 `GROUP BY` queries.
-  readonly #archiveFilters = new Map<string, { db: AccountDb; rev: number; projects: readonly [string, number][]; tags: readonly [string, number][] }>();
+  /// `projects` and `tags` invalidate independently so untagged writes never re-run `$chat-station-archived-tags`.
+  readonly #archiveFilters = new Map<string, { db: AccountDb; rev: number; projects?: readonly [string, number][]; tags?: readonly [string, number][] }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
   readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
@@ -1366,11 +1367,18 @@ export class Data {
         const between = (row.between ?? []).map((v) => keysOf(v, row.ordAfter));
         for (const read of CHAT_READ_LIST) {
           if (read.by !== undefined && before !== undefined && after !== undefined && equal(read.by(before), read.by(after))) continue;
-          const clearArchiveFilters = read === CHAT_READS.stationArchivedProjects || read === CHAT_READS.stationArchivedTags;
+          const isArchProj = read === CHAT_READS.stationArchivedProjects;
+          const isArchTag = read === CHAT_READS.stationArchivedTags;
           for (const c of read.by !== undefined ? [before, after] : [before, after, ...between]) {
             if (c !== undefined) {
               for (const k of read.of(c)) {
-                if (clearArchiveFilters) this.#archiveFilters.delete(station);
+                if (isArchProj || isArchTag) {
+                  const hit = this.#archiveFilters.get(station);
+                  if (hit !== undefined) {
+                    if (isArchProj) hit.projects = undefined;
+                    if (isArchTag) hit.tags = undefined;
+                  }
+                }
                 tellKey(readKeyStr(read.name, k));
               }
             }
@@ -2555,20 +2563,31 @@ export class Data {
       if (db === undefined) this.#trackKey(stationResetKey(station));
     }
     if (db === undefined) return { rev: 0, projects: [], tags: [] };
-    const hit = this.#archiveFilters.get(station);
-    if (hit !== undefined && hit.db === db) return hit;
-    const projects: [string, number][] = [];
-    for (const r of db.chatCounted(CHAT_READS.stationArchivedProjects, { station })) {
-      projects.push([String(r[0] ?? ""), Number(r[1])]);
+    let entry = this.#archiveFilters.get(station);
+    if (entry === undefined || entry.db !== db) {
+      entry = { db, rev: 0 };
+      this.#archiveFilters.set(station, entry);
     }
-    const tags: [string, number][] = [];
-    for (const r of db.chatCounted(CHAT_READS.stationArchivedTags, { station })) {
-      const name = String(r[0] ?? "");
-      if (name !== "") tags.push([name, Number(r[1])]);
+    let refreshed = false;
+    if (entry.projects === undefined) {
+      const projects: [string, number][] = [];
+      for (const r of db.chatCounted(CHAT_READS.stationArchivedProjects, { station })) {
+        projects.push([String(r[0] ?? ""), Number(r[1])]);
+      }
+      entry.projects = projects;
+      refreshed = true;
     }
-    const entry = { db, rev: ++this.#revisions, projects, tags };
-    this.#archiveFilters.set(station, entry);
-    return entry;
+    if (entry.tags === undefined) {
+      const tags: [string, number][] = [];
+      for (const r of db.chatCounted(CHAT_READS.stationArchivedTags, { station })) {
+        const name = String(r[0] ?? "");
+        if (name !== "") tags.push([name, Number(r[1])]);
+      }
+      entry.tags = tags;
+      refreshed = true;
+    }
+    if (refreshed) entry.rev = ++this.#revisions;
+    return { rev: entry.rev, projects: entry.projects, tags: entry.tags };
   }
 
   /// Live-maintained top-K chat list window (`CHAT_READS.window*`): filters below-cutoff and non-matching writes

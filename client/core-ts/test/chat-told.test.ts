@@ -99,7 +99,7 @@ function asked(row: J, station: string, archived: boolean): J[] {
     projectMode: 2 as const,
     tag: Array.isArray(row.tags) && typeof row.tags[0] === "string" ? row.tags[0] : "bug",
     pairs: [[station, String(row.id)]],
-    p1: "%chat%",
+    p1: "chat",
     p2: "",
     p3: "",
     ids: [String(row.id)],
