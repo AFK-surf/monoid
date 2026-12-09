@@ -83,7 +83,7 @@
 # E2E_PORT (18787: the cloud takes it to +5), E2E_RELAY (18740),
 # SF_SRC (the still.fail checkout to clone from; default this one).
 # Its devices are client/core-ts/e2e's (E2E below); what waits for an event is pion/app/scripts/waitfor.mjs and
-# pion/app's chk (logwait), MoonBit's.
+# pion/app/scripts/platform/chk logwait (pion/tools/apptools, in Pion).
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 cd "$D/.."
