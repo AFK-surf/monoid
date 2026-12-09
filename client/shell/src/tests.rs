@@ -5077,3 +5077,60 @@ fn minimal_net_report_omits_http_ping_and_captive_portal_probes() {
         );
     });
 }
+
+#[test]
+fn fs_write_and_rename_sync_dir_validation_and_durability() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+
+    let target = dir.path().join("durable/batch.zst");
+    let res = inner
+        .run_sync("fs.write", &json!({ "path": target.to_string_lossy(), "text": "v1", "zstd": true }))
+        .unwrap();
+    assert!(res["size"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(res["sha256"].as_str().unwrap_or("").len(), 64);
+
+    // Explicit syncDir: false succeeds (used for intermediate .writing staging before durable rename).
+    let staged = dir.path().join("durable/batch.writing");
+    inner
+        .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "v2", "syncDir": false }))
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
+
+    // Non-boolean syncDir on fs.write fails closed before touching disk.
+    for bad in [json!("true"), json!(1), json!(null)] {
+        let err = inner
+            .run_sync("fs.write", &json!({ "path": staged.to_string_lossy(), "text": "clobbered", "syncDir": bad }))
+            .unwrap_err();
+        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
+    }
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "v2");
+
+    // Non-boolean syncDir on fs.rename fails closed without moving the file.
+    let final_same = dir.path().join("durable/batch-final.txt");
+    for bad in [json!("false"), json!(0), json!(null)] {
+        let err = inner
+            .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": bad }))
+            .unwrap_err();
+        assert!(err.contains("syncDir"), "expected syncDir error for {bad}, got: {err}");
+    }
+    assert!(staged.exists());
+    assert!(!final_same.exists());
+
+    // Durable rename within the same directory and across sibling directories both succeed.
+    inner
+        .run_sync("fs.rename", &json!({ "from": staged.to_string_lossy(), "to": final_same.to_string_lossy(), "syncDir": true }))
+        .unwrap();
+    assert!(!staged.exists());
+    assert_eq!(std::fs::read_to_string(&final_same).unwrap(), "v2");
+
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let final_cross = other_dir.join("batch-moved.txt");
+    inner
+        .run_sync("fs.rename", &json!({ "from": final_same.to_string_lossy(), "to": final_cross.to_string_lossy(), "syncDir": true }))
+        .unwrap();
+    assert!(!final_same.exists());
+    assert_eq!(std::fs::read_to_string(&final_cross).unwrap(), "v2");
+}

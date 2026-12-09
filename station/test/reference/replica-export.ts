@@ -26,7 +26,7 @@ import { zstdCompressSync } from "node:zlib";
 import { runtimeKind } from "../../src/agents/runtime.ts";
 import { type Places, type Passed, type Told, nothingTold } from "../../src/replica/export.ts";
 import { MANIFEST_GC_GRACE_MS, encodeTranscriptManifest } from "../../src/replica/manifest.ts";
-import { type Head, type Rec, type Row, BATCH, BATCH_BYTES, Folded, TABLES, VERSION, attachedPaths, batchName, batchSpan, decodeBatch, encodeBatch, genName, keyOf, runsOf } from "./replica-format.ts";
+import { type Head, type Rec, type Row, BATCH, BATCH_BYTES, Folded, TABLES, VERSION, attachedPaths, batchName, batchSpan, decodeBatch, encodeBatch, genMade, genName, keyOf, runsOf } from "./replica-format.ts";
 import { type Look, type Looking, storage, transcriptSourcesLooking } from "./transcript-paths.ts";
 export * from "../../src/replica/export.ts";
 
@@ -110,6 +110,21 @@ export const ownDir = (replica: string) => join(replica, "own");
 export const genDir = (root: string, ws: string, gen: string) => join(root, ws, gen);
 export const headFile = (dir: string) => join(dir, "head.json");
 
+/// Fsync `path`'s parent directory on Unix so a preceding rename survives power loss (Btrfs/XFS/ext4).
+function syncParentDir(path: string): void {
+  if (process.platform === "win32") return;
+  let dfd: number | null = null;
+  try {
+    dfd = openSync(dirname(path), "r"); // sync: in the export's own thread (worker.ts)
+    fsyncSync(dfd); // sync: in the export's own thread (worker.ts)
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code !== "EINVAL" && code !== "EROFS" && code !== "EBADF") throw e;
+  } finally {
+    if (dfd !== null) closeSync(dfd); // sync: in the export's own thread (worker.ts)
+  }
+}
+
 /// Written beside and renamed into place, synced unless `sync === false`: a reader sees it whole or not at all.
 export function writeWhole(path: string, bytes: Uint8Array | string, sync = true): void {
   mkdirSync(dirname(path), { recursive: true }); // sync: in the export's own thread (worker.ts)
@@ -122,6 +137,7 @@ export function writeWhole(path: string, bytes: Uint8Array | string, sync = true
     closeSync(fd); // sync: in the export's own thread (worker.ts)
   }
   renameSync(tmp, path); // sync: in the export's own thread (worker.ts)
+  if (sync) syncParentDir(path);
 }
 
 export function readHead(dir: string): Head | null {
@@ -231,6 +247,17 @@ export function readHeadChecked(
     if (h.to < committed.to) throw new Error(`stale ${path} for generation ${gen ?? ""}`);
     if (h.to === committed.to && (batchNames.length !== committed.batches.length || batchNames.some((b, i) => b !== committed.batches[i]))) {
       throw new Error(`mismatched ${path} for generation ${gen ?? ""}`);
+    }
+    let onDisk: string[] | null = null;
+    try {
+      onDisk = readdirSync(logDir);
+    } catch (re) {
+      if (!isMissingError(re)) throw new Error(`cannot read ${logDir}`);
+    }
+    if (onDisk === null) return { kind: "rebuildLegacy" };
+    const diskBatches = new Set(onDisk);
+    for (const b of batchNames) {
+      if (!diskBatches.has(b)) return { kind: "rebuildLegacy" };
     }
     return { kind: "use", head: parsed as Head, needSaveState: false };
   }
@@ -619,7 +646,14 @@ export class Exporter {
     }
     if (rebuildLegacy) {
       const oldAfter = Number(this.#meta("after") ?? 0);
-      const nextAfter = Math.max(Number.isFinite(oldAfter) ? oldAfter : 0, this.#o.now());
+      let nextAfter = Math.max(Number.isFinite(oldAfter) ? oldAfter : 0, this.#o.now());
+      for (const ws of names.keys()) {
+        const g = this.#meta(`gen:${ws}`);
+        if (g !== null) {
+          const gm = genMade(g);
+          if (Number.isFinite(gm) && gm > nextAfter) nextAfter = gm;
+        }
+      }
       this.#forget();
       this.#setMeta("after", String(nextAfter));
       outs.clear();
