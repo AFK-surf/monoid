@@ -163,6 +163,11 @@ fn wire_live_cloud_sync(
           sess.core.memberships_workspace_committed(ws.id, same_rev_hint=cs.take_memberships_hint(ws.id))
           emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws.id))
           let _ = reconcile_station_autodial(sess)
+          // (a workspace its account came back to, said by its view before its `/v1/me`: who owns it decided again,
+          // the pages waiting for its owner taken up by it)
+          if slot_dev(sess).slots.waiting.length() > 0 {
+            slots_changed(sess)
+          }
         }
         Ok(false) => {
           if needs_workspace_cloud_confirm(sess, ws.id) || sess.pending_live_ws_replay_seq.get(ws.id).is_some() {

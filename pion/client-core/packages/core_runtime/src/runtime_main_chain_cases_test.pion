@@ -64,3 +64,63 @@ test "main chain case: two accounts running at once are each shown in the worksp
     None => ()
   }
 }
+
+test "main chain case: a write the Hub resets before its head goes on to the station's mesh link, held, never failed" {
+  let x = Mcx::new()
+  for c in [Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(3, 0), Mc::Open(3, true), Mc::Hub(0, 0), Mc::Send(0), Mc::Hub(0, 0), Mc::Send(0), Mc::Send(0), Mc::Hub(0, 0), Mc::Hub(0, 0)] {
+    x.step(c)
+  }
+  x.settle_all(2)
+  x.step(Mc::Write(0))
+  for _ in 0..<6 {
+    x.step(Mc::Send(0))
+  }
+  // (the station's Hub stream of the new chat's POST reset as the station went offline, before any head)
+  let mut reset = false
+  for st in x.open_streams() {
+    if st.write && st.path.contains("/sessions") {
+      x.station_answer(st, 1)
+      reset = true
+    }
+  }
+  if !reset {
+    panic("the new chat's POST never went through the Hub: " + x.state())
+  }
+  for _ in 0..<6 {
+    x.step(Mc::Send(0))
+    x.step(Mc::Hub(0, 0))
+  }
+  let _ = x.take_frames()
+  // (carried on: the station's mesh link dialled for it, the chat waiting for it, never refused)
+  // (the mesh still asked to reach it: its endpoint bound for it, or its link dialled, as nothing else asks for it now)
+  let mut meshed = false
+  for c in x.h.held {
+    if !c.taken && (c.op == "iroh.bind" || c.op == "iroh.connect") {
+      meshed = true
+    }
+  }
+  if !meshed {
+    panic("the reset write was not handed to the mesh: " + x.state())
+  }
+  match x.dev().core.local_outbox.pending_of("new:k" + x.writes.keys()[0].to_string()) {
+    Some(op) => if op.failed.is_some() || op.made.is_some() {
+      panic("the reset write said failed or made: " + op.failed.unwrap_or("made"))
+    }
+    None => panic("the new chat was let go of")
+  }
+  match x.check(0, x.take_unchecked()) {
+    Some(f) => panic(f.detail)
+    None => ()
+  }
+}
+
+/// How many calls of `op` the shell was asked.
+fn mc_ops(x : Mcx, op : String) -> Int {
+  let mut n = 0
+  for c in x.h.held {
+    if c.op == op {
+      n += 1
+    }
+  }
+  n
+}

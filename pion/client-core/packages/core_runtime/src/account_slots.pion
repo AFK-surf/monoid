@@ -978,8 +978,8 @@ fn add_account_slot_k(
   })
 }
 
-/// Account `sub` signed out (or deleted) while other accounts run in slots of their own: its own slot let go of, the
-/// primary handed to the first slot left where it was the primary. Says whether it was so (false: the one slot,
+/// Account `sub` signed out (or deleted) while other accounts run in slots of their own, or in a slot of its own beside
+/// the primary: its own slot let go of, the primary handed to the first slot left where it was the primary. Says whether it was so (false: the one slot,
 /// mounted or switched as before, `sign_out_found`).
 fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
   let dev = slot_dev(sess)
@@ -992,6 +992,12 @@ fn sign_out_slot(sess : RuntimeSession, sub : String) -> Bool {
     if !physical_equal(s, slot) && !s.stopped && s.core.db_account_sub.is_some() && next.is_none() {
       next = Some(s)
     }
+  }
+  // (one beside the primary signed out while the primary runs no account (its own signed out, or still moving to
+  // another): let go of all the same, the primary staying as it is; never left running for an account no longer here)
+  let next = match next {
+    None => if physical_equal(slot, dev) { return false } else { Some(dev) }
+    some => some
   }
   match next {
     None => false

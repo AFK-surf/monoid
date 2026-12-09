@@ -455,6 +455,27 @@ fn take_waiting(dev : RuntimeSession, id : Int64) -> Option[WaitingSub] {
 }
 
 /// What subscription `id` held let go of, saying nothing, wherever it was (a slot, or waiting for its owner).
+/// Subscription `id` let go of by whichever slot answers it (the one its record names, and any other holding it still:
+/// a record named for an account the primary since moved off), saying nothing.
+fn release_held_everywhere(dev : RuntimeSession, id : Int64) -> Unit {
+  let named = held_slot(dev, id)
+  release_sub_id(named, id)
+  for s in all_slots(dev) {
+    if !physical_equal(s, named) && is_held_by(s, id) {
+      release_sub_id(s, id)
+    }
+  }
+}
+
+/// Subscription `id`, waiting or refused, held by no slot: one still answering it let go of, saying nothing.
+fn release_waiting_everywhere(dev : RuntimeSession, id : Int64) -> Unit {
+  for s in all_slots(dev) {
+    if is_held_by(s, id) {
+      release_sub_id(s, id)
+    }
+  }
+}
+
 fn slots_let_go(dev : RuntimeSession, id : Int64) -> Unit {
   let _ = take_waiting(dev, id)
   match dev.slots.held.get(id) {
@@ -746,7 +767,7 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   for id in dev.slots.held.keys() {
     match dev.slots.held.get(id) {
       Some(h) => if moved.contains(held_workspace(h)) {
-        release_sub_id(held_slot(dev, id), id)
+        release_held_everywhere(dev, id)
         dev.slots.held.remove(id)
         moving.push((id, h))
       }
@@ -789,12 +810,14 @@ fn slots_changed(sess : RuntimeSession) -> Unit {
   emit_topic_refresh(dev, "adbShare")
 }
 
-/// The topics `views.ts` answers through the workspace's own (`#stationsOr`, `#stationsOf`, `#chatsMade`,
-/// `#connects`, `#connectOf`): refused as `cloudSync.workspaceError` refuses it, one account running or several.
+/// The topics `views.ts` answers through the workspace's own (`#stationsOr` and every view made on it: `#stationsOf`,
+/// `#chatsMade`, `#chatsWhole`, `#connects`, `#connectOf`, `#profilesView`, `#profileRowsView`, `#aroundMade`,
+/// `#wholeRow`, `#chatWatch`): refused as `cloudSync.workspaceError` refuses it, one account running or several.
 let WORKSPACE_ERROR_TOPICS : Array[String] = [
-  "workspace", "stations", "stationsWhole", "station", "stationPart", "stationUpdates", "chats", "projects", "project",
-  "tags", "profilesOverview", "modelCache", "settings", "usage", "usageWorkload", "longJobs", "resources", "fleet",
-  "agentRates", "connects", "connect", "connectCandidates",
+  "workspace", "stations", "stationsWhole", "station", "stationPart", "stationUpdates", "chats", "chatSearch", "search",
+  "projects", "project", "tags", "profiles", "profilesWhole", "profilesOverview", "modelCache", "settings", "usage",
+  "usageWorkload", "longJobs", "resources", "fleet", "agentRates", "connects", "connect", "connectCandidates", "chat",
+  "chatRow", "chatWatch",
 ]
 
 /// Whether every account signed in here answered and none reaches workspace `ws` (`workspaceError`'s `not_found`).
@@ -811,12 +834,24 @@ fn refuse_unreached_held(dev : RuntimeSession) -> Unit {
     return
   }
   let ids : Array[Int64] = []
+  // (each workspace's owner read once, however many pages of it are held)
+  let unreached : Map[String, Bool] = Map::new()
   for id in dev.slots.held.keys() {
     match dev.slots.held.get(id) {
       Some(h) => {
         let ws = held_workspace(h)
-        if ws.length() > 0 && WORKSPACE_ERROR_TOPICS.contains(h.topic.name) && slots_owner_of(dev, ws).is_none() {
-          ids.push(id)
+        if ws.length() > 0 && WORKSPACE_ERROR_TOPICS.contains(h.topic.name) {
+          let none = match unreached.get(ws) {
+            Some(b) => b
+            None => {
+              let b = slots_owner_of(dev, ws).is_none()
+              unreached.set(ws, b)
+              b
+            }
+          }
+          if none {
+            ids.push(id)
+          }
         }
       }
       None => ()
@@ -829,7 +864,7 @@ fn refuse_unreached_held(dev : RuntimeSession) -> Unit {
   for id in ids {
     match dev.slots.held.get(id) {
       Some(h) => {
-        release_sub_id(held_slot(dev, id), id)
+        release_held_everywhere(dev, id)
         dev.slots.held.remove(id)
         dev.slots.waiting.push(WaitingSub::{ id, topic: h.topic, keyed: h.keyed, have: None, from_id: None, refused: false })
       }
@@ -917,8 +952,13 @@ fn take_up_waiting(dev : RuntimeSession) -> Unit {
           note_held(dev, w.id, s, w.topic, w.keyed)
           deliver_subscribe(s, w.id, w.topic, w.keyed, w.have, w.from_id)
         }
-        SlotRoute::Wait => dev.slots.waiting.push(w)
+        SlotRoute::Wait => {
+          release_waiting_everywhere(dev, w.id)
+          dev.slots.waiting.push(w)
+        }
         SlotRoute::NoAccess => {
+          // (none answers it while it waits or is refused: a slot still holding it from before let go of it)
+          release_waiting_everywhere(dev, w.id)
           if !w.refused {
             w.refused = true
             let (j, b) = dev.core.encode_sub_event(w.topic, protocol::CoreEvent::Err(w.id, no_access_error(dev)))

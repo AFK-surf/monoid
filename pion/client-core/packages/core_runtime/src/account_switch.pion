@@ -402,6 +402,15 @@ fn sign_out_found(
         answered()
         return
       }
+      // (the primary mounting it now, whichever slot the call came to: handed on to the one left, or none, as the
+      // primary that mounted it then would have been)
+      let primary = slot_dev(act)
+      let (act, next) = if !physical_equal(primary, act) && primary.core.db_account_sub == Some(sub) {
+        let (_, n) = sign_out_plan(primary.accounts, Some(sub), sub)
+        (primary, n)
+      } else {
+        (act, next)
+      }
       match next {
         None => {
           // (another account signed out: the one mounted stays, what this phone's adb kept of it let go of)
