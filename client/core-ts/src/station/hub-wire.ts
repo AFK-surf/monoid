@@ -2059,7 +2059,7 @@ export class HubStationWire implements StationWire {
         const curLink = self.#linkOf(cfg);
         const reconnect = curLink !== undefined && !curLink.retired() ? curLink.reconnect() : undefined;
         if (reconnect !== undefined) yield* reconnect;
-        const preferred = self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, true);
+        const preferred = yield* self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, true);
         return { ...(yield* meshRequest), preferred };
       }
       let mustUseHub = sleeping();
@@ -2126,17 +2126,23 @@ export class HubStationWire implements StationWire {
       // Fallen back while the Hub still serves the station: a backoff hands it back, never where it said it cannot
       // carry the stream at all (`unsupported`, RST 6).
       const retry = attempted.failure.code !== "unsupported";
-      const preferred = self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, retry);
+      const preferred = yield* self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, retry);
       return { ...(yield* meshRequest), preferred };
     });
   }
 
   /// Resolves as an `/events` stream fallen back to P2P should go back to the Hub: the Hub's presence of the station
   /// came back (an edge: its link or roster), or, where the Hub still served it as it fell back (`retry`), a backoff
-  /// ran out (`#hubReturn`).
-  #preferHub(station: StationAddr, changed: Deferred.Deferred<void>, wasLink: unknown, wasGen: number, retry = false): Effect.Effect<void> {
-    const edge = this.#hubEdge(station, changed, wasLink, wasGen);
-    return retry && wasLink !== undefined ? Effect.raceFirst(edge, this.#hubReturn(station)) : edge;
+  /// ran out (`#hubReturn`). Watched once, in the reply's scope (let go of as the stream ends): what is returned only
+  /// awaits it, so a reader racing it against each read of the stream (`link.ts`) never starts its wait again.
+  #preferHub(station: StationAddr, changed: Deferred.Deferred<void>, wasLink: unknown, wasGen: number, retry = false): Effect.Effect<Effect.Effect<void>, never, Scope.Scope> {
+    return Effect.gen({ self: this }, function* () {
+      const edge = this.#hubEdge(station, changed, wasLink, wasGen);
+      const wait = retry && wasLink !== undefined ? Effect.raceFirst(edge, this.#hubReturn(station)) : edge;
+      const done = Deferred.makeUnsafe<void>();
+      yield* Effect.forkScoped(Effect.andThen(wait, Deferred.succeed(done, undefined)));
+      return Deferred.await(done);
+    });
   }
 
   #hubEdge(station: StationAddr, changed: Deferred.Deferred<void>, wasLink: unknown, wasGen: number): Effect.Effect<void> {
@@ -2160,7 +2166,7 @@ export class HubStationWire implements StationWire {
     return Effect.suspend(() => {
       const key = String(station);
       const delay = hubReturnDelayMs(this.#hubReturnAttempt.get(key) ?? 0);
-      return Effect.andThen(Effect.sleep(delay), () => { // timer: a backoff before a stream fallen back to P2P is handed to the Hub again
+      return Effect.andThen(laterSleep(delay), () => { // timer: a backoff before a stream fallen back to P2P is handed to the Hub again
         if (this.hubAlive(station)) {
           this.#hubReturnAttempt.set(key, (this.#hubReturnAttempt.get(key) ?? 0) + 1);
           return Effect.void;

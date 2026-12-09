@@ -467,8 +467,17 @@ function rescue(sql: Sql): Rescued {
       // Unreadable: lost with the file.
     }
   }
+  // (and the text of every outbox row that could not be read, set aside beside them: `docs.ts` `#outboxAside`)
+  try {
+    out.push(["meta", ["key", "value"], sql.all(RESCUED_ASIDE)]);
+  } catch {
+    // Unreadable: lost with the file.
+  }
   return out;
 }
+
+/// What of `meta` a rebuild keeps (`account_recovery.pion` `rescued_aside_sql`): an unreadable outbox row's text.
+const RESCUED_ASIDE = "SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'";
 
 /// A document the database keeps that SQLite cannot read as JSON (`malformed JSON`), met by what opening it makes of its
 /// rows (a chat's columns, its tags, its agents): it is not as it was written, so it is made again as a damaged one is,

@@ -527,3 +527,25 @@ test "dirty db: an older account whose chat document is broken JSON refuses to o
   }
   s.dispose()
 }
+
+test "dirty db: an outbox row of one object, a failed message's too, shows as no row at all: nothing pending, no failure marked" {
+  // (no core writes that shape: the chat page, its row, the list and the workspace's marks read it as they read no row,
+  // as `client/core-ts/src/views/local.ts` reads only a list)
+  let failed_obj = "UPDATE outbox SET json = json_set(json_extract(json, '$[0]'), '$.state', 'failed', '$.error', 'refused')"
+  let (gone, gs, _grt, gone_seen) = dk_spoiled("DELETE FROM outbox")
+  for spoil in ["UPDATE outbox SET json = json_extract(json, '$[0]')", failed_obj] {
+    let (core, s, _rt, seen) = dk_spoiled(spoil)
+    dk_must(!dk_chat_value(core, 1).contains("queued while away"), spoil + ": the chat shows the object as a message: " + dk_cut(dk_chat_value(core, 1)))
+    for name in ["chat", "chatRow", "composer"] {
+      dk_must(dk_page(core, name, 1) == dk_page(gone, name, 1), spoil + ": " + name + " shows otherwise than with no row:\n  none: " + dk_cut(dk_page(gone, name, 1)) + "\n  now:  " + dk_cut(dk_page(core, name, 1)))
+    }
+    for key in ["{\"scope\":\"" + OPS_WS + "\",\"topic\":\"chats\"}", "{\"scope\":\"" + OPS_WS + "\",\"topic\":\"workspaceMarks\"}"] {
+      dk_must(seen.get(key).is_some(), spoil + ": no " + key)
+      dk_must(seen.get(key) == gone_seen.get(key), spoil + ": " + key + " shows otherwise than with no row:\n  none: " + dk_cut(gone_seen.get(key).unwrap_or("")) + "\n  now:  " + dk_cut(seen.get(key).unwrap_or("")))
+    }
+    core.stop()
+    s.dispose()
+  }
+  gone.stop()
+  gs.dispose()
+}

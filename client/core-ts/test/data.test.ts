@@ -2484,6 +2484,8 @@ function olderWithBrokenChat(host: FakeHost, sub: string): void {
   sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["w/a", 101, JSON.stringify([{ id: "out-1", text: "queued while away" }])]);
   sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["w/a", 102, "{"]);
   sql.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", ["w/a", "c-2", JSON.stringify({ text: "half written" })]);
+  // (an unreadable outbox row's text set aside before: `docs.ts` `#outboxAside`)
+  sql.run("INSERT INTO meta (key, value) VALUES (?, ?)", [outboxAsideKey("w/a", 103, "{"), "{"]);
 }
 
 test("an_account_whose_chat_document_is_broken_json_is_made_again_with_what_was_done_here_never_locked_out", async () => {
@@ -2503,6 +2505,7 @@ test("an_account_whose_chat_document_is_broken_json_is_made_again_with_what_was_
   assert.deepEqual(data.locals("outbox").map(([, k, v]) => [k, Array.isArray(v)]), [["101", true], ["102", false]], "the unreadable row is not read as messages");
   assert.deepEqual(host.rows(dbName("s1"), "SELECT json FROM draft"), [[JSON.stringify({ text: "half written" })]]);
   assert.deepEqual(host.rows(dbName("s1"), "SELECT count(*) FROM chat"), [[0]]);
+  assert.deepEqual(host.rows(dbName("s1"), "SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'"), [[outboxAsideKey("w/a", 103, "{"), "{"]], "what was set aside is kept too");
   runner.shutdown();
 });
 

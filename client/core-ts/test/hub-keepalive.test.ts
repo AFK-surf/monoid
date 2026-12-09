@@ -711,10 +711,14 @@ test("hub return R9: the P2P stream ending by itself lets its backoff go", async
   Deferred.doneUnsafe(h.state.p2p[0]!.end, Effect.succeed(null));
   await flush();
   assert.equal(o.ended, "ended");
-  assert.equal(o.letGo, true, "its backoff let go of with it");
+  assert.equal(o.letGo, true, "what it raced let go of with it");
   const opens = h.state.openFrames.length;
   await h.host.time.pass(2 * HUB_RETURN_MOST_MS);
   assert.equal(h.state.openFrames.length, opens, "nothing more");
+  // (its backoff let go of with its scope: one left running would have counted a handover, the next wait 60 s)
+  const next = await stallOnHub(h, "/events?since=6");
+  await backOnHub(h, next);
+  near(next.at - next.fellAt, HUB_RETURN_MS, "nothing counted after the stream ended");
 });
 
 test("hub return: the backoff's waits", () => {

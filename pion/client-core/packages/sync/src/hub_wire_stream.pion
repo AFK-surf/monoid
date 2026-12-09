@@ -677,7 +677,6 @@ fn SharedHubLink::exchange_k(
           timed_out[0] = true
           st.stop(hub_error(HUB_TIMEOUT))
           // (its socket under suspicion at once, judged after one probe's grace: `suspect_on_timeout`)
-          // (its socket under suspicion at once, judged after one probe's grace: `suspect_on_timeout`)
           self.suspect_on_timeout()
           if open_finished[0] {
             self.reset_stream(st, HUB_CANCEL)
