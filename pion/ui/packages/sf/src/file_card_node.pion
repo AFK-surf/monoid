@@ -35,9 +35,9 @@ pub fn file_card_node(parent : view::View, tips : TipLayer, name : () -> String,
           card_box_embedded()
         }
       }, loc="src/controls/file_card_node.pion@ui")
-      card.ground(.By(fn() { if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/file_card_node.pion@ui") |> ignore
+      card.ground(.By(fn() { if comma_look() { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/file_card_node.pion@ui") |> ignore
       hover_ground_node(card, on=open, color=fn() {
-        if glass::is_dark() { embedded_hover_dark } else { embedded_hover_light }
+        if comma_look() { theme().p.hover } else if glass::is_dark() { embedded_hover_dark } else { embedded_hover_light }
       })
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
     } else {

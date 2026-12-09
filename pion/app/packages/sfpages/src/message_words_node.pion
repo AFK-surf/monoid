@@ -39,8 +39,9 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   let runs_now = signals::computed(fn(_) {
     let now = m()
     let p = sf::theme().p
-    let ref_ink = if on_primary && sf::comma_look() { p.on_primary } else { p.accent }
-    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), service_inline=service_inline), found())
+    let on_p = on_primary && sf::comma_look()
+    let ref_ink = if on_p { p.on_primary } else { p.accent }
+    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), service_inline=service_inline, on_primary=on_p), found())
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
@@ -100,6 +101,8 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
         ..view::runs_plain,
         link: if on_p { t.p.on_primary } else { t.p.blue },
         pressed: if on_p { sf::alpha(t.p.on_primary, 0.22) } else { view::runs_plain.pressed },
+        code_ink: if on_p { t.p.on_primary } else { view::runs_plain.code_ink },
+        code_ground: if on_p { 0x00000024L } else { view::runs_plain.code_ground },
         words: true,
       }
       (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) })
