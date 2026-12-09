@@ -381,8 +381,11 @@ pub fn start_live_connects(
           while !host_runtime::cancelled(stop) {
             let cur_ver = sup_b.reconcile_ver.load()
             if cur_ver != seen_ver {
+              let latest = match read_connects_config_path_strict(data) {
+                Ok(xs) => xs
+                Err(_) => { sleep_cancellable(w, stop, 100L); continue }
+              }
               seen_ver = cur_ver
-              let latest = read_connects_config(w, data)
               for c in latest {
                 if c.kind == "comma" && !c.enabled {
                   // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
@@ -428,8 +431,11 @@ pub fn start_live_connects(
           while !host_runtime::cancelled(stop) {
             let cur_ver = sup_gb.reconcile_ver.load()
             if cur_ver != seen_ver {
+              let latest = match read_connects_config_path_strict(data) {
+                Ok(xs) => xs
+                Err(_) => { sleep_cancellable(w, stop, 100L); continue }
+              }
               seen_ver = cur_ver
-              let latest = read_connects_config(w, data)
               let present : Map[String, Bool] = Map::new()
               for c in latest {
                 if c.kind != "group" { continue }

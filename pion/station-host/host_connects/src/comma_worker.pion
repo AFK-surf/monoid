@@ -514,8 +514,12 @@ pub fn run_comma_worker(
     let now_outer = clock_now_ms(w)
     drain_to_queue(now_outer, conn_gen, bridge, out_ch, queued)
     expire_queued(now_outer, queued)
-    let cfg = match find_live_comma_cfg(w, data, initial_cfg.id) {
-      Some(c) if c.enabled && c.comma_server != "" && c.comma_token != "" => c
+    let cfg = match find_live_comma_cfg_strict(data, initial_cfg.id) {
+      Ok(Some(c)) if c.enabled && c.comma_server != "" && c.comma_token != "" => c
+      Err(_) => {
+        if sleep_queue_aware(w, stop, 50L, conn_gen, bridge, out_ch, queued) { break }
+        continue
+      }
       _ => {
         state = CommaConnState::Stopped("disabled or removed")
         let _ = handle.apply_socket_event(initial_cfg.id, SocketEvent::Closed("disabled"))
@@ -636,9 +640,10 @@ pub fn run_comma_worker(
       if now_ms - last_rx_ms >= stale_ms { break }
       if now_ms - last_cfg_check >= 200L {
         last_cfg_check = now_ms
-        match find_live_comma_cfg(w, data, cfg.id) {
-          Some(c) if c.enabled && comma_scope_signature(data, c) == scope_sig => ()
-          Some(c) if c.enabled => break // scope or credentials changed: close & reconcile
+        match find_live_comma_cfg_strict(data, cfg.id) {
+          Ok(Some(c)) if c.enabled && comma_scope_signature(data, c) == scope_sig => ()
+          Ok(Some(c)) if c.enabled => break // scope or credentials changed: close & reconcile
+          Err(_) => () // transient unreadable/partial config.json: retry on next tick
           _ => { should_stop = true; break }
         }
       }

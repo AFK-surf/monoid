@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -468,7 +468,8 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
   let poolEnabled = false;
   let workerBind: Json = { runtime: "codex", model: "gpt-6.2-sol", effort: "medium", profiles: ["p-codex"] };
   const writeConfig = () => {
-    writeFileSync(join(data, "config.json"), JSON.stringify({
+    const tmp = join(data, "config.json.tmp");
+    writeFileSync(tmp, JSON.stringify({
       mcpServers: { cft: { type: "http", url: `${comma.base}/global-mcp` } },
       profiles: [
         { id: "p-opus", runtime: "claude", runtimes: ["claude"], home: join(dir, "claude-home"), models: ["claude-opus-5-5"], enabled: true },
@@ -484,6 +485,7 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
         comma: { server: comma.base, token: "salix_conn_t" },
       }],
     }));
+    renameSync(tmp, join(data, "config.json"));
   };
   writeConfig();
 

@@ -299,8 +299,9 @@ fn Plane::outside_request(self : Plane, q : Exchange, env : station_mesh::PeerRe
   let spool_path = match spool { Some(sp) => sp.path; None => "" }
   q.detach_gate()
   let req_cancelled = AtomicInt::new(0)
+  let eff_req = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) { strip_whole_field(env.request) } else { env.request }
   let asked = PeerRequest::{
-    workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(env.request), raw: raw, spool: spool,
+    workspace: env.workspace, peer: q.peer, request: base_codec::json_stringify(eff_req), raw: raw, spool: spool,
     allow_rig: false, bootstrap_peer: false, outside: true, token: token, inbox: self.inbox, cancelled: req_cancelled,
   }
   match queue.try_put(move asked) {

@@ -381,6 +381,16 @@ fn build_metadata_frame(
   ])
 }
 
+fn find_live_comma_cfg_strict(data : String, id : String) -> Result[Option[LiveConnectConfig], String] {
+  let xs = read_connects_config_path_strict(data)?
+  for c in xs {
+    if c.id == id && c.kind == "comma" {
+      return Ok(Some(c))
+    }
+  }
+  Ok(None)
+}
+
 fn find_live_comma_cfg(w : World, data : String, id : String) -> Option[LiveConnectConfig] {
   for c in read_connects_config(w, data) {
     if c.id == id && c.kind == "comma" {

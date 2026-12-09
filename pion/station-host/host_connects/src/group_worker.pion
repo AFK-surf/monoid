@@ -75,11 +75,19 @@ fn sleep_worker_cancellable(w : World, stop : host_runtime::CancelToken, worker_
   }
 }
 
-fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
-  for c in read_connects_config_path(data) {
-    if c.id == id && c.kind == "group" { return Some(c) }
+fn find_live_group_cfg_strict(data : String, id : String) -> Result[Option[LiveConnectConfig], String] {
+  let xs = read_connects_config_path_strict(data)?
+  for c in xs {
+    if c.id == id && c.kind == "group" { return Ok(Some(c)) }
   }
-  None
+  Ok(None)
+}
+
+fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
+  match find_live_group_cfg_strict(data, id) {
+    Ok(v) => v
+    Err(_) => None
+  }
 }
 
 fn drain_fail_aux(aux_in : Channel[GroupAuxTask], aux_out : Channel[GroupAuxDone], reason : String) -> Unit {
@@ -239,8 +247,12 @@ pub fn run_group_worker(
   let stale_iv = group_stale_ms(w)
   let live_iv = group_live_again_ms(w)
   while !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
-    let cfg = match find_live_group_cfg(data, initial_cfg.id) {
-      Some(c) if c.enabled && group_has_credentials(c) => c
+    let cfg = match find_live_group_cfg_strict(data, initial_cfg.id) {
+      Ok(Some(c)) if c.enabled && group_has_credentials(c) => c
+      Err(_) => {
+        sleep_worker_cancellable(w, stop, worker_stop, 50L)
+        continue
+      }
       _ => break
     }
     let sig = group_scope_signature(data, cfg)

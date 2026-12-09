@@ -143,7 +143,12 @@ fn PeerRead::run(self : PeerRead, w : World, put_fwd : PeerPutForwardPool) -> Un
           let name = field(args,"chat").trim()
           if name == "" { Err(reject("chat is required")) } else { read_peer_thread(db,self.data,cloud,ws,name,field(request,"tool"),args) }
         }
-        "session.file" => peer_file(db,self.data,cloud,ws,request)
+        "session.file" => {
+          let ans = peer_file(db,self.data,cloud,ws,request)
+          db.close()
+          self.ask.answer(match ans { Ok(a) => Ok(a); Err(e) => Err(e.message) })
+          return
+        }
         "projects.names" => peer_project_names(w,db,self.data,field(cloud,"workspace"),ws,request)
         "session.list" => return finish_peer_list(db,self.ask,cloud,ws,request)
         other => Err(reject("unknown peer read method " + other))

@@ -1,6 +1,7 @@
 import "base_codec"
 import "connects_proto"
 import "crypto"
+import "station_sys"
 
 test "group protocol helpers: code hash, mentions, thread keys, decision body, card words" {
   debug_assert(group_code_hash("abcd-efgh-2345-6789") == group_code_hash("ABCDEFGH23456789"), "code hash normalizes")
@@ -312,6 +313,43 @@ test "group secret store enforces entry cap, total byte cap, single-entry cap, c
   debug_assert(msg_zh.contains("Ada") && msg_zh.contains("API_KEY") && msg_zh.contains("绝不要在聊天里复述"), "zh i18n security wording")
   let _ = station_ops::set_station_lang(Some(match prev_lang { En => "en"; Ja => "ja"; Ko => "ko"; ZhTw => "zh-TW"; Zh => "zh" }))
   debug_assert(group_secret_safe_label("a\u{4E2D}\u{6587}-1.key") == "a__-1.key", "Unicode code points mapped 1:1 to _")
+}
+
+test "strict live connect lookups distinguish torn config.json writes from removed connects" {
+  let dir = "/tmp/stillfail-hc-torn-cfg-" + (clock_monotonic_us() % 100000000L).to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+
+  // 1. Missing config.json -> Ok(None) (not an error; connect genuinely absent).
+  debug_assert(find_live_comma_cfg_strict(dir, "cm") is Ok(None), "missing config.json -> comma Ok(None)")
+  debug_assert(find_live_group_cfg_strict(dir, "gp") is Ok(None), "missing config.json -> group Ok(None)")
+  debug_assert(!group_cfg_matches(dir, "gp", "any-sig"), "missing config.json -> group_cfg_matches false")
+
+  // 2. Valid config.json with both connects -> Ok(Some(_)) and exact signature match.
+  let valid_cfg = "{\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"enabled\":true,\"comma\":{\"server\":\"http://127.0.0.1:9\",\"token\":\"t\"}},{\"id\":\"gp\",\"kind\":\"group\",\"enabled\":true,\"group\":{\"server\":\"http://127.0.0.1:10\",\"key\":\"0000000000000000000000000000000000000000000000000000000000000001\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", valid_cfg.to_bytes()), "write valid config.json")
+  let gp_cfg = match find_live_group_cfg_strict(dir, "gp") {
+    Ok(Some(c)) => c
+    _ => panic("expected valid group cfg")
+  }
+  debug_assert(find_live_comma_cfg_strict(dir, "cm") is Ok(Some(_)), "valid config.json -> comma Ok(Some)")
+  let gp_sig = group_scope_signature(dir, gp_cfg)
+  debug_assert(group_cfg_matches(dir, "gp", gp_sig), "valid config.json -> group_cfg_matches true")
+
+  // 3. Transient torn/truncated config.json (e.g. non-atomic writeFileSync mid-write) -> Err(_),
+  //    and group_cfg_matches returns true so live workers are NOT killed by a transient parse failure.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[{\"id\":\"cm\"".to_bytes()), "write torn config.json")
+  debug_assert(find_live_comma_cfg_strict(dir, "cm") is Err(_), "torn config.json -> comma Err")
+  debug_assert(find_live_group_cfg_strict(dir, "gp") is Err(_), "torn config.json -> group Err")
+  debug_assert(group_cfg_matches(dir, "gp", gp_sig), "torn config.json keeps live group worker alive")
+
+  // 4. Empty valid config.json -> Ok(None) (genuinely removed) and group_cfg_matches returns false.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "write empty connects config.json")
+  debug_assert(find_live_comma_cfg_strict(dir, "cm") is Ok(None), "removed comma -> Ok(None)")
+  debug_assert(find_live_group_cfg_strict(dir, "gp") is Ok(None), "removed group -> Ok(None)")
+  debug_assert(!group_cfg_matches(dir, "gp", gp_sig), "removed group -> group_cfg_matches false")
+
+  let _ = station_sys::unlink_under_nofollow(dir, "config.json")
+  let _ = station_sys::rmdir(dir)
 }
 
 test "group read_line_from rejects oversized unterminated head (>16 KiB)" {

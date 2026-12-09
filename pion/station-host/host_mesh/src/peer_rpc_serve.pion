@@ -545,7 +545,7 @@ fn strip_whole_field(req : base_codec::Json) -> base_codec::Json {
   match req {
     Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
-      for kv in fs { if kv.0 != "whole" { out.push(kv) } }
+      for kv in fs { if kv.0 != "whole" && kv.0 != "binary" { out.push(kv) } }
       base_codec::json_obj(out)
     }
     _ => req

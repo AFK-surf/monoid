@@ -422,13 +422,19 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
       }
       exp.close()
     })
-    let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
-    // Phase 1: wait for initial hello (acceptCopies=true) and initial leveling to low_peer to settle.
+    let fake_clock = AtomicInt::new(1000)
+    let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports, clock_ms=Some(fake_clock))
+    // Phase 1: wait for initial hello (acceptCopies=true) and initial leveling to both primary keepers to settle.
     let low_dir = if low_peer == CL_P1 { kd_p1 } else if low_peer == CL_P2 { kd_p2 } else { kd_p3 }
+    let other_primary = chosen[1]
+    let other_dir = if other_primary == CL_P1 { kd_p1 } else if other_primary == CL_P2 { kd_p2 } else { kd_p3 }
     let d0 = clock_monotonic_us() + 6000000L
     while clock_monotonic_us() < d0 {
       let lh = host_upkeep::kept_held(low_dir, CL_HOME, CL_ORIGIN)
-      if hello_seen.load() >= 1 && lh.gens.length() == 1 && (match lh.gens[0].head { Some(h) => h.to > 0L; None => false }) { break }
+      let oh = host_upkeep::kept_held(other_dir, CL_HOME, CL_ORIGIN)
+      let low_ready = lh.gens.length() == 1 && (match lh.gens[0].head { Some(h) => h.to > 0L; None => false })
+      let other_ready = oh.gens.length() == 1 && (match oh.gens[0].head { Some(h) => h.to > 0L; None => false })
+      if hello_seen.load() >= 1 && low_ready && other_ready { break }
       sleep_ms(w, 30)
     }
     debug_assert(hello_seen.load() >= 1 && host_upkeep::kept_held(low_dir, CL_HOME, CL_ORIGIN).gens.length() == 1, "low_peer initially healthy and leveled")
@@ -439,6 +445,7 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
     disk_low_armed.store(1)
     let tid1 = cl_insert_chat(db, data, "chat:refusal-1b", 2)
     handle.told("[{\"type\":\"session\",\"key\":\"chat:refusal-1b\"},{\"type\":\"thread\",\"id\":" + tid1.to_string() + "}]")
+    handle.advance_clock_ms(1000L)
     let deadline = clock_monotonic_us() + 8000000L
     while clock_monotonic_us() < deadline {
       let held = host_upkeep::kept_held(backup_dir, CL_HOME, CL_ORIGIN)
@@ -455,6 +462,7 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
     let puts_before = low_put_refusals.load()
     let tid2 = cl_insert_chat(db, data, "chat:refusal-2", 2)
     handle.told("[{\"type\":\"session\",\"key\":\"chat:refusal-2\"},{\"type\":\"thread\",\"id\":" + tid2.to_string() + "}]")
+    handle.advance_clock_ms(1000L)
     let deadline2 = clock_monotonic_us() + 5000000L
     while clock_monotonic_us() < deadline2 {
       let held = host_upkeep::kept_held(backup_dir, CL_HOME, CL_ORIGIN)
