@@ -1,5 +1,6 @@
 // Station OTLP traces (station/src/mesh/traces.ts): W3C traceparent parsing, route ID redaction,
-// tail-sampling (failed / slowMs / alwaysKeep), batched OTLP JSON export with 1-retry / 4xx-drop / 10-min warn rate limit.
+// tail-sampling (failed / slowMs / alwaysKeep), batched OTLP JSON export with bounded exponential backoff retries
+// (transient/5xx/429), immediate drop on permanent 4xx, and 10-min warn rate limit.
 import "base_codec"
 import "station_cloud"
 import "station_common"
@@ -8,10 +9,43 @@ import "station_sys"
 extern "C" fn hn_http_full(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
 
 let TRACE_EXPORT_NS : Int64 = 3000000000L
+let TRACE_MAX_RETRIES : Int = 4
+let TRACE_RATE_LIMIT_NS : Int64 = 60000000000L
 let TRACE_MAX_BUFFER : Int = 2000
 let TRACE_MAX_BATCH : Int = 500
 let TRACE_DROP_WARN_NS : Int64 = 600000000000L
 let g_trace_id_seq : AtomicInt = AtomicInt::new(1)
+
+fn trace_http_status(message : String) -> Int {
+  let needle = "answered "
+  let idx = message.index_of(needle)
+  if idx < 0 { return 0 }
+  let start = idx + needle.length()
+  if start + 3 > message.length() { return 0 }
+  let d0 = message[start]
+  let d1 = message[start + 1]
+  let d2 = message[start + 2]
+  if d0 < 48 || d0 > 57 || d1 < 48 || d1 > 57 || d2 < 48 || d2 > 57 { return 0 }
+  if start + 3 < message.length() {
+    let next = message[start + 3]
+    if next >= 48 && next <= 57 { return 0 }
+  }
+  (d0 - 48) * 100 + (d1 - 48) * 10 + (d2 - 48)
+}
+
+fn trace_is_permanent_refusal(status : Int) -> Bool {
+  status >= 400 && status < 500 && status != 429
+}
+
+fn trace_retry_delay_ns(retry_index : Int, status : Int) -> Int64 {
+  let base = match retry_index {
+    0 => 3000000000L
+    1 => 6000000000L
+    2 => 12000000000L
+    _ => 24000000000L
+  }
+  if status == 429 && base < TRACE_RATE_LIMIT_NS { TRACE_RATE_LIMIT_NS } else { base }
+}
 
 struct TraceParent {
   trace : String
@@ -203,7 +237,7 @@ pub struct Traces {
   pub slow_ms : Int
   pub spans : Array[base_codec::Json]
   mut armed_at_ns : Option[Int64]
-  mut retrying : Bool
+  mut retries : Int
   mut dropped_at_ns : Option[Int64]
   mut closed : Bool
   mut sink : Option[(Array[base_codec::Json]) -> Result[Unit, String]]
@@ -226,7 +260,7 @@ pub fn Traces::new(
     slow_ms,
     spans: [],
     armed_at_ns: None,
-    retrying: false,
+    retries: 0,
     dropped_at_ns: None,
     closed: false,
     sink: None,
@@ -272,10 +306,19 @@ fn trace_parent_header(span : TraceSpan) -> String {
   "00-" + span.parent.trace + "-" + span.id + "-01"
 }
 
-fn Traces::arm(self : Traces) -> Unit {
+/// Whether the head batch is currently backing off after a transient export failure.
+pub fn Traces::is_backing_off(self : Traces) -> Bool {
+  self.retries > 0
+}
+
+fn Traces::arm_after(self : Traces, delay_ns : Int64) -> Unit {
   if self.armed_at_ns.is_none() && !self.closed {
-    self.armed_at_ns = Some((self.mono_ns)() + TRACE_EXPORT_NS)
+    self.armed_at_ns = Some((self.mono_ns)() + delay_ns)
   }
+}
+
+fn Traces::arm(self : Traces) -> Unit {
+  self.arm_after(TRACE_EXPORT_NS)
 }
 
 pub fn Traces::push_span(self : Traces, span : base_codec::Json) -> Unit {
@@ -396,10 +439,13 @@ pub fn Traces::flush_if_due(self : Traces) -> Bool {
   }
 }
 
-/// Flushes queued spans to the configured sink with 1 retry on transient error, immediate drop on 4xx, and 10-min drop-warn rate limit.
+/// Flushes queued spans to the configured sink with bounded exponential backoff on transient/5xx/429 errors,
+/// immediate drop on permanent 4xx, and a 10-min drop-warn rate limit.
 pub fn Traces::flush(self : Traces) -> Unit {
+  if self.closed { return }
   self.armed_at_ns = None
-  while self.spans.length() > 0 {
+  let mut next_delay_ns = TRACE_EXPORT_NS
+  while self.spans.length() > 0 && !self.closed {
     let take = if self.spans.length() < TRACE_MAX_BATCH { self.spans.length() } else { TRACE_MAX_BATCH }
     let batch : Array[base_codec::Json] = []
     for i in 0..<take { batch.push(self.spans[i]) }
@@ -412,9 +458,10 @@ pub fn Traces::flush(self : Traces) -> Unit {
       None => continue
     }
     match sink(batch) {
-      Ok(_) => self.retrying = false
+      Ok(_) => self.retries = 0
       Err(message) => {
-        if !self.retrying && !message.contains("answered 4") {
+        let status = trace_http_status(message)
+        if !trace_is_permanent_refusal(status) && self.retries < TRACE_MAX_RETRIES {
           let kept : Array[base_codec::Json] = []
           for b in batch {
             if kept.length() < TRACE_MAX_BUFFER { kept.push(b) }
@@ -424,10 +471,11 @@ pub fn Traces::flush(self : Traces) -> Unit {
           }
           self.spans.clear()
           for k in kept { self.spans.push(k) }
-          self.retrying = true
+          next_delay_ns = trace_retry_delay_ns(self.retries, status)
+          self.retries = self.retries + 1
           break
         }
-        self.retrying = false
+        self.retries = 0
         let now = (self.mono_ns)()
         let should_warn = match self.dropped_at_ns {
           None => true
@@ -441,8 +489,8 @@ pub fn Traces::flush(self : Traces) -> Unit {
       }
     }
   }
-  if self.spans.length() > 0 {
-    self.arm()
+  if self.spans.length() > 0 && !self.closed {
+    self.arm_after(next_delay_ns)
   }
 }
 
