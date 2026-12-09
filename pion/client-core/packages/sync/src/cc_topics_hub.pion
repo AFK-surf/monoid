@@ -22,7 +22,8 @@ fn ClientCore::hub_wanted(self : ClientCore, ws : String) -> Bool {
 }
 
 fn hub_topic_ws(topic : protocol::Topic) -> String {
-  match topic.param("scope") {
+  // (`hub` says its workspace as `scope`, the raw link's `hubNet` as `workspace`)
+  match topic.param(if topic.name == "hubNet" { "workspace" } else { "scope" }) {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
@@ -36,7 +37,7 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
   let shown : Array[String] = []
   for t in self.all_active_topics() {
     let ws = hub_topic_ws(t)
-    if t.name == "hub" && ws != "" && !shown.contains(ws) {
+    if (t.name == "hub" || t.name == "hubNet") && ws != "" && !shown.contains(ws) {
       shown.push(ws)
     }
   }
@@ -185,6 +186,15 @@ fn ClientCore::hub_sample(self : ClientCore, ws : String) -> Unit {
   }
   held.hub_values.set(ws, value)
   self.station_cards.touch("hub")
+  self.station_cards.touch("hubNet")
+}
+
+/// Every Hub row shown sampled again at once, as the workspaces the Hub carries moved (`hub-shown.ts` `changed`): one
+/// the Hub no longer carries says so now, never its last figures.
+pub fn ClientCore::hub_routes_moved(self : ClientCore) -> Unit {
+  for ws in self.hub_connects.hub_values.keys() {
+    self.hub_sample(ws)
+  }
 }
 
 /// The `hub` topic (`views.ts` `hub`): the workspace's Hub on its own row, null where it has none (or safe mode keeps

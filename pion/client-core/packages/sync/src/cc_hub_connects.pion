@@ -50,6 +50,7 @@ pub fn ClientCore::hub_connector_changed(self : ClientCore, ws : String, availab
   let held = self.hub_connects
   // (the Hub's own row says whether it runs connects, and how many)
   self.station_cards.touch("hub")
+  self.station_cards.touch("hubNet")
   if !available || !self.hub_workspace_allowed(ws) {
     if held.snapshots.get(ws).is_some() {
       held.snapshots.remove(ws)

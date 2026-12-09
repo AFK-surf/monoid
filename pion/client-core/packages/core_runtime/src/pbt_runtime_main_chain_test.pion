@@ -928,8 +928,9 @@ fn Mcx::take_frames(self : Mcx) -> String {
           if s.id != id {
             continue
           }
-          // (one of another connection or an older generation is dropped unapplied, as the app drops it)
-          if (base_codec::json_get(frame, "value").is_some() || base_codec::json_get(frame, "delta").is_some()) && self.frame_stale(s, frame) {
+          // (one of another connection or an older generation, whatever it says (a value, a delta, an error, waiting), is
+          // dropped unapplied, as the app checks every frame of a subscription before it reads it)
+          if self.frame_stale(s, frame) {
             continue
           }
           match base_codec::json_get(frame, "value") {
@@ -1076,7 +1077,8 @@ fn Mcx::take_auth(self : Mcx, frame : base_codec::Json) -> Unit {
   }
 }
 
-/// Whether the app drops `frame` for `s` as stale (`client.pion` `msg_stale_fields_resolved`, its masks aside): once
+/// Whether the app drops `frame` for `s` as stale (`client.pion` `msg_stale_fields_resolved`, its masks aside), any frame
+/// of the subscription: once
 /// the host was told its connection, a frame of another, one under no generation or an older one than the host holds
 /// for its topic's scope (a vault's, for a vault's page).
 fn Mcx::frame_stale(self : Mcx, s : McSub, frame : base_codec::Json) -> Bool {

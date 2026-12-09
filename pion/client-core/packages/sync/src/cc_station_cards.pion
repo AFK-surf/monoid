@@ -653,14 +653,17 @@ fn ClientCore::evaluate_station_net_topic(self : ClientCore, id : Int64, topic :
   }
 }
 
-/// A workspace's Hub link as its row samples it (`station/hub-shown.ts`): `null` where no Hub carries the workspace (its
-/// `hubStatus` none). The figures of a Hub link up are not sampled here yet: that page waits for them.
+/// A workspace's Hub link as its row samples it (`station/hub-shown.ts`, `hub_sample`): its status and figures, `null`
+/// where no Hub carries the workspace; sampled at once as it is first shown, and as the `hub` row is after.
 fn ClientCore::evaluate_hub_net_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = topic_text(topic, "workspace")
-  if ws.length() == 0 || !self.hub_routes().contains(ws) {
+  if ws.length() == 0 {
     return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
-  None
+  if self.hub_connects.hub_values.get(ws).is_none() {
+    self.hub_sample(ws)
+  }
+  Some(protocol::CoreEvent::Value(id, self.hub_connects.hub_values.get(ws).unwrap_or(base_codec::Json::Null), None))
 }
 
 // ── previewLoad ──
