@@ -1216,13 +1216,13 @@ export function connectVisibility(connect: J): string | null {
 }
 
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
-/// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), why it could not be read
-/// (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
+/// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), the platforms it offers a
+/// connect on (`platforms`), why it could not be read (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
 const connectsPartOf = (v: Value | undefined): J => {
   if (v === undefined) return undefined;
   if ("err" in v) return { err: v.err.message };
   const o = v.ok as J;
-  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")) };
+  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")), platforms: present.connectPlatforms(o) };
 };
 
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
@@ -6334,6 +6334,10 @@ export class Views implements Owner {
     const slackApps: J[] = [];
     const hub = this.#core.hubConnectorsOf?.(scope);
     let noProfile = stations.length > 0;
+    // The platforms each station up offers a new connect on, by its address (where a new connect may go, the app's choice
+    // of a platform first): those whose overview is read alone, and of them only those offering other than Slack's and
+    // Feishu's (what the app takes a station not said to offer).
+    const stationPlatforms: Record<string, J> = {};
     for (const s of stations) {
       const part = this.#connectsPart(s.address);
       if (part === undefined || "err" in part || part.profiled) noProfile = false;
@@ -6347,6 +6351,7 @@ export class Views implements Owner {
         failing.push({ station: s.address, name: s.name, message: part.err });
         continue;
       }
+      if (Array.isArray(part.platforms) && !(part.platforms.length === 2 && part.platforms[0] === "slack" && part.platforms[1] === "feishu")) stationPlatforms[s.address] = part.platforms;
       for (const connect of part.connects as J[]) {
         const shown = this.#connectShown(connect, me, members_, mine);
         if (shown !== null) items.push({ station: s.address, stationName: s.name, connect: shown });
@@ -6362,7 +6367,7 @@ export class Views implements Owner {
       items.push({ station: o.station, stationName: o.stationName, offline: true, connect: directory.connectOfClaim(o.claim) });
     }
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
-    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
+    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, stationPlatforms, ...hubFlags } };
   }
 
   /// The connects of the scope's stations that are down as the stations up know them, the stations a connect may go

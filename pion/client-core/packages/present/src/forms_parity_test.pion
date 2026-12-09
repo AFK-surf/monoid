@@ -487,3 +487,197 @@ test "forms parity: qr2 says what the TypeScript core says" {
     ],
   )
 }
+
+test "forms parity: flow_preset_slack says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_slack",
+    "{\"name\":\"flow_preset_slack\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"slack\"},\"steps\":[{\"view\":1},{\"go\":\"app\"},{\"go\":\"back\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "b5435eefa44cf67b2c839a61d8e83482e1c4df5ce808b6a7d4df2e71a8185b5e",
+      "b5435eefa44cf67b2c839a61d8e83482e1c4df5ce808b6a7d4df2e71a8185b5e",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "9e145c2e9fca4d06ce17741a6dad28c310c478eee97d999b397358371dce732f",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "b5435eefa44cf67b2c839a61d8e83482e1c4df5ce808b6a7d4df2e71a8185b5e",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "b5435eefa44cf67b2c839a61d8e83482e1c4df5ce808b6a7d4df2e71a8185b5e",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_feishu says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_feishu",
+    "{\"name\":\"flow_preset_feishu\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"feishu\"},\"steps\":[{\"view\":1},{\"go\":\"feishuWay\"},{\"go\":\"back\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "816adf78f5982eafa6da46f082f8d3261a25269546748cb788c6b9933af5245f",
+      "816adf78f5982eafa6da46f082f8d3261a25269546748cb788c6b9933af5245f",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "dbabb11d5f3e955e5f26842357c4f89c969433d958a9affcd63c23745c9fad0b",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "816adf78f5982eafa6da46f082f8d3261a25269546748cb788c6b9933af5245f",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "816adf78f5982eafa6da46f082f8d3261a25269546748cb788c6b9933af5245f",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_weixin says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_weixin",
+    "{\"name\":\"flow_preset_weixin\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"weixin\"},\"steps\":[{\"view\":1},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "b416b453a1b4643539770752b647e53e0b1a33801ebc1ba3660f5b91454abd17",
+      "b416b453a1b4643539770752b647e53e0b1a33801ebc1ba3660f5b91454abd17",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "b416b453a1b4643539770752b647e53e0b1a33801ebc1ba3660f5b91454abd17",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_comma says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_comma",
+    "{\"name\":\"flow_preset_comma\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"view\":1},{\"go\":\"commaLine\"},{\"go\":\"back\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "01384eba6178511850be3702e3a95fa782513876b21e1e182505d635805f07aa",
+      "01384eba6178511850be3702e3a95fa782513876b21e1e182505d635805f07aa",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "9222982eebf47e92231f8036179cc03051e7aedf0d2036af563ebe64c0cd9c8d",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "01384eba6178511850be3702e3a95fa782513876b21e1e182505d635805f07aa",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "01384eba6178511850be3702e3a95fa782513876b21e1e182505d635805f07aa",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_group says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_group",
+    "{\"name\":\"flow_preset_group\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"group\"},\"steps\":[{\"view\":1},{\"go\":\"groupForm\"},{\"go\":\"back\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "c2ebdf139e7613727277f1ab0eff2a528121a39edfa8dd587533b97493dc122d",
+      "c2ebdf139e7613727277f1ab0eff2a528121a39edfa8dd587533b97493dc122d",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "5c6b4d8fd6884f1942493b488d6b114a81554421006c9a058a98b4922c133bc4",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "c2ebdf139e7613727277f1ab0eff2a528121a39edfa8dd587533b97493dc122d",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "c2ebdf139e7613727277f1ab0eff2a528121a39edfa8dd587533b97493dc122d",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_unoffered says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_unoffered",
+    "{\"name\":\"flow_preset_unoffered\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"view\":1},{\"go\":\"commaBind\"},{\"go\":\"feishuBind\"},{\"go\":\"back\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "648ece59266a6cbbb124f29ea20f3319245ad016d36d6dba5addcedcf3aa6917",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "1cecbbd846334f744566dd958942628edcfe6b03a89d45c28f90753824537e95",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_slack_only says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_slack_only",
+    "{\"name\":\"flow_preset_slack_only\",\"kind\":\"flow\",\"overview\":{\"slackTeams\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"weixin\"},\"steps\":[{\"view\":1},{\"go\":\"token\"},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "4afa2fd544a6e687e11f4ad8229312b4d8b3ca5b2b0310fee18af5748cf8d81d",
+      "4afa2fd544a6e687e11f4ad8229312b4d8b3ca5b2b0310fee18af5748cf8d81d",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "7c7a3db217438bf73e59b479f1b02029291f43db76f58616ca8869fe25bfe182",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "4afa2fd544a6e687e11f4ad8229312b4d8b3ca5b2b0310fee18af5748cf8d81d",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_ignored says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_ignored",
+    "{\"name\":\"flow_preset_ignored\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"nope\"},\"steps\":[{\"view\":1}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "bb303e4f0f90a01e3fb047249075aaa9282e1ee43158e5e19ce8a62ecffb9cae",
+      "bb303e4f0f90a01e3fb047249075aaa9282e1ee43158e5e19ce8a62ecffb9cae",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_resume says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_resume",
+    "{\"name\":\"flow_preset_resume\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"feishu\",\"resume\":\"A1\"},\"steps\":[{\"view\":1}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "9e8b60ab10a9cc7913d42b4070fa432706eb8ef299a6ae4ee7c6305c1c16e207",
+      "9e8b60ab10a9cc7913d42b4070fa432706eb8ef299a6ae4ee7c6305c1c16e207",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_rebind says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_rebind",
+    "{\"name\":\"flow_preset_rebind\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"weixin\":true,\"comma\":true,\"group\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"slackApps\":[],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\",\"rebindWeixin\":\"wc1\"},\"steps\":[{\"view\":1}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "316302badc765fea1c3a159386d7ce3fbc3a9b91110fdb18d29677e747196f49",
+      "316302badc765fea1c3a159386d7ce3fbc3a9b91110fdb18d29677e747196f49",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_unoffered_picked says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_unoffered_picked",
+    "{\"name\":\"flow_preset_unoffered_picked\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"view\":1},{\"edit\":{\"platform\":\"feishu\"}},{\"go\":\"feishuBind\"},{\"go\":\"back\"},{\"edit\":{\"platform\":\"slack\"}},{\"go\":\"team\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "2d79b3d0cdc3b8115eaaabb975d37623914cdcf697ae050bfa1a33ab475245b5",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "1cecbbd846334f744566dd958942628edcfe6b03a89d45c28f90753824537e95",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "5ba056fb1345551320b101e71fe283727950df586c1eda0993da75ecd665e928",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "f4de40542618626dc9e7e01080fb5cfb4bfb587b86ea4aa216b8f8ec6d0b2bc5",
+      "f80d3cae860302eed3559358aa900336ad501b72c2f5175a32fd9538757ae1fd",
+      "2143ace0299308ee97df6529be515712747b077a8a886a1c1fcb44887f63fa0d",
+    ],
+  )
+}
+
+test "forms parity: flow_preset_offered_picked says what the TypeScript core says" {
+  fp_check(
+    "flow_preset_offered_picked",
+    "{\"name\":\"flow_preset_offered_picked\",\"kind\":\"flow\",\"overview\":{\"feishuRegistrations\":[],\"comma\":true,\"slackTeams\":[{\"teamId\":\"T1\",\"name\":\"Acme\"}],\"profiles\":[{\"id\":\"p1\"}],\"connects\":[]},\"pick\":{\"value\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":null,\"profiles\":[\"p1\"]},\"valueOption\":{\"model\":\"claude-opus-5-5\"},\"options\":[]},\"input\":{\"platform\":\"comma\"},\"steps\":[{\"edit\":{\"platform\":\"comma\"}},{\"go\":\"back\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "9239fe93e420fb7955cca25fea6c2c99472b2b23aa9883a6b0ca158830930feb",
+      "9d7f3f3ac356d1bd1669508d50551d2522974a0e85808934fb393dd955fb4fad",
+      "9239fe93e420fb7955cca25fea6c2c99472b2b23aa9883a6b0ca158830930feb",
+    ],
+  )
+}

@@ -2,7 +2,7 @@
 // `client/core-ts/src/views/views.ts` `#connects`, `#connectShown`, `connectsPartOf` and `isMine`,
 // `client/core-ts/src/present.ts` `person` (`memberOf`, `isViewer`) and `client/core-ts/src/looks.ts` `waitNote`: each
 // station's connects made of its overview alone, all or the viewer's, the Slack apps no connect took yet, whether the
-// first step is a profile, and what the list still waits on; its times in words and shaped as `ConnectsView`.
+// first step is a profile, the platforms each station up offers a new connect on, and what the list still waits on; its times in words and shaped as `ConnectsView`.
 
 import "base_codec"
 import "i18n"
@@ -142,6 +142,9 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
   let failing : Array[(String, String, String)] = []
   let apps : Array[base_codec::Json] = []
   let mut no_profile = stations.length() > 0
+  // (the platforms each station up offers a new connect on, by its address: those whose overview is read alone, offering
+  // other than Slack's and Feishu's; of its kept part's `platforms`, else of the overview itself)
+  let platforms : Array[(String, base_codec::Json)] = []
   for s in stations {
     match s.overview {
       // (`profiled`: none known of one that is not an object)
@@ -167,6 +170,24 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
         None => waiting.push(s.name)
       }
       Some(o) => {
+        let offered = match cj_get(o, "platforms") {
+          Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)
+          _ => {
+            let ps : Array[base_codec::Json] = []
+            for p in connect_platforms(o) {
+              ps.push(base_codec::json_str(p))
+            }
+            base_codec::json_arr(ps)
+          }
+        }
+        // (Slack's and Feishu's alone not said: what the app takes a station not said to offer)
+        let plain = match offered {
+          base_codec::Json::Arr(xs) => xs.length() == 2 && cj_text_of(xs[0]) == Some("slack") && cj_text_of(xs[1]) == Some("feishu")
+          _ => false
+        }
+        if !plain {
+          base_codec::json_obj_set(platforms, s.station, offered)
+        }
         for connect in cj_arr(o, "connects") {
           match cv_connect_shown(connect, me_email, members, mine, c.lang) {
             Some(shown) => items.push(base_codec::json_obj([("station", base_codec::json_str(s.station)), ("stationName", base_codec::json_str(s.name)), ("connect", shown)]))
@@ -186,6 +207,7 @@ pub fn connects_view(stations : Array[ConnectsStation], me_email : Option[String
     ("wait", cv_wait_note(waiting, failing, items.length() == 0, c.lang)),
     ("slackApps", base_codec::json_arr(apps)),
     ("noProfile", base_codec::json_bool(no_profile)),
+    ("stationPlatforms", base_codec::json_obj(platforms)),
   ])
   match conform_ty(SchTy::Named("ConnectsView"), present_times(value, c)) {
     Some(v) => v
