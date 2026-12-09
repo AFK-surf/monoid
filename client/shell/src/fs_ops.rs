@@ -1073,6 +1073,9 @@ pub(crate) fn optional_bool(a: &Value, key: &str, default: bool) -> Result<bool,
 
 /// Fsync `path`'s parent directory so a preceding `rename()` entry survives power loss / hard reboot
 /// (required on Btrfs/XFS/ext4 where `fsync(file)` only persists the pre-rename dentry).
+/// Permission / unsupported-operation errors (e.g. write-only dirs, SMB/FUSE/virtual mounts) are
+/// ignored after `rename()` has already succeeded so we never fail a completed atomic publish or
+/// trigger a spurious rename retry; real storage errors (such as EIO/ENOSPC/EDQUOT) still propagate.
 #[cfg(unix)]
 pub(crate) fn sync_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -1080,10 +1083,31 @@ pub(crate) fn sync_parent_dir(path: &std::path::Path) -> std::io::Result<()> {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => std::path::Path::new("."),
     };
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir)?;
+    let is_ignorable = |e: &std::io::Error| {
+        // On Linux `ENOTSUP == EOPNOTSUPP`, whereas on macOS they are distinct errno values.
+        #[allow(unreachable_patterns)]
+        matches!(
+            e.raw_os_error(),
+            Some(
+                libc::EINVAL
+                    | libc::EROFS
+                    | libc::EBADF
+                    | libc::ENOTSUP
+                    | libc::EOPNOTSUPP
+                    | libc::ENOSYS
+                    | libc::EPERM
+                    | libc::EACCES
+            )
+        )
+    };
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY).open(dir) {
+        Ok(f) => f,
+        Err(e) if is_ignorable(&e) => return Ok(()),
+        Err(e) => return Err(e),
+    };
     match file.sync_all() {
         Ok(()) => Ok(()),
-        Err(e) if matches!(e.raw_os_error(), Some(libc::EINVAL | libc::EROFS | libc::EBADF)) => Ok(()),
+        Err(e) if is_ignorable(&e) => Ok(()),
         Err(e) => Err(e),
     }
 }

@@ -5133,4 +5133,19 @@ fn fs_write_and_rename_sync_dir_validation_and_durability() {
         .unwrap();
     assert!(!final_same.exists());
     assert_eq!(std::fs::read_to_string(&final_cross).unwrap(), "v2");
+
+    // On Unix, a write+exec-only parent directory (0o300, unreadable for O_RDONLY dir open -> EACCES)
+    // must still succeed after rename completes rather than failing the completed atomic write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let wo_dir = dir.path().join("write-only");
+        std::fs::create_dir_all(&wo_dir).unwrap();
+        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let wo_file = wo_dir.join("ok.txt");
+        let wo_res = inner.run_sync("fs.write", &json!({ "path": wo_file.to_string_lossy(), "text": "wo" }));
+        std::fs::set_permissions(&wo_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        wo_res.unwrap();
+        assert_eq!(std::fs::read_to_string(&wo_file).unwrap(), "wo");
+    }
 }

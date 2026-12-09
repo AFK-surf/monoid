@@ -2484,5 +2484,26 @@ test("committed head_state with missing referenced batch file rebuilds into a ne
     assert.ok(keys.includes("chat:added"), `${kind}: chat:added restored`);
     const entries = dumpTableRows(destDb, "entries");
     assert.ok(entries.some((e) => JSON.stringify(e).includes("committed-miss-after-crash")), `${kind}: post-crash message restored`);
+
+    // Subcase C: if the entire gen2 directory vanishes on disk AND clock steps backward, gen_of must
+    // still floor the new generation timestamp above genMade(gen2).
+    rmSync(join(rep, "own", HOME, gen2), { recursive: true, force: true });
+    let gen3: string;
+    if (kind === "pion") {
+      const exp3 = new ExportClient(bins.pion, made.db, rep, made.data);
+      exp3.now = NOW - 20_000;
+      await exp3.ask({ type: "places", places: PLACES });
+      const p4 = await exp3.ask({ type: "pass", told: nothingTold() });
+      gen3 = p4.heads[HOME].gen as string;
+      await exp3.close();
+    } else {
+      const exp3 = new Exporter({ db: made.db, replica: rep, dataDir: made.data, origin: ORIGIN, now: () => NOW - 20_000 });
+      exp3.setPlaces(PLACES);
+      const p4 = exp3.pass(nothingTold());
+      gen3 = p4.heads[HOME]!.gen;
+      exp3.close();
+    }
+    assert.notEqual(gen3, gen2, `${kind}: missing gen dir rotates to fresh generation`);
+    assert.ok(genMade(gen3) > genMade(gen2), `${kind}: missing gen dir (${gen3}) still sorts strictly newer than ${gen2} under clock rollback`);
   }
 });

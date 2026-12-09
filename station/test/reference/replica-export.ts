@@ -119,7 +119,18 @@ function syncParentDir(path: string): void {
     fsyncSync(dfd); // sync: in the export's own thread (worker.ts)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code;
-    if (code !== "EINVAL" && code !== "EROFS" && code !== "EBADF") throw e;
+    if (
+      code !== "EINVAL" &&
+      code !== "EROFS" &&
+      code !== "EBADF" &&
+      code !== "ENOTSUP" &&
+      code !== "EOPNOTSUPP" &&
+      code !== "ENOSYS" &&
+      code !== "EPERM" &&
+      code !== "EACCES"
+    ) {
+      throw e;
+    }
   } finally {
     if (dfd !== null) closeSync(dfd); // sync: in the export's own thread (worker.ts)
   }
@@ -521,7 +532,10 @@ export class Exporter {
   #genOf(ws: string): string {
     const known = this.#meta(`gen:${ws}`);
     if (known !== null && existsSync(genDir(this.#root(), ws, known))) return known; // sync: in the export's own thread (worker.ts)
-    const gen = genName(Math.max(this.#o.now(), Number(this.#meta("after") ?? 0) + 1), randomBytes(4).toString("hex"));
+    const after = Number(this.#meta("after") ?? 0);
+    const knownMade = known !== null ? genMade(known) : 0;
+    const floor = Math.max(Number.isFinite(after) ? after : 0, Number.isFinite(knownMade) ? knownMade : 0);
+    const gen = genName(Math.max(this.#o.now(), floor + 1), randomBytes(4).toString("hex"));
     this.#setMeta(`gen:${ws}`, gen);
     this.#state.prepare("DELETE FROM meta WHERE k = ?").run(`head_state:${ws}`);
     // (what was written of this workspace before belongs to another generation)

@@ -928,17 +928,26 @@ fn Exporter::gen_of(self : Exporter, ws : String) -> Result[String, String] {
     }
     None => ()
   }
-  let after = match self.meta("after") {
+  let mut floor = match self.meta("after") {
     Ok(Some(a)) => parse_double_or(a, 0.0)
     Ok(None) => 0.0
     Err(e) => return Err(e)
+  }
+  match known {
+    Some(g) => {
+      let gm = gen_made(g)
+      if gm > floor {
+        floor = gm
+      }
+    }
+    None => ()
   }
   let now = (self.now)()
   let rand = match self.files.random(4) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
-  let ts = if now > after + 1.0 { now } else { after + 1.0 }
+  let ts = if now > floor + 1.0 { now } else { floor + 1.0 }
   let gen = gen_name(ts, rand)
   match self.set_meta("gen:" + ws, gen) {
     Ok(()) => ()
