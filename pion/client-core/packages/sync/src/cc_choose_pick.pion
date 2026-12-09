@@ -233,7 +233,7 @@ fn choose_invalid(message : String) -> protocol::CoreError {
 /// `#withWorkspace`: a station's own options, said where their accounts are, then the models the workspace's other
 /// stations could lend it (of `runtime` alone where it cannot change).
 fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : Array[base_codec::Json], runtime : Option[String]) -> Array[base_codec::Json] {
-  let stations = self.choose_stations_for_models(choose_scope_of(station))
+  let stations = self.choose_station_metas(choose_scope_of(station))
   let overview = self.choose_model_overview_or_null(station)
   let out = present::sourced_options(own, overview, stations, self.lang)
   let more = present::borrowable_options(
@@ -246,6 +246,7 @@ fn ClientCore::choose_with_workspace(self : ClientCore, station : String, own : 
     make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
       self.choose_lent_models(st, ov, p, fr)
     }),
+    overview_of=Some(fn(st : String) -> base_codec::Json { self.choose_borrow_overview_for(station, overview, st) }),
   )
   for i in 0..<more.length() {
     out.push(more[i])
@@ -446,13 +447,23 @@ fn ClientCore::choose_liked_first(
   }
   let others = match stations {
     Some(xs) => xs
-    None => self.choose_stations_for_models(scope_ws)
+    None => self.choose_station_metas(scope_ws)
   }
   for i in 0..<others.length() {
-    overviews.push(others[i].overview)
+    let st = others[i].station
+    if station == Some(st) {
+      continue
+    }
+    if !present::cj_none(others[i].overview) {
+      overviews.push(others[i].overview)
+    } else if self.overview_readable_cached(st) != Some(false) {
+      overviews.push(self.overview_profiled_or_null(st))
+    }
   }
   for i in 0..<overviews.length() {
-    let ps = present::cj_arr(overviews[i], "profiles")
+    let raw_ps = present::cj_arr(overviews[i], "profiles")
+    // Own station (i == 0) uses raw overview profile order; other stations match `present_overview` sort order (`choose.ts` `#likedFirst`).
+    let ps = if i == 0 { raw_ps } else { present::sort_raw_overview_profiles(raw_ps) }
     for j in 0..<ps.length() {
       let named = match present::cj_get(ps[j], "named") {
         Some(base_codec::Json::Arr(xs)) => xs
@@ -527,7 +538,7 @@ fn ClientCore::choose_usual(
   history : Array[base_codec::Json],
   history_newest : Option[Map[String, base_codec::Json]] = None,
 ) -> Option[base_codec::Json] {
-  match self.choose_record("ws:" + scope_ws + ":usual:" + m) {
+  match self.choose_usual_record(scope_ws, m) {
     Some(k) => if present::cj_is_obj(k) { return Some(k) }
     None => ()
   }

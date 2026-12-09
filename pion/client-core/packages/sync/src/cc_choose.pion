@@ -55,6 +55,10 @@ struct ChooseState {
   models_made : Map[String, ChooseModelsMade]
   /// Borrowable profile models cached by `<station>\u{1}<profile_id>\u{1}<fresh_sig>` (`models.ts` `lentMade`).
   lent_made : Map[String, ChooseLentMade]
+  /// Per-workspace `choice:usual:<model>` cache guarded by `(db.id, table_generation("workspace_pref"))`.
+  mut usual_cache_db_id : Int
+  mut usual_cache_gen : Int64
+  usual_cache : Map[String, Option[base_codec::Json]]
   /// How many times a station's models were made (`choose_models_of` / `choose_lent_models` cache misses).
   mut models_runs : Int
   mut touched : Bool
@@ -112,6 +116,9 @@ fn ChooseState::new() -> ChooseState {
     checked: Map::new(),
     models_made: Map::new(),
     lent_made: Map::new(),
+    usual_cache_db_id: -1,
+    usual_cache_gen: -1L,
+    usual_cache: Map::new(),
     models_runs: 0,
     touched: false,
     record_reads: None,
@@ -147,6 +154,9 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.checked.clear()
   self.models_made.clear()
   self.lent_made.clear()
+  self.usual_cache.clear()
+  self.usual_cache_db_id = -1
+  self.usual_cache_gen = -1L
   self.touched = true
 }
 
@@ -195,6 +205,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
   maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   maps_drop(choose_keys_where(self.lent_made, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.lent_made.remove(k) })
+  maps_drop(choose_keys_where(self.usual_cache, fn(k : String) -> Bool { present::mn_split(k, 1)[0] == ws }), fn(k : String) -> Unit { self.usual_cache.remove(k) })
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
@@ -452,6 +463,44 @@ fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_cod
         _ => None
       }
     }
+  }
+}
+
+/// Cached read of `ws:<scope>:usual:<m>` (`workspace_pref`), guarded by `(db.id, table_generation("workspace_pref"))`
+/// so reopening `pick` or editing drafts does not repeat 25+ point SQL queries. Never caches `SqlResult::Err`.
+fn ClientCore::choose_usual_record(self : ClientCore, scope_ws : String, m : String) -> Option[base_codec::Json] {
+  let key = "ws:" + scope_ws + ":usual:" + m
+  self.observe_choice_record(key)
+  if scope_ws.length() == 0 || !self.can_read_workspace(scope_ws) {
+    return None
+  }
+  let gen = self.db.table_generation("workspace_pref")
+  if self.choose.usual_cache_db_id != self.db.id || self.choose.usual_cache_gen != gen {
+    self.choose.usual_cache.clear()
+    self.choose.usual_cache_db_id = self.db.id
+    self.choose.usual_cache_gen = gen
+  }
+  let cache_key = scope_ws + "\u{1}" + m
+  match self.choose.usual_cache.get(cache_key) {
+    Some(cached) => return cached
+    None => ()
+  }
+  match store::get_workspace_pref(self.db, scope_ws, "choice:usual:" + m) {
+    sql::SqlResult::Ok(opt) => {
+      let parsed : Option[base_codec::Json] = match opt {
+        Some(raw) => match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+        None => None
+      }
+      if self.choose.usual_cache.length() >= 512 {
+        self.choose.usual_cache.clear()
+      }
+      self.choose.usual_cache.set(cache_key, parsed)
+      parsed
+    }
+    sql::SqlResult::Err(_) => None
   }
 }
 
@@ -1262,9 +1311,8 @@ fn ClientCore::station_safe_mode_block(
   base_codec::json_obj(fields)
 }
 
-/// `#stationsForModels`: the scope's stations as a model's choice reads them (`models.ts` `StationOf`), of the
-/// workspace's list, its links and their overviews alone.
-fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) -> Array[present::ChooseStation] {
+/// Lightweight station metadata for `scope_ws` without reading any station overviews (`choose.ts` `#stationMetas`).
+fn ClientCore::choose_station_metas(self : ClientCore, scope_ws : String) -> Array[present::ChooseStation] {
   let safe_guard = self.choose_guard(scope_ws)
   let listed = self.choose_ws_stations(scope_ws)
   let out : Array[present::ChooseStation] = []
@@ -1275,14 +1323,6 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
       None => continue
     }
     let station = choose_address(scope_ws, id)
-    let overview = if self.overview_readable(station) == Some(false) {
-      base_codec::Json::Null
-    } else {
-      match self.overview_profiled(station) {
-        Some(prof) => project_borrow_overview(prof)
-        None => base_codec::Json::Null
-      }
-    }
     out.push(present::ChooseStation::{
       station,
       id,
@@ -1290,12 +1330,27 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
       online: self.choose_link_up(station),
       joined: present::cj_true(s, "joined"),
       unprotected: match safe_guard { Some((named, _, _)) => !present::ch_has(named, id); None => false },
-      overview,
+      overview: base_codec::Json::Null,
       emoji: present::cj_text(s, "emoji"),
       icon: present::cj_text(s, "icon"),
     })
   }
   out
+}
+
+/// Borrow-overview resolver for `here` and remote stations: reuses `here_overview` for `here` and reads cached
+/// borrow projections for other stations on demand.
+fn ClientCore::choose_borrow_overview_for(
+  self : ClientCore,
+  here : String,
+  here_overview : base_codec::Json,
+  station : String,
+) -> base_codec::Json {
+  if station == here {
+    if self.overview_readable_cached(here) == Some(false) { base_codec::Json::Null } else { here_overview }
+  } else {
+    self.choose_borrow_overview(station)
+  }
 }
 
 /// The models station `addr` runs of overview `raw` (`stationModels`), as the chats of `ws` run on it where `joined`

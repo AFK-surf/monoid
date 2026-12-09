@@ -1102,8 +1102,16 @@ fn profile_lent_map(p : base_codec::Json, own_here : Map[String, Bool]) -> Bool 
   }
 }
 
-/// `hasBorrowable`: whether `borrowable_options` would return at least one model without building any lent options.
-pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String]) -> Bool {
+/// `hasBorrowable` (lazy): stops on the first borrowable model, resolving station overviews via `overview_of` only for
+/// online, non-joined, protection-matched remote stations (and reusing `self_overview` for `here`).
+pub fn has_borrowable_options_lazy(
+  stations : Array[ChooseStation],
+  here : String,
+  self_overview : base_codec::Json,
+  have : Array[base_codec::Json],
+  runtime : Option[String],
+  overview_of : (String) -> base_codec::Json,
+) -> Bool {
   let mut self_st : Option[ChooseStation] = None
   for i in 0..<stations.length() {
     if stations[i].station == here && self_st.is_none() {
@@ -1118,14 +1126,18 @@ pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, ha
   for i in 0..<have.length() {
     taken.set(model_key(match cj_string(have[i], "model") { Some(m) => m; None => "" }), true)
   }
-  let own_here = copies_here_map(me.overview)
+  let own_here = copies_here_map(self_overview)
   let seen_raw : Map[String, Bool] = Map::new()
   for i in 0..<stations.length() {
     let s = stations[i]
-    if s.station == here || !s.online || s.joined || s.unprotected != me.unprotected || !cj_true(s.overview, "sharing") {
+    if s.station == here || !s.online || s.joined || s.unprotected != me.unprotected {
       continue
     }
-    let profiles = enabled_profiles_of(s.overview)
+    let ov = overview_of(s.station)
+    if !cj_true(ov, "sharing") {
+      continue
+    }
+    let profiles = enabled_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1159,6 +1171,29 @@ pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, ha
   false
 }
 
+/// `hasBorrowable`: whether `borrowable_options` would return at least one model without building any lent options.
+pub fn has_borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String]) -> Bool {
+  let by_st : Map[String, base_codec::Json] = Map::new()
+  let mut self_ov = base_codec::Json::Null
+  let mut has_self = false
+  for i in 0..<stations.length() {
+    let s = stations[i]
+    if !by_st.contains(s.station) {
+      by_st.set(s.station, s.overview)
+    }
+    if s.station == here && !has_self {
+      self_ov = s.overview
+      has_self = true
+    }
+  }
+  has_borrowable_options_lazy(stations, here, self_ov, have, runtime, fn(st : String) -> base_codec::Json {
+    match by_st.get(st) {
+      Some(ov) => ov
+      None => base_codec::Json::Null
+    }
+  })
+}
+
 /// `borrowable`: the models the workspace's other stations up now offer that `here` does not, each with the profile
 /// it would borrow.
 pub fn borrowable_options(
@@ -1169,6 +1204,7 @@ pub fn borrowable_options(
   now : Int64,
   lang : String,
   make_lent : Option[(String, base_codec::Json, base_codec::Json, Array[String]) -> Array[base_codec::Json]] = None,
+  overview_of : Option[(String) -> base_codec::Json] = None,
 ) -> Array[base_codec::Json] {
   let mut self_st : Option[ChooseStation] = None
   for i in 0..<stations.length() {
@@ -1184,14 +1220,25 @@ pub fn borrowable_options(
   for i in 0..<have.length() {
     taken.set(model_key(match cj_string(have[i], "model") { Some(m) => m; None => "" }), true)
   }
-  let own_here = copies_here_map(me.overview)
+  let self_ov = match overview_of {
+    Some(f) => f(here)
+    None => me.overview
+  }
+  let own_here = copies_here_map(self_ov)
   let out : Array[base_codec::Json] = []
   for i in 0..<stations.length() {
     let s = stations[i]
-    if s.station == here || !s.online || s.joined || s.unprotected != me.unprotected || !cj_true(s.overview, "sharing") {
+    if s.station == here || !s.online || s.joined || s.unprotected != me.unprotected {
       continue
     }
-    let profiles = enabled_profiles_of(s.overview)
+    let ov = match overview_of {
+      Some(f) => f(s.station)
+      None => s.overview
+    }
+    if !cj_true(ov, "sharing") {
+      continue
+    }
+    let profiles = enabled_profiles_of(ov)
     for j in 0..<profiles.length() {
       let p = profiles[j]
       if !profile_lent_map(p, own_here) {
@@ -1224,8 +1271,8 @@ pub fn borrowable_options(
         _ => profile_plan_text(p, lang)
       }
       let lone = match make_lent {
-        Some(f) => f(s.station, s.overview, p, fresh)
-        None => station_models(cj_with(s.overview, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])), now, lang, include_accounts=false)
+        Some(f) => f(s.station, ov, p, fresh)
+        None => station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fresh))])), now, lang, include_accounts=false)
       }
       for k in 0..<lone.length() {
         let o = lone[k]

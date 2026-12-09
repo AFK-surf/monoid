@@ -2941,10 +2941,16 @@ export class Views implements Owner {
         return { ok: (one.ok as J[])[0] ?? null };
       }
       case "stationPart": {
-        // As its page's overview has it: the same object, made once for both.
-        const stations = this.#stationsOr(view.scope as string);
-        if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        if (!stations.some((s) => s.address === view.station)) return { ok: null };
+        // As its page's overview has it: the same object, made once for both. Check workspace membership directly
+        // without calling `#stationsOr` (which subscribes to every station's `link` topic and builds O(N) StationInfo).
+        const scope = view.scope as string;
+        const ws = this.value({ topic: "workspace", workspace: scope });
+        if (ws === undefined || !("ok" in ws)) return ws;
+        const hasStation = arr(get(ws.ok, "stations")).some((s) => {
+          const id = str(get(s, "id"));
+          return id !== null && `${scope}/${id}` === view.station;
+        });
+        if (!hasStation) return { ok: null };
         // (the automatic decisions and archiving of what is kept of them beside the overview, and profiles / machine
         // logins of its profiled slice, made as the whole makes them: never the whole)
         const parts = this.#stationShownOf(view.station as string);
@@ -7509,6 +7515,12 @@ export class Views implements Owner {
         failed: chat.failed !== null ? (codeWords(chat.failedCode) ?? chat.failed) : null,
       },
     };
+  }
+
+  /// Whether `station`'s overview is read and unreadable by this core (`#stationShownOf(station).unreadable`),
+  /// using persisted `KEPT.overviewFit` without starting a `stationPart` topic or decorating profiles.
+  overviewUnreadable(station: string): boolean {
+    return this.#stationShownOf(station).unreadable.get();
   }
 
   /// An agent of a chat: its session, the connect that started it, its profile, turns and threads, the models it can
