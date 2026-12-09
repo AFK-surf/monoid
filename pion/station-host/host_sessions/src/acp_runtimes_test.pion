@@ -584,3 +584,181 @@ test "agy_catalog_retry_ms parses STILLFAIL_TEST_AGY_RETRY_MS and preserves 3-re
   debug_assert(attempts.length() == 4, "all 4 attempts run: " + attempts.length().to_string())
   debug_assert(waits == [1, 2, 3], "override waits applied in order")
 }
+
+test "warm_session_run always reports Request::Ended when stop trips before first or queued turn starts" {
+  let data = scratch("warm-session-unstarted")
+  let make_turn = fn(key : String, turn : String, warm_only : Bool, sessions : host_runtime::Mailbox[Request]) -> WarmTurn {
+    let inbox_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
+    let inbox = match inbox_r { Ok(m) => m; Err(e) => panic(e) }
+    let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(2)
+    let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+    let input = RunnerInput::{
+      compact: false,
+      data: data,
+      profile_home: data,
+      mcp_url: "http://127.0.0.1:0/mcp",
+      credential: "tok",
+      model: "",
+      effort: "",
+      instructions: "",
+      skills_dir: None,
+      resume: "",
+      key: key,
+      turn: turn,
+      inbox: inbox,
+      sessions: sessions,
+      events: events,
+      stop: host_runtime::CancelToken::new(),
+    }
+    WarmTurn::{ input: input, prompt: if warm_only { "" } else { "hi" }, warm_only: warm_only }
+  }
+  let drain_ended = fn(sessions : host_runtime::Mailbox[Request]) -> Array[(String, Option[String])] {
+    let out : Array[(String, Option[String])] = []
+    while true {
+      match sessions.receive() {
+        Some(Request::Ended(_, turn, err, _)) => out.push((turn, err))
+        Some(_) => ()
+        None => break
+      }
+    }
+    out
+  }
+
+  // 1. `stop` already cancelled before `warm_session_run` enters loop on a real turn (`!warm_only`):
+  //    must report Request::Ended("agent stopped"), never invoke `agent.turn`, and close link (`left=false`).
+  let s1_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let s1 = match s1_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop1 = host_runtime::CancelToken::new()
+  let leave1 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop1)
+  let t1 = make_turn("chat:w1", "turn-1", false, s1)
+  let mut ran1 = 0
+  let mut closed1 = 0
+  let mut left1 = 0
+  let agent1 = WarmAgent::{
+    turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran1 = ran1 + 1; Ok(()) },
+    leavable: fn() -> Bool { true },
+    close: fn(l : Bool) -> String { if l { "snap" } else { "" } },
+    outlived: None,
+    sign_in_expired: None,
+    credential_lease: None,
+  }
+  let (res1, ex1) = warm_session_run(
+    stop1, leave1, t1, agent1, Channel::new(1),
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn(_ : host_runtime::Mailbox[String]) -> Unit {},
+    fn() -> Unit { left1 = left1 + 1 },
+    fn() -> Bool { closed1 = closed1 + 1; true },
+  )
+  debug_assert(res1 is Done(Ok(())) && ex1 && ran1 == 0 && closed1 == 1 && left1 == 0, "stop before first closes link without running turn")
+  debug_assert(drain_ended(s1) == [("turn-1", Some("agent stopped"))], "stop before first reports Ended(agent stopped)")
+
+  // 2. `leave` + `stop` cancelled before first real turn starts: reports "station stopped" and does NOT leave unstarted runner.
+  let s2_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let s2 = match s2_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop2 = host_runtime::CancelToken::new()
+  let leave2 = host_runtime::CancelToken::new()
+  host_runtime::cancel(leave2)
+  host_runtime::cancel(stop2)
+  let t2 = make_turn("chat:w2", "turn-2", false, s2)
+  let mut closed2 = 0
+  let mut left2 = 0
+  let (res2, ex2) = warm_session_run(
+    stop2, leave2, t2, agent1, Channel::new(1),
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn(_ : host_runtime::Mailbox[String]) -> Unit {},
+    fn() -> Unit { left2 = left2 + 1 },
+    fn() -> Bool { closed2 = closed2 + 1; true },
+  )
+  debug_assert(res2 is Done(Ok(())) && ex2 && closed2 == 1 && left2 == 0, "leave+stop before first closes unstarted runner")
+  debug_assert(drain_ended(s2) == [("turn-2", Some("station stopped"))], "leave+stop before first reports Ended(station stopped)")
+
+  // 3. Turn A succeeds, then `recv_next` pops Turn B just as `stop` trips before Turn B begins:
+  //    Turn A reports Ended(None) and Turn B reports Ended("agent stopped") with Turn B's own ID.
+  let s3_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let s3 = match s3_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop3 = host_runtime::CancelToken::new()
+  let leave3 = host_runtime::CancelToken::new()
+  let t3a = make_turn("chat:w3", "turn-3a", false, s3)
+  let t3b = make_turn("chat:w3", "turn-3b", false, s3)
+  let mut ran3 = 0
+  let mut closed3 = 0
+  let mut left3 = 0
+  let agent3 = WarmAgent::{
+    turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran3 = ran3 + 1; Ok(()) },
+    leavable: fn() -> Bool { true },
+    close: fn(l : Bool) -> String { if l { "snap-3" } else { "" } },
+    outlived: None,
+    sign_in_expired: None,
+    credential_lease: None,
+  }
+  let (res3, ex3) = warm_session_run(
+    stop3, leave3, t3a, agent3, Channel::new(1),
+    fn() -> Bool { true },
+    fn() -> Option[WarmTurn] {
+      host_runtime::cancel(stop3)
+      Some(t3b)
+    },
+    fn(_ : host_runtime::Mailbox[String]) -> Unit {},
+    fn() -> Unit { left3 = left3 + 1 },
+    fn() -> Bool { closed3 = closed3 + 1; true },
+  )
+  debug_assert(res3 is Done(Ok(())) && ex3 && ran3 == 1 && closed3 == 1 && left3 == 0, "stop after recv_next runs only turn-3a and closes link")
+  debug_assert(drain_ended(s3) == [("turn-3a", None), ("turn-3b", Some("agent stopped"))], "stop after recv_next reports Ended for turn-3b")
+
+  // 4. Turn A succeeds, then `recv_next` pops Turn B just as `leave` + `stop` trips on a leavable warm runner:
+  //    Turn B reports Ended("station stopped") so the successor re-delivers it, while the already-warm process is left cleanly.
+  let s4_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let s4 = match s4_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop4 = host_runtime::CancelToken::new()
+  let leave4 = host_runtime::CancelToken::new()
+  let told4 : Channel[String] = Channel::new(1)
+  let t4a = make_turn("chat:w4", "turn-4a", false, s4)
+  let t4b = make_turn("chat:w4", "turn-4b", false, s4)
+  let mut ran4 = 0
+  let mut closed4 = 0
+  let mut left4 = 0
+  let agent4 = WarmAgent::{
+    turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { ran4 = ran4 + 1; Ok(()) },
+    leavable: fn() -> Bool { true },
+    close: fn(l : Bool) -> String { if l { "snap-4" } else { "" } },
+    outlived: None,
+    sign_in_expired: None,
+    credential_lease: None,
+  }
+  let (res4, ex4) = warm_session_run(
+    stop4, leave4, t4a, agent4, told4,
+    fn() -> Bool { true },
+    fn() -> Option[WarmTurn] {
+      host_runtime::cancel(leave4)
+      host_runtime::cancel(stop4)
+      Some(t4b)
+    },
+    fn(_ : host_runtime::Mailbox[String]) -> Unit {},
+    fn() -> Unit { left4 = left4 + 1 },
+    fn() -> Bool { closed4 = closed4 + 1; true },
+  )
+  debug_assert(res4 is Done(Ok(())) && !ex4 && ran4 == 1 && closed4 == 0 && left4 == 1, "leave+stop after warm turn leaves process")
+  debug_assert(told4.try_recv() == Ok(Some("snap-4")), "leave+stop after warm turn sends snapshot")
+  debug_assert(drain_ended(s4) == [("turn-4a", None), ("turn-4b", Some("station stopped"))], "leave+stop after recv_next reports station stopped for turn-4b")
+
+  // 5. `warm_only: true` with `stop` already cancelled: releases inbox and emits 0 spurious Request::Ended.
+  let s5_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let s5 = match s5_r { Ok(m) => m; Err(e) => panic(e) }
+  let stop5 = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop5)
+  let t5 = make_turn("chat:w5", "", true, s5)
+  let mut released5 = 0
+  let (res5, ex5) = warm_session_run(
+    stop5, host_runtime::CancelToken::new(), t5, agent1, Channel::new(1),
+    fn() -> Bool { false },
+    fn() -> Option[WarmTurn] { None },
+    fn(_ : host_runtime::Mailbox[String]) -> Unit { released5 = released5 + 1 },
+    fn() -> Unit {},
+    fn() -> Bool { true },
+  )
+  debug_assert(res5 is Done(Ok(())) && ex5 && released5 == 1, "warm_only cancelled before loop releases inbox")
+  debug_assert(drain_ended(s5).length() == 0, "warm_only emits no Request::Ended")
+}

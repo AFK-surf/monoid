@@ -80,7 +80,7 @@ test("a member stops a session's turn under way, ends its idle process and archi
     const thread = made.json.thread.id as number;
     const sent = await ask("POST", `/threads/${thread}/messages`, { text: "work on it" });
     assert.equal(sent.status, 200, sent.text);
-    await given("the turn under way", () => one<{ running: number }>("SELECT running FROM sessions WHERE key = ?", key)?.running === 1 && one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL", key)?.n === 1, station.err);
+    await given("the turn under way", () => one<{ running: number }>("SELECT running FROM sessions WHERE key = ?", key)?.running === 1 && one<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE session_key = ? AND ended_at IS NULL", key)?.n === 1 && existsSync(join(out, "working")), station.err);
     // (another message meanwhile waits for the turn: a stop lets it go too)
     assert.equal((await ask("POST", `/threads/${thread}/messages`, { text: "and this" })).status, 200);
 

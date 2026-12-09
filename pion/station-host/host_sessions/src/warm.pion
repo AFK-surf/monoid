@@ -255,28 +255,42 @@ fn warm_spawn_params(binary : String, runners : String, id : String, spec : stat
   (argv, options)
 }
 
-fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
-  let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
-  let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err(err)), exited) } }
-  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), exited) }
-  let mut current = first
+fn warm_session_run(
+  stop : host_runtime::CancelToken,
+  leave : host_runtime::CancelToken,
+  first : WarmTurn,
+  agent : WarmAgent,
+  told : Channel[String],
+  wait_next : () -> Bool,
+  recv_next : () -> Option[WarmTurn],
+  release_inbox : (host_runtime::Mailbox[String]) -> Unit,
+  leave_link : () -> Unit,
+  close_link : () -> Bool,
+  retry_open~ : Bool = false,
+) -> (WarmSessionResult, Bool) {
+  let mut unstarted : Option[WarmTurn] = Some(first)
   let mut first_turn = true
   while !host_runtime::cancelled(stop) {
-    let t = current
+    let t = match unstarted {
+      Some(req) => {
+        unstarted = None
+        req
+      }
+      None => break
+    }
     if t.warm_only {
       // (no turn's: nothing steers it, and its mailbox's wake is let go here, as no turn's end lets it go)
       t.input.inbox.stop()
-      t.input.inbox.release(w)
-      if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
-      match box.receive() { Some(req) => { current = req; continue }; None => break }
+      release_inbox(t.input.inbox)
+      if !wait_next() || host_runtime::cancelled(stop) { break }
+      match recv_next() { Some(req) => { unstarted = Some(req); continue }; None => break }
     }
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
     let result = (agent.turn)(t, fail_kind)
     match result {
       Err(e) if retry_open && first_turn && agy_retryable_open_error(e) && !(agent.leavable)() && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) => {
-        wait.close(w)
         let _ = (agent.close)(false)
-        let exited = link.close(w)
+        let exited = close_link()
         return (WarmSessionResult::RetryOpen(e, t), exited)
       }
       _ => ()
@@ -293,15 +307,51 @@ fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken
     }
     let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error,kind))
     if !posted || error.is_some() { break }
-    if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
-    match box.receive() { Some(req) => current=req; None => break }
+    if !wait_next() || host_runtime::cancelled(stop) { break }
+    match recv_next() { Some(req) => unstarted = Some(req); None => break }
   }
-  wait.close(w)
-  let left = host_runtime::cancelled(leave) && (agent.leavable)()
+  // If `stop` tripped before `first` (or a turn just popped from `box`) began, always report `Request::Ended` so the
+  // session never stays stuck at `running=1` with an open turn row.
+  let mut had_unstarted_turn = false
+  match unstarted {
+    Some(t) => {
+      t.input.inbox.stop()
+      if t.warm_only {
+        release_inbox(t.input.inbox)
+      } else {
+        had_unstarted_turn = true
+        let why = if host_runtime::cancelled(leave) { "station stopped" } else { "agent stopped" }
+        let _ = t.input.report(Request::Ended(t.input.key, t.input.turn, Some(why), TurnFailKind::Other))
+      }
+    }
+    None => ()
+  }
+  let left = host_runtime::cancelled(leave) && (agent.leavable)() && !(had_unstarted_turn && first_turn)
   let said = (agent.close)(left)
   if left { let _ = told.send(said) }
-  let exited = if left { link.leave(w); false } else { link.close(w) }
+  let exited = if left { leave_link(); false } else { close_link() }
   (WarmSessionResult::Done(Ok(())), exited)
+}
+
+fn warm_session(w : World, link : RunnerSocket, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[WarmTurn], first : WarmTurn, agent : WarmAgent, told : Channel[String], retry_open~ : Bool = false) -> (WarmSessionResult, Bool) {
+  let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let wait = match reactor { Ok(r) => r; Err(err) => { let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err(err)), exited) } }
+  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); let _ = (agent.close)(false); let exited = link.close(w); return (WarmSessionResult::Done(Err("cannot register warm runner")), exited) }
+  let res = warm_session_run(
+    stop,
+    leave,
+    first,
+    agent,
+    told,
+    fn() -> Bool { wait.wait(w, -1).is_ok() },
+    fn() -> Option[WarmTurn] { box.receive() },
+    fn(inbox : host_runtime::Mailbox[String]) -> Unit { inbox.release(w) },
+    fn() -> Unit { link.leave(w) },
+    fn() -> Bool { link.close(w) },
+    retry_open=retry_open,
+  )
+  wait.close(w)
+  res
 }
 
 // Runner `id` of `key`'s session left running, kept until `due` unless its session goes on first (`trim_left_runners`),
@@ -748,14 +798,35 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
       Some(ch) => match ch.recv() { Some(true) => true; _ => false }
       None => true
     }
-    if !prev_ok {
+    if !prev_ok || host_runtime::cancelled(stop) {
+      let early_exited = match move adopted {
+        Adopted(link) => link.close(w)
+        SpawnFresh => prev_ok
+      }
       host_runtime::cancel(stop)
       box.stop()
-      let _ = first.input.report(Request::Ended(key,first.input.turn,Some("previous runner did not exit"),TurnFailKind::Other))
-      match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other)) }; None => () }
+      first.input.inbox.stop()
+      if first.warm_only {
+        first.input.inbox.release(w)
+      } else {
+        let why = if !prev_ok { "previous runner did not exit" } else if host_runtime::cancelled(leave) { "station stopped" } else { "agent stopped" }
+        let _ = first.input.report(Request::Ended(key,first.input.turn,Some(why),TurnFailKind::Other))
+      }
+      match box.receive() {
+        Some(left) => {
+          left.input.inbox.stop()
+          if left.warm_only {
+            left.input.inbox.release(w)
+          } else {
+            let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"),TurnFailKind::Other))
+          }
+        }
+        None => ()
+      }
       box.release(w)
-      let _ = joined.send(false)
-      let _ = first.input.report(Request::WarmClosed(key,stamp,true))
+      let retry_left = !early_exited && !host_runtime::cancelled(leave)
+      let _ = joined.send(early_exited)
+      let _ = first.input.report(Request::WarmClosed(key,stamp,retry_left))
       return
     }
     // (whether the opening ended on its login's refusal, said as Node says its words: `agy_open_fail_kind`)
