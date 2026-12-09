@@ -107,17 +107,21 @@ pub fn read_error_message(e : ReadError) -> String {
 // ── Process-lifetime state (`ReaderState`) vs per-outer-request signals (`ReadSignals`) ──
 
 pub struct PlaceCache {
-  pub mut listed : Map[String, (Double, String, Array[String])]
+  pub mut listed : Map[String, (Double, String, Array[String], Bool)]
+  pub mut listed_degraded : Map[String, Double]
   pub mut tree_listed : Map[String, (String, Array[String])]
-  pub mut git_refs : Map[String, (Double, String, Option[(String, Double)])]
-  pub mut session_repos : Map[String, (Double, String, Array[String])]
+  pub mut tree_degraded : Map[String, (String, Double)]
+  pub mut git_refs : Map[String, (Double, String, Option[(String, Double)], Bool)]
+  pub mut session_repos : Map[String, (Double, Double, String, Array[String], Array[String])]
   pub mut mounted : Option[(Double, Array[String])]
 }
 
 pub fn PlaceCache::new() -> PlaceCache {
   PlaceCache::{
     listed: Map::new(),
+    listed_degraded: Map::new(),
     tree_listed: Map::new(),
+    tree_degraded: Map::new(),
     git_refs: Map::new(),
     session_repos: Map::new(),
     mounted: None,
