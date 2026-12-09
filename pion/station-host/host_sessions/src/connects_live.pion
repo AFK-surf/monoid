@@ -638,6 +638,20 @@ fn run_connect_api_job(w : World, job : ConnectApiJob) -> Unit {
   let _ = job.done.send(reply(200, rpc.to_json()))
 }
 
+fn session_thread_creator_in_tx(t : sql_db::Db, session : String) -> Result[base_codec::Json, sql_db::SqlError] {
+  match t.first("SELECT created_by FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)])? {
+    Some(r) => {
+      let cb = text_column(r, "created_by")
+      if cb != "" && cb != session {
+        Ok(base_codec::json_str(cb))
+      } else {
+        Ok(base_codec::json_null())
+      }
+    }
+    None => Ok(base_codec::json_null())
+  }
+}
+
 fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec::Json, resp : String) -> Unit {
   let parsed = match base_codec::json_parse(resp) { Ok(v) => v; Err(_) => return }
   let result_ts = field(parsed, "ts").trim()
@@ -677,6 +691,7 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
       Some((found_tid, _)) => found_tid
       None => {
         let at = sql_db::int64_to_json(now)
+        let creator = session_thread_creator_in_tx(t, job.session)?
         match t.first(
           "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING id",
           [
@@ -684,7 +699,7 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
             base_codec::json_str(where_ch),
             base_codec::json_str(root),
             base_codec::json_str(where_ch),
-            base_codec::json_str(job.session),
+            creator,
             at,
             base_codec::json_str(job.session),
           ],
