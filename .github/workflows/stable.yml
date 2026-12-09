@@ -459,8 +459,24 @@ jobs:
       - shell: pwsh
         run: |
           $t = Get-Date
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
-          "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
@@ -648,7 +664,26 @@ jobs:
       STILLFAIL_UI: ${{ needs.plan.outputs.ui }}
     steps:
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache"
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
         with: { ref: '${{ needs.plan.outputs.sha }}' }

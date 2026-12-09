@@ -680,16 +680,25 @@ jobs:
         run: |
           $t = Get-Date
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           if (Test-Path $vswhere) {
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
-              $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
               if (Test-Path $llvm) { Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm" }
             }
           }
           Add-MpPreference -ExclusionPath $paths
-          "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       # the natives' keys are git's blobs: the checkout as git has it
       - run: |
           git config --global core.autocrlf false
