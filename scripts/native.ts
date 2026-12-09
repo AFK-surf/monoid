@@ -321,20 +321,42 @@ const exe = (name: string) => (t: Target) => (WIN(t) ? `${name}.exe` : name);
 /// A Rust crate of its own (station/native/*), for a station platform: Linux from a Mac with cargo-zigbuild, for
 /// glibc 2.28 and later (Debian 10, Ubuntu 20.04, RHEL 8 on); Windows with it too, as MinGW's (napi-rs finds Node's
 /// symbols in the process at run time, so no MSVC import library is needed). `name`: the file kept, by target.
-function stationCrate(dir: string, artifact: (t: Target) => string, name: string | ((t: Target) => string), extra: string[] = []): Part {
+/// `darwinStripTarget`: when set (for crates with `[profile.release] strip = true`), darwin-arm64 disables rustc's
+/// post-link strip and strips via Apple ld64 (`-Wl,-S -Wl,-x`) to work around rust-lang/rust#157750 (< 1.98), where
+/// rustc leaves LC_SYMTAB.stroff 4-byte aligned when nindirectsyms is odd (rejected by macOS 27+ dyld on dlopen).
+function stationCrate(
+  dir: string,
+  artifact: (t: Target) => string,
+  name: string | ((t: Target) => string),
+  extra: string[] = [],
+  darwinStripTarget?: string[],
+): Part {
   const named = (t: Target) => (typeof name === "string" ? name : name(t));
+  const cmd = (t: Target) => (t === "darwin-arm64" && darwinStripTarget ? darwinStripCommand(darwinStripTarget) : cargoCommand(t));
   return {
     files: (t) => [named(t)],
     targets: STATION,
     inputs: [dir, ...extra],
-    recipe: (t) => ({ cargo: cargoCommand(t), artifact: artifact(t), name: named(t) }),
+    recipe: (t) => ({ cargo: cmd(t), artifact: artifact(t), name: named(t) }),
     build(t, out) {
       const target = stationTargetDir(dir, t);
-      cargo(cargoCommand(t), join(ROOT, dir), { CARGO_TARGET_DIR: target, ...(WIN(t) ? noLibnode(target) : {}) });
-      copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), join(out, named(t)));
+      cargo(cmd(t), join(ROOT, dir), { CARGO_TARGET_DIR: target, ...(WIN(t) ? noLibnode(target) : {}) });
+      const dest = join(out, named(t));
+      copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), dest);
+      if (t === "darwin-arm64") {
+        verifyDarwinMachO(dest, { loadNodeAddon: dest.endsWith(".node"), checkAllFiletypes: Boolean(darwinStripTarget) });
+      }
     },
   };
 }
+/// Passing link-args after `cargo rustc --` scopes them to the final crate only so dependency sccache entries stay warm.
+const darwinStripCommand = (targetFlags: string[]) => [
+  "rustc", "--release", "--locked",
+  "--config", 'profile.release.strip="none"',
+  "--target", TRIPLE("darwin-arm64"),
+  ...targetFlags,
+  "--", "-C", "link-arg=-Wl,-S", "-C", "link-arg=-Wl,-x",
+];
 /// Concurrent station targets must not share Cargo's artifact lock in a CI job.
 const stationTargetDir = (dir: string, t: Target) => targetDir(join(ROOT, dir, "target"), `${basename(dir)}-${t}`);
 
@@ -498,17 +520,23 @@ const PARTS: Record<string, Part> = {
   // The station's iroh and image codecs, a Node addon ( §3); the core on Node (its tests,
   // the app's e2e peer) uses it too.
   mesh: {
-    ...stationCrate("station/native/mesh", MESH_LIB, "mesh.node", ["client/shell/src/mesh.rs", "client/shell/src/screen_dgram.rs", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", ...VENDORED]),
+    ...stationCrate(
+      "station/native/mesh",
+      MESH_LIB,
+      "mesh.node",
+      ["client/shell/src/mesh.rs", "client/shell/src/screen_dgram.rs", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", ...VENDORED],
+      ["--lib"],
+    ),
     targets: STATION_BINS,
     env: "STILLFAIL_MESH_NATIVE",
   },
   // The TypeScript station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
-  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"))),
+  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"), [], ["--bin", "stillfail-station"])),
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
-  runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner")), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
+  runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner"), [], ["--bin", "stillfail-runner"]), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"], ["--bin", "stillfail-rescue"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),
@@ -2302,6 +2330,13 @@ async function main(argv: string[]) {
       for (const line of checkWinPrograms(resolve(dir), t as Target, redist)) console.log(line);
       return;
     }
+    // A macOS ARM64 release's Mach-O programs and Node addons (scripts/station-bundle.sh): check-darwin DIR
+    case "check-darwin": {
+      const [dir] = args;
+      if (!dir) throw new Error("usage: native.ts check-darwin <dir>");
+      for (const line of checkDarwinPrograms(resolve(dir))) console.log(line);
+      return;
+    }
     case "path": { const [p, t] = pair(args); console.log(await get(p, t)); return; }
     case "file": { const [p, t] = pair(args); console.log(mainFile(p, t, await get(p, t))); return; }
     case "file-key": {
@@ -2646,6 +2681,150 @@ export function peOf(b: Buffer): { machine: number; imports: string[] } | null {
     imports.push(b.toString("latin1", o, end < 0 ? b.length : end));
   }
   return { machine, imports };
+}
+
+export interface MachO64Slice {
+  cputype: number;
+  filetype: number;
+  stroff: number | null;
+  strsize: number;
+}
+
+const MACHO_ARM64_CPUTYPE = 0x0100000c;
+const MH_MAGIC_64 = 0xfeedfacf;
+const MH_DYLIB = 6;
+const MH_BUNDLE = 8;
+const FAT_MAGIC_BE = 0xcafebabe;
+const FAT_MAGIC_64_BE = 0xcafebabf;
+const LC_SYMTAB = 0x2;
+
+function parseMachO64Slice(b: Buffer, sliceOff: number, sliceEnd: number): MachO64Slice | null {
+  if (sliceOff < 0 || sliceEnd > b.length || sliceEnd - sliceOff < 32) return null;
+  if (b.readUInt32LE(sliceOff) !== MH_MAGIC_64) return null;
+  const cputype = b.readUInt32LE(sliceOff + 4);
+  const filetype = b.readUInt32LE(sliceOff + 12);
+  const ncmds = b.readUInt32LE(sliceOff + 16);
+  const sizeofcmds = b.readUInt32LE(sliceOff + 20);
+  const cmdEnd = sliceOff + 32 + sizeofcmds;
+  if (cmdEnd > sliceEnd) return null;
+  let off = sliceOff + 32;
+  let stroff: number | null = null;
+  let strsize = 0;
+  for (let i = 0; i < ncmds; i++) {
+    if (off + 8 > cmdEnd) return null;
+    const cmd = b.readUInt32LE(off);
+    const cmdsize = b.readUInt32LE(off + 4);
+    if (cmdsize < 8 || off + cmdsize > cmdEnd) return null;
+    if (cmd === LC_SYMTAB && cmdsize >= 24) {
+      stroff = b.readUInt32LE(off + 16);
+      strsize = b.readUInt32LE(off + 20);
+    }
+    off += cmdsize;
+  }
+  return { cputype, filetype, stroff, strsize };
+}
+
+/// A 64-bit Mach-O binary's slices (thin MH_MAGIC_64 or universal fat archive) and each slice's LC_SYMTAB string-pool
+/// offset (null when the buffer is not a Mach-O binary).
+export function machO64Of(b: Buffer): MachO64Slice[] | null {
+  if (b.length < 32) return null;
+  if (b.readUInt32LE(0) === MH_MAGIC_64) {
+    const s = parseMachO64Slice(b, 0, b.length);
+    return s ? [s] : null;
+  }
+  const magicBe = b.readUInt32BE(0);
+  if (magicBe === FAT_MAGIC_BE || magicBe === FAT_MAGIC_64_BE) {
+    const nfat = b.readUInt32BE(4);
+    if (nfat < 1 || nfat > 16) return null;
+    const entrySize = magicBe === FAT_MAGIC_64_BE ? 32 : 20;
+    if (8 + nfat * entrySize > b.length) return null;
+    const slices: MachO64Slice[] = [];
+    for (let i = 0; i < nfat; i++) {
+      const e = 8 + i * entrySize;
+      const off = magicBe === FAT_MAGIC_64_BE ? Number(b.readBigUInt64BE(e + 8)) : b.readUInt32BE(e + 8);
+      const size = magicBe === FAT_MAGIC_64_BE ? Number(b.readBigUInt64BE(e + 16)) : b.readUInt32BE(e + 12);
+      if (off < 8 + nfat * entrySize || size < 32 || off + size > b.length) return null;
+      const m = b.readUInt32LE(off);
+      if (m === MH_MAGIC_64) {
+        const s = parseMachO64Slice(b, off, off + size);
+        if (!s) return null;
+        slices.push(s);
+      } else if (m !== 0xfeedface && m !== 0xcefaedfe && m !== 0xcffaedfe) {
+        return null;
+      }
+    }
+    return slices.length > 0 ? slices : null;
+  }
+  return null;
+}
+
+/// Checks one darwin-arm64 Mach-O artifact: ARM64 slice present, every shared library / bundle (and when
+/// `checkAllFiletypes` is set, executables too) has an 8-byte aligned LC_SYMTAB.stroff (macOS 27+ dyld rejects
+/// 4-byte aligned string pools on dlopen with "mis-aligned LINKEDIT string pool", rust-lang/rust#157750), and for
+/// Node addons on a darwin-arm64 host, dlopen via Node `require()` succeeds.
+export function verifyDarwinMachO(
+  filePath: string,
+  opts: { loadNodeAddon?: boolean; checkAllFiletypes?: boolean } = {},
+): string {
+  const loadNodeAddon = opts.loadNodeAddon ?? false;
+  const checkAllFiletypes = opts.checkAllFiletypes ?? false;
+  const slices = machO64Of(readFileSync(filePath));
+  if (!slices) throw new Error(`${filePath}: not a 64-bit Mach-O binary`);
+  if (!slices.some((s) => s.cputype === MACHO_ARM64_CPUTYPE)) {
+    throw new Error(`${filePath}: no ARM64 slice (cputypes: ${slices.map((s) => `0x${s.cputype.toString(16)}`).join(", ")})`);
+  }
+  const isAddon = filePath.endsWith(".node");
+  for (const s of slices) {
+    const mustAlign = checkAllFiletypes || isAddon || s.filetype === MH_DYLIB || s.filetype === MH_BUNDLE;
+    if (mustAlign && s.stroff !== null && s.stroff % 8 !== 0) {
+      throw new Error(
+        `${filePath}: mis-aligned LC_SYMTAB LINKEDIT string pool stroff=0x${s.stroff.toString(16)} (mod 8 = ${s.stroff % 8}; rust-lang/rust#157750)`,
+      );
+    }
+  }
+  if (loadNodeAddon && osPlatform() === "darwin" && osArch() === "arm64") {
+    run(process.execPath, [
+      "-e",
+      'const m = require(process.argv[1]); if (!m || Object.keys(m).length === 0) { console.error("empty addon exports"); process.exit(1); }',
+      filePath,
+    ]);
+  }
+  const stroffs = slices.map((s) => (s.stroff === null ? "none" : `0x${s.stroff.toString(16)}`)).join(",");
+  return `${basename(filePath)}: arm64 Mach-O (${slices.length} slice${slices.length === 1 ? "" : "s"}, stroff=${stroffs})`;
+}
+
+/// Every Mach-O binary and .node addon in a darwin-arm64 release bundle: ARM64 slice present, every shared library and
+/// .node addon has an 8-byte aligned LC_SYMTAB.stroff, and (on a darwin-arm64 host) every .node addon loads via Node `require()`.
+export function checkDarwinPrograms(dir: string, opts: { loadNodeAddon?: boolean } = {}): string[] {
+  const loadNodeAddon = opts.loadNodeAddon ?? true;
+  const said: string[] = [], bad: string[] = [];
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => {
+    if (e.isSymbolicLink()) return [];
+    const full = join(d, e.name);
+    return e.isDirectory() ? walk(full) : e.isFile() ? [full] : [];
+  });
+  let addons = 0;
+  for (const f of walk(dir).sort()) {
+    const rel = f.slice(dir.length + 1).replaceAll("\\", "/");
+    const isAddon = f.endsWith(".node");
+    const buf = readFileSync(f);
+    const slices = machO64Of(buf);
+    if (!slices) {
+      if (isAddon) bad.push(`${rel}: not a 64-bit Mach-O addon`);
+      continue;
+    }
+    if (isAddon) addons++;
+    try {
+      const info = verifyDarwinMachO(f, { loadNodeAddon: isAddon && loadNodeAddon });
+      said.push(`${rel}: ${info.slice(basename(f).length + 2)}`);
+    } catch (e) {
+      bad.push(`${rel}: ${(e as Error).message}`);
+    }
+  }
+  if (said.length === 0) bad.push("no Mach-O binaries in bundle");
+  if (addons === 0) bad.push("no .node addon in bundle");
+  if (bad.length) throw new Error(`darwin-arm64's programs: ${bad.join("; ")}`);
+  return said;
 }
 
 /// What `missing` asks of the release: each flag's defaults (--windows, --mac, --linux) and each part named, in that

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
-  defaults, inputsByGit, inputsIn, inputsOf, key, missingWanted, pair, partNames, pathspec, targetsOf, tree,
+  checkDarwinPrograms, defaults, inputsByGit, inputsIn, inputsOf, key, machO64Of, missingWanted, pair, partNames, pathspec, targetsOf, tree, verifyDarwinMachO,
 } from "../scripts/native.ts";
 
 // What plan's natives step (pipeline.yml) leans on: native.ts reads the checkout's keys off one git listing as git
@@ -1626,4 +1626,101 @@ test("pion-station gate jobs skip when build-linux was skipped due to wait-shell
       `${name} must not bypass the guarded build-linux result check elsewhere in if:`,
     );
   }
+});
+
+function fakeMachO64(cputype: number, stroff: number, strsize = 64, filetype = 6): Buffer {
+  const buf = Buffer.alloc(64);
+  buf.writeUInt32LE(0xfeedfacf, 0); // MH_MAGIC_64
+  buf.writeUInt32LE(cputype, 4);
+  buf.writeUInt32LE(filetype, 12); // 2 = MH_EXECUTE, 6 = MH_DYLIB, 8 = MH_BUNDLE
+  buf.writeUInt32LE(1, 16); // ncmds
+  buf.writeUInt32LE(24, 20); // sizeofcmds
+  buf.writeUInt32LE(0x2, 32); // LC_SYMTAB
+  buf.writeUInt32LE(24, 36); // cmdsize
+  buf.writeUInt32LE(0x1000, 40); // symoff
+  buf.writeUInt32LE(1, 44); // nsyms
+  buf.writeUInt32LE(stroff, 48); // stroff
+  buf.writeUInt32LE(strsize, 52); // strsize
+  return buf;
+}
+
+function fakeFatMachO(slices: Buffer[]): Buffer {
+  const headerSize = 8 + slices.length * 20;
+  let off = Math.ceil(headerSize / 16) * 16;
+  const offsets: number[] = [];
+  for (const s of slices) {
+    offsets.push(off);
+    off += Math.ceil(s.length / 16) * 16;
+  }
+  const out = Buffer.alloc(off);
+  out.writeUInt32BE(0xcafebabe, 0);
+  out.writeUInt32BE(slices.length, 4);
+  slices.forEach((s, i) => {
+    const e = 8 + i * 20;
+    out.writeUInt32BE(s.readUInt32LE(4), e); // cputype
+    out.writeUInt32BE(offsets[i]!, e + 8);
+    out.writeUInt32BE(s.length, e + 12);
+    s.copy(out, offsets[i]!);
+  });
+  return out;
+}
+
+test("darwin-arm64 Mach-O verifier catches 4-byte misaligned LC_SYMTAB stroff (rust-lang/rust#157750)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "darwin-macho-check-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ARM64 = 0x0100000c;
+  const X86_64 = 0x01000007;
+
+  const aligned = join(dir, "aligned.node");
+  writeFileSync(aligned, fakeMachO64(ARM64, 0x00fe13c0));
+  assert.match(verifyDarwinMachO(aligned, { loadNodeAddon: false }), /arm64 Mach-O \(1 slice, stroff=0xfe13c0\)/);
+
+  const misaligned = join(dir, "misaligned.node");
+  writeFileSync(misaligned, fakeMachO64(ARM64, 0x00fe13bc));
+  assert.throws(() => verifyDarwinMachO(misaligned, { loadNodeAddon: false }), /mis-aligned LC_SYMTAB LINKEDIT string pool stroff=0xfe13bc \(mod 8 = 4/);
+
+  // Executables (MH_EXECUTE=2) are strictly checked when checkAllFiletypes=true (our own Rust builds),
+  // while third-party prebuilt executables in checkDarwinPrograms are allowed when their dylibs/addons are aligned.
+  const execMisaligned = join(dir, "helper-exec");
+  writeFileSync(execMisaligned, fakeMachO64(ARM64, 0x70eb4, 64, 2));
+  assert.throws(() => verifyDarwinMachO(execMisaligned, { checkAllFiletypes: true }), /mis-aligned LC_SYMTAB/);
+  assert.match(verifyDarwinMachO(execMisaligned), /arm64 Mach-O \(1 slice, stroff=0x70eb4\)/);
+
+  const x64Only = join(dir, "x64.dylib");
+  writeFileSync(x64Only, fakeMachO64(X86_64, 0x2000));
+  assert.throws(() => verifyDarwinMachO(x64Only, { loadNodeAddon: false }), /no ARM64 slice/);
+
+  const fatOk = join(dir, "fat-ok");
+  writeFileSync(fatOk, fakeFatMachO([fakeMachO64(X86_64, 0x2000), fakeMachO64(ARM64, 0x3000)]));
+  assert.match(verifyDarwinMachO(fatOk, { loadNodeAddon: false }), /arm64 Mach-O \(2 slices, stroff=0x2000,0x3000\)/);
+
+  const fatBad = join(dir, "fat-bad");
+  writeFileSync(fatBad, fakeFatMachO([fakeMachO64(X86_64, 0x2000), fakeMachO64(ARM64, 0x3004)]));
+  assert.throws(() => verifyDarwinMachO(fatBad, { loadNodeAddon: false }), /mis-aligned LC_SYMTAB LINKEDIT string pool stroff=0x3004/);
+
+  // Non-Mach-O files (including Java .class sharing 0xcafebabe magic) return null.
+  assert.equal(machO64Of(Buffer.from("not a macho binary at all 0123456789")), null);
+  const javaClass = Buffer.alloc(64);
+  javaClass.writeUInt32BE(0xcafebabe, 0);
+  javaClass.writeUInt32BE(0x00000041, 4); // Java class minor/major version (65)
+  assert.equal(machO64Of(javaClass), null);
+
+  // Full bundle check: aligned bundle passes, misaligned mesh.node fails, non-Mach-O .node fails.
+  const bundleOk = join(dir, "bundle-ok");
+  mkdirSync(join(bundleOk, "station"), { recursive: true });
+  writeFileSync(join(bundleOk, "station/mesh.node"), fakeMachO64(ARM64, 0x00fe13c0));
+  writeFileSync(join(bundleOk, "station/stillfail-runner"), fakeMachO64(ARM64, 0x007cb200, 64, 2));
+  writeFileSync(join(bundleOk, "station/main.js"), "console.log('ok');\n");
+  const lines = checkDarwinPrograms(bundleOk, { loadNodeAddon: false });
+  assert.equal(lines.length, 2);
+
+  const bundleBad = join(dir, "bundle-bad");
+  mkdirSync(join(bundleBad, "station"), { recursive: true });
+  writeFileSync(join(bundleBad, "station/mesh.node"), fakeMachO64(ARM64, 0x00fe13bc));
+  assert.throws(() => checkDarwinPrograms(bundleBad, { loadNodeAddon: false }), /mis-aligned LC_SYMTAB/);
+
+  const bundleCorruptAddon = join(dir, "bundle-corrupt");
+  mkdirSync(join(bundleCorruptAddon, "station"), { recursive: true });
+  writeFileSync(join(bundleCorruptAddon, "station/mesh.node"), "not-macho");
+  assert.throws(() => checkDarwinPrograms(bundleCorruptAddon, { loadNodeAddon: false }), /not a 64-bit Mach-O addon/);
 });

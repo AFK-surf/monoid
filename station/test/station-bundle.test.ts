@@ -29,7 +29,7 @@ test("a station release includes every worker built, including workers in new di
 set -eu
 case "$1" in
   */posthog-key.ts) mkdir -p "$BUNDLE_TEST_ROOT/dist/admin"; printf '{}' > "$BUNDLE_TEST_ROOT/dist/admin/posthog.json" ;;
-  */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
+  */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; [ "$2" != check-darwin ] || { printf '%s\\n' "$3" >> "$BUNDLE_TEST_ROOT/check-darwin.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue; case "$4" in win32-*) name=stillfail-rescue.exe ;; esac ;;
     helper) name='still.fail Helper.app' ;; pion-reader) name=stillfail-pion; case "$4" in win32-*) name=stillfail-pion.exe ;; esac ;; station-pion) name=stillfail-station-pion; case "$4" in win32-*) name=stillfail-station-pion.exe ;; esac ;; cli) name=stillfail-cli; case "$4" in win32-*) name=stillfail-cli.exe ;; esac ;; screen) name=stillfail-screen.exe ;; screen-linux) name=stillfail-screen-linux ;; agent-desktop) name=agent-desktop.exe ;;
     *) exit 1 ;;
@@ -53,6 +53,7 @@ done
     for (const platform of ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"]) {
       const win = platform.startsWith("win32-");
       rmSync(join(root, "check-win.log"), { force: true });
+      rmSync(join(root, "check-darwin.log"), { force: true });
       execFileSync("/bin/sh", [join(root, "scripts/station-bundle.sh"), join(root, "out"), platform], { env });
       const station = join(root, "out/stillfail/station");
       for (const worker of ["future/another-worker.js", "colab-sandbox.mjs", "airplay-worker.py"]) {
@@ -76,6 +77,8 @@ done
       assert.equal(existsSync(join(station, "ghostty-vt.dll")), platform === "win32-arm64", `${platform}: the runner's ghostty-vt.dll`);
       // every Windows bundle's programs checked for their machine (scripts/native.ts check-win)
       assert.equal(existsSync(join(root, "check-win.log")) ? readFileSync(join(root, "check-win.log"), "utf8") : "", win ? `${join(root, "out/stillfail")} ${platform} --redist agent-desktop.exe\n` : "", `${platform}: check-win`);
+      // every macOS ARM64 bundle's Mach-O alignment & mesh.node load checked (scripts/native.ts check-darwin)
+      assert.equal(existsSync(join(root, "check-darwin.log")) ? readFileSync(join(root, "check-darwin.log"), "utf8") : "", platform === "darwin-arm64" ? `${join(root, "out/stillfail")}\n` : "", `${platform}: check-darwin`);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -101,7 +104,7 @@ test("a bundle told the station is built takes dist/admin and station/dist as th
 set -eu
 case "$1" in
   */posthog-key.ts) echo "posthog-key.ts run again" >&2; exit 9 ;;
-  */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; case "$3" in
+  */native.ts) [ "$2" != check-win ] || { printf '%s %s %s %s\\n' "$3" "$4" "$5" "$6" >> "$BUNDLE_TEST_ROOT/check-win.log"; exit 0; }; [ "$2" != check-darwin ] || { printf '%s\\n' "$3" >> "$BUNDLE_TEST_ROOT/check-darwin.log"; exit 0; }; case "$3" in
     launcher) name=stillfail-station ;; mesh) name=mesh.node ;; runner) name=stillfail-runner ;; rescue) name=stillfail-rescue ;; pion-reader) name=stillfail-pion ;; station-pion) name=stillfail-station-pion ;; cli) name=stillfail-cli ;;
     screen-linux) name=stillfail-screen-linux ;; *) exit 1 ;;
   esac; printf '%s/natives/%s\\n' "$BUNDLE_TEST_ROOT" "$name" ;;

@@ -58,7 +58,7 @@ function makeBundleSandbox(t: { after: (fn: () => void) => void }) {
 set -eu
 case "$1" in
   */native.ts)
-    [ "$2" != check-win ] || exit 0
+    [ "$2" != check-win ] && [ "$2" != check-darwin ] || exit 0
     case "$3" in
       launcher) name=stillfail-station ;;
       mesh) name=mesh.node ;;
@@ -190,6 +190,8 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   // targets beside them, and the keys of those before stay theirs)
   const mainHasNetwatch = show.stdout.includes('"vendor/netwatch"');
   const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
+  const mainHasDarwinLinkerStrip = show.stdout.includes("darwinStripCommand");
+  const darwinStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
     ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
@@ -208,6 +210,10 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
     const headKey = key(part, target as never);
     if (!mainHasNetwatch && netwatchParts.has(part)) {
       assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate vendor/netwatch into its cache key`);
+      continue;
+    }
+    if (!mainHasDarwinLinkerStrip && target === "darwin-arm64" && darwinStripParts.has(part)) {
+      assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate darwinStripCommand into its cache key`);
       continue;
     }
     assert.equal(headKey, mainKey, `${part}:${target} cache key changed from origin/main`);
