@@ -1,7 +1,7 @@
 // What an answer to an agent's request and a vault to join decide of what they are given, 1:1 with
 // `client/core-ts/src/views/vault.ts` `GRANT_SECS`, `approve`'s timeout check, `requestGone`, `typedFields`,
-// `validDiscoverable`, `mineOffered` and `approve`'s `mine` checks: made only of what they are given, no IO;
-// `pion/client-core/test/parity-vault.test.mjs` asks the live TypeScript core the same.
+// `validDiscoverable`, `mineOffered` and `approve`'s `mine` checks (the item's own listing among them): made only of
+// what they are given, no IO; `pion/client-core/test/parity-vault.test.mjs` asks the live TypeScript core the same.
 
 import "base_codec"
 
@@ -190,4 +190,13 @@ pub fn mine_own_vault(v : base_codec::Json, sub : String, r : base_codec::Json) 
     }
   }
   text("scope") != Some("workspace") && text("owner") == Some(sub) && mine_offered(r)
+}
+
+/// Whether item `i`'s own listing, as this device verified it, shares its approval across its owner's chats
+/// (`approve`'s third `mine` check, `found.listing?.mine === true`): the station's offer alone is never enough.
+pub fn mine_listed(i : base_codec::Json) -> Bool {
+  match base_codec::json_get(i, "listing") {
+    Some(l) => base_codec::json_get(l, "mine") is Some(base_codec::Json::Bool(true))
+    None => false
+  }
 }

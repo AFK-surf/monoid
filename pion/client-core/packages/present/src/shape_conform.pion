@@ -319,6 +319,9 @@ fn sh_field_at(fields : Array[SchField], key : String, guess : Int) -> Int {
 /// first. A key again reads as its first (`json_get`); a key the struct does not have is left out. Each field's value
 /// is found in one pass over the object and walked once (a shape's field names are unique: `gen-pion-shapes.mjs`).
 fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
+  if sh_in_order(fs, fields) {
+    return sh_walk_in_order(fs, fields, all_default, tolerant)
+  }
   let nf = fields.length()
   let found : Array[Option[base_codec::Json]] = Array::with_capacity(nf)
   for _ in 0..<nf {
@@ -395,6 +398,107 @@ fn sh_walk_struct(fs : Array[(String, base_codec::Json)], fields : Array[SchFiel
         out.push((fields[j].name, value))
       }
     }
+  }
+  Walked::Fits(base_codec::json_obj(out))
+}
+
+/// Whether each key of object `fs` is a field of `fields`, in their order, none twice (as every value the core makes in
+/// its shape is): its fields are then found by walking both at once, with nothing kept aside for them.
+fn sh_in_order(fs : Array[(String, base_codec::Json)], fields : Array[SchField]) -> Bool {
+  let nf = fields.length()
+  let mut j = 0
+  for i in 0..<fs.length() {
+    let k = fs[i].0
+    while j < nf && fields[j].name != k {
+      j += 1
+    }
+    if j == nf {
+      return false
+    }
+    j += 1
+  }
+  true
+}
+
+/// `sh_walk_struct` of an object `sh_in_order` holds: the same value, refusal and order of walks, its output made as
+/// each field is walked (its room counted of what the object holds), with no slot kept for each of the shape's fields.
+fn sh_walk_in_order(fs : Array[(String, base_codec::Json)], fields : Array[SchField], all_default : Bool, tolerant : Bool) -> Walked {
+  let nf = fields.length()
+  // (the room `sh_walk_struct` counts: a field there and not none, or not left out where none or missing)
+  let mut out_cap = 0
+  let mut i = 0
+  for j in 0..<nf {
+    if i < fs.length() && fs[i].0 == fields[j].name {
+      match fs[i].1 {
+        base_codec::Json::Null => if !fields[j].skip_none { out_cap += 1 }
+        _ => out_cap += 1
+      }
+      i += 1
+    } else if !fields[j].skip_none {
+      out_cap += 1
+    }
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(out_cap)
+  let mut failed : Option[(String, Walked)] = None
+  // (a field missing that may not be: no value, said only where no field there fails)
+  let mut missing = false
+  i = 0
+  for j in 0..<nf {
+    let f = fields[j]
+    if i < fs.length() && fs[i].0 == f.name {
+      let x = fs[i].1
+      i += 1
+      match sh_walk(x, f.ty, tolerant) {
+        Walked::Fits(y) =>
+        if failed.is_none() && !missing {
+          match y {
+            base_codec::Json::Null => if !f.skip_none { out.push((f.name, y)) }
+            _ => out.push((f.name, y))
+          }
+        }
+        other =>
+        match failed {
+          Some((first, _)) if first < f.name => ()
+          _ => failed = Some((f.name, other))
+        }
+      }
+      continue
+    }
+    if failed.is_some() || missing {
+      continue
+    }
+    if f.skip_none && !f.dflt && !all_default {
+      match f.ty {
+        SchTy::Opt(_) => continue
+        _ => {
+          missing = true
+          continue
+        }
+      }
+    }
+    let value = if f.dflt || all_default {
+      sch_default(f.ty)
+    } else {
+      match f.ty {
+        SchTy::Opt(_) => base_codec::Json::Null
+        _ => {
+          missing = true
+          continue
+        }
+      }
+    }
+    match value {
+      base_codec::Json::Null => if f.skip_none { continue }
+      _ => ()
+    }
+    out.push((f.name, value))
+  }
+  match failed {
+    Some((_, other)) => return other
+    None => ()
+  }
+  if missing {
+    return Walked::Wrong
   }
   Walked::Fits(base_codec::json_obj(out))
 }

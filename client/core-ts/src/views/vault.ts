@@ -9794,8 +9794,8 @@ export class Vaults {
   /// device (the person asked each time, whether the vault is unlocked or not). One to keep a secret: kept, with what
   /// the person `typed` where it is theirs to type in.
   /// `mine`: the grant shared by the chats its owner starts on that station (Grant `mine`): only where the station
-  /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own; refused
-  /// otherwise, never dropped.
+  /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own, of an item
+  /// whose own listing (as this device verified it) says `mine`; refused otherwise, never dropped.
   approve(id: string, scope: Scope, typed?: unknown, timeoutValue?: unknown, targetVault?: string, selectedItems?: { workspace: string; vault: string; item: string }[], mine = false): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -9833,6 +9833,8 @@ export class Vaults {
       if (mine && (v.scope === "workspace" || v.owner !== who.sub || !mineOffered(r))) return yield* Effect.fail(CoreError.invalid("mine: a personal vault of the approver's own"));
       const found = items(inner, self.ws, v.id)[r.item];
       if (!found || found.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
+      // (shared only where the item's own listing, as this device verified it, says so: never on the station's word alone)
+      if (mine && found.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
       let item: Item = found;
       if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       // (this device's box key, as it was unsealed for it: a sign-in's newer cookies the request carries are opened with it)

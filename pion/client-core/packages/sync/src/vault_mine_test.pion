@@ -2,7 +2,8 @@
 // tests of it, through the public `handle_wire` entry on `vault_flow_test.pion`'s stand-in station and host: an item's
 // listing marked so and signed, cleared by its key going, refused where it is not `true` or its vault is shared; a
 // request the station offers it for shown so and approved so for the chat with a timeout (inside what is signed),
-// refused otherwise, never dropped. Every check is a `panic` of its own (`vt_must`).
+// refused otherwise (an item whose own listing does not say it among them), never dropped. Every check is a `panic`
+// of its own (`vt_must`).
 
 import "base_codec"
 import "effect"
@@ -125,6 +126,15 @@ test "vault mine: an item its owner shares across their own chats is listed so a
   }
   vt_must(base_codec::json_stringify(refusals[3]).contains("mine: a boolean") && base_codec::json_stringify(refusals[0]).contains("mine: only where its request offers it, for the chat, with a timeout"), "in the TypeScript core's words")
   vt_must(st.count("POST /vault/grants") == 0, "nothing granted")
+  // The station's word alone is not enough: an item whose own signed listing does not say `mine` is refused.
+  let unmarked = vj_text(vt_ok(vm_put(core, 40, vid, "", "")), "id")
+  let offered_only = vault_merge(b6b3c_request("r_u", vid, unmarked, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mine", base_codec::json_bool(true))])
+  st.requests.push(offered_only)
+  core.station_memory_told(vt_addr(), "vault-request", offered_only)
+  let _ = rt.run_ready()
+  let unlisted = vt_call(core, 41, "vault.approve", args + "\"r_u\",\"scope\":\"chat\"" + t + ",\"mine\":true}")
+  vt_must(vt_code(unlisted) == "invalid_params" && base_codec::json_stringify(unlisted).contains("mine: only an item whose listing shares it"), "its listing does not share it: " + base_codec::json_stringify(unlisted))
+  vt_must(st.count("POST /vault/grants") == 0, "nothing granted of an item its listing does not share")
 
   let _ = vt_ok(vt_call(core, 25, "vault.approve", args + "\"r_m\",\"scope\":\"chat\"" + t + ",\"mine\":true}"))
   let grant = vs_body(st, "POST /vault/grants")

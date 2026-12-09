@@ -6434,6 +6434,14 @@ test("an item its owner shares across their own chats (mine): listed so and sign
   await fails(r.ask("vault.approve", { request: "r_m", scope: "chat", mine: true }), "invalid_params");
   await fails(r.ask("vault.approve", { request: "r_m", scope: "chat", timeout, mine: "yes" }), "invalid_params");
   assert.equal(r.st.grants.length, 0, "nothing granted");
+  // The station's word alone is not enough: an item whose own signed listing does not say `mine` is refused.
+  const unmarked = await r.ask("vault.putItem", { vault: id, plain, listing });
+  const offeredOnly = request("r_u", { item: unmarked.id, mine: true });
+  r.st.requests.push(offeredOnly);
+  r.push("vault-request", offeredOnly);
+  await r.host.time.pass(500);
+  await fails(r.ask("vault.approve", { request: "r_u", scope: "chat", timeout, mine: true }), "invalid_params");
+  assert.equal(r.st.grants.length, 0, "nothing granted of an item its listing does not share");
 
   await r.ask("vault.approve", { request: "r_m", scope: "chat", timeout, mine: true });
   const grant = r.st.grants[0] as any;

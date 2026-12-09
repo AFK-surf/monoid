@@ -423,6 +423,7 @@ fn handle_vault_op(op : String, args : base_codec::Json) -> Option[String] {
     }
     "vc.mineOffered" => pv_bool(vault_core::mine_offered(get_json(args, "r")))
     "vc.mineApprovable" => pv_bool(vault_core::mine_approvable(get_json(args, "r"), get_str(args, "scope"), base_codec::json_get(args, "timeout").is_some()))
+    "vc.mineListed" => pv_bool(vault_core::mine_listed(get_json(args, "item")))
     "vc.mineOwnVault" => pv_bool(vault_core::mine_own_vault(get_json(args, "v"), get_str(args, "sub"), get_json(args, "r")))
     "vc.requestRowMine" => ok_resp(match base_codec::json_get(vault_core::vault_request_row("en", get_json(args, "r"), None, "", "chat", None), "mine") { Some(m) => m; None => base_codec::json_null() })
     "vc.vaultAsk" =>
