@@ -1,4 +1,3 @@
-import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import {
   MAX_RELEASE_SIGNATURES,
   RELEASE_KEYS,
@@ -6,6 +5,14 @@ import {
   expectedReleaseSigBytes,
   parseReleaseKeySpec,
 } from "../../shared/release-keys.ts";
+
+let mldsa87Verifier: typeof import("@noble/post-quantum/ml-dsa.js").ml_dsa87 | null = null;
+async function getMldsa87() {
+  if (!mldsa87Verifier) {
+    mldsa87Verifier = (await import("@noble/post-quantum/ml-dsa.js")).ml_dsa87;
+  }
+  return mldsa87Verifier;
+}
 
 const TUI_PLATFORMS = ["darwin-arm64", "linux-x64", "linux-arm64"] as const;
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -150,7 +157,8 @@ export async function verifyTuiFeedResponse(response: Response, extraKeys?: stri
     let valid = false;
     try {
       if (c.alg === "ml-dsa-87") {
-        valid = ml_dsa87.verify(sigBytes, releaseBytes, pubBytes);
+        const mldsa87 = await getMldsa87();
+        valid = mldsa87.verify(sigBytes, releaseBytes, pubBytes);
       } else {
         const pubKey = await crypto.subtle.importKey("raw", pubBytes, { name: "Ed25519" }, false, ["verify"]);
         valid = await crypto.subtle.verify("Ed25519", pubKey, sigBytes, releaseBytes);
