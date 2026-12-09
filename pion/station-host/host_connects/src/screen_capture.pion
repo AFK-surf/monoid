@@ -21,8 +21,9 @@ pub fn ScreenCapture::from_backend(
   screen : String, title : String,
   next : (Bool,Bool) -> Result[Option[ScreenVideo],String],
   input : (base_codec::Json,base_codec::Json,base_codec::Json) -> Result[Unit,String],
+  rate : Option[(Int) -> Unit] = None,
 ) -> ScreenCapture {
-  ScreenCapture::{next,input,screen,title,volume:None,desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate:None,address:"",owner:"",farview:false}
+  ScreenCapture::{next,input,screen,title,volume:None,desktop:None,browser_clip:None,browser_mic:None,browser_login:None,browser_passkeys:None,rate,address:"",owner:"",farview:false}
 }
 
 fn ScreenCapture::first_picture(self : ScreenCapture) -> Result[ScreenVideo,String] {

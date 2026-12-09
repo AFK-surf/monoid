@@ -299,7 +299,7 @@ fn Remoting::delay(self : Remoting, now : Int64) -> Int64 {
   if owed >= 0L && (best < 0L || owed < best) { best = owed }
   let actor_due = match self.hosts { Some(h) => h.actors.next_timer_delay(now); None => -1L }
   // timer: a failed `sched.policy` exchange asked again with a backoff (scheduling_sync.pion), hourly `station-back/` cleanup (remote_back_tidy.pion), and a sample of this machine (its disk).
-  for wait in [self.events.delay(now), self.events.samples_delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now), self.disk_relieve.delay(now)] {
+  for wait in [self.events.delay(now), self.events.samples_delay(now), self.computer_views.delay(now), left_behind_delay(self.left_behind, now), actor_due, self.sched.delay(now), self.back_tidy.delay(now), self.disk_relieve.delay(now)] {
     if wait >= 0L && (best < 0L || wait < best) { best = wait }
   }
   best

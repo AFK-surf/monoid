@@ -36,11 +36,15 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     })
   }))
   routes.add("POST", "/chat.update", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Text(fn(_body : String) -> host_http::Reply {
-      let _ = update_calls.fetch_add(1)
-      if pause_update.load() == 1 {
-        let _ = upd_started.send(true)
-        rig_assert(upd_release.recv_timeout(15000L) is Ok(Some(true)), "update release barrier")
+    host_http::Handler::Text(fn(body : String) -> host_http::Reply {
+      // Only count and gate opening-fold edits on ts=1700.2 so async card-close / standsAt updates
+      // on other message timestamps never race with the opening-fold barrier.
+      if body.contains("ts=1700.2") {
+        let _ = update_calls.fetch_add(1)
+        if pause_update.load() == 1 {
+          let _ = upd_started.send(true)
+          rig_assert(upd_release.recv_timeout(15000L) is Ok(Some(true)), "update release barrier")
+        }
       }
       host_http::Reply::{ status: 200, body: "{\"ok\":false,\"error\":\"cant_update_message\"}" }
     })
@@ -229,10 +233,9 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     let d5 = rig.db()
     rig_assert(
       d5.exec(
-        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(910,10,'message','1700.10','agent','" + key + "','Approve A?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',1010);" +
-        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(910,12,'message','1700.12','agent','" + key + "','Approve B?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',1012);",
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(910,10,'message','1700.10','agent','" + key + "','Approve A?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',1010);",
       ).is_ok(),
-      "seed cards 1700.10 and 1700.12",
+      "seed card 1700.10 for 5a",
     )
     d5.close()
     // (5a) Close card 1700.10 during chat.update -> 1 edit, 0 fallback chat.postMessage!
@@ -277,7 +280,16 @@ fn run_sq_ext_rebind_tests(w : World, s : Scope) -> Unit {
     d5_chk.close()
     rig_assert(decl5a == "waiting", "5a preserved original waiting declaration: " + decl5a)
 
-    // (5b) Card 1700.12 still valid during failed chat.update -> 1 edit, 1 normal fallback post succeeds!
+    // (5b) Seed newer card 1700.12 after 5a so 1700.10 was the sole latest pending card during 5a,
+    //      and 1700.12 stays valid during failed chat.update -> 1 edit, 1 normal fallback post succeeds!
+    let d5b = rig.db()
+    rig_assert(
+      d5b.exec(
+        "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(910,12,'message','1700.12','agent','" + key + "','Approve B?','{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}',1012);",
+      ).is_ok(),
+      "seed card 1700.12 for 5b",
+    )
+    d5b.close()
     let u5b = update_calls.load()
     let p5b = post_calls.load()
     host_sessions::register_relay_opening(910L, key, "1700.2", "Opening", "")
