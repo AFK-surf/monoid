@@ -222,14 +222,15 @@ test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr
     }
     Err(_) => 0
   }
+  debug_assert(k4_agent_pgid > 1, "expected agent pgid in k-hard-4 runner metadata")
   let _ = station_sys::unlink(ready4.socket)
   debug_assert(end_left_runner_hard(runners, id4).is_err(), "socket-less live runner fails closed")
   let _ = station_sys::proc_kill(ready4.runner, station_sys::SIG_KILL, true)
-  if k4_agent_pgid > 1 && k4_agent_pgid != ready4.runner {
+  if k4_agent_pgid != ready4.runner {
     let _ = station_sys::proc_kill(k4_agent_pgid, station_sys::SIG_KILL, true)
   }
   debug_assert(wait_pid_exited(ready4.runner, 3000L).is_ok(), "killed socket-less runner")
-  if k4_agent_pgid > 1 && k4_agent_pgid != ready4.runner {
+  if k4_agent_pgid != ready4.runner {
     debug_assert(wait_pid_exited(k4_agent_pgid, 3000L).is_ok(), "killed socket-less runner agent child")
   }
   debug_assert(end_left_runner_hard(runners, id4).is_ok(), "cleans metadata after exit")

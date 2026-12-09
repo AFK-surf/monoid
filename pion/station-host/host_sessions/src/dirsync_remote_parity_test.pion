@@ -546,6 +546,31 @@ test "dirsync parity(8,9,16,17,18): typed NoBytes legacy chunking, bulk serializ
   ds_rm_rf(tmp)
 }
 
+fn ds_wait_disk_relieve_done(h : DsHarness, after_ms : Int64, label : String) -> Unit {
+  let deadline = host_shim::now_ms() + 30_000L
+  while true {
+    h.drain()
+    if !h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > after_ms {
+      return
+    }
+    if host_shim::now_ms() >= deadline {
+      panic(
+        label +
+        " timed out (running=" +
+        h.b.remoting.disk_relieve.running.to_string() +
+        " next_at=" +
+        h.b.remoting.disk_relieve.next_at.to_string() +
+        " after_ms=" +
+        after_ms.to_string() +
+        " b_shell=" +
+        h.b.pending_shell.length().to_string() +
+        ")",
+      )
+    }
+    let _ = h.pump_shell_events(10L)
+  }
+}
+
 test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Remoting::fire soft & critical relieve + room eviction, commit lease & stale commit" {
   let tmp = station_sys::tmpdir() + "/sf-ds-shell3-" + host_shim::pid().to_string()
   ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
@@ -628,12 +653,7 @@ test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Rem
       Some(station_ops::DiskSpace::{ free: 200L * 1073741824L, total: 500L * 1073741824L })
     }
   }
-  for _ in 0..<100 {
-    h.drain()
-    if !h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_soft { break }
-    let _ = h.pump_shell_events(10L)
-  }
-  ds_must(!h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_soft, "Soft Remoting::fire completed (running=" + h.b.remoting.disk_relieve.running.to_string() + " next_at=" + h.b.remoting.disk_relieve.next_at.to_string() + " t_soft=" + t_soft.to_string() + " b_shell=" + h.b.pending_shell.length().to_string() + ")")
+  ds_wait_disk_relieve_done(h, t_soft, "Soft Remoting::fire")
   ds_must(station_sys::lstat_raw(oldest_path).is_none(), "Soft Remoting::fire evicted oldest mirror m-stale2h")
   ds_must(station_sys::lstat_raw(room + "/work/m-stale1h").is_some(), "Soft Remoting::fire stopped immediately once free space recovered (m-stale1h kept)")
   ds_must(station_sys::lstat_raw(room + "/work/m-older").is_some() && station_sys::lstat_raw(room + "/work/m-newer").is_some(), "Soft Remoting::fire kept <1h mirrors")
@@ -654,12 +674,7 @@ test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Rem
     ("fresh21", base_codec::json_int64(t_low - 30_000L)),
   ])))
   h.b.disk[0] = Some(station_ops::DiskSpace::{ free: 5L * 1073741824L, total: 500L * 1073741824L })
-  for _ in 0..<100 {
-    h.drain()
-    if !h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_low { break }
-    let _ = h.pump_shell_events(10L)
-  }
-  ds_must(!h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_low, "Low Remoting::fire completed")
+  ds_wait_disk_relieve_done(h, t_low, "Low Remoting::fire")
   ds_must(station_sys::lstat_raw(room + "/work/m-older").is_none() && station_sys::lstat_raw(room + "/work/m-newer").is_none(), "Low Remoting::fire evicted >2m mirrors")
   ds_must(station_sys::lstat_raw(room + "/work/m-fresh").is_some() && station_sys::lstat_raw(room + "/work/m-busy").is_some() && station_sys::lstat_raw(room).is_some(), "fresh, busy & room kept while running")
 
@@ -673,12 +688,7 @@ test "dirsync parity(21,22,23,27-cap,29,33): sweep 24h & pool cap, throttled Rem
     ("m-busy", base_codec::json_int64(t_evict - 180_000L)),
     ("fresh21", base_codec::json_int64(t_evict - 180_000L)),
   ])))
-  for _ in 0..<100 {
-    h.drain()
-    if !h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_evict { break }
-    let _ = h.pump_shell_events(10L)
-  }
-  ds_must(!h.b.remoting.disk_relieve.running && h.b.remoting.disk_relieve.next_at > t_evict, "Low evict-room Remoting::fire completed")
+  ds_wait_disk_relieve_done(h, t_evict, "Low evict-room Remoting::fire")
   ds_must(station_sys::lstat_raw(room).is_none(), "idle session room evicted under Low Remoting::fire")
   h.b.disk[0] = Some(station_ops::DiskSpace::{ free: 200L * 1073741824L, total: 500L * 1073741824L })
 

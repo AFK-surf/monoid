@@ -679,7 +679,25 @@ fn DsHarness::drain(self : DsHarness) -> Unit {
     self.a.engine.tr.drain()
     self.b.engine.tr.drain()
     let has_shell = self.a.pending_shell.length() > 0 || self.b.pending_shell.length() > 0
-    if self.pump_shell_events(if progress { 0L } else if has_shell { 100L } else { 2L }) {
+    if progress {
+      if self.pump_shell_events(0L) { progress = true }
+    } else if has_shell {
+      if self.pump_shell_events(30_000L) {
+        progress = true
+      } else {
+        panic(
+          "DsHarness::drain timed out waiting for in-flight shell call (a_shell=" +
+          self.a.pending_shell.length().to_string() +
+          " b_shell=" +
+          self.b.pending_shell.length().to_string() +
+          " a_last=" +
+          self.a.last_op[0] +
+          " b_last=" +
+          self.b.last_op[0] +
+          ")",
+        )
+      }
+    } else if self.pump_shell_events(2L) {
       progress = true
     }
     if !progress { break }

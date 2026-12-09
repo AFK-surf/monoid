@@ -53,7 +53,7 @@ fn rdl_pop_ev(id : Int64) -> Option[RdlEv] {
 
 fn rdl_kill_and_close(cp : station_sys::ChildProcess) -> Unit {
   if cp.pid > 1 {
-    let _ = station_sys::proc_kill(cp.pid, station_sys::SIG_KILL, true)
+    let _ = cp.kill(station_sys::SIG_KILL, true)
   }
   let _ = cp.close()
   if cp.pid > 1 {
