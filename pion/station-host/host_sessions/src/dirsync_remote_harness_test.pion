@@ -544,16 +544,21 @@ fn DsHarness::pump_replies(st : DsStation) -> Bool {
 
 fn DsHarness::take_local_upload_job(st : DsStation) -> Option[LocalUploadCopyJob] {
   match st.remoting.jobs_ends.waits {
-    Some(waits) => match waits.queue.try_recv() {
-      Ok(Some(Job::LocalUploadCopy(job))) => {
-        let _ = waits.held.fetch_add(-1)
-        Some(job)
+    Some(waits) => {
+      let limit = waits.held.load()
+      for _ in 0..<limit {
+        match waits.queue.try_recv() {
+          Ok(Some(Job::LocalUploadCopy(job))) => {
+            let _ = waits.held.fetch_add(-1)
+            return Some(job)
+          }
+          Ok(Some(other)) => {
+            let _ = waits.queue.send(move other)
+          }
+          _ => return None
+        }
       }
-      Ok(Some(other)) => {
-        let _ = waits.queue.send(move other)
-        None
-      }
-      _ => None
+      None
     }
     None => None
   }
