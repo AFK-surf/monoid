@@ -191,7 +191,7 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   const mainHasNetwatch = show.stdout.includes('"vendor/netwatch"');
   const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
   const mainHasDarwinLinkerStrip = show.stdout.includes("darwinStripCommand");
-  const darwinStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
+  const darwinStripParts = new Set(["mesh"]);
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
     ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),

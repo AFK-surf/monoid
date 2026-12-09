@@ -69,6 +69,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /// The Rust every part is built with (rustup installs it on first use): part of each key, so a newer one is a rebuild.
+/// When bumped to >= 1.98.0 (fixing rust-lang/rust#157750), `darwinStripCommand` below can be removed.
 const TOOLCHAIN = "1.95.0";
 /// The NDK and the lowest Android API the app supports.
 const NDK = "28.2.13676358";
@@ -344,12 +345,13 @@ function stationCrate(
       const dest = join(out, named(t));
       copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), dest);
       if (t === "darwin-arm64") {
-        verifyDarwinMachO(dest, { loadNodeAddon: dest.endsWith(".node"), checkAllFiletypes: Boolean(darwinStripTarget) });
+        log(verifyDarwinMachO(dest, { loadNodeAddon: dest.endsWith(".node"), checkAllFiletypes: Boolean(darwinStripTarget) }));
       }
     },
   };
 }
-/// Passing link-args after `cargo rustc --` scopes them to the final crate only so dependency sccache entries stay warm.
+/// Passing link-args after `cargo rustc --` scopes `-Wl,-S -Wl,-x` to the final crate only (disabling rustc's
+/// post-link Mach-O strip on darwin-arm64 for cdylib targets affected by rust-lang/rust#157750).
 const darwinStripCommand = (targetFlags: string[]) => [
   "rustc", "--release", "--locked",
   "--config", 'profile.release.strip="none"',
@@ -532,11 +534,11 @@ const PARTS: Record<string, Part> = {
   },
   // The TypeScript station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
-  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"), [], ["--bin", "stillfail-station"])),
+  launcher: withHidden(stationCrate("station/native/launcher", exe("stillfail-station"), exe("stillfail-station"))),
   // With libghostty-vt linked (macOS, Linux, Windows), the screen of a terminal it keeps (its build.rs, src/ghostty.rs).
-  runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner"), [], ["--bin", "stillfail-runner"]), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
+  runner: withGhosttyVt({ ...stationCrate("station/native/runner", exe("stillfail-runner"), exe("stillfail-runner")), targets: STATION_BINS, env: "STILLFAIL_RUNNER" }),
   // Independent out-of-band rescue daemon (station/native/rescue): minimal iroh mesh server installed outside <data>/app/.
-  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"], ["--bin", "stillfail-rescue"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
+  rescue: { ...stationCrate("station/native/rescue", exe("stillfail-rescue"), exe("stillfail-rescue"), ["vendor/noq-udp", "vendor/netwatch"]), targets: STATION_BINS, env: "STILLFAIL_RESCUE" },
   // Windows' display as the station's desktop screen, what still.fail Helper is on macOS,
   // with its optional LocalSystem service binary beside it for UAC / elevated windows / lock screen.
   screen: withScreenService(stationCrate("station/native/screen", () => "stillfail-screen.exe", "stillfail-screen.exe")),
