@@ -18,7 +18,9 @@ const SLACK = 60;
 /// An item's secret as the app seals it into a grant: its kind, name and fields.
 export type Secret = { kind: string; name: string; fields: Record<string, string> };
 
-export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string } };
+/// `mineRev`: of a grant approved for all its owner's chats (`grant.mine`, one reused from it too), the last row of
+/// `vault_mine_ended` there was as it was approved (store.ts MINE_ENDED_SCHEMA); none: shared with no other chat.
+export type Held = { request: Request; grant: Grant; secret: Secret; uses: number; until?: number; signer?: { sub: string; device: string; signKey: string }; mineRev?: number };
 
 /// What a keeper holds, as it goes over to the next station process at a handover: the boxes of the requests still
 /// waiting (their private halves, base64) and the grants held.
@@ -27,7 +29,7 @@ export type Carried = { boxes: [string, string][]; held: Held[] };
 /// What a keeper is told of: whether a session's chat is over (archived or gone), where its grants are kept
 /// across restarts (`save` each grant taken or used, `forget` each one gone), and when a held grant is actively
 /// revoked (failed `current` check or session ended on recheck, distinct from normal expiry).
-export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; kept?: {
+export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -211,6 +213,9 @@ export class Keeper {
   prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
+    // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
+    // written meanwhile ends it; none where they cannot be read)
+    const rev = g.mine === true ? (this.#d.mineRev?.() ?? null) : null;
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
     if (vault.id !== request.vault || item.id !== request.item || item.deleted || item.listing === undefined) return "the item is not one agents may ask for";
@@ -257,7 +262,7 @@ export class Keeper {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer, ...(rev !== null ? { mineRev: rev } : {}) });
       return null;
     };
   }
@@ -291,7 +296,7 @@ export class Keeper {
     const exp = Math.min(end, now + LASTS.chat);
     if (exp <= now) return "the grant ran out";
     const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: s.mode, hosts: request.hosts ?? [], scope: "chat", exp, timeout: { ...s.timeout }, mine: true, secret: "", at: now } as unknown as Grant;
-    this.#hold({ request: { ...request, status: "granted" }, grant, secret: structuredClone(source.secret), uses: 0, signer: { ...source.signer } });
+    this.#hold({ request: { ...request, status: "granted" }, grant, secret: structuredClone(source.secret), uses: 0, signer: { ...source.signer }, ...(source.mineRev !== undefined ? { mineRev: source.mineRev } : {}) });
     return null;
   }
 
@@ -306,6 +311,9 @@ export class Keeper {
   prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
+    // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
+    // written meanwhile ends it; none where they cannot be read)
+    const rev = g.mine === true ? (this.#d.mineRev?.() ?? null) : null;
     if (request.status !== "pending") return `the request is ${request.status}`;
     if (request.cross === undefined) return "not a cross-workspace request";
     if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
@@ -344,7 +352,7 @@ export class Keeper {
       if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
       if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
       this.#boxes.delete(request.id);
-      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
+      this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer, ...(rev !== null ? { mineRev: rev } : {}) });
       return null;
     };
   }

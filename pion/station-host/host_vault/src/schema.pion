@@ -354,28 +354,20 @@ pub fn ensure_vault_use_index_schema(db : sql_db::Db) -> Result[Unit, sql_db::Sq
   install_vault_schema(db, "vault_mine_ended_schema", mine_ended_schema(), [])
 }
 
-// Whether a vault body (`b`) keeps its items from its owner's chats: deleted, a shared one, or unreadable.
-fn vault_unshared(b : String) -> String {
-  "CASE WHEN json_valid(" + b + ") THEN json_type(" + b + ",'$.deleted') IS 'true' OR COALESCE(json_extract(" + b + ",'$.scope'),'')='workspace' ELSE 1 END"
-}
-
-// Whether an item body (`b`) is shared with its owner's chats (`listing.mine`, not deleted).
-fn item_mine(b : String) -> String {
-  "CASE WHEN json_valid(" + b + ") THEN json_type(" + b + ",'$.listing.mine') IS 'true' AND json_type(" + b + ",'$.deleted') IS NOT 'true' ELSE 0 END"
-}
-
-// Every write that stops an item being shared with its owner's chats, whoever makes it (a member's, a move's, the
-// other station process's), leaves a row here: its item, or its whole vault ("" item). The vault actor takes them up
-// before it next reads its held grants (mine.pion `mine_ended`), as secrets.ts does on the vault store's change.
+// Every write that stops an item being shared with its owner's chats (`listing.mine`), whoever makes it (a member's, a
+// move's, the other station process's), leaves a row here, numbered as written: its item, or its whole vault ("" item).
+// A grant approved for all its owner's chats keeps the number there was as it was approved (`Lease.mine_rev`) and
+// shares nothing once a row of its item comes after it (mine.pion `mine_revoked`). The Node station makes the same
+// table, the same words (vault/store.ts MINE_ENDED_SCHEMA): whichever process comes first makes it.
 fn mine_ended_schema() -> String {
-  let add = " BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES("
   "CREATE TABLE IF NOT EXISTS vault_mine_ended (n INTEGER PRIMARY KEY, ws TEXT NOT NULL, vault TEXT NOT NULL, item TEXT NOT NULL);" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_off AFTER UPDATE OF body ON vault_items WHEN " + item_mine("OLD.body") + " AND NOT " + item_mine("NEW.body") + add + "NEW.ws,NEW.vault,NEW.id); END;" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_gone AFTER DELETE ON vault_items WHEN " + item_mine("OLD.body") + add + "OLD.ws,OLD.vault,OLD.id); END;" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_replaced BEFORE INSERT ON vault_items WHEN NOT " + item_mine("NEW.body") + " AND EXISTS (SELECT 1 FROM vault_items o WHERE o.ws=NEW.ws AND o.vault=NEW.vault AND o.id=NEW.id AND " + item_mine("o.body") + ")" + add + "NEW.ws,NEW.vault,NEW.id); END;" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_off AFTER UPDATE OF body ON vaults WHEN " + vault_unshared("NEW.body") + " AND NOT " + vault_unshared("OLD.body") + add + "NEW.ws,NEW.id,''); END;" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_gone AFTER DELETE ON vaults" + add + "OLD.ws,OLD.id,''); END;" +
-  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_replaced BEFORE INSERT ON vaults WHEN " + vault_unshared("NEW.body") + " AND EXISTS (SELECT 1 FROM vaults o WHERE o.ws=NEW.ws AND o.id=NEW.id AND NOT " + vault_unshared("o.body") + ")" + add + "NEW.ws,NEW.id,''); END;"
+  "CREATE INDEX IF NOT EXISTS vault_mine_ended_by_item ON vault_mine_ended (ws, vault, item, n);" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_off AFTER UPDATE OF body ON vault_items WHEN CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.listing.mine') IS 'true' AND json_type(OLD.body,'$.deleted') IS NOT 'true' ELSE 0 END AND NOT CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.listing.mine') IS 'true' AND json_type(NEW.body,'$.deleted') IS NOT 'true' ELSE 0 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.vault,NEW.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_gone AFTER DELETE ON vault_items WHEN CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.listing.mine') IS 'true' AND json_type(OLD.body,'$.deleted') IS NOT 'true' ELSE 0 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(OLD.ws,OLD.vault,OLD.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_item_replaced BEFORE INSERT ON vault_items WHEN NOT CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.listing.mine') IS 'true' AND json_type(NEW.body,'$.deleted') IS NOT 'true' ELSE 0 END AND EXISTS (SELECT 1 FROM vault_items o WHERE o.ws=NEW.ws AND o.vault=NEW.vault AND o.id=NEW.id AND CASE WHEN json_valid(o.body) THEN json_type(o.body,'$.listing.mine') IS 'true' AND json_type(o.body,'$.deleted') IS NOT 'true' ELSE 0 END) BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.vault,NEW.id); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_off AFTER UPDATE OF body ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.deleted') IS 'true' OR COALESCE(json_extract(NEW.body,'$.scope'),'')='workspace' ELSE 1 END AND NOT CASE WHEN json_valid(OLD.body) THEN json_type(OLD.body,'$.deleted') IS 'true' OR COALESCE(json_extract(OLD.body,'$.scope'),'')='workspace' ELSE 1 END BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.id,''); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_gone AFTER DELETE ON vaults BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(OLD.ws,OLD.id,''); END;" +
+  "CREATE TRIGGER IF NOT EXISTS vault_mine_vault_replaced BEFORE INSERT ON vaults WHEN CASE WHEN json_valid(NEW.body) THEN json_type(NEW.body,'$.deleted') IS 'true' OR COALESCE(json_extract(NEW.body,'$.scope'),'')='workspace' ELSE 1 END AND EXISTS (SELECT 1 FROM vaults o WHERE o.ws=NEW.ws AND o.id=NEW.id AND NOT CASE WHEN json_valid(o.body) THEN json_type(o.body,'$.deleted') IS 'true' OR COALESCE(json_extract(o.body,'$.scope'),'')='workspace' ELSE 1 END) BEGIN INSERT INTO vault_mine_ended(ws,vault,item) VALUES(NEW.ws,NEW.id,''); END;"
 }
 
 fn has_legacy_lookup_triggers(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {

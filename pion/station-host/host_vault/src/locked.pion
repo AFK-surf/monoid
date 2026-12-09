@@ -30,10 +30,12 @@ pub struct Lease {
   at : Int64
   exp : Int64
   // Approved for all the chats its owner starts here (`Grant.mine`); `reused`: the request whose grant this one reuses
-  // (`Request.reused`, none for one approved itself); `fixed_sec`: such a grant's fixed timeout (0: idle).
+  // (`Request.reused`, none for one approved itself); `fixed_sec`: such a grant's fixed timeout (0: idle); `mine_rev`:
+  // the last vault_mine_ended row there was as it was approved (schema.pion `mine_ended_schema`; -1: none or unread).
   mine : Bool
   reused : String
   fixed_sec : Int64
+  mine_rev : Int64
 }
 pub enum Held {
   Pending(String, Int64)
@@ -48,7 +50,6 @@ fn with_held[T](actor : VaultActor, f : (sql_db::Db, Map[String, Held]) -> Resul
     Err(_) => return Err(Storage)
   }
   let entries = actor.held.lock()
-  actor.mine_ended(db, entries)
   let result = if host_runtime::cancelled(actor.stop) { Err(Refused(499, "vault stopped")) } else { f(db, entries) }
   actor.held.unlock()
   db.close()
@@ -226,6 +227,9 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
   let v = field(g, "vault")
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Unit, GrantError] {
     self.handover_frozen_err()?
+    // (approved for all its owner's chats: shared from the revocations there are before its item is read on, so one
+    // written meanwhile ends it; none where they cannot be read)
+    let mine_rev = if base_codec::json_get(g, "mine") is Some(Bool(true)) { mine_last(db) } else { -1L }
     let key = held_key(ws, id)
     let box = match entries.get(key) {
       Some(Pending(b, until)) if until > now => b.to_bytes()
@@ -312,7 +316,7 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
     }, storage)?
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec),
-      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g),
+      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g), mine_rev: mine_rev,
     }
     self.store_held_grant(entries, key, lease, grant.expires_sec, 0)
     Ok(())

@@ -299,14 +299,6 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
   }
 
   let entries = self.held.lock()
-  // (what stopped being shared meanwhile taken up first: the next process gets an approval its own chat's alone)
-  match sql_db::Db::attach(self.path, wait_ms=2000) {
-    Ok(mdb) => {
-      self.mine_ended(mdb, entries)
-      mdb.close()
-    }
-    Err(_) => ()
-  }
   // Atomically freeze in-memory locked grant consumption at snapshot time so the outgoing
   // station cannot double-spend a `once` lease after exporting `carried_json()`.
   self.handover.frozen.store(1)
@@ -384,6 +376,7 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
           ("uses", base_codec::json_int(uses)),
           ("until", base_codec::json_int64(until)),
         ]
+        if g.mine && g.mine_rev >= 0L { entry_fields.push(("mineRev", base_codec::json_int64(g.mine_rev))) }
         if g.signer != "" && g.device != "" && g.sign_key != "" {
           entry_fields.push(("signer", base_codec::json_obj([
             ("sub", text(g.signer)),
@@ -578,12 +571,11 @@ fn VaultActor::recheck_locked(
   }
   let evicted : Array[(String, String)] = []
   let entries = self.held.lock()
-  self.mine_ended(db, entries)
   let keys : Array[String] = []
   for k in entries.keys() { keys.push(k) }
   for k in keys {
     match entries.get(k) {
-      Some(Granted(g, until, uses)) => {
+      Some(Granted(g, until, _)) => {
         let (ws, _) = split_held_key(k)
         match ws_filter {
           Some(w) if w != ws && w != g.cross_ws => continue
@@ -616,10 +608,6 @@ fn VaultActor::recheck_locked(
         if !keep {
           let _ = entries.remove(k)
           evicted.push((k, g.session))
-        } else if g.mine && g.reused == "" && g.cross_ws == "" && !mine_shared(db, ws, g.vault, g.item) {
-          // An approval for all its owner's chats whose item no longer is shared so: its own chat's alone, for good
-          // (secrets.ts `current`), so turning sharing on again asks for a fresh approval.
-          entries.set(k, Held::Granted(Lease::{ ..g, mine: false }, until, uses))
         }
       }
       _ => ()
@@ -695,7 +683,6 @@ fn VaultActor::carry_json(
   match base_codec::json_get(keeper, "held") {
     Some(Arr(held_list)) => {
       let entries = self.held.lock()
-      self.mine_ended(db, entries)
       for h in held_list {
         let req = base_codec::json_get(h, "request").unwrap_or(base_codec::json_null())
         let grant = base_codec::json_get(h, "grant").unwrap_or(base_codec::json_null())
@@ -781,6 +768,7 @@ fn VaultActor::carry_json(
           mine: base_codec::json_get(grant, "mine") is Some(Bool(true)),
           reused: field(req, "reused"),
           fixed_sec: mine_fixed_sec(grant),
+          mine_rev: integer(h, "mineRev").unwrap_or(-1L),
         }
         let key = held_key(ws, id)
         match entries.get(key) {

@@ -14,8 +14,6 @@ pub struct VaultHandover {
   previous_gone : AtomicInt
   previous_gone_ch : Channel[Bool]
   frozen : AtomicInt
-  // The last vault_mine_ended row taken up (`mine_ended`; "" none yet).
-  mine_seen : Mutex[Map[String, String]]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
@@ -30,7 +28,6 @@ fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
     previous_gone: AtomicInt::new(if previous_gone { 1 } else { 0 }),
     previous_gone_ch: ch,
     frozen: AtomicInt::new(0),
-    mine_seen: Mutex::new(Map::new()),
   }
 }
 

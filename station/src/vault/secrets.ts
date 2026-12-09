@@ -40,7 +40,7 @@ import { FILE_MOST, KINDS, MODES, PLAIN, type PlainItem, type PlainStore, OPEN_R
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
 import { CAPTURE_MS, Incoming, RUN_MS, baseEnv } from "./incoming.ts";
 import { ACCOUNT_VAR, type Captured, type Ran, SECRET_VAR, capture, runWith } from "./run.ts";
-import type { VaultStore } from "./store.ts";
+import { MINE_ENDED_LAST, MINE_ENDED_SINCE, type VaultStore } from "./store.ts";
 import { CROSS_USES, UseIndex } from "./use-index.ts";
 import { hasVaultMembers, initializePendingIndex, pendingAuditComplete, pendingIndexComplete, pendingIndexStarted, PENDING_BODIES, PENDING_CROSS_OWN, PENDING_DUE, PENDING_DUPLICATES, PENDING_MEMBER, PENDING_NO_TIME, PENDING_NUL_FIELDS, PENDING_OTHER_TIME, PENDING_OWN, PENDING_SEED, PENDING_SEED_FIRST, PENDING_SESSION } from "./pending-index.ts";
 import { hasInvalidVaultMembers, vaultMembersComplete, vaultMembersStarted } from "./member-index.ts";
@@ -377,6 +377,14 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      mineRev: () => {
+        try {
+          const n = Number((d.db.prepare(MINE_ENDED_LAST).get() as { n: number | bigint }).n);
+          return Number.isSafeInteger(n) ? n : null;
+        } catch {
+          return null;
+        }
+      },
       revoked: (h) => {
         if (h.grant.mode === "browser") {
           void d.browsers?.revokeSignIn?.(h.request.session, h.request.id).catch((e) =>
@@ -401,9 +409,10 @@ export class Secrets {
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
               if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
-              // One reused from another chat's (`mine`) ends as its item is no longer shared with its owner's chats, no
+              // One reused from another chat's (`mine`) ends as its item stops being shared with its owner's chats (a
+              // row of vault_mine_ended after its approval: whoever wrote it, however soon it was shared again), no
               // longer allows it, or its chat is no longer its owner's own; one approved so is never shared again then.
-              if (h.grant.mine === true && !(this.#mineShared(h) && (h.request.reused === undefined || this.#mineFits(h) && this.#mineChat(h)))) {
+              if (h.grant.mine === true && !(this.#mineShared(h) && !this.#mineRevoked(h) && (h.request.reused === undefined || this.#mineFits(h) && this.#mineChat(h)))) {
                 if (h.request.reused !== undefined) return false;
                 delete h.grant.mine;
               }
@@ -1640,6 +1649,17 @@ export class Secrets {
     const v = this.#d.vaults.vault(h.request.ws, h.request.vault);
     const item = this.#d.vaults.item(h.request.ws, h.request.vault, h.request.item);
     return v !== null && !v.deleted && v.scope !== "workspace" && item !== null && !item.deleted && item.listing?.mine === true;
+  }
+
+  /// Whether held grant `h`'s sharing ended since it was approved (store.ts MINE_ENDED_SINCE): its item or its vault no
+  /// longer shared with its owner's chats at some time after; so too a grant from before `mineRev` or one not read.
+  #mineRevoked(h: Held): boolean {
+    if (h.mineRev === undefined || !Number.isSafeInteger(h.mineRev)) return true;
+    try {
+      return this.#d.db.prepare(MINE_ENDED_SINCE).get(h.request.ws, h.request.vault, h.request.item, h.mineRev) !== undefined;
+    } catch {
+      return true;
+    }
   }
 
   /// Whether held grant `h`'s item as listed now gives it for the chat, by its mode, to its hosts.

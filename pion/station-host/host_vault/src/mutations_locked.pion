@@ -168,6 +168,7 @@ pub fn VaultActor::settle_locked_save(
                       mine: false,
                       reused: "",
                       fixed_sec: 0L,
+                      mine_rev: -1L,
                     }
                     built_lease = Some((lease, checked.expires_sec))
                   }

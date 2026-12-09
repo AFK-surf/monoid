@@ -49,7 +49,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
   let actor = VaultActor::{reads,path,stop:host_runtime::CancelToken::new(),held:Mutex::new(Map::new()),unsaved:Mutex::new(Map::new()),browser_changes:Mutex::new(Map::new()), handover: VaultHandover::new()}
   let hosts = ["signin.example.test"].to_imm()
   let leased = Lease::{vault:"v1",item:"i1",cross_ws:"",cross_owner:"",scope_name:"hour",session:"s1",mode:"browser",hosts,signer:"sub_alice",device,
-    sign_key:signer,filename:"",secret:"prior sign-in fixture",username:"",once:false,idle_sec:0L,run_on:"",run_on_name:"",at:0L,exp:0L,mine:false,reused:"",fixed_sec:0L}
+    sign_key:signer,filename:"",secret:"prior sign-in fixture",username:"",once:false,idle_sec:0L,run_on:"",run_on_name:"",at:0L,exp:0L,mine:false,reused:"",fixed_sec:0L,mine_rev:-1L}
   actor.held.lock().set(held_key("w1","r1"),Held::Granted(leased,200L,1))
   actor.held.unlock()
   let caller = Caller::{token:"tok1",workspace:"w1"}

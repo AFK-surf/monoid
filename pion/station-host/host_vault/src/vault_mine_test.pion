@@ -66,12 +66,12 @@ fn vm_world(tag : String) -> VmWorld {
   let (dir, path) = p3_wal_dir(tag)
   let db = vm_ok(sql_db::Db::create(path), "create db")
   vm_ok(db.exec("PRAGMA journal_mode=WAL"), "wal")
-  vm_ok(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER)"), "sessions")
+  vm_ok(db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, token TEXT, created_by TEXT, archived_at INTEGER, came_from TEXT, began_on TEXT)"), "sessions")
   vm_ok(db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)"), "threads")
   vm_ok(db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)"), "thread_sessions")
   vm_ok(db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, text TEXT, card TEXT, at INTEGER)"), "entries")
   vm_ok(db.exec("CREATE TABLE letters (thread INTEGER, n INTEGER, author_kind TEXT, author TEXT)"), "letters")
-  vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, PRIMARY KEY (child_station, child))"), "opened_chats")
+  vm_ok(db.exec("CREATE TABLE opened_chats (child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT, led INTEGER, PRIMARY KEY (child_station, child))"), "opened_chats")
   vm_ok(ensure_vault_use_index_schema(db), "schema")
   match station_vault::VaultStore::new(db) { Ok(_) => (); Err(e) => panic("vault store: " + e) }
   let alice_seed = test_seed32(71)
@@ -342,7 +342,6 @@ test "parity(vault-mine): the item no longer shared: reused grants end at once, 
   // (what the item's write asks at once, member_routes.pion)
   let _ = w.actor.recheck_locked(Some(VM_WS), lock_fn, w.now)
   debug_assert(vm_lease(w, second) is None && vm_lease(w, third) is None, "both reused grants ended at once")
-  debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approval is its own chat's alone")
   debug_assert(vm_claim(w, "s1", source) is Ok(_), "and goes on for it")
   vm_open(w, "s4", "alice@x.com", ["alice@x.com"])
   let s4 = vm_asked(w, "s4", "GitHub")
@@ -355,8 +354,6 @@ test "parity(vault-mine): the item no longer shared: reused grants end at once, 
   let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
   let (next, next_door) = vm_actor(w.path)
   next.carry_json(carried, lock_fn, w.now)
-  debug_assert(match next.held.lock().get(held_key(VM_WS, source)) { Some(Granted(l, _, _)) => !l.mine; _ => false }, "carried as an ordinary grant")
-  next.held.unlock()
   vm_open(w, "s6", "alice@x.com", ["alice@x.com"])
   match next_door.ask_with(vm_caller("s6"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("x"))]), w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(lock_st) }) {
     Ok(a) => debug_assert(a.reply.starts_with("Asked for"), a.reply)
@@ -378,8 +375,7 @@ test "parity(vault-mine): sharing off and on again by any write, with no use bet
   vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
   let s3 = vm_asked(w, "s3", "GitHub")
   debug_assert(s3.reply.starts_with("Asked for") && s3.mine && s3.reused == "", "a card for a fresh approval: " + s3.reply)
-  debug_assert(vm_lease(w, second) is None, "the reused grant ended")
-  debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approval its own chat's alone")
+  debug_assert(vm_claim(w, "s2", second) is Err(_) && vm_lease(w, second) is None, "the reused grant ends at its use")
   // Nor after a handover.
   let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
   let (next, next_door) = vm_actor(w.path)
@@ -399,7 +395,6 @@ test "parity(vault-mine): sharing off and on again by any write, with no use bet
   let _ = vm_ok(v.db.run("UPDATE vaults SET body=?1, seq=seq+1 WHERE ws=?2 AND id=?3", [vault_body(false), text(VM_WS), text(VM_VAULT)]), "personal")
   vm_open(v, "s2", "alice@x.com", ["alice@x.com"])
   debug_assert(vm_asked(v, "s2", "GitHub").reply.starts_with("Asked for"), "no source after the vault's round trip")
-  debug_assert(match vm_lease(v, vsource) { Some((l, _)) => !l.mine; None => false }, "the approval its own chat's alone")
   vm_close(v)
 }
 
@@ -423,7 +418,6 @@ test "parity(vault-mine): a vault that became a shared one ends the reused grant
   vm_put_vault(w, VM_VAULT, true)
   let _ = w.actor.recheck_locked(Some(VM_WS), fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
   debug_assert(vm_lease(w, second) is None, "a shared vault ends reused grants")
-  debug_assert(match vm_lease(w, source) { Some((l, _)) => !l.mine; None => false }, "the approved one is its own chat's alone")
   vm_close(w)
 }
 
@@ -574,4 +568,98 @@ test "parity(vault-mine): idle lasts its timeout from now; fixed no later than t
   vm_open(fixed, "s3", "alice@x.com", ["alice@x.com"])
   debug_assert(vm_asked(fixed, "s3", "GitHub").reply.starts_with("Asked for"), "the next chat asks")
   vm_close(fixed)
+}
+
+test "parity(vault-mine): sharing off and on between a handover's export and its import: the next process shares nothing" {
+  let w = vm_world("vault_mine_handover_toggle")
+  let lock_st = w.lock_st
+  let _ = vm_approved(w)
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let second = vm_asked(w, "s2", "GitHub").request
+  let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
+  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", false)
+  vm_put_item(w, VM_VAULT, VM_ITEM, "GitHub", true)
+  let (next, next_door) = vm_actor(w.path)
+  next.carry_json(carried, fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  debug_assert(next.claim_locked(vm_caller("s2"), VM_WS, second, "proxy", w.now) is Err(_), "the reused grant ended there")
+  vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
+  match next_door.ask_with(vm_caller("s3"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("x"))]), w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(lock_st) }) {
+    Ok(a) => debug_assert(a.reply.starts_with("Asked for"), a.reply)
+    Err(e) => panic(e)
+  }
+  vm_close(w)
+}
+
+test "parity(vault-mine): an approval keeps the revocations there were: more than 10 and more than 1000 rows before it, one of its item after" {
+  for before in [12, 1005] {
+    let w = vm_world("vault_mine_revs")
+    for i in 0..<before {
+      let _ = vm_ok(w.db.run("INSERT INTO vault_mine_ended(ws,vault,item) VALUES(?,?,?)", [text(VM_WS), text(VM_VAULT), text("i_other_" + i.to_string())]), "row")
+    }
+    let source = vm_approved(w)
+    debug_assert(match vm_lease(w, source) { Some((l, _)) => l.mine_rev == before.to_int64(); None => false }, "the approval keeps the last row")
+    vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+    let second = vm_asked(w, "s2", "GitHub").request
+    debug_assert(match vm_lease(w, second) { Some((l, _)) => l.mine_rev == before.to_int64(); None => false }, "a reused grant keeps its source's")
+    let _ = vm_ok(w.db.run("INSERT INTO vault_mine_ended(ws,vault,item) VALUES(?,?,'i_other_later')", [text(VM_WS), text(VM_VAULT)]), "other")
+    debug_assert(vm_claim(w, "s2", second) is Ok(_), "another item's row ends nothing")
+    let _ = vm_ok(w.db.run("INSERT INTO vault_mine_ended(ws,vault,item) VALUES(?,?,?)", [text(VM_WS), text(VM_VAULT), text(VM_ITEM)]), "its own")
+    debug_assert(vm_claim(w, "s2", second) is Err(_) && vm_lease(w, second) is None, "its item's row ends it")
+    vm_close(w)
+  }
+}
+
+test "parity(vault-mine): revocations that cannot be read, or an approval from before them: shared with no other chat" {
+  let w = vm_world("vault_mine_unread")
+  let lock_st = w.lock_st
+  let _ = vm_approved(w)
+  vm_open(w, "s2", "alice@x.com", ["alice@x.com"])
+  let second = vm_asked(w, "s2", "GitHub").request
+  let carried = match w.actor.carried_json() { Some(j) => j; None => panic("nothing carried") }
+  vm_ok(w.db.exec("ALTER TABLE vault_mine_ended RENAME TO vault_mine_ended_gone"), "gone")
+  debug_assert(vm_claim(w, "s2", second) is Err(_), "not read: ended")
+  vm_ok(w.db.exec("ALTER TABLE vault_mine_ended_gone RENAME TO vault_mine_ended"), "back")
+  // Carried with no `mineRev` (from before it).
+  let raw = base_codec::json_stringify(carried)
+  let stripped = match base_codec::json_parse(raw.replace("\"mineRev\":", "\"mineRevGone\":")) { Ok(j) => j; Err(e) => panic(e) }
+  let (next, next_door) = vm_actor(w.path)
+  next.carry_json(stripped, fn(_ws : String) -> Option[lock::LockState] { Some(lock_st) }, w.now)
+  vm_open(w, "s3", "alice@x.com", ["alice@x.com"])
+  match next_door.ask_with(vm_caller("s3"), VM_WS, base_codec::json_obj([("item", text("GitHub")), ("reason", text("x"))]), w.now * 1000L, fn() -> Bool { false }, fn() -> Option[lock::LockState] { Some(lock_st) }) {
+    Ok(a) => debug_assert(a.reply.starts_with("Asked for"), a.reply)
+    Err(e) => panic(e)
+  }
+  vm_close(w)
+}
+
+test "parity(vault-mine): a chat moved here from another station, or one leading a chat elsewhere or another person wrote in: not the owner's own" {
+  let w = vm_world("vault_mine_moved_led")
+  let _ = vm_approved(w)
+  let asks = fn(session : String) -> UseAsked { vm_asked(w, session, "GitHub") }
+  vm_open(w, "moved", "alice@x.com", ["alice@x.com"])
+  let _ = vm_ok(w.db.run("UPDATE sessions SET came_from='st-other', began_on='st-other' WHERE key='moved'", []), "moved")
+  debug_assert(asks("moved").reply.starts_with("Asked for"), "moved here")
+  vm_open(w, "began", "alice@x.com", ["alice@x.com"])
+  let _ = vm_ok(w.db.run("UPDATE sessions SET began_on='st-other' WHERE key='began'", []), "began")
+  debug_assert(asks("began").reply.starts_with("Asked for"), "began elsewhere")
+  vm_open(w, "leads-far", "alice@x.com", ["alice@x.com"])
+  let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led) VALUES('st-other','theirs','','leads-far','k',1)", []), "far child")
+  debug_assert(asks("leads-far").reply.starts_with("Asked for"), "leads a chat on another station")
+  vm_open(w, "leads-shared", "alice@x.com", ["alice@x.com"])
+  vm_open(w, "kid", "alice@x.com", ["alice@x.com", "bob@x.com"])
+  vm_opened(w, "kid", "", "leads-shared")
+  debug_assert(asks("leads-shared").reply.starts_with("Asked for"), "leads a chat bob wrote in")
+  vm_open(w, "leads-own", "alice@x.com", ["alice@x.com"])
+  vm_open(w, "kid2", "alice@x.com", [])
+  vm_opened(w, "kid2", "", "leads-own")
+  let own = asks("leads-own")
+  debug_assert(own.reply.starts_with("Granted at once"), "leads her own sub-chat: " + own.reply)
+  // Bob writing in the led chat after it reused: ended.
+  vm_wrote(w, "kid2", "person", "bob@x.com")
+  debug_assert(vm_claim(w, "leads-own", own.request) is Err(_) && vm_lease(w, own.request) is None, "ended")
+  // A chat opened for its person (led 0) is not heard from: no matter.
+  vm_open(w, "opens-for", "alice@x.com", ["alice@x.com"])
+  let _ = vm_ok(w.db.run("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,led) VALUES('st-other','x','','opens-for','k2',0)", []), "unled")
+  debug_assert(asks("opens-for").reply.starts_with("Granted at once"), "a chat it does not lead")
+  vm_close(w)
 }

@@ -4,7 +4,7 @@
 // chat of theirs at once, with no card, until the item is no longer shared or the grant ends. The clock is the test's.
 import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -13,7 +13,7 @@ import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../
 import { type BoxCert, type Grant, type Item, type Listing, type Request, type Sig, type Vault, TAG, encryptWith, grantContext, itemContext, keyContext, listingOk, newBoxPair, seal, signedBytes } from "../src/vault/crypto.ts";
 import { PLAIN, PlainStore, plainOk } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
-import { VaultStore } from "../src/vault/store.ts";
+import { MINE_ENDED_SCHEMA, VaultStore } from "../src/vault/store.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -66,7 +66,7 @@ type World = ReturnType<typeof world>;
 
 /// Who started each chat and who wrote in it; archived or not; the session that opened it (`station`: another station's,
 /// at whose asking it was made here); the other sessions whose agents wrote in it (letters, posts).
-type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[] };
+type Chat = { starter: string; people: string[]; archived?: boolean; opener?: { station?: string; parent: string }; agents?: string[]; moved?: boolean; children?: { station?: string; child: string }[] };
 
 /// A station's vault with chats of its own: each chat its own thread in the still.fail app, what is said in it kept.
 function station(w: World, o: { lock?: boolean } = {}) {
@@ -89,6 +89,8 @@ function station(w: World, o: { lock?: boolean } = {}) {
       return o === undefined ? null : { parentStation: o.station ?? "", parent: o.parent };
     },
     agentAuthors: (k: string, most: number) => (chats.get(k)?.agents ?? []).slice(0, most),
+    movedHere: (k: string) => chats.get(k)?.moved === true,
+    ledChildren: (k: string, most: number) => (chats.get(k)?.children ?? []).slice(0, most).map((c) => ({ childStation: c.station ?? "", child: c.child })),
     latestThread: (k: string) => (chats.has(k) ? threadOf(k) : null),
     sessionThreadById: (k: string) => threadOf(k),
     withdrawCard: () => true,
@@ -462,4 +464,137 @@ test("idle: the reused grant lasts its timeout from now; fixed: no later than th
     fixed.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
     assert.match(await fixed.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
   } finally { fixed.close(); }
+});
+
+/// The item's body as kept, with its listing's `mine` as `mine` says: written as plain SQL, as a move or the other station
+/// process writes it (no vault store's change told).
+function writeMine(db: DatabaseSync, mine: boolean) {
+  const row = db.prepare("SELECT body FROM vault_items WHERE ws = ? AND vault = ? AND id = ?").get(WS, VAULT, ITEM) as { body: string };
+  const body = JSON.parse(row.body);
+  if (mine) body.listing.mine = true;
+  else delete body.listing.mine;
+  db.prepare("UPDATE vault_items SET body = ? WHERE ws = ? AND vault = ? AND id = ?").run(JSON.stringify(body), WS, VAULT, ITEM);
+}
+
+test("the revocations' table: the Pion station's words, made once whichever station comes first", () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const pion = readFileSync(new URL("../../pion/station-host/host_vault/src/schema.pion", import.meta.url), "utf8");
+    const made = /fn mine_ended_schema\(\) -> String \{\n([\s\S]*?)\n\}/.exec(pion)![1]!;
+    const words = [...made.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1]!).join("");
+    assert.equal(words, MINE_ENDED_SCHEMA, "the same DDL on both stations");
+    s.db.exec(MINE_ENDED_SCHEMA);
+    assert.equal(Number((s.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'vault_mine_%'").get() as { n: number }).n), 8);
+  } finally { s.close(); }
+});
+
+test("sharing off and on again with no use between, however written: the approval is no source again, its reused grants end", async () => {
+  for (const how of ["one tick", "plain SQL"] as const) {
+    const w = world();
+    const s = station(w);
+    try {
+      const source = await approved(w, s);
+      s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+      const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+      if (how === "one tick") {
+        // (both told in one microtask: the vault store's change says only how it stands now)
+        s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+        s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+      } else {
+        writeMine(s.db, false);
+        writeMine(s.db, true);
+      }
+      assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed|no such grant/, how);
+      s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+      assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/, how);
+      assert.equal(s.pendingOf("s3").mine, true, `${how}: offered again, for a fresh approval`);
+      const kept = s.secrets.keeper.usable("s1", source.id);
+      assert.ok(typeof kept !== "string" && kept.grant.mine === undefined, `${how}: the approval its own chat's alone`);
+    } finally { s.close(); }
+  }
+});
+
+test("sharing off and on between a handover's export and its import: the next process shares nothing", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    await approved(w, s);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+    const carried = JSON.parse(JSON.stringify(s.secrets.carried()));
+    writeMine(s.db, false);
+    writeMine(s.db, true);
+    const next = s.make();
+    next.carry(carried);
+    assert.match(next.keeper.usable("s2", second) as string, /ended or changed|no such grant/);
+    s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await next.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { s.close(); }
+});
+
+test("an approval keeps the revocations there were: more than 10 and more than 1000 rows before it, one of its item after", async () => {
+  for (const before of [12, 1005]) {
+    const w = world();
+    const s = station(w);
+    try {
+      const add = s.db.prepare("INSERT INTO vault_mine_ended (ws, vault, item) VALUES (?, ?, ?)");
+      for (let i = 0; i < before; i++) add.run(WS, VAULT, `i_other_${i}`);
+      const source = await approved(w, s);
+      assert.equal((s.secrets.keeper.usable("s1", source.id) as { mineRev: number }).mineRev, before);
+      s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+      const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+      assert.equal((s.secrets.keeper.usable("s2", second) as { mineRev: number }).mineRev, before, "a reused grant keeps its source's");
+      add.run(WS, VAULT, "i_other_later");
+      assert.equal(typeof s.secrets.keeper.usable("s2", second), "object", `${before}: another item's row ends nothing`);
+      add.run(WS, VAULT, ITEM);
+      assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed/, `${before}: its item's row ends it`);
+    } finally { s.close(); }
+  }
+});
+
+test("revocations that cannot be read, or an approval from before them: shared with no other chat", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    await approved(w, s);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+    const carried = JSON.parse(JSON.stringify(s.secrets.carried()));
+    s.db.exec("ALTER TABLE vault_mine_ended RENAME TO vault_mine_ended_gone");
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed/, "not read: ended");
+    s.db.exec("ALTER TABLE vault_mine_ended_gone RENAME TO vault_mine_ended");
+    // An approval carried with no `mineRev` (from before it).
+    for (const h of carried.keeper.held) delete h.mineRev;
+    const next = s.make();
+    next.carry(carried);
+    s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await next.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { s.close(); }
+});
+
+test("a chat moved here from another station, or one leading a chat elsewhere or another person wrote in: not the owner's own", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    await approved(w, s);
+    const ask = async (session: string, chat: Partial<Chat>) => {
+      s.open(session, { starter: "alice@x.com", people: ["alice@x.com"], ...chat });
+      return s.secrets.ask(session, { item: "GitHub", reason: "x" });
+    };
+    assert.match(await ask("moved", { moved: true }), /^Asked for/, "moved here");
+    assert.match(await ask("leads-far", { children: [{ station: "st-other", child: "theirs" }] }), /^Asked for/, "leads a chat on another station");
+    s.open("kid", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"], opener: { parent: "leads-shared" } });
+    assert.match(await ask("leads-shared", { children: [{ child: "kid" }] }), /^Asked for/, "leads a chat bob wrote in");
+    s.open("kid2", { starter: "alice@x.com", people: [], opener: { parent: "leads-own" } });
+    assert.match(await ask("leads-own", { children: [{ child: "kid2" }] }), /^Granted at once/, "leads her own sub-chat");
+    // Moved or bob writing in the led chat after reuse: ended.
+    s.open("s9", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const ninth = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s9", { item: "GitHub", reason: "x" }))![1]!;
+    s.chats.get("s9")!.moved = true;
+    assert.match(s.secrets.keeper.usable("s9", ninth) as string, /ended or changed/);
+    const own = /grant (r_[0-9A-Z]+)/.exec(await ask("leads-own2", { children: [{ child: "kid2" }] }))![1]!;
+    s.chats.get("kid2")!.people.push("bob@x.com");
+    assert.match(s.secrets.keeper.usable("leads-own2", own) as string, /ended or changed/);
+  } finally { s.close(); }
 });

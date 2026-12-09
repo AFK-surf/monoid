@@ -50,6 +50,29 @@ fn mine_refused(g : base_codec::Json, r : base_codec::Json, item : Item, vault_s
   }
 }
 
+// The last vault_mine_ended row's number (vault/store.ts MINE_ENDED_LAST, the same words); -1 where it cannot be read.
+fn mine_last(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COALESCE(MAX(n), 0) AS n FROM vault_mine_ended", []) {
+    Ok(Some(r)) => match r.get("n") {
+      Some(Num(d, repr)) => sql_db::parse_int64_strict(repr).unwrap_or(d.to_int64())
+      _ => -1L
+    }
+    _ => -1L
+  }
+}
+
+// Whether grant `g`'s sharing with its owner's chats ended since it was approved (secrets.ts `#mineRevoked`): a row of
+// vault_mine_ended of its item or its vault after `g.mine_rev` (vault/store.ts MINE_ENDED_SINCE, the same words); so too
+// a grant with none (-1: from before it, or not read) or where they cannot be read.
+fn mine_revoked(db : sql_db::Db, ws : String, g : Lease) -> Bool {
+  if g.mine_rev < 0L { return true }
+  let since = "SELECT 1 AS ended FROM vault_mine_ended WHERE ws = ?1 AND vault = ?2 AND item IN ('', ?3) AND n > ?4 LIMIT 1"
+  match db.first(since, [text(ws), text(g.vault), text(g.item), base_codec::json_int64(g.mine_rev)]) {
+    Ok(None) => false
+    _ => true
+  }
+}
+
 // Whether item `item` of `vault` is shared with its owner's chats now: `listing.mine`, neither it nor its vault deleted,
 // the vault a personal one.
 fn mine_shared(db : sql_db::Db, ws : String, vault : String, item : String) -> Bool {
@@ -63,10 +86,11 @@ fn mine_shared(db : sql_db::Db, ws : String, vault : String, item : String) -> B
 }
 
 // Whether a grant reused from another chat's (`reused`) has ended (secrets.ts `current`): its item no longer shared with
-// its owner's chats, or its chat no longer its starter's own (`own_chat`). Its item as listed now is `current_listing`'s.
+// its owner's chats now or at some time since its approval (`mine_revoked`), or its chat no longer its starter's own
+// (`own_chat`). Its item as listed now is `current_listing`'s.
 fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
   if g.reused == "" { return false }
-  if !mine_shared(db, ws, g.vault, g.item) { return true }
+  if !mine_shared(db, ws, g.vault, g.item) || mine_revoked(db, ws, g) { return true }
   match listing_owner(db, g.session, "") {
     Ok(owner) => !own_chat(db, g.session, owner, [])
     Err(_) => true
@@ -131,6 +155,8 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
           if !within || until <= now { continue }
           // (signed by a device still on the lock, keeper.ts `current`: one revoked since is no source, and a card follows)
           if !lock_device_active_for_lease(ls, g) { continue }
+          // (no source once its item stopped being shared after it was approved, however soon shared again)
+          if mine_revoked(db, ws, g) { continue }
           // (an archived chat's grant is let go as the source is looked for, `active`)
           match db.first("SELECT 1 AS live FROM sessions WHERE key=? AND archived_at IS NULL", [text(g.session)]) {
             Ok(Some(_)) => ()
@@ -188,43 +214,4 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
     Ok(Some(source))
   })
   match res { Ok(v) => v; Err(_) => None }
-}
-
-// Takes up what vault_mine_ended says since it was last read (schema.pion `mine_ended_schema`): of each item no longer
-// shared with its owner's chats (or of each item of such a vault), a held grant reused from another chat's ends, and
-// one approved for all its owner's chats is its own chat's alone from then on, so sharing turned on again asks for a
-// fresh approval (secrets.ts `current`). Its held grants (`entries`) in hand; the first read only notes where it is.
-fn VaultActor::mine_ended(self : VaultActor, db : sql_db::Db, entries : Map[String, Held]) -> Unit {
-  let seen = self.handover.mine_seen.lock()
-  let from = seen.get("n").unwrap_or("")
-  let rows = if from == "" {
-    match db.first("SELECT CAST(COALESCE(MAX(n),0) AS TEXT) AS n FROM vault_mine_ended", []) {
-      Ok(Some(r)) => seen.set("n", row_text(r, "n"))
-      _ => ()
-    }
-    []
-  } else {
-    match db.all("SELECT CAST(n AS TEXT) AS n, ws, vault, item FROM vault_mine_ended WHERE n > ?1 ORDER BY n LIMIT 1000", [text(from)]) {
-      Ok(rs) => rs
-      Err(_) => []
-    }
-  }
-  if rows.length() > 0 { seen.set("n", row_text(rows[rows.length() - 1], "n")) }
-  self.handover.mine_seen.unlock()
-  for r in rows {
-    let (ws, vault, item) = (row_text(r, "ws"), row_text(r, "vault"), row_text(r, "item"))
-    for key in entries.keys() {
-      match entries.get(key) {
-        Some(Granted(g, until, uses)) if g.mine && g.cross_ws == "" && g.vault == vault && (item == "" || g.item == item) && split_held_key(key).0 == ws => {
-          if g.reused != "" {
-            let _ = entries.remove(key)
-            self.unindex_held_grant(key, g.session)
-          } else {
-            entries.set(key, Held::Granted(Lease::{ ..g, mine: false }, until, uses))
-          }
-        }
-        _ => ()
-      }
-    }
-  }
 }

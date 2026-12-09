@@ -369,7 +369,7 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
     Lease::{
       vault: "v", item: "i", cross_ws: "", cross_owner: "", scope_name: if once { "once" } else { "chat" },
       session: sess, mode: "env", hosts: empty_imm_strings(), signer: "alice", device: dev_a, sign_key: key_a,
-      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L,
+      filename: "", secret: "x", username: "", once: once, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L,
     }
   }
   let put_mem = fn(a : VaultActor, id : String, sess : String, exp : Int64, once : Bool, uses : Int) -> Unit {
@@ -825,7 +825,7 @@ test "parity(vault-once-handover & vault-held-bounded): repeat carry_json preser
       vault: vault_id, item: item_id, cross_ws: "", cross_owner: "", scope_name: "hour",
       session: "other-sess-" + i.to_string(), mode: "env", hosts: empty_imm_strings(),
       signer: "alice", device: dev_a, sign_key: key_a, filename: "", secret: "x", username: "",
-      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L,
+      once: false, idle_sec: 0L, run_on: "", run_on_name: "", at: 0L, exp: 0L, mine: false, reused: "", fixed_sec: 0L, mine_rev: -1L,
     }
     actor.held.lock().set(ok_key, Held::Granted(other_lease, now_sec + 3600L, 0))
     actor.held.unlock()

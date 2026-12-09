@@ -9,19 +9,26 @@ import "sql_db"
 // (store/rows.ts AGENT_AUTHORS, the same words): its threads first, then each thread's by its index.
 let AGENT_AUTHORS : String = "SELECT author FROM (SELECT e.author AS author FROM thread_sessions ts CROSS JOIN entries e WHERE ts.session = ?1 AND e.thread = ts.thread AND e.kind = 'message' AND e.author_kind = 'agent' AND e.author <> ?1 UNION SELECT l.author AS author FROM thread_sessions ts CROSS JOIN letters l WHERE ts.session = ?1 AND l.thread = ts.thread AND l.author_kind = 'agent' AND l.author <> ?1) ORDER BY author LIMIT ?2"
 
-// The most other sessions a chat's agent may have heard from and still be its owner's own (mine.ts `AUTHORS_MOST`).
+// The chats ?1 of this station opened and is told of as their turns end (led, or from before `led`: opened_chats.led not
+// 0), ?2 of them at most, by opened_chats_by_key (store/rows.ts LED_CHILDREN, the same words).
+let LED_CHILDREN : String = "SELECT child_station, child FROM opened_chats WHERE parent_station = '' AND parent = ?1 AND led IS NOT 0 ORDER BY key, child_station LIMIT ?2"
+
+// The most other sessions a chat's agent may have heard from, and the most chats it leads, and still be its owner's own
+// (mine.ts `AUTHORS_MOST`).
 let MINE_AUTHORS_MOST : Int = 8
 
 // How many chats away `own_chat` follows openers and writers (mine.ts `DEPTH`).
 let MINE_DEPTH : Int = 4
 
 // Whether `session` is a chat its `owner` (an email) alone had a hand in here (mine.ts `ownChat`): a session of this
-// station, not opened at another station's asking; started by them (an email, not a platform's name); written in by no
-// other person; opened by and written to by no session but one that is the owner's own so too, or one already on the way
-// here (`path`). Anything not read is not theirs.
+// station, neither moved here from another (`came_from`, `began_on`) nor opened at another station's asking; started by
+// them (an email, not a platform's name); written in by no other person; opened by, written to by and told of by (a
+// chat it leads, whose turns' ends it hears) no session but one that is the owner's own so too (of this station), or one
+// already on the way here (`path`). Anything not read is not theirs.
 fn own_chat(db : sql_db::Db, session : String, owner : String, path : Array[String]) -> Bool {
   if path.length() >= MINE_DEPTH || path.contains(session) { return false }
-  match db.first("SELECT 1 AS here FROM sessions WHERE key=?1", [text(session)]) {
+  let here = "SELECT 1 AS here FROM sessions WHERE key=?1 AND COALESCE(came_from,'')='' AND COALESCE(began_on,'')=''"
+  match db.first(here, [text(session)]) {
     Ok(Some(_)) => ()
     _ => return false
   }
@@ -51,6 +58,14 @@ fn own_chat(db : sql_db::Db, session : String, owner : String, path : Array[Stri
   if authors.length() > MINE_AUTHORS_MOST { return false }
   for r in authors {
     if !theirs(row_text(r, "author")) { return false }
+  }
+  let children = match db.all(LED_CHILDREN, [text(session), base_codec::json_int(MINE_AUTHORS_MOST + 1)]) {
+    Ok(rs) => rs
+    Err(_) => return false
+  }
+  if children.length() > MINE_AUTHORS_MOST { return false }
+  for r in children {
+    if row_text(r, "child_station") != "" || !theirs(row_text(r, "child")) { return false }
   }
   true
 }
