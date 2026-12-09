@@ -435,6 +435,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-cache-retention\.test\.ts$'; then
     step "natives: cache retention keeps each slot's latest copy ahead of superseded versions" node --test test/native-cache-retention.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-darwin-macho\.test\.ts$'; then
+    step "natives: darwin-arm64 Mach-O LINKEDIT alignment and ld-strip workaround" node --test test/native-darwin-macho.test.ts
+  fi
   if touches '^\.github/(actions/setup-mac/upkeep\.sh|test_setup_mac_upkeep\.sh)$'; then
     step "CI: macos-ci disk upkeep removes stale Pion caches and timed-out sft-* dirs" sh .github/test_setup_mac_upkeep.sh
   fi
