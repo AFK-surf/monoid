@@ -57,7 +57,7 @@ jobs:
         run: |
           "$PIONC" fmt --check pion/tools/apptools
           "$PIONC" check --locked --json pion/tools/apptools
-          "$PIONC" test --locked pion/tools/apptools
+          "$PIONC" test --release --locked pion/tools/apptools
       - name: Built as the scripts build them, and run
         env:
           GH_TOKEN: ${{ github.token }}

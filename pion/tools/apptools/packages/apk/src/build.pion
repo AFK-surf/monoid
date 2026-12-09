@@ -67,7 +67,7 @@ fn get_artifact(w : World, coord : String, ext : String, sha : String) -> Result
       return Ok(None)
     }
   }
-  if sha != "" && sha256_file(w, dest) != sha {
+  if sha != "" && sha256_file(w, dest)? != sha {
     remove(w, dest)
     return Err(coord + "." + ext + ": not the SHA-256 the lock has (" + sha + ")")
   }
@@ -81,7 +81,7 @@ pub fn cmd_fetch(w : World, path : String, sha : String) -> Result[Unit, String]
   if !exists(w, dest) && !fetch_any(w, path, dest)? {
     return Err(path + ": not found")
   }
-  if sha256_file(w, dest) != sha {
+  if sha256_file(w, dest)? != sha {
     remove(w, dest)
     return Err(path + ": not the SHA-256 asked for (" + sha + ")")
   }
@@ -149,7 +149,7 @@ pub fn cmd_lock(w : World, app : String) -> Result[Unit, String] {
     for ext in ["aar", "jar"] {
       match get_artifact(w, d.coord, ext, "")? {
         Some(p) => {
-          lines.push(d.coord + " " + ext + " " + sha256_file(w, p))
+          lines.push(d.coord + " " + ext + " " + sha256_file(w, p)?)
           done = true
           break
         }
@@ -333,7 +333,7 @@ fn llvm_strip(w : World) -> Result[String, String] {
 /// `path` with its debug symbols stripped (--strip-unneeded, as AGP's stripReleaseDebugSymbols), kept by its content's
 /// hash.
 fn stripped(w : World, path : String) -> Result[String, String] {
-  let out = join(cache_dir(w), "strip/" + sha256_file(w, path).slice(0, 32) + ".so")
+  let out = join(cache_dir(w), "strip/" + sha256_file(w, path)?.slice(0, 32) + ".so")
   if exists(w, out) {
     let _ = try_sh(w, "touch " + q(out))
   } else {
@@ -374,7 +374,7 @@ fn lib_dex(
   jar : String,
   others : Array[String],
 ) -> Result[String, String] {
-  let key = sha256_text(sha256_file(w, jar) + " " + r8_version + " " + min_api).slice(0, 32)
+  let key = sha256_text(sha256_file(w, jar)? + " " + r8_version + " " + min_api).slice(0, 32)
   let d = join(cache_dir(w), "dexlib/" + key)
   if !exists(w, join(d, ".done")) {
     let _ = try_sh(w, "rm -rf " + q(d))
@@ -412,7 +412,7 @@ fn delta_classes(w : World, srcs : Array[String]) -> Result[String, String] {
   if !has_delta {
     return Ok("")
   }
-  let sums = sha256_files(w, mine)
+  let sums = sha256_files(w, mine)?
   let key : Array[String] = []
   for p in mine {
     key.push(basename(p) + " " + sums.get(p).unwrap_or(""))
@@ -590,7 +590,7 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
       checked.push(got[i])
     }
   }
-  let sums = sha256_files(w, checked)
+  let sums = sha256_files(w, checked)?
   for i, dep in deps {
     if dep.sha != "" && sums.get(got[i]).unwrap_or("") != dep.sha {
       remove(w, got[i])
@@ -740,7 +740,7 @@ pub fn cmd_build(w : World, a : BuildArgs) -> Result[Unit, String] {
   let hashed : Array[String] = []
   hashed.extend(srcs)
   hashed.extend(made_of)
-  let src_sums = sha256_files(w, hashed)
+  let src_sums = sha256_files(w, hashed)?
   for p in srcs {
     key.push(basename(p) + " " + src_sums.get(p).unwrap_or(""))
   }

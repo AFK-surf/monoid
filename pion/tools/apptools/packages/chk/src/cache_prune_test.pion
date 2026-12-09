@@ -1,3 +1,10 @@
+/// A check of this file's: `pionc test --release` leaves the debug assertions out whole.
+fn cache_prune_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 fn kind_str(o : Option[String]) -> String {
   match o {
     Some(s) => "Some(" + s + ")"
@@ -57,7 +64,7 @@ struct Count {
 }
 
 test "a rolling cache's kind" {
-  let k = fn(key : String, want : String) { debug_assert(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
+  let k = fn(key : String, want : String) { cache_prune_must(kind_str(kind_of(key)) == want, key + ": " + kind_str(kind_of(key))) }
   k("mbui-apk-09b758a048c406bf0db415ad3709264632d1cb5b", "Some(mbui-apk)")
   k("mbui-linux-store-lto-app-00b78fb4840fdc3e", "Some(mbui-linux-store-lto-app)")
   // A Mac runner image changes its compiler launcher. Each launcher's store must retain its own newest cache.
@@ -82,42 +89,42 @@ test "a rolling cache's kind" {
   k("warp-1.0.21", "None")
   k("android-image-36-google_apis-x86_64-7", "None")
   k("android-ndk-28.2.13676358-Linux-X64", "None")
-  debug_assert(is_gradle_part("gradle-transforms-v1-8bc0a5259a7f8a719cff172016a05c50"), "gradle part")
-  debug_assert(!is_gradle_part("gradle-home-v1|Linux-X64|x[2face68063188a806d63532a8cee1e9b]-09b758a0"), "gradle home")
+  cache_prune_must(is_gradle_part("gradle-transforms-v1-8bc0a5259a7f8a719cff172016a05c50"), "gradle part")
+  cache_prune_must(!is_gradle_part("gradle-home-v1|Linux-X64|x[2face68063188a806d63532a8cee1e9b]-09b758a0"), "gradle home")
 }
 
 test "a time of GitHub's in seconds" {
-  debug_assert(iso_s("1970-01-01T00:00:00Z") == 0.0, "epoch")
-  debug_assert(iso_s("2026-10-22T05:37:59.731503Z") == 1792647479.0, "2026")
+  cache_prune_must(iso_s("1970-01-01T00:00:00Z") == 0.0, "epoch")
+  cache_prune_must(iso_s("2026-10-22T05:37:59.731503Z") == 1792647479.0, "2026")
 }
 
 test "a deleted branch's caches go 5 minutes after last made or read" {
   let heads = heads_of(["refs/heads/main", "refs/heads/live"])
   let cache = Cache::{ id: "1", key: "any-key", ref_: "refs/heads/gone", size: 10L, created: 1000.0, accessed: 1000.0 }
   // 5 minutes (300 s) after it was last made or read
-  debug_assert(deleted_head_cache(cache, heads, 1300.0), "at 300 s")
-  debug_assert(!deleted_head_cache(cache, heads, 1299.0), "before")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/heads/live" }, heads, 1300.0), "live")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/pull/123/merge" }, heads, 1300.0), "pull")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/tags/old" }, heads, 1300.0), "tag")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, created: 1001.0 }, heads, 1300.0), "made since")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, accessed: 1001.0 }, heads, 1300.0), "read since")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, created: 0.0 }, heads, 1300.0), "no made")
-  debug_assert(!deleted_head_cache(Cache::{ ..cache, accessed: 0.0 }, heads, 1300.0), "no read")
+  cache_prune_must(deleted_head_cache(cache, heads, 1300.0), "at 300 s")
+  cache_prune_must(!deleted_head_cache(cache, heads, 1299.0), "before")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/heads/live" }, heads, 1300.0), "live")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/pull/123/merge" }, heads, 1300.0), "pull")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, ref_: "refs/tags/old" }, heads, 1300.0), "tag")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, created: 1001.0 }, heads, 1300.0), "made since")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, accessed: 1001.0 }, heads, 1300.0), "read since")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, created: 0.0 }, heads, 1300.0), "no made")
+  cache_prune_must(!deleted_head_cache(Cache::{ ..cache, accessed: 0.0 }, heads, 1300.0), "no read")
 }
 
 test "a branch name is one shell argument" {
-  debug_assert(shell_arg("can't;$(echo bad)") == "'can'\\''t;$(echo bad)'", shell_arg("can't;$(echo bad)"))
+  cache_prune_must(shell_arg("can't;$(echo bad)") == "'can'\\''t;$(echo bad)'", shell_arg("can't;$(echo bad)"))
 }
 
 test "a branch's caches not read for 2 hours go, the default branch's and pull requests' stay" {
   let h = 3600.0
   let cache = Cache::{ id: "1", key: "k-0123456789abcdef", ref_: "refs/heads/done", size: 5000000L, created: 1.0, accessed: 1.0 }
-  debug_assert(idle_branch_cache(cache, "refs/heads/main", 1.0 + 2.0 * h), "idle")
-  debug_assert(!idle_branch_cache(cache, "refs/heads/main", 2.0 * h), "not yet")
-  debug_assert(!idle_branch_cache(Cache::{ ..cache, ref_: "refs/heads/main" }, "refs/heads/main", 1.0 + 24.0 * h), "main")
-  debug_assert(!idle_branch_cache(Cache::{ ..cache, ref_: "refs/pull/1/merge" }, "refs/heads/main", 1.0 + 24.0 * h), "pull")
-  debug_assert(!idle_branch_cache(Cache::{ ..cache, accessed: 0.0 }, "refs/heads/main", 1.0 + 24.0 * h), "no read")
+  cache_prune_must(idle_branch_cache(cache, "refs/heads/main", 1.0 + 2.0 * h), "idle")
+  cache_prune_must(!idle_branch_cache(cache, "refs/heads/main", 2.0 * h), "not yet")
+  cache_prune_must(!idle_branch_cache(Cache::{ ..cache, ref_: "refs/heads/main" }, "refs/heads/main", 1.0 + 24.0 * h), "main")
+  cache_prune_must(!idle_branch_cache(Cache::{ ..cache, ref_: "refs/pull/1/merge" }, "refs/heads/main", 1.0 + 24.0 * h), "pull")
+  cache_prune_must(!idle_branch_cache(Cache::{ ..cache, accessed: 0.0 }, "refs/heads/main", 1.0 + 24.0 * h), "no read")
 }
 
 test "a call of GitHub's API that fails twice is made a third time" {
@@ -133,10 +140,10 @@ test "a call of GitHub's API that fails twice is made a third time" {
     },
     fn() -> Unit { pauses.n = pauses.n + 1 },
   )
-  debug_assert(got == Some(["main", "feat"]), "lines")
-  debug_assert(asked[2] == "gh api repos/o/r/branches", asked[2])
-  debug_assert(runs.n == 3, "runs")
-  debug_assert(pauses.n == 2, "pauses")
+  cache_prune_must(got == Some(["main", "feat"]), "lines")
+  cache_prune_must(asked[2] == "gh api repos/o/r/branches", asked[2])
+  cache_prune_must(runs.n == 3, "runs")
+  cache_prune_must(pauses.n == 2, "pauses")
 }
 
 test "a call of GitHub's API that fails three times is failed, so nothing is deleted" {
@@ -150,9 +157,9 @@ test "a call of GitHub's API that fails three times is failed, so nothing is del
     },
     fn() -> Unit { pauses.n = pauses.n + 1 },
   )
-  debug_assert(got is None, "failed")
-  debug_assert(runs.n == 3, "runs")
-  debug_assert(pauses.n == 2, "pauses")
+  cache_prune_must(got is None, "failed")
+  cache_prune_must(runs.n == 3, "runs")
+  cache_prune_must(pauses.n == 2, "pauses")
 }
 
 test "a delete answered 502 while the cache is still there is made again" {
@@ -166,9 +173,9 @@ test "a delete answered 502 while the cache is still there is made again" {
     fn() -> Bool { true },
     fn() -> Unit { pauses.n = pauses.n + 1 },
   )
-  debug_assert(got is None, "done")
-  debug_assert(deletes.n == 2, "deletes")
-  debug_assert(pauses.n == 1, "pauses")
+  cache_prune_must(got is None, "done")
+  cache_prune_must(deletes.n == 2, "deletes")
+  cache_prune_must(pauses.n == 1, "pauses")
 }
 
 test "a delete answered 502 three times while the cache is still there fails" {
@@ -182,9 +189,9 @@ test "a delete answered 502 three times while the cache is still there fails" {
     fn() -> Bool { true },
     fn() -> Unit { pauses.n = pauses.n + 1 },
   )
-  debug_assert(got == Some("gh: Server Error (HTTP 502)\nexit=1"), "last answer")
-  debug_assert(deletes.n == 3, "deletes")
-  debug_assert(pauses.n == 2, "pauses")
+  cache_prune_must(got == Some("gh: Server Error (HTTP 502)\nexit=1"), "last answer")
+  cache_prune_must(deletes.n == 3, "deletes")
+  cache_prune_must(pauses.n == 2, "pauses")
 }
 
 test "a delete answered 502 that was done all the same, or answered 404, is done" {
@@ -197,16 +204,16 @@ test "a delete answered 502 that was done all the same, or answered 404, is done
     fn() -> Bool { false },
     fn() -> Unit { () },
   )
-  debug_assert(got is None, "gone")
-  debug_assert(deletes.n == 1, "deletes")
-  debug_assert(delete_cache_by(fn() -> String { "gh: Not Found (HTTP 404)\nexit=1" }, fn() -> Bool { true }, fn() -> Unit { () }) is None, "404")
+  cache_prune_must(got is None, "gone")
+  cache_prune_must(deletes.n == 1, "deletes")
+  cache_prune_must(delete_cache_by(fn() -> String { "gh: Not Found (HTTP 404)\nexit=1" }, fn() -> Bool { true }, fn() -> Unit { () }) is None, "404")
 }
 
 test "under the cap nothing more goes" {
   let m = Cache::{ id: "1", key: "warp-1.0.21", ref_: "refs/heads/main", size: 4000L, created: 1.0, accessed: 1.0 }
   let kept = [m, Cache::{ ..m, id: "2", ref_: "refs/heads/feat", size: 5000L }]
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", 9000L)) == "[]", "at the cap")
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", 10000L)) == "[]", "under the cap")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 9000L)) == "[]", "at the cap")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 10000L)) == "[]", "under the cap")
 }
 
 test "over the cap the least recently read of other refs go, till it holds; main's and markers stay" {
@@ -231,12 +238,12 @@ test "over the cap the least recently read of other refs go, till it holds; main
     total = total + x.size
   }
   // 3 MB over: the pull request's alone
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", total - 3L * mb)) == "[3]", "3 MB")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", total - 3L * mb)) == "[3]", "3 MB")
   // 3 MB and one byte over: then the oldest made of the two read at 4, then the lower id of the rest
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", total - 3L * mb - 1L)) == "[3, 11]", "3 MB and a byte")
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", total - 7L * mb - 1L)) == "[3, 11, 10]", "7 MB and a byte")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", total - 3L * mb - 1L)) == "[3, 11]", "3 MB and a byte")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", total - 7L * mb - 1L)) == "[3, 11, 10]", "7 MB and a byte")
   // far over (main's alone is past the cap): every other ref's of a megabyte or more, main's and the marker kept
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", 10L * mb)) == "[3, 11, 10, 12, 5]", "far over")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 10L * mb)) == "[3, 11, 10, 12, 5]", "far over")
 }
 
 test "over the cap live release/* caches stay alongside main's" {
@@ -247,7 +254,7 @@ test "over the cap live release/* caches stay alongside main's" {
     Cache::{ ..c, id: "rel", ref_: "refs/heads/release/2026-11-27", size: 320L * mb, accessed: 2.0 },
     Cache::{ ..c, id: "feat", ref_: "refs/heads/feat/x", size: 50L * mb, accessed: 3.0 },
   ]
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", 10L * mb)) == "[feat]", "feat alone")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 10L * mb)) == "[feat]", "feat alone")
 }
 
 test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superseded ones still prune" {
@@ -271,17 +278,17 @@ test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superse
   }
   let main_c = Cache::{ ..c, id: "main", size: 8000L * mb, accessed: t - 100.0 }
   let kept = [main_c, station_tc, ui_tc, Cache::{ ..c, id: "feat", ref_: "refs/heads/feat/x", size: 50L * mb, accessed: t }]
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", 7500L * mb)) == "[feat]", "feat alone")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", 7500L * mb)) == "[feat]", "feat alone")
   // Still pruned by deleted_head_cache after 5 m on a non-branch ref (e.g. tag push).
   let heads = heads_of(["refs/heads/main", "refs/heads/feat/x"])
   let active = select_prune_targets([main_c, station_tc], "refs/heads/main", heads, t + 30.0, always_missing)
-  debug_assert(ids_opt(active) == "Some([])", ids_opt(active))
+  cache_prune_must(ids_opt(active) == "Some([])", ids_opt(active))
   let after_grace = select_prune_targets([main_c, station_tc], "refs/heads/main", heads, t + 300.0, always_missing)
-  debug_assert(ids_opt(after_grace) == "Some([tc-station])", ids_opt(after_grace))
+  cache_prune_must(ids_opt(after_grace) == "Some([tc-station])", ids_opt(after_grace))
   // Still pruned by idle_branch_cache after 2 h on a live non-main branch, and by kind_of when superseded.
   let branch_tc = Cache::{ ..station_tc, id: "tc-branch", ref_: "refs/heads/feat/x" }
   let idle = select_prune_targets([branch_tc], "refs/heads/main", heads, t + 2.0 * h, never_missing)
-  debug_assert(ids_opt(idle) == "Some([tc-branch])", ids_opt(idle))
+  cache_prune_must(ids_opt(idle) == "Some([tc-branch])", ids_opt(idle))
   let newer_branch_tc = Cache::{
     ..branch_tc,
     id: "tc-branch-new",
@@ -290,12 +297,12 @@ test "over the cap pinned Pion toolchain caches stay, while deleted/idle/superse
     accessed: t + 10.0,
   }
   let superseded = select_prune_targets([branch_tc, newer_branch_tc], "refs/heads/main", heads, t + 30.0, never_missing)
-  debug_assert(ids_opt(superseded) == "Some([tc-branch])", ids_opt(superseded))
+  cache_prune_must(ids_opt(superseded) == "Some([tc-branch])", ids_opt(superseded))
 }
 
 test "the repository's caches are held under 7.5 GB, main's never taken for it" {
   let gb = 1000000000L
-  debug_assert(repo_cache_cap_bytes == 7500000000L, "cap")
+  cache_prune_must(repo_cache_cap_bytes == 7500000000L, "cap")
   let c = base_cache()
   let kept = [
     // main's, the biggest and read least recently: stays
@@ -306,24 +313,24 @@ test "the repository's caches are held under 7.5 GB, main's never taken for it" 
     Cache::{ ..c, id: "4", ref_: "refs/heads/b", size: 999999L, accessed: 1.5 },
   ]
   // 8 GB and a little: the branch's read first goes, 6 GB left
-  debug_assert(ids_of(over_cap_caches(kept, "refs/heads/main", repo_cache_cap_bytes)) == "[2]", "branch's")
+  cache_prune_must(ids_of(over_cap_caches(kept, "refs/heads/main", repo_cache_cap_bytes)) == "[2]", "branch's")
   // without the branch's, 6 GB and a little: nothing more goes
   let under = [kept[0], kept[2], kept[3]]
-  debug_assert(ids_of(over_cap_caches(under, "refs/heads/main", repo_cache_cap_bytes)) == "[]", "under")
+  cache_prune_must(ids_of(over_cap_caches(under, "refs/heads/main", repo_cache_cap_bytes)) == "[]", "under")
 }
 
 test "an image's version and an apt spec in a key" {
-  debug_assert(is_image_version("20261111.127.1"), "a")
-  debug_assert(is_image_version("20261104.0337.1"), "b")
-  debug_assert(is_image_version("20261104.3"), "c")
-  debug_assert(!is_image_version("20261104"), "d")
-  debug_assert(!is_image_version("2026111.127.1"), "e")
-  debug_assert(!is_image_version("20261111.127.1.2"), "f")
-  debug_assert(!is_image_version("20261111..1"), "g")
-  debug_assert(!is_image_version("5.3.3"), "h")
-  debug_assert(is_apt_spec("131ce6adc482"), "apt")
-  debug_assert(!is_apt_spec("20ba3079a0cbad0f"), "not apt")
-  let f = fn(key : String, want : String) { debug_assert(fam_str(family_of(key)) == want, key + ": " + fam_str(family_of(key))) }
+  cache_prune_must(is_image_version("20261111.127.1"), "a")
+  cache_prune_must(is_image_version("20261104.0337.1"), "b")
+  cache_prune_must(is_image_version("20261104.3"), "c")
+  cache_prune_must(!is_image_version("20261104"), "d")
+  cache_prune_must(!is_image_version("2026111.127.1"), "e")
+  cache_prune_must(!is_image_version("20261111.127.1.2"), "f")
+  cache_prune_must(!is_image_version("20261111..1"), "g")
+  cache_prune_must(!is_image_version("5.3.3"), "h")
+  cache_prune_must(is_apt_spec("131ce6adc482"), "apt")
+  cache_prune_must(!is_apt_spec("20ba3079a0cbad0f"), "not apt")
+  let f = fn(key : String, want : String) { cache_prune_must(fam_str(family_of(key)) == want, key + ": " + fam_str(family_of(key))) }
   f("mbui-linux-moon-x64-20261111.127.1-909b5cbde5bde107", "Some(mbui-linux-moon-x64, true)")
   f("mbui-linux-moon-x64-11f095d26eab4bed", "Some(mbui-linux-moon-x64, false)")
   f("mbui-ios-moon-20261104.0337.1-6092813ee76aba00", "Some(mbui-ios-moon, true)")
@@ -332,12 +339,12 @@ test "an image's version and an apt spec in a key" {
   f("apt-mbui-host-linux-20ba3079a0cbad0f", "Some(apt-mbui-host-linux, true)")
   f("apt-mbui-host-linux-131ce6adc482-bf9c7f2fe9dcddc1", "Some(apt-mbui-host-linux, true)")
   // a compiler's tag: cc and 12 hex digits, one family with the images' versions it replaced
-  debug_assert(is_cc_tag("cc1234567890ab"), "cc")
-  debug_assert(!is_cc_tag("cc1234567890a"), "short")
-  debug_assert(!is_cc_tag("cc1234567890abc"), "long")
-  debug_assert(!is_cc_tag("cc1234567890aG"), "G")
-  debug_assert(!is_cc_tag("dd1234567890ab"), "dd")
-  debug_assert(!is_cc_tag("cc"), "cc alone")
+  cache_prune_must(is_cc_tag("cc1234567890ab"), "cc")
+  cache_prune_must(!is_cc_tag("cc1234567890a"), "short")
+  cache_prune_must(!is_cc_tag("cc1234567890abc"), "long")
+  cache_prune_must(!is_cc_tag("cc1234567890aG"), "G")
+  cache_prune_must(!is_cc_tag("dd1234567890ab"), "dd")
+  cache_prune_must(!is_cc_tag("cc"), "cc alone")
   f("mbui-linux-store-app-sfapp-m-cc1234567890ab-a19cbafad89f7953", "Some(mbui-linux-store-app-sfapp-m, true)")
   f("mbui-linux-store-app-sfapp-m-20261116.133.1-a19cbafad89f7953", "Some(mbui-linux-store-app-sfapp-m, true)")
   f("sf-ui-linux-store-cc1234567890ab-4aa52188713df8eadf6bdb338772e50ada19c5eb", "Some(sf-ui-linux-store, true)")
@@ -363,43 +370,43 @@ test "a family's variants go once it moved on, its newest and the fixed ones nev
   // replaced by the plain key: gone 4 hours after its last read, kept before
   let plain = Cache::{ ..c, id: "p", key: "mbui-linux-moon-x64-11f095d26eab4bed", accessed: now - 60.0 }
   let old = Cache::{ ..c, id: "v", key: "mbui-linux-moon-x64-20261111.127.1-909b5cbde5bde107", accessed: now - 4.0 * h }
-  debug_assert(ids([plain, old]) == "[v]", "replaced")
-  debug_assert(ids([plain, Cache::{ ..old, accessed: now - 4.0 * h + 1.0 }]) == "[]", "not yet")
+  cache_prune_must(ids([plain, old]) == "[v]", "replaced")
+  cache_prune_must(ids([plain, Cache::{ ..old, accessed: now - 4.0 * h + 1.0 }]) == "[]", "not yet")
   // on another ref, or under a megabyte, or never read: not this rule's
-  debug_assert(ids([plain, Cache::{ ..old, ref_: "refs/heads/feat" }]) == "[]", "other ref")
-  debug_assert(ids([plain, Cache::{ ..old, size: mb - 1L }]) == "[]", "small")
-  debug_assert(ids([plain, Cache::{ ..old, accessed: 0.0 }]) == "[]", "never read")
+  cache_prune_must(ids([plain, Cache::{ ..old, ref_: "refs/heads/feat" }]) == "[]", "other ref")
+  cache_prune_must(ids([plain, Cache::{ ..old, size: mb - 1L }]) == "[]", "small")
+  cache_prune_must(ids([plain, Cache::{ ..old, accessed: 0.0 }]) == "[]", "never read")
   // the variant read after the plain key: the newest of its family, kept however long ago
-  debug_assert(ids([Cache::{ ..plain, accessed: now - 30.0 * h }, Cache::{ ..old, accessed: now - 20.0 * h }]) == "[]", "newest")
+  cache_prune_must(ids([Cache::{ ..plain, accessed: now - 30.0 * h }, Cache::{ ..old, accessed: now - 20.0 * h }]) == "[]", "newest")
   // an image retired, no plain key: gone 12 hours after its last read, once a newer one was read
   let a = Cache::{ ..c, id: "a", key: "sf-ui-linux-store-20261111.127.1-31f2ead0acde0ce763899fed949abf18ae041228", accessed: now - 12.0 * h }
   let b = Cache::{ ..c, id: "b", key: "sf-ui-linux-store-20261116.133.1-4aa52188713df8eadf6bdb338772e50ada19c5eb", accessed: now - 60.0 }
-  debug_assert(ids([a, b]) == "[a]", "retired")
+  cache_prune_must(ids([a, b]) == "[a]", "retired")
   // two images in turn, both read within 12 hours: both kept
-  debug_assert(ids([Cache::{ ..a, accessed: now - 12.0 * h + 1.0 }, b]) == "[]", "in turn")
+  cache_prune_must(ids([Cache::{ ..a, accessed: now - 12.0 * h + 1.0 }, b]) == "[]", "in turn")
   // the newest of a family is never taken, however long unread
-  debug_assert(ids([Cache::{ ..b, accessed: now - 50.0 * h }]) == "[]", "alone")
-  debug_assert(ids([Cache::{ ..a, accessed: now - 60.0 * h }, Cache::{ ..b, accessed: now - 50.0 * h }]) == "[a]", "older")
+  cache_prune_must(ids([Cache::{ ..b, accessed: now - 50.0 * h }]) == "[]", "alone")
+  cache_prune_must(ids([Cache::{ ..a, accessed: now - 60.0 * h }, Cache::{ ..b, accessed: now - 50.0 * h }]) == "[a]", "older")
   // the images' stores once the compiler's came: gone 12 hours after their last read, the compiler's kept; and a
   // clang's store once another clang's was read since
   let img_a = Cache::{ ..c, id: "ia", key: "mbui-linux-store-app-pkgs-m-20261116.133.1-a19cbafad89f7953", accessed: now - 12.0 * h }
   let img_b = Cache::{ ..c, id: "ib", key: "mbui-linux-store-app-pkgs-m-20261111.370.1-b19cbafad89f7953", accessed: now - 13.0 * h }
   let cc_new = Cache::{ ..c, id: "cn", key: "mbui-linux-store-app-pkgs-m-cc1234567890ab-c19cbafad89f7953", accessed: now - 60.0 }
-  debug_assert(ids([img_a, img_b, cc_new]) == "[ia, ib]", "images")
-  debug_assert(ids([Cache::{ ..img_a, accessed: now - 12.0 * h + 1.0 }, cc_new]) == "[]", "image not yet")
+  cache_prune_must(ids([img_a, img_b, cc_new]) == "[ia, ib]", "images")
+  cache_prune_must(ids([Cache::{ ..img_a, accessed: now - 12.0 * h + 1.0 }, cc_new]) == "[]", "image not yet")
   let cc_old = Cache::{ ..c, id: "co", key: "mbui-linux-store-app-pkgs-m-cc0987654321fe-d19cbafad89f7953", accessed: now - 12.0 * h }
-  debug_assert(ids([cc_old, cc_new]) == "[co]", "old clang")
-  debug_assert(ids([Cache::{ ..cc_old, accessed: now }, Cache::{ ..cc_new, accessed: now - 50.0 * h }]) == "[cn]", "new clang")
+  cache_prune_must(ids([cc_old, cc_new]) == "[co]", "old clang")
+  cache_prune_must(ids([Cache::{ ..cc_old, accessed: now }, Cache::{ ..cc_new, accessed: now - 50.0 * h }]) == "[cn]", "new clang")
   // an apt spec retired and v1's apt cache: gone at 12 hours, the spec read last kept
   let v1 = Cache::{ ..c, id: "v1", key: "apt-mbui-host-linux-20ba3079a0cbad0f", accessed: now - 17.0 * h }
   let s_old = Cache::{ ..c, id: "s1", key: "apt-mbui-host-linux-68b46ada6dcd-20ba3079a0cbad0f", accessed: now - 16.0 * h }
   let s_mid = Cache::{ ..c, id: "s2", key: "apt-mbui-host-linux-875dc52b7221-bf9c7f2fe9dcddc1", accessed: now - 3.0 * h }
   let s_new = Cache::{ ..c, id: "s3", key: "apt-mbui-host-linux-131ce6adc482-bf9c7f2fe9dcddc1", accessed: now - 60.0 }
-  debug_assert(ids([v1, s_old, s_mid, s_new]) == "[v1, s1]", "apt")
+  cache_prune_must(ids([v1, s_old, s_mid, s_new]) == "[v1, s1]", "apt")
   // 3 distinct apt specs: 3rd oldest goes after 1 hour idle while the 2 newest stay for 12 hours
   let s_3rd = Cache::{ ..s_old, accessed: now - 4.0 * h }
-  debug_assert(ids([s_3rd, s_mid, s_new]) == "[s1]", "3rd")
-  debug_assert(
+  cache_prune_must(ids([s_3rd, s_mid, s_new]) == "[s1]", "3rd")
+  cache_prune_must(
     ids([Cache::{ ..s_old, accessed: now - 0.9 * h }, Cache::{ ..s_mid, accessed: now - 0.5 * h }, s_new]) == "[]",
     "3rd not yet",
   )
@@ -407,12 +414,12 @@ test "a family's variants go once it moved on, its newest and the fixed ones nev
   let b2 = Cache::{ ..c, id: "b2", key: "apt-mbui-host-linux-131ce6adc482-2222222222222222", accessed: now - 600.0 }
   let b1 = Cache::{ ..c, id: "b1", key: "apt-mbui-host-linux-131ce6adc482-1111111111111111", accessed: now - 720.0 }
   let a1 = Cache::{ ..c, id: "a1", key: "apt-mbui-host-linux-875dc52b7221-3333333333333333", accessed: now - 4200.0 }
-  debug_assert(ids([b2, b1, a1]) == "[]", "two specs")
+  cache_prune_must(ids([b2, b1, a1]) == "[]", "two specs")
   // Windows cut-build fallback goes 4 hours after full mbui-win-build-mono was read since
   let win_full = Cache::{ ..c, id: "wf", key: "mbui-win-build-mono-2f7ebb7dcb895c4a", accessed: now - 60.0 }
   let win_cut = Cache::{ ..c, id: "wc", key: "mbui-win-build-mono-moon-2f7ebb7dcb895c4a", accessed: now - 4.0 * h }
-  debug_assert(ids([win_full, win_cut]) == "[wc]", "cut build")
-  debug_assert(ids([win_full, Cache::{ ..win_cut, accessed: now - 4.0 * h + 1.0 }]) == "[]", "cut build not yet")
+  cache_prune_must(ids([win_full, win_cut]) == "[wc]", "cut build")
+  cache_prune_must(ids([win_full, Cache::{ ..win_cut, accessed: now - 4.0 * h + 1.0 }]) == "[]", "cut build not yet")
   // the ones kept by their own name and the toolchains': never
   let fixed = [
     Cache::{ ..c, id: "w", key: "warp-1.0.21", accessed: now - 90.0 * h },
@@ -421,7 +428,7 @@ test "a family's variants go once it moved on, its newest and the fixed ones nev
     Cache::{ ..c, id: "m", key: "moonbit-Linux-X64-github-hosted-20261111.1-e8beca8c9bdab117", accessed: now - 90.0 * h },
     Cache::{ ..c, id: "m2", key: "moonbit-Linux-X64-github-hosted-20261116.1-e8beca8c9bdab117", accessed: now - 60.0 },
   ]
-  debug_assert(ids(fixed) == "[]", "fixed")
+  cache_prune_must(ids(fixed) == "[]", "fixed")
 }
 
 test "duplicate cache ids from pagination never cause a cache to supersede itself" {
@@ -433,16 +440,16 @@ test "duplicate cache ids from pagination never cause a cache to supersede itsel
     "malformed-short-row",
   ]
   let parsed = parse_caches(lines)
-  debug_assert(parsed.length() == 1, "one")
-  debug_assert(parsed[0].id == "11147320001", "id")
-  debug_assert(parsed[0].size == 91842814L, "size")
-  debug_assert(parsed[0].accessed == iso_s("2026-11-27T02:13:01Z"), "freshest read")
+  cache_prune_must(parsed.length() == 1, "one")
+  cache_prune_must(parsed[0].id == "11147320001", "id")
+  cache_prune_must(parsed[0].size == 91842814L, "size")
+  cache_prune_must(parsed[0].accessed == iso_s("2026-11-27T02:13:01Z"), "freshest read")
   let heads = heads_of(["refs/heads/main"])
   let now = iso_s("2026-11-27T02:13:10Z")
   // Even if duplicate rows reach select_prune_targets directly, the sole live cache is never pruned.
   let dup = [parsed[0], Cache::{ ..parsed[0], accessed: iso_s("2026-11-27T02:08:19Z") }]
   let gone = select_prune_targets(dup, "refs/heads/main", heads, now, never_missing)
-  debug_assert(ids_opt(gone) == "Some([])", ids_opt(gone))
+  cache_prune_must(ids_opt(gone) == "Some([])", ids_opt(gone))
   // A genuinely newer cache with a different id still supersedes the older one.
   let newer = Cache::{
     id: "11182458424",
@@ -453,7 +460,7 @@ test "duplicate cache ids from pagination never cause a cache to supersede itsel
     accessed: iso_s("2026-11-27T02:20:34Z"),
   }
   let gone2 = select_prune_targets([parsed[0], newer, parsed[0]], "refs/heads/main", heads, now, never_missing)
-  debug_assert(ids_opt(gone2) == "Some([11147320001])", ids_opt(gone2))
+  cache_prune_must(ids_opt(gone2) == "Some([11147320001])", ids_opt(gone2))
 }
 
 test "same-second rolling caches keep the higher numeric id and abort if missing-branch check fails" {
@@ -462,19 +469,19 @@ test "same-second rolling caches keep the higher numeric id and abort if missing
   let older = Cache::{ id: "999999999", key: "mbui-linux-moon-arm64-1111111111111111", ref_: "refs/heads/main", size: 199000000L, created: t, accessed: t }
   let newer = Cache::{ id: "1000000000", key: "mbui-linux-moon-arm64-2222222222222222", ref_: "refs/heads/main", size: 199000000L, created: t, accessed: t }
   let gone = select_prune_targets([older, newer], "refs/heads/main", heads, t + 60.0, never_missing)
-  debug_assert(ids_opt(gone) == "Some([999999999])", ids_opt(gone))
+  cache_prune_must(ids_opt(gone) == "Some([999999999])", ids_opt(gone))
   // If head_missing returns None for a deleted branch candidate, selection aborts instead of deleting.
   let deleted_branch = Cache::{ id: "1000000001", key: "k-0123456789abcdef", ref_: "refs/heads/gone", size: 5000000L, created: t, accessed: t }
   let aborted = select_prune_targets([deleted_branch], "refs/heads/main", heads, t + 600.0, unknown_missing)
-  debug_assert(ids_opt(aborted) == "None", ids_opt(aborted))
+  cache_prune_must(ids_opt(aborted) == "None", ids_opt(aborted))
 }
 
 test "sub-1MB per-run check caches prune when superseded while content markers and mbui-tool stay" {
-  debug_assert(is_run_attempt_key("check-Linux-46556401322-1"), "check")
-  debug_assert(is_run_attempt_key("check-sc-Linux-46556401322-12"), "check-sc")
-  debug_assert(!is_run_attempt_key("mbui-tool-mbc-Linux-X64-2255359529-341437"), "mbc")
-  debug_assert(!is_run_attempt_key("mbui-tool-chk-Linux-X64-1471069843-196624"), "chk")
-  debug_assert(!is_run_attempt_key("mbui-android-refs-same-0123456789abcdef"), "refs-same")
+  cache_prune_must(is_run_attempt_key("check-Linux-46556401322-1"), "check")
+  cache_prune_must(is_run_attempt_key("check-sc-Linux-46556401322-12"), "check-sc")
+  cache_prune_must(!is_run_attempt_key("mbui-tool-mbc-Linux-X64-2255359529-341437"), "mbc")
+  cache_prune_must(!is_run_attempt_key("mbui-tool-chk-Linux-X64-1471069843-196624"), "chk")
+  cache_prune_must(!is_run_attempt_key("mbui-android-refs-same-0123456789abcdef"), "refs-same")
   let heads = heads_of(["refs/heads/main"])
   let t = iso_s("2026-12-01T02:00:00Z")
   let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 450000L, created: t, accessed: t }
@@ -490,7 +497,7 @@ test "sub-1MB per-run check caches prune when superseded while content markers a
     Cache::{ ..c, id: "tl-new", key: "mbui-tool-mbc-Linux-X64-2571332492-428784", size: 430000L, created: t, accessed: t },
   ]
   let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
-  debug_assert(ids_opt(gone) == "Some([sc-old, cl-old])", ids_opt(gone))
+  cache_prune_must(ids_opt(gone) == "Some([sc-old, cl-old])", ids_opt(gone))
 }
 
 test "versioned and toolchain-keyed Pion caches share a family and retire once superseded" {
@@ -503,7 +510,7 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   let src = "e84704ba90055a6a890ac9c5890045e724054d8b352583508ce1002461c5dbdb"
   let sha1 = "1267d0a8269413bef5ec5b205246d12476296c16"
   let sha2 = "5ae7ac92ee606101a8dbb419a6a653334b9ed7ee"
-  let f = fn(key : String, want : String) { debug_assert(fam_str(family_of(key)) == want, key + ": " + fam_str(family_of(key))) }
+  let f = fn(key : String, want : String) { cache_prune_must(fam_str(family_of(key)) == want, key + ": " + fam_str(family_of(key))) }
   f("pion-cas-v1-main-unit-linux-x64-" + tc1 + "-" + src, "Some(pion-cas-main-unit-linux-x64, true)")
   f("pion-cas-v2-main-unit-linux-x64-" + tc2 + "-" + src, "Some(pion-cas-main-unit-linux-x64, true)")
   f("pion-ui-cas-linux-x64-v1-" + sha1 + "-" + src, "Some(pion-ui-cas-linux-x64, true)")
@@ -518,12 +525,12 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   let cas_v1 = Cache::{ ..c, id: "cas1", key: "pion-cas-v1-main-unit-linux-x64-" + tc1 + "-" + src, accessed: now - 12.0 * h }
   let cas_v2 = Cache::{ ..c, id: "cas2", key: "pion-cas-v2-main-unit-linux-x64-" + tc2 + "-" + src, accessed: now - 60.0 }
   let cas_other_slot = Cache::{ ..c, id: "other", key: "pion-cas-v1-station-pion-linux-x64-" + tc1 + "-" + src, accessed: now - 24.0 * h }
-  debug_assert(ids([cas_v1, cas_v2, cas_other_slot]) == "[cas1]", "cas")
+  cache_prune_must(ids([cas_v1, cas_v2, cas_other_slot]) == "[cas1]", "cas")
   let ui_v1 = Cache::{ ..c, id: "ui1", key: "pion-ui-cas-linux-x64-v1-" + sha1 + "-" + src, accessed: now - 12.0 * h }
   let ui_v10 = Cache::{ ..c, id: "ui10", key: "pion-ui-cas-linux-x64-v10-" + sha2 + "-" + src, accessed: now - 60.0 }
   let ui_pilot = Cache::{ ..c, id: "pilot", key: "pion-ui-cas-pilot-linux-x64-v10-" + sha2 + "-" + src, accessed: now - 24.0 * h }
-  debug_assert(ids([ui_v1, ui_v10, ui_pilot]) == "[ui1]", "ui cas")
+  cache_prune_must(ids([ui_v1, ui_v10, ui_pilot]) == "[ui1]", "ui cas")
   let tc_old = Cache::{ ..c, id: "tc1", key: "pion-ui-toolchain-linux-x64-v2-" + sha1, size: 4L * mb, accessed: now - 12.0 * h }
   let tc_new = Cache::{ ..c, id: "tc8", key: "pion-ui-toolchain-linux-x64-v8-" + sha2, size: 3L * mb, accessed: now - 60.0 }
-  debug_assert(ids([tc_old, tc_new]) == "[tc1]", "toolchain")
+  cache_prune_must(ids([tc_old, tc_new]) == "[tc1]", "toolchain")
 }

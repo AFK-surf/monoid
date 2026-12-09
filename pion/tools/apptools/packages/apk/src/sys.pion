@@ -105,33 +105,33 @@ pub fn list_dir(w : World, p : String) -> Array[String] {
   fs_list_dir(w, p)
 }
 
-/// A file's bytes, empty when it cannot be read.
-fn file_bytes(w : World, p : String) -> Bytes {
+/// A file's bytes; one that cannot be read is an error (the build stops, as sha256sum failing stopped it before).
+fn file_bytes(w : World, p : String) -> Result[Bytes, String] {
   match fs_read_bytes(w, p) {
-    Ok(b) => b
-    Err(_) => Bytes::new(0)
+    Ok(b) => Ok(b)
+    Err(e) => Err("sha256: " + p + ": " + e)
   }
 }
 
 /// A file's SHA-256, its bytes read whole.
-pub fn sha256_file(w : World, p : String) -> String {
-  crypto::sha256_hex(file_bytes(w, p))
+pub fn sha256_file(w : World, p : String) -> Result[String, String] {
+  Ok(crypto::sha256_hex(file_bytes(w, p)?))
 }
 
-/// Each file's SHA-256 by its path, each path read once by `read`.
-pub fn sha256_files_by(paths : Array[String], read : (String) -> Bytes) -> Map[String, String] {
+/// Each file's SHA-256 by its path, each path read once by `read`; the first that cannot be read is the error.
+pub fn sha256_files_by(paths : Array[String], read : (String) -> Result[Bytes, String]) -> Result[Map[String, String], String] {
   let sums : Map[String, String] = Map::new()
   for p in paths {
     if !sums.contains(p) {
-      sums[p] = crypto::sha256_hex(read(p))
+      sums[p] = crypto::sha256_hex(read(p)?)
     }
   }
-  sums
+  Ok(sums)
 }
 
 /// Each file's SHA-256 by its path (each path once).
-pub fn sha256_files(w : World, paths : Array[String]) -> Map[String, String] {
-  sha256_files_by(paths, fn(p : String) -> Bytes { file_bytes(w, p) })
+pub fn sha256_files(w : World, paths : Array[String]) -> Result[Map[String, String], String] {
+  sha256_files_by(paths, fn(p : String) -> Result[Bytes, String] { file_bytes(w, p) })
 }
 
 /// A SHA-256 of words (cache keys): of their UTF-8 bytes.

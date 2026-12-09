@@ -15,6 +15,8 @@ Standalone Pion workspace for the scripts' own tools: `apk` (the Android APK pac
   real build's APK before and after it.
 - Keep each command's IO at its edge: what decides (manifests, the tools' words, signing, which caches go) is pure
   and tested in `*_test.pion` with no `World`; `pionc check` does not read tests, so run `pionc test` too.
+- Tests check with a `panic` of the file's own (`<file>_must`), never `debug_assert`: `pionc test --release` leaves
+  that out whole, and CI runs the tests so.
 - `chk logwait` waits on the system's events (`packages/chk/native/events.c`: kqueue, inotify, a pidfd), never on a timer.
 - `chk cache-prune` deletes nothing when a GitHub answer is missing or uncertain.
 
@@ -22,5 +24,5 @@ Standalone Pion workspace for the scripts' own tools: `apk` (the Android APK pac
 
 - `pionc fmt --check pion/tools/apptools`
 - `pionc check --locked --json pion/tools/apptools`
-- `pionc test --locked pion/tools/apptools`
+- `pionc test --release --locked pion/tools/apptools`
 - `sh pion/app/scripts/platform/chk cache-prune --dry-run` (GH_REPO, gh logged in)
