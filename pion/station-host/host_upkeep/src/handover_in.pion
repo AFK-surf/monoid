@@ -284,7 +284,7 @@ pub let HANDOVER_SPOOL : String = "replica/handover/spool"
 
 // A request of station `peer` admitted in workspace `ws` by the mesh (its JSON text and its bytes, or the file the
 // mesh wrote them into as they came: `spool`).
-pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String], spool : Option[host_mesh::Spooled]=None, keep_sends : Option[(Array[base_codec::Json], String) -> Unit] = None, move_on : Bool = true) -> Result[base_codec::Json,String] {
+pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String], spool : Option[host_mesh::Spooled]=None, keep_sends : Option[(Array[base_codec::Json], String) -> Unit] = None, move_on : Bool = true, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
   let req = HandoverAsk::{peer:peer,workspace:ws,raw:raw,spool:spool}
   let request = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err(why_in(self.lang,"badRequest",[("detail","not JSON")])) }
   let method = jstr(request,"method")
@@ -342,7 +342,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   let r = match method {
     "handover.lacking" => self.lacking(w,id,request)
     "handover.put" => self.put(id,request,req.raw,req.spool)
-    "handover.place" => self.place(w,id,m,request)
+    "handover.place" => self.place(w,id,m,request,flushing=flushing)
     // (one pass of its files, its chat held: nothing there that this one's lists no longer name)
     "handover.prune" => prune_carried(w,self.data,id,jstr(m,"carry"),strs(jget(m,"keys")),jget(m,"runtimeSessions"))
     "handover.rows" => self.rows(id,m,request)
@@ -502,10 +502,10 @@ fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : O
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }
 
-fn HandIns::place(self : HandIns, w : World, id : String, meta : base_codec::Json, request : base_codec::Json) -> Result[base_codec::Json,String] {
+fn HandIns::place(self : HandIns, w : World, id : String, meta : base_codec::Json, request : base_codec::Json, flushing : Option[(String) -> Result[Unit,String]] = None) -> Result[base_codec::Json,String] {
   let carry = jstr(request,"carry")
   if !valid_hash(carry) { return Err(why_in(self.lang,"badRequest",[("detail","not a copy's name")])) }
-  let placed = place_carried(w,self.data,id,carry,strs(jget(meta,"keys")),jget(meta,"runtimeSessions"),jstr(meta,"fromData"),stop=Some(self.stop))?
+  let placed = place_carried(w,self.data,id,carry,strs(jget(meta,"keys")),jget(meta,"runtimeSessions"),jstr(meta,"fromData"),stop=Some(self.stop),flushing=flushing)?
   // (the copy placed last, for what the room here has that it no longer names: `handover.prune`)
   match meta { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { c.push(x) }; base_codec::json_obj_set(c,"carry",base_codec::json_str(carry)); save_meta(self.data,id,base_codec::json_obj(c))? }; _ => () }
   Ok(placed)
