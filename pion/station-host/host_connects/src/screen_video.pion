@@ -12,15 +12,18 @@ fn screen_video_config(codec : String, width : Int, height : Int, description : 
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-fn jpeg_screen_video(width : Int, height : Int, image : Bytes) -> ScreenVideo {
+fn jpeg_screen_video_at(width : Int, height : Int, image : Bytes, ts : Int64) -> ScreenVideo {
   let head = Bytes::new(9)
   head[0] = 1.to_byte()
-  let ts = clock_monotonic_us()
   for i in 0..<8 { head[i+1] = ((ts >> ((7-i)*8)) & 255L).to_int().to_byte() }
   ScreenVideo::{config:screen_video_config("jpeg",width,height,Bytes::new(0)),payload:head.to_string()+image.to_string()}
 }
 
-struct DesktopVideoOptions {
+fn jpeg_screen_video(width : Int, height : Int, image : Bytes) -> ScreenVideo {
+  jpeg_screen_video_at(width,height,image,clock_monotonic_us())
+}
+
+pub struct DesktopVideoOptions {
   codecs : Array[String]
   peek : Bool
   width : Int
@@ -45,7 +48,7 @@ fn desktop_side(doc : base_codec::Json, key : String, otherwise : Int) -> Int {
   }
 }
 
-fn desktop_video_options(doc : base_codec::Json) -> DesktopVideoOptions {
+pub fn desktop_video_options(doc : base_codec::Json) -> DesktopVideoOptions {
   let codecs : Array[String] = []
   if let Some(Arr(rows)) = base_codec::json_get(doc,"codecs") {
     for value in rows { if let Str(codec) = value { if ["h265","h264","jpeg"].contains(codec) { codecs.push(codec) } } }

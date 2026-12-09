@@ -306,6 +306,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
+      - name: Ensure X11 screen test tools
+        uses: ./.github/actions/apt
+        with:
+          name: pion-host-x11
+          packages: ffmpeg xdotool xvfb
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -626,12 +631,12 @@ jobs:
             mode: blackbox
             blackbox_shard: "0/2"
             suites: 65
-            pass: 89
+            pass: 86
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
-            suites: 65
-            pass: 83
+            suites: 66
+            pass: 87
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -879,6 +884,11 @@ jobs:
       - uses: actions/checkout@v5
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
+      - name: Ensure X11 screen test tools
+        uses: ./.github/actions/apt
+        with:
+          name: pion-host-x11
+          packages: ffmpeg xdotool xvfb
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -932,7 +942,21 @@ jobs:
               ARCHIVE_RS="$(node scripts/native.ts file archive-rs linux-x64)" \
               bash scripts/with-timeout.sh "$deadline" node pion/station-host/host_upkeep/tests/replica_heap_bounded.mjs "$upkeep_bin" 2>&1 | sed -u 's/^/[upkeep-extra] /'
           ) & p_up=$!
-          ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_connects/tests 2>&1 | sed -u 's/^/[connects] /' ) & p_hc=$!
+          (
+            set -euo pipefail
+            hc_bin="$RUNNER_TEMP/host-connects-tests-linux-x64"
+            rm -f "$hc_bin"
+            bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/host_connects/tests -o "$hc_bin" 2>&1 | sed -u 's/^/[connects] /'
+            rc_hc=0
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --core-only 2>&1 | sed -u 's/^/[connects-core] /' ) & p_hc1=$!
+            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hc_bin" --linux-desktop-media 2>&1 | sed -u 's/^/[connects-ldm] /' ) & p_hc2=$!
+            ( set -o pipefail; STILLFAIL_REQUIRE_X11_E2E=1 bash scripts/with-timeout.sh "$deadline" "$hc_bin" --tail-only 2>&1 | sed -u 's/^/[connects-tail] /' ) & p_hc3=$!
+            wait "$p_hc1" || rc_hc=1
+            wait "$p_hc2" || rc_hc=1
+            wait "$p_hc3" || rc_hc=1
+            rm -f "$hc_bin"
+            exit "$rc_hc"
+          ) & p_hc=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_devices/tests/integration 2>&1 | sed -u 's/^/[devices] /' ) & p_hd=$!
           ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc run pion/station-host/host_mesh/integration -- --presence-tools 2>&1 | sed -u 's/^/[mesh] /' ) & p_pt=$!
           (

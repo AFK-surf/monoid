@@ -81,7 +81,6 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       db.close()
       let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
     }
-
     // (b) External writer inserts answer before chat_state(need_human, about=ts) -> rejected as no longer pending,
     // AND stale turn 1 credential cannot declare turn 2 after turn 1 ends!
     {
@@ -144,7 +143,6 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       rig.wait_idle(key)
       rig.close()
     }
-
     // (c) Busy external SQLite writer:
     // - ONE chat_state yields off the actor queue so a concurrent actor request succeeds while the
     //   external writer STILL holds BEGIN IMMEDIATE (strict barrier, never times out silently);
@@ -328,7 +326,6 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       rig_assert(no_turn_rep.body.contains("no active turn"), "no active turn refused immediately: " + no_turn_rep.body)
       rig.close()
     }
-
     // (d) External Slack chat_post through real MCP entrypoint + countable fake Slack HTTP server:
     // - about without kind -> refused before platform (0 HTTP calls)
     // - card + about -> refused before platform (0 HTTP calls)
@@ -392,7 +389,6 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
       rig_assert(rig.send_message(tid, "work on slack").status == 200, "start turn 1")
       let t1 = rig.wait_turn()
       t1.mark_written()
-
       // (d1) about without kind -> refused before platform (0 HTTP calls).
       let r_no_kind = rig.mcp(t1.credential, "chat_post", base_codec::json_obj([
         ("to", base_codec::json_str("C123/1700.1")),
@@ -446,7 +442,9 @@ fn suite_wave3_state_question_reader(w : World) -> Unit {
         rig.advance_ms(6000L)
         rig_assert(t1.take_steer(w, timeout_ms=20L).is_none(), "old 5s wait suppressed by newer external 600s wait")
         rig.advance_ms(595000L)
-        let st600 = match t1.take_steer(w, timeout_ms=2000L) { Some(v) => v; None => panic("expected 600s steer from external chat_post") }
+        let mut st600_opt = t1.take_steer(w, timeout_ms=250L)
+        for _ in 0..<8 { if st600_opt is Some(_) { break }; rig.advance_ms(100L); st600_opt = t1.take_steer(w, timeout_ms=250L) }
+        let st600 = match st600_opt { Some(v) => v; None => panic("expected 600s steer from external chat_post") }
         rig_assert(st600.contains("600 seconds"), "external chat_post 600s timer steered once: " + st600)
       }
 

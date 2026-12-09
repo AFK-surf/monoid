@@ -18,6 +18,8 @@ struct LinuxMicFlow {
   epoch : Int64
   shared : Bool
   changed : Bool
+  error : String
+  events : Array[String]
   pcm : String
   feed : Option[LinuxMicFeed]
 }
@@ -29,12 +31,21 @@ struct LinuxMicPort {
 }
 
 fn empty_linux_mic() -> LinuxMicFlow {
-  LinuxMicFlow::{available:false,epoch:0L,shared:false,changed:false,pcm:"",feed:None}
+  LinuxMicFlow::{available:false,epoch:0L,shared:false,changed:false,error:"",events:[],pcm:"",feed:None}
 }
 
-fn pulse_mic_tell(state : Mutex[LinuxMicFlow], available : Bool, epoch : Int64, feed : Option[LinuxMicFeed]) -> Unit {
+fn pulse_mic_state_packet(available : Bool, active : Bool, epoch : Int64, error : String) -> String {
+  let fields = [("available",base_codec::json_bool(available)),("active",base_codec::json_bool(active)),("epoch",base_codec::json_int64(epoch))]
+  if error != "" { fields.push(("error",base_codec::json_str(error))) }
+  let device = base_codec::json_obj(fields)
+  screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("mic",device)])))
+}
+
+fn pulse_mic_tell(state : Mutex[LinuxMicFlow], available : Bool, epoch : Int64, feed : Option[LinuxMicFeed], error : String = "") -> Unit {
   let old = state.lock()
-  state.set(LinuxMicFlow::{..old,available,epoch,feed,changed:true,pcm:""})
+  let events = old.events
+  events.push(pulse_mic_state_packet(available, feed.is_some(), epoch, error))
+  state.set(LinuxMicFlow::{..old,available,epoch,feed,error,events,changed:true,pcm:""})
   state.unlock()
 }
 
@@ -55,9 +66,20 @@ fn pulse_mic_writer(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow],
   }
   let mut answer : Result[Unit,String] = Ok(())
   while !host_runtime::cancelled(feed.stop) {
+    match proc::child_try_wait(w, child) {
+      Ok(Some(_)) | Err(_) => {
+        answer = Err("the microphone feed exited")
+        break
+      }
+      Ok(None) => ()
+    }
     let pcm = pulse_take_pcm(state,epoch)
     if pcm == "" {
-      match reactor.wait(w,-1) { Ok(_) => { let _ = feed.wake.try_recv() }; Err(e) => { answer = Err(e); break } }
+      // timer: wake immediately on PCM mailbox or detect pacat self-exit while idle.
+      match reactor.wait(w,100) {
+        Ok(_) => { let _ = feed.wake.try_recv() }
+        Err(e) => { answer = Err(e); break }
+      }
     } else {
       match proc::child_write_stdin_str(w,child,pcm) {
         Ok(written) if written == pcm.length() => ()
@@ -67,6 +89,16 @@ fn pulse_mic_writer(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow],
   }
   reactor.close(w)
   answer
+}
+
+fn pulse_clear_dead_feed(state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
+  let old = state.lock()
+  if old.epoch == epoch && old.feed.is_some() {
+    let events = old.events
+    events.push(pulse_mic_state_packet(old.available, false, epoch, old.error))
+    state.set(LinuxMicFlow::{..old,feed:None,pcm:"",events,changed:true})
+  }
+  state.unlock()
 }
 
 fn pulse_run_feed(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
@@ -86,17 +118,24 @@ fn pulse_run_feed(w : World, feed : LinuxMicFeed, state : Mutex[LinuxMicFlow], e
       tree.close()
       result
   })
+  pulse_clear_dead_feed(state,epoch)
   host_runtime::cancel(feed.stop)
   feed.wake.stop()
   feed.wake.release(w)
 }
 
-fn pulse_new_feed(w : World, writers : Scope, state : Mutex[LinuxMicFlow], epoch : Int64) -> Option[LinuxMicFeed] {
+fn pulse_make_feed() -> Option[LinuxMicFeed] {
   let opened : Result[host_runtime::Mailbox[Bool],String] = host_runtime::Mailbox::new(1)
-  let wake = match opened { Ok(wake) => wake; Err(_) => return None }
-  let feed = LinuxMicFeed::{stop:host_runtime::CancelToken::new(),wake}
-  spawn(writers,fn() -> Unit { pulse_run_feed(w,feed,state,epoch) })
-  Some(feed)
+  match opened {
+    Ok(wake) => Some(LinuxMicFeed::{stop:host_runtime::CancelToken::new(),wake})
+    Err(_) => None
+  }
+}
+
+fn pulse_start_feed(w : World, writers : Scope, feed : Option[LinuxMicFeed], state : Mutex[LinuxMicFlow], epoch : Int64) -> Unit {
+  if let Some(f) = feed {
+    spawn(writers,fn() -> Unit { pulse_run_feed(w,f,state,epoch) })
+  }
 }
 
 fn pulse_stop_feed(feed : Option[LinuxMicFeed]) -> Unit {
@@ -117,10 +156,9 @@ fn pulse_serve_mic_with(
   let ids : Array[String] = []
   // Let each load return its module id so cleanup can undo it even if the view closes during the command.
   let opening = pulse_load_mic_with(run, fn() -> Bool { false }, ids)
-  if opening.is_err() {
-    pulse_mic_tell(state, false, 0L, None)
-  } else if !host_runtime::cancelled(stop) && ids.length() >= 2 {
-    on_ready(ids[1])
+  match opening {
+    Err(why) => pulse_mic_tell(state, false, 0L, None, error=why)
+    Ok(()) => if !host_runtime::cancelled(stop) && ids.length() >= 2 { on_ready(ids[1]) }
   }
   pulse_unload_mic_with(run, ids)
 }
@@ -136,19 +174,30 @@ fn pulse_serve_mic(w : World, stop : host_runtime::CancelToken, state : Mutex[Li
         let mut feed : Option[LinuxMicFeed] = None
         let mut epoch = 0L
         let mut available = true
+        let mut last_err = ""
         pulse_mic_tell(state, true, 0L, None)
         while !host_runtime::cancelled(stop) {
           // The remap module itself reads its monitor. Only applications are demand.
           let recording = linux_mic_recorders(w, stop, remap)
           if host_runtime::cancelled(stop) { break }
           let current = recording.unwrap_or("")
-          if current != previous || recording.is_ok() != available {
+          let err_msg = match recording { Ok(_) => ""; Err(e) => e }
+          if current != previous || recording.is_ok() != available || err_msg != last_err {
             pulse_stop_feed(feed)
-            epoch = pulse_mic_next_epoch(previous, current, epoch)
+            let swapped = current != "" && previous != ""
+            let next_epoch = pulse_mic_next_epoch(previous, current, epoch)
             available = recording.is_ok()
+            last_err = err_msg
+            // Emit intermediate inactive epoch when active consumers swapped between samples.
+            if swapped {
+              pulse_mic_tell(state, available, epoch + 1L, None)
+            }
+            epoch = next_epoch
             previous = current
-            feed = if current == "" { None } else { pulse_new_feed(w, writers, state, epoch) }
-            pulse_mic_tell(state, available, epoch, feed)
+            // Publish feed into state BEFORE spawning pulse_run_feed so a fast self-exit never races publish.
+            feed = if current == "" { None } else { pulse_make_feed() }
+            pulse_mic_tell(state, available, epoch, feed, error=err_msg)
+            pulse_start_feed(w, writers, feed, state, epoch)
           }
           // timer: sample the local audio server for applications recording the virtual source.
           if wait.wait(w, 250).is_err() { break }
@@ -215,12 +264,13 @@ fn linux_mic_port(w : World, children : Scope, seat : Mutex[Option[LinuxMicLease
   }
   let take = fn() -> String {
     let state = flow.lock()
-    let change = state.changed
-    if change { flow.set(LinuxMicFlow::{..state,changed:false}) }
+    let queued = state.events
+    let change = state.changed || queued.length() > 0
+    if change { flow.set(LinuxMicFlow::{..state,changed:false,events:[]}) }
     flow.unlock()
     if !change || !(lease is Some(current) && !host_runtime::cancelled(current.stop)) { return "" }
-    let device = base_codec::json_obj([("available",base_codec::json_bool(state.available)),("active",base_codec::json_bool(state.feed.is_some())),("epoch",base_codec::json_int64(state.epoch))])
-    screen_packet(3,base_codec::json_stringify(base_codec::json_obj([("mic",device)])))
+    if queued.length() > 0 { return queued.join("") }
+    pulse_mic_state_packet(state.available, state.feed.is_some(), state.epoch, state.error)
   }
   LinuxMicPort::{watch,packet,take}
 }

@@ -65,7 +65,10 @@ fn local_screens(w : World, stop : host_runtime::CancelToken, data : String, con
   let known = match connects.agent_browser_screens() { Ok(tabs) => tabs; Err(e) => return parts_err(503,e) }
   let active : Array[host_connects::BrowserScreenInfo] = []
   for tab in known { if host_connects::browser_live_session(data,tab.owner) { active.push(tab) } }
-  if method == "GET" && path == "/screens" { return parts_json_ok(connects.screen_listing(active,simulators=connects.simulator_listing(w,stop))) }
+  if method == "GET" && path == "/screens" {
+    let drop_folder = host_connects::screen_drop_folder(host_connects::screen_home_dir(w))
+    return parts_json_ok(connects.screen_listing(active,simulators=connects.simulator_listing(w,stop),drop_folder=drop_folder))
+  }
   let id = host_connects::agent_browser_screen_id(parts[2]).unwrap_or("")
   for tab in active {
     if id == tab.id {

@@ -229,7 +229,7 @@ test "parity(farview): host.json validation, target id format, tab events, and c
   debug_assert(farview_tab_event("{\"openTab\":\"about:blank\"}") is Some(PageOpened("about:blank", _)), "about:blank openTab accepted")
   debug_assert(farview_tab_event("{\"openTab\":\"javascript:alert(1)\"}") is None, "javascript: openTab rejected")
   debug_assert(farview_tab_event("{\"closeTab\":true}") is Some(PageClosed), "closeTab parsed")
-  debug_assert(farview_tab_event("{\"page\":{\"url\":\"https://a.test/\",\"title\":\"A\"}}") is Some(PageChanged), "page change parsed")
+  debug_assert(farview_tab_event("{\"page\":{\"url\":\"https://a.test/\",\"title\":\"A\"}}") is Some(PageChanged("https://a.test/","A")), "page change parsed")
 
   // 4. farview_line_from handles partial chunks, multi-line chunks, and keeps trailing partial bytes.
   let mut buf = "{\"frame\":"

@@ -6,12 +6,57 @@ let PACE_RTT_WINDOW : Double = 10000.0
 let PACE_DELIVERY_WINDOW : Double = 1000.0
 let PACE_MIN_RATE : Double = 300000.0
 let PACE_NEVER : Double = -1000000000000000.0
+let PACE_STALL_TICK_MS : Double = 10.0
+
+struct ScreenLoopStall {
+  mut total : Double
+  mut last : Double
+  mut users : Int
+}
+
+fn ScreenLoopStall::new(now : Double) -> ScreenLoopStall {
+  ScreenLoopStall::{ total: 0.0, last: now, users: 0 }
+}
+
+fn ScreenLoopStall::use_at(self : ScreenLoopStall, now : Double) -> Unit {
+  if self.users == 0 { self.last = now }
+  self.users += 1
+}
+
+fn ScreenLoopStall::done(self : ScreenLoopStall) -> Unit {
+  if self.users > 0 { self.users -= 1 }
+}
+
+fn ScreenLoopStall::tick(self : ScreenLoopStall, now : Double) -> Unit {
+  self.total += pace_max(0.0, now - self.last - PACE_STALL_TICK_MS)
+  self.last = now
+}
+
+fn ScreenLoopStall::stalled(self : ScreenLoopStall, now : Double) -> Double {
+  self.total + pace_max(0.0, now - self.last - PACE_STALL_TICK_MS)
+}
+
+/// Accounts for an expected poll wait of `budget_ms`: intentional wait up to `budget_ms`
+/// is excluded, while scheduling overshoot beyond `budget_ms + PACE_STALL_TICK_MS` IS counted
+/// as local stall.
+fn ScreenLoopStall::skip(self : ScreenLoopStall, from_ms : Double, to_ms : Double, budget_ms : Double) -> Unit {
+  let elapsed = pace_max(0.0, to_ms - from_ms)
+  self.total += pace_max(0.0, elapsed - pace_max(0.0, budget_ms) - PACE_STALL_TICK_MS)
+  self.last = to_ms
+}
+
+/// Advances the stall baseline past a blocking network write wait so a slow remote reader
+/// causing socket backpressure is never misattributed as local host stall.
+fn ScreenLoopStall::pause_until(self : ScreenLoopStall, now : Double) -> Unit {
+  self.last = now
+}
 
 struct ScreenFlight { stamp : Int64; at : Double; bytes : Int; key : Bool }
+struct TrackedFlight { frame : ScreenFlight; stall : Double }
 struct PaceSample { at : Double; value : Double }
 
 struct ScreenPacer {
-  mut outstanding : Array[ScreenFlight]
+  mut outstanding : Array[TrackedFlight]
   mut trips : Array[PaceSample]
   mut viewer_waits : Array[PaceSample]
   mut delivered : Array[PaceSample]
@@ -75,48 +120,56 @@ fn ScreenPacer::rtt(self : ScreenPacer) -> Option[Double] {
   Some(best)
 }
 
-fn ScreenPacer::waited(self : ScreenPacer, now : Double, rtt : Double) -> Double {
+fn ScreenPacer::waited(self : ScreenPacer, now : Double, rtt : Double, stalled : Double = 0.0) -> Double {
   let mut viewer = 0.0
   for sample in self.viewer_waits { viewer = pace_max(viewer,sample.value) }
   let mut key = 0.0
-  for frame in self.outstanding { if frame.key { key = 25.0; break } }
-  now-self.outstanding[0].at-rtt-pace_min(100.0,viewer)-key
+  for item in self.outstanding {
+    if item.frame.key {
+      key = 25.0
+      break
+    }
+  }
+  let head = self.outstanding[0]
+  let stall_delta = pace_max(0.0, stalled - head.stall)
+  now - head.frame.at - stall_delta - rtt - pace_min(100.0, viewer) - key
 }
 
-fn ScreenPacer::free(self : ScreenPacer, now : Double) -> Bool {
+fn ScreenPacer::free(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
   let count = self.outstanding.length()
   if count == 0 { return true }
   let trip = match self.rtt() { Some(rtt) => rtt; None => return count < 2 }
   if count >= 16 { return false }
   let budget = pace_queue(trip,self.jitter)
-  let waited = self.waited(now,trip)
+  let waited = self.waited(now,trip,stalled=stalled)
   if waited > pace_severe(budget) { return false }
   if count < 3 || waited <= budget { return true }
   if self.smooth_queue > budget { return false }
   let rate = self.rate/8.0
   let limit = pace_max(rate*(trip+budget)*0.0015,pace_max(rate*0.12,64000.0))
   let mut bytes = 0.0
-  for f in self.outstanding { bytes += f.bytes.to_double() }
+  for item in self.outstanding { bytes += item.frame.bytes.to_double() }
   bytes <= limit
 }
 
-fn ScreenPacer::backlogged(self : ScreenPacer, now : Double) -> Bool {
+fn ScreenPacer::backlogged(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
   if self.outstanding.length() <= 1 { return false }
-  match self.rtt() { Some(rtt) => self.waited(now,rtt)>pace_queue(rtt,self.jitter); None => false }
+  match self.rtt() { Some(rtt) => self.waited(now,rtt,stalled=stalled)>pace_queue(rtt,self.jitter); None => false }
 }
 
-fn ScreenPacer::may_send(self : ScreenPacer, now : Double) -> Bool {
-  if !self.free(now) {
-    if let Some(rtt) = self.rtt() { self.queuing(now,self.waited(now,rtt)>pace_severe(pace_queue(rtt,self.jitter))) }
-    let quiet = pace_min(now-self.outstanding[0].at,now-self.last_ack_at)
+fn ScreenPacer::may_send(self : ScreenPacer, now : Double, stalled : Double = 0.0) -> Bool {
+  if !self.free(now,stalled=stalled) {
+    if let Some(rtt) = self.rtt() { self.queuing(now,self.waited(now,rtt,stalled=stalled)>pace_severe(pace_queue(rtt,self.jitter))) }
+    let head = self.outstanding[0]
+    let quiet = pace_min(now - head.frame.at - pace_max(0.0, stalled - head.stall), now - self.last_ack_at)
     if quiet < pace_max(2000.0,8.0*self.rtt().unwrap_or(0.0)) { return false }
     self.outstanding.clear()
   }
   now >= self.due
 }
 
-fn ScreenPacer::sent_frame(self : ScreenPacer, frame : ScreenFlight) -> Unit {
-  self.outstanding.push(frame)
+fn ScreenPacer::sent_frame(self : ScreenPacer, frame : ScreenFlight, stalled : Double = 0.0) -> Unit {
+  self.outstanding.push(TrackedFlight::{ frame, stall: stalled })
   self.sent.push(PaceSample::{at:frame.at,value:frame.bytes.to_double()})
   self.sent = pace_window(self.sent,frame.at-PACE_DELIVERY_WINDOW)
   if self.gap > 0.0 { self.due = pace_max(self.due+self.gap,frame.at+self.gap/2.0) }
@@ -133,24 +186,25 @@ fn ScreenPacer::missing_keyframe(self : ScreenPacer, now : Double) -> Unit {
   }
 }
 
-fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now : Double) -> Option[ScreenFlight] {
+fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now : Double, stalled : Double = 0.0) -> Option[ScreenFlight] {
   if stamp <= self.latest_ack { return None }
-  let keep : Array[ScreenFlight] = []
-  let mut last : Option[ScreenFlight] = None
+  let keep : Array[TrackedFlight] = []
+  let mut last : Option[TrackedFlight] = None
   let mut key = false
-  for frame in self.outstanding {
-    if frame.stamp <= stamp {
-      last = Some(frame)
-      key = key || frame.key
-      self.delivered.push(PaceSample::{at:now,value:frame.bytes.to_double()})
-    } else { keep.push(frame) }
+  for item in self.outstanding {
+    if item.frame.stamp <= stamp {
+      last = Some(item)
+      key = key || item.frame.key
+      self.delivered.push(PaceSample::{at:now,value:item.frame.bytes.to_double()})
+    } else { keep.push(item) }
   }
-  let newest = last?
+  let newest_tracked = last?
+  let newest = newest_tracked.frame
   self.outstanding = keep
   self.latest_ack = newest.stamp
   if self.first_ack.is_none() { self.first_ack = Some(now) }
   self.delivered = pace_window(self.delivered,now-PACE_DELIVERY_WINDOW)
-  let total = pace_max(0.0,now-newest.at)
+  let total = pace_max(0.0, now - newest.at - pace_max(0.0, stalled - newest_tracked.stall))
   let viewer = if viewer_ms > 0.0 && viewer_ms <= total { viewer_ms } else { 0.0 }
   self.viewer_waits.push(PaceSample::{at:now,value:viewer})
   self.viewer_waits = pace_window(self.viewer_waits,now-PACE_RTT_WINDOW,keep_tail=true)

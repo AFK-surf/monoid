@@ -321,7 +321,10 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
       if wheel {
         fields.push(input_num("deltaX",member_num(doc,"dx").unwrap_or(0.0)))
         fields.push(input_num("deltaY",member_num(doc,"dy").unwrap_or(0.0)))
-      } else if kind != "move" { fields.push(input_int("clickCount",1)) }
+      } else if kind != "move" {
+        let clicks = station_common::json_int_field(doc,"clickCount").unwrap_or(1)
+        fields.push(input_int("clickCount",if clicks > 0 { clicks } else { 1 }))
+      }
       let _ = request("Input.dispatchMouseEvent",fields)?
     }
     "key" => {
@@ -337,6 +340,13 @@ fn chrome_screen_input(request : (String,Array[(String,base_codec::Json)]) -> Re
     _ => ()
   }
   Ok(at_after)
+}
+
+pub fn valid_browser_agent_screen_id(screen : String) -> Bool {
+  match browser_screen_segment(screen) {
+    Some(key) => valid_chrome_target(key) || valid_farview_target(key)
+    None => false
+  }
 }
 
 pub fn serve_browser_screen(w : World, stop : host_runtime::CancelToken, fd : Int, data : String, connects : ConnectsHandle, reader : ScreenReader, screen : String, options : String, read_only : Bool, workspace : String, session_visible : (String) -> Bool, datagrams : Int64 = 0L, assets : String = "", paths : Option[host_mesh::MemberScreenPaths] = None) -> Unit {
