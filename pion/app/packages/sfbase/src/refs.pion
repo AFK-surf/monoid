@@ -187,6 +187,12 @@ fn refs_follow(src : Source, key : String, input : ui::Field) -> Unit {
   signals::effect(fn() {
     let now = input.text()
     signals::untracked(fn() {
+      // (words set by the app itself (a message sent, a draft put back) with no `@` where the menu was closed: the
+      // next `@` typed there is another's, its menu free to open)
+      let closed = f.closed.get()
+      if closed >= 0 && (closed >= utf16::len(now) || utf16::code_unit_at(now, closed).to_int() != 64) {
+        f.closed.set(-1)
+      }
       refs_ask_marks(src, key, now)
       refs_ask_words(src, key, now)
       refs_ask_styles(src, key, now)
@@ -219,6 +225,10 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, here : String,
     return
   }
   let (start, took, put) = e.span()
+  // the `@` whose menu was closed (a pick, Escape) changed or written before: it is no more the `@` it was closed
+  // for. Words the app put in (a message sent, a mark taken out) ask the core nothing, so the next `@` typed where it
+  // stood (a new chat's draft, another message's) would else be taken for it and open no menu
+  refs_reopen_from(f, start)
   // one character taken just before the caret: a mark ending there goes whole
   let one_back = wa == wc && anchor == caret && caret == wc - 1 && start == wc - 1 && took == wc && put == start
   let mut mark : Option[Int] = Option::None
@@ -263,6 +273,17 @@ pub fn refs_edited(src : Source, key : String, input : ui::Field, here : String,
   }
   if anchor == caret {
     refs_ask_at(src, key, now, caret)
+  }
+}
+
+///|
+/// The `@` menu of `f` let open again if what was closed is at `start` or after it (an edit beginning there), its
+/// `@words` read again of the core.
+fn refs_reopen_from(f : RefField, start : Int) -> Unit {
+  let closed = f.closed.get()
+  if closed >= 0 && start <= closed {
+    f.closed.set(-1)
+    f.at.set(Option::None)
   }
 }
 
@@ -442,12 +463,16 @@ pub fn refs_sets_by(key : String, mark_ink : () -> Int64) -> (String) -> Array[u
 
 ///|
 /// Words the app put in draft `key`'s field itself (a mark, the draft kept, put back): put there, seen as they are,
-/// not as written (no paste in them, no Backspace); its marks where they are in them, the `@` it was at none.
-pub fn refs_put(key : String, input : ui::Field, words : String, caret? : Int) -> Unit {
+/// not as written (no paste in them, no Backspace); its marks where they are in them, the `@` it was at none and its
+/// menu free to open for the next (`closed_kept`: a pick's mark, put where its `@` was, keeps it closed for that `@`).
+pub fn refs_put(key : String, input : ui::Field, words : String, caret? : Int, closed_kept? : Bool) -> Unit {
   let f = ref_field(key)
   refs_marks_moved(f, input.text(), words)
   refs_styles_moved(f, input.text(), words)
   f.at.set(Option::None)
+  if !(closed_kept is Some(true)) {
+    f.closed.set(-1)
+  }
   input.set(words, caret?=caret)
 }
 
@@ -707,7 +732,7 @@ fn refs_put_picked(src : Source, key : String, input : ui::Field, start : Int, c
 
               return
             }
-            refs_put(key, input, utf16::exact_view(now, end=start) + mark + " " + utf16::clamped_view(now, start=caret), caret=start + utf16::len(mark) + 1)
+            refs_put(key, input, utf16::exact_view(now, end=start) + mark + " " + utf16::clamped_view(now, start=caret), caret=start + utf16::len(mark) + 1, closed_kept=true)
           }
           Err(e) => failed(settings::text(Some(e), "message"))
         }
