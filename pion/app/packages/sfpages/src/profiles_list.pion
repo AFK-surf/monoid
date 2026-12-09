@@ -46,6 +46,45 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
     }
   }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
   let one = fn() { one_now.get() }
+  let only_ws = settings::workspace_of(only)
+  let stations_online_by_id = signals::computed(fn(_) {
+    let out : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+    if only != "" {
+      match stations_topic().value {
+        Some(codec::Json::Array(a)) =>
+        { for st in a {
+          let sid = settings::text(Some(st), "id")
+          if sid != "" {
+            out.set(sid, settings::flag(Some(st), "online"))
+          }
+        } }
+        _ => ()
+      }
+    }
+    out
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/profiles_list.pion@stillfail")
+  let station_usable = fn(p : Option[codec::Json]) -> Bool {
+    pl_station_profile_usable(p, one(), only_ws, stations_online_by_id.get())
+  }
+  let station_states_now = signals::computed(fn(_) {
+    if only != "" {
+      settings::field(settings::station_of(core, here(), only), "profileStates")
+    } else {
+      Option::None
+    }
+  }, same=json_opt_same, loc="src/sfpages/profiles_list.pion@stillfail")
+  let has_station_states = fn() -> Bool {
+    station_states_now.get() is Some(codec::Json::Object(_))
+  }
+  let station_states_by : signals::KeyedList[String, (String, codec::Json)] = v.keyed_by(fn() {
+    match station_states_now.get() {
+      Some(codec::Json::Object(m)) => m.to_array()
+      _ => []
+    }
+  }, fn(e) { e.0 }, same=fn(a, b) { a.0 == b.0 && json_same(a.1, b.1) })
+  let station_state = fn(id : String) -> Option[codec::Json] {
+    collections::opt_map(station_states_by.get(id), fn(e) { e.1 })
+  }
   let stations_map = signals::computed(fn(_) {
     let out : collections::OrderedMap[String, PlStationInfo] = collections::ordered_map_new()
     if only == "" {
@@ -117,7 +156,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
             Option::None
           }
         } else {
-          if !(settings::has(Some(r), "enabled") && !settings::flag(Some(r), "enabled")) && !(settings::field(Some(r), "serves") is Some(codec::Json::False)) {
+          if station_usable(Some(r)) {
             settings::field(Some(r), "quota")
           } else {
             Option::None
@@ -390,7 +429,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
         }
       }
       k if k.starts_with("p/") || k.starts_with("pk/") =>
-      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, station_of=station_of, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
+      pl_row_block(b, core, only, parts, tips, fn() { k }, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sortable_key=k.starts_with("pk/"), sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
       k if k.starts_with("o/") => {
         let station = utf16::exact_view(k, start=2)
         let sv = signals::computed(fn(_) {
@@ -412,7 +451,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       _ => ()
     }
   }, on_back=on_back, frame=frame, actions=actions, said?=said, width?=width, tips=tips, back_as=fn() { if only == "" { "" } else { settings::text(one(), "name") } }, reused=fn(k) { if k.starts_with("p/") { Some(0) } else { Option::None } }, make_reused=fn(b, _, key) {
-    pl_row_block(b, core, only, parts, tips, key, row_lit, station_of=station_of, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
+    pl_row_block(b, core, only, parts, tips, key, row_lit, station_of=station_of, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, sorting_keys=fn() { sorting_keys.get() }, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs=fn() { pool_subs_now.get() })
   })
 }
 
@@ -531,8 +570,11 @@ fn pl_apply_key_order(rows : Array[codec::Json], only : String, order : Option[A
 ///|
 /// Block `key()` of the profiles' list ("p/<group>/<key>"), the key it shows now: an account's row, a piece of its
 /// section's card, as it is now (as it was last, while it goes).
-fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
+fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : signals::KeyedList[String, (String, PlPart)], tips : sf::TipLayer, key : () -> String, row_lit : sf::CardRowLit, station_of? : (String) -> Option[PlStationInfo], station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, sortable_key? : Bool, sorting_keys~ : () -> Bool, can_sort_keys~ : () -> Bool, key_keys~ : () -> Array[String], move_key~ : (Int, Int) -> Unit, pool_subs? : () -> Array[String]) -> Unit {
   let station_of = match station_of { Some(v2) => v2, None => fn(_) { Option::None } }
+  let station_state = match station_state { Some(v2) => v2, None => fn(_) { Option::None } }
+  let has_station_states = match has_station_states { Some(v2) => v2, None => fn() { false } }
+  let station_usable = match station_usable { Some(v2) => v2, None => fn(_) { true } }
   let sortable_key = match sortable_key { Some(v2) => v2, None => false }
 
   let last : signals::Ref[Option[(codec::Json, sf::CardPiece, Option[String], sfbase::QuotaCompactGroup)]] = signals::ref_new(Option::None)
@@ -564,7 +606,7 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
     if only == "" {
       pl_account_row_node(card, core, fn() { row_now.get() }, tips, group=group, station_of=station_of, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key, pool_subs?=pool_subs)
     } else {
-      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group=group, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
+      pl_station_row_node(card, core, only, fn() { row_now.get() }, tips, group=group, station_state=station_state, has_station_states=has_station_states, station_usable=station_usable, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
     }
   }, loc="src/sfpages/profiles_list.pion@stillfail")
 }
@@ -845,12 +887,44 @@ fn pl_account_row_node(r : view::View, core : settings::Core, ev : () -> Option[
 }
 
 ///|
+/// Whether a profile on station `st` is usable in workspace `ws`, matching `views/profiles.ts`
+/// (`profileAvailability` + `profileServes` + `enabled`).
+fn pl_station_profile_usable(p : Option[codec::Json], st : Option[codec::Json], ws : String, by_id : collections::OrderedMap[String, Bool]) -> Bool {
+  if settings::has(p, "enabled") && !settings::flag(p, "enabled") {
+    return false
+  }
+  let serves = match settings::field(p, "serves") {
+    Some(codec::Json::True) => true
+    Some(codec::Json::False) => false
+    _ => !settings::flag(st, "joined") || settings::strings(p, "workspaces").contains(ws)
+  }
+  if !serves {
+    return false
+  }
+  if st is Some(_) && !settings::flag(st, "online") {
+    return false
+  }
+  let share = settings::field(p, "share")
+  if settings::text(share, "role") == "user" && settings::text(settings::field(p, "access"), "kind") == "subscription" {
+    let host_online = collections::ordered_map_get_mapkey(by_id, settings::text(share, "host")).unwrap_or(false)
+    let reachable = !(settings::field(share, "reachable") is Some(codec::Json::False))
+    if !host_online || !reachable {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Compact station profile row (`only != ""`), matching `pl_account_row_node`:
 /// - Line 1: 20x20 mark box (18pt provider mark), single-line account name + droppable plan tag,
 ///   and right-aligned sort controls, doing/error mark, or silent compact state dot when abnormal/unusable.
-/// - Line 2 (only when abnormal/status text exists): single colored state line matching `stateOf`.
+/// - Line 2 (only when abnormal/status text exists): single colored state line from core's `profileStates`.
 /// - Line 3 (or Line 2 when healthy): compact quota slots, credits + detail, or non-window explanation.
-fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+fn pl_station_row_node(r : view::View, core : settings::Core, station : String, pv : () -> Option[codec::Json], tips : sf::TipLayer, group? : () -> sfbase::QuotaCompactGroup, station_state? : (String) -> Option[codec::Json], has_station_states? : () -> Bool, station_usable? : (Option[codec::Json]) -> Bool, lit? : sf::CardRowLit, key_now? : () -> String, sortable_key? : Bool, sorting_keys? : () -> Bool, can_sort_keys? : () -> Bool, key_keys? : () -> Array[String], move_key? : (Int, Int) -> Unit) -> Unit {
+  let station_state = match station_state { Some(v) => v, None => fn(_) { Option::None } }
+  let has_station_states = match has_station_states { Some(v) => v, None => fn() { false } }
+  let station_usable = match station_usable { Some(v) => v, None => fn(_) { true } }
   let sortable_key = match sortable_key { Some(v) => v, None => false }
   let sorting_keys = match sorting_keys { Some(v) => v, None => fn() { false } }
   let can_sort_keys = match can_sort_keys { Some(v) => v, None => fn() { false } }
@@ -859,9 +933,7 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
 
   let id = fn() { settings::text(pv(), "id") }
   let name = fn() { settings::text(pv(), "name") }
-  let enabled = fn() { !(settings::has(pv(), "enabled") && !settings::flag(pv(), "enabled")) }
-  let disabled_here = fn() { enabled() && settings::field(pv(), "serves") is Some(codec::Json::False) }
-  let usable = fn() { enabled() && !disabled_here() }
+  let usable = fn() { station_usable(pv()) }
   let is_key = fn() { settings::text(pv(), "group") == "key" }
   let rank = fn() -> (Int, Int) {
     if !is_key() {
@@ -882,24 +954,24 @@ fn pl_station_row_node(r : view::View, core : settings::Core, station : String, 
   let calls = ["profile.check", "profile.quota"]
   let quota = fn() { settings::field(pv(), "quota") }
   let windows = fn() { usable() && sfbase::has_quota(quota()) }
-  // Matches `views/profiles.ts` `stateOf` so station rows and workspace rows report the same single status line.
-  let state_pair = fn() -> (String, Int) {
-    if disabled_here() {
-      return (sf::t("core-views.present.profile.disabledHere"), 0)
+  let tone_num = fn(t : String) -> Int {
+    match t {
+      "red" => 2
+      "neutral" | "" => 0
+      _ => 1
     }
-    if !enabled() {
-      return (settings::text(pv(), "checkText"), 0)
+  }
+  // Prefer core's `StationView.profileStates` (computed by `views/profiles.ts` `stateOf`); fall back to the
+  // profile's own check/trouble fields only before the `station` topic arrives.
+  let state_pair = fn() -> (String, Int) {
+    if has_station_states() {
+      let st = station_state(id())
+      let txt = settings::text(st, "text")
+      return (txt, if txt == "" { 0 } else { tone_num(settings::text(st, "tone")) })
     }
     let check_text = settings::text(pv(), "checkText")
     let check_tone = settings::text(pv(), "checkTone")
     let green = check_tone == "green"
-    let tone_num = fn(t : String) -> Int {
-      match t {
-        "red" => 2
-        "neutral" | "" => 0
-        _ => 1
-      }
-    }
     match settings::field(pv(), "trouble") {
       t if (match t { Some(codec::Json::Object(_)) => true, _ => false }) =>
       if green {
