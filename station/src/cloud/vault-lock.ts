@@ -336,7 +336,13 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
   let base: Folded | null = null;
   for (const deletedPass of [false, true]) {
-    const matched = logs.filter((l) => (vaults ?? []).some((v) => v.owner === sub && Boolean(v.deleted) === deletedPass && hasKey(l, v.sig?.key)));
+    const matched: Folded[] = [];
+    for (const v of vaults ?? []) {
+      if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
+      for (const l of logs) {
+        if (hasKey(l, v.sig?.key) && !matched.some((m) => m.genesis === l.genesis)) matched.push(l);
+      }
+    }
     if (matched.length > 0) {
       base = pickMatched(matched);
       break;

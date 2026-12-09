@@ -1438,4 +1438,36 @@ test("chosen() breaks vault/box ties only by cryptographic supersede and stays f
     assert.equal(lockFork.devices.has(branch1.base.hex), false);
     assert.equal(lockFork.devices.has(branch2.base.hex), false);
   }
+
+  // 8. Multi-vault loop order parity with `main`: with vaults `[vA, vB]` and chains `[logB, logA]` in reverse order,
+  //    vault-outer iteration keeps `matched[0] = logA` when no supersede relation exists, and advances to `logB`
+  //    when `logB` strictly supersedes `logA`.
+  const logA = person("alice", 1000);
+  const logB = person("alice", 2000);
+  const vA: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ1", seq: 0, owner: "alice", name: "VA", members: ["alice"], epoch: 0,
+      keys: [{ cert: logA.cert(1000), wrapped: seal(logA.box.pub, fill(6), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ1", 0)) }], at: 1000,
+    },
+    TAG.vault, logA.signer,
+  );
+  const vB: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ2", seq: 0, owner: "alice", name: "VB", members: ["alice"], epoch: 0,
+      keys: [{ cert: logB.cert(2000), wrapped: seal(logB.box.pub, fill(7), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ2", 0)) }], at: 2000,
+    },
+    TAG.vault, logB.signer,
+  );
+  const lockMultiVaultNoProof = personalVaultLock({}, WS, sources([logB, logA], { alice: "alice@x.com" }), held([vA, vB], []));
+  assert.equal(lockMultiVaultNoProof.persons.get("alice"), logA.genesis, "vault-outer order must preserve logA baseline when no supersede proof exists");
+
+  const vActive: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ3", seq: 0, owner: "alice", name: "VActive", members: ["alice"], epoch: 0,
+      keys: [{ cert: active.cert(2000), wrapped: seal(active.box.pub, fill(8), keyContext(WS, "v_01HZZZZZZZZZZZZZZZZZZZZZ3", 0)) }], at: 2000,
+    },
+    TAG.vault, active.signer,
+  );
+  const lockMultiVaultSupersede = personalVaultLock({}, WS, sources([active, stale], { alice: "alice@x.com" }), held([sharedVault, vActive], []));
+  assert.equal(lockMultiVaultSupersede.persons.get("alice"), active.genesis, "vault-outer order still advances from stale to strictly superseding active");
 });

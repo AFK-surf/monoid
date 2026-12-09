@@ -1387,4 +1387,33 @@ test "choose_person_log breaks vault/box ties only by cryptographic supersede an
     assert_true(!st_fork.devices.contains(br1_pub))
     assert_true(!st_fork.devices.contains(br2_pub))
   }
+
+  // 8. Multi-vault loop order parity with `main`: with vaults `[v_a, v_b]` and chains `[c_b, c_a]` in reverse order,
+  //    vault-outer iteration keeps `matched[0] = c_a` when no supersede proof exists, and advances to `c_active`
+  //    when `c_active` strictly supersedes `c_stale`.
+  let va_root = ps_make_genesis("alice", ps_dev1_seed, 1000.0, "va-root")
+  let g_va = hash_of_entry(va_root)
+  let vb_root = ps_make_genesis("alice", ps_dev2_seed, 2000.0, "vb-root")
+  let g_vb = hash_of_entry(vb_root)
+  let v_a = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: ["alice"] }
+  let v_b = VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev2_pub, members: ["alice"] }
+  let src_mv_noproof = PersonalLockSources::{
+    chains: [(g_vb, [vb_root]), (g_va, [va_root])],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [v_a, v_b],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock(ws, src_mv_noproof).persons.get("alice") == Some(g_va))
+
+  let src_mv_sup = PersonalLockSources::{
+    chains: [c_active, c_stale],
+    member_emails: members,
+    member_roles: roles,
+    vaults: [v_a, v_b],
+    boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  assert_true(personal_vault_lock(ws, src_mv_sup).persons.get("alice") == Some(g_active))
 }
