@@ -270,19 +270,44 @@ before(() => {
   cc("pion/client-core/packages/core_runtime/native/core_runtime_bridge.c", [...strict, "-DPION_CORE_E2E_HOOKS", ...host]);
   const hooksC = path.join(buildDir, "live_contract_hooks.c");
   fs.writeFileSync(hooksC, [
+    "#include <pthread.h>",
+    "#include <stddef.h>",
     "#include <stdint.h>",
+    "#include <stdio.h>",
     "#include <stdlib.h>",
+    "#include <string.h>",
     "int32_t pion_core_e2e_device_mode(void) { return 0; }",
     "int32_t pion_core_e2e_handover_auto(void) { return 0; }",
     "int32_t pion_core_e2e_handover_by_tests(void) { return 0; }",
     "int32_t pion_core_e2e_trace_requests(void) { return 0; }",
     "int32_t pion_core_e2e_use_mesh(void) { const char *v = getenv(\"STILLFAIL_E2E_USE_MESH\"); return (v && v[0] == '1') ? 1 : 0; }",
+    // (the Hub's timers a case shortens: STILLFAIL_E2E_HUB_{REQ,PING,GRACE}_MS, 0 or unset keeps the core's own)
+    "int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {",
+    "  static const char *const names[] = {\"STILLFAIL_E2E_HUB_REQ_MS\", \"STILLFAIL_E2E_HUB_PING_MS\", \"STILLFAIL_E2E_HUB_GRACE_MS\"};",
+    "  if (which < 0 || which > 2) return 0;",
+    "  const char *v = getenv(names[which]);",
+    "  return v ? atoi(v) : 0;",
+    "}",
     "void pion_core_e2e_emit_trace_line(const char *line, int64_t len) { (void)line; (void)len; }",
+    // (every `ws.open` the core asks the real shell for, its JSON as the shell is handed it, kept where
+    // LIVE_CONTRACT_SHELL_OPS names: `shell_pion.c` is built calling this in the shell's place)
+    "extern void sf_shell_call(const void *shell, uint64_t id, const char *op, const uint8_t *json, size_t json_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes);",
+    "static pthread_mutex_t lc_ops_lock = PTHREAD_MUTEX_INITIALIZER;",
+    "void lc_sf_shell_call(const void *shell, uint64_t id, const char *op, const uint8_t *json, size_t json_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes) {",
+    "  const char *at = getenv(\"LIVE_CONTRACT_SHELL_OPS\");",
+    "  if (at && at[0] && op && strcmp(op, \"ws.open\") == 0) {",
+    "    pthread_mutex_lock(&lc_ops_lock);",
+    "    FILE *f = fopen(at, \"a\");",
+    "    if (f) { fprintf(f, \"%s\\t%.*s\\n\", op, (int)json_len, (const char *)json); fclose(f); }",
+    "    pthread_mutex_unlock(&lc_ops_lock);",
+    "  }",
+    "  sf_shell_call(shell, id, op, json, json_len, bytes, bytes_len, has_bytes);",
+    "}",
     "",
   ].join("\n"));
   cc(hooksC, strict);
   cc("pion/client-core/packages/core_abi/native/core_pion.c", [...strict, ...host, `-I${pionRtDir}`]);
-  cc("pion/base/packages/shell/native/shell_pion.c", strict);
+  cc("pion/base/packages/shell/native/shell_pion.c", [...strict, "-Dsf_shell_call=lc_sf_shell_call"]);
   let secureLibs = [];
   if (process.platform === "darwin") {
     cc("pion/client-core/packages/core_runtime/native/core_secure_apple.m", [...strict, "-fobjc-arc", ...host]);

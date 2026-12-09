@@ -21,6 +21,7 @@ import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest,
 import { MLDSA87_ALG, isMlDsa87KeyId, parseMlDsa87KeyId, parseMlDsa87Sig } from "../../../shared/pq-sig.ts";
 import { ed25519Ok, mldsa87Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, chunkLockEntries, isUncertainCloudTransport, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1917,12 +1918,15 @@ export class PersonalLock {
   }
 
   /// The lock pinned with `brought` kept (src/lock-keep.ts): the chain the rules choose among it, what is aside and
-  /// what was brought; null where they find none (the chain pinned does not hold by them).
+  /// what was brought; null where they find none (the chain pinned does not hold by them), or where it would go over to
+  /// a branch reviving what the pinned chain took off (shared/revocations.ts), whoever brought it.
   #chosen(sub: string, brought: Entry[]): ReturnType<typeof keep> | null {
     const pinned = this.#pinned.get(sub) ?? [];
     if (pinned.length === 0) return null;
     try {
-      return keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      const t = keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+      return t.moved && !preservesRevocations(pinned, t.kept.entries, (e) => entryHash(e as Entry)) ? null : t;
     } catch {
       return null;
     }
@@ -2643,8 +2647,9 @@ export class PersonalLock {
 
   /// Single monotonic-pin application gate for all Cloud readbacks (`verifyCommitted`, `#commitAppendToCloud`,
   /// `#syncFromCloud`): synchronously re-reads the live local pin AFTER any async awaits and advances it ONLY when
-  /// `entries` shares the exact same root and strictly extends it (or wins fork choice when branching). Never rolls
-  /// back a newer local pin (e.g. a delayed N+1 response arriving after N+2 was already pinned).
+  /// `entries` shares the exact same root and strictly extends it (or wins fork choice when branching; a branch that
+  /// loses is kept aside and said `same_or_behind`). Never rolls back a newer local pin (e.g. a delayed N+1 response
+  /// arriving after N+2 was already pinned).
   #advanceSameRoot(sub: string, entries: Entry[]): Effect.Effect<"advanced" | "same_or_behind" | "foreign_or_unpinned", CoreError> {
     return Effect.gen({ self: this }, function* () {
       const latest = this.#pinned.get(sub) ?? [];
@@ -2666,7 +2671,8 @@ export class PersonalLock {
           yield* this.#pin(sub, t.kept.entries, t.kept.aside);
           this.#cloudSeen.delete(sub);
           this.#env.changed();
-          return "advanced" as const;
+          // (a branch the rules put below the pinned one only kept aside: the chain pinned stands, the cloud behind it)
+          if (t.moved) return "advanced" as const;
         }
       }
       return "same_or_behind" as const;
@@ -2681,6 +2687,9 @@ export class PersonalLock {
   /// - Atomic `adding`: historical prefix catch-up (`chain.slice(cloudEntries.length, prefixLen)`) runs ONLY when
   ///   Cloud is strictly behind `prefixLen = adding[0].seq` and chunks ONLY the historical prefix, then submits the
   ///   entire `adding` batch in ONE atomic CAS POST so sibling `device.remove` or multi-statement batches never split.
+  /// - A fork from before the cloud's CAS whose branch the cloud holds loses by the rules to the one pinned here: the
+  ///   pinned branch from where they part (never `adding`) goes to the cloud in one write with `reconcile: true`
+  ///   (`settleFork`), then `adding` goes by the strict linear CAS as ever; at most once a commit.
   /// - Per-root linearized old-root revocation: if Cloud returns a verified foreign active root (e.g. stolen-login
   ///   `replace`) while `adding` (and any unpinned tail) consists solely of monotonic `device.remove`, coordinates
   ///   strictly linearly via Cloud CAS against `root: oldRoot` (preventing forks on `oldRoot` and never altering the
@@ -2698,10 +2707,10 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       const deadline = (yield* Clock.currentTimeMillis) + CLOUD_WRITE_MS;
       const remaining = () => Effect.map(Clock.currentTimeMillis, (nowMs) => Math.max(0, deadline - nowMs));
-      const post = (entries: Entry[], reserveGetMs: number, targetRoot?: string): Effect.Effect<unknown, CoreError> =>
+      const post = (entries: Entry[], reserveGetMs: number, targetRoot?: string, reconcile = false): Effect.Effect<unknown, CoreError> =>
         Effect.gen({ self: this }, function* () {
           let tries = 0;
-          const payload = targetRoot ? { entries, cas: true, root: targetRoot } : { entries, cas: true };
+          const payload = targetRoot ? { entries, cas: true, root: targetRoot } : reconcile ? { entries, cas: true, reconcile: true } : { entries, cas: true };
           for (;;) {
             const rem = yield* remaining();
             if (rem <= 0) return yield* Effect.fail(cloudSilent());
@@ -2738,7 +2747,25 @@ export class PersonalLock {
           return true;
         });
 
-      const runOnRoot = (targetRoot?: string): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { foreignRoot: CoreError }, CoreError> =>
+      // A fork from before the cloud's CAS, the cloud on the branch the rules put below the one pinned here (stations
+      // and devices that keep both choose the pinned one, so the cloud's strict CAS would refuse every write after it
+      // for ever): the pinned branch from where they part, nothing unpinned, put to the cloud once with `reconcile`,
+      // which takes it only where the rules choose it over its own (cloud/src/personal-lock.ts `tryReconcile`).
+      const settleFork = (cloudEntries: Entry[]): Effect.Effect<boolean, CoreError> =>
+        Effect.gen({ self: this }, function* () {
+          const latest = this.#pinned.get(sub) ?? [];
+          let forkSeq = 0;
+          while (forkSeq < latest.length && forkSeq < cloudEntries.length && entryHash(latest[forkSeq]!) === entryHash(cloudEntries[forkSeq]!)) forkSeq++;
+          if (forkSeq === 0 || forkSeq >= latest.length || forkSeq >= cloudEntries.length) return false;
+          // (one write, never chunks: the cloud is never left on a head part of the way along the branch)
+          const branch = latest.slice(forkSeq);
+          const step = yield* Effect.result(post(branch, 3_000, undefined, true));
+          if (step._tag === "Success") return true;
+          if (isConflict(step.failure)) return false;
+          return yield* verifyCommitted(step.failure, branch);
+        });
+
+      const runOnRoot = (targetRoot?: string, reconciled = false): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { foreignRoot: CoreError }, CoreError> =>
         Effect.gen({ self: this }, function* () {
           const first = yield* Effect.result(post(adding, 3_000, targetRoot));
           if (first._tag === "Success") return "ok" as const;
@@ -2792,6 +2819,10 @@ export class PersonalLock {
           const pinnedAfter = this.#pinned.get(sub) ?? [];
           if (adv === "advanced" || (pinnedAfter.length > prefixLen && rootOf(pinnedAfter) === rootOf(cloudEntries))) {
             return { conflict: true as const, error: err };
+          }
+          // (the pinned branch beats the cloud's: settled once, then `adding` committed linearly after it as ever)
+          if (adv === "same_or_behind" && targetRoot === undefined && !reconciled && (yield* settleFork(cloudEntries))) {
+            return yield* runOnRoot(undefined, true);
           }
           return yield* Effect.fail(err);
         });

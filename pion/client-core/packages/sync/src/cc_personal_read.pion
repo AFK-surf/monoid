@@ -1104,7 +1104,8 @@ fn ClientCore::personal_carry(self : ClientCore, chain : Array[form::Json]) -> U
       continue
     }
     let can_fork = self.lock_read_part(ws).forks.contains(id)
-    let mut linear = has.length() > 0 && has.contains(genesis)
+    // (a station keeping none of it is brought it whole from its genesis: linear, no `keep` needed)
+    let mut linear = has.length() == 0 || has.contains(genesis)
     let hk = has.keys()
     for j in 0..<hk.length() {
       if !hashes.contains(hk[j]) {

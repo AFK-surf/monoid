@@ -35,6 +35,8 @@ on:
       - "pion/plugin_registry/packages/plugin_registry/**"
       - "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json"
       - "client/hermes-host/**"
+      # (what the shell reads of each op, held against what both cores send: pion-ui-check's shell-contract-parity)
+      - "client/shell/src/**"
       - "bin/stillfail.ps1"
       - "client/core-ts/src/**"
       - "client/i18n/**"
@@ -156,6 +158,8 @@ jobs:
             pion/base
             pion/rules
             client/hermes-host
+            client/shell/src
+            client/core-ts/src/hosts
             bin/stillfail.ps1
 
       - name: Test the Windows jobs' read-ahead (.github/win-warm.py)
@@ -212,6 +216,8 @@ jobs:
             sh pion/app/scripts/check-toolchain.sh --self-test
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
+            # (every network op's arguments as the Pion side and bridge.ts send them, against what client/shell reads)
+            node --test pion/client-core/test/shell-contract-parity.test.mjs
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
@@ -445,6 +451,7 @@ jobs:
             --include-file-substr menu_node_beside \
             --include-file-substr panel_live_motion \
             --include-file-substr panel_steps_motion \
+            --include-file edge_look_node_wbtest_test.pion \
             --include-file key_pad_bar_node_wbtest_test.pion \
             --include-file progress_node_wbtest_test.pion \
             --include-file-substr switch_node_wbtest \

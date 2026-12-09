@@ -78,6 +78,36 @@ test "`@` and words: the chats they find over the composer; one picked goes in a
 }
 
 ///|
+test "a message begun with a chat picked by `@`, sent: the next one begun with `@` opens the menu again" {
+  let calls : Array[Made] = []
+  let t = fake_core(calls)
+  t.tap_text("发消息")
+  t.type_text("@")
+  t.draw()
+  t.type_text("首页")
+  t.draw()
+  t.run_for(motion::pop_out_ms)
+  t.tap_text("首页的列表改成按天分组")
+  t.draw()
+  let made = named(calls, "chat.ref")
+  if !(made.length() == 1) { panic("assert_eq failed: picked: " + t.semantics_dump()) }
+  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String("@[首页的列表改成按天分组]"))]))))
+  t.draw()
+  t.run_for(motion::pop_out_ms)
+  let (_, words, _, _) = t.ime()
+  if !(words == "@[首页的列表改成按天分组] ") { panic("assert_eq failed: " + words) }
+  tap_send(t)
+  t.draw()
+  t.run_for(sfbase::flight_ms)
+  let (_, words, _, _) = t.ime()
+  if !(words == "") { panic("assert_eq failed: sent: " + words) }
+  // (the next message's `@`, where the sent one's stood: another `@`, its menu open)
+  t.type_text("@")
+  t.draw()
+  if !(t.find("引用对话") is Some(_)) { panic("assertion failed: no menu for the next message's `@`") }
+}
+
+///|
 test "`@` and words: the workspace's other stations' chats too, each with its station's tag after its title; this one's with none" {
   let calls : Array[Made] = []
   let t = fake_core(calls)

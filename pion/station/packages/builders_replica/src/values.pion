@@ -927,12 +927,27 @@ pub fn Files::read(self : Files, path : String, zstd : Bool = false) -> Result[O
   }
 }
 
-pub fn Files::write(self : Files, path : String, text : String, zstd : Bool = false) -> Result[String, String] {
-  let args = base_codec::json_obj([
-    ("path", base_codec::json_str(path)),
-    ("text", base_codec::json_str(text)),
-    ("zstd", base_codec::json_bool(zstd)),
-  ])
+pub fn Files::write(
+  self : Files,
+  path : String,
+  text : String,
+  zstd : Bool = false,
+  sync_dir : Bool = true,
+) -> Result[String, String] {
+  let args = if sync_dir {
+    base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("text", base_codec::json_str(text)),
+      ("zstd", base_codec::json_bool(zstd)),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("path", base_codec::json_str(path)),
+      ("text", base_codec::json_str(text)),
+      ("zstd", base_codec::json_bool(zstd)),
+      ("syncDir", base_codec::json_bool(false)),
+    ])
+  }
   match self.call("fs.write", args) {
     Ok(v) => {
       match builders_core::json_get_last(v, "sha256") {
@@ -970,11 +985,19 @@ pub fn Files::remove(self : Files, path : String, recursive : Bool = false) -> R
   }
 }
 
-pub fn Files::rename(self : Files, from : String, to : String) -> Result[Unit, String] {
-  let args = base_codec::json_obj([
-    ("from", base_codec::json_str(from)),
-    ("to", base_codec::json_str(to)),
-  ])
+pub fn Files::rename(self : Files, from : String, to : String, sync_dir : Bool = false) -> Result[Unit, String] {
+  let args = if sync_dir {
+    base_codec::json_obj([
+      ("from", base_codec::json_str(from)),
+      ("to", base_codec::json_str(to)),
+      ("syncDir", base_codec::json_bool(true)),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("from", base_codec::json_str(from)),
+      ("to", base_codec::json_str(to)),
+    ])
+  }
   match self.call("fs.rename", args) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
@@ -1018,14 +1041,14 @@ pub fn Files::random(self : Files, n : Int) -> Result[String, String] {
 
 pub fn Files::write_beside(self : Files, path : String, text : String) -> Result[Unit, String] {
   let tmp = self.client.unique_tmp(path)
-  match self.write(tmp, text) {
+  match self.write(tmp, text, sync_dir=false) {
     Ok(_) => ()
     Err(e) => {
       let _ = self.remove(tmp)
       return Err(e)
     }
   }
-  match self.rename(tmp, path) {
+  match self.rename(tmp, path, sync_dir=true) {
     Ok(_) => Ok(())
     Err(e) => {
       let _ = self.remove(tmp)

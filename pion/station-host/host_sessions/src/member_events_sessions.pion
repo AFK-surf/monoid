@@ -1,0 +1,209 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+// The `session` event members' streams are told of each session that changed, its summary as `GET /sessions/:key`
+// answers it (`station/src/api/events.ts` `flush`: `readers.read("summary", { key }, "zh", TOLD)`, then
+// `emit("session", summary, { sees: { session: key } }, "session\0" + key)`). Without it a chat a device opened while a
+// turn ran kept that turn running there after it ended: nothing told the device it had (tests/e2e/core-station.test.ts).
+// Read off the actor on `WaitPool` (the actor reads no store for a change, main_thread_waits_parity_test.pion), one
+// read at a time and told in the order asked, so a later summary is never told before an earlier one; asked while
+// anyone listens or may come back for it (`shared_listening`, events.ts `listening`: a stream open or opening, or one
+// gone within the log's keep, which `?since=` tells it again).
+
+struct SessionEventsState {
+  mut seq : Int64
+  mut reading : Bool
+  mut inflight_cancel : Option[host_runtime::CancelToken]
+  pending : Array[String]
+  // Sessions removed while their read was out: what it brings back of them is dropped, or its `session` would take
+  // the place of their `session-removed` in the log (both keyed `session\0<key>`).
+  removed_inflight : Array[String]
+}
+
+fn SessionEventsState::new() -> SessionEventsState {
+  SessionEventsState::{ seq: 0L, reading: false, inflight_cancel: None, pending: [], removed_inflight: [] }
+}
+
+pub struct SessionsOfDone {
+  pub seq : Int64
+  // Each session read and its summary, `[[key, summary], …]` (a session gone meanwhile left out: its
+  // `session-removed` tells it); a string, as what crosses to the actor is.
+  pub told : String
+}
+
+struct SessionsOfJob {
+  data : String
+  db_path : String
+  names : Array[(String, String)]
+  keys : Array[String]
+  seq : Int64
+  box : host_runtime::Mailbox[Request]
+  cancel : host_runtime::CancelToken
+}
+
+fn SessionsOfJob::run(self : SessionsOfJob, w : World) -> Unit {
+  self.execute(clock_now_ms(w))
+}
+
+fn SessionsOfJob::execute(self : SessionsOfJob, now_ms : Int64) -> Unit {
+  let told : Array[base_codec::Json] = []
+  match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+    Ok(db) => {
+      if READ_INDEXES_MADE.load() == 0 {
+        let _ = read_indexes(db)
+      }
+      let names : Map[String, String] = Map::new()
+      for pair in self.names {
+        names.set(pair.0, pair.1)
+      }
+      for key in self.keys {
+        let rep = answer_read_at(db, self.data, names, "zh", "summary", [("key", base_codec::json_str(key))], now_ms, cancel=Some(self.cancel))
+        if rep.status == 200 {
+          match base_codec::json_parse(rep.body) {
+            Ok(summary) => told.push(base_codec::json_arr([base_codec::json_str(key), summary]))
+            Err(_) => ()
+          }
+        }
+      }
+      db.close()
+    }
+    Err(_) => ()
+  }
+  self.deliver(own_str(base_codec::json_stringify(base_codec::json_arr(told))))
+}
+
+fn SessionsOfJob::deliver(self : SessionsOfJob, told : String) -> Unit {
+  let _ = self.box.send(Request::SessionsOfRead(SessionsOfDone::{ seq: self.seq, told }))
+  wake()
+}
+
+fn SessionsOfJob::refuse(self : SessionsOfJob) -> Unit {
+  self.deliver("[]")
+}
+
+/// The sessions that changed, their summaries asked (one read in flight; what changes meanwhile waits for it).
+fn MemberEvents::tell_sessions(self : MemberEvents, keys : Array[String]) -> Unit {
+  if keys.length() == 0 || !self.shared_listening() {
+    return
+  }
+  let st = self.shared.sessions
+  for k in keys {
+    if !st.pending.contains(k) {
+      st.pending.push(k)
+    }
+    // (made again since it was removed: what its read brings back stands)
+    sessions_drop(st.removed_inflight, k)
+  }
+  self.flush_sessions()
+}
+
+/// A session removed: never read for again, and what a read out now brings back of it dropped.
+fn MemberEvents::session_removed(self : MemberEvents, key : String) -> Unit {
+  let st = self.shared.sessions
+  sessions_drop(st.pending, key)
+  if st.reading && !st.removed_inflight.contains(key) {
+    st.removed_inflight.push(key)
+  }
+}
+
+/// Every read let go of (the shared state reset: a stream's state given up, the station handing over), one out
+/// cancelled and what it brings back dropped.
+fn MemberEvents::reset_sessions(self : MemberEvents) -> Unit {
+  let st = self.shared.sessions
+  match st.inflight_cancel {
+    Some(c) => host_runtime::cancel(c)
+    None => ()
+  }
+  st.inflight_cancel = None
+  st.reading = false
+  st.seq += 1L
+  st.pending.clear()
+  st.removed_inflight.clear()
+}
+
+fn sessions_drop(xs : Array[String], key : String) -> Unit {
+  let kept : Array[String] = []
+  for x in xs {
+    if x != key {
+      kept.push(x)
+    }
+  }
+  xs.clear()
+  for x in kept {
+    xs.push(x)
+  }
+}
+
+fn MemberEvents::flush_sessions(self : MemberEvents) -> Unit {
+  let st = self.shared.sessions
+  if !self.shared_listening() {
+    st.pending.clear()
+    return
+  }
+  if st.reading || st.pending.length() == 0 {
+    return
+  }
+  let (pool, box) = match (self.shared.pool, self.shared.box) {
+    (Some(p), Some(b)) => (p, b)
+    _ => {
+      st.pending.clear()
+      return
+    }
+  }
+  let keys : Array[String] = []
+  for k in st.pending {
+    keys.push(own_str(k))
+  }
+  st.pending.clear()
+  let names : Array[(String, String)] = []
+  for k in self.shared.names.keys() {
+    match self.shared.names.get(k) {
+      Some(v) => names.push((own_str(k), own_str(v)))
+      None => ()
+    }
+  }
+  st.seq += 1L
+  let cancel = host_runtime::CancelToken::new()
+  let job = Job::SessionsOf(SessionsOfJob::{
+    data: own_str(self.data),
+    db_path: own_str(self.data + "/stillfail.db"),
+    names,
+    keys,
+    seq: st.seq,
+    box,
+    cancel,
+  })
+  if pool.submit(job) {
+    st.reading = true
+    st.inflight_cancel = Some(cancel)
+  } else {
+    // (pool full or stopping: as a shared read refused, every stream told to read afresh, nothing let drift)
+    self.fail_shared()
+  }
+}
+
+/// A `SessionsOfJob` read back on the actor: each summary told as `session`, then what changed meanwhile asked.
+fn MemberEvents::sessions_read_done(self : MemberEvents, done : SessionsOfDone) -> Unit {
+  let st = self.shared.sessions
+  if done.seq != st.seq {
+    return
+  }
+  st.reading = false
+  st.inflight_cancel = None
+  let rows = match base_codec::json_parse(done.told) {
+    Ok(base_codec::Json::Arr(rows)) => rows
+    _ => []
+  }
+  for row in rows {
+    match row {
+      base_codec::Json::Arr(pair) if pair.length() == 2 => match pair[0] {
+        base_codec::Json::Str(key) if !st.removed_inflight.contains(key) => self.tell("session", pair[1], base_codec::json_obj([("sees", base_codec::json_obj([("session", pair[0])]))]), Some("session\u{0}" + key))
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  st.removed_inflight.clear()
+  self.flush_sessions()
+}

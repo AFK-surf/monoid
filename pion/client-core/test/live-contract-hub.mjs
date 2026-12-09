@@ -2,8 +2,10 @@
 // `libstillfail_shell`: verifies strictly monotonic OPEN stream IDs under 10-station concurrency
 // (enforcing the real Hub's `sid <= lastStream -> RST PROTOCOL_ERROR` rule), custom `@` Hub paths,
 // immediate `hub` topic online transition when subscribed before the pool attaches, real post-wake
-// HTTP+SSE traffic on the replacement Hub connection, and server-observable cancellation of an
-// in-flight `/v1/hub/token` HTTP POST when a link closes or wakes.
+// HTTP+SSE traffic on the replacement Hub connection, server-observable cancellation of an
+// in-flight `/v1/hub/token` HTTP POST when a link closes or wakes, and an asymmetric half-dead Hub socket (its
+// upstream gone silent while its downstream still drips frames) found out and replaced within a bounded wall clock,
+// with the shortened timers `HubClientPool::set_timeouts` takes from the build's `pion_core_e2e_hub_timeout_ms`.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -119,6 +121,8 @@ function seedHubAccount(dataDir) {
 }
 
 export function registerHubTests({ Core, viewOf, WS, BUILD }) {
+  registerHalfDeadHubTest({ Core, viewOf, WS, BUILD });
+
   test("live contract: Hub streams-v1 keeps OPEN stream IDs strictly monotonic across 10 concurrent stations, allows @ in custom path, and carries real HTTP+SSE traffic after network wake", { timeout: 20_000 }, async (t) => {
     const stations = Array.from({ length: 10 }, (_, i) => i.toString(16).repeat(64));
     const hubPath = "/v1/team@west/ws";
@@ -534,5 +538,197 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       return hub != null && hub.online === true && hub.routedStations === 1;
     });
     assert.equal(tokenFetches, 2, "exactly two token fetches: first cancelled, second succeeded");
+  });
+}
+
+/// The Hub's timers as this case shortens them (production: 30 s / 25 s / 5 s, `hub_wire.pion`).
+const HALF_DEAD = { req: 600, ping: 400, grace: 400 };
+/// The most wall clock the core may take from the socket's upstream dying to a request served on a new socket.
+const HALF_DEAD_BOUND_MS = 5000;
+
+function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
+  test("live contract: an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is found out within a bounded wall clock and replaced, the read asked meanwhile never held for its 30 s deadline, the socket never opened duplex", { timeout: 20_000 }, async (t) => {
+    const station = "a".repeat(64);
+    let hubUrl = "";
+    let tokenFetches = 0;
+    const conns = [];
+    const sockets = new Set();
+    const waiters = [];
+    const changed = () => { for (const w of waiters.splice(0)) w(); };
+    const until = (pred, what, ms = 8000) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}: ${JSON.stringify(conns.map((c) => ({ no: c.no, halfDead: c.halfDead, closed: c.closed, opens: c.opens, pings: c.pings, deadPings: c.deadPings, deadOpens: c.deadOpens, drips: c.drips, peeks: c.peeks })))}`)), ms);
+      const check = () => { if (pred()) { clearTimeout(timer); resolve(); } else waiters.push(check); };
+      check();
+    });
+
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8");
+        const json = (v) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
+        if (req.url === "/v1/me") {
+          return json({ user: { sub: "u-hub", email: "lin@example.com", name: "Lin", picture: "" }, workspaces: [{ id: WS, name: "Hub WS", role: "owner", created_at: 1700000000, stations: 1, members: 1, hub_url: hubUrl }], relay_urls: [], invitations: [] });
+        }
+        if (req.url === `/v1/workspaces/${WS}`) {
+          return json({ id: WS, name: "Hub WS", rev: 1, role: "owner", created_at: 1700000000, locked: false, hub_url: hubUrl, stations: [{ id: station, name: "st-0", online: true }], members: [{ sub: "u-hub", email: "lin@example.com", role: "owner" }] });
+        }
+        if (req.url?.endsWith("/credential")) {
+          return json({ credential: "eyJhbGciOiJFZERTQSJ9.eyJkZXZpY2UiOiJkZXYxIiwic3ViIjoidS1odWIifQ.c2ln", issued_at: Math.floor(Date.now() / 1000) - 10, expires_at: Math.floor(Date.now() / 1000) + 3600, relay_url: "" });
+        }
+        if (req.url === "/v1/hub/token") {
+          tokenFetches += 1;
+          const parsed = JSON.parse(body || "{}");
+          return json({ hub_url: hubUrl, client_id: "cli-" + String(parsed.pk_sha256 || "").slice(0, 16), token: `hub.jwt.${tokenFetches}`, expires_at: Math.floor(Date.now() / 1000) + 3600, workspaces: [WS], read_only: false });
+        }
+        json({});
+      });
+    });
+
+    server.on("upgrade", (req, socket) => {
+      sockets.add(socket);
+      socket.on("error", () => {});
+      const key = req.headers["sec-websocket-key"];
+      const accept = createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+      const proto = req.headers["sec-websocket-protocol"];
+      const protoLine = proto ? `Sec-WebSocket-Protocol: ${proto.split(",")[0].trim()}\r\n` : "";
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + protoLine + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+      if (req.url !== "/v1/hub/ws") return;
+      const conn = { no: conns.length + 1, socket, halfDead: false, deadAt: 0, closed: false, closedAt: 0, opens: 0, pings: 0, deadPings: 0, deadOpens: 0, drips: 0, eventsSid: 0, peeks: 0, lastSid: 0 };
+      conns.push(conn);
+      socket.on("close", () => { sockets.delete(socket); conn.closed = true; conn.closedAt = Date.now(); changed(); });
+      sendWsText(socket, JSON.stringify({ type: "challenge", nonce: `nonce-${conn.no}` }));
+      attachWsReader(socket, (text) => {
+        const frame = JSON.parse(text);
+        if (frame.type === "ping") conn.pings += 1;
+        // (half-dead: whatever the client sends up never arrives, so nothing is answered)
+        if (conn.halfDead) {
+          if (frame.type === "ping") conn.deadPings += 1;
+          changed();
+          return;
+        }
+        if (frame.type === "hello") sendWsText(socket, JSON.stringify({ type: "welcome", caps: ["streams-v1", "connectors"] }));
+        else if (frame.type === "ping") sendWsText(socket, JSON.stringify({ type: "pong", id: frame.id }));
+        else if (frame.type === "client.stations") {
+          sendWsText(socket, JSON.stringify({ type: "client.stations.ok", id: frame.id, workspace: frame.workspace, stations: [{ station, status: "online", mode: "resident", epoch: conn.no, at: Date.now() }] }));
+        } else if (frame.type === "connect.list") {
+          sendWsText(socket, JSON.stringify({ type: "connect.list.ok", id: frame.id, workspace: frame.workspace, connects: [] }));
+        }
+        changed();
+      }, (bin) => {
+        const kind = bin[1];
+        const flags = bin.readUInt16BE(2);
+        const sid = bin.readUInt32BE(4);
+        if (kind !== 1) return;
+        conn.opens += 1;
+        if (conn.halfDead) {
+          conn.deadOpens += 1;
+          changed();
+          return;
+        }
+        assert.equal(sid, conn.lastSid + 1, `conn #${conn.no}: OPEN sid ${sid} after ${conn.lastSid}`);
+        conn.lastSid = sid;
+        let at = 8;
+        const wsLen = bin.readUInt16BE(at); at += 2 + wsLen;
+        const stLen = bin.readUInt16BE(at); at += 2 + stLen;
+        const metaLen = bin.readUInt32BE(at); at += 4;
+        const meta = JSON.parse(bin.subarray(at, at + metaLen).toString("utf8"));
+        if (meta.sse) {
+          conn.eventsSid = sid;
+          sendWsBin(socket, encodeRes(sid, 4, 200, [["content-type", "text/event-stream"], ["stillfail-build", BUILD]], Buffer.alloc(0)));
+          const sse = `id: ${conn.no * 10 + 1}\nevent: overview\ndata: ${JSON.stringify({ station, accounts: [], profiles: [], models: [], counts: {} })}\n\nid: ${conn.no * 10 + 2}\nevent: made\ndata: {}\n\n`;
+          sendWsBin(socket, encodeData(sid, 6, zstdCompressSync(Buffer.from(sse, "utf8"))));
+        } else {
+          const isPeek = String(meta.path || "").includes("/peek");
+          if (isPeek) conn.peeks += 1;
+          const reply = isPeek
+            ? { kind: "text", name: "notes.md", path: "notes.md", text: `peek-from-conn-${conn.no}`, size: 16, total: 16, truncated: false }
+            : { ok: true, items: [], chats: [], sessions: [], threads: [], jobs: [] };
+          sendWsBin(socket, encodeRes(sid, 1, 200, [["content-type", "application/json"], ["stillfail-build", BUILD]], Buffer.from(JSON.stringify(reply), "utf8")));
+        }
+        changed();
+      }, () => {});
+    });
+
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    hubUrl = `ws://127.0.0.1:${port}/v1/hub/ws`;
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-hub-half-dead-"));
+    const opsLog = path.join(dataDir, "shell-ops.log");
+    seedHubAccount(dataDir);
+    const core = new Core(dataDir, origin, {
+      STILLFAIL_E2E_USE_MESH: "1",
+      STILLFAIL_E2E_HUB_REQ_MS: String(HALF_DEAD.req),
+      STILLFAIL_E2E_HUB_PING_MS: String(HALF_DEAD.ping),
+      STILLFAIL_E2E_HUB_GRACE_MS: String(HALF_DEAD.grace),
+      LIVE_CONTRACT_SHELL_OPS: opsLog,
+    });
+    let drip = null;
+    t.after(async () => {
+      if (drip) clearInterval(drip);
+      await core.stop();
+      for (const s of sockets) s.destroy();
+      await new Promise((r) => server.close(r));
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    core.send({ id: 7, call: "prefs.set", params: { workspace: WS } });
+    core.send({ id: 10, subscribe: { topic: "hub", scope: WS } });
+    core.send({ id: 11, subscribe: { topic: "stations", scope: WS } });
+    await until(() => conns[0]?.eventsSid > 0, "conn #1's /events stream opened");
+    await core.waitFor(() => viewOf(core, 10)?.online === true);
+    // (healthy first: the keepalive's probes answered on conn #1 before its upstream dies)
+    await until(() => conns[0].pings >= 1, "a probe answered on conn #1");
+
+    // Upstream dies: nothing the client sends reaches the Hub any more, while the Hub keeps dripping frames down the
+    // socket (a station's life and its open /events stream's bytes) every 100 ms.
+    const bad = conns[0];
+    bad.halfDead = true;
+    bad.deadAt = Date.now();
+    let n = 0;
+    drip = setInterval(() => {
+      if (bad.closed) return;
+      n += 1;
+      bad.drips += 1;
+      sendWsText(bad.socket, JSON.stringify({ type: "client.life", workspace: WS, station, status: "online", mode: "resident", at: Date.now() }));
+      sendWsBin(bad.socket, encodeData(bad.eventsSid, 6, zstdCompressSync(Buffer.from(`: drip ${n}\n\n`, "utf8"))));
+    }, 100);
+
+    // A read asked while the socket is half-dead: its OPEN goes up into nothing.
+    const asked = Date.now();
+    const peek = core.call(13, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
+    await until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket");
+
+    // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
+    await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_BOUND_MS);
+    const found = bad.closedAt - bad.deadAt;
+    assert.ok(bad.drips >= 3, `the Hub kept dripping down the socket while it was half-dead (${bad.drips} drips)`);
+    assert.ok(bad.deadPings >= 1, `probes went up unanswered (${bad.deadPings}) and the drips did not clear them`);
+    // 2. Found out within a bounded wall clock: about two keepalive wakes, never a 30 s request deadline.
+    assert.ok(found < HALF_DEAD_BOUND_MS, `the half-dead socket was closed ${found} ms after its upstream died (bound ${HALF_DEAD_BOUND_MS} ms)`);
+    // 3. The read asked meanwhile is never left hanging on the dead socket for its 30 s deadline: it is handed to the
+    // P2P link at once as the socket goes (`hub_can_fallback`), which this made-up station has none of, so it is
+    // refused there; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
+    const answered = await peek;
+    const took = Date.now() - asked;
+    assert.ok(took < HALF_DEAD_BOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_BOUND_MS} ms): ${JSON.stringify(answered)}`);
+    assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
+    // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within the same bound.
+    await until(() => conns.length >= 2 && conns[1].eventsSid > 0, "a replacement socket with its /events stream", HALF_DEAD_BOUND_MS);
+    await core.waitFor(() => viewOf(core, 10)?.online === true);
+    const again = await core.call(14, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
+    const recovered = Date.now() - bad.deadAt;
+    assert.equal(again.ok?.text, "peek-from-conn-2", `the next read served on the replacement socket: ${JSON.stringify(again)}`);
+    assert.ok(recovered < HALF_DEAD_BOUND_MS, `served end to end ${recovered} ms after the upstream died (bound ${HALF_DEAD_BOUND_MS} ms)`);
+    assert.ok(tokenFetches >= 2, `the replacement socket took a fresh grant (${tokenFetches})`);
+
+    // 5. Every Hub socket the core opened was binary and never duplex: the shell was handed exactly that.
+    const opened = fs.readFileSync(opsLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l.split("\t")[1])).filter((a) => a.url === hubUrl);
+    assert.ok(opened.length >= 2, `both Hub sockets' ws.open seen at the shell (${opened.length})`);
+    for (const a of opened) {
+      assert.equal(a.binary, true, `a Hub socket opened binary: ${JSON.stringify(a)}`);
+      assert.equal(a.duplex, false, `a Hub socket never opened duplex: ${JSON.stringify(a)}`);
+    }
   });
 }
