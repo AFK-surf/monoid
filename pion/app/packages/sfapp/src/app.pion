@@ -1224,6 +1224,8 @@ fn app_state_tree(root : view::View, src : sfbase::Source) -> Unit {
           let (ws, pages, wide, _, _) = said
           sfbase::history_note(ws, wide && pages == [.Home], src=src)
         })
+        // a tapped notification consumed ahead of first_page_node (between frames via outside_notice, or on cold start)
+        sfbase::notices_opened_node(v, src, host=fn() { sfbase::process_host_is(wid) })
         // the first page's wait, at the moments its causes come (first_page_node)
         first_page_node(v, src)
         // what the page on top reads as it is first built, asked as it comes on top (sfbase's page_opens_node)

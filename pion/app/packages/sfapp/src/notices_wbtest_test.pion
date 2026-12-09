@@ -142,8 +142,7 @@ test "tapped, the notice's chat opens over Home at its message, which flashes; i
   // its chat slid in
   t.run_for(ui::move_most_ms)
   let parsed = named(calls, "link.parse")
-  if !(parsed.length() == 1) { panic("assert_eq failed at notices_wbtest.mbt:155") }
-  if !(parsed[0].params.stringify().contains("/o/ws1/st1/s-c2?message=2")) { panic("assertion failed at notices_wbtest.mbt:156: expected true") }
+  if !(parsed.length() == 0) { panic("expected direct navigation from notify.show target without link.parse, got " + parsed.length().to_string()) }
   if !(sfbase::app.nav.depth() == 2) { panic("assert_eq failed at notices_wbtest.mbt:157") }
   match sfbase::app.nav.top() {
     .Chat(r) => {

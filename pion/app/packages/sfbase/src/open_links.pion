@@ -187,6 +187,22 @@ pub fn open_link_in(src : Source, url : String, outside? : Bool, at? : Option[Do
   })
 }
 
+fn mark_notice_immediate_stay() -> Unit {
+  notice_immediate_stay.v = Some(app.nav.top_stay())
+}
+
+///|
+/// Whether `stay` (`(serial, time)`) was opened directly by a notification tap in this shell (consumed once).
+pub fn take_notice_immediate_stay(stay : (Int, Int)) -> Bool {
+  match notice_immediate_stay.v {
+    Some(s) if s == stay => {
+      notice_immediate_stay.v = Option::None
+      true
+    }
+    _ => false
+  }
+}
+
 ///|
 /// What a link opens, opened (AppState.open): false when it opens nothing here. One act, all its steps (a workspace
 /// switched, the stack put down, a page opened): an entry for where it left from, of where it lands (history_act).
@@ -264,7 +280,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
         // to this chat; switching took the whole stack down to that workspace's Home and slid the chat in over it)
         _ =>
         if ws != current && outside && workspace_joined(src, ws) {
-          open_item(src, ws, address, t.chat, Option::None, Option::None)
+          open_item(src, ws, address, t.chat, Option::None, Option::None, notice=notice)
         } else {
           (shell.v.close_overlays)()
           if outside {
@@ -316,7 +332,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
           Option::None => ()
         }
       } else if outside && (ws == current || workspace_joined(src, ws)) {
-        open_item(src, ws, address, t.session, service, at)
+        open_item(src, ws, address, t.session, service, at, notice=notice)
       } else if here {
         match service {
           Some(job) => open_page(Page::Service(address, job))
@@ -502,13 +518,14 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
 ///|
 /// An item's chat from outside (AppState.openItem): its workspace in view, nothing over Home but the chat (and its
 /// web service over it), opened at `at` (the message a notification is about).
-pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double]) -> Unit {
+pub fn open_item(src : Source, ws : String, station : String, session : String, service : Option[String], at : Option[Double], notice? : Bool) -> Unit {
+  let notice = match notice { Some(v) => v, None => false }
   // (the chat in a window of its own: there, at that message; else its workspace another window shows live: opened in
   // that window, never here too: window_chat.pion, window_workspace.pion)
   if service is None && chat_window_front_at(chat_ref(station, session), at) {
     return
   }
-  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at) }) {
+  if in_workspace_window(ws, fn() { open_item(src, ws, station, session, service, at, notice=notice) }) {
     return
   }
   // (one act, all its steps: an entry for where it left from, of where it lands)
@@ -533,6 +550,9 @@ pub fn open_item(src : Source, ws : String, station : String, session : String, 
       Some(job) => open_page(Page::Service(station, job))
       Option::None => ()
     }
+    if notice {
+      mark_notice_immediate_stay()
+    }
     bring_chosen()
   })
 }
@@ -555,6 +575,7 @@ pub fn open_terminal(station : String, terminal : String, cwd : String, chat : S
 ///|
 pub fn links_reset() -> Unit {
   link_workspace.v = ""
+  notice_immediate_stay.v = Option::None
   link_src.v = Option::None
   link_later.clear()
   links_later_said()
