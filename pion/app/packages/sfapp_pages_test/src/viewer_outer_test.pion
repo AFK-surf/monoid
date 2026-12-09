@@ -616,3 +616,25 @@ test "annotation waiting for original releases busy on failure, preserves stroke
   if asked != [true, false, false] { panic("resubmitting annotation must retry original fetch") }
   if !sfbase::marking.busy || v.marks_after != Some(true) { panic("resubmit must enter pending state again") }
 }
+
+///|
+test "desktop full-screen 查看原图 retry succeeds immediately while failure toast is visible" {
+  let (t, _, asked, v, _, finish, _) = preview_opened_async(3_000_000.0, 1280.0, 800.0, 0)
+  (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png")), ("preview", codec::Json::True)])), sffixture::fixture_png(300, 200))))
+  t.run_for(ui::move_most_ms)
+  zoom_in(t, v)
+  t.run_for(ui::move_most_ms)
+  if asked != [true, false] { panic("setup: expected preview then original") }
+  (finish.v)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("连接已断开"))]))))
+  t.run_for(ui::move_most_ms)
+  if t.find("连接已断开") is Option::None { panic("setup: failure toast must be visible") }
+  let (bx, by) = collections::opt_unwrap(t.find("查看原图"))
+  let (_, ty) = collections::opt_unwrap(t.find("连接已断开"))
+  if !(ty + 24.0 < by) { panic("failure toast must sit cleanly above 查看原图 button") }
+  t.tap(bx, by)
+  t.draw()
+  if asked != [true, false, false] { panic("clicking 查看原图 while toast is visible must immediately retry original") }
+  (finish.v)(Ok((codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("image/png"))])), sffixture::fixture_png(600, 400))))
+  t.run_for(ui::move_most_ms)
+  if v.previewed.get() || v.whole_offered() { panic("immediate retry must upgrade to full original") }
+}

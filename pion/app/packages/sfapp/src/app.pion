@@ -1683,10 +1683,16 @@ fn lock_gate_node(q : view::View, src : sfbase::Source, core : settings::Core) -
 fn toast_bottom_now(v : view::View) -> Double {
   let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
-  if wide {
+  let base = if wide {
     sf::toast_bottom
   } else {
     bar_room_for(v.window_w())
+  }
+  let offer = sfbase::viewer_offer_toast_bottom()
+  if offer > base {
+    offer
+  } else {
+    base
   }
 }
 
