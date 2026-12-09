@@ -240,14 +240,13 @@ function measure(realSize: Partial<Size>): Promise<Found> {
   });
 }
 
-/// Concurrent worker cap for `everySize()`: each real-size worker peaks at ~2.3-2.6 GiB RSS, so launching all 6 at once
-/// spikes to ~14-15 GiB and OOM-kills 16 GiB CI runners running sibling test files in `run-files.mjs`. Cap by both RAM
-/// (~4.5 GiB per worker slot -> 3 workers on 16 GiB runners, ~7.5 GiB peak RSS in 2 waves instead of 3) and CPUs
-/// (`availableParallelism - 1`, leaving 1 core for the OS and sibling files).
+/// Concurrent worker cap for `everySize()`: cap by both RAM (~1.5 GiB per worker slot, ~2.1 GiB total peak RSS across
+/// 3 concurrent workers after `Store` detaches observers on runner shutdown) and CPUs (`availableParallelism - 1`,
+/// leaving 1 core for the OS and sibling files in `run-files.mjs`).
 function workerLimit(count: number): number {
   const env = Number(process.env.TOPIC_WORK_WORKERS);
   if (Number.isInteger(env) && env >= 1) return Math.min(count, env);
-  const byMem = Math.max(1, Math.floor(totalmem() / (4.5 * 1024 ** 3)));
+  const byMem = Math.max(1, Math.floor(totalmem() / (1.5 * 1024 ** 3)));
   const byCpu = Math.max(1, availableParallelism() - 1);
   return Math.min(count, byMem, byCpu);
 }
@@ -272,11 +271,27 @@ async function pool<T, R>(items: readonly T[], limit: number, fn: (item: T) => P
   return out;
 }
 
-/// Every size measured (k = 1, then each knob's), once for both tests.
+/// Every size measured (k = 1, then each knob's), once for both tests. Scheduled heaviest-first (`stations`, `profiles`,
+/// `people`, `chats`, `messages`, then any newer knob, then `k = 1`) so worker waves finish together, then restored to
+/// `[k = 1, ...KNOBS]` order.
+const SIZE_PRIORITY: readonly string[] = ["stations", "profiles", "people", "chats", "messages"];
 let found: Promise<Found[]> | undefined;
 const everySize = () => {
+  const knobNames = Object.keys(KNOBS);
   const sizes: Partial<Size>[] = [{}, ...Object.values(KNOBS)];
-  return (found ??= pool(sizes, workerLimit(sizes.length), measure));
+  const rank = (idx: number): number => {
+    if (idx === 0) return SIZE_PRIORITY.length + 1;
+    const pos = SIZE_PRIORITY.indexOf(knobNames[idx - 1]!);
+    return pos >= 0 ? pos : SIZE_PRIORITY.length;
+  };
+  const order = sizes.map((_, idx) => idx).sort((a, b) => rank(a) - rank(b));
+  return (found ??= pool(order, workerLimit(sizes.length), (idx) => measure(sizes[idx]!)).then((res) => {
+    const out = new Array<Found>(sizes.length);
+    order.forEach((idx, pos) => {
+      out[idx] = res[pos]!;
+    });
+    return out;
+  }));
 };
 /// Each size's measures by name, `k = 1` first.
 const bySize = (found: Found[], names: (f: Found) => Map<string, Measured>) =>

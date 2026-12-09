@@ -11,7 +11,8 @@ import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
 import { COALESCE_MS, EVICT_AFTER_MS, KEPT_PER_CLIENT, OPENINGS_IN_ROW, Store, type Source, type Value } from "../src/store.ts";
 import { spent, spentClock } from "../src/spent.ts";
-import { observe } from "../src/reactive.ts";
+import { minute } from "../src/clock.ts";
+import { observe, signal } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { token, version } from "../src/digest.ts";
 import { work } from "../src/work.ts";
@@ -1877,4 +1878,46 @@ test("hidden_watched_topic_released_before_inView_delivers_fresh_value_on_resubs
   await pass(COALESCE_MS * 2);
   assert.deepEqual(host.takeEmitted(), [[1, value(3, { n: 3 })]]);
   watcher2.drop();
+});
+
+test("runner_shutdown_detaches_store_and_output_observers", async () => {
+  const subsOf = (s: { subs: { nextSub?: unknown } | undefined }): number => {
+    let n = 0;
+    for (let l = s.subs; l !== undefined; l = l.nextSub as { nextSub?: unknown } | undefined) n++;
+    return n;
+  };
+  const minuteBefore = subsOf(minute);
+  const { host, store, pass } = setup();
+  let externalDetached = false;
+  const external = signal(1, () => {
+    externalDetached = true;
+  });
+  let computes = 0;
+  const topic: Topic = { topic: "page" };
+  store.setSource({
+    start() {},
+    stop() {},
+    compute() {
+      computes++;
+      const n = external.get();
+      return { ok: { title: `c-${n}`, lastActiveAt: host.nowMs() - 2 * 60_000 } };
+    },
+  });
+  store.subscribe(1, 1, topic);
+  store.invalidate(topic);
+  await pass(COALESCE_MS * 2);
+  assert.equal(computes, 1);
+  assert.equal(external.hasSubscribers(), true, "derived topic subscribes to external signal");
+  assert.ok(subsOf(minute) > minuteBefore, "shaped output subscribes to shared clock minute signal");
+
+  store.runner.shutdown();
+  await flush();
+  assert.equal(external.hasSubscribers(), false, "runner.shutdown detaches topic reactive observer");
+  assert.equal(externalDetached, true, "external signal onIdle fires on runner.shutdown");
+  assert.equal(subsOf(minute), minuteBefore, "runner.shutdown detaches Output clock observer");
+
+  // Mutating the external signal after shutdown must not re-run compute.
+  external.set(2);
+  await flush();
+  assert.equal(computes, 1);
 });
