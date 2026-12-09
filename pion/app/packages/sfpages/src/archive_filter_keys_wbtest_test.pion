@@ -136,12 +136,20 @@ test "archive_node clears filter and resets limit when workspace switches to ano
       archive_node(p, core, here, on_back=core.pop, frame=frame, width=fn() { 390.0 })
     }, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
     |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
   })
   t.draw()
+  // Default state shows no persistent filter chips; funnel opens archive picker.
+  if t.find("monoid") is Some(_) || t.find("#ops") is Some(_) { panic("persistent filter chips must not be shown by default") }
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
+  t.run_for(ui::move_most_ms)
   t.tap_text("monoid")
-  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Option::None { panic("active project pill clear button missing") }
+  t.click(.Button, label=sf::t("web-main.filter.chats.named", args=[("named", "monoid")]))
+  t.run_for(ui::move_most_ms)
   t.tap_text("#ops")
-  t.draw()
+  t.run_for(ui::move_most_ms)
   match collections::arr_get(asked, asked.length() - 1) {
     Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("ws-a page filter not set") }
     Option::None => panic("never asked")
@@ -177,7 +185,7 @@ test "archive_node clears filter and resets limit when workspace switches to ano
 }
 
 ///|
-test "archive_node 更多… picker queries archive.filters on demand and selects item #201" {
+test "archive_node funnel picker queries archive.filters on demand, selects item #201, and clears via pill ×" {
   reset()
   settings::reset()
   sf::presenters_reset()
@@ -232,21 +240,29 @@ test "archive_node 更多… picker queries archive.filters on demand and select
     sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
   })
   t.draw()
-  // Open 更多… picker via on-demand archive.filters call
-  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  // Open archive filter picker from the funnel action button
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
   t.run_for(ui::move_most_ms)
-  if filter_calls.length() != 1 { panic("archive.filters not called on 更多… open: \{filter_calls.length()}") }
-  if t.find("proj-201") is Option::None || t.find("#tag-201") is Option::None { panic("item #201 not listed in 更多… panel") }
+  if filter_calls.length() != 1 { panic("archive.filters not called on funnel open: \{filter_calls.length()}") }
+  if t.find("proj-201") is Option::None || t.find("#tag-201") is Option::None { panic("item #201 not listed in picker panel") }
   t.tap_text("proj-201")
   t.run_for(ui::move_most_ms)
   match collections::arr_get(asked, asked.length() - 1) {
     Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("proj-201")) { panic("archive not asked with proj-201") }
     Option::None => panic("never asked")
   }
+  // Clear via pill × removes active filter bar completely
+  t.click(.Button, label=sf::t("web-main.projects.clear_project_filter"))
+  t.run_for(ui::move_most_ms)
+  if t.find("proj-201") is Some(_) { panic("cleared filter pill still visible") }
+  match collections::arr_get(asked, asked.length() - 1) {
+    Some(p) => if collections::ordered_map_get_mapkey(p, "project") is Some(_) { panic("project filter not cleared") }
+    Option::None => panic("never asked")
+  }
 }
 
 ///|
-test "archive_node 更多… picker sends version on pagination and replaces rows on reset: true" {
+test "archive_node funnel picker sends version on pagination and replaces rows on reset: true" {
   reset()
   settings::reset()
   sf::presenters_reset()
@@ -328,7 +344,7 @@ test "archive_node 更多… picker sends version on pagination and replaces row
     sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
   })
   t.draw()
-  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
   t.run_for(ui::move_most_ms)
   if t.find("P01") is Option::None || t.find("P51") is Some(_) { panic("page 1 state wrong") }
   // Page 2 triggers reset: true -> P51 appears and replaces page 1 rows.
@@ -343,7 +359,7 @@ test "archive_node 更多… picker sends version on pagination and replaces row
 }
 
 ///|
-test "archive_node 更多… picker auto-refreshes when archive sync updates v while open at more: false" {
+test "archive_node funnel picker auto-refreshes when archive sync updates v while open at more: false" {
   reset()
   settings::reset()
   sf::presenters_reset()
@@ -405,8 +421,8 @@ test "archive_node 更多… picker auto-refreshes when archive sync updates v w
     sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
   })
   t.draw()
-  // Open 更多… picker: initially shows 6 items with more: false.
-  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  // Open picker from funnel button: initially shows 6 items with more: false.
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
   t.run_for(ui::move_most_ms)
   if t.find("sync-p6") is Option::None || t.find("sync-p8") is Some(_) { panic("initial 6-item state wrong") }
   // Second archive batch arrives and updates `v`: panel auto-refreshes to show all 8 items without reopening or typing.
@@ -417,7 +433,7 @@ test "archive_node 更多… picker auto-refreshes when archive sync updates v w
 }
 
 ///|
-test "archive_node 更多… picker auto-refreshes when only filtersVersion changes while filtered" {
+test "archive_node funnel picker auto-refreshes when only filtersVersion changes while filtered" {
   reset()
   settings::reset()
   sf::presenters_reset()
@@ -482,8 +498,8 @@ test "archive_node 更多… picker auto-refreshes when only filtersVersion chan
     sf::presented_nodes(root, loc="src/sfpages/archive_filter_keys_wbtest.pion@stillfail")
   })
   t.draw()
-  // Open 更多… picker: initially 6 items, more: false.
-  t.tap_text(sf::t("web-pages.archive.filterMore"))
+  // Open picker from funnel button: initially 6 items, more: false.
+  t.click(.Button, label=sf::t("web-pages.archive.filterTitle"))
   t.run_for(ui::move_most_ms)
   if t.find("P06") is Option::None || t.find("P07") is Some(_) { panic("initial 6-item state wrong") }
   // Only filtersVersion changes (total=1, top-4 P01..P04, moreFilters=true all unchanged): panel auto-refreshes to show P07!

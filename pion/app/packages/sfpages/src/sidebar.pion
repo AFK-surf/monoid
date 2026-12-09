@@ -126,12 +126,14 @@ pub fn close_filter_menu() -> Unit {
 
 ///|
 /// Whether the active list/board view is narrowed by scope or project/tag filters.
-/// Normalizes `"chats"` to `"all"`; `"archive"` and project grouping alone do not count as narrowed.
+/// Normalizes `"chats"` to `"all"`; project grouping alone does not count as narrowed.
+/// In `"archive"` mode, reflects whether an archive project/tag filter is active (`archive_filtered`).
 /// Checks in-memory list filters before `workspace_projects_on` so unfiltered views never subscribe to `chats_topic`.
-pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String) -> Bool {
+pub fn filter_narrowed(src : sfbase::Source, ws : String, shown : String, archive_filtered? : Bool) -> Bool {
+  let archive_filtered = match archive_filtered { Some(v) => v, None => false }
   let norm = if shown == "chats" { "all" } else { shown }
   if norm == "archive" {
-    return false
+    return archive_filtered
   }
   if norm != "all" {
     return true
@@ -157,14 +159,22 @@ pub fn filter_dot_bind(v : view::View, on : () -> Bool, x : Double, y : Double) 
 
 ///|
 /// Concise human-readable summary of active scope and project/tag filters (empty when unfiltered).
-pub fn filter_summary(src : sfbase::Source, ws : String, shown : String) -> String {
+pub fn filter_summary(src : sfbase::Source, ws : String, shown : String, archive_project? : Option[String], archive_tag? : Option[String]) -> String {
+  let archive_project = match archive_project { Some(v) => v, None => Option::None }
+  let archive_tag = match archive_tag { Some(v) => v, None => Option::None }
   let norm = if shown == "chats" { "all" } else { shown }
   let parts : Array[String] = []
   match norm {
     "mine" => parts.push(sf::t("web-main.filter.chats.mine"))
     "watching" => parts.push(sf::t("web-main.filter.watching"))
     "hidden" => parts.push(sf::t("web-main.filter.hidden"))
-    "archive" => parts.push(sf::t("web-main.filter.archived"))
+    "archive" => {
+      parts.push(sf::t("web-main.filter.archived"))
+      let extra = archive_filter_summary(archive_project, archive_tag)
+      if extra != "" {
+        parts.push(extra)
+      }
+    }
     _ => ()
   }
   if norm != "archive" && sfbase::has_active_list_filters(ws) && sfbase::workspace_projects_on(src, ws) {
@@ -190,11 +200,12 @@ pub fn filter_summary(src : sfbase::Source, ws : String, shown : String) -> Stri
 /// given which: where it goes is the frame's (a filter its list, 已归档 its page or list). `in_board`: the board's, which
 /// narrows to 全部会话 or 我参与的 alone (its 监控中 is a column of its own), 已隐藏 and 已归档 lists off it
 /// (board_filter_go).
-pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_board? : Bool, along? : view::Along, src? : Option[sfbase::Source], ws? : String) -> Unit {
+pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_board? : Bool, along? : view::Along, src? : Option[sfbase::Source], ws? : String, archive? : Option[ArchiveFilter]) -> Unit {
   let in_board = match in_board { Some(v2) => v2, None => false }
   let along = match along { Some(v2) => v2, None => .End }
   let src = match src { Some(v2) => v2, None => Option::None }
   let ws = match ws { Some(v2) => v2, None => "" }
+  let archive = match archive { Some(v2) => v2, None => Option::None }
 
   let pressed : signals::Signal[Option[String]] = signals::signal(Option::None)
   let choose = match src {
@@ -206,14 +217,18 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
     Some(s) if ws != "" => signals::untracked(fn() { sfbase::workspace_projects_on(s, ws) })
     _ => false
   }
-  if projects_on {
+  let archive_filters_on = shown == "archive" && match archive {
+    Some(af) => signals::untracked(fn() { archive_filter_has_candidates((af.value)(), af.project.untracked(), af.tag.untracked()) })
+    Option::None => false
+  }
+  if projects_on || archive_filters_on {
     match src {
       Some(s) => {
         let anchor : sf::Anchor = match from {
           sf::Beside::Node(v) => .Node(v)
           sf::Beside::At(x, y, w, h) => .At(x, y, w, h)
         }
-        chats_view_panel(s, ws, anchor, shown, pressed, choose, in_board=in_board, along=along)
+        chats_view_panel(s, ws, anchor, shown, pressed, choose, in_board=in_board, along=along, archive=archive)
         return
       }
       Option::None => ()
@@ -447,10 +462,12 @@ fn cvp_nav_row_node(parent : view::View, icon : String, label : () -> String, ch
 }
 
 ///|
-/// Unified live view/filter/grouping panel when `projects` is enabled (`projects_on == true`).
-fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown : String, pressed : signals::Signal[Option[String]], go : (String) -> Unit, in_board? : Bool, along? : view::Along) -> Unit {
+/// Unified live view/filter/grouping panel when `projects` is enabled (`projects_on == true`) or in archive mode
+/// when archive filter candidates exist (`archive` carries `archive_side`'s signals & view).
+fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown : String, pressed : signals::Signal[Option[String]], go : (String) -> Unit, in_board? : Bool, along? : view::Along, archive? : Option[ArchiveFilter]) -> Unit {
   let in_board = match in_board { Some(x) => x, None => false }
   let along = match along { Some(x) => x, None => .End }
+  let archive = match archive { Some(x) => x, None => Option::None }
 
   let in_archive = shown == "archive"
   sf::panel_nodes(sf::t("web-main.filter.chats"), fn(pv, close) {
@@ -473,7 +490,9 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
         sf::corner_card_node(col, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + cvp_pad_x })
       }
       if in_archive {
-        // Archive mode: scope switch back to chats list + current Archived status only.
+        // Archive mode: scope switch on top, archive project/tag quick-picks & "更多…" picker in middle
+        // (when candidates exist), and checked Archived nav row at the bottom (matching normal mode's spatial
+        // order and concentric bottom corners).
         col.box(fn(sec) {
           sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
           sec.box(fn(t) {
@@ -487,6 +506,119 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
           })
         }, loc="src/sfpages/sidebar.pion@stillfail")
         |> ignore
+        match archive {
+          Some(af) => {
+            let has_af = fn() { archive_filter_has_candidates((af.value)(), af.project.get(), af.tag.get()) }
+            col.show(at_once=true, has_af, fn(wrap) {
+              wrap.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(10.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+              cvp_rule_node(wrap)
+              wrap.box(fn(sec) {
+                sec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                let keys_c = signals::computed(fn(_) {
+                  archive_filter_keys((af.value)(), af.project.get(), af.tag.get())
+                }, same=fn(a, b) { a == b }, loc="src/sfpages/sidebar.pion@stillfail")
+                let proj_keys = fn() -> Array[String] {
+                  collections::arr_filter(keys_c.get(), fn(k) { k.starts_with("p:") || k == "u" })
+                }
+                let tag_keys = fn() -> Array[String] {
+                  collections::arr_filter(keys_c.get(), fn(k) { k.starts_with("t:") })
+                }
+                let has_projs = fn() { !proj_keys().is_empty() }
+                let has_tags = fn() { !tag_keys().is_empty() }
+                let has_more = fn() { keys_c.get().contains("m") }
+                let open_more = fn() {
+                  close()
+                  archive_filter_more_panel(from, af.value, af.project, af.tag, af.on_change, af.call_filters, along=along, from_menu=true)
+                }
+                // Filter header + one-click Clear
+                sec.box(fn(head) {
+                  head
+                  .row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail")
+                  .lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail")
+                  .padding(.Is((cvp_in, 0.0, 0.0, 0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                  sf::words_node(head, fn() { sf::t("web-main.projects.filter_section") }, fn() { cvp_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+                  .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                  .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                  .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                  head.show(at_once=true, fn() { archive_filter_active(af.project.get(), af.tag.get()) }, fn(cl) {
+                    sf::panel_link_button_node(cl, fn() { sf::t("web-main.projects.filter_clear") }, fn() {
+                      af.project.set(Option::None)
+                      af.tag.set(Option::None)
+                      (af.on_change)()
+                    }, tone=.Accent, loc="src/sfpages/sidebar.pion@stillfail")
+                    |> ignore
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
+                }, loc="src/sfpages/sidebar.pion@stillfail")
+                |> ignore
+                // Projects quick-picks (Top-4 + Unclassified) + "更多…"
+                sec.show(at_once=true, has_projs, fn(psec) {
+                  psec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                  psec.box(fn(sh) {
+                    sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 0.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                    sf::words_node(sh, fn() { sf::t("web-main.projects.filter_project") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+                    .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                    .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                    .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                    .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                    |> ignore
+                    sh.show(at_once=true, has_more, fn(ms) {
+                      sf::panel_link_button_node(ms, fn() { sf::t("web-pages.archive.filterMore") }, open_more, tone=sf::PanelTone::Quiet, icon="chevron-right", loc="src/sfpages/sidebar.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfpages/sidebar.pion@stillfail")
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                  psec.box(fn(wrap_p) {
+                    wrap_p.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").wraps(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                    wrap_p.each(proj_keys, fn(k) { k }, at_once=true, fn(slot, ksig) {
+                      let k = signals::untracked(fn() { ksig.get() })
+                      sf::filter_toggle_chip_node(slot, fn() { archive_filter_label(k) }, fn() { archive_filter_on(k, af.project.get(), af.tag.get()) }, fn() {
+                        archive_filter_press(k, af.project, af.tag, af.on_change)
+                      }, max_w=cvp_chip_max_w, loc="src/sfpages/sidebar.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfpages/sidebar.pion@stillfail")
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/sidebar.pion@stillfail")
+                // Tags quick-picks (Top-4)
+                sec.show(at_once=true, has_tags, fn(tsec) {
+                  tsec.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(0.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                  tsec.box(fn(sh) {
+                    sh.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(28.0)), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((cvp_in, 6.0, 0.0, 2.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                    sf::words_node(sh, fn() { sf::t("web-main.projects.filter_tag") }, fn() { cvp_sub_head_look }, loc="src/sfpages/sidebar.pion@stillfail")
+                    .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                    .shrink(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+                    .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                    .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+                    |> ignore
+                    sh.show(at_once=true, fn() { !has_projs() && has_more() }, fn(ms) {
+                      sf::panel_link_button_node(ms, fn() { sf::t("web-pages.archive.filterMore") }, open_more, tone=sf::PanelTone::Quiet, icon="chevron-right", loc="src/sfpages/sidebar.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfpages/sidebar.pion@stillfail")
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                  tsec.box(fn(wrap_t) {
+                    wrap_t.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").wraps(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(6.0), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+                    wrap_t.each(tag_keys, fn(k) { k }, at_once=true, fn(slot, ksig) {
+                      let k = signals::untracked(fn() { ksig.get() })
+                      sf::filter_toggle_chip_node(slot, fn() { archive_filter_label(k) }, fn() { archive_filter_on(k, af.project.get(), af.tag.get()) }, fn() {
+                        archive_filter_press(k, af.project, af.tag, af.on_change)
+                      }, max_w=cvp_chip_max_w, loc="src/sfpages/sidebar.pion@stillfail")
+                      |> ignore
+                    }, loc="src/sfpages/sidebar.pion@stillfail")
+                  }, loc="src/sfpages/sidebar.pion@stillfail")
+                  |> ignore
+                }, loc="src/sfpages/sidebar.pion@stillfail")
+              }, loc="src/sfpages/sidebar.pion@stillfail")
+              |> ignore
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+          }
+          Option::None => ()
+        }
         cvp_rule_node(col)
         col.box(fn(nav) {
           nav.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((body_px, 0.0, body_px, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore

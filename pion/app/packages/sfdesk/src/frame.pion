@@ -110,13 +110,14 @@ pub enum TapePane {
 pub struct ArchiveSide {
   pub mut q : signals::Signal[String]
   pub mut limit : signals::Signal[Int]
-  /// The project ("" the unclassified) and the tag its list is filtered by (its filter's chips); none, any.
+  /// The project ("" the unclassified) and the tag its list is filtered by (the funnel's filter); none, any.
   pub mut project : signals::Signal[Option[String]]
   pub mut tag : signals::Signal[Option[String]]
   /// The workspace `project`, `tag` and `limit` belong to: switching to another clears them; returning to the same keeps them.
   pub mut filter_ws : String
   pub mut last : Option[codec::Json]
   pub mut last_ws : String
+  pub mut last_ver : signals::Signal[Int]
   pub mut note : signals::Signal[String]
   pub mut landed : Bool
 }
@@ -138,6 +139,7 @@ fn wide_reset() -> Unit {
   archive_side.filter_ws = ""
   archive_side.last = Option::None
   archive_side.last_ws = ""
+  archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
   archive_side.note.set("")
   archive_side.landed = false
   wide.side_w.set(side_own)

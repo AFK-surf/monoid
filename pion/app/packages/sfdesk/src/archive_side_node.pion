@@ -36,6 +36,41 @@ enum ArchiveLine {
 }
 
 ///|
+/// Latest reactive `archive` topic value for workspace `ws` held by the desktop archive sidebar.
+fn archive_side_view(ws : String) -> Option[codec::Json] {
+  archive_side.last_ver.get() |> ignore
+  if archive_side.last_ws == ws {
+    archive_side.last
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// Whether the desktop archive sidebar has an active project or tag filter.
+fn archive_side_filtered() -> Bool {
+  sfpages::archive_filter_active(archive_side.project.get(), archive_side.tag.get())
+}
+
+///|
+/// Whether the desktop archive sidebar has filter candidates or an active filter for workspace `ws`.
+fn archive_side_has_filters(ws : String) -> Bool {
+  sfpages::archive_filter_has_candidates(archive_side_view(ws), archive_side.project.get(), archive_side.tag.get())
+}
+
+///|
+/// Bind desktop archive sidebar state into `sfpages::chats_view_panel` when the funnel opens in archive mode.
+fn archive_side_filter(src : sfbase::Source, ws : String) -> sfpages::ArchiveFilter {
+  sfpages::ArchiveFilter::{
+    value: fn() { archive_side_view(ws) },
+    project: archive_side.project,
+    tag: archive_side.tag,
+    on_change: fn() { archive_side.limit.set(archive_side_page) },
+    call_filters: fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, ws, q, off, lim, ver, done) },
+  }
+}
+
+///|
 /// 已归档 (ArchiveRows) of workspace `ws` in lane `l` of the sidebar's track, standing `at`: under the room `top` says
 /// (the band's), over the room `foot` says, on `ground` (a row's face's), tips in `tips`, pictures asked on `stint`.
 fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, top : () -> Double, foot : () -> Double, at : sf::ListAt, tips : sf::TipLayer, stint : () -> Int) -> Unit {
@@ -49,6 +84,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       archive_side.limit.set(archive_side_page)
       archive_side.last = Option::None
       archive_side.last_ws = ""
+      archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
       archive_side.note.set("")
     }
     archive_side.filter_ws = cur
@@ -97,23 +133,18 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
         // (for ⌥↑ ⌥↓ and the newest opened beside it: what is shown, read as they are done, keys.mbt neighbour)
         archive_side.last = now
         archive_side.last_ws = here.0
+        archive_side.last_ver.set(archive_side.last_ver.untracked() + 1)
         archive_side.note.set(settings::text(now, "note"))
       } }
       None => ()
     } }
   })
   let view = fn() { last.get() }
-  // (its filter's chips: the projects and tags of its archived chats, as the core says them; memoized so archive/down
-  // does not re-run filter bar bindings when the chips themselves did not change)
-  let filter_keys_c : signals::Computed[Array[String]] = signals::computed(fn(_) {
-    sfpages::archive_filter_keys(view(), archive_side.project.get(), archive_side.tag.get())
-  }, same=fn(a, b) { a == b }, loc="src/sfdesk/archive_side_node.pion@stillfail")
-  let filter_keys = fn() { filter_keys_c.get() }
   // its lines, by their keys, and what each is: worked out once as what is shown changes
   let lines : signals::Computed[(Array[String], collections::OrderedMap[String, ArchiveLine])] = signals::computed(fn(_) {
     let keys = ["top", "search"]
     let of : collections::OrderedMap[String, ArchiveLine] = collections::ordered_map_from_array([("top", ArchiveLine::Top)])
-    if !filter_keys().is_empty() {
+    if archive_side_filtered() {
       keys.push("filter")
       of.set("filter", ArchiveLine::Filter)
     }
@@ -146,9 +177,9 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
       } }
     } }
     put("foot", ArchiveLine::Foot)
-    // (its 4 under it where rows or their bones follow, as the web's margins: in a heading's 14 over it, not on top of
-    // it)
-    of.set("search", .Search(collections::opt_map(collections::arr_get(keys, 2), fn(n) { n == "wait" || n.starts_with("r/") }).unwrap_or(false)))
+    // (its 4 under it where rows, active filter pills, or their bones follow, as the web's margins: in a heading's 14
+    // over it, not on top of it)
+    of.set("search", .Search(collections::opt_map(collections::arr_get(keys, 2), fn(n) { n == "wait" || n == "filter" || n.starts_with("r/") }).unwrap_or(false)))
     (keys, of)
   }, loc="src/sfdesk/archive_side_node.pion@stillfail")
   let keys = fn() { lines.get().0 }
@@ -213,7 +244,7 @@ fn archive_pane_node(l : view::View, src : sfbase::Source, ws : () -> String, to
           }
         })
         Some(ArchiveLine::Filter) =>
-        sfpages::archive_filter_node(line, filter_keys, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, style=fn() { arch_field_box() }, call_filters=fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done) })
+        sfpages::archive_active_filter_bar_node(line, view, archive_side.project, archive_side.tag, fn() { archive_side.limit.set(archive_side_page) }, fn(q, off, lim, ver, done) { sfpages::archive_filters_ask(src.call, signals::untracked(ws), q, off, lim, ver, done) }, px=0.0, along=.Start)
         Some(.Failing(_)) =>
         side_said_node(line, true, fn() {
           match now() {

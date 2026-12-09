@@ -47,7 +47,7 @@ fn side_archive(params : collections::OrderedMap[String, codec::Json]) -> codec:
 }
 
 ///|
-test "the sidebar's archive offers its projects and tags as chips; one pressed lists those alone, and one of them is put back from there" {
+test "the sidebar's archive hides chips by default, filters via the funnel panel, shows compact active pills, and clears via ×" {
   sfbase::reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
@@ -71,26 +71,36 @@ test "the sidebar's archive offers its projects and tags as chips; one pressed l
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail") |> ignore }, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
     archive_pane_node(root, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, sf::ListAt::Side, tips, fn() { 0 })
+    sf::presented_nodes(root, loc="src/sfdesk/archive_filter_side_wbtest.pion@stillfail")
   })
   t.draw()
-  // (its chips: the project, the unclassified, the tag; every chat listed)
-  for w in ["monoid", sf::t("web-main.projects.unclassified"), "#ops", "发布前检查", "旧的设计稿", "重构登录页"] {
+  // Default unfiltered state shows ZERO persistent chips; every chat is listed immediately below search.
+  for w in ["monoid", sf::t("web-main.projects.unclassified"), "#ops"] {
+    if t.find(w) is Some(_) { panic("persistent chip must not be drawn by default: " + w) }
+  }
+  for w in ["发布前检查", "旧的设计稿", "重构登录页"] {
     if t.find(w) is Option::None { panic("not drawn: " + w) }
   }
-  // monoid pressed: the archive of monoid alone, asked of it
+  // Open funnel panel in archive mode (even without workspace_projects_on) and pick monoid + #ops
+  sfpages::filter_menu(sf::Beside::At(260.0, 20.0, 32.0, 32.0), "archive", fn(_) { }, src=Some(src), ws="ws", archive=Some(archive_side_filter(src, "ws")))
+  t.run_for(ui::move_most_ms)
   t.tap_text("monoid")
-  t.draw()
+  t.run_for(ui::move_most_ms)
   match collections::arr_get(asked, asked.length() - 1) {
     Some(p) => if collections::ordered_map_get_mapkey(p, "project") != Some(codec::Json::String("monoid")) { panic("not asked of monoid") }
     Option::None => panic("never asked")
   }
   if t.find("旧的设计稿") is Some(_) { panic("an unclassified chat listed under monoid") }
   if t.find("发布前检查") is Option::None || t.find("重构登录页") is Option::None { panic("monoid's chats not listed") }
-  // and #ops besides: those of both
   t.tap_text("#ops")
-  t.draw()
+  t.run_for(ui::move_most_ms)
   if t.find("重构登录页") is Some(_) { panic("a chat without #ops listed") }
-  // one of them put back from its row's key, as pointed at
+  // Close funnel panel: active filter bar shows compact [monoid ×] and [#ops ×] pills.
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  if t.query(.Button, label=sf::t("web-main.projects.clear_project_filter")) is Option::None { panic("active project pill missing") }
+  if t.query(.Button, label=sf::t("web-main.projects.clear_tag_filter")) is Option::None { panic("active tag pill missing") }
+  // Restore one filtered chat from its row's hover key
   match t.rect_of("发布前检查") {
     Some((x, y, w, h)) => t.move_to(x + w / 2.0, y + h / 2.0)
     Option::None => panic("not drawn")
@@ -107,13 +117,17 @@ test "the sidebar's archive offers its projects and tags as chips; one pressed l
     }
     _ => panic("no params")
   }
-  // pressed again, monoid let go: the archive of #ops whatever its project
-  t.tap_text("monoid")
-  t.draw()
+  // Clear monoid via pill ×: keeps #ops alone
+  t.click(.Button, label=sf::t("web-main.projects.clear_project_filter"))
+  t.run_for(ui::move_most_ms)
   match collections::arr_get(asked, asked.length() - 1) {
     Some(p) => if collections::ordered_map_get_mapkey(p, "project") is Some(_) || collections::ordered_map_get_mapkey(p, "tag") != Some(codec::Json::String("ops")) { panic("monoid not let go") }
     Option::None => panic("never asked")
   }
+  // Clear #ops via pill ×: filter bar disappears completely
+  t.click(.Button, label=sf::t("web-main.projects.clear_tag_filter"))
+  t.run_for(ui::move_most_ms)
+  if t.find("monoid") is Some(_) || t.find("#ops") is Some(_) { panic("filter bar still shown after clearing all filters") }
   wide_reset()
 }
 
@@ -171,10 +185,8 @@ test "switching to another non-empty workspace clears archive filter and page li
   })
   t.draw()
   // Pick a project and a tag in ws-a and grow limit.
-  t.tap_text("monoid")
-  t.draw()
-  t.tap_text("#ops")
-  t.draw()
+  archive_side.project.set(Some("monoid"))
+  archive_side.tag.set(Some("ops"))
   archive_side.limit.set(archive_side_page * 2)
   t.draw()
   if archive_side.project.untracked() != Some("monoid") || archive_side.tag.untracked() != Some("ops") || archive_side.limit.untracked() != archive_side_page * 2 {

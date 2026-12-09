@@ -398,29 +398,24 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
   let n = from.length()
   let mut has_windows = false
   let mut has_state = false
-  for i in 0..<n {
-    let k = from[i].0
-    if k == "windows" {
-      has_windows = true
-    } else if k == "state" {
-      has_state = true
-    }
-  }
   let mut out : Option[Array[(String, base_codec::Json)]] = None
   let mut stamps : Option[Array[(String, base_codec::Json)]] = None
   let mut drop_scoped = false
+  let mut windows_arr_checked = false
   let mut windows_is_arr = false
-  if has_windows {
-    windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
-  }
   for i in 0..<n {
-    let (key, v) = from[i]
-    if drop_scoped && key == "scoped" {
+    if from[i].0 == "windows" {
+      has_windows = true
+    } else if from[i].0 == "state" {
+      has_state = true
+    }
+    if drop_scoped && from[i].0 == "scoped" {
       continue
     }
-    match v {
+    match from[i].1 {
       base_codec::Json::Num(num, _) => {
         if num > 0.0 {
+          let key = from[i].0
           if pt_seconds_key(key) {
             let st = match stamps {
               Some(s) => s
@@ -448,27 +443,67 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
       base_codec::Json::Arr(_) | base_codec::Json::Obj(_) => ()
       _ => continue
     }
-    if key == "windows" && windows_is_arr && (pt_any_used(v) || pt_any_used(cj_at(obj, "scoped"))) {
-      let all = cj_arr_of(v)
-      let list : Array[base_codec::Json] = []
-      for j in 0..<all.length() {
-        list.push(all[j])
+    let key = from[i].0
+    let v = from[i].1
+    if key == "windows" {
+      if !windows_arr_checked {
+        windows_arr_checked = true
+        windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
       }
-      let scoped = cj_arr(obj, "scoped")
-      for j in 0..<scoped.length() {
-        list.push(scoped[j])
-      }
-      let arr = match out {
-        Some(a) => a
-        None => {
-          let a = from.copy()
-          out = Some(a)
-          a
+      if windows_is_arr && (pt_any_used(v) || pt_any_used(cj_at(obj, "scoped"))) {
+        let all = cj_arr_of(v)
+        let list : Array[base_codec::Json] = []
+        for j in 0..<all.length() {
+          list.push(all[j])
+        }
+        let scoped = cj_arr(obj, "scoped")
+        for j in 0..<scoped.length() {
+          list.push(scoped[j])
+        }
+        let arr = match out {
+          Some(a) => a
+          None => {
+            let a = from.copy()
+            out = Some(a)
+            a
+          }
+        }
+        base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
+        drop_scoped = true
+      } else {
+        let next = present_times(v, c)
+        if !physical_equal(next, v) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = from.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = (key, next)
         }
       }
-      base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
-      drop_scoped = true
-    } else if key != "time" && !(key == "scoped" && windows_is_arr) {
+    } else if key == "scoped" {
+      if !windows_arr_checked {
+        windows_arr_checked = true
+        windows_is_arr = pt_is_arr(base_codec::json_obj_get(from, "windows"))
+      }
+      if !windows_is_arr {
+        let next = present_times(v, c)
+        if !physical_equal(next, v) {
+          let arr = match out {
+            Some(a) => a
+            None => {
+              let a = from.copy()
+              out = Some(a)
+              a
+            }
+          }
+          arr[i] = (key, next)
+        }
+      }
+    } else if key != "time" {
       let next = present_times(v, c)
       if !physical_equal(next, v) {
         let arr = match out {

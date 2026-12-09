@@ -80,15 +80,12 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
     }
     out
   }, fn(e) { e.0 }, same=archive_entry_same)
-  // (the projects and tags of the archive, as the core says them: those of its archived chats, whatever it is filtered
-  // by; memoized so archive/down does not re-run filter bar bindings when the chips themselves did not change)
-  let filters_c : signals::Computed[Array[String]] = signals::computed(fn(_) {
-    archive_filter_keys(view(), project.get(), tag.get())
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/archive_node.pion@stillfail")
-  let filters = fn() { filters_c.get() }
+  let call_filters = fn(fq : String, off : Int, lim : Int, ver : String, done : (Result[codec::Json, codec::Json]) -> Unit) {
+    archive_filters_ask(core.call, signals::untracked(fn() { here().workspace }), fq, off, lim, ver, done)
+  }
   let blocks = fn() {
     let out = ["search"]
-    if !filters().is_empty() {
+    if filtered() {
       out.push("filter")
     }
     if reading() {
@@ -136,10 +133,40 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (near the last it holds while the core has more: a page more, once for what was answered)
   let more = fn() { settings::flag(view(), "more") && read().value is Some(_) }
   let ask_more = fn() { limit.set(limit.untracked() + archive_page_size) }
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
+  let has_filters = fn() { archive_filter_has_candidates(view(), project.get(), tag.get()) }
+  let filter_label = fn() {
+    let summary = archive_filter_summary(project.get(), tag.get())
+    if summary != "" {
+      sf::t("web-main.filter.chats.named", args=[("named", summary)])
+    } else {
+      sf::t("web-pages.archive.filterTitle")
+    }
+  }
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.archive") }, on_back=on_back, frame=frame, actions=fn(a) {
+    a.show(at_once=true, has_filters, fn(k) {
+      let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let btn = sf::icon_button_node(
+        k,
+        "filter",
+        filter_label,
+        fn() {
+          let anchor : sf::Anchor = match btn_ref.v {
+            Some(b) => .Node(b)
+            Option::None => .Node(k)
+          }
+          archive_filter_more_panel(anchor, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters, along=.End)
+        },
+        tips?=tips,
+        ink=fn() { if filtered() { sf::theme().p.accent } else { sf::theme().p.text } },
+        loc="src/sfpages/archive_node.pion@stillfail",
+      )
+      btn_ref.v = Some(btn)
+      filter_dot_bind(btn, filtered, 23.0, 5.0)
+    }, loc="src/sfpages/archive_node.pion@stillfail")
+  }, said?=said, width?=width, tips?=tips, near_foot=(1.5, more, ask_more), blocks, fn(b, key) {
     match key {
       "search" => archive_search_node(b, q, fn() { limit.set(archive_page_size) })
-      "filter" => archive_filter_node(b, filters, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters=fn(q, off, lim, ver, done) { archive_filters_ask(core.call, signals::untracked(fn() { here().workspace }), q, off, lim, ver, done) })
+      "filter" => archive_active_filter_bar_node(b, view, project, tag, fn() { limit.set(archive_page_size) }, call_filters, px=0.0, along=.Start)
       "wait" =>
       sf::waiting_node(b, fn(s) { archive_sample_node(s, core) }, error=fn() {
         match (view(), read().error) {
@@ -398,17 +425,83 @@ fn archive_filter_items_of(j : codec::Json) -> Array[(String, String, Int)] {
 }
 
 ///|
-/// The 更多… picker panel backed by `archive.filters`: live search on input and automatic pagination on scroll near
-/// foot, falling back to `archive_filter_all` if the source does not serve `archive.filters`.
+/// Archive filter state bound into the desktop sidebar's `chats_view_panel` when `shown == "archive"`.
+pub struct ArchiveFilter {
+  pub value : () -> Option[codec::Json]
+  pub project : signals::Signal[Option[String]]
+  pub tag : signals::Signal[Option[String]]
+  pub on_change : () -> Unit
+  pub call_filters : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit
+}
+
+///|
+/// Whether an archive project or tag filter is currently active.
+pub fn archive_filter_active(project : Option[String], tag : Option[String]) -> Bool {
+  project is Some(_) || tag is Some(_)
+}
+
+///|
+/// Whether the archive has any filter candidates (projects, unclassified, tags, moreFilters) or an active filter.
+pub fn archive_filter_has_candidates(v : Option[codec::Json], project : Option[String], tag : Option[String]) -> Bool {
+  !archive_filter_all(v, project, tag).is_empty() || settings::flag(v, "moreFilters")
+}
+
+///|
+/// Whether the archive has more projects/tags beyond the top quick-pick chips.
+pub fn archive_filter_has_more(v : Option[codec::Json], project : Option[String], tag : Option[String]) -> Bool {
+  settings::flag(v, "moreFilters") || archive_filter_keys(v, project, tag).contains("m")
+}
+
+///|
+/// Human-readable summary of active archive project/tag filters (empty when unfiltered).
+pub fn archive_filter_summary(project : Option[String], tag : Option[String]) -> String {
+  let parts : Array[String] = []
+  match project {
+    Some("") => parts.push(sf::t("web-main.projects.unclassified"))
+    Some(name) => parts.push(name)
+    Option::None => ()
+  }
+  match tag {
+    Some(tg) => parts.push("#" + tg)
+    Option::None => ()
+  }
+  parts.join(", ")
+}
+
+///|
+/// The 更多… / funnel archive filter picker panel backed by `archive.filters`: live search on input, automatic
+/// pagination, and reactive refresh via `filtersVersion`, falling back to `archive_filter_all` if `archive.filters`
+/// is unavailable.
 fn archive_filter_more_panel(
-  slot : view::View,
+  from : sf::Anchor,
   v : () -> Option[codec::Json],
   project : signals::Signal[Option[String]],
   tag : signals::Signal[Option[String]],
   asked_again : () -> Unit,
   call_filters : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+  along? : view::Along,
+  from_menu? : Bool,
 ) -> Unit {
-  sf::panel_nodes(sf::t("web-pages.archive.filterTitle"), w=280.0, from=.Node(slot), fn(panel, close) {
+  let along = match along { Some(a) => a, None => .End }
+  let from_menu = match from_menu { Some(b) => b, None => false }
+  let prev_serial = filter_menu_serial.v
+  let sub_serial : signals::Ref[Int] = signals::ref_new(-1)
+  sf::panel_nodes(sf::t("web-pages.archive.filterTitle"), w=280.0, from=from, along=along, fn(panel, close) {
+    if from_menu {
+      panel.owns(fn() {
+        if filter_menu_serial.v == sub_serial.v {
+          filter_menu_serial.v = prev_serial
+        }
+      })
+      |> ignore
+    }
+    let finish = fn() {
+      if from_menu && sf::panel_depth() > 1 {
+        sf::panel_back() |> ignore
+      } else {
+        close()
+      }
+    }
     let line = ui::Field::new()
     let rows : signals::Signal[Array[(String, String, Int)]] = signals::signal([])
     let has_more : signals::Signal[Bool] = signals::signal(false)
@@ -503,7 +596,7 @@ fn archive_filter_more_panel(
           let active = fn() { archive_filter_on(k, project.get(), tag.get()) }
           sf::panel_content_row_node(row_slot, label, fn(_) {
             archive_filter_press(k, project, tag, asked_again)
-            close()
+            finish()
           }, highlighted=sf::lit_node, fn(b) {
             sf::style_node(b, fn() { proj_picker_row_style() }, loc="src/sfpages/archive_node.pion@stillfail")
             b.radius(.Is(sf::small_panel_inner(sf::r_menu)), loc="src/sfpages/archive_node.pion@stillfail").min_height(.Is(Some(36.0)), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
@@ -519,9 +612,13 @@ fn archive_filter_more_panel(
             b.show(fn() { count_text() != "" }, at_once=true, fn(c) {
               sf::words_node(c, count_text, fn() { archive_when }, loc="src/sfpages/archive_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/archive_node.pion@stillfail")
-            b.show(active, at_once=true, fn(chk) {
-              sf::icon_node(chk, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+            b.box(fn(chk_slot) {
+              chk_slot.width(.Is(Some(14.0)), loc="src/sfpages/archive_node.pion@stillfail").height(.Is(Some(14.0)), loc="src/sfpages/archive_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+              chk_slot.show(active, at_once=true, fn(chk) {
+                sf::icon_node(chk, "check", 14.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+              }, loc="src/sfpages/archive_node.pion@stillfail")
             }, loc="src/sfpages/archive_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/archive_node.pion@stillfail")
         }, loc="src/sfpages/archive_node.pion@stillfail")
         list_col.show(fn() { has_more.get() && !loading.get() }, at_once=true, fn(more_slot) {
@@ -534,65 +631,78 @@ fn archive_filter_more_panel(
     }, loc="src/sfpages/archive_node.pion@stillfail")
     |> ignore
   })
+  if from_menu {
+    sub_serial.v = sf::last_presented()
+    filter_menu_serial.v = sub_serial.v
+  }
 }
 
 ///|
-/// The archive's filter in `parent`: a line of chips (`keys`: archive_filter_keys's), scrolled across where it is wider
-/// than the page, as the list's filter's quick picks are (@sf.filter_toggle_chip_node): its projects then 未分类, then
-/// its tags, the one picked of each lit; pressed again it is let go. 更多… where it has more than it shows: opens an
-/// on-demand searchable, paginated picker (`archive.filters`) when `call_filters` is given, else `sf::pick`.
-pub fn archive_filter_node(parent : view::View, keys : () -> Array[String], v : () -> Option[codec::Json], project : signals::Signal[Option[String]], tag : signals::Signal[Option[String]], asked_again : () -> Unit, style? : () -> ui::Style, call_filters? : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit) -> Unit {
-  // (`style`: its box's, where it stands not on the page's: the sidebar's list's line)
-  let style = match style { Some(f) => f, None => fn() { archive_search_page() } }
-  parent.box(fn(page) {
-    sf::style_node(page, style, loc="src/sfpages/archive_node.pion@stillfail")
-    page.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(bar) {
+/// Compact active archive filter bar (shown only when `project` or `tag` is active): reuses 28pt `@sf.filter_pill_node`
+/// capsules with concentric `×` clear buttons matching `sidebar.pion`'s `active_filter_bar_node`.
+pub fn archive_active_filter_bar_node(
+  parent : view::View,
+  v : () -> Option[codec::Json],
+  project : signals::Signal[Option[String]],
+  tag : signals::Signal[Option[String]],
+  asked_again : () -> Unit,
+  call_filters : (String, Int, Int, String, (Result[codec::Json, codec::Json]) -> Unit) -> Unit,
+  px? : Double,
+  along? : view::Along,
+) -> Unit {
+  let px = match px { Some(p) => p, None => 0.0 }
+  let along = match along { Some(a) => a, None => .Start }
+
+  parent.by_room(fn(host, given) {
+    host.width_share(.Is(1.0), loc="src/sfpages/archive_node.pion@stillfail").min_height(.By(fn() { Some(active_filter_bar_row_h()) }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+    host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(bar) {
       bar
       .row(.Is(true), loc="src/sfpages/archive_node.pion@stillfail")
+      .min_width(.By(fn() { Some(given.width()) }), loc="src/sfpages/archive_node.pion@stillfail")
+      .min_height(.By(fn() { Some(active_filter_bar_row_h()) }), loc="src/sfpages/archive_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/archive_node.pion@stillfail")
       .gap(.Is(6.0), loc="src/sfpages/archive_node.pion@stillfail")
+      .padding(.Is((px, 4.0, px, 4.0)), loc="src/sfpages/archive_node.pion@stillfail")
       |> ignore
-      bar.each(keys, fn(k) { k }, at_once=true, fn(slot, ksig) {
-        let k = signals::untracked(fn() { ksig.get() })
-        slot.shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
-        if k == "m" {
-          // (lit while what is picked is one of those only it shows; reads only keys/project/tag, never v())
-          let hidden_on = fn() {
-            let shown = keys()
-            let p_hidden = match project.get() {
-              Some(p) => !shown.contains(if p == "" { "u" } else { "p:" + p })
-              Option::None => false
-            }
-            let t_hidden = match tag.get() {
-              Some(t) => !shown.contains("t:" + t)
-              Option::None => false
-            }
-            p_hidden || t_hidden
+      let pill_max_w = fn() -> Option[Double] {
+        let avail = sf::dmax(140.0, given.width() - 2.0 * px)
+        let n = (if project.get() is Some(_) { 1 } else { 0 }) + (if tag.get() is Some(_) { 1 } else { 0 })
+        Some(if n > 1 { sf::dmin(avail, sf::dmax(150.0, avail * 0.62)) } else { avail })
+      }
+      bar.show(at_once=true, fn() { project.get() is Some(_) }, fn(slot) {
+        slot.shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail").max_width(.By(pill_max_w), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+        let label = fn() {
+          match project.get() {
+            Some("") => sf::t("web-main.projects.unclassified")
+            Some(p) => p
+            Option::None => ""
           }
-          sf::filter_toggle_chip_node(slot, fn() { sf::t("web-pages.archive.filterMore") }, hidden_on, fn() {
-            match call_filters {
-              Some(ask) => archive_filter_more_panel(slot, v, project, tag, asked_again, ask)
-              Option::None => {
-                let all = archive_filter_all(signals::untracked(v), project.untracked(), tag.untracked())
-                let choices = collections::arr_map(all, fn(o) { sf::choice(o, archive_filter_label(o)) })
-                // (the one picked shown so: the project's, else the tag's)
-                let mut chosen = ""
-                for o in all {
-                  if chosen == "" && archive_filter_on(o, project.untracked(), tag.untracked()) {
-                    chosen = o
-                  }
-                }
-                sf::pick(sf::t("web-pages.archive.filterTitle"), choices, chosen, fn(o) { archive_filter_press(o, project, tag, asked_again) }, from=.Node(slot))
-              }
-            }
-          }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
-          |> ignore
-        } else {
-          sf::filter_toggle_chip_node(slot, fn() { archive_filter_label(k) }, fn() { archive_filter_on(k, project.get(), tag.get()) }, fn() {
-            archive_filter_press(k, project, tag, asked_again)
-          }, max_w=cvp_chip_max_w, loc="src/sfpages/archive_node.pion@stillfail")
-          |> ignore
         }
+        sf::filter_pill_node(slot, label, fn(pill) {
+          archive_filter_more_panel(.Node(pill), v, project, tag, asked_again, call_filters, along=along)
+        }, picked=fn() { true }, chevron=false, lead=fn(b) {
+          sf::icon_node(b, "folder", 13.0, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+        }, clear=fn() {
+          project.set(Option::None)
+          asked_again()
+        }, clear_label=fn() { sf::t("web-main.projects.clear_project_filter") }, loc="src/sfpages/archive_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/archive_node.pion@stillfail")
+      bar.show(at_once=true, fn() { tag.get() is Some(_) }, fn(slot) {
+        slot.shrink(.Is(0.0), loc="src/sfpages/archive_node.pion@stillfail").max_width(.By(pill_max_w), loc="src/sfpages/archive_node.pion@stillfail") |> ignore
+        let label = fn() {
+          match tag.get() {
+            Some(tg) => "#" + tg
+            Option::None => ""
+          }
+        }
+        sf::filter_pill_node(slot, label, fn(pill) {
+          archive_filter_more_panel(.Node(pill), v, project, tag, asked_again, call_filters, along=along)
+        }, picked=fn() { true }, chevron=false, clear=fn() {
+          tag.set(Option::None)
+          asked_again()
+        }, clear_label=fn() { sf::t("web-main.projects.clear_tag_filter") }, loc="src/sfpages/archive_node.pion@stillfail")
+        |> ignore
       }, loc="src/sfpages/archive_node.pion@stillfail")
     })
     |> ignore
