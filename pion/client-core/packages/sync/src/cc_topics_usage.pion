@@ -512,10 +512,10 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let days = match base_codec::json_get(params, "days") {
     None | Some(base_codec::Json::Null) => 7
     Some(base_codec::Json::Num(n, _)) => {
-      if (n - n) != 0.0 || n.floor() != n || n < 1.0 || n > 9007199254740991.0 {
+      if (n - n) != 0.0 || n.floor() != n || n < 1.0 || n > 2147483647.0 {
         return bad("invalid value: `days` must be a positive integer")
       }
-      if n > 2147483647.0 { 2147483647 } else { n.to_int() }
+      n.to_int()
     }
     Some(_) => return bad("invalid type for `days`, expected u64")
   }
@@ -537,7 +537,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
     }
   }
   let auto_to_owner = match base_codec::json_get(params, "autoToOwner") {
-    None | Some(base_codec::Json::Null) => false
+    None => false
     Some(base_codec::Json::Bool(b)) => b
     Some(_) => return bad("invalid type for `autoToOwner`, expected a boolean")
   }

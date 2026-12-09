@@ -301,12 +301,26 @@ fn usage_track_node(parent : view::View, share : () -> Double) -> Unit {
 }
 
 ///|
+/// Compact single-line pill text styles (no `.L5` leading, so ink sits optically centered inside the capsule).
+let ug_pill_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut)
+let ug_pill_lit : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false, w=.Cut)
+
+///|
 /// Full-capsule pill for billing category / cost split display.
 fn ug_cost_split_pill_node(parent : view::View, label : () -> String, accent : () -> Bool, compact? : Bool) -> Unit {
   let compact = match compact { Some(v) => v, None => false }
+  let narrow = sf::look_node(parent) == .Narrow
+  let (px, pt, pb) = if compact {
+    if narrow { (8.0, 2.1, 3.55) } else { (8.0, 3.5, 2.5) }
+  } else {
+    if narrow { (10.0, 3.1, 4.55) } else { (10.0, 4.5, 3.5) }
+  }
   parent.box(fn(p) {
     p
-    .padding(.Is(if compact { (8.0, 2.0, 8.0, 2.0) } else { (10.0, 3.0, 10.0, 3.0) }), loc="src/sfpages/usage_node.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/usage_node.pion@stillfail")
+    .lies_along(.Is(.Middle), loc="src/sfpages/usage_node.pion@stillfail")
+    .padding(.Is((px, pt, px, pb)), loc="src/sfpages/usage_node.pion@stillfail")
     .radius(.Is(1.0e6), loc="src/sfpages/usage_node.pion@stillfail")
     .ground(.By(fn() {
       let t = sf::theme()
@@ -317,7 +331,7 @@ fn ug_cost_split_pill_node(parent : view::View, label : () -> String, accent : (
       }
     }), loc="src/sfpages/usage_node.pion@stillfail")
     |> ignore
-    sf::words_node(p, label, fn() { if accent() { ug_legend_lit } else { ug_legend_words } }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+    sf::words_node(p, label, fn() { if accent() { ug_pill_lit } else { ug_pill_words } }, loc="src/sfpages/usage_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/usage_node.pion@stillfail")
   |> ignore
 }

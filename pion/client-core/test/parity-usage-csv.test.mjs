@@ -9,10 +9,9 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
-import { parseCall } from "../../../client/core-ts/src/core/calls.ts";
 import { CoreError } from "../../../client/core-ts/src/error.ts";
 import { usageView } from "../../../client/core-ts/src/views/usage.ts";
-import { usageCsv } from "../../../client/core-ts/src/views/usage-csv.ts";
+import { parseUsageCsvParams, usageCsv } from "../../../client/core-ts/src/views/usage-csv.ts";
 import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
 
 holdLanguage();
@@ -235,14 +234,17 @@ test("TS and Pion real usage.csv RPC parameter validation matches 1:1", async ()
       { name: "days=-3", params: { scope: "ws1", days: -3 } },
       { name: "days=1.5", params: { scope: "ws1", days: 1.5 } },
       { name: "days='7'", params: { scope: "ws1", days: "7" } },
+      { name: "days=2^53", params: { scope: "ws1", days: 9007199254740992 } },
+      { name: "days=2147483648", params: { scope: "ws1", days: 2147483648 } },
       { name: "invalid only", params: { scope: "ws1", days: 7, only: { list: "bad", key: "x" } } },
       { name: "non-object only", params: { scope: "ws1", days: 7, only: "people" } },
       { name: "non-bool autoToOwner", params: { scope: "ws1", days: 7, autoToOwner: "yes" } },
+      { name: "null autoToOwner", params: { scope: "ws1", days: 7, autoToOwner: null } },
     ];
     for (const tc of badCases) {
       let tsCode = null;
       try {
-        parseCall("usage.csv", tc.params);
+        parseUsageCsvParams(tc.params);
       } catch (e) {
         tsCode = e instanceof CoreError ? e.code : "other";
       }
@@ -258,4 +260,51 @@ test("TS and Pion real usage.csv RPC parameter validation matches 1:1", async ()
     sql.close();
     pion.close();
   }
+});
+
+test("TS and Pion parity on unread stations (P2-3) and mixed-billing profile row order independence (P2-4)", () => {
+  setCurrent("zh");
+  const accounts = [
+    { key: "acc-mix", title: "Mixed Account", group: "key", profile: { access: { kind: "anthropic-api", key: "sk-1" } }, members: [{ station: "ws/st", profileId: "m1" }] },
+  ];
+  const rApi = { ...row("2026-10-02", "lin@example.com", 1, "m1", "claude-opus-5-5", 1, 10.0), billing: "api" };
+  const rSub = { ...row("2026-10-02", "lin@example.com", 2, "m1", "claude-opus-5-5", 1, 20.0), billing: "subscription" };
+  const srcA = (rs) => ({
+    address: "ws/st",
+    name: "Willow",
+    online: true,
+    value: { ok: { since: 0, from: 0, reading: false, rows: rs, threads: {}, people: {}, profiles: {}, owners: {} } },
+  });
+  const srcUnread = { address: "ws/b", name: "Birch", online: true, value: undefined };
+
+  const reqs = [
+    { op: "usage.view", args: { sources: [srcA([rApi, rSub])], days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.view", args: { sources: [srcA([rSub, rApi])], days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcA([rApi, rSub])], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcA([rSub, rApi])], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcA([rApi]), srcUnread], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+    { op: "usage.csv", args: { sources: [srcUnread], scope: "ws1", days: 7, now: NOW, offset: 480, me: {}, members: [], accounts, pick: {}, lang: "zh" } },
+  ];
+  const [v1, v2, c1, c2, cPartialUnread, cOnlyUnread] = runCli(reqs);
+
+  const tsV1 = usageView([srcA([rApi, rSub])], 7, NOW, 480, {}, [], {}, accounts);
+  const tsV2 = usageView([srcA([rSub, rApi])], 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(tsV1.lists[2].items[0].billing, undefined, "mixed account omits billing in UsageView");
+  assert.equal(tsV2.lists[2].items[0].billing, undefined, "reversed mixed account omits billing in UsageView");
+  assert.equal(v1.ok.lists[2].items[0].billing, undefined, "Pion mixed account omits billing in UsageView");
+  assert.equal(v2.ok.lists[2].items[0].billing, undefined, "Pion reversed mixed account omits billing in UsageView");
+
+  const tsC1 = usageCsv([srcA([rApi, rSub])], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  const tsC2 = usageCsv([srcA([rSub, rApi])], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(tsC1.csv, tsC2.csv, "TS CSV identical across row orders");
+  assert.equal(c1.ok.csv, tsC1.csv, "Pion CSV matches TS (order 1)");
+  assert.equal(c2.ok.csv, tsC2.csv, "Pion CSV matches TS (order 2)");
+  assert.ok(tsC1.csv.includes("profiles,acc-mix,Mixed Account,mixed,"), "mixed account emits billing=mixed in CSV");
+
+  const tsPartial = usageCsv([srcA([rApi]), srcUnread], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.equal(cPartialUnread.ok.csv, tsPartial.csv, "partial unread station CSV matches byte-for-byte");
+  assert.ok(tsPartial.csv.includes("note,note_1,"), "partial unread station emits reading note");
+
+  assert.ok(cOnlyUnread.err && cOnlyUnread.err.length > 0, `Pion must fail on unread-only station: ${JSON.stringify(cOnlyUnread)}`);
+  assert.throws(() => usageCsv([srcUnread], "ws1", 7, NOW, 480, {}, []), CoreError);
 });

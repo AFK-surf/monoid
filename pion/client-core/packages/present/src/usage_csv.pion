@@ -378,6 +378,24 @@ struct CsvSortEntry {
   title : String
 }
 
+fn ucsv_bucket_billing(b : CsvBucket) -> String {
+  let has_api = b.api_calls > 0.0 || b.api_cost > 0.0
+  let has_sub = b.sub_calls > 0.0 || b.sub_cost > 0.0
+  let has_other = b.other_calls > 0.0 || b.other_cost > 0.0
+  let kinds = (if has_api { 1 } else { 0 }) + (if has_sub { 1 } else { 0 }) + (if has_other { 1 } else { 0 })
+  if kinds > 1 {
+    "mixed"
+  } else if has_api {
+    "api"
+  } else if has_sub {
+    "subscription"
+  } else if has_other {
+    "other"
+  } else {
+    ""
+  }
+}
+
 fn ucsv_format_row(section : String, key : String, name : String, billing : String, b : CsvBucket) -> String {
   let tokens = b.input + b.cache_read + b.cache_write + b.output
   [
@@ -635,6 +653,7 @@ pub fn usage_csv_result(
   let unknown_person = i18n::tr(lang, "core-views.usage.unknown_person")
 
   let mut readable_count = 0
+  let mut unread_count = 0
   let mut first_err : Option[String] = None
   let mut reading = false
   let mut details_preparing = false
@@ -668,7 +687,10 @@ pub fn usage_csv_result(
         notes.push(note)
         continue
       }
-      UsageRead::Unread => continue
+      UsageRead::Unread => {
+        unread_count += 1
+        continue
+      }
     }
     if cj_true(v_doc, "detailsPreparing") {
       details_preparing = true
@@ -917,6 +939,9 @@ pub fn usage_csv_result(
       Some(err_msg) => return Err(err_msg)
       None => ()
     }
+    if unread_count > 0 {
+      return Err(i18n::tr(lang, "core-views.usage.note.reading"))
+    }
   }
 
   let lines : Array[String] = [UCSV_HEADER]
@@ -939,7 +964,7 @@ pub fn usage_csv_result(
     }
   }
   for it in ucsv_sort_items(profiles_map, profiles_order) {
-    lines.push(ucsv_format_row("profiles", it.key, it.title, it.billing, it.bucket))
+    lines.push(ucsv_format_row("profiles", it.key, it.title, ucsv_bucket_billing(it.bucket), it.bucket))
   }
   for it in ucsv_sort_items(people_map, people_order) {
     lines.push(ucsv_format_row("people", it.key, it.title, "", it.bucket))
@@ -952,7 +977,7 @@ pub fn usage_csv_result(
   }
 
   let final_notes : Array[String] = []
-  if reading || details_preparing {
+  if reading || details_preparing || unread_count > 0 {
     final_notes.push(i18n::tr(lang, "core-views.usage.note.reading"))
   }
   for ns in notes {

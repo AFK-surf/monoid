@@ -28,6 +28,7 @@ import { StationAddr } from "../station/addr.ts";
 import type { FindAt, FindHit } from "../chat-find.ts";
 import { readConnects, readPeople, type RelayConnect, type RelayPerson } from "../relay-pick.ts";
 import { fromBase64, get, isObject } from "../util.ts";
+import { parseUsageCsvParams } from "../views/usage-csv.ts";
 import { ofAddress } from "../workspace.ts";
 import { orEmpty, read } from "./params.ts";
 
@@ -1464,36 +1465,8 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     case "cache.usage":
       return { kind: "cacheUsage" };
     case "usage.csv": {
-      const p = read(params, [
-        ["scope", S, "req"],
-        ["days", "u64", "opt"],
-        ["day", S, "opt"],
-        ["only", "value", "opt"],
-        ["autoToOwner", "bool", "default"],
-      ]);
-      const scope = (p.scope as string).trim();
-      if (scope === "") throw CoreError.invalid("missing field `scope`");
-      const rawDays = p.days as number | null | undefined;
-      if (rawDays !== undefined && rawDays !== null && rawDays < 1) throw CoreError.invalid("invalid value: `days` must be >= 1");
-      const rawDay = p.day as string | null | undefined;
-      const day = rawDay === null || rawDay === undefined || rawDay === "" ? undefined : rawDay;
-      const rawOnly = p.only;
-      if (rawOnly !== undefined && rawOnly !== null) {
-        if (!isObject(rawOnly)) throw CoreError.invalid("invalid type: expected object for `only`");
-        const ol = get(rawOnly, "list");
-        const ok = get(rawOnly, "key");
-        if ((ol !== "people" && ol !== "profiles" && ol !== "models") || typeof ok !== "string") {
-          throw CoreError.invalid("invalid value for `only`");
-        }
-      }
-      return {
-        kind: "usageCsv",
-        scope,
-        days: rawDays ?? 7,
-        day,
-        only: rawOnly === null ? undefined : rawOnly,
-        autoToOwner: p.autoToOwner as boolean,
-      };
+      const p = parseUsageCsvParams(params);
+      return { kind: "usageCsv", ...p };
     }
     case "code.ink": {
       const p = read(params, [

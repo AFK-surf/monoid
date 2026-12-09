@@ -42,7 +42,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["summary", opt("UsageSummary"), { doc: "Everything since counting began, as Codex's usage summary (views/usage-summary.ts); absent where no station\nhas told its history (stations from before)." }],
     ["detailsPreparing", "bool", { default: true, doc: "A station is preparing its recent usage; the totals are still being read." }],
     ["hasAutoOwner", opt("bool"), { skipNone: true, doc: "At least one automated (`system:auto`) row in the period has a known session owner, so the page can offer the auto-to-owner toggle." }],
-    ["costSplit", opt("UsageCostSplit"), { skipNone: true, doc: "Breakdown of total cost into real pay-as-you-go API spend, subscription estimates, and optional other/unknown; absent when empty." }],
+    ["costSplit", opt("UsageCostSplit"), { skipNone: true, doc: "Breakdown of total estimated usage cost into pay-as-you-go API list-price estimates, subscription list-price estimates, and optional other/unknown (not actual provider invoices); absent when empty." }],
   ], { doc: "What the agents of a workspace spent over its last `days` (the `usage` view, client/core-ts/src/views/usage.ts): a few\ntotals (`tiles`), each day's cost split by the people who spent most (`series`, the rest as 其他), and lists of who,\nwhich chats, which accounts and which models spent the most, at the providers' API prices (`basis` says what that\nmeans). `notes`: what is missing or still being read, in lines; `loading` while a station has not answered. The days\nasked and the one picked (`days`, `day`), each subscription's allowance and spending (`accounts`: allowances are the\nprofiles' page's), the most a day cost and the scale's lines (`max`, `ticks`) are the core's (views/usage.ts).", keepNone: true }),
   UsageCostBucket: struct([
     ["cost", "f64"],
@@ -53,7 +53,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["api", "UsageCostBucket"],
     ["subscription", "UsageCostBucket"],
     ["other", opt("UsageCostBucket"), { skipNone: true, doc: "Deleted/unknown, local-served, or service-account usage; absent when 0 calls and $0." }],
-  ], { doc: "Breakdown of total usage cost into actual pay-as-you-go API spend, subscription list-price estimates, and optional other/unknown.", keepNone: true }),
+  ], { doc: "Breakdown of total estimated usage cost into pay-as-you-go API list-price estimates, subscription list-price estimates, and optional other/unknown (not actual provider invoices).", keepNone: true }),
   UsagePricesView: struct([
     ["wait", "ListNote", { doc: "What it still waits on, as every list's first read is drawn (looks.ts waitNote)." }],
     ["prices", opt(vec("UsagePriceTable")), { doc: "Each station's own calculation table." }],

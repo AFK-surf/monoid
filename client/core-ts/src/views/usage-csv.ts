@@ -2,7 +2,7 @@
 // 1:1 with `pion/client-core/packages/present/src/usage_csv.pion`.
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import * as present from "../present.ts";
+import { person as presentPerson } from "../present-person.ts";
 import * as model from "../shapes/model.ts";
 import { arr as arrU, get as getU, isObject } from "../util.ts";
 import {
@@ -184,6 +184,77 @@ function sortItems(items: CsvRowItem[]): CsvRowItem[] {
 const CSV_HEADER =
   "section,key,name,billing,calls,unpriced_calls,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,total_tokens,total_est_usd,payg_api_est_usd,subscription_est_usd,other_est_usd";
 
+const MAX_USAGE_CSV_DAYS = 2147483647;
+
+export type UsageCsvParams = {
+  scope: string;
+  days: number;
+  day: string | undefined;
+  only: { list: string; key: string } | undefined;
+  autoToOwner: boolean;
+};
+
+/// Zero-dependency parameter parser for the `usage.csv` local read-only RPC,
+/// 1:1 with `pion/client-core/packages/sync/src/cc_topics_usage.pion` `call_usage_csv`.
+export function parseUsageCsvParams(params: unknown): UsageCsvParams {
+  if (!isObject(params)) throw CoreError.invalid("invalid params");
+  const rawScope = get(params, "scope");
+  if (rawScope === undefined) throw CoreError.invalid("missing field `scope`");
+  if (typeof rawScope !== "string") throw CoreError.invalid("invalid type for `scope`, expected a string");
+  const scope = rawScope.trim();
+  if (scope === "") throw CoreError.invalid("missing field `scope`");
+
+  const rawDays = get(params, "days");
+  let days = 7;
+  if (rawDays !== undefined && rawDays !== null) {
+    if (typeof rawDays !== "number") throw CoreError.invalid("invalid type for `days`, expected u64");
+    if (!Number.isFinite(rawDays) || Math.floor(rawDays) !== rawDays || rawDays < 1 || rawDays > MAX_USAGE_CSV_DAYS) {
+      throw CoreError.invalid("invalid value: `days` must be a positive integer");
+    }
+    days = rawDays;
+  }
+
+  const rawDay = get(params, "day");
+  let day: string | undefined;
+  if (rawDay !== undefined && rawDay !== null) {
+    if (typeof rawDay !== "string") throw CoreError.invalid("invalid type for `day`, expected a string");
+    if (rawDay !== "") day = rawDay;
+  }
+
+  const rawOnly = get(params, "only");
+  let only: { list: string; key: string } | undefined;
+  if (rawOnly !== undefined && rawOnly !== null) {
+    if (!isObject(rawOnly)) throw CoreError.invalid("invalid type: expected object for `only`");
+    const ol = get(rawOnly, "list");
+    const ok = get(rawOnly, "key");
+    if ((ol !== "people" && ol !== "profiles" && ol !== "models") || typeof ok !== "string") {
+      throw CoreError.invalid("invalid value for `only`");
+    }
+    only = { list: ol, key: ok };
+  }
+
+  const rawAuto = get(params, "autoToOwner");
+  let autoToOwner = false;
+  if (rawAuto !== undefined) {
+    if (typeof rawAuto !== "boolean") throw CoreError.invalid("invalid type for `autoToOwner`, expected a boolean");
+    autoToOwner = rawAuto;
+  }
+
+  return { scope, days, day, only, autoToOwner };
+}
+
+function bucketBilling(b: CsvBucket): string {
+  const hasApi = b.apiCalls > 0 || b.apiCost > 0;
+  const hasSub = b.subCalls > 0 || b.subCost > 0;
+  const hasOther = b.otherCalls > 0 || b.otherCost > 0;
+  const kinds = (hasApi ? 1 : 0) + (hasSub ? 1 : 0) + (hasOther ? 1 : 0);
+  if (kinds > 1) return "mixed";
+  if (hasApi) return "api";
+  if (hasSub) return "subscription";
+  if (hasOther) return "other";
+  return "";
+}
+
 /// Generate a complete, untruncated UTF-8 BOM CSV export matching the current usage filter.
 export function usageCsv(
   sources: Source[],
@@ -259,6 +330,7 @@ export function usageCsv(
   const unknownPersonName = t("core-views.usage.unknown_person");
 
   let readableCount = 0;
+  let unreadCount = 0;
   let firstErr: string | null = null;
   let reading = false;
   let detailsPreparing = false;
@@ -271,7 +343,10 @@ export function usageCsv(
       notes.push(t(held ? "core-views.usage.note.offline_held" : "core-views.usage.note.offline", { name: s.name }));
       if (!held) continue;
     }
-    if (s.value === undefined) continue;
+    if (s.value === undefined) {
+      unreadCount++;
+      continue;
+    }
     if ("err" in s.value) {
       const e = s.value.err;
       const note = e.status === 404 ? t("core-views.usage.note.outdated", { name: s.name }) : t("core-views.named_error", { name: s.name, error: e.message });
@@ -296,7 +371,7 @@ export function usageCsv(
       let hit = resolvedPeople.get(reference);
       if (hit !== undefined) return hit;
       const knownPerson = personOf(stationPeople, reference);
-      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
+      const person = presentPerson(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
       const personKey = (
         typeof person.email === "string" && person.email !== ""
           ? person.email
@@ -427,6 +502,9 @@ export function usageCsv(
   if (readableCount === 0 && firstErr !== null) {
     throw new CoreError("unavailable", firstErr);
   }
+  if (readableCount === 0 && unreadCount > 0) {
+    throw new CoreError("unavailable", t("core-views.usage.note.reading"));
+  }
 
   const lines: string[] = [CSV_HEADER];
   const dayShown = dayOnly !== null ? (dayOnly === today ? t("core-views.usage.today") : dayLabel(dayOnly)) : null;
@@ -440,7 +518,7 @@ export function usageCsv(
     lines.push(formatRow("daily", d, dayLabel(d), "", b));
   }
   for (const item of sortItems([...profiles.values()])) {
-    lines.push(formatRow("profiles", item.key, item.title, item.billing, item.bucket));
+    lines.push(formatRow("profiles", item.key, item.title, bucketBilling(item.bucket), item.bucket));
   }
   for (const item of sortItems([...people.values()])) {
     lines.push(formatRow("people", item.key, item.title, "", item.bucket));
@@ -453,7 +531,7 @@ export function usageCsv(
   }
 
   const finalNotes: string[] = [];
-  if (reading || detailsPreparing) finalNotes.push(t("core-views.usage.note.reading"));
+  if (reading || detailsPreparing || unreadCount > 0) finalNotes.push(t("core-views.usage.note.reading"));
   for (const n of notes) finalNotes.push(n);
   if (since !== null && localDay(since, offset) > first) {
     const [month, day] = dayLabel(localDay(since, offset)).split("/");

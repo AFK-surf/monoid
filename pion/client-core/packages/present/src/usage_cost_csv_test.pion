@@ -211,4 +211,30 @@ test "usage billing kimi-code/opencode-go keys, row.billing override, 6 copy com
   }
   let sorted = ucsv_sort_items(big_map, big_order)
   uct_must(sorted.length() == 10000 && sorted[0].key == "k-10000" && sorted[9999].key == "k-1", "10k reverse sort order")
+
+  // P2-3: Online unread station: only-unread fails; partial unread emits reading note
+  let unread_src = UsageSource::{ address: "ws/u", name: "Birch", online: true, value: UsageRead::Unread }
+  match usage_csv_result([unread_src], "ws1", 7, now, 480, empty_me, []) {
+    Err(msg) => uct_must(msg.length() > 0, "unread-only returns reading error")
+    Ok(_) => uct_must(false, "expected Err on unread-only station")
+  }
+  let ok_src = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([uct_row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0)])) }
+  match usage_csv_result([ok_src, unread_src], "ws1", 7, now, 480, empty_me, [], accounts=accs) {
+    Ok(doc) => uct_must(cj_string(doc, "csv").unwrap_or("").contains("note,note_1,"), "partial unread emits reading note")
+    Err(e) => uct_must(false, "partial unread should succeed with note: " + e)
+  }
+
+  // P2-4: Mixed billing within one account is order-independent (omits UI billing, CSV emits "mixed")
+  let r_api = cj_with(uct_row("2026-10-02", "lin@example.com", 1, "a1", "claude-opus-5-5", 1, 5.0), "billing", base_codec::json_str("api"))
+  let r_sub = cj_with(uct_row("2026-10-02", "lin@example.com", 2, "a1", "claude-opus-5-5", 1, 8.0), "billing", base_codec::json_str("subscription"))
+  let mv1 = mk_view([r_api, r_sub])
+  let mv2 = mk_view([r_sub, r_api])
+  let mp1 = cj_arr(cj_arr(mv1, "lists")[2], "items")[0]
+  let mp2 = cj_arr(cj_arr(mv2, "lists")[2], "items")[0]
+  uct_must(base_codec::json_get(mp1, "billing").is_none() && base_codec::json_get(mp2, "billing").is_none(), "mixed account omits UI billing regardless of order")
+  let s_m1 = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([r_api, r_sub])) }
+  let s_m2 = UsageSource::{ address: "ws/st", name: "studio", online: true, value: UsageRead::Said(uct_station([r_sub, r_api])) }
+  let mc1 = cj_string(usage_csv([s_m1], "ws1", 7, now, 480, empty_me, [], accounts=accs), "csv").unwrap_or("")
+  let mc2 = cj_string(usage_csv([s_m2], "ws1", 7, now, 480, empty_me, [], accounts=accs), "csv").unwrap_or("")
+  uct_must(mc1 == mc2 && mc1.contains("profiles,a1,Anthropic Key,mixed,"), "mixed account emits billing=mixed order-independently")
 }

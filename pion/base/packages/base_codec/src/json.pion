@@ -190,11 +190,7 @@ fn write_json(sb : StringBuilder, j : Json) -> Unit {
 }
 
 pub fn json_stringify(j : Json) -> String {
-  let sb = match j {
-    Json::Obj(fs) if fs.length() > 4 => StringBuilder::with_capacity(256)
-    Json::Arr(xs) if xs.length() > 4 => StringBuilder::with_capacity(256)
-    _ => StringBuilder::new()
-  }
+  let sb = StringBuilder::new()
   write_json(sb, j)
   sb.to_string()
 }
@@ -494,11 +490,11 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
 fn JsonParser::parse_array(self : JsonParser) -> JsonParseResult {
   self.pos += 1
   self.skip_ws()
+  let items : Array[Json] = []
   if self.peek() == 93 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Arr([]))
+    return JsonParseResult::Ok(Json::Arr(items))
   }
-  let items : Array[Json] = Array::with_capacity(4)
   while true {
     match self.parse_value() {
       JsonParseResult::Err(e) => return JsonParseResult::Err(e)
@@ -521,11 +517,11 @@ fn JsonParser::parse_array(self : JsonParser) -> JsonParseResult {
 fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
   self.pos += 1
   self.skip_ws()
+  let fields : Array[(String, Json)] = []
   if self.peek() == 125 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Obj([]))
+    return JsonParseResult::Ok(Json::Obj(fields))
   }
-  let fields : Array[(String, Json)] = Array::with_capacity(4)
   // (a key's place: looked for along the fields while few, by a lazily allocated map past OBJ_SCAN_MOST)
   let mut seen : Option[Map[String, Int]] = None
   while true {
@@ -557,11 +553,6 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
   JsonParseResult::Err("expected ',' or '}'")
 }
 
-let JSON_NULL_V : Json = Json::Null
-let JSON_TRUE_V : Json = Json::Bool(true)
-let JSON_FALSE_V : Json = Json::Bool(false)
-let JSON_EMPTY_STR_V : Json = Json::Str("")
-
 fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
   self.skip_ws()
   let c = self.peek()
@@ -571,27 +562,27 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
   if c == 110 {
     if self.word_at("null") {
       self.pos += 4
-      return JsonParseResult::Ok(JSON_NULL_V)
+      return JsonParseResult::Ok(Json::Null)
     }
     return JsonParseResult::Err("expected null")
   }
   if c == 116 {
     if self.word_at("true") {
       self.pos += 4
-      return JsonParseResult::Ok(JSON_TRUE_V)
+      return JsonParseResult::Ok(Json::Bool(true))
     }
     return JsonParseResult::Err("expected true")
   }
   if c == 102 {
     if self.word_at("false") {
       self.pos += 5
-      return JsonParseResult::Ok(JSON_FALSE_V)
+      return JsonParseResult::Ok(Json::Bool(false))
     }
     return JsonParseResult::Err("expected false")
   }
   if c == 34 {
     match self.parse_string() {
-      Some(str_v) => return JsonParseResult::Ok(if str_v.length() == 0 { JSON_EMPTY_STR_V } else { Json::Str(str_v) })
+      Some(str_v) => return JsonParseResult::Ok(Json::Str(str_v))
       None => return JsonParseResult::Err("invalid string")
     }
   }

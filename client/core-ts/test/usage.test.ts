@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conform } from "../src/conform.ts";
+import { parseCall } from "../src/core/calls.ts";
 import { CoreError } from "../src/error.ts";
 import { holdLanguage, tr } from "../src/i18n.ts";
 import { count, countIn, localDay, money, priceTables, profileBilling, scale, usageView, type Source } from "../src/views/usage.ts";
@@ -825,4 +826,32 @@ test("usage_csv_exports_untruncated_rows_with_bom_rfc4180_and_formula_defense", 
   // Summary row matches exact total (sum 1..25 = 325: even 2+4+..+24 = 156 API, odd 1+3+..+25 = 169 subscription)
   const summaryLine = lines.find((l) => l.startsWith("summary,"))!;
   assert.ok(summaryLine.endsWith(",325.000000,156.000000,169.000000,0.000000"));
+
+  // P2-3: Online unread station: only-unread throws CoreError; partial unread emits reading note
+  const unreadSrc: Source = { address: "ws/u", name: "Birch", online: true, value: undefined };
+  assert.throws(() => usageCsv([unreadSrc], "ws1", 7, NOW, 480, {}, []), CoreError);
+  const partialUnread = usageCsv([src, unreadSrc], "ws1", 7, NOW, 480, {}, [], {}, accounts);
+  assert.ok(partialUnread.csv.includes("note,note_1,"), "partial unread emits reading note");
+
+  // P2-4: Mixed billing within one account is row-order independent
+  const mixAcc = [{ key: "acc-mix", title: "Mixed", group: "key", profile: { access: { kind: "anthropic-api", key: "sk-m" } }, members: [{ station: "ws/st", profileId: "m1" }] }];
+  const rApi = { ...row("2026-10-02", "lin@example.com", 1, "m1", "claude-opus-5-5", 1, 5), billing: "api" };
+  const rSub = { ...row("2026-10-02", "lin@example.com", 2, "m1", "claude-opus-5-5", 1, 8), billing: "subscription" };
+  const sMix1: Source = { address: "ws/st", name: "studio", online: true, value: ok(station([rApi, rSub])) };
+  const sMix2: Source = { address: "ws/st", name: "studio", online: true, value: ok(station([rSub, rApi])) };
+  const vMix1 = usageView([sMix1], 7, NOW, 480, {}, [], {}, mixAcc);
+  const vMix2 = usageView([sMix2], 7, NOW, 480, {}, [], {}, mixAcc);
+  assert.equal(vMix1.lists[2].items[0].billing, undefined);
+  assert.equal(vMix2.lists[2].items[0].billing, undefined);
+  const cMix1 = usageCsv([sMix1], "ws1", 7, NOW, 480, {}, [], {}, mixAcc);
+  const cMix2 = usageCsv([sMix2], "ws1", 7, NOW, 480, {}, [], {}, mixAcc);
+  assert.equal(cMix1.csv, cMix2.csv);
+  assert.ok(cMix1.csv.includes("profiles,acc-mix,Mixed,mixed,"));
+
+  // P2-5/P2-6: parseCall("usage.csv", ...) delegates to parseUsageCsvParams and validates bounds/nulls
+  const parsed = parseCall("usage.csv", { scope: " ws1 ", days: 30, day: "2026-10-02", only: { list: "profiles", key: "acc-1" }, autoToOwner: true });
+  assert.deepEqual(parsed, { kind: "usageCsv", scope: "ws1", days: 30, day: "2026-10-02", only: { list: "profiles", key: "acc-1" }, autoToOwner: true });
+  assert.throws(() => parseCall("usage.csv", { scope: "ws1", autoToOwner: null }), (e: unknown) => e instanceof CoreError && e.code === "invalid_params");
+  assert.throws(() => parseCall("usage.csv", { scope: "ws1", days: 9007199254740992 }), (e: unknown) => e instanceof CoreError && e.code === "invalid_params");
+  assert.throws(() => parseCall("usage.csv", { scope: "ws1", days: 2147483648 }), (e: unknown) => e instanceof CoreError && e.code === "invalid_params");
 });

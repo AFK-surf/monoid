@@ -6,7 +6,7 @@ import type { CoreError } from "../error.ts";
 import { current, t, tr, type Lang } from "../i18n.ts";
 import * as format from "../format.ts";
 import { waitNote } from "../looks.ts";
-import * as present from "../present.ts";
+import { person as presentPerson } from "../present-person.ts";
 import * as model from "../shapes/model.ts";
 import { find as provider } from "../shapes/providers.ts";
 import type { Value } from "../store.ts";
@@ -485,6 +485,8 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const unknownPersonName = t("core-views.usage.unknown_person");
   // the stations each account spent on, by their names, in the order met
   const accountPlaces = new Map<string, string[]>();
+  // per-profile billing bitmask (1=api, 2=subscription, 4=other) so mixed accounts never depend on row order
+  const profileBillingMask = new Map<string, number>();
   // the chats no station names any more, counted in DELETED_CHATS
   const deletedChats = new Set<string>();
   for (const s of sources) {
@@ -527,7 +529,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       let hit = resolvedPeople.get(reference);
       if (hit !== undefined) return hit;
       const knownPerson = personOf(stationPeople, reference);
-      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
+      const person = presentPerson(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: unknownPersonName, email: null }, me, members);
       const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
       const name = typeof person.shown?.display === "string" ? person.shown.display : "";
       hit = { knownPerson, person, personKey, name };
@@ -658,9 +660,11 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
           : typeof pname === "string" && pname !== "" ? pname
           : profile === "" ? t("core-views.usage.unknown_account") : t("core-views.usage.deleted_account", { profile });
         const plan = get(get(account, "profile"), "planText");
-        profileItem = { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: { billing }, sum: new Sum() };
+        profileItem = { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: {}, sum: new Sum() };
         profiles.set(profileKey, profileItem);
       }
+      const bBit = billing === "api" ? 1 : billing === "subscription" ? 2 : 4;
+      profileBillingMask.set(profileKey, (profileBillingMask.get(profileKey) ?? 0) | bBit);
       profileItem.sum.addValues(rowCost, rowCalls, rowInput, rowCacheRead, rowCacheWrite, rowOutput);
       if (!stationProfilePlacesSeen.has(profileKey)) {
         stationProfilePlacesSeen.add(profileKey);
@@ -722,6 +726,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const placesOf = accountPlaces.get(key) ?? [];
     const place = placesOf.length > 1 ? placesOf.join(t("core-views.list_separator")) : item.sub;
     item.sub = [item.plan, place].filter(Boolean).join(" · ") || null;
+    const mask = profileBillingMask.get(key) ?? 0;
+    if (mask === 1) item.extra.billing = "api";
+    else if (mask === 2) item.extra.billing = "subscription";
+    else if (mask === 4) item.extra.billing = "other";
   }
   const lists_: Record<string, Map<string, Item>> = { people, chats, profiles, models };
   const splitAsked = typeof pick.split === "string" && SPLITS.includes(pick.split) ? pick.split : null;
