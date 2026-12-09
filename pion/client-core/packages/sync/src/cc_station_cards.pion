@@ -661,6 +661,11 @@ fn ClientCore::evaluate_hub_net_topic(self : ClientCore, id : Int64, topic : pro
     return Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
   }
   if self.hub_connects.hub_values.get(ws).is_none() {
+    // (none sampled yet while every page is hidden: its first figures wait for one shown, as `hub-shown.ts`'s sampler
+    // waits on `untilShown`; none where no Hub may carry the workspace)
+    if !self.attend_shown() && self.hub_workspace_allowed(ws) {
+      return Some(protocol::CoreEvent::Waiting(id))
+    }
     self.hub_sample(ws)
   }
   Some(protocol::CoreEvent::Value(id, self.hub_connects.hub_values.get(ws).unwrap_or(base_codec::Json::Null), None))

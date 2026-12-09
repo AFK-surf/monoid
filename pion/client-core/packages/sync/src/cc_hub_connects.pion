@@ -42,6 +42,12 @@ pub fn ClientCore::set_hub_connector_pool(self : ClientCore, pool : Option[HubCl
     self.hub_connects.moving.clear()
   }
   self.hub_samplers_again()
+  // (the pool's status read again at once by every Hub row sampling, a row shown before the pool came included)
+  for ws in self.hub_connects.hub_samplers.keys() {
+    if self.hub_connects.hub_paused.get(ws).is_none() {
+      self.hub_sample(ws)
+    }
+  }
 }
 
 fn ClientCore::hub_can_manage(self : ClientCore, ws : String) -> Bool {

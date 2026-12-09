@@ -63,13 +63,19 @@ fn ClientCore::hub_samplers_again(self : ClientCore) -> Unit {
       })
       None => ()
     }
+    // (one already sampling goes on as it was: a page more or less of it takes no sample of its own, `hub-shown.ts`
+    // `start`)
     if held.hub_samplers.get(ws).is_some() {
-      self.hub_sample(ws)
       continue
     }
     held.hub_turn += 1L
     let turn = held.hub_turn
     held.hub_samplers.set(ws, turn)
+    // (begun while every page is hidden: its first sample waits for one shown, `hub_shown_again`)
+    if !self.attend_shown() {
+      held.hub_paused.set(ws, turn)
+      continue
+    }
     self.hub_sample(ws)
     self.hub_sample_later(ws, turn)
   }
