@@ -26,7 +26,7 @@ const OVER: Record<string, number> = {
   ".github/AGENTS.md": 17_356,
   "pion/station/AGENTS.md": 26_741,
   "pion/station-main/AGENTS.md": 18_929,
-  "station/src/agents/AGENTS.md": 19_678,
+  "station/src/agents/AGENTS.md": 19_380,
   "station/src/move/AGENTS.md": 17_133,
   "station/src/replica/AGENTS.md": 20_019,
   "station/src/sessions/AGENTS.md": 18_868,

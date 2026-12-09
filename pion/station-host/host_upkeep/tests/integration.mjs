@@ -93,6 +93,21 @@ test("verified stale bundle and station-owned worktree cleanup", async (t) => {
   assert.equal((await git("rev-parse", "restored")).stdout.trim(), tip);
 });
 
+test("a malformed clone never reaches the repository the data directory lies in", async (t) => {
+  const outer = await sandbox(t);
+  const git = (...args) => exec("git", ["-C", outer, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args]);
+  await git("init", "-q", "-b", "main");
+  await git("commit", "--allow-empty", "-qm", "outer");
+  await git("branch", "outer-side");
+  const data = join(outer, "data");
+  await mkdir(join(data, "repos", "broken", ".git"), { recursive: true });
+  const cleaned = await run(outer, "repos", data);
+  assert.match(cleaned.stderr, /broken/);
+  assert.equal(cleaned.stdout.trim(), "0");
+  assert.deepEqual((await git("for-each-ref", "--format=%(refname:short)", "refs/heads")).stdout.trim().split("\n"), ["main", "outer-side"]);
+  assert.ok(!(await exists(join(data, "repo-bundles"))));
+});
+
 function waitFile(directory, name) {
   const target = join(directory, name);
   let stop = () => {};

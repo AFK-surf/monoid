@@ -359,7 +359,7 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
   let words = host_upkeep::config_lang(w, door.data)
   // (granted at once by what its owner approved for all their chats: no card, one line said in the chat, `#reuse`)
   if asked.reused != "" {
-    post_vault_reused(w, door, box, caller, asked, words)
+    post_vault_reused(door, box, caller, asked, words)
     return Ok(asked.reply)
   }
   let (text, card) = vault_use_card_payload(words, asked)
@@ -373,8 +373,13 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
 
 // The line said in the chat of a use granted at once by its owner's approval for all their chats
 // (`station.notice.vaultReused`, informational: it leaves the chat read).
-fn post_vault_reused(w : World, door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
+fn post_vault_reused(door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
   let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
+  say_vault_reused(db, box, caller, asked, words)
+  db.close()
+}
+
+fn say_vault_reused(db : sql_db::Db, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
   let session = match db.first("SELECT session FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(caller.workspace), base_codec::json_str(asked.request)]) { Ok(Some(r)) => text_column(r, "session"); _ => "" }
   let thread = if session == "" { None } else { match resolve_latest_thread_bounded(db, session) { Ok(t) => t; Err(_) => None } }
   match thread {
@@ -392,7 +397,6 @@ fn post_vault_reused(w : World, door : host_vault::VaultDoor, box : host_runtime
     }
     None => ()
   }
-  db.close()
 }
 
 fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {

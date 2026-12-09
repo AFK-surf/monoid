@@ -2,9 +2,25 @@ import "station_common"
 import "crypto"
 import "base_codec"
 import "host_runtime"
+import "station_sys"
 
+// The directory git looks no higher than for `repo`: its parent, `repo` made absolute and without a trailing separator
+// first (git ignores a relative ceiling, and `a/b/`'s parent read naively is `a/b` itself).
+fn repo_ceiling(repo : String) -> String {
+  let bs = uses_backslash_sep(repo)
+  let abs = if repo.starts_with("/") || is_win_absolute(repo) || repo.starts_with("\\\\") { repo } else {
+    match station_sys::getcwd() { Some(c) => c + (if bs { "\\" } else { "/" }) + repo; None => repo }
+  }
+  let mut end = abs.length()
+  while end > 1 && (abs.code_unit_at(end - 1) == 47 || (bs && abs.code_unit_at(end - 1) == 92)) && !(bs && end == 3 && abs.code_unit_at(1) == 58) { end -= 1 }
+  parent_of(abs.slice(0, end))
+}
+
+// git is never let look for a repository above the clone (`GIT_CEILING_DIRECTORIES` its parent): a clone whose `.git`
+// is broken would otherwise be read as whatever repository holds the data directory, whose branches, worktrees and
+// packs upkeep would then prune.
 fn repo_git_argv(repo : String, args : Array[String]) -> Array[String] {
-  let argv = ["env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","-u","GIT_OBJECT_DIRECTORY","-u","GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_TERMINAL_PROMPT=0","git","--no-lazy-fetch","-c","core.hooksPath=/dev/null","-C",repo]
+  let argv = ["env","-u","GIT_DIR","-u","GIT_WORK_TREE","-u","GIT_COMMON_DIR","-u","GIT_INDEX_FILE","-u","GIT_OBJECT_DIRECTORY","-u","GIT_ALTERNATE_OBJECT_DIRECTORIES","GIT_TERMINAL_PROMPT=0","GIT_CEILING_DIRECTORIES=" + repo_ceiling(repo),"git","--no-lazy-fetch","-c","core.hooksPath=/dev/null","-C",repo]
   for a in args { argv.push(a) }
   argv
 }
