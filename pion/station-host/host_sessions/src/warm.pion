@@ -550,6 +550,21 @@ fn end_foreign_runners(runners : String) -> Array[String] {
   kept
 }
 
+/// Reaps every live `stillfail-runner` recorded under `<data>/run/runners` and `<data>/run/model-runners`
+/// via its runner socket (`signal(KILL, group=true)` + `done` + exit wait). Intended for test harness
+/// teardown before removing `<data>` so detached warm/handover/model runners never survive as CI orphans.
+pub fn reap_left_runners_in_dir(data : String) -> Unit {
+  if station_sys::os_name() == "win32" { return }
+  for runners in [station_drivers::runners_dir(data, "/"), model_runners_dir(data)] {
+    let names = match read_runners_dir_strict(runners) { Ok(v) => v; Err(_) => continue }
+    for name in names {
+      if !name.ends_with(".json") { continue }
+      let id = name.slice(0, name.length() - 5)
+      let _ = end_left_runner_hard(runners, id)
+    }
+  }
+}
+
 let RUNNER_TAKEUP_DIRTY_LIMIT : Int = 64
 let RUNNER_TAKEUP_KEY_LIMIT : Int = 8192
 let RUNNER_TAKEUP_NAMES_SQL : String = "SELECT session FROM sandbox_name_rows INDEXED BY sandbox_name_lookup WHERE name = ?1"
