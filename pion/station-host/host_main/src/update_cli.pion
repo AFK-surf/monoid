@@ -351,7 +351,7 @@ fn build_host_cli_ports(w : World, data : String, default_app : String, process_
     arch: arch,
     sep: "/",
     default_app: default_app,
-    verify_fn: None,
+    verify_fn: Some(host_mesh::verify_cli_signature),
     random_hex: fn(n : Int) -> String {
       match station_sys::random_hex(n) {
         Ok(h) => h
