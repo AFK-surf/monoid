@@ -196,9 +196,10 @@ test "device local tools: exec exit code, cwd, env, 1 MiB truncation, timeout ki
   debug_assert(base_codec::json_get(bg_out_res, "timed_out").is_none(), "bg output did not time out")
 
   let bg_pid_file = home + "/bg.pid"
+  let bg_pid_tmp = bg_pid_file + ".tmp"
   let bg_t0 = clock_monotonic_us() / 1000L
   let bg_timeout_res = dt_assert_ok(
-    tools.handle(cloud, dt_req("exec", base_codec::json_obj([("command", base_codec::json_str("sleep 60 & echo $! > " + bg_pid_file)), ("timeout_ms", base_codec::json_int(200))]))),
+    tools.handle(cloud, dt_req("exec", base_codec::json_obj([("command", base_codec::json_str("sleep 60 & p=$!; printf '%s\\n' \"$p\" > " + bg_pid_tmp + " && mv " + bg_pid_tmp + " " + bg_pid_file)), ("timeout_ms", base_codec::json_int(800))]))),
     "exec bg child timeout after parent exits",
   )
   let bg_elapsed = clock_monotonic_us() / 1000L - bg_t0

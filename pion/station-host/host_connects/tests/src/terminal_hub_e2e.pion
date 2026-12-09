@@ -378,12 +378,15 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
           } else {
             let _ = tcp_write(w, fd_other, stable_req)
             let _ = tcp_set_nonblock(w, fd_other, true)
-            let rx_o = hub_read_until(w, fd_other, "\"types\":true", 20)
-            let term2 = hub_extract_term_id(rx_o)
+            let s_other = HubStream::new(fd_other)
+            let term2 = match s_other.wait_state(w, "\"types\":true", 5000) {
+              Some(st) => hub_extract_term_id(st)
+              None => hub_extract_term_id(s_other.state_buf)
+            }
             let _ = tcp_write(w, fd_other, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' OTHER_ OK\n"))
-            let out_o = hub_read_until(w, fd_other, "OTHER_OK", 20)
-            if term2 == "" || !out_o.contains("OTHER_OK") {
-              err_msg = Some("second terminal stalled by slow viewer on first terminal: " + out_o)
+            let other_ok = s_other.wait_out(w, "OTHER_OK", 5000)
+            if term2 == "" || !other_ok {
+              err_msg = Some("second terminal stalled by slow viewer on first terminal (" + s_other.diag() + ")")
             } else {
               // (7) P1-B: Displaced view input after takeover & post-exit write must not leak or corrupt fd!
               let fd_take = tcp_connect(w, "127.0.0.1", port)

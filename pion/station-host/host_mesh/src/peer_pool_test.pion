@@ -691,3 +691,90 @@ test "P2-6: pooled connection establishment probes RTT and teardown unregisters 
   p.inbox.peer_rtts.active.unlock()
   debug_assert(!still_open, "P2-6: pooled conn teardown must unregister conn from peer_rtts")
 }
+
+test "peer-probe-queue: requests arriving while conn.answers probe is in flight wait pre-write, redial cleanly on dead peer, reuse on live peer, and respect load/cancel/revocation" {
+  // 1) Dead peer restart: arrived inbound conn triggers probe; new request waits in pending_probe
+  //    (zero openBi on suspected-dead conn), probe returns false -> conn evicted and request dials fresh conn!
+  let h = pp_make("probe-queue-dead"); let p = h.plane; let rq = ReplyQueue::new(8)
+  zz_ask(p, rq, 1L, 1000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 1L), "", "{\"id\":901}"), 1000L, PP_SECS)
+  zz_to_read(p, 1L, 911L, 1000L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 1L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":1}}\n".to_bytes()) }, 1005L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 1", "initial pooled request succeeds")
+
+  // Restarted peer opens inbound conn -> starts conn.answers probe on conn 901.
+  zz_inbound(h, 950L)
+  let pc1 = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc1") }
+  debug_assert(pc1.check_call_id != 0L, "arrived inbound conn starts probe")
+  let open_before = pp_count_op(h.front, "openBi")
+  let connect_before = pp_count_op(h.front, "connect")
+
+  // New request arrives during probe: MUST NOT openBi on conn 901; counted in load_for.
+  zz_ask(p, rq, 2L, 1010L)
+  debug_assert(pp_count_op(h.front, "openBi") == open_before, "request queued in pending_probe must not openBi on suspected-dead conn")
+  debug_assert(pc1.pending_probe.length() == 1, "one request queued in pending_probe")
+  let load_during = p.net.load_for(PP_PEER, true)
+  debug_assert(load_during.count == 1 && load_during.same_peer == 1 && load_during.normal_peer == 1, "load_for counts pending_probe")
+
+  // Probe returns false: conn 901 evicted and request 2 immediately redials fresh conn 902 and succeeds!
+  let _ = p.dispatch_endpoint_done(zz_done(pc1.check_call_id, "", "false"), 1100L, PP_SECS)
+  debug_assert(pp_count_op(h.front, "connect") == connect_before + 1, "dead probe redials fresh conn for pending_probe")
+  debug_assert(rq.try_recv() is Err(_), "request 2 must not fail with PEER_GONE_ERR")
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 2L), "", "{\"id\":902}"), 1110L, PP_SECS)
+  zz_to_read(p, 2L, 912L, 1110L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 2L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":2}}\n".to_bytes()) }, 1120L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 2", "request 2 succeeds transparently on fresh conn 902")
+
+  // 2) Live peer: arrived inbound conn probes conn 902, request 3 queues in pending_probe, probe returns true -> reuses conn 902 with zero extra connect!
+  zz_inbound(h, 951L)
+  let pc2 = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc2") }
+  debug_assert(pc2.conn == 902L && pc2.check_call_id != 0L, "pc2 probing")
+  let connect_live_before = pp_count_op(h.front, "connect")
+  let open_live_before = pp_count_op(h.front, "openBi")
+  zz_ask(p, rq, 3L, 2000L)
+  debug_assert(pc2.pending_probe.length() == 1, "request 3 queued during live probe")
+  let _ = p.dispatch_endpoint_done(zz_done(pc2.check_call_id, "", "true"), 2005L, PP_SECS)
+  debug_assert(pp_count_op(h.front, "connect") == connect_live_before, "live probe reuses conn 902 without extra dial")
+  debug_assert(pp_count_op(h.front, "openBi") == open_live_before + 1, "live probe opens stream on conn 902")
+  zz_to_read(p, 3L, 913L, 2005L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 3L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":3}}\n".to_bytes()) }, 2010L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 3", "request 3 succeeds on reused conn 902")
+
+  // 3) conn.closed(stopping) while pending_probe is non-empty -> clears mux_capable and redials non-pooled!
+  zz_inbound(h, 952L)
+  let pc3 = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc3") }
+  zz_ask(p, rq, 4L, 3000L)
+  let connect_stop_before = pp_count_op(h.front, "connect")
+  let _ = p.dispatch_endpoint_done(zz_done(pc3.closed_call_id, "", "{\"kind\":\"application\",\"reason\":\"station stopping\"}"), 3010L, PP_SECS)
+  debug_assert(!p.net.pool.can_mux(PP_PEER), "stopping clears mux_capable")
+  debug_assert(pp_count_op(h.front, "connect") == connect_stop_before + 1, "conn.closed(stopping) redials pending_probe request")
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 4L), "", "{\"id\":903}"), 3020L, PP_SECS)
+  zz_to_read(p, 4L, 914L, 3020L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 4L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":4}}\n".to_bytes()) }, 3030L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 4", "request 4 succeeds after stopping redial")
+
+  // 4) Deadline expiry & revocation fail pending_probe cleanly without redialing.
+  p.net.pool.set_mux_capable(PP_PEER, true)
+  zz_ask(p, rq, 5L, 4000L)
+  let _ = p.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p, 5L), "", "{\"id\":904}"), 4000L, PP_SECS)
+  zz_to_read(p, 5L, 915L, 4000L)
+  let _ = p.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p, 5L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":5}}\n".to_bytes()) }, 4005L, PP_SECS)
+  debug_assert(zz_replied(rq) == "ok 5", "setup conn 904")
+  zz_inbound(h, 953L)
+  let pc4 = match p.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc4") }
+  zz_ask(p, rq, 6L, 4010L)
+  p.pool_tick(4010L + CONNECT_MS + 1L)
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 6L && r.unreached && !r.stopped, "expired pending_probe fails with unreached, stopped=false")
+    _ => panic("expected expired pending_probe reply")
+  }
+  // Idle-close protected while pending_probe non-empty, and revocation fails without redial.
+  zz_ask(p, rq, 7L, 4010L + CONNECT_MS + 2L)
+  let connect_rev_before = pp_count_op(h.front, "connect")
+  p.pool_check_revocations(fn(_) { true }, fn(_) { false })
+  debug_assert(pp_count_op(h.front, "connect") == connect_rev_before, "revocation must not redial pending_probe")
+  match rq.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 7L && !r.unreached && r.result is Err("peer membership changed"), "revoked pending_probe returns membership error")
+    _ => panic("expected revoked pending_probe reply")
+  }
+}

@@ -310,6 +310,23 @@ fn PeerTransport::load_for(self : PeerTransport, peer : String, outbound : Bool)
         None => ()
       }
     }
+    for k in self.pool.conns.keys() {
+      match self.pool.conns.get(k) {
+        Some(pc) => {
+          for q in pc.pending_probe {
+            count += 1
+            if q.priority == Some(false) { normal += 1 }
+            if q.peer == peer {
+              same_peer += 1
+              if q.priority == Some(false) {
+                if q.background { background_peer += 1 } else { normal_peer += 1 }
+              }
+            }
+          }
+        }
+        None => ()
+      }
+    }
   } else {
     for token in self.waiting.keys() {
       let q = self.waiting[token]
