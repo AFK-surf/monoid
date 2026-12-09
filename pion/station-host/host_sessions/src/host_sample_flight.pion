@@ -340,8 +340,11 @@ fn host_json_of(r : HostRead) -> base_codec::Json {
   }
   let whole = fn(name : String) -> Int64 { match base_codec::json_get(r.stats, name) { Some(Num(d, _)) if d >= 0.0 => d.to_int64(); _ => 0L } }
   let mem_total_raw = whole("totalmem")
-  let mem_free = whole("freemem")
-  let mem_used = if mem_total_raw >= mem_free { mem_total_raw - mem_free } else { 0L }
+  // (no free memory read, as macOS's `host_statistics64` failing: none said used, as unix.ts `macMemoryOf` says it)
+  let mem_used = match base_codec::json_get(r.stats, "freemem") {
+    Some(Num(free, _)) if free >= 0.0 && free.to_int64() <= mem_total_raw => mem_total_raw - free.to_int64()
+    _ => 0L
+  }
   let mem_total = if r.mem_total >= mem_used { r.mem_total } else { mem_used }
   let uptime = whole("uptime")
   let (disk_free, disk_total) = r.disk

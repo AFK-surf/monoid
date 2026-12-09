@@ -270,6 +270,9 @@ fn select_profile_with_config(
   // candidate, `pool.ts` `pickProfile`'s last tier, "still one that runs its model, so the failure shows in the
   // session": a new chat is made as Node makes it, its first turn saying why it cannot run)
   failed_too~ : Bool = false,
+  // (with `strict`: whether a check's live list of models narrows what an account runs, as a turn's failover reads it;
+  // a new chat goes by the models an account is set to run alone, as `pool.ts` `serves` reads them)
+  strict_checks~ : Bool = true,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
   match w_opt {
@@ -325,7 +328,7 @@ fn select_profile_with_config(
         Some(check) if check.state == "login" || check.state == "failed" => continue
         _ => ()
       }
-      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
+      if live_check_omits_model(prof, runtime, health.check, model, force=(strict && strict_checks) || skip_known_missing) { continue }
       let eff_quota = station_drivers::quota_for_model(health.quota, eff_model)
       if quota_is_blocked_for(health, eff_model) { continue }
       if station_drivers::quota_unavailable(health) { continue }
@@ -335,9 +338,10 @@ fn select_profile_with_config(
         Some(check) if !failed_too && (check.state == "login" || check.state == "failed") => continue
         _ => ()
       }
-      if live_check_omits_model(prof, runtime, health.check, model, force=strict || skip_known_missing) { continue }
-      // (one Node's check left `blocked` too, as an AGY account awaiting verification: its last tier still)
-      if !failed_too && quota_is_blocked_for(health, eff_model) { continue }
+      if live_check_omits_model(prof, runtime, health.check, model, force=(strict && strict_checks) || skip_known_missing) { continue }
+      // (one Node's check left `blocked` too, as an AGY account awaiting verification: its last tier still; never one
+      // its provider restricted, FB-68's `restricted`, which no chat is made on)
+      if quota_is_blocked_for(health, eff_model) && (!failed_too || stored_is_restricted_blocked(status_of(db, id).1)) { continue }
     }
     match eff_cap { Some(maximum) => caps.set(id, maximum); None => () }
     candidates.push(prof)

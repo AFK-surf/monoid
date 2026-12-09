@@ -87,3 +87,9 @@ test "a host=1 stream's sample is the sampler's machine with its GPUs, pressure 
   hei_must(field(data, "hostname") == "h" && field(data, "pressure") == "high" && said.contains("gpu-0") && hei_num(prop(prop(data, "running"), "turns")) == Some(2.0), "the machine, its GPUs, pressure and turns: " + said)
   hei_must(base_codec::json_get(host, "gpus").is_none() && base_codec::json_get(host, "pressure").is_none(), "the sampler's machine left as it was: " + base_codec::json_stringify(host))
 }
+
+test "a machine whose free memory was not read says none used, never all" {
+  let host = host_json_of(hei_read("{\"totalmem\":8000}", 8000L))
+  let mem = prop(host, "memory")
+  hei_must(hei_num(prop(mem, "usedBytes")) == Some(0.0), "unavailable VM statistics: " + base_codec::json_stringify(mem))
+}
