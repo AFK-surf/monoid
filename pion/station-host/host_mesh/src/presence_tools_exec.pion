@@ -118,15 +118,24 @@ fn pt_merge_env(
   (ek.to_imm(), ev.to_imm())
 }
 
+fn pt_exec_now_ms(clock_ms : Option[AtomicInt]) -> Int64 {
+  match clock_ms {
+    Some(c) => c.load().to_int64()
+    None => clock_monotonic_us() / 1000L
+  }
+}
+
 fn pt_run_captured(
   h : Int64,
   timeout_ms : Int64,
   cap : Int,
   stopping : AtomicInt,
+  clock_ms : Option[AtomicInt] = None,
+  on_tick : Option[(Bool, Bool) -> Unit] = None,
 ) -> (Option[Int], Bytes, Bytes, Bool, Bool) {
   pt_proc_close_stdin(h)
   let pid = pt_proc_pid(h)
-  let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
+  let deadline_ms = pt_exec_now_ms(clock_ms) + timeout_ms
   let out_chunks : Array[Bytes] = []
   let err_chunks : Array[Bytes] = []
   let mut out_sz = 0
@@ -141,11 +150,11 @@ fn pt_run_captured(
   // Phase 1: keep the group leader unreaped (zombie holds PID & PGID) until both pipes reach EOF or timeout/stop
   // kills the process group, eliminating any PID/PGID reuse window before SIGKILL.
   while !(out_eof && err_eof) {
-    let now_ms = clock_monotonic_us() / 1000L
+    let now_ms = pt_exec_now_ms(clock_ms)
     if !killed && (now_ms >= deadline_ms || stopping.load() != 0) {
       if now_ms >= deadline_ms { timed_out = true }
       killed = true
-      killed_at_ms = now_ms
+      killed_at_ms = clock_monotonic_us() / 1000L
       let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
       let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
       pt_signal_tree_force(h)
@@ -176,16 +185,17 @@ fn pt_run_captured(
       // Bounded escape hatch if a detached setsid grandchild still holds an inherited pipe after PGID SIGKILL.
       break
     }
+    match on_tick { Some(f) => f(out_eof, err_eof); None => () }
   }
   // Phase 2: reap the group leader (still honoring deadline/stopping if it closed stdio early and kept running).
   let mut exit_code : Option[Int] = None
   let mut reaped = false
   while !reaped {
-    let now_ms = clock_monotonic_us() / 1000L
+    let now_ms = pt_exec_now_ms(clock_ms)
     if !killed && (now_ms >= deadline_ms || stopping.load() != 0) {
       if now_ms >= deadline_ms { timed_out = true }
       killed = true
-      killed_at_ms = now_ms
+      killed_at_ms = clock_monotonic_us() / 1000L
       let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
       let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
       pt_signal_tree_force(h)
@@ -248,6 +258,8 @@ fn pt_exec(
   env_override : Option[Map[String, String]],
   protect_extra : Array[String],
   stopping : AtomicInt,
+  exec_clock_ms : Option[AtomicInt] = None,
+  exec_on_tick : Option[(Bool, Bool) -> Unit] = None,
 ) -> base_codec::Json {
   let cmd = match pt_need_str(args, "command") { Ok(v) => v; Err(e) => return e }
   let extra_env = match station_devices::dt_parse_env_entries(args) {
@@ -282,6 +294,8 @@ fn pt_exec(
     timeout_ms,
     DEVICE_TOOL_OUTPUT_CAP,
     stopping,
+    clock_ms=exec_clock_ms,
+    on_tick=exec_on_tick,
   )
   let ec_j = match exit_code {
     Some(c) => base_codec::json_int(c)

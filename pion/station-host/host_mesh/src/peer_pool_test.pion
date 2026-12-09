@@ -777,4 +777,104 @@ test "peer-probe-queue: requests arriving while conn.answers probe is in flight 
     Ok(Some(r)) => debug_assert(r.token == 7L && !r.unreached && r.result is Err("peer membership changed"), "revoked pending_probe returns membership error")
     _ => panic("expected revoked pending_probe reply")
   }
+
+  // 5) Live probe (alive=true) MUST re-check authorization before openBi (e.g. outside reach shrunk
+  //    before ReachShrunk was processed): zero openBi issued and membership error returned.
+  let out_peer = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let h5 = pp_make("probe-queue-live-revoke"); let p5 = h5.plane; let rq5 = ReplyQueue::new(4)
+  p5.net.pool.set_mux_capable(out_peer, true)
+  p5.inbox.reach([(out_peer, "w-out")])
+  match p5.ask_start(Some("w-out"), out_peer, pp_req("xshare.ping"), None, None, Reply::{ queue: rq5, token: 80L, wake: 0L }, 5000L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p5.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p5, 80L), "", "{\"id\":905}"), 5000L, PP_SECS)
+  zz_to_read(p5, 80L, 916L, 5000L)
+  let _ = p5.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p5, 80L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":80}}\n".to_bytes()) }, 5005L, PP_SECS)
+  debug_assert(zz_replied(rq5) == "ok 80", "outside pooled conn 905 established")
+  p5.pool_peer_arrived(out_peer, 954L)
+  let pc5 = match p5.net.pool.conns.get(pool_key("w-out", out_peer, true)) { Some(v) => v; None => panic("pc5") }
+  debug_assert(pc5.check_call_id != 0L, "outside conn 905 probing")
+  match p5.ask_start(Some("w-out"), out_peer, pp_req("xshare.ping"), None, None, Reply::{ queue: rq5, token: 81L, wake: 0L }, 5015L, PP_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  debug_assert(pc5.pending_probe.length() == 1, "outside ask queued in pending_probe")
+  // Shrink reach BEFORE ReachShrunk is processed, then complete probe with alive=true.
+  p5.inbox.reach([])
+  let open5_before = pp_count_op(h5.front, "openBi")
+  let _ = p5.dispatch_endpoint_done(zz_done(pc5.check_call_id, "", "true"), 5020L, PP_SECS)
+  debug_assert(pp_count_op(h5.front, "openBi") == open5_before, "live probe must not openBi for revoked outside request")
+  match rq5.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 81L && !r.unreached && r.result is Err("peer membership changed"), "revoked outside request rejected on alive=true")
+    _ => panic("expected revoked outside reply on alive=true")
+  }
+
+  // 6) Dead-probe redial preserves original `wanted = None` cross-workspace direct IP union.
+  let front6 = FrontLink::new("/nonexistent/pp-ips.sock", 1)
+  let multi_cloud = "{\"origin\":\"https://app.still.fail\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W1\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"\",\"relay_urls\":[],\"stillfail_relays\":[]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[\"127.0.0.1:23191\"]}],\"revocations\":[]," +
+  "\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"W2\",\"name\":\"alpha\",\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[\"127.0.0.1:23193\"]}],\"revocations\":[]}]}"
+  let p6 = wr_plane(multi_cloud, front=Some(front6))
+  p6.net.endpoint = 1L
+  p6.net.pool.set_mux_capable("st-b", true)
+  let rq6 = ReplyQueue::new(4)
+  match p6.ask_start(Some("w1"), "st-b", pp_req("sessions.list"), None, None, Reply::{ queue: rq6, token: 90L, wake: 0L }, 6000L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let _ = p6.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p6, 90L), "", "{\"id\":908}"), 6000L, WR_SECS)
+  zz_to_read(p6, 90L, 918L, 6000L)
+  let _ = p6.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p6, 90L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":90}}\n".to_bytes()) }, 6005L, WR_SECS)
+  debug_assert(zz_replied(rq6) == "ok 90", "setup multi-ws conn 908")
+  p6.pool_peer_arrived("st-b", 955L)
+  let pc6 = match p6.net.pool.conns.get(pool_key("w1", "st-b", false)) { Some(v) => v; None => panic("pc6") }
+  // Queue an unscoped (wanted=None) request while probe is in flight.
+  match p6.ask_start(None, "st-b", pp_req("sessions.list"), None, None, Reply::{ queue: rq6, token: 91L, wake: 0L }, 6015L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  debug_assert(pc6.pending_probe.length() == 1, "unscoped request 91 queued in pending_probe")
+  let held6_before = front6.held.length()
+  let queue6_before = front6.queue.length()
+  let _ = p6.dispatch_endpoint_done(zz_done(pc6.check_call_id, "", "false"), 6020L, WR_SECS)
+  let mut redial_has_w2_ip = false
+  for i in held6_before..<front6.held.length() {
+    let l = front6.held[i]
+    if l.contains("\"op\":\"connect\"") && l.contains("\"127.0.0.1:23191\"") && l.contains("\"127.0.0.1:23193\"") { redial_has_w2_ip = true }
+  }
+  for i in queue6_before..<front6.queue.length() {
+    let l = front6.queue[i]
+    if l.contains("\"op\":\"connect\"") && l.contains("\"127.0.0.1:23191\"") && l.contains("\"127.0.0.1:23193\"") { redial_has_w2_ip = true }
+  }
+  debug_assert(redial_has_w2_ip, "unscoped redial must preserve cross-workspace direct IP union from w2")
+
+  // 7) Recoverable `no stream` eviction (older stream Open timeout) redials fresh `pending_probe` cleanly.
+  let h7 = pp_make("probe-queue-nostream"); let p7 = h7.plane; let rq7 = ReplyQueue::new(4)
+  zz_ask(p7, rq7, 100L, 7000L)
+  let _ = p7.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p7, 100L), "", "{\"id\":909}"), 7000L, PP_SECS)
+  zz_to_read(p7, 100L, 919L, 7000L)
+  let _ = p7.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p7, 100L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":100}}\n".to_bytes()) }, 7005L, PP_SECS)
+  debug_assert(zz_replied(rq7) == "ok 100", "setup conn 909")
+  // Start old request 101 in Open stage (deadline 7010 + ANSWER_MS), then start probe and queue fresh request 102 at 7000 + ANSWER_MS.
+  zz_ask(p7, rq7, 101L, 7010L)
+  let pc7 = match p7.net.pool.conns.get(pool_key("w1", PP_PEER, false)) { Some(v) => v; None => panic("pc7") }
+  p7.pool_peer_arrived(PP_PEER, 956L)
+  debug_assert(pc7.check_call_id != 0L, "conn 909 probing")
+  zz_ask(p7, rq7, 102L, 7000L + ANSWER_MS)
+  debug_assert(pc7.pending_probe.length() == 1, "fresh request 102 queued in pending_probe")
+  let connect7_before = pp_count_op(h7.front, "connect")
+  // Expire old request 101 in Open stage -> evicts conn 909 with `no stream`; fresh request 102 must redial and succeed!
+  p7.active_tick(7010L + ANSWER_MS + 1L, secs=PP_SECS)
+  match rq7.try_recv() {
+    Ok(Some(r)) => debug_assert(r.token == 101L && r.unreached && !r.stopped, "expired Open request 101 fails pre-write")
+    _ => panic("expected expired request 101 reply")
+  }
+  debug_assert(rq7.try_recv() is Err(_), "fresh request 102 must not be failed by conn 909 no-stream eviction")
+  debug_assert(pp_count_op(h7.front, "connect") == connect7_before + 1, "no-stream eviction redials pending_probe request 102")
+  let _ = p7.dispatch_endpoint_done(zz_done(pp_active_call_for_token(p7, 102L), "", "{\"id\":910}"), 7010L + ANSWER_MS + 5L, PP_SECS)
+  zz_to_read(p7, 102L, 920L, 7010L + ANSWER_MS + 5L)
+  let _ = p7.dispatch_endpoint_done(host_shim::ShellDone::{ id: pp_active_call_for_token(p7, 102L), error: "", json: "", bytes: Some("{\"result\":{\"ok\":102}}\n".to_bytes()) }, 7010L + ANSWER_MS + 10L, PP_SECS)
+  debug_assert(zz_replied(rq7) == "ok 102", "request 102 succeeds transparently after no-stream redial")
 }

@@ -267,7 +267,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       return true
     }
     if q.pooled && q.stage is Open && q.connection >= 0L {
-      self.pool_evict_conn(q.connection, "no stream")
+      self.pool_evict_conn(q.connection, "no stream", now=now, secs=secs)
       q.connection = -1L
     }
     let was_connected = !pre_write && q.connection >= 0L

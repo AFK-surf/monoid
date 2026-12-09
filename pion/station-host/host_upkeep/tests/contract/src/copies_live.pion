@@ -542,24 +542,29 @@ fn test_stations_live_handover(w : World, root : String) -> Unit {
       }
       exp.close()
     })
-    let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports)
+    let test_clock = AtomicInt::new(100000)
+    let handle = host_upkeep::CopiesHandle::start(w, s, data, plane, exports, clock_ms=Some(test_clock))
     let latch = match latch_ch.recv_timeout(4000L) { Ok(Some(l)) => l; _ => panic("expected WatchRostersLatch") }
     // Wait deterministically for the initial pass to observe K1 offline (instead of blind sleep_ms).
-    let got_offline = match offline_ch.recv_timeout(8000L) { Ok(Some(true)) => true; _ => false }
+    let got_offline = match offline_ch.recv_timeout(6000L) { Ok(Some(true)) => true; _ => false }
     debug_assert(got_offline, "initial export must observe K1 offline refusal before phase 1")
     phase.store(1)
     let tid_more = cl_insert_chat(db, data, "chat:after-offline", 3)
     handle.told("[{\"type\":\"session\",\"key\":\"chat:after-offline\"},{\"type\":\"thread\",\"id\":" + tid_more.to_string() + "}]")
-    // K1 entered RETRY_MS (5 s) backoff on the offline refusal; await its catch-up event directly.
-    let _ = k1_done_ch.recv_timeout(12000L)
+    // Advance the test clock in FIFO order past GATHER_MS (1 s) and RETRY_MS (5 s) backoff.
+    handle.advance_clock_ms(5000L)
+    let got_k1 = match k1_done_ch.recv_timeout(6000L) { Ok(Some(true)) => true; _ => false }
+    debug_assert(got_k1, "K1 catch-up event must fire within 6 s after advancing past RETRY_MS")
     let held1 = host_upkeep::kept_held(kept1, CL_HOME, CL_ORIGIN)
     debug_assert(held1.gens.length() == 1 && (match held1.gens[0].head { Some(hd) => hd.messages == 23; None => false }), "K1 caught up 23 messages")
 
     phase.store(2)
     let tid_k2 = cl_insert_chat(db, data, "chat:handover-k2", 2)
     handle.told("[{\"type\":\"session\",\"key\":\"chat:handover-k2\"},{\"type\":\"thread\",\"id\":" + tid_k2.to_string() + "}]")
+    handle.advance_clock_ms(1000L)
     latch.notify()
-    let _ = k2_done_ch.recv_timeout(10000L)
+    let got_k2 = match k2_done_ch.recv_timeout(6000L) { Ok(Some(true)) => true; _ => false }
+    debug_assert(got_k2, "K2 handover event must fire within 6 s")
     let held2 = host_upkeep::kept_held(kept2, CL_HOME, CL_ORIGIN)
     let head2 = match held2.gens[0].head { Some(hd) => hd; None => panic("missing K2 head") }
     debug_assert(head2.messages == 25, "K2 received all 25 messages on roster handover")

@@ -334,6 +334,7 @@ struct Exchange {
   mut deadline : Int64
   peer : String
   mut workspace : String
+  mut wanted_workspace : Option[String]
   mut method : String
   head : Bytes
   mut body : Option[Bytes]
@@ -434,7 +435,7 @@ fn priority_peer_method(method : String) -> Bool {
 fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], listed : Option[String], answer : Option[Reply], connection : Int64, stage : Step, deadline : Int64) -> Exchange {
   Exchange::{
     priority:if answer.is_some() { Some(false) } else { None },background:false,
-    deadline:deadline,peer:peer,workspace:ws,method:"",head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
+    deadline:deadline,peer:peer,workspace:ws,wanted_workspace:None,method:"",head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
     cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,pooled:false,sent_at:0L,probed:false,
   }
@@ -510,6 +511,7 @@ fn Plane::end_unreached(
   stopped : Bool = false,
   stopping : Bool = false,
   relay_disabled : Bool = false,
+  secs : Int64 = 0L,
 ) -> Unit {
   if q.connection < 0L && q.answer.is_some() {
     self.inbox.peer_rtts.on_dial_failed(q.peer)
@@ -519,7 +521,7 @@ fn Plane::end_unreached(
   if q.pooled {
     if relay_disabled && q.connection >= 0L {
       self.inbox.peer_rtts.on_conn_close(q.connection, q.peer)
-      self.pool_evict_conn(q.connection, "its relay turned off")
+      self.pool_evict_conn(q.connection, "its relay turned off", now=now, secs=secs)
       q.connection = -1L
     } else {
       self.pool_release_outbound(q, now)
@@ -585,7 +587,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   self.mesh_tick_bind(env,now,clock_now_ms(w)/1000L)
   self.relay_sample_tick(now)
   self.relay_watch_tick(now,clock_now_ms(w)/1000L)
-  self.active_tick(now)
+  self.active_tick(now, secs=clock_now_ms(w)/1000L)
   self.pool_tick(now)
   self.forwards_tick(now)
   self.members_tick(now,clock_now_ms(w)/1000L)
@@ -670,6 +672,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   if ips.length()==0 { match self.net.rig_ips.get(id) { Some(xs) => ips = filter_peer_ips(xs); None => () } }
   let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
+  q.wanted_workspace=wanted
   q.method=method
   q.priority=priority
   q.background=background

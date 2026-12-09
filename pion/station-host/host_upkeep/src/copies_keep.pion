@@ -128,7 +128,7 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
       ask_place(self.plane, self.stop, w2, p2, r, b)
     },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
-    fn() -> Int64 { clock_now_ms(w) },
+    fn() -> Int64 { self.now_ms(w) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
@@ -328,7 +328,7 @@ fn Copies::fire_due_keeping(self : Copies, w : World) -> Unit {
       ask_place(self.plane, self.stop, w2, p2, r, b)
     },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
-    fn() -> Int64 { clock_now_ms(w) },
+    fn() -> Int64 { self.now_ms(w) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
