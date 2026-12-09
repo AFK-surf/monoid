@@ -34,6 +34,7 @@ pub struct DvUpload {
   pub error : signals::Signal[String]
   pub mut replace : Bool
   pub mut id : String
+  pub mut rewinds : Int
 }
 
 ///|
@@ -55,6 +56,7 @@ pub fn dv_upload_of(station : String, root : String, dir : String, name : String
     error: signals::signal(""),
     replace: false,
     id: "",
+    rewinds: 0,
   }
 }
 
@@ -167,6 +169,7 @@ pub fn dv_pump(src : Source) -> Unit {
       ups.pumping.set(true)
       u.state.set("going")
       u.sent.set(0)
+      u.rewinds = 0
       u.id = dv_upload_id(u)
       dv_up_part(src, u, 0, dv_part_first)
     }
@@ -233,14 +236,22 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
           _ => have + len
         }
         if entry || next >= size {
+          u.rewinds = 0
           u.sent.set(size)
           dv_up_done(src, u)
         } else if next <= have {
-          u.state.set("failed")
-          u.error.set(sf::t("android-chat.file.uploadFailed"))
-          ups.pumping.set(false)
-          dv_pump(src)
+          if next >= 0 && next < size && u.rewinds < 3 {
+            u.rewinds += 1
+            u.sent.set(next)
+            dv_up_part(src, u, next, dv_part_first)
+          } else {
+            u.state.set("failed")
+            u.error.set(sf::t("android-chat.file.uploadFailed"))
+            ups.pumping.set(false)
+            dv_pump(src)
+          }
         } else {
+          u.rewinds = 0
           u.sent.set(next)
           let more = if next == have + len {
             if planned * 2 > dv_part_max {
@@ -255,7 +266,8 @@ pub fn dv_up_part(src : Source, u : DvUpload, have : Int, planned : Int) -> Unit
         }
       }
       Err(e) => {
-        let taken = settings::number(Some(e), "status") == 409.0 || settings::text(Some(e), "code") == "exists"
+        let code = settings::text(Some(e), "code")
+        let taken = code == "exists" || (code == "" && settings::number(Some(e), "status") == 409.0)
         if taken && !u.replace {
           u.state.set("taken")
         } else {

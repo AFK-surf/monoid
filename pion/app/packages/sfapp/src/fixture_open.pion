@@ -248,6 +248,7 @@ pub fn open_drive_fixture(mode : String) -> Unit {
             error: signals::signal(error),
             replace: false,
             id: "",
+            rewinds: 0,
           }, loc="src/sfapp/fixture_open.pion@stillfail")
         }
         up("旅行照片.zip", 6291456, 2621440, "going", "")

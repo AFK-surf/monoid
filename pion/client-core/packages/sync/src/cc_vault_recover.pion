@@ -389,6 +389,7 @@ struct VaultRecovering {
   mut incomplete : Int
   mut root_missing : Bool
   mut unverified : Int
+  mut key_err : Option[protocol::CoreError]
 }
 
 /// `vault.recover`: this device keyed into the person's own vaults the 24 words open (`recover`); outside safe mode,
@@ -491,7 +492,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
       let r = VaultRecovering::{
         ws, sub, device, lock, here, start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
         recovered: 0, others: 0, waited: None, root: root0, roots, succession: VAULT_SUCCESSION_UNSAID, cert: here, at_base,
-        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0,
+        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
       }
       self.vault_recover_step(r, 0, k)
     }
@@ -606,7 +607,12 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
       self.vault_key_k(r.ws, v, r.device, i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), v_cap, fn(got : Result[Bytes, protocol::CoreError]) -> Unit {
         match got {
           Ok(key) => self.vault_recover_one(r, v, key, true, v_cap, next, k)
-          Err(_) => next()
+          Err(e) => {
+            if r.key_err.is_none() {
+              r.key_err = Some(e)
+            }
+            next()
+          }
         }
       })
     }
@@ -627,12 +633,16 @@ fn ClientCore::vault_recovered(self : ClientCore, r : VaultRecovering) -> Result
   }
   match r.waited {
     Some(v) => Err(vault_err("vault_waiting", i18n::tr(self.lang, "core-misc.vault.waiting", [("name", vj_text(v, "name")), ("station", self.vault_waits_on(r.ws, vj_text(v, "id")))])))
-    None => {
-      let fs = [("recovered", base_codec::json_int(r.recovered)), ("others", base_codec::json_int(r.others))]
-      if r.unrecoverable > 0 {
-        fs.push(("unrecoverable", base_codec::json_int(r.unrecoverable)))
+    None =>
+    match r.key_err {
+      Some(e) => Err(e)
+      None => {
+        let fs = [("recovered", base_codec::json_int(r.recovered)), ("others", base_codec::json_int(r.others))]
+        if r.unrecoverable > 0 {
+          fs.push(("unrecoverable", base_codec::json_int(r.unrecoverable)))
+        }
+        Ok(base_codec::json_obj(fs))
       }
-      Ok(base_codec::json_obj(fs))
     }
   }
 }

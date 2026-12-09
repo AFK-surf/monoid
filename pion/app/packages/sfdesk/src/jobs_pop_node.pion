@@ -209,11 +209,12 @@ fn jobs_pop_meta(w : view::View, job : () -> Option[codec::Json]) -> Unit {
 /// A job of the popover (jobs_popover's fold) in `row`: its row, pressed opening it in place (jobs_own's `open`) or
 /// closing it; open, on its ground, its last 3 notices, its last output, its stop while it runs and 在面板中查看 (`tab`).
 fn jobs_pop_fold(row : view::View, src : sfbase::Source, station : String, id : String, job : () -> Option[codec::Json], tab : (String) -> Unit, tips : sf::TipLayer) -> Unit {
-  let open = fn() { jobs_own.open.get() == id }
+  let own = jobs_own_here()
+  let open = fn() { own.open.get() == id }
   row.box(fn(f) {
     sf::style_node(f, fn() { if open() { jobs_fold_open().then(jobs_pop_round()) } else { jobs_fold() } }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
     jobs_pop_row(f, job, fn() { if open() { "chevron-down" } else { "chevron-right" } }, open, fold=open, fn() {
-      jobs_own.open.set(if jobs_own.open.get() == id { "" } else { id })
+      own.open.set(if own.open.get() == id { "" } else { id })
     })
     f.show(open, fn(body) {
       sf::style_node(body, fn() { jobs_fold_body() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")

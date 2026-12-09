@@ -58,3 +58,32 @@ test "the side panel at rest cuts nothing past its left edge: its edge's handle,
   }
   side_slide_reset()
 }
+
+///|
+test "jobs tab and popover state (picked, output, open) is isolated per chat window and cleared on reset" {
+  jobs_reset()
+  let w0 = jobs_own_for(0)
+  let w1 = jobs_own_for(1)
+  let w2 = jobs_own_for(2)
+  w0.picked.set("job-main")
+  w0.output.set(false)
+  w0.open.set("fold-0")
+  w1.picked.set("job-win1")
+  w1.output.set(true)
+  w1.open.set("fold-1")
+  w2.picked.set("job-win2")
+  w2.output.set(false)
+  if w0.picked.untracked() != "job-main" || w0.output.untracked() != false || w0.open.untracked() != "fold-0" {
+    panic("main window jobs state was mutated by secondary chat windows")
+  }
+  if w1.picked.untracked() != "job-win1" || w1.output.untracked() != true || w1.open.untracked() != "fold-1" {
+    panic("window 1 jobs state was mutated by window 2")
+  }
+  if w2.picked.untracked() != "job-win2" || w2.output.untracked() != false {
+    panic("window 2 jobs state mismatch")
+  }
+  jobs_reset()
+  if jobs_own_for(0).picked.untracked() != "" || jobs_own_for(1).picked.untracked() != "" {
+    panic("jobs_reset must clear main and per-window jobs state")
+  }
+}

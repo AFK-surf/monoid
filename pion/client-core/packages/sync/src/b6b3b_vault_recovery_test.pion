@@ -159,6 +159,27 @@ fn b6b3b_migrate_pinned_words(lock_during_put : Bool) -> Unit {
   vault_core::zero_bytes(entropy)
 }
 
+test "vault recover surfaces secure-storage key-read error during distinct-key pin migration instead of returning recovered=0" {
+  let rt = effect::Runtime::new()
+  let w = w2_core(rt, "r2f4-recover-key-err")
+  let setup = vt_ok(vt_call(w.core, 1, "vault.setup", "{" + vt_ws() + "}"))
+  let words = vj_text(setup, "words")
+  let setup_id = vj_text(setup, "made")
+  // Replace the only vault on station with a distinct-key personal vault keyed to this device.
+  let _ = w.st.vaults.remove(setup_id)
+  let (_, distinct_pub, _, _) = w2_words(859)
+  let key = lw_seed(860)
+  let legacy = b6b3b_legacy_vault(W2_VAULT, key, vt_cert(lw_keys(), 100), 0L, distinct_pub, distinct_pub, 0L)
+  w.st.vaults.set(W2_VAULT, legacy)
+  let _ = vt_call(w.core, 2, "vault.lock", "{" + vt_ws() + "}")
+  let _ = vt_topic(w.core, 3, "vaults", "")
+  let _ = rt.run_ready()
+  // Fail secure-storage reads so opening the device's box key returns an error.
+  w.h.refuse = Some("keystore locked")
+  let ans = vt_call(w.core, 4, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
+  vt_must(vt_code(ans) != "", "vault.recover must surface secure-storage error instead of Ok(recovered=0)")
+}
+
 fn b6b3b_second(core : ClientCore, st : VtStation) -> Unit {
   let last_seen = (core.rt.now() / 1000L).to_string()
   let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"locked\":false,\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Primary\",\"online\":true,\"last_seen\":" + last_seen + "},{\"id\":\"" + VR5_ST_B + "\",\"name\":\"Secondary\",\"online\":true,\"last_seen\":" + last_seen + "}]}"

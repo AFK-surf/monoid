@@ -1203,6 +1203,25 @@ fn ScreenSess::input(self : ScreenSess, src : sfbase::Source, input : codec::Jso
 }
 
 ///|
+/// Input for the station (`screen.input`) that reports refusal via `on_err` instead of discarding it silently.
+fn ScreenSess::input_or(self : ScreenSess, src : sfbase::Source, input : codec::Json, on_err : (codec::Json) -> Unit) -> Unit {
+  if !self.is_active_principal() {
+    return
+  }
+  let window = settings::text(Some(input), "t") == "window"
+  if !(self.input_goes() || (window && self.call != 0 && self.heard)) {
+    return
+  }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("input", input), ("call", codec::Json::Number(self.call.to_double(), Option::None))])
+  (src.call)("screen.input", codec::Json::Object(params), fn(res) {
+    match res {
+      Err(e) => on_err(e)
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
 /// Trackpad or direct, chosen: kept on this device for every screen (`prefs.set screenTouch`, null for the
 /// trackpad); `done` gets the core's answer.
 fn ScreenSess::choose_pad(self : ScreenSess, src : sfbase::Source, on : Bool, done : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {

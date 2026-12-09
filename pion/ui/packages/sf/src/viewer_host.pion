@@ -34,7 +34,7 @@ pub struct ViewerHost {
   pub reader_style : () -> ReaderStyle
   pub set_reader_style : (ReaderStyleChange) -> Unit
   pub read_book : (String, Bool, (Result[ReadBook, String]) -> Unit) -> Unit
-  pub search_book : (Int, String, (Array[Int]) -> Unit) -> Unit
+  pub search_book : (Int, String, (Result[Array[Int], (String, String)]) -> Unit) -> Unit
   pub keep : (String, String, Bytes) -> Unit
   pub say : (String) -> Unit
 }
@@ -55,7 +55,7 @@ fn viewer_host_default() -> ViewerHost {
     set_reader_style: fn(change) { style_here.set(style_here.untracked().changed(change)) },
     // (no core: the text as it is, nothing found in it)
     read_book: fn(text, _, done) { done(Ok(ReadBook::{ id: 0, text: text, wrapped: 0, chapters: [], heads: [], md: [] })) },
-    search_book: fn(_, _, done) { done([]) },
+    search_book: fn(_, _, done) { done(Ok([])) },
     keep: fn(_, _, _) { },
     say: fn(_) { },
   }
