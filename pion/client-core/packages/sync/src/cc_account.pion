@@ -283,6 +283,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_workloads_seq.clear()
   self.stale_build_armed_for = 0L
   self.station_usage.clear()
+  self.usage_memo.clear()
   self.local_outbox.rollback_staged_pending()
   self.doing.clear()
   self.clear_all_md_stores()

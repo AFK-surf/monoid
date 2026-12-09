@@ -321,12 +321,86 @@ fn station_brief_json_of(value : base_codec::Json) -> String {
   ]))
 }
 
+/// Advance the per-connection `station_usage_gen` guard after a station write that does not modify
+/// any uncached `kind='usage'` row, preserving `ClientCore`'s in-memory station usage cache.
+pub fn station_usage_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("station_usage_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("station_usage_gen", (db.table_generation("station"), map))
+    }
+    _ => ()
+  }
+}
+
+/// Advance the per-connection `station_brief` and `station_ov_gen` guards after a station write with `kind != "overview"`.
+pub fn station_brief_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  let after_gen = db.table_generation("station")
+  match db.row_caches.get("station_brief") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("station_brief", (after_gen, map))
+    }
+    _ => ()
+  }
+  match db.row_caches.get("station_ov_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("station_ov_gen", (after_gen, map))
+    }
+    _ => ()
+  }
+}
+
+/// Logical generation of `station(kind='overview')` rows on `db`.
+/// Preserved across known non-overview station writes (`usage`, `memory\nlastSeen`, etc.) and fails open
+/// (jumps to `db.table_generation("station")`) on any overview write, raw SQLite write, rollback, or read-only toggle.
+pub fn station_overview_gen_sync(db : sql::Sql) -> Int64 {
+  let cur_gen = db.table_generation("station")
+  if db.is_read_only() {
+    return cur_gen
+  }
+  match db.row_caches.get("station_ov_gen") {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      match map.get("v") {
+        Some((Some(logical_gen), _)) => return logical_gen
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("v", (Some(cur_gen), ""))
+  db.row_caches.set("station_ov_gen", (cur_gen, map))
+  cur_gen
+}
+
+/// Check whether `db`'s `station` table has had no untracked writes since the last sync.
+/// When false, caller must discard cached `kind='usage'` documents; arms the guard at current gen.
+pub fn station_usage_cache_sync(db : sql::Sql) -> Bool {
+  if db.is_read_only() {
+    return false
+  }
+  let gen = db.table_generation("station")
+  match db.row_caches.get("station_usage_gen") {
+    Some((cached_gen, _)) if cached_gen == gen => true
+    _ => {
+      db.row_caches.set("station_usage_gen", (gen, Map::new()))
+      false
+    }
+  }
+}
+
 /// Update the per-connection `station_brief` cache in place after a known overview upsert so
 /// subsequent `workspaceMarks`/`chats` evaluations avoid re-parsing every station's full overview JSON.
 pub fn station_brief_committed(db : sql::Sql, address : String, value : base_codec::Json, before_gen : Int64) -> Unit {
   if db.is_read_only() {
     return
   }
+  station_usage_cache_preserved(db, before_gen)
   match value {
     base_codec::Json::Obj(_) => ()
     _ => return

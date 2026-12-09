@@ -58,40 +58,89 @@ fn cctu_parse_or_null(raw : String) -> base_codec::Json {
   }
 }
 
-fn cctu_day_epoch_ms(day : String) -> Option[Int64] {
-  if day.length() < 10 || day[4].to_int() != 45 || day[7].to_int() != 45 {
-    return None
-  }
-  let p = fn(s : Int, n : Int) -> Option[Int] {
-    let mut acc = 0
-    for i in s..<(s + n) {
-      let c = day[i].to_int()
-      if c < 48 || c > 57 {
-        return None
-      }
-      acc = acc * 10 + (c - 48)
+fn ClientCore::station_usage_doc_cached(self : ClientCore, st : String, can_trust_gen : Bool) -> UsageDocCached {
+  if can_trust_gen {
+    match self.usage_memo.docs.get(st) {
+      Some(hit) => return hit
+      None => ()
     }
-    Some(acc)
   }
-  match (p(0, 4), p(5, 2), p(8, 2)) {
-    (Some(y0), Some(m0), Some(d0)) => {
-      if y0 < 2000 || m0 < 1 || m0 > 12 || d0 < 1 || d0 > 31 {
-        return None
+  match store::get_station_doc(self.db, st, kind="usage") {
+    sql::SqlResult::Ok(Some(row)) => {
+      if !can_trust_gen {
+        match self.usage_memo.docs.get(st) {
+          Some(hit) if hit.raw_json == Some(row.json) => return hit
+          _ => ()
+        }
       }
-      let y = (if m0 <= 2 { y0 - 1 } else { y0 }).to_int64()
-      let era = (if y >= 0L { y } else { y - 399L }) / 400L
-      let yoe = y - era * 400L
-      let mp = (if m0 > 2 { m0 - 3 } else { m0 + 9 }).to_int64()
-      let doy = (153L * mp + 2L) / 5L + d0.to_int64() - 1L
-      let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
-      let epoch_days = era * 146097L + doe - 719468L
-      Some(epoch_days * 86400000L + 43200000L)
+      self.usage_memo.next_rev += 1L
+      let entry = usage_doc_cached_make(if can_trust_gen { None } else { Some(row.json) }, cctu_parse_or_null(row.json), self.usage_memo.next_rev)
+      self.usage_memo.docs.set(st, entry)
+      entry
     }
-    _ => None
+    _ => {
+      self.usage_memo.next_rev += 1L
+      let entry = UsageDocCached::{
+        raw_json: None,
+        raw_doc: base_codec::Json::Null,
+        read: present::UsageRead::Unread,
+        index: None,
+        rev: self.usage_memo.next_rev,
+      }
+      if can_trust_gen {
+        self.usage_memo.docs.set(st, entry)
+      } else {
+        self.usage_memo.docs.remove(st)
+      }
+      entry
+    }
   }
 }
 
-/// Build `Array[present::UsageSource]` for `ws_scope` from `briefs` and stored usage documents.
+fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_trust_gen : Bool) -> Option[UsageDocCached] {
+  let ad_gen = self.db.table_generation("account_doc")
+  if can_trust_gen {
+    match self.usage_memo.ws_usage_doc {
+      Some((did, g, w, cached)) if did == self.db.id && g == ad_gen && w == ws_scope => return Some(cached)
+      _ => ()
+    }
+  }
+  match store::get_account_doc(self.db, "usage:" + ws_scope) {
+    sql::SqlResult::Ok(Some(raw)) => {
+      if !can_trust_gen {
+        match self.usage_memo.ws_usage_doc {
+          Some((_, _, w, cached)) if w == ws_scope && cached.raw_json == Some(raw) => return Some(cached)
+          _ => ()
+        }
+      }
+      let doc = cctu_parse_or_null(raw)
+      self.usage_memo.next_rev += 1L
+      let cached = usage_doc_cached_make(if can_trust_gen { None } else { Some(raw) }, doc, self.usage_memo.next_rev)
+      self.usage_memo.ws_usage_doc = Some((self.db.id, ad_gen, ws_scope, cached))
+      Some(cached)
+    }
+    _ => {
+      if can_trust_gen {
+        self.usage_memo.next_rev += 1L
+        let empty = UsageDocCached::{
+          raw_json: None,
+          raw_doc: base_codec::Json::Null,
+          read: present::UsageRead::Unread,
+          index: None,
+          rev: self.usage_memo.next_rev,
+        }
+        self.usage_memo.ws_usage_doc = Some((self.db.id, ad_gen, ws_scope, empty))
+        Some(empty)
+      } else {
+        self.usage_memo.ws_usage_doc = None
+        None
+      }
+    }
+  }
+}
+
+/// Build `Array[present::UsageSource]`, pre-built `StationUsageIndex` array, compact sources signature,
+/// and `max_day_ms` (for synthetic clocks `< 2000-01-01`) from `briefs` and cached usage documents.
 fn ClientCore::collect_usage_sources(
   self : ClientCore,
   ws_scope : String,
@@ -99,87 +148,100 @@ fn ClientCore::collect_usage_sources(
   scope_ok : Bool,
   include_workspace_doc : Bool,
   online_only_values : Bool = false,
-) -> (Array[present::UsageSource], Option[Int64]) {
+) -> (Array[present::UsageSource], Array[Option[present::StationUsageIndex]], String, Option[Int64]) {
+  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  if can_trust_gen {
+    let gen_ok = store::station_usage_cache_sync(self.db)
+    if self.usage_memo.db_id != self.db.id || !gen_ok {
+      self.usage_memo.docs.clear()
+      self.usage_memo.db_id = self.db.id
+    }
+  } else if self.usage_memo.db_id != self.db.id {
+    self.usage_memo.docs.clear()
+    self.usage_memo.db_id = self.db.id
+  }
   let sources : Array[present::UsageSource] = []
+  let indexes : Array[Option[present::StationUsageIndex]] = []
+  let sig = StringBuilder::new()
   let mut max_day_ms : Option[Int64] = None
-  let note_rows = fn(doc : base_codec::Json) -> Unit {
-    for r in present::cj_arr(doc, "rows") {
-      match present::cj_string(r, "day") {
-        Some(ds) => match cctu_day_epoch_ms(ds) {
-          Some(dms) => match max_day_ms {
-            None => max_day_ms = Some(dms)
-            Some(prev) => if dms > prev { max_day_ms = Some(dms) }
-          }
-          None => ()
+  let note_max = fn(idx_opt : Option[present::StationUsageIndex]) -> Unit {
+    match idx_opt {
+      Some(idx) => match idx.max_day_ms {
+        Some(dms) => match max_day_ms {
+          None => max_day_ms = Some(dms)
+          Some(prev) => if dms > prev { max_day_ms = Some(dms) }
         }
         None => ()
       }
+      None => ()
     }
   }
   for i in 0..<briefs.length() {
     let b = briefs[i]
     let on = b.online
     let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
-    let read_val = if !allowed || (online_only_values && !on) {
-      present::UsageRead::Unread
+    let name = if b.name.length() > 0 { b.name } else { b.address }
+    let (read_val, idx_opt, val_sig) = if !allowed || (online_only_values && !on) {
+      (present::UsageRead::Unread, None, "U")
     } else {
       match self.usage_error_now(b.address) {
-        Some((err_status, err_msg)) => present::UsageRead::Refused(err_status, err_msg)
-        None =>
-        match store::get_station_doc(self.db, b.address, kind="usage") {
-          sql::SqlResult::Ok(Some(row)) => {
-            let doc = cctu_parse_or_null(row.json)
-            if present::cj_is_obj(doc) {
-              match (present::cj_num(doc, "__errStatus"), present::cj_string(doc, "__errMessage")) {
-                (Some(st_n), Some(msg)) => present::UsageRead::Refused(st_n.to_int(), msg)
-                _ => {
-                  note_rows(doc)
-                  let stamped = if base_codec::json_get(doc, "from").is_some() {
-                    doc
-                  } else {
-                    present::cj_with(doc, "from", base_codec::json_int64(0L))
-                  }
-                  present::UsageRead::Said(stamped)
-                }
-              }
-            } else {
-              present::UsageRead::Unread
-            }
+        Some((err_status, err_msg)) => (present::UsageRead::Refused(err_status, err_msg), None, "R:" + err_status.to_string() + ":" + err_msg)
+        None => {
+          let cached = self.station_usage_doc_cached(b.address, can_trust_gen)
+          note_max(cached.index)
+          let vs = match cached.read {
+            present::UsageRead::Unread => "U"
+            present::UsageRead::Refused(st_n, msg) => "R:" + st_n.to_string() + ":" + msg
+            present::UsageRead::Said(_) => "S:" + cached.rev.to_string()
           }
-          _ => present::UsageRead::Unread
+          (cached.read, cached.index, vs)
         }
       }
     }
+    sig.write_string(b.address)
+    sig.write_char('\u{2}')
+    sig.write_string(name)
+    sig.write_char('\u{2}')
+    sig.write_string(if on { "1" } else { "0" })
+    sig.write_char('\u{2}')
+    sig.write_string(val_sig)
+    sig.write_char('\u{1}')
     sources.push(present::UsageSource::{
       address: b.address,
-      name: if b.name.length() > 0 { b.name } else { b.address },
+      name,
       online: on,
       value: read_val,
     })
+    indexes.push(idx_opt)
   }
   if include_workspace_doc && ws_scope.length() > 0 {
-    match store::get_account_doc(self.db, "usage:" + ws_scope) {
-      sql::SqlResult::Ok(Some(raw)) => {
-        let doc = cctu_parse_or_null(raw)
-        if present::cj_is_obj(doc) {
-          note_rows(doc)
-          let stamped = if base_codec::json_get(doc, "from").is_some() {
-            doc
-          } else {
-            present::cj_with(doc, "from", base_codec::json_int64(0L))
-          }
+    match self.ws_usage_doc_cached(ws_scope, can_trust_gen) {
+      Some(cached) => match cached.read {
+        present::UsageRead::Said(stamped) => {
+          note_max(cached.index)
+          let addr = ws_scope + "/workspace"
+          sig.write_string(addr)
+          sig.write_char('\u{2}')
+          sig.write_string(ws_scope)
+          sig.write_char('\u{2}')
+          sig.write_string("1")
+          sig.write_char('\u{2}')
+          sig.write_string("S:" + cached.rev.to_string())
+          sig.write_char('\u{1}')
           sources.push(present::UsageSource::{
-            address: ws_scope + "/workspace",
+            address: addr,
             name: ws_scope,
             online: true,
             value: present::UsageRead::Said(stamped),
           })
+          indexes.push(cached.index)
         }
+        _ => ()
       }
-      _ => ()
+      None => ()
     }
   }
-  (sources, max_day_ms)
+  (sources, indexes, sig.to_string(), max_day_ms)
 }
 
 fn ClientCore::workspace_doc_json(self : ClientCore, ws_scope : String) -> base_codec::Json {
@@ -190,6 +252,31 @@ fn ClientCore::workspace_doc_json(self : ClientCore, ws_scope : String) -> base_
     sql::SqlResult::Ok(Some(row)) => cctu_parse_or_null(row.json)
     _ => base_codec::Json::Null
   }
+}
+
+fn ClientCore::workspace_doc_json_cached(self : ClientCore, ws_scope : String) -> (base_codec::Json, Int64) {
+  if ws_scope.length() == 0 {
+    return (base_codec::Json::Null, 0L)
+  }
+  let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+  let ws_gen = self.db.table_generation("workspace")
+  if can_trust_gen {
+    match self.usage_memo.ws_doc {
+      Some(hit) if hit.db_id == self.db.id && hit.ws_gen == ws_gen && hit.ws == ws_scope => return (hit.doc, hit.members_rev)
+      _ => ()
+    }
+  }
+  let doc = self.workspace_doc_json(ws_scope)
+  if !can_trust_gen {
+    match self.usage_memo.ws_doc {
+      Some(hit) if hit.db_id == self.db.id && hit.ws == ws_scope && protocol::json_equal(hit.doc, doc) => return (hit.doc, hit.members_rev)
+      _ => ()
+    }
+  }
+  self.usage_memo.next_rev += 1L
+  let rev = self.usage_memo.next_rev
+  self.usage_memo.ws_doc = Some(UsageWsDocCached::{ db_id: self.db.id, ws_gen, ws: ws_scope, doc, members_rev: rev })
+  (doc, rev)
 }
 
 fn ClientCore::viewer_me_json(self : ClientCore) -> base_codec::Json {
@@ -283,12 +370,12 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
+  let (sources, indexes, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, scope_ok, online_only_values=true)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
   }
-  let ws_doc = if scope_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
+  let (ws_doc, _) = if scope_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
   let members = present::cj_arr(ws_doc, "members")
   let me = self.viewer_me_json()
   let usage = present::usage_view(
@@ -301,6 +388,7 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     pick=present::UsagePick::{ split: None, only: None, day: None, all: true, prices: false, auto_to_owner: false },
     accounts=[],
     lang=self.lang,
+    indexes=indexes,
   )
   if present::cj_true(usage, "detailsPreparing") {
     return Some(protocol::CoreEvent::Waiting(id))
@@ -372,17 +460,13 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
     let mut runs : Array[base_codec::Json] = []
     let mut calls : Array[base_codec::Json] = []
     if st_ok {
-      match store::get_station_doc(self.db, st, kind="usage") {
-        sql::SqlResult::Ok(Some(urow)) => {
-          let udoc = cctu_parse_or_null(urow.json)
-          calls = present::cj_arr(udoc, "rows")
-          for rr in present::cj_arr(udoc, "remoteRuns") {
-            if present::cj_num(rr, "at").is_some() && present::cj_string(rr, "session").is_some() {
-              runs.push(rr)
-            }
-          }
+      let can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
+      let udoc = self.station_usage_doc_cached(st, can_trust_gen).raw_doc
+      calls = present::cj_arr(udoc, "rows")
+      for rr in present::cj_arr(udoc, "remoteRuns") {
+        if present::cj_num(rr, "at").is_some() && present::cj_string(rr, "session").is_some() {
+          runs.push(rr)
         }
-        _ => ()
       }
     }
     fleet_stations.push(present::FleetStation::{
@@ -439,15 +523,15 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  let (sources, indexes, sources_sig, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
   }
   if want_prices {
-    return present::usage_prices_view(sources, days, now_ms, offset, self.lang)
+    return present::usage_prices_view(sources, days, now_ms, offset, self.lang, indexes=indexes)
   }
-  let ws_doc = if ws_doc_ok { self.workspace_doc_json(ws_scope) } else { base_codec::Json::Null }
+  let (ws_doc, members_rev) = if ws_doc_ok { self.workspace_doc_json_cached(ws_scope) } else { (base_codec::Json::Null, 0L) }
   let members = present::cj_arr(ws_doc, "members")
   let ws_name = present::cj_string(ws_doc, "name").unwrap_or("")
   // (the workspace's accounts as its accounts' page lists them, `#profilesView`, of the rows its stations keep: none
@@ -455,8 +539,8 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
   let accounts = if scope_ok {
     match self.page_stations(0L, ws_scope) {
       Ok(infos) =>
-      match self.profile_rows_listed(ws_scope, infos) {
-        Ok((_, listed)) => present::cj_arr(listed, "items")
+      match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+        Ok(kept) => present::cj_arr(kept.listed, "items")
         Err(_) => []
       }
       Err(_) => []
@@ -464,18 +548,89 @@ fn ClientCore::usage_topic_value(self : ClientCore, topic : protocol::Topic, wan
   } else {
     []
   }
-  let base_view = present::usage_view(
-    sources,
-    days,
-    now_ms,
-    offset,
-    self.viewer_me_json(),
-    members,
-    pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
-    accounts=accounts,
-    lang=self.lang,
-  )
-  let summary_opt = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand=self.brand_name_now())
+  let today = present::usage_local_day(now_ms, offset)
+  let me_sig = self.viewer_sub + "\u{0}" + self.viewer_marks.me
+  let account_meta_sig = present::usage_account_meta_sig(accounts)
+  let vkey = ws_scope + "\u{0}" + protocol::topic_key(topic)
+  let core = match self.usage_memo.view_cache.get(vkey) {
+    Some(kept) if kept.days == days &&
+    kept.today == today &&
+    kept.offset == offset &&
+    kept.lang == self.lang &&
+    kept.me_sig == me_sig &&
+    kept.members_rev == members_rev &&
+    kept.account_meta_sig == account_meta_sig &&
+    kept.sources_sig == sources_sig => {
+      self.usage_memo.view_cache.remove(vkey)
+      self.usage_memo.view_cache.set(vkey, kept)
+      kept.core
+    }
+    _ => {
+      let built = present::usage_view_core(
+        sources,
+        days,
+        now_ms,
+        offset,
+        self.viewer_me_json(),
+        members,
+        pick=present::UsagePick::{ split, only, day, all: show_all, prices: false, auto_to_owner },
+        accounts=accounts,
+        lang=self.lang,
+        indexes=indexes,
+      )
+      if self.usage_memo.view_cache.get(vkey).is_some() {
+        self.usage_memo.view_cache.remove(vkey)
+      } else if self.usage_memo.view_cache.length() >= 8 {
+        let ks = self.usage_memo.view_cache.keys()
+        if ks.length() > 0 { self.usage_memo.view_cache.remove(ks[0]) }
+      }
+      self.usage_memo.view_cache.set(vkey, UsageViewKept::{
+        days,
+        today,
+        offset,
+        lang: self.lang,
+        me_sig,
+        members_rev,
+        account_meta_sig,
+        sources_sig,
+        core: built,
+      })
+      built
+    }
+  }
+  let base_view = present::cj_with(core.view, "accounts", base_codec::json_arr(present::usage_allowances(accounts, core.spent_by, self.lang)))
+  let brand = self.brand_name_now()
+  let summary_opt = match self.usage_memo.summary_cache.get(ws_scope) {
+    Some(kept) if kept.today == today &&
+    kept.offset == offset &&
+    kept.title == ws_name &&
+    kept.lang == self.lang &&
+    kept.brand == brand &&
+    kept.sources_sig == sources_sig => {
+      self.usage_memo.summary_cache.remove(ws_scope)
+      self.usage_memo.summary_cache.set(ws_scope, kept)
+      kept.value
+    }
+    _ => {
+      let made = present::usage_summary(sources, now_ms, offset, ws_name, lang=self.lang, brand=brand)
+      if self.usage_memo.summary_cache.get(ws_scope).is_some() {
+        self.usage_memo.summary_cache.remove(ws_scope)
+      } else if self.usage_memo.summary_cache.length() >= 8 {
+        let ks = self.usage_memo.summary_cache.keys()
+        if ks.length() > 0 { self.usage_memo.summary_cache.remove(ks[0]) }
+      }
+      self.usage_memo.summary_cache.set(ws_scope, UsageSummaryKept::{
+        today,
+        offset,
+        title: ws_name,
+        lang: self.lang,
+        brand,
+        sources_sig,
+        value: made,
+      })
+      made
+    }
+  }
   match summary_opt {
     Some(sum_j) => present::cj_with(base_view, "summary", sum_j)
     None => base_view
@@ -556,7 +711,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let briefs = self.briefs_or_overview_fallback(ws_scope, scope_ok)
   let raw_now = self.rt.now()
   let offset = self.utc_offset_min
-  let (sources, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
+  let (sources, _, _, max_day_ms) = self.collect_usage_sources(ws_scope, briefs, scope_ok, ws_doc_ok)
   let now_ms = match max_day_ms {
     Some(dms) => if raw_now < 946684800000L { dms } else { raw_now }
     None => raw_now
@@ -564,8 +719,8 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   let members = present::cj_arr(ws_doc, "members")
   let accounts = match self.page_stations(0L, ws_scope) {
     Ok(infos) =>
-    match self.profile_rows_listed(ws_scope, infos) {
-      Ok((_, listed)) => present::cj_arr(listed, "items")
+    match self.profile_rows_cached(self.profile_rows_memo, ws_scope, infos, false) {
+      Ok(kept) => present::cj_arr(kept.listed, "items")
       Err(_) => []
     }
     Err(_) => []

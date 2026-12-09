@@ -640,12 +640,14 @@ export function registerCoreTests(openDb, getPion, putChat, writes) {
       assert.ok(profile, "the key sent by profiles opens the account page");
       assert.equal(profile.key, key);
       assert.ok(profile.members.some(member => member.station === station));
-      for (const [id, topic] of [[5, "usage"], [6, "fleet"]]) {
+      // `usage` reuses the warm `profile_rows_memo` populated by `profiles` above (0 SQLite reads);
+      // `fleet` reads `profile_row` once without rewriting rows.
+      for (const [id, topic, expectedProfileReads] of [[5, "usage", 0], [6, "fleet", 1]]) {
         reads.length = 0;
         const value = await ask(observed, id, topic, topic === "usage" ? { days: 7 } : {});
         if (topic === "usage") assert.ok(Array.isArray(value.lists));
         else assert.ok(value && typeof value === "object");
-        assert.equal(reads.filter(sql => /CASE WHEN r\.rows IS NULL THEN p\.profiled END/.test(sql)).length, 1);
+        assert.equal(reads.filter(sql => /CASE WHEN r\.rows IS NULL THEN p\.profiled END/.test(sql)).length, expectedProfileReads);
       }
       assert.deepEqual(snapshot(), rows);
 

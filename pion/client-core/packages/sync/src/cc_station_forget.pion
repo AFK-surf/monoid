@@ -149,6 +149,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
 fn ClientCore::forget_station_memory(self : ClientCore, stations : Array[String]) -> Array[String] {
   let parents = self.drop_station_memory(stations, fn(st : String) -> Bool { stations.contains(st) })
   self.pills.drop_stations(stations, "")
+  self.usage_memo.drop_stations(stations)
   for st in stations {
     self.detach_station_transport(st)
     self.local_outbox.clear_station(st)
