@@ -3070,11 +3070,15 @@ fn preview_shown(key : String, but? : Viewer) -> Bool {
       _ => false
     }
   }
-  shows(viewer.untracked()) ||
-  shows(pv_leaving.untracked()) ||
-  collections::ordered_map_values_iter(tab_viewers).any(fn(t) { shows(Some(t.viewer)) || collections::arr_any(t.near.values(), fn(n) { shows(Some(n)) }) }) ||
-  collections::ordered_map_values_iter(pv_strip.near).any(fn(n) { shows(Some(n)) }) ||
-  collections::opt_map(pv_strip.leaving, fn(l) { l.picture == key }).unwrap_or(false)
+  if collections::ordered_map_values_iter(tab_viewers).any(fn(t) { shows(Some(t.viewer)) || collections::arr_any(t.near.values(), fn(n) { shows(Some(n)) }) }) {
+    return true
+  }
+  any_live_shell(fn() {
+    shows(viewer.untracked()) ||
+    shows(pv_leaving.untracked()) ||
+    collections::ordered_map_values_iter(pv_strip.near).any(fn(n) { shows(Some(n)) }) ||
+    collections::opt_map(pv_strip.leaving, fn(l) { l.picture == key }).unwrap_or(false)
+  })
 }
 
 ///|

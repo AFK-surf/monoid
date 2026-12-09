@@ -396,22 +396,58 @@ test "大屏: opening an image preview in one workspace window does not show it 
   t.run_for(ui::move_most_ms)
   if viewer_name(0) != "a.png" { panic("first window did not open a.png") }
   if viewer_name(wid) != "" { panic("second window leaked first window's viewer: \{viewer_name(wid)}") }
-  // Open a different image in window `wid`: both windows keep their own viewer independently.
+  // Start image markup in window 0: window `wid` must not enter marking mode.
+  sfbase::marks_start()
+  sfbase::marking.shapes.push(sfbase::Mark::{ id: 1, kind: "box", color: 0xE5704AFFL, w: 2.0, pts: [10.0, 10.0, 50.0, 50.0], text: "" })
+  let marking_state = fn(w : Int) -> (Bool, Int) {
+    let out = signals::ref_new((false, 0))
+    t.in_window(w, fn() { out.v = (sfbase::marking.on, sfbase::marking.shapes.length()) })
+    out.v
+  }
+  if marking_state(0) != (true, 1) { panic("first window did not enter marking mode") }
+  if marking_state(wid) != (false, 0) { panic("second window leaked first window's marking state") }
+  // Open a different image in window `wid`: both windows keep their own viewer and marking independently.
   t.in_window(wid, fn() { sfbase::open_preview("ws2/st1", "s-c2", img_b, beside=false) })
   t.run_for(ui::move_most_ms)
   if viewer_name(0) != "a.png" { panic("opening viewer in second window overwrote first window's viewer") }
   if viewer_name(wid) != "b.png" { panic("second window did not open b.png") }
-  // Closing in window `wid` leaves window 0's viewer intact.
+  if marking_state(0) != (true, 1) { panic("opening viewer in second window cleared first window's marking") }
+  if marking_state(wid) != (false, 0) { panic("second window viewer inherited first window's marking") }
+  // Popping out window `wid`'s viewer and clicking back brings `wid` (not window 0) to the front.
+  t.set_window_beside_size(2, 960.0, 720.0)
+  let popped_tab : signals::Ref[Option[sfbase::TabFull]] = signals::ref_new(Option::None)
+  t.in_window(wid, fn() {
+    match sfbase::viewer.get() {
+      Some(v) => {
+        popped_tab.v = Some(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws2/st1", session: "s-c2", title: "", station_name: "" }, tab: v.view_tab() })
+        if !v.to_window() { panic("second window viewer failed to pop out") }
+      }
+      Option::None => panic("second window viewer missing before pop out")
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  let pop_wid = match collections::arr_iter(t.windows_beside()).find_first(fn(w) { w.0 != wid }) {
+    Some(w) => w.0
+    None => panic("popped viewer window not opened")
+  }
+  if sfbase::window_shell_of(pop_wid) != wid { panic("popped viewer window did not inherit second window's shell") }
+  t.in_window(pop_wid, fn() { sfbase::viewer_window_back(collections::opt_unwrap(popped_tab.v)) })
+  t.close_window_beside(pop_wid)
+  t.run_for(ui::move_most_ms)
+  if !t.window_ids_fronted().contains(wid) { panic("viewer_window_back did not bring owning workspace window to front") }
+  if viewer_name(wid) != "b.png" { panic("viewer_window_back did not restore viewer into owning workspace window") }
+  if viewer_name(0) != "a.png" || marking_state(0) != (true, 1) { panic("viewer_window_back disturbed first window's viewer/marking") }
+  // Closing in window `wid` leaves window 0's viewer and marking intact.
   t.in_window(wid, fn() { sfbase::close_now() })
   t.run_for(ui::move_most_ms)
   if viewer_name(wid) != "" { panic("second window viewer did not close") }
-  if viewer_name(0) != "a.png" { panic("closing second window viewer closed first window's viewer") }
-  // Closing window `wid` while it holds a viewer does not disturb window 0.
+  if viewer_name(0) != "a.png" || marking_state(0) != (true, 1) { panic("closing second window viewer disturbed first window's viewer/marking") }
+  // Closing window `wid` while it holds a viewer does not disturb window 0's viewer or active marking.
   t.in_window(wid, fn() { sfbase::open_preview("ws2/st1", "s-c2", img_b, beside=false) })
   t.run_for(ui::move_most_ms)
   t.close_window_beside(wid)
   t.run_for(ui::move_most_ms)
-  if viewer_name(0) != "a.png" { panic("closing second window disturbed first window's viewer") }
+  if viewer_name(0) != "a.png" || marking_state(0) != (true, 1) { panic("closing second window disturbed first window's viewer/marking") }
   sfbase::close_now()
   t.run_for(ui::move_most_ms)
 }

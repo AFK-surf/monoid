@@ -5877,7 +5877,7 @@ pub let marking : Marking = Marking::{
 pub let marks_tab : signals::Ref[Option[Viewer]] = signals::ref_new(Option::None)
 
 // origin: viewer_marks.mbt:344:1:41:41
-let marks_told : signals::Signal[Int] = signals::signal(0)
+let marks_told : ShellSignal[Int] = ShellSignal::new(signals::signal(0))
 
 // origin: viewer_marks.mbt:728:5:35:35
 pub let pin_open_scale : Double = 1.12
@@ -5949,7 +5949,7 @@ pub let note_box_room : Double = 140.0
 pub let marks_keyboard_gap : Double = 24.0
 
 // origin: viewer_marks_node.mbt:95:1:50:50
-let marks_foot_taken : signals::Signal[Double] = signals::signal(0.0)
+let marks_foot_taken : ShellSignal[Double] = ShellSignal::new(signals::signal(0.0))
 
 // origin: viewer_md_marks.mbt:44:1:27:27
 let md_marks_most : Int = 20
@@ -8284,11 +8284,15 @@ let init_window_shell : Unit = {
   })
   // (each window's own list filters: projects.pion)
   shell_kept(list_scope_take, list_scope_fresh)
-  // (each shell's own full-window preview overlay: viewer.pion)
+  // (each shell's own full-window preview overlay and marking state: viewer.pion, viewer_marks.pion)
   shell_kept_signal(viewer, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_leaving, fn() { signals::signal_ref(Option::None) })
   shell_kept_signal(pv_info_open, fn() { signals::signal(0, same=fn(a, b) { a == b }) })
   shell_kept_ref(pv_info_panel, fn() { 0 })
+  shell_kept_ref(marks_tab, fn() { Option::None })
+  shell_kept_signal(marks_told, fn() { signals::signal(0) })
+  shell_kept_signal(marks_foot_taken, fn() { signals::signal(0.0) })
+  shell_kept(marking_take, marking_fresh)
   shell_kept(fn() {
     let (way, leaving, pinned, near, wheel) = (pv_strip.way, pv_strip.leaving, pv_strip.pinned, pv_strip.near, pv_strip.wheel)
     fn() {

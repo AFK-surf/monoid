@@ -6,7 +6,8 @@ import "ui"
 
 // A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
 // window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
-// history, what the frame opens ahead (here), the wide frame, the archive's list and the right click's menu (sfdesk's).
+// history, what the frame opens ahead, the full-window viewer and its marking state (here), the wide frame, the
+// archive's list and the right click's menu (sfdesk's).
 // The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
 // from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
 // window, window_shell_begin) is a shell of its own, its id the window's.
@@ -116,6 +117,34 @@ pub fn window_shell_of(wid : Int) -> Int {
 /// Whether shell `sid` is open (the first window's always).
 fn shell_live(sid : Int) -> Bool {
   sid == 0 || shells_open.contains(sid)
+}
+
+///|
+/// Whether `f` holds in any live shell (0 and every open workspace shell), restoring the shell in place before
+/// returning. Fast-paths directly when no extra shells are open.
+fn any_live_shell(f : () -> Bool) -> Bool {
+  if shells_open.is_empty() {
+    return f()
+  }
+  let from = shell_in.v
+  if f() {
+    return true
+  }
+  let sids : Array[Int] = []
+  if from != 0 {
+    sids.push(0)
+  }
+  { let it = collections::ordered_map_iter_lazy(shells_open); while true { match (it.next)() { Some((sid, _)) => { if sid != from { sids.push(sid) } }, None => break } } }
+  let mut hit = false
+  for sid in sids {
+    shell_use(sid)
+    if f() {
+      hit = true
+      break
+    }
+  }
+  shell_use(from)
+  hit
 }
 
 ///|

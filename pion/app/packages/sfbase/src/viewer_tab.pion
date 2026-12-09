@@ -1658,12 +1658,15 @@ fn viewer_from_tab(f : TabFull) -> Bool {
 
 ///|
 /// Chat tab `f` in the window of its own this is, from the whole window's viewer, back there (移回主窗口): the window gives
-/// it back first (nothing let go of as it closes), the caller closing it after; the first window to the front.
+/// it back first (nothing let go of as it closes), the caller closing it after; its owning shell window to the front
+/// (falling back to the first window if that shell closed).
 pub fn viewer_window_back(f : TabFull) -> Unit {
   let wid = ui::current_window_id()
+  let owner = current_shell()
+  let front = if shell_live(owner) { owner } else { 0 }
   // (by the account the window was opened under, whichever is current now)
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
   viewer_from_tab(f) |> ignore
-  hostapi::window_front_id(0) |> ignore
+  hostapi::window_front_id(front) |> ignore
 }
