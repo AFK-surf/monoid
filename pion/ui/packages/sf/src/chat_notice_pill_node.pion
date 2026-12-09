@@ -161,6 +161,17 @@ pub fn notice_pill_node(parent : view::View, label : () -> String, open : () -> 
     |> ignore
     // (what it holds cut to its ground as that is drawn on its way: its words and what more there is never past it)
     p.clips(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+    if comma_look_set.untracked() {
+      p.edge(.By(fn() {
+        if comma_look() {
+          let t = theme().p
+          (1.0, if failed() { alpha(t.red, 0.28) } else { t.line })
+        } else {
+          (0.0, 0L)
+        }
+      }), loc="src/controls/chat_notice_pill_node.pion@ui")
+      |> ignore
+    }
     p.box(made_for=loc, fn(line) {
       style_node(line, fn() { if open() { notice_pill_line_open() } else { notice_pill_line() } }, loc="src/controls/chat_notice_pill_node.pion@ui")
       line

@@ -794,7 +794,7 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
         }
         if n > 1 {
           let marked = marked_of(a.key)
-          g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+          g.radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
           sf::hover_ground_node(g, extra=marked)
           hand.v = Some(sf::hover_card_node(tips, g, fn(c) {
             if touch_multi {

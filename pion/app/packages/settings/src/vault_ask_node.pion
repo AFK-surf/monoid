@@ -1083,17 +1083,20 @@ fn vault_pass_card_node(parent : view::View, body : (view::View) -> Unit) -> Uni
 /// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment. Every ask's glass card's (a vault's,
 /// a sign-in's: message_signin_node).
 pub fn ask_tray_node(parent : view::View, body : (view::View) -> Unit) -> Unit {
+  let comma = sf::comma_look_now()
   parent.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(0.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-  parent.box(fn(sep) {
-    sep.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").height(.Is(Some(0.5)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
-  }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
-  |> ignore
+  if !comma {
+    parent.box(fn(sep) {
+      sep.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").height(.Is(Some(0.5)), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").ground(.By(fn() { sf::rule_color() }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+    }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+    |> ignore
+  }
   parent.box(fn(tray) {
     tray
     .width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     .padding(.By(fn() {
       let p = sf::card_foot_in(sf::button_height())
-      (p, 10.0, p, p)
+      (p, if comma { 4.0 } else { 10.0 }, p, p)
     }), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     .gap(.Is(10.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
     |> ignore
