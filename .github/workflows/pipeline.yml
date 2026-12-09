@@ -2098,6 +2098,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
           pionc test --json --exclude host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
@@ -2171,6 +2174,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           pionc test --json --package host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -2251,7 +2257,9 @@ jobs:
           hc_bin="$RUNNER_TEMP/host-connects-tests-darwin-arm64"
           pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
-          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"' EXIT
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"; find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
           # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
           # starting any timing-sensitive test suite, so unbounded 7-way compilation never starves
