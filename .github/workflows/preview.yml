@@ -1230,18 +1230,9 @@ jobs:
       run:
         shell: bash
     steps:
-      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open;
-      # use native Windows PowerShell 5.1 to invoke the CIM Defender module in-process rather than pwsh's WinPS remoting)
-      - shell: powershell
-        run: |
-          $t = Get-Date
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
-          $rt = "exclusions-only"
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
-            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
-          } catch {}
-          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
       - uses: actions/checkout@v5
         with:
           sparse-checkout: |
