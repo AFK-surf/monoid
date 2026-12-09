@@ -2,6 +2,8 @@
 // and in a slot opened beside the primary, a Hub socket's account by its `hello`, two accounts' slots shown together.
 
 import "base_codec"
+import "sync"
+import "effect"
 import "store"
 import "sql"
 
@@ -123,4 +125,87 @@ fn mc_ops(x : Mcx, op : String) -> Int {
     }
   }
   n
+}
+
+test "main chain case: a write the Hub resets is made on the station's mesh link, and the station's events through the Hub tell the open page" {
+  let x = Mcx::new()
+  for c in [Mc::ReadMe, Mc::Fetch(0, 0), Mc::Fetch(0, 0), Mc::Fetch(3, 0), Mc::Open(3, true), Mc::Hub(0, 0), Mc::Send(0), Mc::Hub(0, 0), Mc::Send(0), Mc::Send(0), Mc::Hub(0, 0), Mc::Hub(0, 0)] {
+    x.step(c)
+  }
+  x.settle_all(2)
+  let dev = x.dev()
+  let ws = MC_WA1
+  let st = MC_ST[0]
+  let addr = ws + "/" + st
+  // (the station's mesh link up, as a mesh peer that admitted this device answers: what it is asked, it does)
+  let meshed : Array[String] = []
+  let mesh_tr = sync::StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      meshed.push(m + " " + p)
+      if m == "POST" && p.contains("/sessions") {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: "{\"key\":\"made-on-mesh\",\"thread\":{\"id\":7}}".to_bytes() }))
+      } else {
+        k(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{\"error\":\"no route\"}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("no stream on the mesh here")))
+    },
+  }
+  let mesh_streams = sync::StationStreams::{
+    bulk_lanes: fn() -> Int { 1 },
+    read_k: fn(_m, _p, _h, _b, _on_head, _on_piece, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no read on the mesh here"))) },
+    duplex_k: None,
+    screen_k: None,
+  }
+  let mesh_events = sync::StationEventStream::{
+    open_live_k: None,
+    open_k: fn(_p, _h, _on_headers, _on_chunk, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("no events on the mesh here"))) },
+  }
+  let wrapped = sync::HubWrappedStation::new(hub_client_pool(dev), ws, st, fn() -> Bool { true }, fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+    k(effect::Exit::Succeeded("cred-u-a-mesh"))
+  }, mesh_tr, mesh_streams, mesh_events)
+  dev.core.attach_station_transport(addr, wrapped.transport(), workspace=ws, streams=Some(wrapped.streams()), event_stream=Some(wrapped.event_stream()), hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }))
+  x.run_ready()
+  x.settle_all(2)
+  // (a new chat's message: its POST goes through the Hub, which resets it as the station went offline there)
+  x.step(Mc::Write(0))
+  for _ in 0..<6 {
+    x.step(Mc::Send(0))
+  }
+  let mut reset = false
+  for s in x.open_streams() {
+    if s.write && s.path.contains("/sessions") {
+      x.station_answer(s, 1)
+      reset = true
+    }
+  }
+  if !reset {
+    panic("the new chat's POST never went through the Hub: " + x.state())
+  }
+  for _ in 0..<6 {
+    x.step(Mc::Send(0))
+    x.step(Mc::Hub(0, 0))
+  }
+  if !meshed.contains("POST /sessions") {
+    panic("the reset write was not carried on the mesh link: [" + meshed.join(", ") + "]")
+  }
+  match dev.core.local_outbox.pending_of("new:k" + x.writes.keys()[0].to_string()) {
+    Some(op) => match op.made {
+      Some((session, _)) => if session != "made-on-mesh" { panic("made as " + session) }
+      None => panic("the chat the mesh link made is not made here: " + op.failed.unwrap_or("not failed"))
+    }
+    None => panic("the new chat was let go of")
+  }
+  // (and what the station does next told on its `/events` through the Hub: its overview's connect on the page)
+  x.step(Mc::World(6, 0))
+  x.settle_all(4)
+  match mc_stations_told(x) {
+    Some(e) => panic(e)
+    None => ()
+  }
+  match x.check(0, x.take_unchecked()) {
+    Some(f) => panic(f.detail)
+    None => ()
+  }
 }

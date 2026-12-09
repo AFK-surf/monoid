@@ -131,6 +131,11 @@ fn emit_topic_refresh(
   only : (protocol::Topic) -> Bool = fn(_topic) { true },
   deferred_only : Bool = false,
 ) -> Unit {
+  // (a slot let go of says nothing more, whatever answer of before reaches it: what it held is another's, or
+  // waiting, now)
+  if sess.stopped {
+    return
+  }
   // (every account's entries are the primary's to say: `merge_workspaces`, `adb_value`)
   if (topic_name == "workspaces" || topic_name == "accounts" || topic_name == "adbShare") && !is_primary_slot(sess) {
     emit_topic_refresh(slot_dev(sess), topic_name)

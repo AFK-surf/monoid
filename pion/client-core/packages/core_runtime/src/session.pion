@@ -307,8 +307,9 @@ fn take_account_routes(sess : RuntimeSession) -> AccountRoutes {
     transports.push(sess.mesh_transports[addr])
   }
   sess.mesh_transports.clear()
-  // (the stations' one mesh is the device's: let go of with the last account's routes alone)
-  let mesh = if all_slots(sess).length() > 1 { None } else { take_station_mesh(sess) }
+  // (the stations' one mesh is the device's: let go of with the last account's routes alone, the primary's, never by a
+  // slot let go of beside it, which no longer counts itself among the slots and would take the mesh the primary runs on)
+  let mesh = if !is_primary_slot(sess) || all_slots(sess).length() > 1 { None } else { take_station_mesh(sess) }
   AccountRoutes::{ transports, hub: take_hub_pool(sess), mesh }
 }
 

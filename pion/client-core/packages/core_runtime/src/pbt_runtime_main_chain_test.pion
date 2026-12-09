@@ -1263,9 +1263,10 @@ fn Mcx::step(self : Mcx, c : Mc) -> Unit {
       if sts.length() > 0 {
         let id = self.new_id()
         self.writes.set(id.to_int64(), "")
-        // (a new chat asked for on it, as the page that starts one asks it first: `chat.new`'s pending chat)
+        // (a new chat asked for on it, as the page that starts one asks it first: `chat.create`'s pending chat, its
+        // `POST /sessions` sent as its station is reached)
         let owner = match slot_of(self.dev(), mc_owner(ws)) { Some(sl) => sl; None => self.dev() }
-        let _ = owner.core.local_outbox.create_pending_chat(owner.core.rt, "new:k" + id.to_string(), "t", 1000L, station=Some(ws + "/" + sts[0]))
+        let _ = owner.core.local_outbox.ask_new_chat(owner.core.rt, "new:k" + id.to_string(), base_codec::json_obj([("prompt", base_codec::json_str("hi"))]), 1000L, ws + "/" + sts[0])
         self.send("{\"id\":" + id.to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + ws + "/" + sts[0] +
           "\",\"session\":\"new:k" + id.to_string() + "\",\"text\":\"hi\"}}")
       }

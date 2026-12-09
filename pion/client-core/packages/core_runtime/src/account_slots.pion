@@ -88,6 +88,9 @@ struct SlotSet {
   mut reowning : Bool
   /// Whether the topics every account's say were last said with several accounts running (`slots_shape_said`).
   mut multi_said : Bool
+  /// Each workspace's owner as read in the round of routing under way (`owner_memo_begin`): `""` none. Rounds nest.
+  owner_memo : Map[String, String]
+  mut owner_memo_depth : Int
   /// The stations' one mesh (`mesh-wire.ts` `meshWire`) and which of them is the session's now.
   mut station_mesh : Option[sync::StationMesh]
   mut station_mesh_gen : Int
@@ -121,6 +124,8 @@ fn SlotSet::new() -> SlotSet {
     owners_seen: Map::new(),
     reowning: false,
     multi_said: false,
+    owner_memo: Map::new(),
+    owner_memo_depth: 0,
     station_mesh: None,
     station_mesh_gen: 0,
     beta: false,
