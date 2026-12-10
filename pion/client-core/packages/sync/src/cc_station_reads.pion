@@ -346,19 +346,24 @@ fn ClientCore::station_stream_opened(
   }
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
   self.subchats_link_moved()
-  self.drive_transfers_stream_opened(st)
+  // (a stream come back resumed reads only what `sync.ts` `#goesOn` reads: what its events kept current is not read
+  // again; drive transfers, rigs and devices, and Slack apps are read as a stream opens afresh, `snapshot`)
+  if !resumed { self.drive_transfers_stream_opened(st) }
   self.drive_watch_station_back(st)
   self.projects_info_station_back(st)
   // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
   self.station_memory_read_or_owe("screens", st)
-  self.station_memory_read_or_owe("terminals", st)
+  // (its terminals once a run: a stream come back is told the list it missed, `#goesOn`)
+  if !resumed || self.screens.confirms.get(screens_key("terminals", st)).unwrap_or(0L) == 0L {
+    self.station_memory_read_or_owe("terminals", st)
+  }
   // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
   self.machine_logins_stream_opened(st)
-  self.rigs_devices_stream_opened(st)
+  if !resumed { self.rigs_devices_stream_opened(st) }
   self.plugins_stream_opened(st)
   self.station_choices_opened(st)
   // (each Slack connect's app, behind everything else: `#slackConnects`)
-  self.slack_apps_again(st)
+  if !resumed { self.slack_apps_again(st) }
   // (its use followed again where shown, and what moves to another read again where shown: `#linkChange`)
   self.resources_tune()
   self.moves_again(st)
