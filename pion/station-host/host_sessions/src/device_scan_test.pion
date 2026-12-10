@@ -38,7 +38,7 @@ test "a TV silent through TCP and TLS is told on the pair route as timed out, wi
     if ms > 0L && ms < 60000L { Err(host_native::TvTlsError::Ended(host_native::NativeEnd::TimedOut)) } else { Ok("{}") }
   }
   let e = match host_native::android_tv_tls_by(false, "{}", -1, late) {
-    Err(e) => host_devices::tv_pair_call(e)
+    Err(e) => host_devices::tv_pair_call(e, true)
     Ok(_) => panic("a TV silent for a minute must time out")
   }
   let r = device_admin_error(e.code, e.message)

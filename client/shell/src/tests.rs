@@ -5410,3 +5410,36 @@ fn an_android_tv_silent_through_tls_is_ended_by_the_stations_cancel_alone() {
     assert_eq!(cancel(), json!({ "value": false }));
     assert_eq!(shell.inner.handles.lock().unwrap().len(), kept);
 }
+
+/// A TV that takes the TCP connection and never answers the TLS handshake: `atv.tls`'s `connect` is still waiting past
+/// the shell's old 10 s of its own (on the test's clock), so only the station's deadline ends it, and ending it (the
+/// call's future dropped, as the station's cancel does) closes the socket. Given that 10 s back, this fails.
+#[cfg(feature = "station")]
+#[tokio::test]
+async fn a_silent_tv_keeps_the_tls_handshake_waiting_past_ten_seconds_until_it_is_cancelled() {
+    let id = crate::android_tv_tls::identity().await.expect("identity").json;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard, mut hearing) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // The ClientHello's first byte (a TLS handshake record), then nothing answered until the client goes.
+        let _ = heard.send(socket.read_u8().await.ok());
+        let mut rest = Vec::new();
+        let _ = socket.read_to_end(&mut rest).await;
+        let _ = heard.send(None);
+    });
+    let args = json!({ "host": "127.0.0.1", "port": port, "pairing": true, "certPem": id["certPem"], "keyPem": id["keyPem"] });
+    let mut handshake = tokio::spawn(async move { crate::android_tv_tls::connect(&args).await.map(|(_, peer)| peer) });
+    assert_eq!(hearing.recv().await.unwrap(), Some(0x16));
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(30)).await;
+    // timer: the test's clock (paused): a minute more of it, in no time, for an end that must not come
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(60), &mut handshake).await;
+    assert!(ended.is_err(), "the handshake ended by itself: {ended:?}");
+    tokio::time::resume();
+    handshake.abort();
+    // timer: test assertion deadline for the socket the cancelled handshake drops
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), hearing.recv()).await.expect("socket closed");
+    assert_eq!(closed, Some(None));
+}

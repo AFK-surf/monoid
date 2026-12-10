@@ -30,12 +30,15 @@ fn tv_string(doc : base_codec::Json, name : String) -> String {
 let TV_TIMED_OUT : String = "The Android TV didn't answer in time; check that it's on and on the same network as this station, then try again"
 let TV_STOPPED : String = "Connecting to the Android TV was cancelled because this station is stopping; try again once it's back"
 let TV_UNAVAILABLE : String = "This station couldn't start its network component to reach the Android TV; restart the station, then try again"
+// A control link's call is cancelled as its tunnel ends (`open.cancel`), the station up: no cause named.
+let TV_CANCELLED : String = "The connection to the Android TV was cancelled; try again"
 
-/// A call to the TV that failed as a person is told it on the pair route.
-pub fn tv_pair_call(error : host_native::TvTlsError) -> station_devices::AndroidTvError {
+/// A call to the TV that failed as a person is told it: pairing watches the station's stop alone, a control link its
+/// tunnel's cancel too.
+pub fn tv_pair_call(error : host_native::TvTlsError, pairing : Bool) -> station_devices::AndroidTvError {
   match error {
     host_native::TvTlsError::Ended(host_native::NativeEnd::TimedOut) => android_error("connection_error",TV_TIMED_OUT)
-    host_native::TvTlsError::Ended(host_native::NativeEnd::Stopped) => android_error("connection_error",TV_STOPPED)
+    host_native::TvTlsError::Ended(host_native::NativeEnd::Stopped) => android_error("connection_error",if pairing { TV_STOPPED } else { TV_CANCELLED })
     host_native::TvTlsError::Ended(host_native::NativeEnd::Unavailable) => android_error("connection_error",TV_UNAVAILABLE)
     host_native::TvTlsError::Said(said) => {
       if said.contains("certificate changed") { android_error("auth_failed",said) } else { android_error("connection_error",said) }
@@ -68,7 +71,7 @@ fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int
   ])
   let raw = match host_native::android_tv_tls(false,base_codec::json_stringify(args),wake) {
     Ok(answer) => answer
-    Err(e) => return Err(tv_pair_call(e))
+    Err(e) => return Err(tv_pair_call(e,pairing))
   }
   match base_codec::json_parse(raw) {
     Ok(hello) => match station_common::json_int64_field(hello,"id") {
@@ -126,7 +129,7 @@ fn tv_pair_key(own : base_codec::Json, peer : base_codec::Json) -> Result[Bytes,
 fn tv_pair_open(host : String, port : Int, remote_port : Int, wake : Int) -> Result[AndroidRemotePair,station_devices::AndroidTvError] {
   let raw = match host_native::android_tv_tls(true,"{}",wake) {
     Ok(value) => value
-    Err(e) => return Err(tv_pair_call(e))
+    Err(e) => return Err(tv_pair_call(e,true))
   }
   let identity = match base_codec::json_parse(raw) {
     Ok(value) => value
