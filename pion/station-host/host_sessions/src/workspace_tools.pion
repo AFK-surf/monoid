@@ -57,10 +57,6 @@ fn measure_working(_w : World,data : String,db : sql_db::Db,box : host_runtime::
   )
 }
 
-fn measure_working_db(data : String,db : sql_db::Db,box : host_runtime::Mailbox[Request],limits : host_upkeep::WorkspaceWatch,now : Int64,stop : host_runtime::CancelToken) -> Result[Unit,String] {
-  measure_working_with(data,db,box,limits,now,stop,fn() -> Array[String] { [] },fn(_ : String) -> Bool { false })
-}
-
 fn measure_working_with(
   data : String,
   db : sql_db::Db,

@@ -104,10 +104,6 @@ fn Copies::retry_after_failure_at(self : Copies, now : Int64) -> Unit {
   self.retry_at = now + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
 }
 
-fn Copies::retry_after_failure(self : Copies, w : World) -> Unit {
-  self.retry_after_failure_at(self.now_ms(w))
-}
-
 fn Copies::pass_export_with(
   self : Copies,
   now_ms : () -> Int64,

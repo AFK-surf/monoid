@@ -149,31 +149,6 @@ pub let SESSION_CHAT_MANY_SQL : String = "SELECT 1 FROM thread_sessions INDEXED 
 
 pub let SESSION_CHAT_FALLBACK_SQL : String = "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 ORDER BY (SELECT e.at FROM entries e WHERE e.thread=t.id ORDER BY e.n DESC LIMIT 1) DESC, t.created_at DESC, t.id DESC LIMIT 1"
 
-fn sc_last_at(thread_expr : String) -> String {
-  "(SELECT at FROM entries WHERE thread=" + thread_expr + " ORDER BY n DESC LIMIT 1)"
-}
-
-fn sc_exists(session_expr : String, thread_expr : String) -> String {
-  "(EXISTS (SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=" + session_expr + " AND m.thread=" + thread_expr + "))"
-}
-
-fn sc_refresh_sql(session_expr : String, thread_expr : String) -> String {
-  let ex = sc_exists(session_expr, thread_expr)
-  let la = sc_last_at(thread_expr)
-  "UPDATE cc_session_rows SET name_present=" + ex +
-  ", name_has_last=CASE WHEN " + ex + " THEN (" + la + " IS NOT NULL) END" +
-  ", name_last_at=CASE WHEN " + ex + " THEN COALESCE(" + la + ",0) END" +
-  ", name_created_at=(SELECT created_at FROM threads WHERE id=" + thread_expr + ")" +
-  " WHERE session=" + session_expr + " AND thread=" + thread_expr +
-  " AND EXISTS (SELECT 1 FROM session_chat_scopes WHERE session=" + session_expr + ")" +
-  " AND (name_present IS NOT " + ex + " OR (" + ex + " AND (name_has_last IS NOT (" + la + " IS NOT NULL) OR name_last_at IS NOT COALESCE(" + la + ",0) OR name_created_at IS NOT (SELECT created_at FROM threads WHERE id=" + thread_expr + "))))"
-}
-
-fn sc_ensure_sql(session_expr : String, thread_expr : String) -> String {
-  "INSERT OR IGNORE INTO session_chat_rows(session,has_last,last_at,created_at,thread) SELECT session,name_has_last,name_last_at,name_created_at,thread FROM cc_session_rows WHERE session=" +
-  session_expr + " AND thread=" + thread_expr + " AND name_present=1 AND EXISTS (SELECT 1 FROM session_chat_scopes WHERE session=" + session_expr + ")"
-}
-
 pub fn check_session_chat_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   match db.first("SELECT version FROM session_chat_meta WHERE id=1", [])? {
     Some(r) => {
@@ -265,14 +240,6 @@ pub fn session_chat_ready(db : sql_db::Db, session : String) -> Result[Bool, sql
     return Ok(false)
   }
   cc_session_is_ready(db, session)
-}
-
-pub fn session_chat_readable(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
-  check_session_chat_index(db)?
-  if db.first(SESSION_CHAT_MANY_SQL, [base_codec::json_str(session)])?.is_none() {
-    return Ok(true)
-  }
-  session_chat_ready(db, session)
 }
 
 /// Reads readiness and the chosen chat in one SQLite snapshot (`session-chat-index.ts` `indexedSessionChat`).

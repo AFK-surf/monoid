@@ -59,10 +59,6 @@ fn kept_write_snapshot_wait(gate : Mutex[Map[String, (Int, Int64, Int64)]], key 
   (Some(seq), 0L)
 }
 
-fn kept_write_snapshot(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, origin : String, now_ms : Int64, accept_others : Bool) -> Option[Int64] {
-  kept_write_snapshot_wait(gate, key, origin, now_ms, accept_others).0
-}
-
 // Atomically renames `<ws_dir>/<origin>` to `<ws_dir>/.dropping-<origin>-<mono>` under the write gate
 // ONLY if `active == 0 && !taking && seq == seq_before`, so no concurrent `replica.put`/`replica.drop`
 // can race the rename; recursive removal then runs outside the gate.
@@ -487,14 +483,6 @@ fn Copies::hand_over_kept_wait_on(
   for k in self.hand_backoff.keys() { if !seen.contains(k) { stale.push(k) } }
   for k in stale { let _ = self.hand_backoff.remove(k) }
   min_wait
-}
-
-fn Copies::hand_over_kept_on(
-  self : Copies,
-  ask : (String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
-  now_ms : () -> Int64,
-) -> Bool {
-  self.hand_over_kept_wait_on(ask, now_ms) is Some(_)
 }
 
 fn Copies::run_hand_over_on(

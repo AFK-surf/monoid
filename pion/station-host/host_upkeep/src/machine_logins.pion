@@ -192,17 +192,6 @@ pub fn codex_auth_email_plan(w : World, codex_home : String) -> (Option[String],
   (email, plan, true)
 }
 
-pub fn codex_account_identity(w : World, codex_home : String) -> Option[String] {
-  let raw = match fs_read(w, codex_home + "/auth.json") { Ok(s) => s; Err(_) => return None }
-  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return None }
-  let toks = jget(j, "tokens")
-  let aid = jstr(toks, "account_id").trim()
-  let claims = jwt_claims(jstr(toks, "id_token"))
-  let sub = jstr(claims, "sub").trim()
-  if aid == "" || sub == "" { return None }
-  Some(base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(aid), base_codec::json_str(sub)])))
-}
-
 pub struct ClaudeMachineCreds {
   pub token : String
   pub expires_at : Int64

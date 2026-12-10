@@ -223,18 +223,6 @@ fn register_adopted_served_sessions(w : World, db : sql_db::Db, owner : TurnOwne
   register_adopted_served_sessions_with(db, owner, cfg)
 }
 
-/// Resolves the live or adopted model server address for `profile` (`Hub.servedNow` / `Hub.served`).
-fn model_server_address_for_profile(owner : TurnOwner, profile : station_drivers::Profile) -> Option[String] {
-  let sid = match station_drivers::served_by(profile) { Some(id) => id; None => return None }
-  match owner.model_servers.handle {
-    Some(ms) => match ms.running(sid) {
-      Some(addr) => Some(addr)
-      None => ms.address(sid)
-    }
-    None => None
-  }
-}
-
 fn handle_model_server_ready_with(
   db : sql_db::Db,
   owner : TurnOwner,

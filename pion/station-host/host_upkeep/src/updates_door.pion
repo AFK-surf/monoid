@@ -1,5 +1,4 @@
 import "base_codec"
-import "host_http"
 import "host_runtime"
 
 // The station's updates as other parts reach them (station/src/updates/updates.ts `Updates`): host_main's updates
@@ -244,9 +243,4 @@ pub fn UpdatesDoor::recv(self : UpdatesDoor, ms : Int64) -> Result[Option[Update
       Err(_) => Err(())
     }
   }
-}
-
-/// A reply of a page's ask as the routes answer it: refused with its status and words.
-pub fn updates_refused(status : Int, why : String) -> host_http::Reply {
-  host_http::Reply::{ status: status, body: base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])) }
 }

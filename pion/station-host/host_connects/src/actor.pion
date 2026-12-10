@@ -367,18 +367,6 @@ pub fn ConnectsHandle::list_screens_json(self : ConnectsHandle) -> String {
   ch.recv().unwrap_or("{\"screens\":[]}")
 }
 
-pub fn ConnectsHandle::list_screens(self : ConnectsHandle) -> screens_proto::ScreensListResponse {
-  match screens_proto::ScreensListResponse::from_json(self.list_screens_json()) {
-    Ok(r) => r
-    Err(_) => screens_proto::ScreensListResponse::{ screens: [] }
-  }
-}
-
-pub fn ConnectsHandle::register_screen(self : ConnectsHandle, info : screens_proto::ScreenInfo) -> Unit {
-  let ch : Channel[Unit] = Channel::new(1)
-  if self.box.send(ConnectsCmd::RegisterScreen(info.to_json(), ch)) { let _ = ch.recv() }
-}
-
 pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle, workspace : String) -> String {
   let ch : Channel[String] = Channel::new(1)
   if !self.hub_cmds.send(HubCmd::ListTerminals(own_str(workspace), ch)) { return "{\"terminals\":[]}" }

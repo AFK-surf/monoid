@@ -59,13 +59,6 @@ fn CapQueue::len(self : CapQueue) -> Int {
   n
 }
 
-fn CapQueue::is_forced(self : CapQueue, key : String) -> Bool {
-  let st = self.state.lock()
-  let yes = st.forced.get(key).unwrap_or(false)
-  self.state.unlock()
-  yes
-}
-
 fn CapQueue::take_forced(self : CapQueue, key : String) -> Bool {
   let st = self.state.lock()
   let yes = st.forced.get(key).unwrap_or(false)

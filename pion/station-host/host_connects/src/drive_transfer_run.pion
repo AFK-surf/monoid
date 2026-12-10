@@ -112,11 +112,6 @@ fn local_source_with_prot(data : String, prot : Array[String], viewer : DriveVie
   }
 }
 
-// This station's own drive as a source, as the asker reaches it.
-pub fn local_source(w : World, data : String, viewer : DriveViewer, root : String, path : String, anywhere : Bool, list : DriveLister) -> TransferSource {
-  local_source_with_prot(data, protected_dirs(w, data), viewer, root, path, anywhere, list, trash_home(w, None), fn() -> Int64 { clock_now_ms(w) })
-}
-
 // Another station's drive as a source (drive/module.ts `peerSource`): read over the station transport with its grant,
 // a part each request (`drive.part` without `whole`, which every station answers, so no answer is held whole here).
 pub fn peer_source(t : DriveTransfer, ask : (String, String, base_codec::Json) -> Result[base_codec::Json, String]) -> TransferSource {

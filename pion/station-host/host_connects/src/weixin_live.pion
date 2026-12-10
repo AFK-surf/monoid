@@ -233,23 +233,6 @@ fn wx_int64_field(j : base_codec::Json, key : String, def : Int64) -> Int64 {
   }
 }
 
-pub fn wx_safe_filename(name : String) -> String {
-  let sb = StringBuilder()
-  let bytes = name.to_bytes()
-  let mut i = 0
-  while i < bytes.length() {
-    let b = bytes[i].to_int() & 0xFF
-    if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 46 {
-      sb.write_byte(bytes[i])
-    } else {
-      sb.write_string("_")
-    }
-    i = i + 1
-  }
-  let s = sb.to_string()
-  if s == "" || s == "." || s == ".." { "file.bin" } else { s }
-}
-
 pub fn weixin_auth_headers(bot_token : String, route_tag : String) -> Array[(String, String)] {
   let hdrs : Array[(String, String)] = [
     ("Content-Type", "application/json"),
