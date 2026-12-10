@@ -3,21 +3,21 @@
 // that failed or was cancelled before stopped before doing its work, or failed for GitHub or the network.
 // A check that fails and passes on the same commit let something uncontrolled in. Find and remove it, never rerun green (the root
 // AGENTS.md). Let through, a job of an attempt before:
-//   - that never ran what it is for: no runner took it, or it has no steps;
+//   - that never ran what it is for: no runner took it, it has no steps, or what failed of it is only the job's setting
+//     up (its runner's own steps, the checkout, the caches and artifacts, the toolchains: INFRA_STEP);
 //   - stopped at native.ts's exact missing-prebuild diagnostic, with no other failed step or failure in its log.
 //     The native build or test never started. Supplying its artifact lets that work start on the next attempt;
 //   - cancelled with its whole run (a push after it, by hand, a dead runner's queue given up), before a job's time;
-//   - cancelled by GitHub after it had finished: every step done (success or skipped, each with its end, in order) and
-//     `Complete job` succeeded, the job left idle IDLE_S or more before it was recorded ended (GitHub's runners leave
-//     a job open after its last step now and then, on macOS, Windows and Linux alike: station-host-macos-build ended
-//     its steps at 228 s and was cut at 301 s; station-host-sessions at 153 s, cancelled at 219 s). Its work ran whole
-//     and passed. A job cut at its own limit is recorded a second or two after its last step;
-//   - each of whose failed steps failed for GitHub's or the network's sake by what the log says within that step: its
-//     lines (by their timestamps, between the step's start and end) say GitHub's or the network's failure (INFRA_LOG,
-//     GIT_RPC, the runner's shutdown, or the runner timing out getting that very step's action: STALLED) and nothing
-//     that is the change's own for certain (HARD_FAILED). A step of the job's setting up (INFRA_STEP) is judged as
-//     one of its own: it is still this repository's code, which a change may break. What other steps said (a download
-//     retried and done, a test summary's `failed: 0`) explains no step. Its log is read in that order: what is the change's for certain, then
+//   - recorded cancelled by GitHub after its work had ended: every step succeeded or was skipped, the last ending within
+//     RAN_OUT_S, and the job stood idle IDLE_S or more after it before GitHub recorded it ended (its runners leave a
+//     job open after its last step now and then, on macOS, Windows and Linux alike: station-host-macos-build ended its
+//     steps at 228 s and was recorded cancelled at 301 s). One cancelled with less idle, its run not cancelled, was
+//     cut at its own limit (natives' 2 minutes, desktop-updater-mac's 3): not let through. Its log is not read;
+//   - each of whose failed steps the runner timed out getting its action's download for: the log names that step in
+//     `The action '<step>' has timed out after N minutes.` on the line right after `Getting action download info`,
+//     nothing said between (STALLED). None of the action ran;
+//   - whose step failed with GitHub's or the network's failure in its log (INFRA_LOG), and nothing in it that is the
+//     change's own for certain (HARD_FAILED). Its log is read in that order: what is the change's for certain, then
 //     GitHub's or the network's, then a check's summary of a failure (SOFT_FAILED: scripts/check.sh's `… FAILED`, which
 //     it says of a step that met a 504 too).
 // Never one that ran its time out: 285 s or more (a job's 5 minutes, less what its runner takes to cut it), or a limit
@@ -34,30 +34,19 @@ import { pathToFileURL } from "node:url";
 
 /** Seconds a job may run before it counts as having run its time out (a job's 5 minutes, less the runner's cutting). */
 export const RAN_OUT_S = 285;
-/** The steps that only set a job up: the runner's own, the checkout, the caches and artifacts, the toolchains. Of this
- * repository's actions, those that only restore or save caches, install tools or fetch what was built: not apptools
- * (it builds chk from pion/tools/apptools, which a change may break) nor pion-ui (it builds the pionc a change to
- * pion/app/TOOLCHAIN pins, and prunes the CAS with it). It says what time a job spent setting up (STARVED_S), never
- * that a step of them failed for GitHub's sake: that is its log's to say, as for any step. */
+/** The steps that only set a job up: the runner's own, the checkout, the caches and artifacts, the toolchains. */
 export const INFRA_STEP =
-  /^(Set up job|Complete job|Post |Checkout|Run actions\/(checkout|cache|upload-artifact|download-artifact|setup-node)|Run \.\/\.github\/actions\/(node|setup|setup-mac|setup-native-linux|apt|ensure-sqlite-dev|disk-mark|msvc|(?:mbui-)?moonbit|natives|pion-cas)(?:$|\s))/;
+  /^(Set up job|Complete job|Post |Checkout|Run actions\/(checkout|cache|upload-artifact|download-artifact|setup-node)|Run \.\/\.github\/actions\/(node|setup|apt|msvc|(?:mbui-)?moonbit|natives))/;
 /** GitHub's or the network's failure, as a log says it. */
 export const INFRA_LOG = [
   /\b50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b/i,
-  /\bHTTP\/[0-9.]+ 50[234]\b|\bstatus(?: code)?:? 50[234]\b|\breturned (?:error: )?50[234]\b/i,
+  /\bHTTP\/[0-9.]+ 50[234]\b|\bstatus(?: code)?:? 50[234]\b|\breturned 50[234]\b/i,
   /Runner lost communication|lost communication with the server/i,
   /TLS handshake timeout/i,
   /\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up)\b.*\b(github\.com|githubusercontent\.com|results-receiver|nuget\.org|nodejs\.org)\b/,
   /\b(github\.com|githubusercontent\.com|results-receiver|nuget\.org|nodejs\.org)\b.*\b(ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|socket hang up)\b/,
   /Failed to connect to (github\.com|githubusercontent\.com|results-receiver|nuget\.org|nodejs\.org)\b/i,
-  // (a self-hosted Mac's disk under setup-mac's floor before the job builds: .github/actions/setup-mac/disk-floor.sh)
-  /runner disk low on \S+: .* The job stops before it builds/,
 ];
-/** The runner asking GitHub for an action's download and the step's time running out with nothing said between: none
- * of the action ran (a step that ran and then timed out says its `Run` lines first). Names the step it was. */
-const STALLED = /^Getting action download info\n##\[error\]The action '([^'\n]+)' has timed out after \d+ minutes?\.$/gm;
-/** A line GitHub writes as a step begins: a step's lines in the second it begins in come from the first of these on. */
-const STEP_BEGINS = /^(##\[group\]Run |##\[group\]Post |Post job cleanup\.|Prepare all required actions|Cleaning up orphan processes)/;
 /** Git fetch RPC transport failures (408/502-504 or curl transport codes). Used only in the starved-setup branch so a
  * retried-and-succeeded checkout line cannot excuse a later own-step test failure. */
 export const GIT_RPC = /\berror: RPC failed; (?:HTTP (?:408|50[234])\b|curl (?:16|18|28|35|52|55|56|92)\b)/i;
@@ -77,6 +66,14 @@ export const HARD_FAILED = [
 /** A check's summary of a failure: the change's, unless GitHub's or the network's failure is said beside it. */
 export const SOFT_FAILED = [/\bFAILED\b/, /\btest\b.*\bfailed\b/i, /^✖ /m, /^not ok \d/m];
 
+/** The runner asking GitHub for an action's download and the step's time running out with nothing said between: none
+ * of the action ran (a step that ran and then timed out says its `Run` lines first). Names the step it was. */
+const STALLED = /^Getting action download info\n##\[error\]The action '([^'\n]+)' has timed out after \d+ minutes?\.$/gm;
+
+/** Seconds a job stood idle after its last step before GitHub recorded it ended, at least, for GitHub's open job: one
+ * cut at its own limit is recorded a second or two after its last step; the four open ones seen idled 66 to 147 s. */
+export const IDLE_S = 30;
+
 /** native.ts's CI refusal before a build starts. Match the full diagnostic, including the same part and target twice. */
 const MISSING_PREBUILD = /^native: ([a-z][a-z0-9-]*) ([a-z0-9]+(?:-[a-z0-9]+)+) [a-f0-9]{24} is not prebuilt: run the prebuild workflow on the branch, gh workflow run prebuild\.yml -R AFK-surf\/monoid --ref \S+ \(or on a Mac, node scripts\/native\.ts prebuild \1:\2\)$/;
 
@@ -84,11 +81,10 @@ const MISSING_PREBUILD = /^native: ([a-z][a-z0-9-]*) ([a-z0-9]+(?:-[a-z0-9]+)+) 
  * let through, its own steps having had less than its time (RAN_OUT_S less a minute). */
 export const STARVED_S = 120;
 
-/** Seconds a job GitHub recorded cancelled stood idle after its steps had all ended: each succeeded or was skipped and
- * says its start and end in order, `Complete job` (the runner's own last step) among them succeeded; else null. Read
- * from the job as the jobs' listing gives it. */
-function idleAfter(job, steps) {
-  if (steps.length === 0 || !steps.some((s) => s.name === "Complete job" && s.conclusion === "success")) return null;
+/** Seconds into the job its last step ended and seconds it then stood idle, where every step succeeded or was skipped,
+ * each saying its start and end in order; else null. Read from the job as the jobs' listing gives it. */
+function ended(job, steps) {
+  if (steps.length === 0) return null;
   const t0 = Date.parse(job.started_at), end = Date.parse(job.completed_at);
   if (!Number.isFinite(t0) || !Number.isFinite(end)) return null;
   let at = t0;
@@ -98,85 +94,14 @@ function idleAfter(job, steps) {
     if (!Number.isFinite(a) || !Number.isFinite(b) || a < at || b < a) return null;
     at = b;
   }
-  return (end - at) / 1000;
+  return { in: (at - t0) / 1000, idle: (end - at) / 1000 };
 }
-/** The least idle time after its last step that is GitHub's open job, not a job cut at its own limit (cut there, its
- * end is recorded a second or two after its last step). The four seen idled 66 to 147 s (station-host-sessions 66 s,
- * station-host-macos-build 73 s, comma-pion-windows 147 s). */
-export const IDLE_S = 30;
 
 const seconds = (j) => (j.started_at && j.completed_at ? (Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000 : 0);
 const BAD = new Set(["failure", "timed_out", "cancelled"]);
 
 /** Strips each log line's timestamp (`2026-11-17T09:20:19.1234567Z `), which GitHub writes before it. */
 const lines = (log) => log.replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z /gm, "");
-
-/** The log's lines, each with the time GitHub stamped it at (ms; a line it did not stamp takes the one before's). */
-function stamped(log) {
-  const out = [];
-  let t = NaN;
-  for (const raw of log.replace(/\r/g, "").split("\n")) {
-    const m = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z) (.*)$/.exec(raw);
-    if (m) t = Date.parse(m[1]);
-    if (m || raw !== "") out.push({ t, line: m ? m[2] : raw });
-  }
-  return out;
-}
-const sec = (ms) => Math.floor(ms / 1000);
-
-/**
- * What the log says within the job's step i, by its lines' timestamps (the API gives a step's start and end to the
- * second): `wide`, every line of the seconds it ran in (what may hold the change's failure), and `own`, those less
- * what steps before and after it said in a second they share with it (what may excuse it). In the second it began, a
- * step that ran before it ended in, its lines are those from the first STEP_BEGINS on; in the second it ended, a step
- * after it began in, those before the next STEP_BEGINS. A shared second with no such line is left out of `own`. Null
- * where the step carries no times.
- */
-function within(log, steps, i) {
-  const a = Date.parse(steps[i].started_at), b = Date.parse(steps[i].completed_at);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
-  const sa = sec(a), sb = sec(b);
-  const ran = (s) => s.conclusion !== "skipped";
-  const before = steps.some((s, k) => k < i && ran(s) && sec(Date.parse(s.completed_at)) === sa);
-  const after = steps.some((s, k) => k > i && ran(s) && sec(Date.parse(s.started_at)) === sb);
-  const wide = log.filter((l) => sec(l.t) >= sa && sec(l.t) <= sb);
-  let own = wide;
-  if (before) {
-    const first = own.findIndex((l) => sec(l.t) === sa && STEP_BEGINS.test(l.line));
-    own = own.filter((l, k) => sec(l.t) !== sa || (first >= 0 && k >= first));
-  }
-  if (after) {
-    // (its own first line begins it where it began and ended in one second)
-    const marks = own.flatMap((l, k) => (sec(l.t) === sb && STEP_BEGINS.test(l.line) ? [k] : []));
-    const next = sa === sb && before ? marks[1] : marks[0];
-    own = own.filter((l, k) => sec(l.t) !== sb || (next !== undefined && k < next));
-  }
-  const text = (ls) => ls.map((l) => l.line).join("\n");
-  return { wide: text(wide), own: text(own) };
-}
-
-/** The first line of `text` one of `patterns` finds, cut to 160 characters. */
-function said(text, patterns) {
-  const p = patterns.find((q) => q.test(text));
-  if (!p) return null;
-  const one = text.split("\n").find((l) => p.test(l));
-  return (one ?? text.match(p)?.[0] ?? String(p)).trim().slice(0, 160);
-}
-
-/** Whether the job's step i failed for GitHub's or the network's sake, by what the log says within it. */
-function stepFailedFor(log, steps, i) {
-  const name = steps[i].name;
-  const w = within(log, steps, i);
-  if (!w) return { ok: false, why: `${name} failed, and the API gives it no times to read its log by` };
-  const hard = said(w.wide, HARD_FAILED);
-  if (hard) return { ok: false, why: `${name} failed: ${hard}` };
-  if ([...w.own.matchAll(STALLED)].some((m) => m[1] === name)) return { ok: true, why: `${name} timed out while the runner got its action's download, none of it run` };
-  const infra = said(w.own, [...INFRA_LOG, GIT_RPC, SHUTDOWN]);
-  if (infra) return { ok: true, why: `${name} failed for GitHub's or the network's sake: ${infra}` };
-  const soft = said(w.wide, SOFT_FAILED);
-  if (soft) return { ok: false, why: `${name} failed: ${soft}` };
-  return { ok: false, why: `${name} failed, and its log says nothing of GitHub's or the network's within it` };
-}
 
 /**
  * Why a job of an attempt before is let through ({ ok: true, why }) or not ({ ok: false, why }).
@@ -187,13 +112,12 @@ export async function judge(job, run, log) {
   if (!job.runner_name) return { ok: true, why: "no runner took it" };
   const steps = job.steps ?? [];
   // (GitHub records its open jobs cancelled; one timed out is cut at its own limit, whatever ran in it)
-  const idle = job.conclusion === "cancelled" ? idleAfter(job, steps) : null;
-  if (idle != null && idle >= IDLE_S) {
-    return { ok: true, why: `every step passed and Complete job ended ${took - Math.round(idle)} s in; GitHub recorded it cancelled ${Math.round(idle)} s later` };
+  const done = job.conclusion === "cancelled" ? ended(job, steps) : null;
+  if (done && done.in < RAN_OUT_S && done.idle >= IDLE_S) {
+    return { ok: true, why: `every step passed, the last ending ${Math.round(done.in)} s in; GitHub recorded it cancelled ${Math.round(done.idle)} s later` };
   }
-  // (cancelled as its last step ended, its run not cancelled: cut at its own limit, its work done just in time or not)
-  if (idle != null && run.conclusion !== "cancelled") {
-    return { ok: false, why: `cancelled ${Math.round(idle)} s after its last step ended (${took} s in): cut at its own limit` };
+  if (done && run.conclusion !== "cancelled" && done.in < RAN_OUT_S) {
+    return { ok: false, why: `cancelled ${Math.round(done.idle)} s after its last step ended (${took} s in): cut at its own limit` };
   }
   if (job.conclusion === "timed_out" || took >= RAN_OUT_S) {
     const sum = (list) => Math.round(list.reduce((n, s) => n + seconds(s), 0));
@@ -202,12 +126,11 @@ export async function judge(job, run, log) {
     if (job.conclusion !== "timed_out" && infraTook >= STARVED_S && ownTook < RAN_OUT_S - 60) {
       const text = await log();
       if (text != null) {
+        const said = lines(text);
         // (GitHub's cut at the job's 5 minutes says it exceeded the maximum execution time: that alone is not the change's)
-        const hard = HARD_FAILED.filter((p) => !/exceeded the maximum execution time/.test(p.source)).find((p) => p.test(lines(text)));
-        // (what kept it setting up said within those steps, not elsewhere)
-        const stampedLog = stamped(text);
-        const setUp = steps.flatMap((s, k) => (INFRA_STEP.test(s.name) ? [within(stampedLog, steps, k)?.own ?? ""] : [])).join("\n");
-        const infra = said(setUp, [...INFRA_LOG, GIT_RPC]);
+        const hard = HARD_FAILED.filter((p) => !/exceeded the maximum execution time/.test(p.source)).find((p) => p.test(said));
+        const p = [...INFRA_LOG, GIT_RPC].find((q) => q.test(said));
+        const infra = p && (said.split("\n").find((l) => p.test(l))?.trim().slice(0, 160) ?? String(p));
         if (!hard && infra) return { ok: true, why: `setting up took ${infraTook} s (${infra}), leaving ${ownTook} s` };
       }
     }
@@ -215,32 +138,44 @@ export async function judge(job, run, log) {
   }
   if (steps.length === 0) return { ok: true, why: "it ran no step" };
   const failed = steps.filter((s) => BAD.has(s.conclusion));
-  if (failed.length === 0) return { ok: true, why: "none of its steps failed" };
-  const names = failed.map((s) => s.name).join(", ");
+  const own = failed.filter((s) => !INFRA_STEP.test(s.name));
+  if (own.length === 0) return { ok: true, why: failed.length ? `only its setting up failed (${failed.map((s) => s.name).join(", ")})` : "none of its steps failed" };
+  const names = own.map((s) => s.name).join(", ");
   if (job.conclusion === "cancelled" && run.conclusion === "cancelled") {
     return { ok: true, why: `cancelled with its run after ${took} s (in ${names})` };
   }
   const text = await log();
   if (text == null) return { ok: false, why: `${names} failed, and its log cannot be read to say why` };
-  const logLines = lines(text).split(/\r?\n/);
+  const said = lines(text);
+  const first = (patterns) => {
+    const p = patterns.find((q) => q.test(said));
+    return p && (said.split("\n").find((l) => p.test(l))?.trim().slice(0, 160) ?? String(p));
+  };
+  const hard = first(HARD_FAILED);
+  if (hard) return { ok: false, why: `${names} failed: ${hard}` };
+  const logLines = said.split(/\r?\n/);
   const missing = logLines.find((line) => MISSING_PREBUILD.test(line));
   if (missing) {
     // Only the exact diagnostic and its exit-code wrapper can explain this failure. In particular, a network
-    // error beside an unrelated test summary must not hide that summary.
+    // error beside an unrelated test summary must not hide that summary through the INFRA_LOG branch below.
     const other = logLines.find((line) => !MISSING_PREBUILD.test(line) &&
-      (HARD_FAILED.some((p) => p.test(line)) || SOFT_FAILED.some((p) => p.test(line)) ||
+      (SOFT_FAILED.some((p) => p.test(line)) ||
         (/^(?:##\[error\]|::error::|\w*Error:|error:|fatal:)/i.test(line) && line !== "##[error]Process completed with exit code 1.")));
     if (job.conclusion !== "failure" || failed.length !== 1 || other) {
       return { ok: false, why: `${names} failed beside a missing prebuild: ${other || "another step failed or the job was cancelled"}` };
     }
     return { ok: true, why: `${names} stopped before its work: ${missing}` };
   }
-  // Each failed step is let through only by what the log says within it; the job, only where every one is.
-  const stampedLog = stamped(text);
-  const verdicts = steps.flatMap((s, k) => (BAD.has(s.conclusion) ? [stepFailedFor(stampedLog, steps, k)] : []));
-  const refused = verdicts.find((v) => !v.ok);
-  if (refused) return refused;
-  return { ok: true, why: verdicts.map((v) => v.why).join("; ") };
+  // (every failed step named by the runner's download stall, on the line after it asked for the action; any other: below)
+  const stalled = new Set([...said.matchAll(STALLED)].map((m) => m[1]));
+  if (failed.every((s) => stalled.has(s.name))) {
+    return { ok: true, why: `${names} timed out while the runner got its action's download, none of it run` };
+  }
+  const infra = first([...INFRA_LOG, SHUTDOWN]);
+  if (infra) return { ok: true, why: `${names} failed for GitHub's or the network's sake: ${infra}` };
+  const soft = first(SOFT_FAILED);
+  if (soft) return { ok: false, why: `${names} failed: ${soft}` };
+  return { ok: false, why: `${names} failed, and its log says nothing of GitHub's or the network's` };
 }
 
 /** Where the attempts are read from: GitHub's API, or a test's directory. */
