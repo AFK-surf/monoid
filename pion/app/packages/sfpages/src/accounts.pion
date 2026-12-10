@@ -2812,6 +2812,13 @@ fn newest_generation(m : String) -> Int {
 }
 
 ///|
+/// Whether model `m` is of a family known here: the core's `family` (`model.ts`) puts every other one in one 其他 series,
+/// whose models are of no one line or generation.
+fn newest_known(m : String) -> Bool {
+  base_codec::named_model_with(base_codec::mn_split(base_codec::model_key(m), 91)[0], [], fn(_) { None }).is_some()
+}
+
+///|
 /// The strongest models of each series (each newest first, as the core lists them): within a series the newest of each
 /// line of its newest generation (Gemini 4's Neon, Argon, Hydrogen and Carbon, whose versions cannot be compared, each
 /// its own line; Opus one line), its smaller lines (Mini, Flash, Lite…) only where it has nothing else, and with each
@@ -2819,7 +2826,13 @@ fn newest_generation(m : String) -> Int {
 fn newest_models(series : Array[(String, Array[String])]) -> Array[String] {
   let out : Array[String] = []
   for s in series {
-    let models = s.1
+    // (a model of no known family, in the core's 其他 with every other such one: each its own series, so on as it is)
+    let models = collections::arr_filter(s.1, newest_known)
+    for m in s.1 {
+      if !newest_known(m) && !out.contains(m) {
+        out.push(m)
+      }
+    }
     if models.is_empty() {
       continue
     }
@@ -2975,9 +2988,13 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { !copy() && can_filter() && total_count() > 0 }, fn(bar) {
       sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
+      // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
+      // under it, and each one whole)
+      bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       bar.box(fn(actions) {
         sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
+        actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=only_newest, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")

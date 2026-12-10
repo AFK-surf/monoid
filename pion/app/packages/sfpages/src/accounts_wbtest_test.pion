@@ -4634,7 +4634,8 @@ test "available models panel: 只选最新 is off while only each series' newest
     for m in ["启用 Opus 5.5", "启用 Sonnet 5", "启用 Haiku 5"] {
       if !(t.get(.Checkbox, label=m).check == Some(view::Check::On)) { panic("\{at}: \{m} on after newest-only") }
     }
-    if !(calls.length() == 2) { panic("\{at}: newest-only sends one profile.put") }
+    let puts = collections::arr_filter(calls, fn(c) { c.0 == "profile.put" })
+    if puts.length() != 2 { panic("\{at}: 全不选 then 只选最新 send a profile.put each, sent \{puts.length()}") }
     if !(t.audit() == []) { panic("\{at}: audit") }
   }
 }
@@ -4655,4 +4656,81 @@ test "newest only over real accounts' models: a Claude subscription's fourteen, 
     ("Gemini", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]),
   ])
   if agy != ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"] { panic("agy: " + agy.join(", ")) }
+}
+
+///|
+test "newest only: models of no known family (the core's 其他) are each their own, all on" {
+  let got = newest_models([
+    ("Opus", ["claude-opus-5-6", "claude-opus-5-5"]),
+    ("其他", ["acme-coder-7", "mylab-2", "foo-chat"]),
+  ])
+  if got != ["claude-opus-5-6", "acme-coder-7", "mylab-2", "foo-chat"] { panic("newest_models: " + got.join(", ")) }
+}
+
+///|
+test "available models panel: 只选最新 over a Claude subscription's fourteen turns the older ones off" {
+  for pair in [(390.0, 2), (1280.0, 0)] { let (w, platform) = pair;
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, mode="settings-profile-newest", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      } }
+    })
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    scrolled_to(t, w, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(motion::presence_in_ms)
+    if t.get(.Button, label="只选最新").disabled { panic("\{at}: newest-only disabled with older models on") }
+    t.click(.Button, label="只选最新")
+    t.frame()
+    let puts = collections::arr_filter(calls, fn(c) { c.0 == "profile.put" })
+    if puts.length() != 1 { panic("\{at}: 只选最新 sends one profile.put, sent \{puts.length()}") }
+    for m in ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"] {
+      if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::On)) { panic("\{at}: \{m} on after newest-only") }
+    }
+    for m in ["Fable 5.1", "Fable 5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Opus 4.5", "Sonnet 5", "Sonnet 4.6", "Haiku 4.5"] {
+      if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::Off)) { panic("\{at}: \{m} off after newest-only") }
+    }
+    if !(t.get(.Button, label="只选最新").disabled) { panic("\{at}: newest-only enabled once only the newest are on") }
+    if !(t.audit() == []) { panic("\{at}: audit") }
+  }
+}
+
+///|
+test "available models panel: at 390 in English and Japanese the bar's three buttons and count fit whole" {
+  for lang in ["en", "ja"] {
+    let t = setting_tester(.Profile("ws1/st1", "cc"), 390.0, platform=2, mode="settings-profile-newest")
+    sf::set_language(Some(lang))
+    t.draw()
+    let head = sf::t("web-pages.profiles.availableModels")
+    if head == "可用模型" { sf::set_language(None); panic("\{lang}: still in Chinese") }
+    scrolled_to(t, 390.0, head)
+    t.tap_text(head)
+    t.run_for(motion::presence_in_ms)
+    let rects : Array[(String, Double, Double, Double, Double)] = []
+    for k in ["web-pages.profiles.selectNewestModels", "web-pages.profiles.selectAllModels", "web-pages.profiles.deselectAllModels"] {
+      let label = sf::t(k)
+      let (x, y, bw, bh) = t.get(.Button, label=label).rect
+      if x < 0.0 || x + bw > 390.0 { sf::set_language(None); panic("\{lang}: \{label} out of the window: \{x} + \{bw}") }
+      let said = collections::arr_filter(t.words_said(), fn(s) { s.0 == label })
+      if said.is_empty() { sf::set_language(None); panic("\{lang}: \{label} not said whole") }
+      rects.push((label, x, y, x + bw, y + bh))
+    }
+    let count = collections::arr_filter(t.words_said(), fn(s) { s.0 == "14 / 14" })
+    if count.is_empty() { sf::set_language(None); panic("\{lang}: the count not said whole") }
+    let c = count[0]
+    rects.push((c.0, c.1, c.2, c.1 + c.3, c.2 + c.4))
+    for i in 0..<rects.length() {
+      for j in (i + 1)..<rects.length() {
+        let (a, b) = (rects[i], rects[j])
+        if a.1 < b.3 - 0.5 && b.1 < a.3 - 0.5 && a.2 < b.4 - 0.5 && b.2 < a.4 - 0.5 { sf::set_language(None); panic("\{lang}: \{a.0} and \{b.0} overlap") }
+      }
+    }
+    let cut = t.words_over_faults()
+    let faults = t.audit()
+    sf::set_language(None)
+    if cut.length() != 0 { panic("\{lang}: words cut: " + settings::join(cut, "; ")) }
+    if faults.length() != 0 { panic("\{lang}: audit: " + settings::join(faults, "; ")) }
+  }
 }
