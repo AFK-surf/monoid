@@ -1248,6 +1248,20 @@ let drawables : collections::OrderedMap[String, pixels::Vector] = collections::o
     tx: 0.0,
     ty: 0.0,
   }],
+}), ("maker_fx", pixels::Vector::{
+  w: 24.0,
+  h: 24.0,
+  layers: [pixels::VectorPath::{
+    d: "M 11.034 0 C 11.847 0 12.801 0.218 13.363 0.472 L 13.68 0.617 L 12.909 2.866 L 12.54 2.731 C 12.112 2.572 11.657 2.431 11.126 2.431 C 10.586 2.431 10.249 2.548 9.986 2.818 C 9.701 3.112 9.455 3.637 9.24 4.578 L 9.24 4.578 L 9.24 4.578 L 9.072 5.362 H 11.615 L 14.501 5.377 L 14.541 5.377 L 14.564 5.411 L 17.335 9.482 L 20.087 5.377 H 23.8 L 19.309 11.806 L 23.989 18.423 H 20.486 L 20.463 18.392 L 11.534 6.228 L 11.258 7.6 H 8.6 L 6.08 19.571 C 5.809 20.878 5.387 21.975 4.709 22.749 C 4.015 23.54 3.081 23.962 1.872 23.962 C 1.232 23.962 0.704 23.863 0.267 23.709 L 0.011 23.618 V 21.105 L 0.112 21.138 L 0.517 21.274 C 0.924 21.409 1.267 21.508 1.687 21.508 C 1.901 21.508 2.081 21.466 2.24 21.382 C 2.398 21.297 2.54 21.169 2.669 20.991 C 2.943 20.614 3.161 20.02 3.343 19.18 L 5.783 7.6 H 3.646 L 3.937 6.068 L 3.98 6.054 L 6.254 5.303 L 6.458 4.406 C 6.823 2.802 7.323 1.683 8.083 0.972 C 8.857 0.248 9.84 0 11.034 0 Z M 16.587 15.243 L 14.446 18.5 H 10.518 L 14.589 12.618 L 16.587 15.243 Z",
+    fill: 0x000000FFL,
+    stroke: 0x00000000L,
+    width: 0.0,
+    even_odd: false,
+    sx: 1.0,
+    sy: 1.0,
+    tx: 0.0,
+    ty: 0.0,
+  }],
 }), ("maker_colab", pixels::Vector::{
   w: 24.0,
   h: 24.0,
@@ -8149,7 +8163,7 @@ fn ws_row_in() -> ui::Style {
 
 // origin: workspace_row_node.mbt:239:1:26:26
 fn ws_row() -> ui::Style {
-  style_kept(98, fn() { ui::css("row w=Full min_h=S12 py=S3 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
+  style_kept(98, fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
 }
 
 // origin: workspace_row_node.mbt:245:1:31:31
@@ -8158,7 +8172,10 @@ fn ws_row_lead() -> ui::Style {
 }
 
 // origin: workspace_row_node.mbt:248:1:28:28
-let ws_row_mark : Double = 22.0
+let ws_row_mark : Double = 16.0
+
+// origin: workspace_row_node.pion
+let ws_mark_tile : ui::Style = ui::css("w=S6 h=S6 radius=Sm bg=Hover align=ACenter justify=JCenter clip")
 
 // origin: workspace_row_node.mbt:251:1:28:28
 let ws_row_icon : Double = 20.0

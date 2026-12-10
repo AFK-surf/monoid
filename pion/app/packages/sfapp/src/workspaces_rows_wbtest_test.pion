@@ -40,7 +40,13 @@ test "the workspace sheet: every row's mark in one column and its words on one l
         if !(x == xs[0]) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:23: \{names[i]} at \{dmath::format_double_shortest(x)}, \{names[0]} at \{dmath::format_double_shortest(xs[0])}") }
       }
       // their marks: the squares before them, one column
-      let leads = collections::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && within(b.x, b.y) })
+      // (a workspace's mark its tile in its square, one place: workspace_mark_node)
+      let leads : Array[ui::Laid] = []
+      for b in collections::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && within(b.x, b.y) }) {
+        if !collections::arr_iter(leads).any(fn(l) { l.x == b.x && l.y == b.y }) {
+          leads.push(b)
+        }
+      }
       if !(leads.length() == names.length()) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:27: \{leads.length()} marks") }
       for b in leads {
         if !(b.x == leads[0].x) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:29") }
@@ -338,7 +344,8 @@ test "the workspaces on each screen: 邀请 and its invitation, the workspaces i
 // moved to 00_init_order_test.pion: ws_many_others
 
 ///|
-/// The fixture's core (home's) telling nine workspaces: 星火工作室 in use, then ws_many_others.
+/// The fixture's core (home's) telling thirteen workspaces (more than a phone's list holds at once, its rows as
+/// compact as they are): 星火工作室 in use, then ws_many_others.
 fn ws_many() -> sfbase::Source {
   let base = sffixture::fixture("home")
   sfbase::Source::{ ..base, topic_read: fn(name, params) {
@@ -420,7 +427,7 @@ fn ws_dragged(t : ui::Tester, by : Double) -> Unit {
 }
 
 ///|
-test "the workspaces, nine on a phone: more than the list's share, a line at its foot, faded towards it; scrolled, faded at both ends; at its end, the last whole" {
+test "the workspaces, thirteen on a phone: more than the list's share, a line at its foot, faded towards it; scrolled, faded at both ends; at its end, the last whole" {
   for win in [(390.0, 844.0), (393.0, 852.0)] {
     let at = "\{dmath::format_double_shortest(win.0)}x\{dmath::format_double_shortest(win.1)}"
     let t = ws_many_over(win.0, win.1, platform=2)
@@ -433,9 +440,15 @@ test "the workspaces, nine on a phone: more than the list's share, a line at its
     // the fourth other's words and mark show over it: there is more
     let (_, fourth) = ws_at(t, ws_many_others[3], at)
     if !(fourth < rule) { panic("assertion failed at workspaces_rows_wbtest.mbt:433: \{at}: \{ws_many_others[3]} at \{dmath::format_double_shortest(fourth)}, the line at \{dmath::format_double_shortest(rule)}") }
-    let mark = collections::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && (b.y - fourth).abs() < 24.0 })
+    // (its square and the tile in it, one place: workspace_mark_node)
+    let mark : Array[ui::Laid] = []
+    for b in collections::arr_filter(t.boxes_held(), fn(b) { b.w == 24.0 && b.h == 24.0 && (b.y - fourth).abs() < 24.0 }) {
+      if !collections::arr_iter(mark).any(fn(l) { l.x == b.x && l.y == b.y }) {
+        mark.push(b)
+      }
+    }
     if !(mark.length() == 1 && mark[0].y < rule) { panic("assertion failed at workspaces_rows_wbtest.mbt:435: \{at}: its mark \{repr_array(collections::arr_map(collections::arr_map(mark, fn(b) { b.y }), fn(x) { dmath::format_double_shortest(x) }))}") }
-    if !(ws_softs(t) == (0.0, 24.0)) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:436: \{at}: at its top") }
+    if !(ws_softs(t) == (0.0, 24.0)) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:436: \{at}: at its top \{ws_softs(t).0} \{ws_softs(t).1}") }
     if !(t.audit() == []) { panic("assert_eq failed at workspaces_rows_wbtest.mbt:437: \{at}: at its top") }
     // in its middle: faded at both ends
     ws_dragged(t, 80.0)
@@ -505,7 +518,7 @@ fn ws_kept(t : ui::Tester, at : String) -> Unit {
 }
 
 ///|
-test "the workspaces, nine: on each screen, narrow, in large words and in English, every rule kept and no words cut short" {
+test "the workspaces, thirteen: on each screen, narrow, in large words and in English, every rule kept and no words cut short" {
   // (the app's run started before its words are read: each screen's own again, ws_many_over)
   new_run()
   for screen in ws_screens {

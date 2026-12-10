@@ -148,7 +148,7 @@ fn runtime_of(v : base_codec::Json) -> Result[String,sql_db::SqlError] {
   let given = match v { Str(s) => s.trim(); _ => "" }
   match station_drivers::runtime_kind_from_str(given) {
     Some(_) => Ok(given)
-    None => Err(reject("runtime must be one of claude, codex, dsh, grok, cursor, devin, hermes, agy, pi, copilot, kiro"))
+    None => Err(reject("runtime must be one of claude, codex, dsh, grok, cursor, devin, hermes, agy, pi, copilot, kiro, fx"))
   }
 }
 

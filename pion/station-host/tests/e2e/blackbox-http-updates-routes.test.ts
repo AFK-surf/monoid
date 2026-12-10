@@ -89,13 +89,13 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
     };
     assert.deepEqual(await zh(member, "/updates/channel", { channel: "stable" }), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时" }]);
 
-    // 2. POST /updates/check returns station + all 11 runtime lines, with beta channel from app/CHANNEL.
+    // 2. POST /updates/check returns station + all 12 runtime lines, with beta channel from app/CHANNEL.
     const chk = await ask(owner, "POST", "/updates/check", {});
     assert.equal(chk.status, 200, chk.text);
     assert.ok(Array.isArray(chk.json), chk.text);
     assert.deepEqual(
       chk.json.map((l: any) => l.id),
-      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"],
+      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"],
     );
     const stLine = stationOf(chk.json);
     assert.ok(stLine, `missing station line: ${chk.text}`);

@@ -496,6 +496,38 @@ fn check_profile_into(
   assets~ : String = "",
   prior_models~ : Option[Array[String]] = None,
 ) -> base_codec::Json {
+  let check = check_profile_checked(w, stop, data, profile, recheck, quota_out, share=share, assets=assets, prior_models=prior_models)
+  // (fx's own check says whether its credential works; only a session opened to ask says its models' levels:
+  // accounts/index.ts `modelEfforts`, fx_catalog.pion)
+  if field(profile, "runtime") != "fx" || field(check, "state") != "ok" { return check }
+  match fx_catalog(w, stop, data, profile) {
+    Some((models, efforts)) => {
+      let listed : Array[base_codec::Json] = []
+      for m in models { listed.push(base_codec::json_str(m)) }
+      let fs = match check { Obj(fs) => fs; _ => return check }
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 == "modelEfforts" { continue }
+        out.push(if kv.0 == "models" && kv.1 is Null { (kv.0, base_codec::json_arr(listed)) } else { kv })
+      }
+      out.push(("modelEfforts", efforts))
+      base_codec::json_obj(out)
+    }
+    None => check
+  }
+}
+
+fn check_profile_checked(
+  w : World,
+  stop : host_runtime::CancelToken,
+  data : String,
+  profile : base_codec::Json,
+  recheck : Bool,
+  quota_out : Array[base_codec::Json],
+  share~ : Option[host_upkeep::ShareHandle] = None,
+  assets~ : String = "",
+  prior_models~ : Option[Array[String]] = None,
+) -> base_codec::Json {
   let words = host_upkeep::config_lang(w, data)
   let access = prop(profile, "access")
   let kind = { let k = field(access, "kind"); if k == "" { "env" } else { k } }
@@ -762,7 +794,44 @@ fn check_profile_into(
     }
   }
 
+  // fx's own variables: `fx doctor auth` asks its provider whether the credential works (profiles.ts `checkInner`).
+  if kind == "env" && runtime == "fx" { return fx_env_check(w, stop, profile, home, words) }
+
   check_result(w, "unknown", words.tr("station.profile.envUnchecked", []), None, None)
+}
+
+// An fx profile of its own variables, checked by `fx doctor auth --json` in its FX_HOME with its variables alone
+// (fx.ts `fxEnv`), on the provider its key is for (`fx_provider`).
+fn fx_env_check(w : World, stop : host_runtime::CancelToken, profile : base_codec::Json, home : String, words : host_upkeep::Words) -> base_codec::Json {
+  let env_set : Map[String, String] = Map::new()
+  let given : Array[(String, String)] = []
+  match prop(profile, "env") {
+    Obj(pairs) => { for kv in pairs { match kv.1 { Str(v) => { env_set.set(kv.0, v); given.push((kv.0, v)) }; _ => () } } }
+    _ => ()
+  }
+  // (what the station inherits that would run it as another account, provider or home, taken away as its sessions'
+  // are: fx_driver `fx_scrubbed`)
+  let unset : Array[String] = []
+  let station = station_environment()
+  let kept : Array[String] = []
+  for kv in station_drivers::fx_scrubbed(station) { kept.push(kv.0) }
+  for kv in station {
+    if !kept.contains(kv.0) && !env_set.contains(kv.0) { unset.push(kv.0) }
+  }
+  let p = station_drivers::Profile::default("", Some(station_drivers::RuntimeKind::Fx), home)
+  match station_drivers::fx_provider(p, given) { Some(pv) => env_set.set("FX_PROVIDER", pv); None => () }
+  env_set.set("FX_HOME", fx_home_abs(home))
+  env_set.set("FX_DISABLE_KEYCHAIN", "1")
+  env_set.set("FX_AUTO_UPGRADE", "0")
+  match run_status_cmd(w, stop, ["fx", "doctor", "auth", "--json"], env_set, unset, home) {
+    Some((_, stdout, _)) => match station_drivers::fx_doctor(stdout) {
+      Some((auth, _, detail)) if auth == "missing" => check_result(w, "failed", words.tr("station.profile.fxNoKey", [("detail", detail)]), None, None)
+      Some((_, false, detail)) => check_result(w, "failed", words.tr("station.profile.fxKeyRefused", [("detail", detail)]), None, None)
+      Some(_) => check_result(w, "ok", words.tr("station.profile.signedIn", []), None, None)
+      None => check_result(w, "failed", words.tr("station.profile.checkError", [("error", "fx doctor auth --json")]), None, None)
+    }
+    None => check_result(w, "failed", words.tr("station.profile.checkError", [("error", "fx doctor auth --json")]), None, None)
+  }
 }
 
 fn copilot_profile_struct(home : String, profile : base_codec::Json) -> station_drivers::Profile {

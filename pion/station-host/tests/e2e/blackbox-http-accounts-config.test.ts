@@ -116,7 +116,7 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
 
 // Every runtime a client of now knows, and profile services: GET /overview then says each profile's runtimes whole
 // (runtime-compat.ts projects them for older clients).
-const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro", "stillfail-profile-services": "1" };
+const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx", "stillfail-profile-services": "1" };
 
 test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refusals in words, what passes), never written when refused, read as hubConfig reads it, and its access given to Claude Code as accessEnv gives it", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

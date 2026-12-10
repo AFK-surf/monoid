@@ -67,7 +67,7 @@ import { sdkPrefix as cursorPrefix, sdkVersionSoon as cursorVersionSoon } from "
 import { sdkPrefix as copilotPrefix, sdkVersionSoon as copilotVersionSoon } from "../agents/copilot.ts";
 import { canSwitchCodexSoon, captureCodexSoon, codexBinarySoon, hasCodexHostSoon, missingCodexHost, restoreCodex, switchCodex, type CodexEntry } from "./codex-repair.ts";
 import {
-  DEVIN_MANIFEST, type Env, type How, type Kind, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
+  DEVIN_MANIFEST, FX_LATEST, fxProbeEnv, isVercelFx, type Env, type How, type Kind, KINDS, NotFinished, type OwnNode, RUNTIMES, Unable, findCommandSoon, howToInstallSoon, howToUninstallSoon, howToUpdateSoon,
   isNpmInstall, kindCommand, kindName, kindPackage, linkBesideNpm, npmInstallSoon, ownNode, ownNodeHome, pinNpmVersion, putOwnNodes, putOwnNodesSoon,
   removeOwnNodeLinks, run, runLines,
 } from "./runtimes.ts";
@@ -157,6 +157,8 @@ export type UpdatesOptions = {
   claudeReleases?: string;
   /// Where the Antigravity CLI's installer reads its builds (agy-download.ts AGY_MANIFESTS), for its latest version and how much of one is in.
   agyManifests?: string;
+  /// Where fx's installer reads its latest version (runtimes.ts FX_LATEST).
+  fxLatest?: string;
   /// Where Node's builds are (nodejs.org's), for npm where the machine has none (runtimes.ts OwnNode).
   nodeDist?: string;
   /// How many turns run now (the hub's), for what a drain waits on and an automatic update waits for.
@@ -313,6 +315,7 @@ export class Updates {
   private devinManifest: string;
   private claudeReleases: string;
   private agyManifests: string;
+  private fxLatest: string;
   private nodeDist: string;
   /// Node being put in place for npm (installNode), while it is.
   private nodeInstalling: Promise<void> | null = null;
@@ -327,7 +330,7 @@ export class Updates {
   private nodeVersion: Promise<string> | null = null;
   /// The asks of `stillfail-station channel` answered one after another (two SIGHUPs never interleave).
   private answering: Promise<void> = Promise.resolve();
-  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty() };
+  private items: Record<Kind, Item> = { station: empty(), claude: empty(), codex: empty(), dsh: empty(), grok: empty(), cursor: empty(), devin: empty(), hermes: empty(), agy: empty(), pi: empty(), copilot: empty(), kiro: empty(), fx: empty() };
   private checkedAt: number | null = null;
   private checking: Promise<void> | null = null;
   /// The reading asked for while one went on, after it (`check`).
@@ -390,6 +393,7 @@ export class Updates {
     this.devinManifest = o.devinManifest ?? DEVIN_MANIFEST;
     this.claudeReleases = o.claudeReleases ?? "https://downloads.claude.ai/claude-code-releases";
     this.agyManifests = o.agyManifests ?? AGY_MANIFESTS;
+    this.fxLatest = o.fxLatest ?? FX_LATEST;
     this.nodeDist = o.nodeDist ?? "https://nodejs.org/dist";
     this.timing = { ...TIMING, ...o.timing };
     this.trusted = o.trusted;
@@ -784,10 +788,12 @@ export class Updates {
     if (kind === "copilot") return this.readSdk("copilot", copilotPrefix(this.data), await copilotVersionSoon(this.data));
     const env = await withShellCommand(kindCommand(kind), this.env);
     const found = await findCommandSoon(kindCommand(kind), env);
+    // (fx asked as every station-started fx is: never upgrading itself, the station keeps its version)
+    const asked = kind === "fx" ? fxProbeEnv(env) : env;
     let version: string | null = null;
     if (found) {
       try {
-        const [ok, out] = await run(found.onPath, ["--version"], env, 20_000);
+        const [ok, out] = await run(found.onPath, ["--version"], asked, 20_000);
         if (ok) version = versionIn(out);
       } catch {}
     }
@@ -809,6 +815,23 @@ export class Updates {
         }
       } catch (e) {
         log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+      }
+      const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
+      return { ...empty(), ...removed, installed: found !== null, version, latest, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
+    }
+    // fx: only Vercel's (another `fx` on the PATH is none of its, and stays as it is); its installer says its latest.
+    if (kind === "fx") {
+      // (Vercel's by what it prints alone, its exit code not: one installed and not signed in yet is Vercel's too)
+      const own = found !== null && (await run(found.onPath, ["status", "--json"], asked, 20_000).then(([, out]) => isVercelFx(out), () => false));
+      if (found !== null && !own) return { ...empty(), installed: false, version: null, latest: null, how: null, at: found.onPath, note: { key: "station.updates.fxOther", args: { path: found.onPath } } };
+      // (its latest asked only of one installed: an update is what it is for)
+      if (found !== null) {
+        try {
+          const response = await fetch(this.fxLatest, { headers: UA, signal: AbortSignal.timeout(15_000) });
+          if (response.ok) latest = versionIn(await response.text());
+        } catch (e) {
+          log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+        }
       }
       const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
       return { ...empty(), ...removed, installed: found !== null, version, latest, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
