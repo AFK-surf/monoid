@@ -162,14 +162,6 @@ fn ActorsHost::record_error(self : ActorsHost, err : RpcError) -> Int {
   id
 }
 
-pub fn ActorsHost::alloc_handle(self : ActorsHost, actor : ActorShell, sess : AgentSessionHandle) -> Int {
-  self.next_handle = self.next_handle + 1
-  let h = self.next_handle
-  self.handle_owners.set(h, actor.instance_id)
-  actor.agents.set(h, sess)
-  h
-}
-
 pub fn ActorsHost::unregister_handle(self : ActorsHost, handle : Int, actor_id : Int) -> Unit {
   match self.handle_owners.get(handle) {
     Some(owner) => {
@@ -465,56 +457,9 @@ pub fn ActorsHost::call_actor(
   self.call_raw(actor.key, method, args, Some(actor.instance_id), on_done, state_write_token=state_write_token)
 }
 
-pub fn ActorsHost::actor_adopt(self : ActorsHost, a : ActorShell, snap : base_codec::Json, taken : base_codec::Json, profile : String, sess_row : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "adopt", [snap, taken, base_codec::json_str(profile), sess_row], on_done)
-}
-pub fn ActorsHost::actor_cancel_retry(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "cancelRetry", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
-}
-pub fn ActorsHost::actor_changed(self : ActorsHost, a : ActorShell, restart : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "changed", [base_codec::json_bool(restart)], on_done)
-}
-pub fn ActorsHost::actor_clear(self : ActorsHost, a : ActorShell, say : Bool, read_back : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "clear", [base_codec::json_bool(say), base_codec::json_bool(read_back)], on_done)
-}
-pub fn ActorsHost::actor_compact(self : ActorsHost, a : ActorShell, say : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "compact", [base_codec::json_bool(say)], on_done)
-}
-pub fn ActorsHost::actor_cut_off_by_restart(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "cutOffByRestart", [], on_done)
-}
-pub fn ActorsHost::actor_evict(self : ActorsHost, a : ActorShell, force : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "evict", [base_codec::json_bool(force)], on_done)
-}
-pub fn ActorsHost::actor_go_on(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "goOn", [], on_done)
-}
-pub fn ActorsHost::actor_kick(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "kick", [], on_done)
-}
-pub fn ActorsHost::actor_notify(self : ActorsHost, a : ActorShell, text : String, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "notify", [base_codec::json_str(text)], on_done)
-}
-pub fn ActorsHost::actor_put_away(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "putAway", [], on_done)
-}
-pub fn ActorsHost::actor_reassign(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "reassign", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
-}
-pub fn ActorsHost::actor_retry_failed(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "retryFailed", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
-}
 pub fn ActorsHost::actor_snapshot(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
   self.call_actor(a, "snapshot", [], on_done)
 }
-pub fn ActorsHost::actor_stop(self : ActorsHost, a : ActorShell, handed : Array[base_codec::Json], on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  let args = if handed.length() > 0 { [base_codec::json_arr(handed)] } else { [] }
-  self.call_actor(a, "stop", args, on_done)
-}
-pub fn ActorsHost::actor_warm(self : ActorsHost, a : ActorShell, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_actor(a, "warm", [], on_done)
-}
-
 // ---------------------------------------------------------------------------
 // Async `/mcp` `stateForTurn` / `node.stateWrite` (Invariant 6)
 // ---------------------------------------------------------------------------
@@ -829,7 +774,3 @@ pub fn ActorsHost::fire_due_timers(self : ActorsHost, now_ms : Int64) -> Int {
   }
   due_ids.length()
 }
-
-// ---------------------------------------------------------------------------
-// Inbound Frame Demultiplexing & Handling (`ActorsProgram.#said` / `#hear`)
-// ---------------------------------------------------------------------------

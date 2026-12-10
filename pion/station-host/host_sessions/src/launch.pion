@@ -397,16 +397,6 @@ pub fn agy_listen_unix_socket_0600(path : String) -> Result[Int, String] {
   if fd < 0 { Err("failed to bind 0600 unix socket at " + path) } else { Ok(fd) }
 }
 
-/// Probes `agy --version` using the single shared helper in `agy_proxy_cli.pion`.
-pub fn probe_agy_proxy_version(
-  w : World,
-  agent_env : Array[(String, String)],
-  prof_env : Array[(String, String)],
-  timeout_ms : Int64 = AGY_PROXY_VERSION_PROBE_TIMEOUT_MS,
-) -> Bool {
-  probe_agy_proxy_version_with_clock(w, agent_env, prof_env, timeout_ms=timeout_ms)
-}
-
 /// Same as `probe_agy_proxy_version` with injectable clock and poll hook for deterministic tests.
 pub fn probe_agy_proxy_version_with_clock(
   w : World,

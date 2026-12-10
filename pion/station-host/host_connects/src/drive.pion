@@ -68,12 +68,6 @@ pub fn DriveRootRegistry::new() -> DriveRootRegistry {
   DriveRootRegistry::{ roots: Map::new(), protected_paths: [] }
 }
 
-pub fn DriveRootRegistry::protect_path(self : DriveRootRegistry, abs_path : String) -> Unit {
-  if abs_path == "" { return }
-  let real = match realpath_of(abs_path) { Ok(p) => p; Err(_) => abs_path }
-  if !self.protected_paths.contains(real) { self.protected_paths.push(real) }
-}
-
 fn DriveRootRegistry::is_protected(self : DriveRootRegistry, canon : String) -> Bool {
   for p in self.protected_paths {
     if path_within(canon, p) { return true }

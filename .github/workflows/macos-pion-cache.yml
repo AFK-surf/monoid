@@ -44,7 +44,7 @@ jobs:
       - id: keys
         env:
           TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
-          HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') }}
+          HOST_SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/station-host/**', 'pion/tools/codecgen/packages/codecgen_rt/**', 'pion/tools/codecgen/pion.toml', 'pion/sched/packages/sched_core/**', 'pion/rules/**', 'pion/base/**') }}
           HOST_GIT_LOCKS: ${{ hashFiles('pion/station-host/pion.lock', 'pion/station-host/**/pion.lock') }}
           LOCK_HASH: ${{ hashFiles('pion/station-host/pion.lock') }}
         run: |

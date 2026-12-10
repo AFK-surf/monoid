@@ -417,10 +417,6 @@ pub fn utf8_bytes_tail(b : Bytes, max_bytes : Int) -> String {
   out.to_string()
 }
 
-pub fn utf8_tail_bytes(s : String, max_bytes : Int) -> String {
-  utf8_bytes_tail(s.to_bytes(), max_bytes)
-}
-
 fn stderr_tail_bytes(raw : Bytes) -> String {
   let decoded = utf8_bytes_tail(raw, MCP_MAX_STDERR).trim()
   utf8_bytes_tail(decoded.to_bytes(), 300)

@@ -263,10 +263,6 @@ fn signin_thread(db : sql_db::Db, session : String) -> Result[Map[String,base_co
   match found { Ok(Some(target)) => Ok(target); Ok(None) => Err("This session has no chat to ask in."); Err(e) => Err(e.message) }
 }
 
-fn site_signin_post(w : World, db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool) -> Result[Unit,String] {
-  site_signin_post_with(db,owner,row,target,empty,clock_now_ms(w),host_upkeep::config_lang(w,owner.data))
-}
-
 fn site_signin_post_with(db : sql_db::Db, owner : TurnOwner, row : base_codec::Json, target : Map[String,base_codec::Json], empty : Bool, now : Int64, words : host_upkeep::Words) -> Result[Unit,String] {
   let id = field(row,"id")
   let session = field(row,"session")

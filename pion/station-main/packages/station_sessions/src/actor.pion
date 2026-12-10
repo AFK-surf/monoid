@@ -363,15 +363,6 @@ pub fn SessionActor::submit_input(
   }
 }
 
-/// Enqueue a typed internal notice (e.g. vault approval decision).
-pub fn SessionActor::enqueue_internal_notice(self : SessionActor, text : String) -> Unit {
-  if (self.phase is ActorPhase::Idle) && self.queue.length() == 0 {
-    self.start_prompt_now(text, is_internal=true)
-  } else {
-    self.pending_internal_notices.push(text)
-  }
-}
-
 /// Pops and starts the first queued Prompt/Deliver/Steer in strict FIFO order (draining any
 /// leading barriers first), then falls back to `pending_internal_notices` when `queue` has no
 /// pending prompt. A residual `Steer` left at queue head after a turn ends becomes the next
@@ -474,19 +465,4 @@ pub fn SessionActor::on_turn_ended(
     }
   }
   action
-}
-
-/// Evicts an idle process.
-pub fn SessionActor::evict(self : SessionActor) -> Bool {
-  if !self.has_process {
-    return false
-  }
-  match self.phase {
-    ActorPhase::Idle => {
-      self.has_process = false
-      self.idle_since_ms = None
-      true
-    }
-    _ => false
-  }
 }

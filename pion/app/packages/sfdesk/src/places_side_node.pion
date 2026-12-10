@@ -776,13 +776,24 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, sub_line, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }
+  // (in Comma's look its card: red only where it is to be fixed; a warning's tag says it on a card as any)
+  let card_tone = fn() {
+    if !usable() {
+      sf::CardTone::Off
+    } else if tone() == "red" {
+      sf::CardTone::Error
+    } else {
+      sf::CardTone::Plain
+    }
+  }
+  let show_foot = fn() { windows() && !(sf::comma_look() && !usable()) }
   if !is_key_shape {
     // Non-key rows (subscriptions / services): zero sort wrappers or signals so initial-open budgets stay untouched.
     sf::nav_item_node(line, list_at, fn() { lit(picked_as()) }, name, fn(_) { press_open() }, fn(m) { sfbase::provider_mark_node(m, fn() { logo_c.get() }, sf::nav_mark_side, loc="src/sfdesk/places_side_node.pion@stillfail") }, fn(t) {
       sf::nav_title_node(t, name, away=fn() { !usable() }, after=fn(a) { sf::row_tag_node(a, plan, loc="src/sfdesk/places_side_node.pion@stillfail") }, after_shown=fn() {
         plan() != ""
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
-    }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.pion@stillfail")
+    }, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, loc="src/sfdesk/places_side_node.pion@stillfail")
     return
   }
   let entry_key = held(fn() { settings::text(e(), "key") })
@@ -839,7 +850,7 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }, roomy=sorting_this, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, on_menu=fn(m) {
+  }, roomy=sorting_this, lines=row_lines, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=show_foot, foot_capsule=sf::fill_chip_small_h, card_tone=card_tone, on_menu=fn(m) {
     if !signals::untracked(can_sort_keys) {
       return
     }
@@ -906,7 +917,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, card_tone=fn() { sf::CardTone::Plain }, loc="src/sfdesk/places_side_node.pion@stillfail")
 }
 
 ///|

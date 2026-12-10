@@ -54,7 +54,7 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     }
   })
   act("sidebar.toggle", fn(_) {
-    guard framed() else { return false }
+    guard framed() && !side_stays() else { return false }
     sidebar_toggle()
     true
   })

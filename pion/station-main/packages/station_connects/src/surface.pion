@@ -246,10 +246,6 @@ pub fn json_bool_or(j : base_codec::Json, key : String) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic Virtual Clock
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // Injectable Transport (aligned with `client/shell` `fetch` and `ws.*`)
 // ---------------------------------------------------------------------------
 
@@ -649,10 +645,6 @@ pub fn SocketMachine::new(kind : String, policy : ReconnectPolicy) -> SocketMach
   }
 }
 
-pub fn SocketMachine::is_connected(self : SocketMachine) -> Bool {
-  self.state is SocketState::Connected(_)
-}
-
 pub fn SocketMachine::begin_connect(self : SocketMachine, now_ms : Int64) -> Unit {
   self.state = SocketState::Connecting(now_ms)
   self.last_heard_ms = now_ms
@@ -695,46 +687,6 @@ pub fn SocketMachine::on_close(self : SocketMachine, now_ms : Int64, error : Opt
       }
       self.last_error = Some(msg)
       self.state = SocketState::Backoff(now_ms + wait, wait, msg)
-    }
-  }
-}
-
-pub fn SocketMachine::tick(self : SocketMachine, now_ms : Int64) -> SocketAction {
-  match self.state {
-    SocketState::Disconnected => SocketAction::ReconnectNow
-    SocketState::Backoff(retry_at, _, _) => {
-      if now_ms >= retry_at {
-        SocketAction::ReconnectNow
-      } else {
-        SocketAction::Idle
-      }
-    }
-    SocketState::Connecting(started_at) => {
-      if now_ms - started_at >= self.policy.stale_ms {
-        let secs = self.policy.stale_ms / 1000.to_int64()
-        let msg = self.kind + " socket did not open within " + secs.to_string() + "s"
-        self.on_close(now_ms, Some(msg))
-        SocketAction::FailOpenTimeout(msg)
-      } else {
-        SocketAction::Idle
-      }
-    }
-    SocketState::Connected(opened_at) => {
-      let quiet = now_ms - self.last_heard_ms
-      if quiet >= self.policy.stale_ms {
-        let secs = quiet / 1000.to_int64()
-        let msg = self.kind + " socket said nothing for " + secs.to_string() + "s"
-        self.on_close(now_ms, Some(msg))
-        return SocketAction::FailStale(msg)
-      }
-      if now_ms - opened_at >= self.policy.stale_ms {
-        self.current_backoff_ms = self.policy.initial_backoff_ms
-      }
-      if now_ms - self.last_ping_ms >= self.policy.ping_ms {
-        self.last_ping_ms = now_ms
-        return SocketAction::SendPing
-      }
-      SocketAction::Idle
     }
   }
 }
