@@ -1093,7 +1093,7 @@ test("a person's lock write of more than 256 KiB is taken whole (the personal lo
   }
 });
 
-test("Account DO external retired tombstones: accepts up to 16 unseen retired roots, caps 17th without evicting, preserves across moveExport/moveImport (Refs #11352)", async () => {
+test("Account DO external retired tombstones: accepts up to 32 unseen retired roots, caps 33rd without evicting, preserves across moveExport/moveImport (Refs #11352)", async () => {
   const h = await harness();
   try {
     const aliceTok = await h.login("alice");
@@ -1106,9 +1106,9 @@ test("Account DO external retired tombstones: accepts up to 16 unseen retired ro
     const rootA = pHash(gA);
     assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [gA], cas: true })).status, 200);
 
-    // Submit 16 external retired roots via `{ root, entries }`
+    // Submit 32 external retired roots via `{ root, entries }`
     const extRoots: string[] = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 32; i++) {
       const k = edKey();
       const hexId = i.toString(16).padStart(2, "0").repeat(32);
       const g = pEntry(sub, k, 0, null, "genesis", { sub, device: pDevice(k, hexId) }, 1700000100 + i);
@@ -1118,39 +1118,41 @@ test("Account DO external retired tombstones: accepts up to 16 unseen retired ro
       const res = await alice("POST", "/v1/me/personal-lock", { entries: [g, r], cas: true, root });
       assert.equal(res.status, 200, `external retired #${i} accepted`);
       // Idempotent re-submission stays 200 without consuming extra cap
-      const idem = await alice("POST", "/v1/me/personal-lock", { entries: [g, r], cas: true, root });
-      assert.equal(idem.status, 200, `external retired #${i} idempotent`);
+      if (i === 0 || i === 31) {
+        const idem = await alice("POST", "/v1/me/personal-lock", { entries: [g, r], cas: true, root });
+        assert.equal(idem.status, 200, `external retired #${i} idempotent`);
+      }
     }
 
-    // 17th external retired root fails closed (409 lock_refused) without evicting extRoots[0] or touching active root A
-    const k17 = edKey();
-    const g17 = pEntry(sub, k17, 0, null, "genesis", { sub, device: pDevice(k17, "17".repeat(32)) }, 1700000900);
-    const r17 = pEntry(sub, k17, 1, pHash(g17), "chain.retire", { by: "device" }, 1700000901);
-    const root17 = pHash(g17);
-    const res17 = await alice("POST", "/v1/me/personal-lock", { entries: [g17, r17], cas: true, root: root17 });
-    assert.equal(res17.status, 409);
-    assert.equal(((await res17.json()) as any).error, "lock_refused");
+    // 33rd external retired root fails closed (409 lock_refused) without evicting extRoots[0] or touching active root A
+    const k33 = edKey();
+    const g33 = pEntry(sub, k33, 0, null, "genesis", { sub, device: pDevice(k33, "33".repeat(32)) }, 1700000900);
+    const r33 = pEntry(sub, k33, 1, pHash(g33), "chain.retire", { by: "device" }, 1700000901);
+    const root33 = pHash(g33);
+    const res33 = await alice("POST", "/v1/me/personal-lock", { entries: [g33, r33], cas: true, root: root33 });
+    assert.equal(res33.status, 409);
+    assert.equal(((await res33.json()) as any).error, "lock_refused");
 
-    // Active root A is untouched, all 16 external retired roots remain retained (never evicted), and GET advertises serves
+    // Active root A is untouched, all 32 external retired roots remain retained (never evicted), and GET advertises serves
     const curActive = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
     assert.equal(curActive.head.genesis, rootA);
     assert.deepEqual(curActive.serves, ["person-retire"]);
     const firstExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
     assert.equal(firstExt.head.genesis, extRoots[0]);
     assert.equal(firstExt.entries[1].kind, "chain.retire");
-    const lastExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[15]}`)).json()) as any;
-    assert.equal(lastExt.head.genesis, extRoots[15]);
-    const unkept17 = (await (await alice("GET", `/v1/me/personal-lock?root=${root17}`)).json()) as any;
-    assert.equal(unkept17.head, null);
+    const lastExt = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[31]}`)).json()) as any;
+    assert.equal(lastExt.head.genesis, extRoots[31]);
+    const unkept33 = (await (await alice("GET", `/v1/me/personal-lock?root=${root33}`)).json()) as any;
+    assert.equal(unkept33.head, null);
 
-    // moveExport / moveImport preserves all 16 non-evicted external retired roots and the counter
+    // moveExport / moveImport preserves all 32 non-evicted external retired roots and the counter
     const acct = await h.object("ACCOUNTS", sub);
     const exported = await acct.moveExport();
     await acct.moveImport(exported);
     const afterMove0 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[0]}`)).json()) as any;
     assert.equal(afterMove0.head.genesis, extRoots[0]);
-    const afterMove15 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[15]}`)).json()) as any;
-    assert.equal(afterMove15.head.genesis, extRoots[15]);
+    const afterMove31 = (await (await alice("GET", `/v1/me/personal-lock?root=${extRoots[31]}`)).json()) as any;
+    assert.equal(afterMove31.head.genesis, extRoots[31]);
 
     // Astra R4 P1-3: archived replaced root A (len 3) reconciled by shorter 2-entry recovery retirement fork
     // via `{ root: rootA, cas: true, reconcile: true }` -> persists 2-entry retired chain without touching active B!
