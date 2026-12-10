@@ -65,6 +65,12 @@ const OPENED = new Set(["chat"]);
 /// for it. At most one a minute, saying how many there were and the worst of them: one a round was 1375 spans a phone
 /// sent in two hours, more than anything else it sent (2026-10-31).
 const FLUSH_HELD_MS = 50;
+/// A turn of the core's thread this long is told (`core.held`, at most one a minute as `core.flush` is): what it was
+/// doing and the statements of the most steps in it, so a wait for the core has a holder. 1:1 with
+/// pion/client-core core_runtime's held.pion.
+const HELD_MS = 100;
+/// The fingerprints of the most steps since the last one told, said beside it.
+const HELD_WINDOW_MOST = 8;
 const FLUSH_TOLD_EVERY_MS = 60_000;
 /// What an app acts on while none of its pages is in view (its notices, its icon's badge, a download ready saved, a
 /// copy between stations: the topics it watches whatever page shows): these go out then too. Derived from `topic-policy.ts`.
@@ -1172,7 +1178,35 @@ export class Store {
     return idle ? this.#updatesPending.entries().next().value : undefined;
   }
 
+  /// The turns that held the core since `core.held` was last told.
+  #heldTurns: { from: number; rounds: number; ms: number; worst: { ms: number; holder: string; top: unknown } | null } | null = null;
+
+  /// A turn that began at `t0` (`monotonicMs`) has ended, doing what `holder` names: counted when it held the core
+  /// HELD_MS or more, the statements of the most steps in it asked of the host then (a turn shorter makes nothing).
+  heldTurn(holder: () => string, t0: number): void {
+    const now = this.host.monotonicMs();
+    const held = now - t0;
+    if (held < HELD_MS || this.#tracer === null) return;
+    const first = this.#heldTurns === null;
+    const h = (this.#heldTurns ??= { from: now, rounds: 0, ms: 0, worst: null });
+    h.rounds++;
+    h.ms += held;
+    if (h.worst === null || held > h.worst.ms) h.worst = { ms: held, holder: holder(), top: this.host.sqlTurn?.(Math.ceil(held))?.top ?? [] };
+    if (!first && now - h.from < FLUSH_TOLD_EVERY_MS) return;
+    const window = (this.host.sqlMeter?.(true)?.entries ?? []).slice(0, HELD_WINDOW_MOST).map(({ fp, text, calls, steps, us }) => ({ fp, text, calls, steps, us }));
+    const span = this.#tracer.root("core.held", Kind.Internal);
+    span.set("stillfail.rounds", h.rounds);
+    span.set("stillfail.rounds_ms", Math.round(h.ms));
+    span.set("stillfail.held_ms", Math.round(h.worst!.ms));
+    span.set("stillfail.holder", h.worst!.holder);
+    span.set("stillfail.sql.turn", JSON.stringify(h.worst!.top));
+    span.set("stillfail.sql.window", JSON.stringify(window));
+    span.end();
+    this.#heldTurns = { from: now, rounds: 0, ms: 0, worst: null };
+  }
+
   #heldFor(topic: Topic, t0: number, spentFrom: Record<string, number> | null): void {
+    this.heldTurn(() => `flush:${topic.topic}`, t0);
     const now = this.host.monotonicMs();
     const held = now - t0;
     if (held < FLUSH_HELD_MS || this.#tracer === null) return;
