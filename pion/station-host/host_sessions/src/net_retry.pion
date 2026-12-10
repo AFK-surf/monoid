@@ -114,7 +114,8 @@ fn net_failed(
   now_mono_ms : Int64,
 ) -> Bool {
   let sk = carry_slot_key(owner.data, key)
-  let went = !run.opening
+  // (a turn of its own that held no message, a try at its model above all, is tried again as a turn: nothing to hand)
+  let went = !run.opening || run.pending.is_none()
   let tries = net_count_of(if went { NET_RETRIES } else { NET_STARTS }, owner, key)
   match sessions_actors::transient_step("network", went, false, false, false, tries) {
     sessions_actors::TransientStep::TryTurnAgain(secs) => net_retry_wait(w_opt, engine, db, owner, key, runtime, run, error_msg, net_seconds(secs), now_ms, now_mono_ms)
@@ -126,7 +127,9 @@ fn net_failed(
       if held != "" { owner.failed_input.set(key, held) }
       net_tell(w_opt, db, owner, key, run.turn, now_ms)
       engine.app.gen().counters.now = now_ms.to_double()
-      let _ = engine.store("endTurn", [base_codec::json_str(run.turn), base_codec::json_str("failed"), base_codec::json_str("network: " + error_msg), base_codec::json_null(), base_codec::json_null()])
+      // (waiting, so its notice offers 取消 as a turn's does, never a 重试 refused while the start is held)
+      let _ = engine.store("endTurn", [base_codec::json_str(run.turn), base_codec::json_str("failed"), base_codec::json_str("network: " + error_msg), base_codec::json_str("waiting"), base_codec::json_num(secs)])
+      let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.network")), base_codec::json_bool(false)])
       let _ = engine.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
       owner.borrow.release_slot(key)
       owner.borrow.sync_local_active(owner)
@@ -301,7 +304,7 @@ fn net_redeliver_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit {
     for rk in m.keys() {
       match m.get(rk) {
-        Some(r) if rk.starts_with(prefix) => {
+        Some(r) if rk.starts_with(prefix) && !owner.rooms.held(r.key) => {
           let left = r.due_mono_ms - now_mono_ms
           let d = if left > 0L { left } else { 0L }
           if best < 0L || d < best { best = d }
