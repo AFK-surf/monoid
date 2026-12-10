@@ -57,7 +57,7 @@ const MAX_META_ENTRIES = 512;
 const MAX_FILES_ENTRIES = 8;
 const MAX_CACHED_FILE_HASHES = 500_000;
 
-type HeadMeta = { mtimeMs: number; size: number; to: number; partial: boolean; batches: string[]; manifestRoot?: string };
+type HeadMeta = { mtimeMs: number; size: number; to: number; partial: boolean; batches: string[]; manifestRoot?: string; lastRun?: { run: string; from: number } };
 type HeadFilesEntry = {
   mtimeMs: number;
   size: number;
@@ -164,6 +164,7 @@ export class FolderPlace implements Place {
       partial: head.partial === true,
       batches: [...head.batches],
       ...(head.transcriptManifest !== undefined ? { manifestRoot: head.transcriptManifest } : {}),
+      ...(head.runs.length > 0 ? { lastRun: { ...head.runs[head.runs.length - 1]! } } : {}),
     };
     this.#setMeta(key, meta);
     if (!cacheFiles) {
@@ -540,7 +541,10 @@ export class FolderPlace implements Place {
     // (a head goes on only from one of its own runs: one held of a run it does not know, handed here by another keeper,
     // is never written over; its sender, told so, finds itself `behind` from what is held and begins a generation)
     if (was !== null && was.to < head.to) {
-      const existing = wasInfo?.head ?? await this.#readHeadStrict(join(dir, "head.json"), ws, origin, gen);
+      // (`behind` reads only the held head's `to` and last run, which its cached meta keeps)
+      const existing = wasInfo?.head ?? (was.lastRun !== undefined
+        ? ({ origin, gen, to: was.to, runs: [was.lastRun] } as Head)
+        : await this.#readHeadStrict(join(dir, "head.json"), ws, origin, gen));
       if (behind(head, { gens: [{ gen, head: existing, batches: [] }], files: [] })) throw new Error("head base mismatch: the head held is of another run");
     }
     for (const b of head.batches) if (!(await this.#exists(join(dir, "log", b)))) throw new Error(`batch ${b} is not here yet`);

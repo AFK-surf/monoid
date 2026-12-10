@@ -383,7 +383,8 @@ export function serve(s: Serving) {
           const encodings = Array.isArray(request.encodings)
             ? request.encodings.filter((e: unknown): e is string => typeof e === "string")
             : [];
-          const heads = Array.isArray(request.heads) ? request.heads.filter((e: unknown): e is string => typeof e === "string") : [];
+          // (a hello saying no `heads` says nothing of them: one that asks only who is there)
+          const heads = Array.isArray(request.heads) ? request.heads.filter((e: unknown): e is string => typeof e === "string") : undefined;
           const formerly = s.hello(
             peer,
             ws,

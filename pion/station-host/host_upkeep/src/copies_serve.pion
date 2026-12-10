@@ -87,8 +87,9 @@ fn serve_replica(data : String, root : String, req : host_mesh::PeerRequest, h :
   if method == "replica.hello" {
     let accept = match base_codec::json_get(request, "acceptCopies") { Some(Bool(false)) => false; _ => true }
     let peer_zstd = station_common::str_array_contains(json_strings(jget(request, "encodings")), "zstd")
-    let peer_patch = station_common::str_array_contains(json_strings(jget(request, "heads")), "patch")
-    h.heard(req.peer, ws, accept, zstd=Some(peer_zstd), patch=Some(peer_patch))
+    // (a hello saying no `heads` says nothing of them: one that asks only who is there)
+    let peer_patch = match jget(request, "heads") { Arr(_) => Some(station_common::str_array_contains(json_strings(jget(request, "heads")), "patch")); _ => None }
+    h.heard(req.peer, ws, accept, zstd=Some(peer_zstd), patch=peer_patch)
     let formerly : Array[base_codec::Json] = []
     for s in formerly_of(data) { formerly.push(base_codec::json_str(s)) }
     req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([

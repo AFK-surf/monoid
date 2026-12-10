@@ -852,7 +852,7 @@ export class Copies {
     const wasOnline = this.#online.has(peer);
     this.#online.add(peer);
     if (encodings !== undefined) this.#peerZstd.set(peer, encodings.includes("zstd"));
-    this.#peerPatch.set(peer, heads !== undefined && heads.includes("patch"));
+    if (heads !== undefined) this.#peerPatch.set(peer, heads.includes("patch"));
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
     if (prev !== acceptCopies) this.#changed(0);
