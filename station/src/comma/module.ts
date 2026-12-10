@@ -257,7 +257,7 @@ export const CommaLive = Layer.effectDiscard(
         rt.start();
         agents.hub.setExtraInstructions((key) => rt.extraInstructions(key));
         agents.hub.setHostIsolated((key) => rt.hostIsolated(key));
-        agents.mcp.setSessionTools((session) => rt.resolveSessionToolsFor(session));
+        agents.mcp.setSessionTools((session) => rt.resolveSessionToolsFor(session), (session) => rt.withheldFor(session));
         return rt;
       }),
       (rt) =>

@@ -579,29 +579,49 @@ pub fn ManagedMcp::exposed(self : ManagedMcp) -> Array[station_tools::ToolDecl] 
   self.exposed_local_for("")
 }
 
+// This station's tools in `ws` by exported name: its servers', then its persisted connect servers' not back yet
+// (`pending_snapshots`), listed by their last known tools.
 fn ManagedMcp::exposed_local_for(self : ManagedMcp, ws : String) -> Array[station_tools::ToolDecl] {
   let ws_opt = if ws != "" { Some(ws) } else { None }
-  let out : Array[station_tools::ToolDecl] = []
+  let servers : Array[(String, Array[McpTool])] = []
   let held = self.slots.lock()
   for n in sorted_names(held) {
     match held.get(n) {
-      Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => {
-        let tools = slot.tools()
-        if tools.length() == 0 { continue }
-        let names : Array[String] = []
-        for t in tools { names.push(t.name) }
-        let mapped = station_tools::exported_tool_names(n, names)
-        for i in 0..<tools.length() {
-          let t = tools[i]
-          let (_, exported) = mapped[i]
-          out.push(station_tools::ToolDecl::{ name: exported, description: "[" + n + "] " + (if t.description != "" { t.description } else { t.name }), input_schema: t.input_schema, outward: true })
-        }
-      }
+      Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => servers.push((n, slot.tools()))
       _ => ()
     }
   }
   self.slots.unlock()
+  for p in self.pending_snapshots(ws) { servers.push(p) }
+  let out : Array[station_tools::ToolDecl] = []
+  for kv in servers {
+    let (n, tools) = kv
+    if tools.length() == 0 { continue }
+    let names : Array[String] = []
+    for t in tools { names.push(t.name) }
+    let mapped = station_tools::exported_tool_names(n, names)
+    for i in 0..<tools.length() {
+      let t = tools[i]
+      let (_, exported) = mapped[i]
+      out.push(station_tools::ToolDecl::{ name: exported, description: "[" + n + "] " + (if t.description != "" { t.description } else { t.name }), input_schema: t.input_schema, outward: true })
+    }
+  }
   out
+}
+
+// What a call of a persisted connect server not back yet is answered.
+fn pending_reply(server : String) -> base_codec::Json {
+  error_reply_json("MCP server " + server + " is not connected yet: the connect that serves it has not come back since this station started. Try again shortly.")
+}
+
+// The persisted connect server not back yet whose exported tool `exported` is, in `ws`.
+fn ManagedMcp::pending_server_of(self : ManagedMcp, ws : String, exported : String) -> Option[String] {
+  for p in self.pending_snapshots(ws) {
+    let names : Array[String] = []
+    for t in p.1 { names.push(t.name) }
+    for pair in station_tools::exported_tool_names(p.0, names) { if pair.1 == exported { return Some(p.0) } }
+  }
+  None
 }
 
 // The server and upstream tool an exported name of this station's stands for in workspace `ws`.
@@ -662,38 +682,28 @@ pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool
 pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : String, args : base_codec::Json, caller~ : Option[host_runtime::CancelToken] = None) -> Option[base_codec::Json] {
   match self.local_tool_for(ws, exported) { Some((server, tool)) => return Some(self.call_tool(w, server, tool, args, caller=caller)); None => () }
   if ws == "" { return None }
+  match self.pending_server_of(ws, exported) { Some(server) => return Some(pending_reply(server)); None => () }
   match self.resolve_remote_call(w, ws, exported) {
     Some((peer_id, peer_name, srv_name, orig_tool)) => self.call_remote_entry(w, ws, peer_id, peer_name, srv_name, orig_tool, args)
     None => None
   }
 }
 
-// A tool called via `/mcp/x/<server>` (bare tool name within `server`, or `<server>__<tool>` fallback).
+// A tool called via `/mcp/x/<mount>` (bare tool name within its server, or `<mount>__<tool>` fallback).
 pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String, args : base_codec::Json, caller~ : Option[host_runtime::CancelToken] = None) -> Option[base_codec::Json] {
-  let ws_opt = if ws != "" { Some(ws) } else { None }
-  let held = self.slots.lock()
-  let mut local_orig : Option[String] = None
-  match held.get(server) {
-    Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => {
-      let tools = slot.tools()
-      let names : Array[String] = []
-      for t in tools { names.push(t.name) }
-      let local_mapped = station_tools::local_tool_names(server, names)
-      let full_mapped = station_tools::exported_tool_names(server, names)
-      let full = server + "__" + tool_name
-      for i in 0..<tools.length() {
-        if local_mapped[i].1 == tool_name || full_mapped[i].1 == full || full_mapped[i].1 == tool_name {
-          local_orig = Some(tools[i].name)
-          break
-        }
+  let (display, real, station, named) = station_tools::parse_mount(server)
+  if station is None {
+    let (local, pending) = self.local_mounted(ws, real, display)
+    let names : Array[String] = []
+    for d in local { names.push(d.0) }
+    let full_mapped = station_tools::exported_tool_names(real, names)
+    let full = server + "__" + tool_name
+    for i in 0..<local.length() {
+      if local[i].1.name == tool_name || full_mapped[i].1 == full || full_mapped[i].1 == tool_name {
+        return Some(if pending { pending_reply(real) } else { self.call_tool(w, real, local[i].0, args, caller=caller) })
       }
     }
-    _ => ()
-  }
-  self.slots.unlock()
-  match local_orig {
-    Some(orig) => return Some(self.call_tool(w, server, orig, args, caller=caller))
-    None => ()
+    if named { return None }
   }
   if ws == "" { return None }
   match self.resolve_remote_server_call(w, ws, server, tool_name) {
