@@ -20,8 +20,8 @@ import "view"
 // device; the lit place pressed again folds or opens; ⌃1 … ⌃9 the workspaces; a row's menu relays it.
 
 ///|
-/// The latest `prefs.set` that said this of the sidebars, by `<workspace>\n<group>` (folded or not) or `\n<group>` (its
-/// width, every workspace's).
+/// The latest `prefs.set` that said this of the sidebars, by its key (`\nside`: its width and whether it is folded, one
+/// for every place and workspace).
 fn sidebar_kept(calls : Array[Made], key : String) -> Option[codec::Json] {
   let mut out : Option[codec::Json] = Option::None
   for m in calls {
@@ -43,7 +43,7 @@ test "wide: ⌘\\ folds the sidebar to the rail's bar of its own; resting on it 
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   if !(t.find("新建对话") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:28: folded") }
-  if !(sidebar_kept(calls, "ws1\nchats") == Some(codec::Json::String("closed"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:29") }
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String("240,closed"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:29") }
   // the bar's rail, 6 from the window's edge: its places 2 in
   let (rx, ry, rw, rh) = collections::opt_unwrap(t.query(.Button, label="文件")).rect
   if !(rx == (sfdesk::closed_bar_in + 2.0)) { panic("assert_eq failed at wide_rail_wbtest.mbt:32") }
@@ -77,7 +77,7 @@ test "wide: ⌘\\ folds the sidebar to the rail's bar of its own; resting on it 
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   if !(t.find("新建对话") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:62: expected true") }
-  if !(sidebar_kept(calls, "ws1\nchats") == Some(codec::Json::Null)) { panic("assert_eq failed at wide_rail_wbtest.mbt:63") }
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String("240"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:63") }
 }
 
 ///|
@@ -181,11 +181,11 @@ test "wide: the lit place pressed again folds its sidebar, shown a while (the po
   t.frame()
   // (as far as the pointer went from where it was pressed: the library's edge, @sf.handle_drag)
   if !(sfdesk::wide.side_w.get() == 300.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:163") }
-  if !(sidebar_kept(calls, "\nchats") == Some(codec::Json::String(dmath::round_half_up(sfdesk::wide.side_w.get()).to_int().to_string()))) { panic("assert_eq failed at wide_rail_wbtest.mbt:164") }
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String(dmath::round_half_up(sfdesk::wide.side_w.get()).to_int().to_string()))) { panic("assert_eq failed at wide_rail_wbtest.mbt:164") }
 }
 
 ///|
-test "wide: each place's sidebar as it was left: 对话's folded at its width, 文件's open; back on 对话 from the rail, folded, shown a while with the pointer on it and folded again as it leaves" {
+test "wide: one sidebar whatever the place: 对话's dragged to 300 and folded, 文件's and 对话's again the same, folded at 300" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   let press = fn(label : String) {
@@ -201,22 +201,15 @@ test "wide: each place's sidebar as it was left: 对话's folded at its width, �
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.folded.get()) { panic("assertion failed at wide_rail_wbtest.mbt:183: expected true") }
-  // 文件 pressed from the bar: its own, never folded, open at its own width
+  // 文件 pressed from the bar: the same sidebar, folded, 300 wide
   press("文件")
-  if sfdesk::wide.folded.get() { panic("assertion failed at wide_rail_wbtest.mbt:186: expected false") }
-  if !(sfdesk::wide.side_w.get() == 240.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:187") }
-  // 对话 pressed: its sidebar as it was left, folded, 300 wide, shown a while (the pointer is on the rail)
+  if !(sfdesk::wide.folded.get()) { panic("assertion failed at wide_rail_wbtest.mbt:186: 文件's folded too") }
+  if !(sfdesk::wide.side_w.get() == 300.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:187") }
+  // 对话 pressed: still so
   press("对话")
-  if !(sfdesk::wide.folded.get() && sfdesk::wide.peeking.get()) { panic("assertion failed at wide_rail_wbtest.mbt:190: expected true") }
+  if !(sfdesk::wide.folded.get()) { panic("assertion failed at wide_rail_wbtest.mbt:190: expected true") }
   if !(sfdesk::wide.side_w.get() == 300.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:191") }
-  if !(t.find("新建对话") is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:192: expected true") }
-  // the pointer off it: folded again a moment after
-  t.move_to(1000.0, 400.0)
-  t.run_for(sfdesk::peek_leave_ms)
-  t.frame()
-  t.run_for(ui::move_most_ms)
-  if sfdesk::wide.peeking.get() { panic("assertion failed at wide_rail_wbtest.mbt:198: expected false") }
-  if !(t.find("新建对话") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:199: expected true") }
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String("300,closed"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:192") }
 }
 
 ///|
@@ -262,11 +255,11 @@ test "wide: the sidebar's edge let go a little past where the last frame drew it
   if !(edge_at() == (sfdesk::rail_w + 306.0)) { panic("assert_eq failed at wide_rail_wbtest.mbt:245") }
   t.run_for(ui::move_most_ms)
   if !(edge_at() == (sfdesk::rail_w + 306.0)) { panic("assert_eq failed at wide_rail_wbtest.mbt:247") }
-  if !(sidebar_kept(calls, "\nchats") == Some(codec::Json::String("306"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:248") }
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String("306"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:248") }
 }
 
 ///|
-test "wide: a sidebar's width the person's, the same in another workspace; folded or not each workspace's own" {
+test "wide: the sidebar's width and fold the person's, the same in another workspace" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   // 对话's dragged to 300 and folded in the first workspace
@@ -276,15 +269,14 @@ test "wide: a sidebar's width the person's, the same in another workspace; folde
   t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
   t.run_for(ui::move_most_ms)
   if !(sfdesk::wide.folded.get()) { panic("assertion failed at wide_rail_wbtest.mbt:261: expected true") }
-  if !(sidebar_kept(calls, "\nchats") == Some(codec::Json::String("300"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:262") }
-  if !(sidebar_kept(calls, "ws1\nchats") == Some(codec::Json::String("closed"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:263") }
-  // the second: open, 300 wide
+  if !(sidebar_kept(calls, "\nside") == Some(codec::Json::String("300,closed"))) { panic("assert_eq failed at wide_rail_wbtest.mbt:262") }
+  // the second: folded too, 300 wide
   t.key(ui::key_of_char('2'), mods=ui::mod_ctrl)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.picked.get() == "ws2") { panic("assert_eq failed at wide_rail_wbtest.mbt:267") }
-  if sfdesk::wide.folded.get() { panic("assertion failed at wide_rail_wbtest.mbt:268: expected false") }
+  if !(sfdesk::wide.folded.get()) { panic("assertion failed at wide_rail_wbtest.mbt:268: expected true") }
   if !(sfdesk::wide.side_w.get() == 300.0) { panic("assert_eq failed at wide_rail_wbtest.mbt:269") }
-  // back in the first: folded as it was left, 300 wide
+  // back in the first: still folded, 300 wide
   t.key(ui::key_of_char('1'), mods=ui::mod_ctrl)
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.picked.get() == "ws1") { panic("assert_eq failed at wide_rail_wbtest.mbt:273") }

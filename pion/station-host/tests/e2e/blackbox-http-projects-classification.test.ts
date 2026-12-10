@@ -329,6 +329,13 @@ async function projectsStation(extraPath = "") {
 
 const options = (labels: string[]) => ({ type: "options", assignee: "ada@example.com", options: labels.map((label) => ({ label })) });
 const lastN = (s: { all: (sql: string, ...p: (string | number)[]) => any[] }, tid: number) => Number(s.all("SELECT MAX(n) AS n FROM entries WHERE thread = ?", tid)[0].n);
+/// The entry an agent's `chat_post` of `text` made: never the thread's last, which may be its agent's own words after a
+/// person's message woke it.
+const postedN = (s: { all: (sql: string, ...p: (string | number)[]) => any[] }, tid: number, text: string) => {
+  const rows = s.all("SELECT n FROM entries WHERE thread = ? AND kind = 'message' AND text = ?", tid, text);
+  assert.equal(rows.length, 1, `one entry says ${JSON.stringify(text)}`);
+  return Number(rows[0].n);
+};
 
 test("blackbox HTTP: a project proposal beside an options card: never a pending card, left pending by a person's message, resolved once (accept / dismiss with and without markCross) with entries append-only", { skip, timeout: 90000 }, async () => {
   const s = await projectsStation();
@@ -336,7 +343,7 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     const c = await s.chat("Billing chat");
     // 1. An options card first: the pending card.
     await c.call("chat_post", { to: c.to, text: "Pick deployment strategy?", card: options(["Canary", "Full"]) });
-    const optN = lastN(s, c.tid);
+    const optN = postedN(s, c.tid, "Pick deployment strategy?");
     assert.deepEqual(s.pendingCards(c.tid), [optN]);
 
     // 2. A proposal: the options card stays the pending card; the proposal is in neither pending table.
@@ -363,7 +370,7 @@ test("blackbox HTTP: a project proposal beside an options card: never a pending 
     // 4. Another proposal, then an options card: the card is pending, the proposal untouched.
     const prop2 = JSON.parse(await c.call("project_manage", { action: "propose", args: { name: "monoid-docs" } }));
     await c.call("chat_post", { to: c.to, text: "Ship now?", card: options(["Ship"]) });
-    const opt2N = lastN(s, c.tid);
+    const opt2N = postedN(s, c.tid, "Ship now?");
     assert.deepEqual(s.pendingCards(c.tid), [opt2N]);
 
     // 5. Accepted: the project registered with its note and refs, the chat neither assigned nor locked; the stored
