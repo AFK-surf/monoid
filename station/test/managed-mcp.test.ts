@@ -1058,3 +1058,123 @@ test("tools/list reads only cached snapshots (zero RPCs), preserves tools across
     rmSync(dirB, { recursive: true, force: true });
   }
 });
+
+test("review P1 regressions: declared-unknown empty digest preserves cache, dynamic snapshots survive handover, and stale-while-revalidate recovers after initial failure", async () => {
+  const dirHost = mkdtempSync(join(tmpdir(), "sf-mcp-p1h-"));
+  const dirPeer = mkdtempSync(join(tmpdir(), "sf-mcp-p1p-"));
+  try {
+    const cfgHost = new ConfigFile(dirHost);
+    const cfgPeer = new ConfigFile(dirPeer);
+    cfgHost.update((raw) => {
+      raw.mcpServers = {
+        staticSrv: { command: "fake", shared: true },
+      };
+    });
+
+    let blockHostConnect = false;
+    const gate = Promise.withResolvers<void>();
+    const makeHostClient = (name: string): McpClient => ({
+      connect: async () => {
+        if (blockHostConnect) await gate.promise;
+        return [{ name: `${name}_op`, description: name, inputSchema: { type: "object", properties: {} } }];
+      },
+      listTools: async () => [{ name: `${name}_op`, description: name, inputSchema: { type: "object", properties: {} } }],
+      callTool: async () => ({ content: [{ type: "text", text: "ok" }] }),
+      close: async () => {},
+    });
+
+    // 1. Host connects both staticSrv and workspace-scoped shared dynamic server `open-loop`, then restarts.
+    const host1 = new ManagedMcp({ config: cfgHost, dataDir: dirHost, makeClient: makeHostClient });
+    await host1.start();
+    await host1.setDynamicServer("comma:c1", {
+      name: "open-loop",
+      workspace: "ws-1",
+      cfg: { type: "http", url: "https://loop.example.com/mcp", enabled: true, shared: true },
+    });
+    await host1.close();
+
+    // 2. Peer starts while host is initially unreachable -> initial sync fails, exposedFor returns [] with zero wait.
+    let hostReachable = false;
+    let currentHost: ManagedMcp;
+    const peer = new ManagedMcp({
+      config: cfgPeer,
+      dataDir: dirPeer,
+      workspaces: () => ["ws-1"],
+      peers: (ws) => (ws === "ws-1" ? [{ id: "host-1", name: "Host-1" }] : null),
+      ask: async (_st, req) => {
+        if (!hostReachable) throw new Error("mesh not ready");
+        return currentHost.handlePeer("peer-1", req, "ws-1");
+      },
+    });
+    // Start fresh host2 BEFORE dynamic server re-registers, with static connect blocked (no disk cache deleted):
+    // during startup warmup, digest includes `open-loop: ""` (declared-unknown) and `staticSrv` from disk cache.
+    blockHostConnect = true;
+    const host2 = new ManagedMcp({ config: cfgHost, dataDir: dirHost, makeClient: makeHostClient });
+    currentHost = host2;
+    const startHost2 = host2.start();
+    for (let i = 0; i < 20 && host2.exposed().length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+
+    await peer.start();
+    assert.deepEqual(await peer.exposedFor("ws-1"), [], "initial offline returns immediately");
+
+    // 3. Seed peer with `open-loop` as if cached before host restart, then bring host2 online (still warming, open-loop not re-registered yet).
+    const preDigest = (await host2.handlePeer("peer-1", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+    assert.equal(preDigest.servers["open-loop"], "", "warming host advertises persisted shared dynamic server with empty hash");
+
+    // Re-register dynamic server on host2 -> immediately seeded from disk snapshot even while connect is blocked!
+    const dynPromise = host2.setDynamicServer("comma:c1", {
+      name: "open-loop",
+      workspace: "ws-1",
+      cfg: { type: "http", url: "https://loop.example.com/mcp", enabled: true, shared: true },
+    });
+    for (let i = 0; i < 20; i++) {
+      const h2Tools = (await host2.exposedFor("ws-1")).map((t) => t.name);
+      if (h2Tools.includes("open-loop__open-loop_op")) break;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok((await host2.exposedFor("ws-1")).some((t) => t.name === "open-loop__open-loop_op"), "dynamic server seeded immediately from disk");
+
+    // 4. Stale-while-revalidate: host becomes reachable, peer's next exposedFor (after cooldown or first fresh call) triggers background recovery.
+    hostReachable = true;
+    await peer.syncWorkspace("ws-1");
+    assert.deepEqual(
+      (await peer.exposedFor("ws-1")).map((t) => t.name).sort(),
+      ["open-loop__open-loop_op", "staticSrv__staticSrv_op"],
+    );
+
+    // 5. Host restarts WITHOUT disk cache (first upgrade): staticSrv has tools=[] -> digest has `staticSrv: ""` -> peer preserves cached staticSrv!
+    const dirFresh = mkdtempSync(join(tmpdir(), "sf-mcp-fresh-"));
+    try {
+      const cfgFresh = new ConfigFile(dirFresh);
+      cfgFresh.update((raw) => {
+        raw.mcpServers = { staticSrv: { command: "fake", shared: true } };
+      });
+      const hostFresh = new ManagedMcp({ config: cfgFresh, dataDir: dirFresh, makeClient: makeHostClient });
+      const startFresh = hostFresh.start();
+      for (let i = 0; i < 20; i++) {
+        const d = (await hostFresh.handlePeer("peer-1", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+        if ("staticSrv" in d.servers) break;
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      currentHost = hostFresh;
+      await peer.syncWorkspace("ws-1");
+      assert.ok(
+        (await peer.exposedFor("ws-1")).some((t) => t.name === "staticSrv__staticSrv_op"),
+        "declared-but-unknown empty hash preserves cached tools on peer",
+      );
+      gate.resolve();
+      await startFresh;
+      await hostFresh.close();
+    } finally {
+      rmSync(dirFresh, { recursive: true, force: true });
+    }
+
+    await startHost2;
+    await dynPromise;
+    await host2.close();
+    await peer.close();
+  } finally {
+    rmSync(dirHost, { recursive: true, force: true });
+    rmSync(dirPeer, { recursive: true, force: true });
+  }
+});

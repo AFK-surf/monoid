@@ -113,9 +113,14 @@ fn snap_manager(data : String) -> ManagedMcp {
     plane: None,
     peers: host_mesh::PeerQueue::new(),
     roster_latch: host_mesh::RosterLatch::new(),
+    started_at: 1000L,
     local_snapshots: Mutex::new(Map::new()),
+    dynamic_snapshots: Mutex::new(Map::new()),
     peer_catalog: Mutex::new(Map::new()),
+    peer_synced: Mutex::new(Map::new()),
+    peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
+    persist_lock: Mutex::new(0),
     remote: Mutex::new(Map::new()),
     calls: AtomicInt::new(0),
   }
@@ -187,29 +192,37 @@ test "reconcile_peer_digest prunes removed servers, requests only changed hashes
   m.upsert_peer_server("ws-1", "peer-a", "Tokyo", "srv-b", hb, [tool_b])
   m.upsert_peer_server("ws-2", "peer-b", "Osaka", "srv-secret", hb, [tool_b])
 
-  // Unchanged hash for srv-a, new hash for srv-c, srv-b removed -> srv-b pruned immediately, only srv-c requested.
+  // Unchanged hash for srv-a, declared-unknown ("") for srv-d, new hash for srv-c, srv-b removed.
+  m.upsert_peer_server("ws-1", "peer-a", "Tokyo", "srv-d", ha, [tool_a])
   let digest : Map[String, String] = Map::new()
   digest.set("srv-a", ha)
   digest.set("srv-c", "deadbeef01234567")
+  digest.set("srv-d", "")
   let to_fetch = m.reconcile_peer_digest("ws-1", "peer-a", "Tokyo", digest)
-  debug_assert(to_fetch.length() == 1 && to_fetch[0].0 == "srv-c" && to_fetch[0].1 == "deadbeef01234567", "only changed server fetched")
+  debug_assert(to_fetch.length() == 1 && to_fetch[0].0 == "srv-c" && to_fetch[0].1 == "deadbeef01234567", "only non-empty changed server fetched")
 
-  // Cross-workspace isolation: ws-1 sees only srv-a, never ws-2's srv-secret; exposed() is local only.
+  // Cross-workspace isolation: ws-1 keeps srv-a and srv-d (empty hash preserved!), never ws-2's srv-secret; exposed() is local only.
   debug_assert(m.exposed().length() == 0, "station-wide exposed() never includes peer tools")
   let empty_peers : Map[String, String] = Map::new()
   let ws1_tools = m.exposed_for_with_peers("ws-1", false, empty_peers)
-  debug_assert(ws1_tools.length() == 1 && ws1_tools[0].name == "srv-a__ping", "ws-1 only sees srv-a__ping")
+  debug_assert(ws1_tools.length() == 2 && ws1_tools[0].name == "srv-a__ping" && ws1_tools[1].name == "srv-d__ping", "ws-1 sees srv-a and preserved srv-d")
   let ws2_tools = m.exposed_for_with_peers("ws-2", false, empty_peers)
   debug_assert(ws2_tools.length() == 1 && ws2_tools[0].name == "srv-secret__query", "ws-2 only sees srv-secret__query")
+
+  // Legacy empty mcp.list preserves existing cached servers.
+  m.replace_peer_servers("ws-2", "peer-b", "Osaka", [])
+  debug_assert(m.exposed_for_with_peers("ws-2", false, empty_peers).length() == 1, "legacy empty list preserves cache")
 }
 
-test "mcp-catalog.json persists and reloads local and peer snapshots across restarts" {
+test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots across restarts" {
   let tmp = station_sys::tmpdir() + "/stillfail-mcp-snap-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
   debug_assert(station_sys::mkdir_p(tmp), "mkdir tmp")
   let m1 = snap_manager(tmp)
   let tool_l = McpTool::{ name: "hello", description: "Hello", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  let tool_d = McpTool::{ name: "loop_list", description: "Loops", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_p = McpTool::{ name: "remote_op", description: "Remote", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   m1.save_local_snapshot("local-srv", tools_json([tool_l]))
+  m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]))
   m1.upsert_peer_server("ws-1", "peer-1", "Rig", "winnow", tools_catalog_hash([tool_p]), [tool_p])
 
   // Reload into a fresh manager pointing at the same data dir.
@@ -219,6 +232,13 @@ test "mcp-catalog.json persists and reloads local and peer snapshots across rest
   let loaded_local = snaps.get("local-srv").unwrap_or("")
   m2.local_snapshots.unlock()
   debug_assert(loaded_local.contains("\"name\":\"hello\""), "reloaded local snapshot")
+  debug_assert(m2.get_dynamic_snapshot("ws-1", "open-loop").contains("\"name\":\"loop_list\""), "reloaded dynamic snapshot")
+  // During startup warmup (started_at=1000L, now=5000L), persisted shared dynamic server is advertised with empty hash.
+  let warm_digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"), now_ms=5000L))
+  debug_assert(warm_digest.contains("\"open-loop\":\"\""), "warmup digest keeps shared dynamic server declared: " + warm_digest)
+  // After warmup expires (now=30000L), unregistered dynamic server is omitted.
+  let cold_digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"), now_ms=30000L))
+  debug_assert(!cold_digest.contains("open-loop"), "post-warmup digest omits unregistered dynamic server: " + cold_digest)
 
   let ws1_tools = m2.exposed_for_with_peers("ws-1", false, Map::new())
   debug_assert(ws1_tools.length() == 1 && ws1_tools[0].name == "winnow__remote_op", "reloaded peer snapshot without RPC")

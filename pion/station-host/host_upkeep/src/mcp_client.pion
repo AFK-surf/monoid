@@ -129,6 +129,7 @@ pub enum McpTold {
   Changed(String, Int)
   Sync
   PeersSync
+  PeersSyncWs(String)
   Reload(String)
   Halt
 }

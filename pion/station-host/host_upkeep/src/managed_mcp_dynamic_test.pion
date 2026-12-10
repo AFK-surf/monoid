@@ -12,7 +12,10 @@ fn mcpd_manager() -> ManagedMcp {
     data: "", input: Channel::new(16), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1),
     stop: host_runtime::CancelToken::new(), plane: None, peers: host_mesh::PeerQueue::new(),
     roster_latch: host_mesh::RosterLatch::new(),
-    local_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()), last_broadcast: Mutex::new(Map::new()),
+    started_at: 0L,
+    local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
+    peer_synced: Mutex::new(Map::new()), peer_last_attempt: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
     remote: Mutex::new(Map::new()), calls: AtomicInt::new(0),
   }
 }

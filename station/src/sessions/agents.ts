@@ -767,8 +767,10 @@ export const AgentsLive = (control: Control) =>
         onStatusChanged: () => events.overviewSoon("processStatus"),
         workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         peers: (ws) => {
+          const membership = cloud.membership(ws);
+          if (!membership) return null;
           const selfId = cloud.state?.station ?? null;
-          return (cloud.membership(ws)?.peers ?? [])
+          return membership.peers
             .filter((p) => p.id !== selfId)
             .map((p) => ({ id: p.id, name: p.name ?? p.id }));
         },

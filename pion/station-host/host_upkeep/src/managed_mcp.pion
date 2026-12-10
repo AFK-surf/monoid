@@ -17,6 +17,10 @@ let MAX_FAILURES : Int = 5
 let STABLE_RUN_MS : Int64 = 60000L
 let SHORT_CRASH_MS : Int64 = 10000L
 let PEER_LIST_MS : Int64 = 2000L
+let DYNAMIC_WARMUP_MS : Int64 = 15000L
+let RESYNC_COOLDOWN_MS : Int64 = 10000L
+let MAX_CATALOG_TOOLS_PER_SERVER : Int = 256
+let MAX_CATALOG_BYTES : Int = 12582912
 let PEER_CALLS_MOST : Int = 16
 let MCP_CATALOG_FILE : String = "mcp-catalog.json"
 
@@ -60,12 +64,21 @@ pub struct ManagedMcp {
   plane : Option[host_mesh::PlaneInbox]
   peers : host_mesh::PeerQueue
   roster_latch : host_mesh::RosterLatch
-  // Last-known local tools per configured server name (`server -> tools JSON array`), persisted to `mcp-catalog.json`.
+  started_at : Int64
+  // Last-known local tools per configured static server name (`server -> tools JSON array`), persisted to `mcp-catalog.json`.
   local_snapshots : Mutex[Map[String, String]]
+  // Last-known local tools per workspace-scoped dynamic server (`ws -> JSON object { name: { shared, tools } }`).
+  dynamic_snapshots : Mutex[Map[String, String]]
   // Cached peer-shared catalogs strictly partitioned by `ws -> JSON object { peerId: { peerName, servers: { srv: { hash, tools } } } }`.
   peer_catalog : Mutex[Map[String, String]]
+  // Peers whose digest sync has succeeded at least once (`"ws\0peerId" -> true`).
+  peer_synced : Mutex[Map[String, Bool]]
+  // Last background re-sync attempt timestamp per unsynced peer (`"ws\0peerId" -> ms`).
+  peer_last_attempt : Mutex[Map[String, Int64]]
   // Last shared digest broadcast per workspace (`ws -> canonical JSON`) so unchanged digests are not resent.
   last_broadcast : Mutex[Map[String, String]]
+  // Serializes `<data>/mcp-catalog.json` snapshot builds and atomic writes across threads.
+  persist_lock : Mutex[Int]
   // Each workspace's remote call routing map (`name -> {name, peer, peerName, server, tool}`) built from `peer_catalog`.
   remote : Mutex[Map[String, String]]
   calls : AtomicInt
@@ -102,9 +115,12 @@ fn sorted_names(m : Map[String, Slot]) -> Array[String] {
 // Its threads started; cached local and peer catalogs are loaded from `<data>/mcp-catalog.json` before serving.
 pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox]) -> ManagedMcp {
   let m = ManagedMcp::{
-    data: data, input: Channel::new(0), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
+    data: data, input: Channel::new(64), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
     plane: plane, peers: host_mesh::PeerQueue::new(), roster_latch: host_mesh::RosterLatch::new(),
-    local_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()), last_broadcast: Mutex::new(Map::new()),
+    started_at: clock_now_ms(w),
+    local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
+    peer_synced: Mutex::new(Map::new()), peer_last_attempt: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
     remote: Mutex::new(Map::new()), calls: AtomicInt::new(0),
   }
   m.load_catalog()
@@ -150,10 +166,19 @@ pub fn ManagedMcp::set_dynamic(self : ManagedMcp, source_key : String, name : St
 // Removes an ephemeral connect-owned MCP server and tears down its client on reconcile.
 pub fn ManagedMcp::clear_dynamic(self : ManagedMcp, source_key : String) -> Unit {
   let dyn_map = self.dynamic.lock()
-  let removed = dyn_map.contains(source_key)
-  if removed { dyn_map.remove(source_key) }
+  let removed = dyn_map.get(source_key)
+  if removed.is_some() { let _ = dyn_map.remove(source_key) }
   self.dynamic.unlock()
-  if removed { let _ = self.input.send(McpTold::Sync) }
+  match removed {
+    Some(entry) => {
+      match entry.workspace {
+        Some(ws) => self.prune_dynamic_snapshot(ws, entry.name)
+        None => ()
+      }
+      let _ = self.input.send(McpTold::Sync)
+    }
+    None => ()
+  }
 }
 
 // `reload`: a server ("": every one) connected anew, its failures forgotten; shown `connecting` at once.
@@ -179,38 +204,49 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
       Err(_) => ()
       Ok(Some(Sync)) => {
         self.reconcile(w, workers)
-        self.broadcast_changed(w, workers, false)
+        self.broadcast_changed(w, workers)
         self.spawn_sync_all(w, workers)
       }
       Ok(Some(PeersSync)) => {
         self.spawn_sync_all(w, workers)
-        self.broadcast_changed(w, workers, true)
+        self.broadcast_changed(w, workers)
+      }
+      Ok(Some(PeersSyncWs(ws))) => {
+        self.spawn_sync_unsynced_ws(w, workers, ws)
       }
       Ok(Some(Reload(name))) => {
         self.reconnect(w, workers, name)
-        self.broadcast_changed(w, workers, false)
+        self.broadcast_changed(w, workers)
       }
       Ok(Some(Ready(name, gen, tools))) => {
-        let mut persist_local = false
+        let mut ws_scope : Option[String] = None
+        let mut is_shared = false
+        let mut matched = false
         self.with_slot(name, gen, fn(slot : Slot) -> Slot {
-          if slot.workspace is None { persist_local = true }
+          matched = true
+          ws_scope = slot.workspace
+          is_shared = slot.shared
           Slot::{ ..slot, tools_raw: tools, status: "ready", error: None, connected_at: clock_now_ms(w) }
         })
-        if persist_local {
-          self.save_local_snapshot(name, tools)
+        if matched {
+          self.save_server_snapshot(name, ws_scope, is_shared, tools)
         }
-        self.broadcast_changed(w, workers, false)
+        self.broadcast_changed(w, workers)
       }
       Ok(Some(Tools(name, gen, tools))) => {
-        let mut persist_local = false
+        let mut ws_scope : Option[String] = None
+        let mut is_shared = false
+        let mut matched = false
         self.with_slot(name, gen, fn(slot : Slot) -> Slot {
-          if slot.workspace is None { persist_local = true }
+          matched = true
+          ws_scope = slot.workspace
+          is_shared = slot.shared
           Slot::{ ..slot, tools_raw: tools }
         })
-        if persist_local {
-          self.save_local_snapshot(name, tools)
+        if matched {
+          self.save_server_snapshot(name, ws_scope, is_shared, tools)
         }
-        self.broadcast_changed(w, workers, false)
+        self.broadcast_changed(w, workers)
       }
       Ok(Some(Changed(name, gen))) => self.relist(w, workers, name, gen)
       Ok(Some(Exited(name, gen, why))) => self.failed(w, name, gen, why)
@@ -400,7 +436,12 @@ fn ManagedMcp::reconcile(self : ManagedMcp, w : World, workers : Scope) -> Unit 
     let raw = base_codec::json_stringify(station_tools::server_config_to_json(c))
     match held.get(name) {
       None => {
-        let seeded = if c.enabled && ws_scope is None { snaps.get(name).unwrap_or("[]") } else { "[]" }
+        let seeded = if c.enabled {
+          match ws_scope {
+            None => snaps.get(name).unwrap_or("[]")
+            Some(ws) => self.get_dynamic_snapshot(ws, name)
+          }
+        } else { "[]" }
         let slot = Slot::{ name: name, cfg_raw: raw, workspace: ws_scope, enabled: c.enabled, shared: c.shared, key: key, status: if c.enabled { "stopped" } else { "disabled" }, tools_raw: seeded, error: None, failures: 0, connected_at: 0L, gen: 0, retry_at: 0L, stdio: None, http: None, sse: None }
         held.set(name, if c.enabled { self.connect(w, workers, slot) } else { slot })
       }
@@ -638,29 +679,45 @@ pub fn ManagedMcp::shared_list(self : ManagedMcp, ws : Option[String] = None, on
   base_codec::json_obj([("servers", base_codec::json_arr(servers))])
 }
 
-// `handlePeer`'s `mcp.digest`: map of `{ serverName: hash16 }` for all declared shared servers with cached tools.
-pub fn ManagedMcp::shared_digest(self : ManagedMcp, ws : Option[String] = None) -> base_codec::Json {
+// `handlePeer`'s `mcp.digest`: map of `{ serverName: hash16 | "" }` for all declared shared servers.
+// Empty hash `""` means "declared on host, tools not yet loaded" so receivers keep their existing cache.
+pub fn ManagedMcp::shared_digest(self : ManagedMcp, ws : Option[String] = None, now_ms : Int64 = 0L) -> base_codec::Json {
   let held = self.slots.lock()
   let fields : Array[(String, base_codec::Json)] = []
+  let present : Map[String, Bool] = Map::new()
   for n in sorted_names(held) {
     match held.get(n) {
       Some(slot) if slot_visible_in_ws(slot, ws) && slot.enabled && slot.shared => {
         let tools_arr = slot.tools()
-        if tools_arr.length() == 0 { continue }
-        fields.push((n, base_codec::json_str(tools_catalog_hash(tools_arr))))
+        let h = if tools_arr.length() > 0 { tools_catalog_hash(tools_arr) } else { "" }
+        fields.push((n, base_codec::json_str(h)))
+        present.set(n, true)
       }
       _ => ()
     }
   }
   self.slots.unlock()
+  // During startup warmup before dynamic connects finish registering, keep persisted shared dynamic servers
+  // declared as unknown (`""`) so peers do not prune them during a station handover/restart.
+  match ws {
+    Some(w_id) if w_id != "" && self.started_at > 0L && now_ms > 0L && now_ms - self.started_at < DYNAMIC_WARMUP_MS => {
+      for name in self.shared_dynamic_snapshot_names(w_id) {
+        if !present.contains(name) {
+          fields.push((name, base_codec::json_str("")))
+          present.set(name, true)
+        }
+      }
+    }
+    _ => ()
+  }
   base_codec::json_obj([("servers", base_codec::json_obj(fields))])
 }
 
-fn ManagedMcp::peer_digest(self : ManagedMcp, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
+fn ManagedMcp::peer_digest(self : ManagedMcp, w : World, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
   let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
   match (auth_ws, body_ws) {
     (Some(aws), Some(bws)) if bws != aws => base_codec::json_obj([("servers", base_codec::json_obj([]))])
-    _ => self.shared_digest(ws=auth_ws)
+    _ => self.shared_digest(ws=auth_ws, now_ms=clock_now_ms(w))
   }
 }
 
@@ -714,7 +771,7 @@ fn ManagedMcp::serve_peers(self : ManagedMcp, w : World, callers : Scope) -> Uni
     match req.method() {
       "mcp.digest" => {
         let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-        req.answer(Ok(host_mesh::PeerAnswer::of(self.peer_digest(request, authed_ws), None)))
+        req.answer(Ok(host_mesh::PeerAnswer::of(self.peer_digest(w, request, authed_ws), None)))
       }
       "mcp.list" => {
         let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
