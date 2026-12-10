@@ -192,6 +192,15 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
   const mainHasDarwinLdStrip = show.stdout.includes("DARWIN_LD_STRIP_RUSTFLAGS");
   const darwinLdStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
+  // (the reader is keyed by pion/base's manifest too, through which pionc resolves base_codec's dependencies: until
+  // origin/main keys it so, its key is origin/main's inputs with that one added, every other input and its recipe theirs)
+  const mainKeysBaseManifest = show.stdout.includes('"pion/base/pion.toml"');
+  const readerWithManifest = join(tmp, "native-main-reader-manifest.ts");
+  if (!mainKeysBaseManifest) {
+    const readerList = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(patched)?.[0];
+    assert.ok(readerList?.includes('  "pion/base/packages/base_codec",\n'), "origin/main's PION_READER_INPUTS lists base_codec");
+    writeFileSync(readerWithManifest, patched.replace(readerList!, readerList!.replace('  "pion/base/packages/base_codec",\n', '  "pion/base/packages/base_codec",\n  "pion/base/pion.toml",\n')));
+  }
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
     ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
@@ -210,6 +219,12 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
     const headKey = key(part, target as never);
     if (!mainHasNetwatch && netwatchParts.has(part)) {
       assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate vendor/netwatch into its cache key`);
+      continue;
+    }
+    if (!mainKeysBaseManifest && part === "pion-reader") {
+      const expected = execFileSync(process.execPath, [readerWithManifest, "key", part, target], { cwd: repoRoot, encoding: "utf8" }).trim();
+      assert.notEqual(expected, mainKey, `${part}:${target}: pion/base/pion.toml is in its key`);
+      assert.equal(headKey, expected, `${part}:${target}: origin/main's key with pion/base/pion.toml added, nothing else`);
       continue;
     }
     if (!mainHasDarwinLdStrip && target === "darwin-arm64" && darwinLdStripParts.has(part)) {

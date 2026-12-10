@@ -276,6 +276,24 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
           stations_bucket: "16+",
           chats_bucket: "101-500",
           worst_paint_ms: 1.05,
+          stage_frames: 1180,
+          queue_over: 1,
+          queue_max_ms: 9.5,
+          ring_over: 0,
+          ring_max_ms: 0.4,
+          drawable_over: 31,
+          drawable_max_ms: 15.25,
+          encode_over: 0,
+          encode_max_ms: 2.1,
+          job_over: 33,
+          job_max_ms: 17.8,
+          link_ms_min: 8.33,
+          link_ms_max: 16.67,
+          fallback_link: 0,
+          windows: 1,
+          screens: 2,
+          os_major: 15,
+          low_power: false,
           chat_title: "must-be-dropped",
         },
       },
@@ -353,6 +371,11 @@ test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for 
       [1180, 37, 41250, 12, 9004, "16+", "101-500"],
     );
     assert.equal(hang0["stillfail.worst_paint_ms"], 1.05);
+    // where the presenting queue's time went (Apple's stages) and what the host says of the system, allowed
+    assert.deepEqual(
+      ["stage_frames", "queue_over", "queue_max_ms", "ring_over", "ring_max_ms", "drawable_over", "drawable_max_ms", "encode_over", "encode_max_ms", "job_over", "job_max_ms", "link_ms_min", "link_ms_max", "fallback_link", "windows", "screens", "os_major", "low_power"].map((k) => hang0[`stillfail.${k}`]),
+      [1180, 1, 9.5, 0, 0.4, 31, 15.25, 0, 2.1, 33, 17.8, 8.33, 16.67, 0, 1, 2, 15, false],
+    );
     assert.equal(hang0["stillfail.chat_title"], undefined, "disallowed hang attr stripped");
     assert.equal(attrsOf(hangSpans[1]!)["stillfail.hangs"], 3);
 

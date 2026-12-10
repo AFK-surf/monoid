@@ -457,6 +457,30 @@ fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Do
     true_gpu_worst_ms: gpu_worst,
     worst_miss_ms: miss,
     top_hz: 119.6,
+    stages: hostapi::PresentStages::unknown(),
+  }
+}
+
+///|
+/// Apple's: a sample with its presenting queue's stages (`ring_over` not said: -1), on a display above 60 Hz.
+fn apple_stages_of(frames : Int, drawable_over : Int, drawable_worst : Double, link_min : Double, link_max : Double) -> hostapi::PresentStages {
+  hostapi::PresentStages::{
+    frames,
+    queue_over: 1,
+    queue_worst_ms: 9.504,
+    ring_over: -1,
+    ring_worst_ms: -1.0,
+    drawable_over,
+    drawable_worst_ms: drawable_worst,
+    encode_over: 0,
+    encode_worst_ms: 2.1,
+    job_over: drawable_over + 2,
+    job_worst_ms: drawable_worst + 2.5,
+    link_min_ms: link_min,
+    link_max_ms: link_max,
+    fallback_frames: 0,
+    windows: 1,
+    screens: 2,
   }
 }
 
@@ -602,4 +626,88 @@ test "hang_summary_should_send passes present jank, true GPU, late vsync and mov
   let attrs = attrs_of(hang_summary_metric_params(moved, 10.0))
   attr_is(attrs, "moved_frames", 504.0)
   attr_is(attrs, "moved_laid_frames", 501.0)
+}
+
+///|
+test "hang_summary_metric_params says Apple's presenting stages and the system, each only where the host said it" {
+  // Apple above 60 Hz: the screen's present stats and the stages summed over the window's samples
+  let s = sealed_summary(0, 0.0, [
+    { ..present_sample_of(1, 2, 12.0, 16.7), stages: apple_stages_of(240, 20, 15.254, 8.33, 8.34) },
+    { ..present_sample_of(0, 0, 9.0, 8.4), stages: apple_stages_of(240, 11, 30.0, 8.32, 16.67) },
+  ])
+  guard s.present_stats() is Some(p) else { panic("present_stats must be Some") }
+  if !p.stages.known() { panic("stages said") }
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0, system=(15, 1)))
+  attr_is(attrs, "present_frames", 480.0)
+  attr_is(attrs, "stage_frames", 480.0)
+  attr_is(attrs, "queue_over", 2.0)
+  attr_is(attrs, "queue_max_ms", 9.5)
+  attr_is(attrs, "drawable_over", 31.0)
+  attr_is(attrs, "drawable_max_ms", 30.0)
+  attr_is(attrs, "encode_over", 0.0)
+  attr_is(attrs, "encode_max_ms", 2.1)
+  attr_is(attrs, "job_over", 35.0)
+  attr_is(attrs, "job_max_ms", 32.5)
+  attr_is(attrs, "link_ms_min", 8.32)
+  attr_is(attrs, "link_ms_max", 16.67)
+  attr_is(attrs, "fallback_link", 0.0)
+  attr_is(attrs, "windows", 1.0)
+  attr_is(attrs, "screens", 2.0)
+  attr_is(attrs, "os_major", 15.0)
+  if !(collections::ordered_map_get_mapkey(attrs, "low_power") == Some(codec::Json::False)) {
+    panic("low_power 1: false")
+  }
+  // (what the host did not say, -1, left out)
+  for k in ["ring_over", "ring_max_ms"] {
+    if collections::ordered_map_get_mapkey(attrs, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+  // Low Power Mode on; a system the host does not say (0) left out
+  let on = attrs_of(hang_summary_metric_params(s, 10.0, system=(26, 2)))
+  attr_is(on, "os_major", 26.0)
+  if !(collections::ordered_map_get_mapkey(on, "low_power") == Some(codec::Json::True)) {
+    panic("low_power 2: true")
+  }
+  let none = attrs_of(hang_summary_metric_params(s, 10.0))
+  for k in ["os_major", "low_power"] {
+    if collections::ordered_map_get_mapkey(none, k) is Some(_) {
+      panic(k + " not said: left out")
+    }
+  }
+
+  // Apple at 60 Hz: no presented handler, so no frame's showing said, yet its stages are: those alone
+  let sixty = sealed_summary(0, 0.0, [
+    {
+      ..present_sample_of(0, 0, 0.0, 0.0),
+      present_frames: 0,
+      active_frames: 0,
+      active_low_hz: 0,
+      true_gpu_frames: 0,
+      top_hz: 0.0,
+      stages: apple_stages_of(120, 0, 3.0, 16.66, 16.67),
+    },
+  ])
+  let sattrs = attrs_of(hang_summary_metric_params(sixty, 10.0))
+  attr_is(sattrs, "stage_frames", 120.0)
+  attr_is(sattrs, "link_ms_max", 16.67)
+  for k in ["present_frames", "present_jank", "true_gpu_frames", "top_hz"] {
+    if collections::ordered_map_get_mapkey(sattrs, k) is Some(_) {
+      panic(k + " with no frame's showing said: left out")
+    }
+  }
+}
+
+///|
+test "hang_summary_metric_params says Android's window as it did before Apple's stages, to the byte" {
+  // (what main said of this window before the stages were added: Android fills no stage, and its host says no system)
+  let s = sealed_summary(3, 41.256, [
+    present_sample_of(2, 3, 12.345, 25.004),
+    present_sample_of(1, 1, 30.0, 8.0),
+  ])
+  let j = codec::Json::Object(attrs_of(hang_summary_metric_params(s, 10.0, decode_ms=Some(3.456), wire=(37, 41_250, 12, 9_004), scale=(20, 230)))).stringify()
+  let before = "{\"shown_s\":0,\"hangs\":0,\"stalls\":0,\"frames\":6,\"late\":0,\"blocking\":0,\"moved_over_8\":0,\"moved_laid_over_8\":0,\"gpu_frames\":0,\"gpu_over_8\":0,\"gpu_over_16\":0,\"gpu_over_24\":0,\"gpu_dropped\":0,\"core_msgs\":37,\"core_bytes\":41250,\"moved_core_msgs\":12,\"moved_core_bytes\":9004,\"stations_bucket\":\"16+\",\"chats_bucket\":\"101-500\",\"max_ms\":10,\"gpu_max_ms\":0,\"core_decode_ms\":3.46,\"moved_frames\":0,\"moved_laid_frames\":0,\"late_vsync\":3,\"late_vsync_max_ms\":41.26,\"present_frames\":480,\"present_jank\":3,\"present_missed_beats\":6,\"active_frames\":360,\"active_jank\":3,\"active_low_hz\":24,\"true_gpu_frames\":480,\"true_gpu_over_8\":4,\"true_gpu_over_16\":1,\"true_gpu_max_ms\":30,\"present_miss_max_ms\":25,\"top_hz\":120,\"worst_frame_ms\":0,\"worst_tree_ms\":0,\"worst_msgs_ms\":0,\"worst_paint_ms\":0}"
+  if j != before {
+    panic("Android's attributes changed: " + j)
+  }
 }

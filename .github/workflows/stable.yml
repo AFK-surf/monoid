@@ -379,10 +379,16 @@ jobs:
   # Actions cache: the release is the day before's main (#4929), whose build the cache has often lost by then, and
   # rebuilding from a later commit's took 3m44s on 2026-11-11 (48s from the commit's own), so the job has 10 minutes
   # (it runs by hand).
+  # One arch a job: a release whose updater inputs are not main's finds no cache of main's pipeline, and cold each build
+  # takes about two minutes beside pionc's bootstrap, so both in one job passed its three (0.1.13991, 2026-12-11).
+  # Main's cache is read, never saved here: each leg holds one arch's, and the pipeline's needs both under one key.
   desktop-updater-win:
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    strategy:
+      matrix:
+        arch: [x64, arm64]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -393,7 +399,7 @@ jobs:
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
       - id: updater-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             out/win-updater
@@ -413,15 +419,14 @@ jobs:
           restore-keys: |
             pion-updater-git-v1-
             pion-station-git-v1-
-      - name: Build stillfail-updater (win32-x64, win32-arm64)
+      - name: Build stillfail-updater (win32-${{ matrix.arch }})
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -eu
           mkdir -p out/win-updater
-          out_x64=out/win-updater/stillfail-updater-win32-x64.exe
-          out_arm64=out/win-updater/stillfail-updater-win32-arm64.exe
-          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -s "$out_x64" ] || [ ! -s "$out_arm64" ]; then
+          out=out/win-updater/stillfail-updater-win32-${{ matrix.arch }}.exe
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -s "$out" ]; then
             if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
               mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
               rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
@@ -431,15 +436,13 @@ jobs:
               auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
               git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
             fi
-            bash pion/updater/scripts/build.sh win32-x64 "$out_x64.tmp"
-            mv "$out_x64.tmp" "$out_x64"
-            bash pion/updater/scripts/build.sh win32-arm64 "$out_arm64.tmp"
-            mv "$out_arm64.tmp" "$out_arm64"
+            bash pion/updater/scripts/build.sh win32-${{ matrix.arch }} "$out.tmp"
+            mv "$out.tmp" "$out"
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: stable-updater-win-${{ needs.plan.outputs.sha }}
-          path: out/win-updater/
+          name: stable-updater-win-${{ matrix.arch }}-${{ needs.plan.outputs.sha }}
+          path: out/win-updater/stillfail-updater-win32-${{ matrix.arch }}.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -499,7 +502,7 @@ jobs:
         with: { node-version-file: .node-version, package-manager-cache: false }
       - uses: actions/download-artifact@v4
         with:
-          name: stable-updater-win-${{ needs.plan.outputs.sha }}
+          name: stable-updater-win-x64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
       - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
@@ -723,7 +726,7 @@ jobs:
       - if: steps.made.outputs.made == '1'
         uses: actions/download-artifact@v4
         with:
-          name: stable-updater-win-${{ needs.plan.outputs.sha }}
+          name: stable-updater-win-arm64-${{ needs.plan.outputs.sha }}
           path: ${{ runner.temp }}/updater
       - if: steps.made.outputs.made == '1'
         run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
