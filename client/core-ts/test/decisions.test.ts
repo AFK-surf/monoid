@@ -349,6 +349,10 @@ test("what_the_viewer_sent_answers_the_last_card_before_the_station_has_it", () 
   messages = d.inMessages(messages, [2, false], [{ text: "B", quotes: [{ author: "Claude", text: "选哪个？", ts: "9.000002", role: "agent" }] }]);
   assert.equal(messages[0].decision.resolved, true);
   assert.equal(messages[0].decision.text, "你 选择了「B」");
+  // A system card is never settled by words on their way from here: it stays waiting until its station closes it.
+  const loginMsg = { seq: 2, ts: "9.000002", authorKind: "agent", text: "登录一下", card: { type: "login", login: "l1" } };
+  const loginOut = d.inMessages([loginMsg], [2, false], [{ text: "稍等" }]);
+  assert.deepEqual(loginOut[0].decision, { resolved: false });
 });
 
 test("a_picked_option_or_a_written_answer_quotes_the_post", () => {
