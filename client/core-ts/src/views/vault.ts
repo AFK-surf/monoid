@@ -9113,16 +9113,16 @@ export class Vaults {
   /// items read again before it fails. Where no station can take it now (the vault on none, or `localFallback`), held
   /// here alone, no station said to hold it, so each is brought it as it can be (`spreadAll`).
   /// Where another station holds the vault too, each is waited on `WRITE_TRY_MS` before the next is tried, as
-  /// `#putVault`.
+  /// `#putVault`. `at`: written on that station alone, taken only by its own receipt (strict, never held here alone).
   #putItem(
     next: Item,
     v: Vault,
     cap: VaultCapability,
-    opts?: { allowLocalFallback?: boolean; copy?: boolean },
+    opts?: { allowLocalFallback?: boolean; copy?: boolean; at?: string },
   ): Effect.Effect<unknown, CoreError> {
     const self = this;
-    const targets = writeHosts(this.#inner, this.ws, v.id);
-    const allowLocalFallback = opts?.allowLocalFallback !== false;
+    const targets = opts?.at !== undefined ? [opts.at] : writeHosts(this.#inner, this.ws, v.id);
+    const allowLocalFallback = opts?.at === undefined && opts?.allowLocalFallback !== false;
     const path = opts?.copy ? "/vault/items?copy=1" : "/vault/items";
     return Effect.gen(function* () {
       const inner = self.#inner;
@@ -10002,8 +10002,8 @@ export class Vaults {
   /// `mine`: the grant shared by the chats its owner starts on that station (Grant `mine`): only where the station
   /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own; refused
   /// otherwise, never dropped. An item whose own listing (as this device verified it) does not say `mine` yet is shared
-  /// first: written as its next version with `listing.mine` (as `putItem`, the same plaintext), taken by the station
-  /// before the grant is signed, so the station's check that its item is shared holds.
+  /// first: written as its next version with `listing.mine` (as `putItem`, the same plaintext), taken by the
+  /// request's own station before the grant is signed, so that station's check that its item is shared holds.
   approve(id: string, scope: Scope, typed?: unknown, timeoutValue?: unknown, targetVault?: string, selectedItems?: { workspace: string; vault: string; item: string }[], mine = false): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -10061,8 +10061,11 @@ export class Vaults {
       let bytes = yield* self.#plain(as, v, item, key);
       // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
       // the station's word alone): one that does not yet is shared first, its next version written with `listing.mine`
-      // (the same plaintext; a personal vault of the approver's own, checked above) and taken by the station, and that
-      // version granted.
+      // (the same plaintext; a personal vault of the approver's own, checked above) and that version granted. It is
+      // written on the request's own station alone, taken only by that station's receipt: its keeper refuses a `mine`
+      // grant unless its own copy of the item is shared, so another station taking it first, or it held here alone,
+      // is not enough. Not taken there, nothing is signed (`vault_mine_untaken`: approve again once it is connected);
+      // the other stations are brought it as it spreads.
       if (mine && item.listing?.mine !== true) {
         if (item.listing === undefined || as !== lock) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
         yield* cap.assertValid();
@@ -10071,7 +10074,11 @@ export class Vaults {
         inner.host.randomBytes(nonce);
         const ct = encryptWith(key, bytes, itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
         const shared = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, listing: { ...item.listing, mine: true as const }, at: nowS(inner) }, TAG.item, signer);
-        yield* self.#putItem(shared, v, cap);
+        const put = yield* Effect.result(self.#putItem(shared, v, cap, { at: station }));
+        if (put._tag === "Failure") {
+          if (put.failure.code === "auth_stale" || put.failure.code === "vault_conflict") return yield* Effect.fail(put.failure);
+          return yield* fail("vault_mine_untaken", t("core-misc.vault.mineUntaken"));
+        }
         item = items(inner, self.ws, v.id)[r.item] ?? shared;
         if (item.deleted || item.listing?.mine !== true) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
       }

@@ -584,8 +584,11 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       }
       // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
       // the station's word alone): one that does not yet is shared first (`approve`'s `mine`), its next version written
-      // with `listing.mine` (the same plaintext; a personal vault of the approver's own, checked above) and taken by the
-      // station, and that version granted.
+      // with `listing.mine` (the same plaintext; a personal vault of the approver's own, checked above) and that version
+      // granted. It is written on the request's own station alone, taken only by that station's receipt: its keeper
+      // refuses a `mine` grant unless its own copy of the item is shared, so another station taking it first, or it
+      // held here alone, is not enough. Not taken there, nothing is signed (`vault_mine_untaken`: approve again once it
+      // is connected); the other stations are brought it as it spreads.
       if !mine || vault_core::mine_listed(item) {
         renew_and_grant(item)
         return
@@ -608,12 +611,16 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
           k(Err(e))
         }
         Ok(next) =>
-        self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        self.vault_put_item_k(ws, next, v, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match p {
             Err(e) => {
               vault_core::zero_bytes(priv_key)
               vault_core::zero_bytes(bytes)
-              k(Err(e))
+              if e.code == "auth_stale" || e.code == "vault_conflict" {
+                k(Err(e))
+              } else {
+                k(Err(vault_err("vault_mine_untaken", i18n::tr(self.lang, "core-misc.vault.mineUntaken", []))))
+              }
             }
             Ok(_) => {
               let shared = match self.vault_items(ws, vid) {
@@ -627,7 +634,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
               renew_and_grant(shared)
             }
           }
-        })
+        }, at=Some(station))
       }
     }
     if vj_num(item, "epoch") >= vj_num(v, "epoch") {

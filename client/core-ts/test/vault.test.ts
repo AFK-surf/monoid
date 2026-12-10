@@ -6576,3 +6576,48 @@ test("an item not shared yet (the station's `mineAsk`): offered on the card; app
   assert.equal(shown().items[0].mine, true, "the editor's switch shows it on");
   r.core.close();
 });
+
+test("an item shared from the card (`mineAsk`) is written on the request's own station before the grant: another station taking it first is not enough; that station not taking it, nothing is signed or sent and the approval says to try again once it is connected", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_there" } }, listing });
+  await r.host.time.pass(1000);
+  assert.deepEqual([r.st.items.get(put.id)?.version, r.st2.items.get(put.id)?.version], [0, 0], "held on both");
+  const keeper = fill(6);
+  const timeout = { kind: "fixed" as const, seconds: 1800 };
+  // An agent on the second station asks (the first by id is where writes go first).
+  const q: Request = { id: "r_2", ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper), at: 1, status: "pending", timeout, mineAsk: true };
+  r.st2.requests.push(q);
+  await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(1000);
+  // The second station takes no item write now (its link to it failing as it is asked); the first would.
+  const AT = "x-test-station";
+  const toSt2 = (req: HttpRequest) => req.headers.some(([k, v]) => k === AT && v === "st2");
+  const grantsSent: string[] = [];
+  const off = { on: true };
+  stationLater(r.host, (req) => {
+    if (toSt2(req) && req.method === "POST" && req.url.includes("/vault/grants")) grantsSent.push(req.url);
+    if (off.on && toSt2(req) && req.method === "PUT" && req.url.includes("/vault/items")) return Promise.resolve(jsonResponse(503, { error: "away", code: "unavailable" }));
+    return undefined;
+  });
+  await fails(r.ask("vault.approve", { request: "r_2", scope: "chat", timeout, mine: true }), "vault_mine_untaken");
+  assert.deepEqual(grantsSent, [], "no grant sent to the station that has not taken the shared item");
+  assert.equal(r.st2.grants.length, 0);
+  assert.equal(r.st2.items.get(put.id)?.listing?.mine, undefined);
+  assert.equal(r.st.items.get(put.id)?.listing?.mine, undefined, "nor written on another station first, nor held here alone");
+  await r.host.time.pass(1000);
+  assert.equal(r.st.items.get(put.id)?.listing?.mine, undefined, "nothing brought on afterwards either");
+
+  // Connected again: approved again, written there first, then granted there; the other station brought it after.
+  off.on = false;
+  await r.ask("vault.approve", { request: "r_2", scope: "chat", timeout, mine: true });
+  const shared = r.st2.items.get(put.id)!;
+  assert.deepEqual([shared.version, shared.listing?.mine], [1, true]);
+  assert.equal(grantsSent.length, 1);
+  assert.deepEqual([r.st2.grants.length, (r.st2.grants[0] as any).mine], [1, true]);
+  await r.host.time.pass(1000);
+  assert.equal(r.st.items.get(put.id)?.listing?.mine, true, "brought to the other station as it spreads");
+  r.core.close();
+});

@@ -3,6 +3,7 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "station.quota.codexBlocked" => Some(LangEntries::{ zh: CatalogEntry::Plain("ChatGPT 账号已被停用"), zh_tw: CatalogEntry::Plain("ChatGPT 帳號已被停用"), en: CatalogEntry::Plain("The ChatGPT account has been suspended"), ja: CatalogEntry::Plain("ChatGPT アカウントが停止されています"), ko: CatalogEntry::Plain("ChatGPT 계정이 정지되었습니다") })
     "station.quota.codexFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法查询 ChatGPT 额度，请稍后重试"), zh_tw: CatalogEntry::Plain("暫時無法查詢 ChatGPT 額度，請稍後重試"), en: CatalogEntry::Plain("Couldn't check the ChatGPT allowance. Try again later."), ja: CatalogEntry::Plain("現在 ChatGPT の利用枠を確認できません。しばらくしてからもう一度お試しください。"), ko: CatalogEntry::Plain("ChatGPT 한도를 확인할 수 없습니다. 잠시 후 다시 시도하세요.") })
     "station.quota.codexLogin" => Some(LangEntries::{ zh: CatalogEntry::Plain("ChatGPT 登录已失效，请重新登录"), zh_tw: CatalogEntry::Plain("ChatGPT 登入已失效，請重新登入"), en: CatalogEntry::Plain("ChatGPT sign-in is no longer valid. Sign in again."), ja: CatalogEntry::Plain("ChatGPT のサインインが無効になりました。再度サインインしてください。"), ko: CatalogEntry::Plain("ChatGPT 로그인이 만료되었습니다. 다시 로그인하세요.") })
     "station.quota.codexStatus" => Some(LangEntries::{ zh: CatalogEntry::Plain("ChatGPT 暂时无法提供额度信息（HTTP {status}）"), zh_tw: CatalogEntry::Plain("ChatGPT 暫時無法提供額度資訊（HTTP {status}）"), en: CatalogEntry::Plain("ChatGPT couldn't provide allowance information (HTTP {status})"), ja: CatalogEntry::Plain("ChatGPT から利用枠の情報を取得できませんでした（HTTP {status}）"), ko: CatalogEntry::Plain("ChatGPT에서 한도 정보를 가져올 수 없습니다 (HTTP {status})") })

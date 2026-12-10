@@ -313,3 +313,63 @@ test "vault mine: an item not shared yet (the station's `mineAsk`) is offered on
   let shown = vm_items(core, 25, vid)
   vt_must(shown.contains("\"mine\":true"), "the editor's switch shows it on: " + shown)
 }
+
+test "vault mine: an item shared from the card (`mineAsk`) is written on the request's own station before the grant: another station taking it first is not enough; that station not taking it, nothing is signed or sent and the approval says to try again once it is connected" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let st_b = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-own-station", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", "")), "id")
+  // (a second station, after the first by id, given the vault's copy: the first is where writes go first)
+  vr5_with_b(core, st_b)
+  core.vault_read_station(LW_WS + "/" + VR5_ST_B, true)
+  let _ = rt.run_ready()
+  let key = vid + "/" + item
+  vt_must(st_b.items.get(key).is_some(), "held on the second station too")
+  let unshared = fn(s : VtStation) -> Bool {
+    match s.items.get(key) {
+      Some(i) => !vj_true(vj_or_null(base_codec::json_get(i, "listing")), "mine")
+      None => true
+    }
+  }
+  // An agent on the second station asks.
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int(1800))])
+  let q = vault_merge(b6b3c_request("r_2", vid, item, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mineAsk", base_codec::json_bool(true))])
+  st_b.requests.push(q)
+  core.station_memory_told(LW_WS + "/" + VR5_ST_B, "vault-request", q)
+  let _ = rt.run_ready()
+  // The second station takes no item write now; the first would.
+  st_b.refuse_items = true
+  let puts_a = st.count("PUT /vault/items")
+  let args = "{" + vt_ws() + ",\"request\":\"r_2\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":1800},\"mine\":true}"
+  let r = vt_call(core, 20, "vault.approve", args)
+  let err = vj_or_null(base_codec::json_get(r, "error"))
+  vt_must(vt_code(r) == "vault_mine_untaken" && vj_text(err, "message") == i18n::tr(core.lang, "core-misc.vault.mineUntaken"), "refused, saying what to do: " + base_codec::json_stringify(r))
+  vt_must(st_b.count("POST /vault/grants") == 0 && st.count("POST /vault/grants") == 0, "no grant sent to the station that has not taken the shared item")
+  vt_must(unshared(st_b), "not shared there")
+  let _ = rt.run_ready()
+  vt_must(st.count("PUT /vault/items") == puts_a && unshared(st), "nor written on another station first, nor held here alone and brought on")
+
+  // Connected again: approved again, written there first, then granted there; the other station brought it after.
+  st_b.refuse_items = false
+  let _ = vt_ok(vt_call(core, 21, "vault.approve", args))
+  vt_must(!unshared(st_b), "written shared on the request's station")
+  vt_must(st_b.count("POST /vault/grants") == 1 && vj_true(vs_body(st_b, "POST /vault/grants"), "mine"), "then granted there")
+  let mut put_at = -1
+  let mut grant_at = -1
+  for i in 0..<st_b.seen.length() {
+    if st_b.seen[i] == "PUT /vault/items" {
+      put_at = i
+    }
+    if st_b.seen[i] == "POST /vault/grants" {
+      grant_at = i
+    }
+  }
+  vt_must(put_at >= 0 && put_at < grant_at, "the item written there, then the grant: " + put_at.to_string() + " " + grant_at.to_string())
+  let _ = rt.run_ready()
+  vt_must(!unshared(st), "brought to the other station as it spreads")
+}
