@@ -1,5 +1,4 @@
 import "base_codec"
-import "effect"
 import "host_sessions"
 import "prop"
 import "sql_db"
@@ -90,7 +89,7 @@ let DST_MAX_CHATS : Int = 3
 // Chats opened by an agent's chat_create beside the people's.
 let DST_MAX_LED : Int = 3
 
-fn dst_generate(rng : effect::Rng, steps : Int) -> Array[Dc] {
+fn dst_generate(rng : prop::Rng, steps : Int) -> Array[Dc] {
   let out : Array[Dc] = [Dc::Open]
   for _ in 0..<steps {
     let c = rng.below(DST_MAX_CHATS + DST_MAX_LED)
@@ -304,7 +303,7 @@ fn suite_dst_chain(w : World) -> Unit {
   match prop::find_commands(
     "dst-chain",
     cfg,
-    fn(rng : effect::Rng) -> Array[Dc] { dst_generate(rng, steps) },
+    fn(rng : prop::Rng) -> Array[Dc] { dst_generate(rng, steps) },
     fn(cmds : Array[Dc]) -> Option[prop::PropFailure] { dst_run(w, cmds) },
     dc_show,
     simplify=Some(dc_simplify),

@@ -439,6 +439,9 @@ if part ts; then
   if touches '^\.github/(actions/setup-mac/upkeep\.sh|test_setup_mac_upkeep\.sh)$'; then
     step "CI: macos-ci disk upkeep removes stale Pion caches and timed-out sft-* dirs" sh .github/test_setup_mac_upkeep.sh
   fi
+  if touches '^\.github/(actions/setup-mac/(disk-floor|upkeep)\.sh|actions/disk-mark/|test_setup_mac_disk_floor\.sh)'; then
+    step "CI: macos-ci jobs stop in setup-mac on a full disk, and say its free space at start and end" sh .github/test_setup_mac_disk_floor.sh
+  fi
   if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
     step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
   fi

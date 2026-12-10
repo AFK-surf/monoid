@@ -80,7 +80,7 @@ fn oc_cmd_simpler(c : OcCmd) -> Array[OcCmd] {
 /// A run's steps drawn as the seeded runs drew them: `msgs` messages sent with the station's fault rates (10% gone, 10%
 /// refused, 15% answers lost a try), retries where `retry_mid`, the process dying and the agent answering where
 /// `restarts`, each step followed by up to 300 ms of the clock, the station 1–400 ms late.
-fn oc_cmds(rng : effect::Rng, msgs : Int, retry_mid : Bool, restarts : Bool) -> Array[OcCmd] {
+fn oc_cmds(rng : prop::Rng, msgs : Int, retry_mid : Bool, restarts : Bool) -> Array[OcCmd] {
   let out : Array[OcCmd] = [OcCmd::Seed(1 + rng.below(1000)), OcCmd::Lag(1 + rng.below(400))]
   let mut sent = 0
   while sent < msgs {
@@ -273,20 +273,20 @@ fn oc_replay(cmds : Array[OcCmd]) -> Option[prop::PropFailure] {
 }
 
 test "outbox chaos: send vs lost answers, 5xx, SSE drops and replays (60 cases)" {
-  prop::check_commands("outbox chaos", prop::config(60, max_shrink_steps=200), fn(rng : effect::Rng) -> Array[OcCmd] { oc_cmds(rng, 24, false, false) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
+  prop::check_commands("outbox chaos", prop::config(60, max_shrink_steps=200), fn(rng : prop::Rng) -> Array[OcCmd] { oc_cmds(rng, 24, false, false) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
 }
 
 test "outbox chaos: send with mid-flight retries (60 cases)" {
-  prop::check_commands("outbox chaos retries", prop::config(60, max_shrink_steps=200), fn(rng : effect::Rng) -> Array[OcCmd] { oc_cmds(rng, 24, true, false) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
+  prop::check_commands("outbox chaos retries", prop::config(60, max_shrink_steps=200), fn(rng : prop::Rng) -> Array[OcCmd] { oc_cmds(rng, 24, true, false) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
 }
 
 test "outbox chaos: send across process restarts and agent replies (60 cases)" {
-  prop::check_commands("outbox chaos restarts", prop::config(60, max_shrink_steps=200), fn(rng : effect::Rng) -> Array[OcCmd] { oc_cmds(rng, 30, true, true) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
+  prop::check_commands("outbox chaos restarts", prop::config(60, max_shrink_steps=200), fn(rng : prop::Rng) -> Array[OcCmd] { oc_cmds(rng, 30, true, true) }, oc_replay, oc_cmd_show, simplify=Some(oc_cmd_simpler))
 }
 
 test "outbox chaos: the faults are really injected (sanity, 30 cases)" {
   for i in 0..<CHAOS_STATS.length() { CHAOS_STATS[i] = 0 }
-  prop::check_commands("outbox chaos sanity", prop::config(30, max_shrink_steps=0), fn(rng : effect::Rng) -> Array[OcCmd] { oc_cmds(rng, 30, true, true) }, oc_replay, oc_cmd_show)
+  prop::check_commands("outbox chaos sanity", prop::config(30, max_shrink_steps=0), fn(rng : prop::Rng) -> Array[OcCmd] { oc_cmds(rng, 30, true, true) }, oc_replay, oc_cmd_show)
   let names = ["posts", "drops", "5xx", "lost answers", "", "stream opens", "retries", "restarts"]
   for i in 0..<CHAOS_STATS.length() {
     if names[i].length() > 0 && CHAOS_STATS[i] == 0 {
@@ -298,7 +298,7 @@ test "outbox chaos: the faults are really injected (sanity, 30 cases)" {
 test "outbox chaos: a whole replay answers the same on every run" {
   // (nothing a replay does draws: the same steps, the same station and the same outcome)
   for seed in 1..=4 {
-    let cmds = oc_cmds(effect::Rng::new(seed), 16, true, true)
+    let cmds = oc_cmds(prop::Rng::new(seed), 16, true, true)
     let a = oc_replay(cmds)
     let b = oc_replay(cmds)
     let said = fn(r : Option[prop::PropFailure]) -> String { match r { Some(f) => f.property_id + ": " + f.detail; None => "held" } }

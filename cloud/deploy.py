@@ -164,6 +164,8 @@ KEEP_BUILDS = 10
 CLOUDS = {
     "monoid": {
         "zones": {"still.fail": "monoid.build", "youdid.wtf": "monoid.zone"},
+        # Wrangler updates this application by name. The Relay namespace still belongs to its original application.
+        "container_names": {"stillfail-relay-relay": "ember-relay-relay"},
         # its name where still.fail's stands alone in the static sites' pages (client/i18n/brand.ts says it for the rest)
         "name": "monoid",
         # who runs it, where still.fail's legal pages say their operator (web/public's data-operator; website/build.mjs
@@ -251,6 +253,10 @@ def for_cloud(config: dict, cloud: str = CLOUD) -> dict:
     config = json.loads(rehost(json.dumps(config), cloud))
     if "routes" in config:
         config["routes"] = [r for r in config["routes"] if not dropped(json.dumps(r), cloud)]
+    container_names = CLOUDS[cloud].get("container_names", {})
+    for container in config.get("containers", []):
+        if container["name"] in container_names:
+            container["name"] = container_names[container["name"]]
     # (the vars that list hosts, comma-separated: PUBLIC_ORIGIN_ALIASES, ADMIN_ORIGIN_ALIASES, of the old ones alone)
     kept = {}
     for key, value in config.get("vars", {}).items():
