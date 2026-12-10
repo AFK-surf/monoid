@@ -334,7 +334,7 @@ test "添加 station: 添加这台 Mac pressed, closed as it showed, the station
     let calls : Array[sfapptest::Made] = []
     let t = sa_open(calls, platform=0, wide=wide)
     t.run_for(ui::move_most_ms)
-    sa_leaving(t, at, fn() { t.click(.Button, label="添加这台 Mac") }, seen=["也可以直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。", "station 是一台运行 still.fail 的机器。为它命名，再到它的终端里执行生成的命令。", "名称"], unseen=[])
+    sa_leaving(t, at, fn() { t.click(.Button, label="添加这台 Mac") }, seen=["直接添加这台 Mac：在这里下载 station 并加入这个 workspace，不用到终端里执行命令。", "station 是一台运行 still.fail 的机器。为它命名，再到它的终端里执行生成的命令。", "名称"], unseen=[])
     if !(t.app_told("local_station_act").length() == 1) { panic("assert_eq failed at station_add_test.mbt:300: " + at) }
     if !(t.app_told("local_station_act")[0].starts_with("install")) { panic("assertion failed at station_add_test.mbt:301: " + at) }
   }
