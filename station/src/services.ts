@@ -46,7 +46,7 @@ import { HelperFiles } from "./helper/files.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { stationLog } from "./ops/log-export.ts";
 import { Own as OwnPaths } from "./ops/own.ts";
-import { previousExited, previousProcess } from "./ops/previous.ts";
+import { ownMark, previousExited, previousProcess } from "./ops/previous.ts";
 import { PeerBus } from "./mesh/bus.ts";
 import type { Outside } from "./mesh/peer.ts";
 import { Net } from "./jobs/load.ts";
@@ -387,12 +387,13 @@ export class Own extends Context.Service<Own, OwnPaths>()("stillfail/Own") {
 /// The station process before this one (ops/previous.ts), and its end: what only one process may have waits on it, and
 /// what its event streams told is taken up from it alone (api/events.ts). Looked for as this process starts, before it
 /// writes its own run/hub.json.
-export class Previous extends Context.Service<Previous, { readonly pid: number | null; readonly gone: Promise<void>; readonly exited: Promise<void> }>()("stillfail/Previous") {
+/// `mark`: this process's own line for run/hub.json (ops/previous.ts `ownMark`), which it writes as it holds them.
+export class Previous extends Context.Service<Previous, { readonly pid: number | null; readonly gone: Promise<void>; readonly exited: Promise<void>; readonly mark: string }>()("stillfail/Previous") {
   static readonly layer = Layer.effect(
     Previous,
     Effect.gen(function* () {
       const previous = previousProcess(join((yield* Paths).data, "run"));
-      return { ...previous, exited: previousExited(previous) };
+      return { pid: previous.pid, gone: previous.gone, exited: previousExited(previous), mark: ownMark() };
     }),
   );
 }

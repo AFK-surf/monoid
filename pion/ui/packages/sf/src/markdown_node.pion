@@ -1560,6 +1560,9 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
   .clips(.Is(true), loc="src/controls/markdown_node.pion@ui")
   .ground(.By(fn() { theme().p.code_ground }), loc="src/controls/markdown_node.pion@ui")
   |> ignore
+  if comma_look_set.untracked() {
+    p.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/markdown_node.pion@ui") |> ignore
+  }
   // (its code in a box of its own: wrapped at its width, or on its lines as written in one that scrolls across, what
   // is over it staying)
   let words = fn(w : view::View, wrap : Bool) {

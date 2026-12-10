@@ -114,9 +114,61 @@ api_put() {
 }
 md5_of() { if command -v md5sum > /dev/null; then md5sum "$1" | cut -d' ' -f1; else md5 -q "$1"; fi; }
 sha256_of() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-# put <name in the bucket> <file> <content type>, tried again twice when Cloudflare's API fails on the way.
+# A name the cloud serves as never changing (cloud/src/release-names.ts isImmutableRelease: named by its version or its
+# content, `public, max-age=31536000, immutable`, kept at Cloudflare's edge), held equal to it by
+# test/release-write-once.test.ts. Such a name is written once: what the cloud's data centers, and any cache between a
+# client and them, kept of it is never asked again, so other bytes put over it are answered with the first for a year
+# against a feed naming the second's (FB-138: a stable run made twice of one version, 2026-12-09).
+immutable_re='^(fonts|natives)/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop/web/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station/archive/(stable|beta)/[0-9]+-[0-9a-f]{64}-|^node/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules/[a-z][a-z0-9]*/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site/film-[a-z]+-[0-9]+\.mp4$|^tui/monoid-tui-[0-9.]+-[0-9a-f]{16}-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz$'
+immutable() { printf '%s\n' "$1" | grep -Eq "$immutable_re"; }
+# published <name in the bucket> <file>: what the bucket holds under the name, by its bytes (never by its size or ETag,
+# which a multipart upload makes no MD5): 0 these very bytes, 1 nothing, 2 other bytes, 3 not known (to try again).
+published() {
+  there_=$(mktemp)
+  code=""
+  if ensure_account_id; then
+    # (the answer's status alone on stdout: each route cf_curl tried before says 000, the last answering one its own)
+    code=$(cf_curl -sS -o "$there_" -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+      "https://api.cloudflare.com/client/v4/accounts/$account_id/r2/buckets/stillfail-releases/objects/$1" 2>/dev/null) || code=""
+    code=${code#"${code%???}"}
+  fi
+  case $code in
+    200) ;;
+    404) rm -f "$there_"; return 1 ;;
+    *)
+      # (wrangler's, as put falls back to it: its refusal of a key it has not told apart from its failure but by its words)
+      if ! said=$( (cd "$root/cloud" && pnpm exec wrangler r2 object get "stillfail-releases/$1" --file "$there_" --remote) 2>&1); then
+        rm -f "$there_"
+        case $said in *"does not exist"* | *NoSuchKey* | *"not found"* | *"Not Found"*) return 1 ;; esac
+        return 3
+      fi ;;
+  esac
+  if cmp -s "$there_" "$2"; then rm -f "$there_"; return 0; fi
+  rm -f "$there_"
+  return 2
+}
+# put <name in the bucket> <file> <content type>, tried again twice when Cloudflare's API fails on the way. A name
+# written once (immutable) is looked at first: the same bytes there are not put again, other bytes there are never put
+# over (the put refused, the run failing), but natives/ (any build of a part's source key is one, and nothing names
+# its bytes: the one there kept, as native.ts's own re-check before it publishes keeps it).
 put() {
   for try in 1 2 3; do
+    if immutable "$1"; then
+      seen=0
+      published "$1" "$2" || seen=$?
+      case $seen in
+        0) echo "$1 there already, these very bytes: not put again"; return 0 ;;
+        2)
+          case $1 in natives/*) echo "$1 there already from another build of its source: that one kept"; return 0 ;; esac
+          echo "release-put.sh: $1 is in the bucket already with other bytes, and a name written once is never put over" \
+            "(cloud/src/release-names.ts isImmutableRelease: served as never changing, kept at the edge and by caches between)." \
+            "To finish a release that failed, re-run only its failed jobs in the run that published it; else release another commit." >&2
+          return 2 ;;
+        3) echo "could not tell what the bucket holds as $1 (try $try)" >&2
+          [ $try = 3 ] || sleep 15
+          continue ;;
+      esac
+    fi
     how=api
     { api_put "$@" || { how=wrangler; (cd "$root/cloud" && pnpm exec wrangler r2 object put "stillfail-releases/$1" --file "$2" --content-type "$3" --remote >/dev/null); }; } && {
       echo "uploaded $1 ($(du -h "$2" | cut -f1), $how)"; return 0; }

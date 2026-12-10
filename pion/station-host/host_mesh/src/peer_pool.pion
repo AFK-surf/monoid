@@ -258,7 +258,7 @@ fn Plane::pool_dial_connect(self : Plane, q : Exchange, relays : Array[String], 
     let _ = self.net.pool.dialing.remove(key)
     for w in dial.waiters {
       w.connection = -1L
-      self.end_unreached(w, err, now)
+      self.end_unreached(w, err, now, dial_failed=true)
     }
     dial.waiters.clear()
     return
@@ -356,7 +356,7 @@ fn Plane::pool_dial_completed(self : Plane, d : host_shim::ShellDone, handle : I
   }
   if d.error != "" || handle < 0L {
     let why = "the other station could not be reached: " + (if d.error != "" { d.error } else { "connect failed" })
-    for w in live { self.end_unreached(w, why, now, stopped=false) }
+    for w in live { self.end_unreached(w, why, now, stopped=false, dial_failed=true) }
     return true
   }
   let pc = self.pool_register_conn(dial, handle, now)

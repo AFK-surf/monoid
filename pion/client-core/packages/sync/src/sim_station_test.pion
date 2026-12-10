@@ -3246,8 +3246,8 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
         }
         return
       }
-      if method_name == "GET" && path.starts_with("/threads/") && path.ends_with("/entries") {
-        let mid = path.slice(9, path.length() - 8)
+      if method_name == "GET" && path.starts_with("/threads/") && path.contains("/entries") {
+        let mid = path.slice(9, path.index_of("/entries"))
         let th = match base_codec::parse_int64_str(mid) {
           Some(v) => v.to_int()
           None => 0
@@ -4929,11 +4929,15 @@ test "E2E 15: ClientCore wires missed -> fetch_snapshot_k, chat-mark -> viewer_m
   rt.advance(50)
   let mut saw_thread_fetch = false
   for i in reqs_before..<station.requests_seen.length() {
-    if station.requests_seen[i] == "GET /threads/7/entries" {
+    if station.requests_seen[i].starts_with("GET /threads/7/entries?") {
       saw_thread_fetch = true
     }
   }
-  sim_station_must(saw_thread_fetch, "dirty thread MUST trigger ClientCore fetch_thread_k (GET /threads/7/entries)")
+  sim_station_must(saw_thread_fetch, "dirty thread MUST trigger ClientCore fetch_thread_k (GET /threads/7/entries?…)")
+  // (a page after what is held, never the thread's log whole)
+  for i in reqs_before..<station.requests_seen.length() {
+    sim_station_must(station.requests_seen[i] != "GET /threads/7/entries", "never the thread whole: " + station.requests_seen[i])
+  }
   core.stop()
 }
 

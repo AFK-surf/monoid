@@ -57,7 +57,7 @@ import { JobsStore } from "./jobs.ts";
 import { KEPT_ALL, KeptValues } from "./kept.ts";
 import { KeptCacheStore } from "./kept-cache.ts";
 import { LogsStore } from "./logs.ts";
-import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, ensureChatColumns, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
+import { type ChatColumnsMade, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumberIndex, ensureLogNumbersOnOpen, giveBackRoomStep, migrate, readSchemaSnapshot, versionOf } from "./schema.ts";
 import { SessionsThreadsStore, counted, placeTurn, sameTurns } from "./sessions-threads.ts";
 import { SlackSaidStore, type SlackSaidRange } from "./slack-said.ts";
 export type { SlackSaidRange };
@@ -150,10 +150,26 @@ export class AccountDb {
   chatColumnsMade: ChatColumnsMade | null = null;
   /// Large-table indexes deferred on open because their tables already held rows (`Data.#ensureLogNumbers`).
   #pendingLogNumbers: string[] = [];
+  /// What ensureChatColumns left to after the first views (its `later`), made before `#pendingLogNumbers`: the lists
+  /// read `chat` first.
+  #pendingChat: string[] = [];
+  /// The chat indexes of `#pendingChat` not made yet: reads naming them run without (schema.ts `asBuilt`).
+  readonly #unbuilt = new Set<string>();
+  /// What each step of this database's open took, ms (`Data` `OpenTiming`): zero where not timed (no `now`).
+  readonly openSteps: Record<string, number> = {};
   /// Whether a resumable background `slack_said` `bot`/`group`/`comma` backfill is pending (`meta`).
   #pendingSlackBotBackfill = false;
 
-  constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive) {
+  constructor(sub: string, name: string, sql: Sql, runner: Runner, derive: Derive, now?: () => number) {
+    const timed = <T>(step: string, f: () => T): T => {
+      if (now === undefined) return f();
+      const began = now();
+      try {
+        return f();
+      } finally {
+        this.openSteps[step] = (this.openSteps[step] ?? 0) + now() - began;
+      }
+    };
     this.sub = sub;
     this.name = name;
     this.sql = sql;
@@ -170,7 +186,7 @@ export class AccountDb {
       },
       record: (source, owner) => (source === "chat" ? this.chat(owner[0], owner[1]) : source === "station" ? this.stationDoc(owner[0], "overview") : this.overviewProfiled(owner[0])),
     });
-    this.readOnly = !migrate(sql);
+    this.readOnly = !timed("migrate", () => migrate(sql));
 
     const env: DbEnv = {
       sql,
@@ -178,6 +194,7 @@ export class AccountDb {
       kept: this.kept,
       cache: this.#cache,
       derive,
+      unbuilt: this.#unbuilt,
       full: () => this.#full,
       failed: () => this.#failed !== null,
       write: (fn) => this.#write(fn),
@@ -209,48 +226,55 @@ export class AccountDb {
       forgetEntries: (station, thread) => this.#logs.forgetEntries(station, thread),
     });
 
-    const snapshot = readSchemaSnapshot(sql);
+    const snapshot = timed("readSchemaSnapshot", () => readSchemaSnapshot(sql));
     if (!this.readOnly) {
       try {
         this.sql.exec("PRAGMA journal_size_limit = 8388608");
       } catch {
         // Ignore on custom/mock Sql adapters that do not implement journal_size_limit.
       }
-      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?)", [SLACK_SAID_BOT_BACKFILL_KEY]);
+      const metaRows = this.sql.all("SELECT key, value FROM meta WHERE key IN ('account', ?, ?)", [SLACK_SAID_BOT_BACKFILL_KEY, CHAT_REMAKE]);
       let hadAccount = false;
       let botBackfillDone = false;
+      let chatRemake = false;
       for (const r of metaRows) {
         if (r[0] === "account") hadAccount = true;
         else if (r[0] === SLACK_SAID_BOT_BACKFILL_KEY && r[1] === SLACK_SAID_BOT_BACKFILL_DONE) botBackfillDone = true;
+        else if (r[0] === CHAT_REMAKE) chatRemake = true;
       }
       if (!hadAccount) this.sql.run("INSERT INTO meta (key, value) VALUES ('account', ?)", [sub]);
-      ensureLetters(sql, snapshot);
+      timed("ensureLetters", () => ensureLetters(sql, snapshot));
       try {
-        this.#pendingLogNumbers = ensureLogNumbersOnOpen(sql, snapshot);
+        this.#pendingLogNumbers = timed("ensureLogNumbersOnOpen", () => ensureLogNumbersOnOpen(sql, snapshot));
       } catch {
         // No room to make them: the logs' numbers are read by their primary keys this time.
       }
-      this.#chats.openMoved(snapshot);
-      this.#chats.openSharedSidecar(snapshot);
-      this.#pendingLogNumbers.push(...this.#logs.openSaid(false, snapshot));
-      this.#docs.openParts(false, snapshot);
-      this.#sessions.openDetail(false, snapshot);
+      timed("openMoved", () => this.#chats.openMoved(snapshot));
+      timed("openSharedSidecar", () => this.#chats.openSharedSidecar(snapshot));
+      this.#pendingLogNumbers.push(...timed("openSaid", () => this.#logs.openSaid(false, snapshot)));
+      timed("openParts", () => this.#docs.openParts(false, snapshot));
+      timed("openDetail", () => this.#sessions.openDetail(false, snapshot));
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
-      this.kept.open(KEPT_ALL, snapshot);
+      timed("kept.open", () => this.kept.open(KEPT_ALL, snapshot));
       try {
-        this.chatColumnsMade = ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot);
+        const later: string[] = [];
+        this.chatColumnsMade = timed("ensureChatColumns", () => ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot, later));
+        this.#pendingChat = later;
+        for (const name of later) if (name !== CHAT_REMAKE) this.#unbuilt.add(name);
       } catch (e) {
         // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
         if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
         // No room to derive them: the rows another core wrote are read by the columns they have, this time.
         console.error("still.fail core: a chat's columns could not be derived:", e instanceof Error ? e.message : String(e));
       }
-      const slackOpened = this.#slack.open(snapshot, botBackfillDone);
+      // (`chat_agent` and `chat_tag` marked to be made again at an open before, not yet made: made after the first views)
+      if (chatRemake && !this.#pendingChat.includes(CHAT_REMAKE)) this.#pendingChat.push(CHAT_REMAKE);
+      const slackOpened = timed("slack.open", () => this.#slack.open(snapshot, botBackfillDone));
       if (slackOpened.deferAtIndex) this.#pendingLogNumbers.push("slack_said_at");
       this.#pendingSlackBotBackfill = slackOpened.backfillBot;
-      this.#logs.openEvicted(snapshot);
-      this.#keptCache.openLogBytes(snapshot);
-      this.#keptCache.openMediaTables(snapshot);
+      timed("openEvicted", () => this.#logs.openEvicted(snapshot));
+      timed("openLogBytes", () => this.#keptCache.openLogBytes(snapshot));
+      timed("openMediaTables", () => this.#keptCache.openMediaTables(snapshot));
     } else {
       this.#logs.openSaid(true, snapshot);
       this.#docs.openParts(true, snapshot);
@@ -623,15 +647,29 @@ export class AccountDb {
 
   /// Whether any deferred large-table indexes or `slack_said` backfills remain after cold open.
   hasPendingLogNumbers(): boolean {
-    return !this.readOnly && !this.#closed && (this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill);
+    return !this.readOnly && !this.#closed && (this.#pendingChat.length > 0 || this.#pendingLogNumbers.length > 0 || this.#pendingSlackBotBackfill);
   }
 
   /// Runs one deferred large-table index build or one session of `slack_said` backfill outside any active write
   /// transaction (`Data.#ensureLogNumbers`).
   ensureLogNumberStep(): "done" | "more" | "busy" {
     if (this.readOnly || this.#closed) return "done";
-    if (this.#pendingLogNumbers.length === 0 && !this.#pendingSlackBotBackfill) return "done";
+    if (this.#pendingChat.length === 0 && this.#pendingLogNumbers.length === 0 && !this.#pendingSlackBotBackfill) return "done";
     if (this.#inTx) return "busy";
+    if (this.#pendingChat.length > 0) {
+      const next = this.#pendingChat.shift()!;
+      try {
+        if (ensureChatLater(this.sql, next)) {
+          // (every read of `chat_agent` or `chat_tag` read again: the tag windows, counts and summaries, an agent's chat)
+          const changes: Changes = { topics: new Map([["*", { topic: "*" }]]), chats: new Map(), readChats: new Map(), logs: new Map(), firstChats: new Set(), freed: [], came: [] };
+          this.onCommit(changes);
+        }
+        this.#unbuilt.delete(next);
+      } catch {
+        // No room to make it: reads stay on their fallback path, and a remake's `meta` mark is left for the next open.
+      }
+      return "more";
+    }
     if (this.#pendingLogNumbers.length > 0) {
       const next = this.#pendingLogNumbers.shift()!;
       try {

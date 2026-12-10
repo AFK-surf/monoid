@@ -7,6 +7,15 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 - `pc_*` (this core's alone) keeps no language, station name or clock. Either core's overview write marks its station (`pc_dirty`), `stale`/`notReady` till rebuilt in a later turn's one transaction, pages told after commit; a page reads by key or index alone (`pion/client-core/test/pc-scale-gate.test.mjs`).
 - The accounts' list (`profiles`, whole or a window) is read of what is kept wherever it is `fresh` (`pw_*`), never of every station's overview; what only the list whole says (the logins stations offer, those not read) is kept apart as it is settled. A link coming up or down as its kept head says marks nothing (`pc_link_differs`), so a run's start makes nothing again. `pion/client-core/scripts/check-structure.mjs` (rule 6) holds the app to ask every read the gate holds and the list's topic to read what is kept first.
 
+## The core's thread
+
+- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): the logs counted `COUNT_ROWS_STEP` rows of one station a step (`count_logs_step` from `cache_usage_turn`; its cursor `pc_log_count` and triggers stand only while a station is counted in parts, so `log_bytes*` stay as the TypeScript core makes them), the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
+
+## What is read of a station
+
+- A thread's entries are read after what is held, a page at a time and a few pages at most (`fetch_thread_k`, `thread_entries_path`), never a bare `/threads/:id/entries`, which answers the log whole; `client.focus` only raises a thread, as `attention.ts` does.
+- A station's vault (`vault_read_station_k`) and each vault's uses (`vault_read_uses`) are read one at a time a station, as the TypeScript core's scheduler keys them: one asked while one runs is read once after it.
+
 ## What is shown at once
 
 - A station write that sets what its overview, or its agents' memory as last read, shows goes through one engine (`cc_puts.pion`), each declared a few lines in `cc_put_specs.pion` off its own params: shown at once from memory under its authorization, one write of a thing on its way at a time, let go of only by the station's word (its overview, or a read begun after the answer), never by counting events; one unanswered is never resent, one refused is said failed on `doing`. Never a secret, a removal or what only the station can say: those go as any operation.

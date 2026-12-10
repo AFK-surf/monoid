@@ -31,7 +31,6 @@ pub fn SyncScheduler::prefetch_idle_k(
         tk(effect::Exit::Failed(effect::EffectError::Custom("preempted")))
         return
       }
-      let path = "/threads/" + thread.to_string() + "/entries"
       let start_link_uid_box : Array[Int] = [0]
       let start_admitted_box : Array[Int64] = [0L]
       let start_acct_box : Array[Int64] = [0L]
@@ -44,6 +43,8 @@ pub fn SyncScheduler::prefetch_idle_k(
         start_link_uid_box[0] = suid
         start_admitted_box[0] = sadm
         start_acct_box[0] = self.current_account_epoch()
+        // (a page after what is held, never the thread whole: `thread_entries_path`)
+        let path = self.thread_entries_path(thread)
         let req_fn = self.transport.request_k
         effect::race_first_k(
           fn(rk : (effect::Exit[Option[HttpReply]]) -> Unit) -> Unit {

@@ -16,6 +16,9 @@ export type Found = { onPath: string; real: string };
 /// A program and its arguments, as runtimes are installed and updated.
 export type How = { program: string; args: string[] };
 
+/// Which process a pid is (platform `processIdentity`): its boot, its start in clock ticks since boot and on the
+/// machine's clock, its thread group (the pid itself for a process, not a thread) and whether it is a zombie.
+export type ProcessIdentity = { bootId: string; startTicks: number; startedAt: number | null; tgid: number; zombie: boolean };
 /// A process as the memory watch sees it (jobs/memory.ts).
 export type ProcessInfo = { pid: number; ppid: number; pgid: number; bytes: number; command: string };
 
@@ -145,6 +148,12 @@ export type Platform = {
   groupAlive(pgid: number): boolean;
   /// When `pid` started (ms), none when it is not running or cannot be read.
   startTimeOf(pid: number): Promise<number | null>;
+  /// Which process `pid` is where the system says it with no clock read (Linux: text.ts `procIdentityOf`), none elsewhere
+  /// (macOS, Windows: `startTimeOf` alone says it) or when it cannot be read. Read synchronously: only before the station
+  /// serves (ops/previous.ts, ops/held.ts).
+  processIdentity(pid: number): ProcessIdentity | null;
+  /// The same, read off the station's thread: what is asked again while it waits for a process.
+  processIdentitySoon(pid: number): Promise<ProcessIdentity | null>;
   /// Whether a group lives on without its leader (a Unix group while any member does; a Windows job dies with it).
   groupOutlivesLeader: boolean;
   /// Memory of each group (kB).

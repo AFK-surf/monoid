@@ -475,3 +475,19 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
     panic("close() must clear row_caches")
   }
 }
+
+test "a read naming an index left to make later by INDEXED BY runs without it, one of a longer name kept" {
+  let stand = Stand::new()
+  stand.rows = fn(_ : String, _ : Array[base_codec::Json]) -> Array[base_codec::Json] { [] }
+  let db = unwrap_sql(Sql::open(stand.shell, "later"))
+  let q = "SELECT 1 FROM t AS a INDEXED BY t_ab WHERE a.k = 1 UNION SELECT 1 FROM t AS b INDEXED BY t_ab_c WHERE b.k = 2"
+  if db.as_built(q) != q {
+    panic("nothing left to make: as written")
+  }
+  db.indexes_later.set("t_ab", true)
+  let _ = unwrap_sql(db.all(q))
+  let want = "SELECT 1 FROM t AS a  WHERE a.k = 1 UNION SELECT 1 FROM t AS b INDEXED BY t_ab_c WHERE b.k = 2"
+  if !sql_strs_eq(stand.statements(), [want]) {
+    panic("t_ab left out, t_ab_c kept: " + stand.statements().join(" | "))
+  }
+}

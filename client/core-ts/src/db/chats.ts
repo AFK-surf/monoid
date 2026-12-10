@@ -24,7 +24,7 @@ import {
 } from "./collection.ts";
 import type { SharedSidecar } from "../chat-row.ts";
 import { KEPT } from "./kept.ts";
-import { type SchemaSnapshot, ensureMoved, ensureSharedSidecar, ensureSyncTag } from "./schema.ts";
+import { type SchemaSnapshot, asBuilt, ensureMoved, ensureSharedSidecar, ensureSyncTag } from "./schema.ts";
 import type { SyncTagRecord } from "./docs.ts";
 
 export type SharedSyncTags = { shared?: SyncTagRecord | null; marks?: SyncTagRecord | null };
@@ -680,7 +680,7 @@ export class ChatsStore {
 
   /// What a declared read of counts or columns answers (chat-reads.ts), as SQLite gives it.
   chatCounted<P>(read: ChatRead<P>, p: P, params?: readonly SqlValue[]): SqlRow[] {
-    return this.#env.sql.all(read.sql, params ?? read.params(p));
+    return this.#env.sql.all(asBuilt(read.sql, this.#env.unbuilt), params ?? read.params(p));
   }
 
   /// Chat records by their keys (station, id), `archived` or not, in that order (undefined: none): each kept by its key
@@ -1248,7 +1248,7 @@ export class ChatsStore {
           if (diff.threads.size > 0) {
             const threadList = JSON.stringify([...diff.threads]);
             for (const r of this.#env.sql.all(
-              "SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value UNION SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c INDEXED BY chat_origin_thread WHERE c.station = ? AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread = k.value",
+              asBuilt("SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c WHERE c.station = ? AND c.archived = 0 AND c.thread = k.value UNION SELECT c.id FROM json_each(?) AS k CROSS JOIN chat AS c INDEXED BY chat_origin_thread WHERE c.station = ? AND c.archived = 0 AND c.thread IS NULL AND c.origin_thread = k.value", this.#env.unbuilt),
               [threadList, station, threadList, station],
             )) {
               const id = String(r[0]);
