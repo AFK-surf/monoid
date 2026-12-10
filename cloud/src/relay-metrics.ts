@@ -64,6 +64,35 @@ export type ClosedCounts = Record<`${(typeof LIVES)[number]}_${"fwd" | "idle"}`,
 export const SIZES = ["le128", "le512", "le1200", "gt1200"] as const;
 export type SizeCounts = Record<`${"frames" | "bytes"}_${(typeof SIZES)[number]}`, number>;
 
+const RELAY_COUNTER_NAMES = new Set([
+  "bytes_sent", "bytes_recv",
+  "send_packets_sent", "send_packets_recv", "send_packets_dropped",
+  "other_packets_sent", "other_packets_recv",
+  "got_ping", "sent_pong",
+  "accepts", "disconnects",
+]);
+
+export function hasMetricSample(text: string): boolean {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^[a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}\r\n]*\})?[ \t]+(\S+)(?:[ \t]+\S+)?$/.exec(line);
+    if (m && Number.isFinite(Number(m[1]))) return true;
+  }
+  return false;
+}
+
+/** Whether `text` has at least one `relayserver_*_total` counter parsed by `relayLoad`/`relayCounters` (including 0). */
+export function hasRelayCounterSample(text: string): boolean {
+  for (const raw of text.split("\n")) {
+    const m = /^relayserver_([a-z_]+)_total (\S+)$/.exec(raw.trim());
+    if (!m || !RELAY_COUNTER_NAMES.has(m[1]!)) continue;
+    const v = Number(m[2]);
+    if (Number.isFinite(v) && v >= 0) return true;
+  }
+  return false;
+}
+
 export function relayLoad(text: string): Load {
   const value = (name: string) => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1] ?? NaN);
   const counter = (name: string) => value(`relayserver_${name}_total`) || 0;
