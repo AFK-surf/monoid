@@ -475,7 +475,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
     }, loc="src/sfpages/new_profile.pion@stillfail")
     // (the Google AI Ultra plan's sign-in: the terms its page's hint names, Google's Unpaid Services)
     f.show(fn() { settings::text(settings::field(d(), "signIn"), "plan") == "google-ai-ultra" }, fn(u) {
-      sf::link_node(u, fn() { sf::t("common.legal.terms") }, fn() { (core.open_link)("https://ai.google.dev/gemini-api/terms#unpaid-services") }, icon="external", loc="src/sfpages/new_profile.pion@stillfail") |> ignore
+      sf::link_node(u, fn() { sf::t("common.legal.googleUnpaidTerms") }, fn() { (core.open_link)("https://ai.google.dev/gemini-api/terms#unpaid-services") }, icon="external", loc="src/sfpages/new_profile.pion@stillfail") |> ignore
     }, loc="src/sfpages/new_profile.pion@stillfail")
   }, loc="src/sfpages/new_profile.pion@stillfail")
   |> ignore
