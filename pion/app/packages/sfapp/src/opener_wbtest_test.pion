@@ -846,14 +846,14 @@ test "small: tall sheet folds done and archived under those at work, done-only l
             _ => { panic("abort: fail at opener_wbtest.mbt:723: expected last done subchat s-c4 open") }
           }
 
-          // 2) done-only sheet: none at work, so its 3 done ones lead, whole, with no 已完成 head and no more to show; 暂无进行中
+          // 2) done-only sheet: none at work, so its 3 done ones lead, whole, with no 已完成 head and no more to show; 3 已完成 said
           // said; 已归档 folded under them
           let calls2 : Array[Made] = []
           let t2 = decide_core(calls2, "chat-subchats-done-only")
           t2.run_for(ui::move_most_ms)
           if !(t2.audit() == []) { panic("assert_eq failed at opener_wbtest.mbt:731") }
           if !(t2.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:732: expected true") }
-          if !(t2.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:733: expected true") }
+          if !(t2.find("3 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:733: expected true") }
           if !(t2.find("展开其余") is Option::None) { panic("assertion failed at opener_wbtest.mbt:734: expected true") }
           for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
             if !(t2.query(.Button, label=title) is Some(_)) { panic("assertion failed at opener_wbtest.mbt:736: " + title) }
@@ -925,7 +925,7 @@ test "wide and small: sub-chats that stopped without a state fold into 已完成
 }
 
 ///|
-test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 head, 暂无进行中), 已归档 folded under them" {
+test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 head, 3 已完成), 已归档 folded under them" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat-subchats-done-only")
   t.draw()
@@ -934,7 +934,7 @@ test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 
   if !(t.all(.Dialog).length() > 0) { panic("assertion failed at opener_wbtest.mbt:798: expected subchats popover dialog") }
   if !(collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") }) == []) { panic("assert_eq failed at opener_wbtest.mbt:799") }
   if !(t.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:800: expected true") }
-  if !(t.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:801: expected true") }
+  if !(t.find("3 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:801: expected true") }
   if !(t.find("展开其余") is Option::None) { panic("assertion failed at opener_wbtest.mbt:802: expected true") }
   for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
     if !(t.query(.Button, label=title) is Some(_)) { panic("assertion failed at opener_wbtest.mbt:804: " + title) }
@@ -964,7 +964,7 @@ test "wide and small: 14 done and none at work lead with the latest 3, 展开其
     }
     if !(t.query(.Button, label="收尾回归与变更日志核对") is Option::None) { panic("assertion failed at opener_wbtest.mbt:829: \{at}: the 14th folded") }
     if !(t.query(.Button, label="已完成") is Option::None) { panic("assertion failed at opener_wbtest.mbt:830: " + at) }
-    if !(t.find("暂无进行中") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:831: " + at) }
+    if !(t.find("14 已完成") is Some(_)) { panic("assertion failed at opener_wbtest.mbt:831: " + at) }
     match t.query(.Button, label="展开其余 11 个") {
       Some(more) => {
 
