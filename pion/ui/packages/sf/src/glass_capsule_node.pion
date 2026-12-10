@@ -13,11 +13,12 @@ pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? 
   let min_height = match min_height { Some(v) => v, None => Option::None }
   // (Comma's look: a control's corner, never a capsule's)
   let radius = match radius { Some(v) => v, None => Option::None }
-  let comma_made = comma_look_set.untracked()
-  let radius = if comma_made {
+  let made_look = theme_look_set.untracked()
+  let framed = made_look != .Monoid
+  let radius = if framed {
     match radius {
       Some(r) if r < 50.0 => Some(look_corner(r))
-      _ => Some(comma_control_corner)
+      _ => Some(if made_look == .Dolphin { dolphin_control_corner } else { comma_control_corner })
     }
   } else {
     radius
@@ -34,5 +35,5 @@ pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? 
   }, tint=match tint {
     Some(f) => fn() { Some(f()) }
     Option::None => fn() { Option::None }
-  }, shadow=glass_control_shadow, solid_edge=fn() { (if comma_made && comma_look() { 1.0 } else { control_edge_w }, if dark { media_dark_edge } else { theme().p.line }) }, trigger=trigger)
+  }, shadow=glass_control_shadow, solid_edge=fn() { (if framed && theme_look() != .Monoid { 1.0 } else { control_edge_w }, if dark { media_dark_edge } else { theme().p.line }) }, trigger=trigger)
 }

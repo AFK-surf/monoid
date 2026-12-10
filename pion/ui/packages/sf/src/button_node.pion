@@ -123,7 +123,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // (its ground, edge and words' ink as the tone has them, the hand's step as far as it has gone; pressed, that step
     // whole and one more: a solid one a shade darker, a quiet one the hover's ink once more over it)
     // (made in Comma's look or not: its edge and shadow are bound only then, so its grounds are Comma's only then too)
-    let comma_made = comma_look_set.untracked()
+    let made_look = theme_look_set.untracked()
+    let framed = made_look != .Monoid
     let quiet_ground = fn(t : Theme) {
       if !on_overlay {
         t.p.chip
@@ -149,12 +150,12 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
           }
         }
       }
-      if comma_made && comma_look() {
-        // (Comma's button surfaces: the primary its brand's with a darker edge, the plain ones the surface's own with
-        // a hairline, lit a step towards the page's grey)
-        let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, p.canvas)
+      if framed && theme_look() != .Monoid {
+        let is_dolphin = theme_look() == .Dolphin
+        // (Comma & Dolphin button surfaces: crisp outline + hover tint; Dolphin stays monochrome and flat)
+        let lit_ground = mix(if t.dark { p.raised } else { p.paper }, h, if is_dolphin { p.card } else { p.canvas })
         return match tone {
-          Tone::Primary => (mix(p.primary_hover, h, p.primary), mix(0x092FC0FFL, h, 0x1040F2FFL), p.on_primary)
+          Tone::Primary => (mix(p.primary_hover, h, p.primary), if is_dolphin { 0L } else { mix(0x092FC0FFL, h, 0x1040F2FFL) }, p.on_primary)
           .DangerSolid => {
             let g = mix(0xB42318FFL, h, 0xD92D20FFL)
             (g, g, 0xFFFFFFFFL)
@@ -206,16 +207,19 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
-    .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { height / 2.0 }), loc="src/controls/button_node.pion@ui")
+    .radius(.Is(match made_look {
+      .Comma => comma_control_corner
+      .Dolphin => dolphin_control_corner
+      .Monoid => height / 2.0
+    }), loc="src/controls/button_node.pion@ui")
     .alpha(.By(fn() { seen.shown(v) }), loc="src/controls/button_node.pion@ui")
     |> ignore
-    if !on_night && !glass_pill && comma_made {
-      // (Comma's look, as the button is made: a raised button's hairline and its xs shadow; none on a ghost. Nothing
-      // is bound in still.fail's own look)
-      v
-      .edge(.By(fn() { if comma_look() && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      .shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui")
-      |> ignore
+    if !on_night && !glass_pill && framed {
+      // (Comma & Dolphin: crisp 1px hairline; only Comma adds xs shadow, Dolphin stays flat)
+      v.edge(.By(fn() { if theme_look() != .Monoid && looks().1 != 0L { (1.0, looks().1) } else { (0.0, 0L) } }), loc="src/controls/button_node.pion@ui") |> ignore
+      if made_look == .Comma {
+        v.shadow(.By(fn() { if comma_look() && looks().1 != 0L && live() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/button_node.pion@ui") |> ignore
+      }
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore

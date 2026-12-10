@@ -375,13 +375,13 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         bg.over(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
         sf::drawer_surface_decorate(bg, solid=fn() { sf::theme().p.bg }, clips=false) |> ignore
       }, loc="src/sfdesk/panel_node.pion@stillfail")
-      if sf::comma_look_now() {
+      if sf::theme_look_now() != .Monoid {
         p.box(fn(rule) {
           rule
           .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail")
           .width(.Is(Some(1.0)), loc="src/sfdesk/panel_node.pion@stillfail")
           .points(.Is(false))
-          .ground(.By(fn() { if sf::comma_look() { sf::theme().p.line } else { 0L } }), loc="src/sfdesk/panel_node.pion@stillfail")
+          .ground(.By(fn() { if sf::theme_look() != .Monoid { sf::theme().p.line } else { 0L } }), loc="src/sfdesk/panel_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/panel_node.pion@stillfail")
         |> ignore

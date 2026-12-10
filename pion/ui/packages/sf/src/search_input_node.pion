@@ -86,11 +86,12 @@ fn search_input_body(parent : view::View, field : ui::Field, placeholder_by : ()
           let end_room = if held() { room_of(dmax(0.0, pad - (l.band_h - l.band_icon) / 2.0)) } else { room_of(pad) }
           search_input_ground().then(ui::style(h=ui::Len::Fixed(l.band_h), pl=room_of(pad), pr=end_room))
         }, loc="src/controls/search_input_node.pion@ui")
-        if comma_look_set.untracked() {
-          g
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui")
-          |> ignore
+        let made_look = theme_look_set.untracked()
+        if made_look != .Monoid {
+          g.edge(.By(fn() { if theme_look() != .Monoid { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui") |> ignore
+          if made_look == .Comma {
+            g.shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/search_input_node.pion@ui") |> ignore
+          }
         }
         g.show(held, fn(k) {
           // (its sizes the native input's, the same all the run (@sf.native_input): read once, as icon_button_node takes

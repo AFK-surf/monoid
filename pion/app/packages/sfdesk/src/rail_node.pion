@@ -71,6 +71,9 @@ fn rail_at_tape(under : Int64) -> RailAt {
 /// open, the window's, its places where the bar's are (12 in: through the bar, the same corner), as round as the bar's
 /// would have them where the window has none to follow.
 fn rail_round_of(bar : Bool) -> ui::Radius {
+  if sf::dolphin_look() {
+    return .Exact(sf::dolphin_control_corner)
+  }
   let in_bar : paint::CornerOf = .Follow(sf::closed_bar_of(rail_closed_ground_in), rail_closed_ground_in, sf::small_corner)
   if bar {
     sf::rail_ground_radius(sf::closed_bar_of(rail_closed_ground_in), rail_closed_ground_in)
@@ -178,6 +181,19 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       }
     })
     |> ignore
+    if sf::dolphin_look_now() {
+      // Dolphin (Orca) shell: stepped neutral rail ground and crisp 1px seam separating rail from sidebar.
+      r.ground(.By(fn() { if sf::dolphin_look() && !at().bar { sf::theme().p.list } else { 0L } }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+      r.box(fn(seam) {
+        seam
+        .over(.Is(true), edges=(Option::None, Some(0.0), Some(0.0), Some(0.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+        .width(.Is(Some(1.0)), loc="src/sfdesk/rail_node.pion@stillfail")
+        .points(.Is(false))
+        .ground(.By(fn() { if sf::dolphin_look() && !at().bar { sf::theme().p.line } else { 0L } }), loc="src/sfdesk/rail_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfdesk/rail_node.pion@stillfail")
+      |> ignore
+    }
     // its top row the window's title bar (the macOS app's buttons in it) across all of it, its padding too; not in the
     // closed bar (what is pressed there its places')
     r.box(fn(o) {

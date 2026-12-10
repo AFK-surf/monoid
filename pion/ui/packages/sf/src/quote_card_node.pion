@@ -36,7 +36,7 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   if embedded {
     return parent.box(made_for=loc, fn(card) {
       style_node(card, fn() { quote_box_embedded() }, loc="src/controls/quote_card_node.pion@ui")
-      card.ground(.By(fn() { if comma_look() { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
+      card.ground(.By(fn() { if theme_look() != .Monoid { theme().p.card } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
       // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
       quote_source_node(card, tips, author, words, pin, jumps, jump, fn() { quote_source_embedded() }, loc="src/controls/quote_card_node.pion@ui")
