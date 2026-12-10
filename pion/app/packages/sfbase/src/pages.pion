@@ -254,6 +254,8 @@ pub fn column_sets_off(chat : String, over? : Double, resize? : Bool) -> Unit {
 /// `f` done as any chat's column sets off on the page's way (column_sets_off), till node `n` goes: what a row's room over
 /// it, worked out of the width the column is laid out at, says then (its height's change made on its list's way).
 pub fn column_set_off_each(n : view::View, f : () -> Unit) -> Unit {
+  // (a side chat's (in_side_pane): its column never the page's that sets off)
+  guard !in_side_pane(n) else { return }
   let k = columns_set_off_next.v
   columns_set_off_next.v = k + 1
   columns_set_off_each.set(k, f)
@@ -273,8 +275,11 @@ pub fn column_set_off_count() -> Int {
 }
 
 ///|
-/// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes.
+/// What chat `chat`'s list in node `n` does as its column sets off on the page's way (column_sets_off), till `n` goes;
+/// never a side chat's list (in_side_pane), which would take the main pane's place for the same chat and, let go of,
+/// leave it none.
 pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit {
+  guard !in_side_pane(n) else { return }
   columns_set_off.set(chat, f)
   n.owns(fn() { if collections::ordered_map_get_mapkey(columns_set_off, chat) is Some(g) && physical_equal(g, f) { columns_set_off.remove(chat) } })
   |> ignore

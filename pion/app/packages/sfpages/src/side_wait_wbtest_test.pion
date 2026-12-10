@@ -21,30 +21,26 @@ fn side_wait_tester(go : signals::Signal[Int], step : () -> Unit) -> ui::Tester 
 }
 
 ///|
-test "side_wait: a batch let go of as its send settled never runs nor drops the one begun in its place" {
+test "side_wait: a batch let go of (side_chat_reset) never runs, nor touches the one begun in its place" {
   side_chat_reset()
   let ran : Array[String] = []
   let before = sfbase::fresh_chat_new()
   let now = sfbase::fresh_chat_new()
   let go = signals::signal(0)
-  let t = side_wait_tester(go, fn() {
-    // (its send settles in this frame: its asks put off to the frame's end; let go of at that end before they run,
-    // another begun on the same draft there, its own send still made)
-    before.starting.set(false)
-    ui::after_frame(fn() {
-      side_chat_reset()
-      now.starting.set(true)
-      side_wait("d", now, fn() { ran.push("now") })
-    })
-  })
+  let t = side_wait_tester(go, fn() { now.starting.set(false) })
   before.starting.set(true)
   side_wait("d", before, fn() { ran.push("before") })
+  // (let go of while its send is made, another begun on the same draft, its own send made too)
+  side_chat_reset()
+  now.starting.set(true)
+  side_wait("d", now, fn() { ran.push("now") })
+  // (the first send settles after all: nothing of it runs, the batch begun since still waits)
+  before.starting.set(false)
+  t.draw()
+  if !ran.is_empty() { panic("a batch let go of ran, or the one begun since ran before its send settled: " + ran.join(",")) }
+  if !collections::ordered_map_contains_mapkey(side_waiting, "d") { panic("the batch begun since dropped") }
   go.set(1)
   t.draw()
-  t.draw()
-  if !ran.is_empty() { panic("ran while the send of the batch begun since is still made: " + ran.join(",")) }
-  if !collections::ordered_map_contains_mapkey(side_waiting, "d") { panic("the batch begun since dropped by the one let go of") }
-  now.starting.set(false)
   t.draw()
   if !(ran == ["now"]) { panic("the batch begun since did not run once, alone: " + ran.join(",")) }
   side_chat_reset()

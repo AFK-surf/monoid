@@ -100,7 +100,11 @@ fn side_wait(draft : String, fresh : sfbase::FreshChat, then : () -> Unit) -> Un
       }
     })
   }, loc="src/sfpages/side_chat.pion@stillfail")
-  side_waiting_stops.set(draft, fn() { (stop.v)() })
+  // (let go of before it settles (side_chat_reset): the cycle broken as on its own way)
+  side_waiting_stops.set(draft, fn() {
+    (stop.v)()
+    stop.v = fn() { }
+  })
 }
 
 ///|
