@@ -51,10 +51,17 @@ test("the reader searches chat_list as the worker does", { skip: binary === null
     for (const query of ["release", "changelog", "flaky test", "edited", "clock", "σίγμα", "τέλος", "quarterly", "alpha-1", "deploy", "i̇stanbul", "ghost", "", "nothing like it"])
       for (const [ws, home, limit] of [[null, null, 50], ["home", "home", 50], ["w", "home", 1], [null, null, 0]] as const)
         out.push(await read(readers, "searchChatList", { ws, home, limit, query }));
-    // Project filter (unified unclassified `""` matching NULL + `""`, named `"alpha"`, missing `"none"`) and offset pagination
+    // Project filter (unified unclassified `""` matching NULL + `""`, named `"alpha"`, missing `"none"`),
+    // archived filter, and offset pagination — both empty query and non-empty query parity.
     for (const project of ["", "alpha", "none"])
       for (const offset of [0, 1, 2, 99])
         out.push(await read(readers, "searchChatList", { ws: null, home: null, limit: 2, query: "", project, offset }));
+    for (const project of ["", "alpha", "none"])
+      for (const query of ["release", "edited", "deploy", "clock", "nothing like it"])
+        out.push(await read(readers, "searchChatList", { ws: null, home: null, limit: 10, query, project }));
+    for (const archived of [false, true])
+      for (const query of ["", "release", "edited"])
+        out.push(await read(readers, "searchChatList", { ws: null, home: null, limit: 10, query, archived }));
     return out;
   };
   try {

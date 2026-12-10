@@ -13,6 +13,10 @@ let SEARCH_CHAT_LIST_SQL : String = "SELECT t.*, e.at AS said_at,\n    CASE WHEN
 
 let SEARCH_CHAT_LIST_KEYS_SQL : String = "SELECT t.*, e.at AS said_at, (SELECT json_group_array(json_object('session', x.session, 'connect', x.connect, 'joinedAt', x.joined_at,\n       'title', x.title, 'archivedAt', x.archived_at, 'ws', x.ws, 'runtime', x.runtime, 'model', x.model, 'effort', x.effort,\n       'running', x.running, 'createdBy', x.created_by, 'present', x.present))\n     FROM (SELECT m.session, m.connect, m.joined_at, a.title, a.archived_at, a.ws, a.runtime, a.model, a.effort, a.running, a.created_by, a.key IS NOT NULL AS present\n       FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session WHERE m.thread = t.id\n       ORDER BY m.joined_at, m.rowid) x) AS members\n  FROM threads t\n  LEFT JOIN sessions h ON h.key = t.home\n  LEFT JOIN thread_state s ON s.thread = t.id\n  LEFT JOIN entries e ON e.thread = t.id AND e.n = s.said_n AND e.kind = 'message'\n  WHERE ?1 IS NULL OR CASE\n    WHEN t.home IS NOT NULL THEN COALESCE(h.ws, ?2) = ?1\n    WHEN NOT EXISTS (SELECT 1 FROM thread_sessions m WHERE m.thread = t.id) THEN ?2 = ?1\n    ELSE EXISTS (SELECT 1 FROM thread_sessions m LEFT JOIN sessions a ON a.key = m.session\n                 WHERE m.thread = t.id AND COALESCE(a.ws, ?2) = ?1)\n  END ORDER BY COALESCE(e.at, t.created_at) DESC, COALESCE(e.at, 0) DESC, t.created_at DESC, t.id DESC"
 
+let SEARCH_CHAT_TEXTS_BATCH_SQL : String = "SELECT CAST(j.value AS INTEGER) AS id,\n    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,\n    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text\n  FROM json_each(?1) j\n  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)\n  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'"
+
+let SEARCH_TEXT_BATCH_SIZE : Int = 500
+
 /// `store.ts` `lastSaidText`: the thread's latest said words, as edited.
 pub fn last_said_text(
   db : sql_db::Db,
@@ -120,18 +124,24 @@ pub fn search_chat_list(
         Err(e) => return Err(readops_core::map_step_err(e))
       }
       let summarized = !ready
+      let has_filter = filter_archived is Some(_) || filter_project is Some(_) || filter_model is Some(_) || filter_creator is Some(_)
+      let need_texts_in_sql = !summarized && query != "" && !has_filter
+      let use_batch_texts = !summarized && query != "" && has_filter
       let threads : Array[base_codec::Json] = []
       let sessions : Map[String, base_codec::Json] = Map::new()
       let session_order : Array[String] = []
       let mut total = 0
-      let sql = if summarized { SEARCH_CHAT_LIST_KEYS_SQL } else { SEARCH_CHAT_LIST_SQL }
+      let sql = if need_texts_in_sql { SEARCH_CHAT_LIST_SQL } else { SEARCH_CHAT_LIST_KEYS_SQL }
       let rows = match sp_db.all(sql, ws_scope) {
         Ok(rs) => rs
         Err(e) => return Err(readops_core::map_sql_err(e))
       }
+      let member = fn(m : base_codec::Json, k : String) -> base_codec::Json {
+        readops_core::json_val_or_null(m, k)
+      }
+      let candidates : Array[(Map[String, base_codec::Json], Array[base_codec::Json])] = []
       for i in 0..<rows.length() {
         let row = rows[i]
-        let id = readops_core::field(row, "id")
         let members : Array[base_codec::Json] = match readops_core::field(row, "members") {
           base_codec::Json::Str(s) => {
             match sql_db::parse_json(s) {
@@ -140,9 +150,6 @@ pub fn search_chat_list(
             }
           }
           _ => []
-        }
-        let member = fn(m : base_codec::Json, k : String) -> base_codec::Json {
-          readops_core::json_val_or_null(m, k)
         }
         match filter_archived {
           Some(want_archived) => {
@@ -225,6 +232,32 @@ pub fn search_chat_list(
           }
           None => ()
         }
+        candidates.push((row, members))
+      }
+      let batch_texts : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+      if use_batch_texts && candidates.length() > 0 {
+        let mut start = 0
+        while start < candidates.length() {
+          let mut end = start + SEARCH_TEXT_BATCH_SIZE
+          if end > candidates.length() {
+            end = candidates.length()
+          }
+          let chunk : Array[base_codec::Json] = []
+          for ci in start..<end {
+            chunk.push(base_codec::json_str(readops_core::id_key(readops_core::field(candidates[ci].0, "id"))))
+          }
+          match sp_db.each_row(SEARCH_CHAT_TEXTS_BATCH_SQL, [readops_core::ids_json(chunk)], fn(cur : sql_db::RowCursor) -> Unit {
+            batch_texts.set(readops_core::id_key(cur.json(0)), (cur.json(2), cur.json(1)))
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err(readops_core::map_sql_err(e))
+          }
+          start = end
+        }
+      }
+      for i in 0..<candidates.length() {
+        let (row, members) = candidates[i]
+        let id = readops_core::field(row, "id")
         let mut first_words = base_codec::json_null()
         if query != "" {
           let (fw, said) = if summarized {
@@ -237,6 +270,8 @@ pub fn search_chat_list(
               Err(e) => return Err(e)
             }
             (f, s)
+          } else if use_batch_texts {
+            batch_texts.get(readops_core::id_key(id)).unwrap_or((base_codec::json_null(), base_codec::json_null()))
           } else {
             (readops_core::field(row, "first_text"), readops_core::field(row, "said_text"))
           }
@@ -282,13 +317,9 @@ pub fn search_chat_list(
             _ => false
           }
           if query == "" && title_null && auto_null {
-            first_words = if summarized {
-              match readops_core::first_text(sp_db, id) {
-                Ok(v) => v
-                Err(e) => return Err(e)
-              }
-            } else {
-              readops_core::field(row, "first_text")
+            first_words = match readops_core::first_text(sp_db, id) {
+              Ok(v) => v
+              Err(e) => return Err(e)
             }
           }
           for j in 0..<members.length() {

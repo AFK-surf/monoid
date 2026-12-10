@@ -190,6 +190,27 @@ test "wide: non-led chat-opener shows no top-bar breadcrumb, while led chat-line
 }
 
 ///|
+test "wide: a lone parent crumb shows its whole title where the bar has room" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="chat-lineage-long")
+  t.draw()
+  let title = "优化液态玻璃对标原生 iOS 27"
+  match t.query(.Link, label=title) {
+    Some(crumb) => {
+      let r = crumb.rect
+      let glyphs = collections::arr_filter(t.glyph_clips(), fn(g) {
+        let (a, _) = g; let (x0, y0, x1, y1) = a
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+        cx >= r.0 && cx <= r.0 + r.2 && cy >= r.1 && cy <= r.1 + r.3
+      })
+      // (its 15 letters whole, the icon not among them: no ellipsis)
+      if !(glyphs.length() == 15) { panic("assert_eq failed: the wide crumb was cut to \{glyphs.length()} glyphs") }
+    }
+    _ => { panic("abort: expected the parent crumb in the wide bar") }
+  }
+}
+
+///|
 test "wide: sub-chats bar entry excludes non-led chats, opens popover, navigates, and pins to side panel" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")

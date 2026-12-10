@@ -3720,7 +3720,9 @@ jobs:
             time "$PIONC" fmt --check pion/client-core
             cd "$test_root"
             TIMEFORMAT="client-core release tests: %3R s"
-            time "$PIONC" test --release pion/client-core
+            # (every CPU: pionc builds and runs the packages' tests one at a time unless told; a cold CAS on 4 CPUs of a busy
+            # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
+            time "$PIONC" test --release --jobs "$(nproc)" pion/client-core
           ) &
           PID_CORE=$!
           RC=0

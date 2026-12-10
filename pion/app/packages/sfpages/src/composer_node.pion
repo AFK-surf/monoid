@@ -3137,7 +3137,7 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
 /// ＋'s sheet for draft `key` on a touch system, opened by ＋ (`plus`, a node: attach_open's).
 fn attach_open_node(plus : view::View, src : sfbase::Source, key : String) -> Unit {
   recent_opened()
-  sf::floating_sheet_nodes(fn(v, close, risen) { attach_body_node(v, src, key, close, risen, plus) }, from=.Node(plus), w=attach_w)
+  sf::panel_nodes("", fn(v, close) { attach_body_node(v, src, key, close) }, from=.Node(plus), w=attach_w, hugs=true)
 }
 
 ///|
