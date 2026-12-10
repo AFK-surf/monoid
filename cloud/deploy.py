@@ -41,6 +41,8 @@ else ~/stillfail-deploy:
   review    <deploy>/review-accounts.json, [{"email", "password", "name"}]: the accounts that sign in with a
             password (cloud/src/password.ts), App Store review's. Without it nobody signs in that way.
   apple     <deploy>/apple.json, {"services_id", "team_id", "key_id", "private_key"}: Sign in with Apple
+  l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
+            (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up
             (cloud/src/apple.ts). The Services ID's return URL is <origin>/v1/auth/apple/callback; private_key
             is the PEM of the team's Sign in with Apple key (.p8). Without it, no Apple sign-in.
   feedback  <deploy>/feedback-token: the token that reads the console's bug reports and marks their status, and
@@ -100,6 +102,7 @@ FCM_MORE = DEPLOY / "fcm-service-account-more.json"
 APNS_MORE = DEPLOY / "apns-more.json"
 REVIEW = DEPLOY / "review-accounts.json"
 APPLE = DEPLOY / "apple.json"
+L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
 FEEDBACK = DEPLOY / "feedback-token"
 # One cloud answering as the other product too (src/guests.ts), once the secret both know is there (forward-secret):
 # the guests its CLOUDS entry lists, with their Google client (guest-google-oauth.json, as google-oauth.json is); for a
@@ -304,7 +307,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER")
+SWITCHED = ("MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -463,6 +466,16 @@ def apple() -> dict:
         "APPLE_KEY_ID": data["key_id"].strip(),
         "APPLE_PRIVATE_KEY": data["private_key"],
     }
+
+
+def l4es() -> dict:
+    if not L4ES_OAUTH.exists():
+        print(f"note: {L4ES_OAUTH} is missing; workspaces cannot connect L4ES")
+        return {}
+    data = json.loads(L4ES_OAUTH.read_text())
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ("client_id", "client_secret")):
+        sys.exit(f"{L4ES_OAUTH}: expected {{client_id, client_secret}}")
+    return {"L4ES_CLIENT_ID": data["client_id"].strip(), "L4ES_CLIENT_SECRET": data["client_secret"].strip()}
 
 
 def feedback() -> dict:
@@ -660,6 +673,7 @@ def main() -> None:
         print("fcm", "present" if FCM.exists() else f"missing: no pushes to Android without {FCM}")
         print("apns", "present" if APNS.exists() else f"missing: no pushes to iOS without {APNS}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
+        print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
         print("beta zone", beta_zone(), "active" if beta_ready(account_id()) else "not active: web-beta and site-beta will be skipped")
         return
 
@@ -712,7 +726,7 @@ def main() -> None:
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **telemetry(), **push(), **review(), **feedback(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},

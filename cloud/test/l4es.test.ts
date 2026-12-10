@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { harness, type OutboundRequest } from "./harness.ts";
+import { harness, L4ES_CLIENT, type OutboundRequest } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -18,6 +18,15 @@ async function enrollStation(h: Harness, token: string) {
   const signature = hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`)));
   return h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station: id, signature, version: "0.5.0" }) })
     .then(async (r) => ({ status: r.status, id }));
+}
+
+/** Whether `authorization` is this cloud's client by client_secret_basic (RFC 6749 §2.3.1: id and secret each
+ * form-urlencoded, then base64 of `id:secret`), as L4ES reads it. */
+function basic(authorization: string | undefined): boolean {
+  if (!authorization?.startsWith("Basic ")) return false;
+  const [id = "", secret = ""] = atob(authorization.slice(6)).split(":");
+  const decode = (v: string) => decodeURIComponent(v.replace(/\+/g, " "));
+  return decode(id) === L4ES_CLIENT.id && decode(secret) === L4ES_CLIENT.secret;
 }
 
 type Call = { method: string; path: string; auth?: string; body: string };
@@ -53,12 +62,14 @@ function fakeL4es() {
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(body);
       const verified = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url") === state.challenge;
-      if (state.tokenError || form.get("grant_type") !== "authorization_code" || form.get("client_id") !== "monoid" || form.get("code") !== state.code || !verified) {
+      // (a confidential client authenticates by client_secret_basic: RFC 6749 §2.3.1, each part form-encoded first)
+      if (!basic(request.headers.authorization)) return json(400, { error: "invalid_client" });
+      if (state.tokenError || form.get("grant_type") !== "authorization_code" || form.get("code") !== state.code || !verified) {
         return json(400, { error: state.tokenError ?? "invalid_grant" });
       }
       return json(200, { access_token: state.access, token_type: "Bearer", scope: "wake sandboxes images", workspace_id: 21, workspace_name: "Example Compute" });
     }
-    if (url.pathname === "/oauth/revoke") return { status: 200 };
+    if (url.pathname === "/oauth/revoke") return basic(request.headers.authorization) ? { status: 200 } : json(400, { error: "invalid_client" });
     if (request.headers.authorization !== `Bearer ${state.access}`) return { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } };
     if (url.pathname === "/api/workspaces/21/images") {
       if (request.method === "GET") return json(200, { default: "standard", standard: {}, max: 5, images: state.images });
@@ -123,7 +134,7 @@ test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the bi
   const denied = await authorize(h, owner, root, l4es, (state) => ({ error: "access_denied", state }));
   assert.equal(denied.at.origin + denied.at.pathname, L4ES + "/oauth/authorize");
   assert.deepEqual(Object.fromEntries([...denied.at.searchParams].filter(([k]) => !["state", "code_challenge"].includes(k))), {
-    response_type: "code", client_id: "monoid", redirect_uri: h.origin + "/v1/l4es/callback", scope: "wake sandboxes images", code_challenge_method: "S256",
+    response_type: "code", client_id: L4ES_CLIENT.id, redirect_uri: h.origin + "/v1/l4es/callback", scope: "wake sandboxes images", code_challenge_method: "S256",
   });
   assert.equal(denied.location.href, `${h.origin}/l4es/connected?workspace=${ws}&state=${denied.state}&error=l4es_denied`);
   const unknown = await h.fetch(`/v1/l4es/callback?code=x&state=nobody`, { redirect: "manual" });
@@ -159,7 +170,8 @@ test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the bi
   l4es.state.access = "sbx_app_second_access";
   await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
   assert.equal((await (await owner("GET", root + "/l4es")).json() as { l4es: { token_prefix: string } }).l4es.token_prefix, "sbx_app_seco");
-  assert.deepEqual(revoked(), [{ token: ACCESS, client_id: "monoid" }]);
+  assert.deepEqual(revoked().map((r) => r.token), [ACCESS]);
+  assert.ok(l4es.calls.filter((c) => c.path === "/oauth/revoke" || c.path === "/oauth/token").every((c) => basic(c.auth)));
   assert.equal((await member("DELETE", root + "/l4es")).status, 403);
   assert.deepEqual(await (await owner("DELETE", root + "/l4es")).json(), { l4es: null });
   assert.deepEqual(revoked().map((r) => r.token), [ACCESS, "sbx_app_second_access"]);
@@ -338,4 +350,17 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   await refusal(await owner("DELETE", root + "/l4es"), 409, "l4es_in_use");
   await refusal(await owner("DELETE", root), 409, "l4es_in_use");
   assert.equal((await admin("POST", `/v1/admin/workspaces/${ws}/delete`)).status, 200);
+});
+
+test("A cloud given no client at L4ES says so as a manager connects, asking L4ES nothing", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { client: null, respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, root } = await setUp(h);
+  for (const [path, body] of [["/l4es/connect", undefined], ["/l4es/finish", { code: "c", state: "s" }]] as const) {
+    const r = await owner("POST", root + path, body);
+    assert.equal(r.status, 503);
+    assert.equal((await r.json() as { error: string }).error, "l4es_not_configured");
+  }
+  assert.deepEqual(l4es.calls, []);
 });
