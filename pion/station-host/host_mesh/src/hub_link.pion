@@ -220,6 +220,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
         h.dir_state.clear()
         h.memory_state.clear()
         h.describes.clear()
+        h.described.clear()
       }
     }
     None => ()

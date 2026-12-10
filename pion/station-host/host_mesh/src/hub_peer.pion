@@ -349,21 +349,24 @@ fn Plane::hub_state_put(self : Plane, ws : String, kind : String, key : String, 
 // This station's `describe` in `ws` put on the hub (hub-sync.ts `#describe`): as the connection is welcomed (`force`),
 // else only where it changed. Its `load` is a moment's and tells no station apart, so a change of the description's
 // generation that leaves the rest as last put (another workspace's summary, the sampler's catalog of a hub without
-// connectors) puts nothing: a describe is a change, never the same said twice.
+// connectors) puts nothing: a describe is a change, never the same said twice. A load still "first sample pending"
+// stays in what is compared, so the first sample is always put. Kept as put only once the hub was sent it.
 fn Plane::hub_put_describe(self : Plane, ws : String, force : Bool) -> Unit {
   let desc = self.hub_described(ws)
   let word = match desc {
     Obj(fields) => {
       let rest : Array[(String, base_codec::Json)] = []
-      for kv in fields { if kv.0 != "load" { rest.push(kv) } }
+      for kv in fields { if kv.0 != "load" || base_codec::json_get(kv.1, "unavailable") is Some(_) { rest.push(kv) } }
       base_codec::json_stringify(base_codec::json_obj(rest))
     }
     _ => base_codec::json_stringify(desc)
   }
   if !force && self.hub.described.get(ws) == Some(word) { return }
-  self.hub.described.set(ws, word)
   self.hub.describes.set(ws + "\ndescribe\n" + self.client.key.id, desc)
-  self.hub_state_put(ws, "describe", self.client.key.id, desc)
+  match self.hub_state_put_tracked(ws, "describe", self.client.key.id, desc, clock_monotonic_us() / 1000L + HUB_REQUEST_MS, 0L, HubPutConfirm::NoConfirm) {
+    Some(_) => self.hub.described.set(ws, word)
+    None => ()
+  }
 }
 
 fn Plane::hub_publish_ways(self : Plane, ws : String) -> Unit {
