@@ -6900,12 +6900,16 @@ fn ActorsGen::on_turn_ended_notices_k(
     }
     if kind == "aborted" {
       a.nudges = 0
+      // (a switch keeps its jobs and the notices it was yet to be told: the work goes on, on the new run)
+      if stop_requested && switching {
+        after_outcome_notice(effect::Exit::Succeeded(()))
+        return
+      }
       if stop_requested {
         self.stop_background_k(a, fn(ex_sb : effect::Exit[Unit]) -> Unit {
           match ex_sb {
             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(_) if switching => after_outcome_notice(effect::Exit::Succeeded(()))
             effect::Exit::Succeeded(_) => {
               self.t_k(a, "station.notice.stopped", base_codec::json_null(), fn(
                 ex_t : effect::Exit[String],

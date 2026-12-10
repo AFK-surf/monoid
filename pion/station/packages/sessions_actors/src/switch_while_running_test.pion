@@ -32,6 +32,7 @@ test "switch while running: the turn is stopped at once and taken up again on th
   let from = c.s.rpcs.length()
   cw_end(c)
   assert_run(cw_said(c.s, from, "station.notice.stopped") < 0, "not said stopped: it goes on")
+  assert_run(cw_first(c.s, from, "deps.stopJobs") < 0, "its jobs go on")
   let words = sw_words(c.s, from, "GO_ON_AFTER_SWITCH")
   let opened = cw_first(c.s, from, "node.open")
   assert_run(words >= 0, "told why it goes on")
@@ -72,4 +73,17 @@ test "switch while running: a stop its runtime refused keeps nothing, the turn f
   let from = c.s.rpcs.length()
   cw_end(c)
   assert_run(sw_words(c.s, from, "GO_ON_AFTER_SWITCH") < 0, "nothing taken up again after it")
+}
+
+test "switch while running: a person's stop before the turn ended is a stop, nothing taken up again" {
+  let (c, a) = cw_running("null")
+  sw_changed(c, true)
+  assert_run(a.switch_after == Some("turn-1"), "the switch is kept")
+  c.s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1250}", c.s.disp)
+  c.drive()
+  assert_run(!is_some(a.switch_after), "the stop lets the switch go")
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(cw_said(c.s, from, "station.notice.stopped") >= 0, "said stopped")
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_SWITCH") < 0, "nothing taken up again")
 }

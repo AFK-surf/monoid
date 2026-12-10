@@ -4984,9 +4984,10 @@ test("a person's change of model while a turn runs stops it at once and goes on 
   await settle();
   const third = r.claude.last();
   assert.ok(third.busyNow);
+  const aborts = third.aborts;
   await configure(r.hub, key, { effort: "low" });
   await settle();
-  assert.equal(third.aborts, 0, "a change for the next turn stops nothing");
+  assert.equal(third.aborts, aborts, "a change for the next turn stops nothing");
   third.complete();
   await settle();
   await r.close();

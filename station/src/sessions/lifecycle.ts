@@ -455,8 +455,11 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   const ranAnew = shown !== null && runChanged(shown);
   // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
   // one takes it.
-  await hub.changed(key, movedRuntime || recapped || modeChanged, now && ranAnew);
-  if (after && shown && ranAnew) await hub.actor(after).runChanged(shown);
+  // (a turn stopped for the change is said changed first, before the turn that goes on after it can start)
+  const switching = now && ranAnew && hub.processState(key) === "running";
+  if (switching && after && shown) await hub.actor(after).runChanged(shown);
+  await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
+  if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
   log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
