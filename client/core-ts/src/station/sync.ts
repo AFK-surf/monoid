@@ -845,9 +845,9 @@ export class StationsSync {
     return !this.#core.store.watched({ topic: "live", station: address, key });
   }
 
-  /// Whether a session's transcript shown is brought whole, down to its first entry: only when a chat reads what its
-  /// agent said in Slack from it (views.ts `#sentElsewhere`). History pages and agent cards read their latest page and
-  /// load older pages on demand via `history.older`.
+  /// Whether a session's transcript shown is gone back in, a page each time it is brought (channels.ts `next`), down to
+  /// its first entry: only when a chat reads what its agent said in Slack from it (views.ts `#sentElsewhere`). History
+  /// pages and agent cards read their latest page and load older pages on demand via `history.older`.
   #transcriptWhole(address: string, key: string): boolean {
     return this.#core.data.slackSaidRead(address, key);
   }
