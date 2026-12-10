@@ -159,7 +159,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = tcp_write(w, fd_a, req_new)
       let _ = tcp_set_nonblock(w, fd_a, true)
       let sa = HubStream::new(fd_a)
-      let rx_a0 = sa.wait_state(w, "\"types\":true", 3000).unwrap_or("")
+      let rx_a0 = sa.wait_opened(w, "\"types\":true").unwrap_or("")
       live_term_id = hub_extract_term_id(rx_a0)
       if live_term_id == "" {
         err_msg = Some("r5 did not get live_term_id: " + rx_a0 + " (" + sa.diag() + ")")
@@ -204,12 +204,14 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
 
       // P2-1: Shell OSC 7 (split across writes, percent-encoded UTF-8) updates live `cwd`,
       // broadcasts STATE frame, updates GET /admin-api/terminals, and persists metadata on disk.
+      // (`set +m` first: the login shell's job control otherwise may print `child setpgid ... Operation not
+      // permitted` for `sleep` into the middle of the OSC on macOS)
       let _ = r5_write_all_nb(
         w,
         fd_a,
         host_connects::encode_terminal_frame(
           host_connects::TERM_KIND_INPUT,
-          "printf '\\033]7;file://mac.local/tmp/osc7-'; sleep 0.05; printf 'dir%%20%%E6%%96%%87\\007OSC7_DONE\\n'\n",
+          "set +m; printf '\\033]7;file://mac.local/tmp/osc7-'; sleep 0.05; printf 'dir%%20%%E6%%96%%87\\007OSC7_DONE\\n'\n",
         ),
         5000,
       )
@@ -236,7 +238,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       let _ = tcp_write(w, fd_b, req_new)
       let _ = tcp_set_nonblock(w, fd_b, true)
       let sb = HubStream::new(fd_b)
-      let rx_b0 = sb.wait_state(w, "\"types\":true", 3000).unwrap_or("")
+      let rx_b0 = sb.wait_opened(w, "\"types\":true").unwrap_or("")
       ended_term_id = hub_extract_term_id(rx_b0)
       // Warm up Terminal B shell before measuring latency under Terminal A backpressure.
       let _ = r5_write_all_nb(w, fd_b, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' B_ WARM\n"), 5000)
@@ -338,7 +340,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if fd_c < 0 { err_msg = Some("r6 connect fd_c failed"); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd_c, req_new)
       let _ = tcp_set_nonblock(w, fd_c, true)
-      let rx_c0 = hub_read_until(w, fd_c, "\"types\":true", 30)
+      let rx_c0 = hub_read_opened(w, fd_c, "\"types\":true")
       let crash_term_id = hub_extract_term_id(rx_c0)
       let manifest_c = fs_read(w, data_dir + "/run/runners/" + crash_term_id + ".json").unwrap_or("")
       let crash_pid = r5_parse_runner_pid(manifest_c)
@@ -534,7 +536,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if fd_chat < 0 { err_msg = Some("r5 connect fd_chat failed"); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd_chat, "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_chat + "\n")
       let _ = tcp_set_nonblock(w, fd_chat, true)
-      let rx_chat = hub_read_until(w, fd_chat, "\"types\":true", 30)
+      let rx_chat = hub_read_opened(w, fd_chat, "\"types\":true")
       if !rx_chat.contains(chat_ws) {
         err_msg = Some("P2-3: chat_dir cwd fallback failed, got: " + rx_chat)
         tcp_close(w, fd_chat); host_runtime::cancel(http_tok); return
@@ -553,7 +555,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if fd_home < 0 { err_msg = Some("r5 connect fd_home failed"); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd_home, "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_home + "\n")
       let _ = tcp_set_nonblock(w, fd_home, true)
-      let rx_home = hub_read_until(w, fd_home, "\"types\":true", 30)
+      let rx_home = hub_read_opened(w, fd_home, "\"types\":true")
       if !rx_home.contains(home_dir) {
         err_msg = Some("P2-3: $HOME cwd fallback failed (expected " + home_dir + "), got: " + rx_home)
         tcp_close(w, fd_home); host_runtime::cancel(http_tok); return

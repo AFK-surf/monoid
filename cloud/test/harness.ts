@@ -115,7 +115,8 @@ export async function harness(
     /** The other product's origins answered as that product (GUESTS, guests.ts), and the secret forwarded requests carry. */
     guests?: unknown[];
     forwardSecret?: string;
-    l4es?: { origins?: string; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    /** A stand-in L4ES service at `origin` (L4ES_ORIGIN, https://l4es.afk.surf by default). */
+    l4es?: { origin?: string; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
     hubIdentity?: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
     /** Moved into another cloud (FORWARD_TO): where its requests go, answered by `push` as every other outbound one. */
     forwardTo?: string;
@@ -225,7 +226,7 @@ export async function harness(
                 ...(options.access.aud ? { ACCESS_AUD: "test-access-aud" } : {}),
               }
             : {}),
-        ...(options.l4es?.origins !== undefined ? { L4ES_ALLOWED_ORIGINS: options.l4es.origins } : {}),
+        ...(options.l4es?.origin !== undefined ? { L4ES_ORIGIN: options.l4es.origin } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
         ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
         CHANGELOG_CACHE_SECONDS: String(options.changelogCacheSeconds ?? 0),
@@ -265,7 +266,7 @@ export async function harness(
           const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
-        if (options.l4es && (options.l4es.origins ?? "https://l4es.afk.surf").split(",").includes(url.origin)) {
+        if (options.l4es && (options.l4es.origin ?? "https://l4es.afk.surf") === url.origin) {
           const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }

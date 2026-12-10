@@ -158,6 +158,9 @@ pub struct Actor {
   pub mut phase : String
   pub mut turn : Option[Turn]
   pub mut clear_after : Option[ClearAfter]
+  /// The turn a person's change of its run stopped (`changed` with `now`): taken up again on the new run as it ends
+  /// stopped (`on_turn_ended_notices_k`).
+  pub mut switch_after : Option[String]
   pub mut turn_epoch : Int
   pub mut warm : Bool
   pub mut deferred_end : Option[DeferredEnd]
@@ -735,6 +738,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         phase: "idle",
         turn: None,
         clear_after: None,
+        switch_after: None,
         turn_epoch: 0,
         warm: false,
         deferred_end: None,
@@ -1199,6 +1203,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   }
   a.turn = None
   a.clear_after = None
+  a.switch_after = None
   a.turn_epoch = a.turn_epoch + 1
   a.warm = false
   a.deferred_end = None

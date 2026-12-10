@@ -345,6 +345,107 @@ pub fn backfill_job_ended_time_step(
   })
 }
 
+fn job_workload_ended_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let has_meta = db.has_schema("table", "job_workload_meta")?
+  if !has_meta {
+    return Ok(false)
+  }
+  match db.first("SELECT version, complete FROM job_workload_meta WHERE id = 1", []) {
+    Ok(Some(r)) => {
+      let ver = row_i64(r, "version", -1L).to_int()
+      let comp = row_i64(r, "complete", -1L).to_int()
+      if ver != 1 || (comp != 0 && comp != 1) {
+        Err(sql_db::sql_error(1, "the jobs' workload lookup has an unsupported version"))
+      } else {
+        Ok(true)
+      }
+    }
+    Ok(None) => Err(sql_db::sql_error(1, "the jobs' workload lookup has an unsupported version"))
+    Err(e) => Err(e)
+  }
+}
+
+/// Install covering `job_workload_ended` / `job_workload_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`job-workload-ended.ts`).
+pub fn install_job_workload_ended(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let made = job_workload_ended_installed(db)?
+  if made {
+    return Ok(())
+  }
+  let r1 = "substr(session_key, 8)"
+  let c1 = "instr(" + r1 + ", ':')"
+  let ws = "substr(" + r1 + ", 1, " + c1 + " - 1)"
+  let r2 = "substr(session_key, 8 + " + c1 + ")"
+  let c2 = "instr(" + r2 + ", ':')"
+  let st = "substr(" + r2 + ", 1, " + c2 + " - 1)"
+  let scope_expr =
+  "CASE WHEN substr(session_key, 1, 7) = 'remote:' THEN CASE WHEN " +
+  c1 +
+  " > 1 AND instr(" +
+  ws +
+  ", '/') = 0 AND " +
+  c2 +
+  " > 1 AND " +
+  c2 +
+  " < length(" +
+  r2 +
+  ") AND instr(" +
+  st +
+  ", '/') = 0 THEN " +
+  ws +
+  " ELSE '' END ELSE session_key END"
+  let insert_covering_for_new =
+  "INSERT OR REPLACE INTO job_workload_ended(ended_at, id, is_remote, scope, rr_session, started_at, ran_at, restarts, exited_or_code) " +
+  "SELECT ended_at, id, CASE WHEN substr(session_key, 1, 7) = 'remote:' THEN 1 ELSE 0 END, " +
+  scope_expr +
+  ", CASE WHEN substr(session_key, 1, 7) = 'remote:' AND ran_at IS NULL AND COALESCE(restarts, 0) = 0 THEN session_key ELSE NULL END, " +
+  "started_at, ran_at, COALESCE(restarts, 0), CASE WHEN state = 'exited' OR exit_code IS NOT NULL THEN 1 ELSE 0 END " +
+  "FROM jobs WHERE id = NEW.id AND ended_at = NEW.ended_at AND COALESCE(watch, 0) = 0 AND port IS NULL;"
+  let pred = "id IS NOT NULL AND ended_at IS NOT NULL AND COALESCE(watch, 0) = 0 AND port IS NULL"
+  with_write_tx(db, "st_install_job_workload_ended", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let already = job_workload_ended_installed(t)?
+    if already {
+      return Ok(())
+    }
+    ensure_job_ran_at_column(t)?
+    match t.exec(
+      "CREATE TABLE job_workload_meta(id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, complete INTEGER NOT NULL, cursor INTEGER, end_id INTEGER) WITHOUT ROWID;" +
+      "CREATE TABLE job_workload_by_id(id TEXT PRIMARY KEY, ended_at INTEGER NOT NULL) WITHOUT ROWID;" +
+      "CREATE TABLE job_workload_ended(ended_at INTEGER NOT NULL, id TEXT NOT NULL, is_remote INTEGER NOT NULL, scope TEXT NOT NULL, rr_session TEXT, started_at INTEGER NOT NULL, ran_at INTEGER, restarts INTEGER NOT NULL, exited_or_code INTEGER NOT NULL, PRIMARY KEY (ended_at, id)) WITHOUT ROWID;" +
+      "CREATE TABLE job_workload_replaced(id TEXT PRIMARY KEY) WITHOUT ROWID;" +
+      "CREATE TRIGGER job_workload_id_add AFTER INSERT ON job_workload_by_id BEGIN " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER job_workload_id_drop AFTER DELETE ON job_workload_by_id BEGIN DELETE FROM job_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; END;" +
+      "CREATE TRIGGER job_workload_id_change AFTER UPDATE ON job_workload_by_id BEGIN DELETE FROM job_workload_ended WHERE ended_at = OLD.ended_at AND id = OLD.id; " +
+      insert_covering_for_new +
+      " END;CREATE TRIGGER job_workload_before_add BEFORE INSERT ON jobs WHEN EXISTS (SELECT 1 FROM job_workload_replaced) OR EXISTS (SELECT 1 FROM jobs WHERE id = NEW.id OR token = NEW.token) BEGIN DELETE FROM job_workload_replaced WHERE id IS NOT NULL; INSERT OR IGNORE INTO job_workload_replaced SELECT id FROM jobs WHERE (id = NEW.id OR token = NEW.token) AND id IS NOT NULL; END;" +
+      "CREATE TRIGGER job_workload_add AFTER INSERT ON jobs WHEN (NEW.ended_at IS NOT NULL AND COALESCE(NEW.watch, 0) = 0 AND NEW.port IS NULL) OR EXISTS (SELECT 1 FROM job_workload_replaced) BEGIN DELETE FROM job_workload_by_id WHERE id IN (NEW.id) OR id IN (SELECT id FROM job_workload_replaced); INSERT OR REPLACE INTO job_workload_by_id(id, ended_at) SELECT id, ended_at FROM jobs WHERE (id IN (NEW.id) OR id IN (SELECT id FROM job_workload_replaced)) AND " +
+      pred +
+      "; DELETE FROM job_workload_replaced WHERE id IS NOT NULL; END;CREATE TRIGGER job_workload_before_change BEFORE UPDATE OF id, token ON jobs WHEN OLD.id IS NOT NEW.id OR OLD.token IS NOT NEW.token OR EXISTS (SELECT 1 FROM job_workload_replaced) BEGIN DELETE FROM job_workload_replaced WHERE id IS NOT NULL; INSERT OR IGNORE INTO job_workload_replaced SELECT id FROM jobs WHERE (id = NEW.id OR token = NEW.token) AND id IS NOT OLD.id AND id IS NOT NULL; END;" +
+      "CREATE TRIGGER job_workload_change AFTER UPDATE OF id, token, session_key, port, state, exit_code, started_at, ended_at, restarts, watch, ran_at ON jobs WHEN (OLD.id IS NOT NEW.id OR OLD.session_key IS NOT NEW.session_key OR OLD.port IS NOT NEW.port OR OLD.state IS NOT NEW.state OR OLD.exit_code IS NOT NEW.exit_code OR OLD.started_at IS NOT NEW.started_at OR OLD.ended_at IS NOT NEW.ended_at OR OLD.restarts IS NOT NEW.restarts OR OLD.watch IS NOT NEW.watch OR OLD.ran_at IS NOT NEW.ran_at OR EXISTS (SELECT 1 FROM job_workload_replaced)) AND (OLD.ended_at IS NOT NULL OR NEW.ended_at IS NOT NULL OR EXISTS (SELECT 1 FROM job_workload_replaced)) BEGIN DELETE FROM job_workload_by_id WHERE id IN (OLD.id, NEW.id) OR id IN (SELECT id FROM job_workload_replaced); INSERT OR REPLACE INTO job_workload_by_id(id, ended_at) SELECT id, ended_at FROM jobs WHERE (id IN (OLD.id, NEW.id) OR id IN (SELECT id FROM job_workload_replaced)) AND " +
+      pred +
+      "; DELETE FROM job_workload_replaced WHERE id IS NOT NULL; END;CREATE TRIGGER job_workload_drop AFTER DELETE ON jobs WHEN OLD.id IS NOT NULL AND OLD.ended_at IS NOT NULL BEGIN DELETE FROM job_workload_by_id WHERE id = OLD.id; END;",
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let small = match t.first("SELECT 1 FROM jobs LIMIT 1 OFFSET 64", []) {
+      Ok(None) => true
+      Ok(Some(_)) => false
+      Err(e) => return Err(e)
+    }
+    if small {
+      t.exec(
+        "INSERT INTO job_workload_by_id(id, ended_at) SELECT id, ended_at FROM jobs WHERE " +
+        pred +
+        " ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at;" +
+        "INSERT INTO job_workload_meta VALUES (1, 1, 1, NULL, NULL);",
+      )
+    } else {
+      t.exec("INSERT INTO job_workload_meta VALUES (1, 1, 0, NULL, (SELECT MAX(rowid) FROM jobs));")
+    }
+  })
+}
+
 // ── Jobs CRUD & Queries ──
 
 fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {

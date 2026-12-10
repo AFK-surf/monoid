@@ -32,7 +32,8 @@ function hub(t: import("node:test").TestContext, opts: { overviewOpenAckMs?: num
   const runner = new Runner(host.time.clock);
   t.after(() => runner.shutdown());
   const state = {
-    pongs: true, welcome: opts.welcome !== false, dials: 0, released: 0, fallbacks: 0, opens: 0, sent: [] as Record<string, unknown>[],
+    // `down`: every dial is refused at once, as a Hub out of reach is
+    pongs: true, welcome: opts.welcome !== false, down: false, dials: 0, released: 0, fallbacks: 0, opens: 0, sent: [] as Record<string, unknown>[],
     inbox: null as Queue.Queue<WsFrame | null> | null,
     // each OPEN the Hub was sent, and each `/events` stream on the P2P link: why the Hub handed it there, its end to give
     openFrames: [] as Extract<HubStreamFrame, { kind: "OPEN" }>[],
@@ -41,6 +42,7 @@ function hub(t: import("node:test").TestContext, opts: { overviewOpenAckMs?: num
   const tell = (frame: object) => { if (state.inbox !== null) Queue.offerUnsafe(state.inbox, JSON.stringify(frame)); };
   (host as unknown as { websocketDuplex: unknown }).websocketDuplex = () => Effect.gen(function* () {
     state.dials++;
+    if (state.down) return yield* Effect.fail(new HostError("connection refused"));
     if (opts.firstOpenStalls && state.dials === 1) yield* Effect.never;
     if (opts.openMs) yield* Effect.sleep(opts.openMs);
     yield* Effect.addFinalizer(() => Effect.sync(() => { state.released++; }));
@@ -451,6 +453,61 @@ test("noteWake(suspect) with an active fallback stream stops retry after close s
   h.wire.noteWake(true, false);
   await h.host.time.pass(1_500);
   assert.equal(h.state.dials, dialsBefore + 1, "only one direct redial ran while handshake was in flight");
+});
+
+test("noteWake(checks) with the Hub down dials at once instead of waiting out a backoff grown while away, the backoff begun anew", async (t) => {
+  const h = hub(t, { fallback: true });
+  h.state.down = true;
+  const stream = h.runner.fork(Effect.scoped(Effect.andThen(h.wire.request(ST, { method: "GET", path: "/events", headers: [] }, new Uint8Array(0)), Effect.never)));
+  t.after(() => h.runner.interrupt(stream));
+  // Away: the retry's backoff grows to HUB_REQ_TIMEOUT_MS (dials at 1, 3, 7, 15, 31, 61 s; the next at 91 s).
+  await h.host.time.pass(76_000);
+  const away = h.state.dials;
+  assert.ok(away >= 6, `the retry dialled ${away} times while away`);
+  // Back in front, the Hub still down: one dial at once, the next 1 s after, not 15 s.
+  h.wire.noteWake(false, true);
+  await flush();
+  assert.equal(h.state.dials, away + 1, "the wake dials at once");
+  await h.host.time.pass(999);
+  assert.equal(h.state.dials, away + 1);
+  await h.host.time.pass(1);
+  assert.equal(h.state.dials, away + 2, "the backoff begins anew at 1 s");
+  // The Hub back: a wake reaches it within one round trip.
+  h.state.down = false;
+  h.wire.noteWake(false, true);
+  assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting the backoff");
+});
+
+test("noteWake(checks) gives up a handshake begun before the device went away and dials again at once", async (t) => {
+  const h = hub(t, { welcome: false });
+  h.runner.fork(Effect.ignore(h.wire.hubOnline(ST)));
+  await h.host.time.pass(3_000);
+  assert.equal(h.state.dials, 1, "a dial, its welcome not come");
+  h.state.welcome = true;
+  // Away 5 s: the dial began 3 s ago, after the device went away, and is left to its own deadline.
+  h.wire.noteWake(false, true, 5_000);
+  await flush();
+  assert.equal(h.state.dials, 1, "a handshake begun since is kept");
+  // Away 1 s: the dial began before, so it is given up and dialled again at once.
+  h.wire.noteWake(false, true, 1_000);
+  assert.ok(await h.host.time.passUntil(100, h.online), "online without waiting HUB_HANDSHAKE_MS");
+  assert.equal(h.state.dials, 2);
+});
+
+test("a socket a wake's probe finds dead is dialled again at once, not after a backoff", async (t) => {
+  const h = hub(t, { fallback: true });
+  await connected(h);
+  openEvents(h, "/events?since=5");
+  await flush();
+  h.state.pongs = false;
+  h.wire.noteWake(false, true);
+  await flush();
+  await h.host.time.pass(HUB_PROBE_GRACE_MS - 1);
+  assert.equal(h.state.dials, 1, "kept inside the probe's grace");
+  // The unanswered probe lets the socket go at the grace's end, and the same instant dials again (not 1 s on).
+  await h.host.time.pass(1);
+  assert.equal(h.state.dials, 2, "dialled again at once");
+  assert.ok(await h.host.time.passUntil(100, h.online));
 });
 
 // ── The first head a socket misses (hub_wire.pion `suspect_on_timeout`, timeout_budget_chain_test.pion) ──

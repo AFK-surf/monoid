@@ -64,6 +64,8 @@ struct HubStream {
   mut frame_err : Bool
   mut frames : Int
   mut out_bytes : Int
+  mut screens : Int
+  mut screen_max : Int
 }
 
 fn HubStream::new(fd : Int) -> HubStream {
@@ -78,6 +80,8 @@ fn HubStream::new(fd : Int) -> HubStream {
     frame_err: false,
     frames: 0,
     out_bytes: 0,
+    screens: 0,
+    screen_max: 0,
   }
 }
 
@@ -89,7 +93,7 @@ fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
     self.wire = self.wire.slice(nl + 1, self.wire.length())
   }
   while true {
-    match host_connects::decode_terminal_frame(self.wire, max_len=1048576) {
+    match host_connects::decode_terminal_frame(self.wire, max_len=16777216) {
       Ok(Some((kind, payload, rest))) => {
         self.wire = rest
         self.frames += 1
@@ -106,6 +110,8 @@ fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
             self.state_buf = self.state_buf.slice(self.state_buf.length() - 16384, self.state_buf.length())
           }
         } else if kind == host_connects::TERM_KIND_SCREEN {
+          self.screens += 1
+          if payload.length() > self.screen_max { self.screen_max = payload.length() }
           self.screen_buf = self.screen_buf + payload
           if self.screen_buf.length() > 131072 {
             self.screen_buf = self.screen_buf.slice(self.screen_buf.length() - 65536, self.screen_buf.length())
@@ -216,6 +222,20 @@ fn HubStream::wait_state(self : HubStream, w : World, needle : String, timeout_m
   Some(hit)
 }
 
+// A new terminal's view answers once its runner said it is ready: the station gives the runner
+// `TERM_RUNNER_READY_MS`, then refuses (503) and ends the stream. A test waits for that answer (the first
+// state, or the stream's end) as long as the station may take, never a guess shorter than the station's own bound,
+// which a loaded machine starting a process outlasts.
+let HUB_OPEN_MS : Int = host_connects::TERM_RUNNER_READY_MS + 3000
+
+fn HubStream::wait_opened(self : HubStream, w : World, needle : String) -> Option[String] {
+  self.wait_state(w, needle, HUB_OPEN_MS)
+}
+
+fn hub_read_opened(w : World, fd : Int, needle : String) -> String {
+  hub_read_until(w, fd, needle, HUB_OPEN_MS / 100)
+}
+
 fn HubStream::diag(self : HubStream) -> String {
   let tail = if self.out_buf.length() > 120 {
     self.out_buf.slice(self.out_buf.length() - 120, self.out_buf.length())
@@ -227,6 +247,8 @@ fn HubStream::diag(self : HubStream) -> String {
   " frames=" + self.frames.to_string() +
   " out_bytes=" + self.out_bytes.to_string() +
   " wire_rem=" + self.wire.length().to_string() +
+  " screens=" + self.screens.to_string() +
+  " screen_max=" + self.screen_max.to_string() +
   " tail=" + tail
 }
 
@@ -289,7 +311,7 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
       if fd1 < 0 { err_msg = Some("connect fd1 failed"); host_runtime::cancel(http_tok); return }
       let _ = tcp_write(w, fd1, stable_req)
       let _ = tcp_set_nonblock(w, fd1, true)
-      let rx1 = hub_read_until(w, fd1, "\"cols\":80", 30)
+      let rx1 = hub_read_opened(w, fd1, "\"cols\":80")
       let term_id = hub_extract_term_id(rx1)
       if term_id == "" || !rx1.contains("\"types\":true") {
         err_msg = Some("expected terminal id + types:true, got: " + rx1)
@@ -379,7 +401,7 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
             let _ = tcp_write(w, fd_other, stable_req)
             let _ = tcp_set_nonblock(w, fd_other, true)
             let s_other = HubStream::new(fd_other)
-            match s_other.wait_state(w, "\"types\":true", 2000) {
+            match s_other.wait_opened(w, "\"types\":true") {
               None => {
                 err_msg = Some("second terminal did not acquire typing control (" + s_other.diag() + ")")
               }

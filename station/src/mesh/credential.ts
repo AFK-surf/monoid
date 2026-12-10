@@ -103,3 +103,42 @@ export const managesStation = (viewer: { role: string; home?: boolean }) => view
 export function revoked(admitted: Admitted, revocations: Revocation[]): boolean {
   return revocations.some((r) => admitted.iat <= r.at && ((r.kind === "sub" && r.id === admitted.viewer.sub) || (r.kind === "sid" && r.id === admitted.sid)));
 }
+
+/// A station's membership token (cloud/src/grants.ts `membershipFrame`): the cloud's word, checked offline with the
+/// grant keys this station pinned (`keys`), that station `station` is a whole one of workspace `workspace` on this
+/// station's own origin (`origin`): an EdDSA JWT of the membership type alone (never a member's credential or a relay
+/// token), still.fail cloud's, for that origin, naming that station, unexpired and not issued in the future (a minute's
+/// leeway). Its expiry, or why not.
+export const MEMBERSHIP_TYPE = "stillfail-membership+jwt";
+export function verifyMembership(token: unknown, keys: any, origin: string, station: string, workspace: string): { exp: number } {
+  if (typeof token !== "string") throw new Error("no membership token");
+  const parts = token.split(".");
+  if (parts.length !== 3) throw new Error("malformed membership token");
+  const [head, body, sig] = parts as [string, string, string];
+  let header: any;
+  let claims: any;
+  try {
+    header = JSON.parse(b64(head).toString());
+    claims = JSON.parse(b64(body).toString());
+  } catch {
+    throw new Error("malformed membership token");
+  }
+  if (header?.alg !== "EdDSA" || header?.typ !== MEMBERSHIP_TYPE) throw new Error("not a membership token");
+  const kid: string | undefined = typeof header.kid === "string" ? header.kid : undefined;
+  const keyList = Array.isArray(keys?.keys) ? keys.keys : [];
+  const jwk = keyList.find((k: any) => (k?.kty === "OKP" || k?.kty === undefined) && typeof k?.x === "string" && (kid === undefined || k.kid === kid));
+  if (!jwk) throw new Error("unknown membership key");
+  const signature = b64(sig);
+  if (signature.length !== 64) throw new Error("membership signature invalid");
+  const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: jwk.x }, format: "jwk" });
+  if (!verify(null, Buffer.from(`${head}.${body}`), key, signature)) throw new Error("membership signature invalid");
+  if (!STILLFAIL.credential.issuers.includes(claims?.iss)) throw new Error("membership not issued by still.fail cloud");
+  if (typeof claims.aud !== "string" || origin === "" || claims.aud !== origin) throw new Error("membership token is for another origin");
+  if (claims.st !== station) throw new Error("membership token is for another station");
+  if (!Array.isArray(claims.ws) || !claims.ws.every((w: unknown) => typeof w === "string") || !claims.ws.includes(workspace)) throw new Error("membership token is for another workspace");
+  const exp = Number.isSafeInteger(claims.exp) ? claims.exp : 0;
+  const iat = Number.isSafeInteger(claims.iat) ? claims.iat : Number.MAX_SAFE_INTEGER;
+  if (exp <= now()) throw new Error("membership token expired");
+  if (iat > now() + 60) throw new Error("membership token issued in the future");
+  return { exp };
+}

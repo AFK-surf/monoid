@@ -129,6 +129,34 @@ test("verifyBlackboxManifestResults skips unrun suites on shard/filter runs (che
   );
 });
 
+test("verifyBlackboxManifestResults checks a Node test file split over several suite files case by case, each in its own suite", () => {
+  const first = "pion/station-host/tests/e2e/blackbox-http-split.test.ts";
+  const second = "pion/station-host/tests/e2e/blackbox-http-split-back.test.ts";
+  withTempManifest(
+    {
+      schema_version: 1,
+      suites: [
+        { ts_file: "station/test/split.test.ts", suite_file: first, test_names: ["bb: one", "bb: two"], status: "partial", missing_assertions: ["m"] },
+        { ts_file: "station/test/split.test.ts", suite_file: second, test_names: ["bb: back"], status: "partial", missing_assertions: ["m"] },
+      ],
+    },
+    (manifestPath) => {
+      const one = { suite: first, ok: true, passed: ["bb: one", "bb: two"], failed: [], skipped: 0 };
+      const sharded = verifyBlackboxManifestResults([one], { manifestPath, checkAll: false });
+      assert.equal(sharded.ok, true, sharded.errors.join("\n"));
+      assert.equal(sharded.checkedTests, 2);
+      const cut = { suite: second, ok: false, passed: [], failed: [], skipped: 0, timedOut: true };
+      const both = verifyBlackboxManifestResults([one, cut], { manifestPath, checkAll: true });
+      assert.equal(both.ok, false);
+      assert.deepEqual(both.errors.length, 1);
+      assert.ok(both.errors[0].includes('"bb: back"') && both.errors[0].includes(second), both.errors[0]);
+      const whole = verifyBlackboxManifestResults([one, { ...cut, ok: true, passed: ["bb: back"], timedOut: false }], { manifestPath, checkAll: true });
+      assert.equal(whole.ok, true, whole.errors.join("\n"));
+      assert.equal(whole.checkedSuites, 2);
+    },
+  );
+});
+
 test("verifyBlackboxManifestResults handles empty manifest and rejects invalid JSON", () => {
   withTempManifest({ schema_version: 1, suites: [] }, (manifestPath) => {
     const res = verifyBlackboxManifestResults([], { manifestPath, checkAll: true });
