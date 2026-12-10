@@ -93,6 +93,13 @@ test "parity(lan): is_lan_address and paths_on_lan match lan.ts isLanAddress and
   if on("{\"value\":[{\"selected\":true,\"relay\":\"https://relay.example/\",\"ip\":null},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}") { panic("a relay chosen") }
   if on("[{\"selected\":true,\"ip\":\"35.1.2.3:1\"}]") { panic("direct across the internet") }
   if on("{\"paths\":[]}") { panic("no path said") }
+  if on("[{\"selected\":true,\"relay\":\"https://relay.example/\"}]") { panic("a relay is not") }
+  // (a mesh scope's own way names neither relay nor address: only where the connection has a way direct on the LAN)
+  if on("{\"value\":[{\"selected\":true,\"relay\":null,\"ip\":null}]}") { panic("a scope's way alone is not local") }
+  if !on("{\"value\":[{\"selected\":true,\"relay\":null,\"ip\":null},{\"selected\":false,\"relay\":null,\"ip\":\"127.0.0.1:4000\"}]}") { panic("a scope's way beside a direct local one is") }
+  if on("{\"value\":[{\"selected\":true,\"relay\":null,\"ip\":null},{\"selected\":false,\"relay\":\"https://relay.example/\",\"ip\":null},{\"selected\":false,\"ip\":\"35.1.2.3:1\"}]}") { panic("a scope's way beside a relay and a public address is not") }
+  let said = chosen_path_said(match base_codec::json_parse("{\"value\":[{\"selected\":true,\"relay\":null,\"ip\":null}]}") { Ok(v) => v; Err(_) => base_codec::json_null() })
+  if !said.contains("selected") { panic("a way naming nothing is said whole: " + said) }
   let chosen = fn(raw : String) -> Bool { paths_chosen(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }) }
   if !chosen("[{\"selected\":true,\"ip\":\"35.1.2.3:1\"}]") || chosen("{\"value\":[]}") || chosen("[{\"selected\":false,\"ip\":\"10.0.0.1:1\"}]") { panic("a path chosen or none") }
 }

@@ -336,6 +336,62 @@ test("the lock moved on while the cloud answers too many requests: read again a 
   assert.equal(held(r.core.inner, "ws")?.head?.seq, 1, "read again, and this device in the lock");
 });
 
+test("the account system's minute used up holds back no lock read: the lock the view says moved on is read at once", async () => {
+  // (the locks have a minute of their own, cloud/src/api.ts LOCK_ROUTE: a device put in the lock is let in at once
+  // whatever the account's other asks spent)
+  const owner = elsewhere();
+  const r = await rig(() => ({ ws: genesis("ws", owner, true, [], {}, "ef".repeat(32), [phone]) }));
+  await r.watch({ topic: "lock", workspace: "ws" });
+  const g = r.cloud.chains.get("ws")![0]!;
+  const sign = (e: ReturnType<typeof next>): Entry => ({ ...e, sig: { key: owner.id, alg: "Ed25519", sig: owner.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(e))])) } });
+  const approval = sign(next("ws", { seq: 0, hash: entryHash(g), genesis: entryHash(g) }, r.host.nowMs() / 1000, "device", { id: ME, sub: "s1", kind: "app", label: "this" }));
+  r.cloud.chains.set("ws", [g, approval]);
+  r.core.inner.cloudSync.limits.closeFor("s1", 60_000);
+  r.core.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({ ...(w as object), lock: r.cloud.head("ws") }));
+  await r.host.time.pass(1_000);
+  assert.equal(held(r.core.inner, "ws")?.head?.seq, 1, "read at once, and this device in the lock");
+  assert.notEqual(r.core.inner.cloudSync.limits.until("s1"), undefined, "the account system's gate still closed");
+});
+
+test("a lock read the locks' minute turns away closes their gate alone: the account's views still go, the other locks wait and are each read once", async () => {
+  const owner = elsewhere();
+  const r = await rig(() => ({ ws: genesis("ws", owner, true, [], {}, "ef".repeat(32), [phone]), w2: genesis("w2", owner, true, [], {}, "ef".repeat(32), [phone]) }));
+  await r.watch({ topic: "lock", workspace: "ws" });
+  await r.host.time.pass(1_000);
+  const sign = (e: ReturnType<typeof next>): Entry => ({ ...e, sig: { key: owner.id, alg: "Ed25519", sig: owner.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(e))])) } });
+  const moved = (ws: string) => {
+    const g = r.cloud.chains.get(ws)![0]!;
+    r.cloud.chains.set(ws, [g, sign(next(ws, { seq: 0, hash: entryHash(g), genesis: entryHash(g) }, r.host.nowMs() / 1000, "device", { id: ME, sub: "s1", kind: "app", label: "this" }))]);
+    r.core.inner.data.update({ topic: "workspace", workspace: ws }, (w) => ({ ...(w as object), lock: r.cloud.head(ws) }));
+  };
+  const asked = (part: string) => r.host.requests.filter((q) => q.url.includes(part)).length;
+  let limited = 1;
+  stationReplies(r.host, (req) => (req.url.includes("/v1/workspaces/ws/lock?") && limited-- > 0 ? status(429, { error: "rate_limited" }) : r.cloud.reply(req)));
+  moved("ws");
+  await r.host.time.pass(1_000);
+  assert.equal(limited, 0, "turned away once");
+  assert.equal(r.core.inner.cloudSync.limits.until("s1"), undefined, "the account system's gate not closed by the locks' minute");
+  assert.notEqual(r.core.inner.cloudSync.lockLimits?.until("s1"), undefined, "the locks' gate closed");
+  // (a workspace's view, of the account system's minute, read as ever)
+  const views = () => r.host.requests.filter((q) => q.url.endsWith("/v1/workspaces/w2")).length;
+  const before = views();
+  r.host.socketSend("/v1/events", JSON.stringify({ type: "workspace", id: "w2" }));
+  await r.host.time.pass(1_000);
+  assert.equal(views(), before + 1, "a view read goes");
+  // (the other workspace's lock moved on: waits for the locks' gate, then is read once)
+  const w2Locks = asked("/v1/workspaces/w2/lock");
+  moved("w2");
+  await r.host.time.pass(1_000);
+  assert.equal(asked("/v1/workspaces/w2/lock"), w2Locks, "not read while the locks' gate is closed");
+  await r.host.time.pass(9_000);
+  assert.equal(held(r.core.inner, "ws")?.head?.seq, 1, "the one turned away read again");
+  assert.equal(held(r.core.inner, "w2")?.head?.seq, 1, "the one that waited read");
+  const after = asked("/v1/workspaces/w2/lock");
+  await r.host.time.pass(30_000);
+  assert.equal(asked("/v1/workspaces/w2/lock"), after, "once");
+  assert.equal(r.core.inner.cloudSync.lockLimits?.until("s1"), undefined, "the locks' gate gone once open");
+});
+
 test("a station that refused this device is tried again as its person's own lock moves on, not only the workspace's", async () => {
   const r = await rig((_me) => ({ ws: genesis("ws", elsewhere(), false) }));
   await r.watch({ topic: "lock", workspace: "ws" });

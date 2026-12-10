@@ -127,6 +127,7 @@ fn ClientCore::wire_station_hooks(
       !events.heard_needs_refresh()
       if can_resume {
         let was_restored = events.take_restored()
+        // (the same three `StationEvents::marks_read_cause` says, in its order, on the stream's span)
         if was_restored || events.shared_viewer.is_none() || events.marks_pending {
           self.schedule_marks_read(station, sync, [], [], true, at_once=true)
         }

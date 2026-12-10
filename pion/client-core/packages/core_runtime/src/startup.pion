@@ -1108,6 +1108,12 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_on_workspace_refresh(fn(ws : String) -> Unit {
     trigger_workspace_confirm_fetch(sess, ws)
   })
+  // (a view that waited for the account's gate read as it opens, `cc_account_limited.pion`)
+  core.set_on_limited_workspace(fn(ws : String) -> Unit {
+    if !sess.stopped {
+      read_workspace_view(sess, ws)
+    }
+  })
   core.set_on_workspace_refresh_k(fn(ws : String, done : () -> Unit) -> Unit {
     trigger_workspace_confirm_fetch(sess, ws, done=Some(done))
   })

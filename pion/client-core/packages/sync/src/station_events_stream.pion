@@ -715,83 +715,6 @@ fn StationEvents::mark_stopped_if_not_paused(self : StationEvents) -> Unit {
   }
 }
 
-/// Double-checks `self.stopped || effect::is_interrupted()` before and after backoff sleep.
-fn StationEvents::schedule_reconnect_k(
-  self : StationEvents,
-  rt : effect::Runtime,
-  tried_at : Int64,
-  k : (effect::Exit[Unit]) -> Unit,
-) -> Unit {
-  if self.stopped || effect::is_interrupted() {
-    self.mark_stopped_if_not_paused()
-    k(effect::Exit::Interrupted)
-    return
-  }
-  // (a stream that took over and did not open is opened as any other: what it may have missed is read)
-  self.clear_handover()
-  let wait_from = rt.now()
-  // The SSE open watchdog may end the stream while a bounded lock retry is still due.
-  let retry_at = match self.woke.mesh_lock_retry_at {
-    Some(at) => at()
-    None => None
-  }
-  let delay = match retry_at {
-    Some(at) => if at > wait_from { (at - wait_from).to_int() } else { 0 }
-    None => self.compute_reconnect_delay_ms(tried_at)
-  }
-  if self.is_recording() {
-    let reason = self.reconnect_wait_reason(tried_at)
-    let misses = self.attempts
-    let why = match self.link.message(self.shared_lang) { Some(m) => m; None => "" }
-    self.record_line("link wait", fn() -> String {
-      record_station_tag(self.heard_address()) + " " + ((delay + 500) / 1000).to_string() + "s (" + reason + ") misses=" + misses.to_string() + " why=" + record_said(why)
-    })
-  }
-  self.set_state(ConnectionState::Reconnecting(delay))
-  self.wait_or_wake_k(rt, delay, fn(sex : effect::Exit[(Bool, Bool)]) -> Unit {
-    if self.stopped || effect::is_interrupted() {
-      self.mark_stopped_if_not_paused()
-      k(effect::Exit::Interrupted)
-      return
-    }
-    match sex {
-      effect::Exit::Interrupted => {
-        self.mark_stopped_if_not_paused()
-        k(effect::Exit::Interrupted)
-      }
-      effect::Exit::Succeeded((ui_woken, back_woken)) => {
-        if self.is_recording() {
-          let elapsed_s = (rt.now() - wait_from + 500L) / 1000L
-          let by_what = if ui_woken {
-            "a wake (UI back, network, retry)"
-          } else if back_woken {
-            "the cloud or its pings (back)"
-          } else {
-            "its time"
-          }
-          self.record_line("link woke", fn() -> String {
-            record_station_tag(self.heard_address()) + " by " + by_what + " after " + elapsed_s.to_string() + "s"
-          })
-        }
-        // (taken out of its wait by a UI wake or back signal: `#retrying`; UI wake also clears streaks and waits `#behindInView`)
-        if ui_woken || back_woken {
-          self.link.woken()
-        }
-        if ui_woken {
-          self.woke.brief_streak = 0
-          self.woke.costly_streak = 0
-          self.woke.auth_rotate_streak = 0
-          // (woken with the others: of a workspace not in view, behind those of the one in view, `link.ts`)
-          self.behind_in_view_k(rt, k)
-          return
-        }
-        self.stream_loop_k(rt, k)
-      }
-      _ => self.stream_loop_k(rt, k)
-    }
-  })
-}
-
 /// Process a parsed SSE chunk segmented at `event: lock` boundaries under `stream_cap`:
 /// - `event: lock` control frames are ALWAYS dispatched immediately (never blocked by `authGen`),
 ///   including both inline `entries` and real station `{workspace, head}` notifications.
@@ -917,19 +840,46 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.next_hub_bypass = false
     headers.push((HUB_BYPASS_HEADER, "1"))
   }
-  let opening = match self.woke.reports {
+  // (a stream of its own, `link.ts`' new `#follow`: `station.connect`; one opened again says how the one before ended)
+  let follow_first = self.handoff.first
+  self.handoff.first = false
+  let previous = if follow_first { None } else { self.handoff.previous }
+  self.handoff.previous = None
+  let my_epoch = self.stream_epoch
+  // (a new one opened in the place of one open: gone on on, its opening's span the one begun as it was asked for,
+  // `station_events_handoff.pion`)
+  let adopt = self.take_probe(my_epoch)
+  if adopt.is_none() { self.handoff.skip_through = None }
+  let adopted_trace = match adopt {
+    Some(p) => {
+      let t = p.trace
+      p.trace = None
+      t
+    }
+    None => None
+  }
+  let opening = if adopt.is_some() { adopted_trace } else { match self.woke.reports {
     Some(r) if r.enabled => {
       r.fresh.on_try(self.station)
-      let t = r.begin_station_trace(self.station, self.stream_no() > 0)
+      let t = r.begin_station_trace(self.station, !follow_first && self.stream_no() > 0)
+      match previous {
+        Some((why, lasted)) => {
+          t.put("stillfail.previous.end", base_codec::json_str(why))
+          t.put("stillfail.previous.lasted_ms", base_codec::json_int64(lasted))
+        }
+        None => ()
+      }
       headers.push(t.header())
       Some((r, t))
     }
     _ => None
-  }
-  let sent_since_cursor = self.last_event_id
+  } }
+  let sent_since_cursor = match adopt { Some(p) => p.since; None => self.last_event_id }
   let sent_since = sent_since_cursor.is_some()
-  let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
-  let my_epoch = self.stream_epoch
+  let path = match adopt {
+    Some(p) => p.path
+    None => events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
+  }
   let stream_account_epoch = self.current_account_epoch()
   let stream_link_uid_box : Array[Int] = [self.current_serving_link_uid()]
   let stream_cap : Option[WorkspaceCapability] = match self.auth {
@@ -1036,7 +986,16 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
       match opening {
-        Some((_, t)) => t.put("stillfail.resumed", base_codec::json_bool(stream_resumed[0]))
+        Some((_, t)) => {
+          t.put("stillfail.resumed", base_codec::json_bool(stream_resumed[0]))
+          // (taken up from where a core before this one was, `link.ts`; and why a stream come back reads its marks)
+          if self.cursor.restored { t.put("stillfail.restored", base_codec::json_bool(true)) }
+          // (a stream taken over reads no marks: `on_connected` is not run for it)
+          match (if stream_resumed[0] && !self.handing_over { self.marks_read_cause() } else { None }) {
+            Some(cause) => t.put("stillfail.marks_read", base_codec::json_str(cause))
+            None => ()
+          }
+        }
         None => ()
       }
       emit_open_span(1, false)
@@ -1173,7 +1132,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
               break
             }
           }
-          let evs = self.prepare_sse_chunk(raw_evs)
+          // (what a stream taken over tells again of what the one before told, not told twice: let go of by its own
+          // `id:` before anything makes events of a chunk one or says their ids again, `prepare_sse_chunk`)
+          let evs = self.prepare_sse_chunk(self.handoff_skip(raw_evs))
           let expected_uid = if hub_watched[0] { 0 } else { stream_link_uid_box[0] }
           let abort_stream = fn() -> Unit {
             let link_swapped = !hub_watched[0] && stream_link_uid_box[0] != 0 && self.current_serving_link_uid() != stream_link_uid_box[0]
@@ -1267,22 +1228,36 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
     }
-    match ev_stream {
-      Some(es) => match es.open_live_k {
-        Some(open) => open(path, headers, on_headers, on_chunk, fn() -> Unit {
-          if !aborted[0] && self.stream_epoch == my_epoch {
-            hub_watched[0] = true
-            self.woke.hub_watched_last = true
-            if established[0] {
-              self.stop_idle_watch()
-              self.note_hub_established()
-            }
-            stop_local_health()
-          }
-        }, on_done)
-        None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
+    let on_hub = fn() -> Unit {
+      if !aborted[0] && self.stream_epoch == my_epoch {
+        hub_watched[0] = true
+        self.woke.hub_watched_last = true
+        if established[0] {
+          self.stop_idle_watch()
+          self.note_hub_established()
+        }
+        stop_local_health()
       }
-      None => stream_fn(path, headers, on_chunk, on_done)
+    }
+    match adopt {
+      Some(p) => {
+        // (opened in the fiber that asked it: let go of as this one is)
+        let gone : effect::Deferred[Unit] = effect::Deferred::new()
+        p.attach(ProbeSink::{ on_headers, on_chunk, on_hub, on_done: fn(ex : effect::Exit[Unit]) -> Unit {
+          let _ = gone.succeed(())
+          on_done(ex)
+        } })
+        gone.wait_k(fn(gex : effect::Exit[Unit]) -> Unit {
+          if gex is effect::Exit::Interrupted { self.probe_cancel(p) }
+        })
+      }
+      None => match ev_stream {
+        Some(es) => match es.open_live_k {
+          Some(open) => open(path, headers, on_headers, on_chunk, on_hub, on_done)
+          None => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
+        }
+        None => stream_fn(path, headers, on_chunk, on_done)
+      }
     }
   })
   if aborted[0] || self.stopped {
@@ -1335,6 +1310,9 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     stop_local_health()
     self.active_stream_fiber = None
     self.active_cancel = None
+    // (a new one opening in its place let go of with it: the next opened asks for what is wanted now, from where this
+    // one was, and what it held is told again on it)
+    self.handoff_drop()
     // (none open now: `link.ts` `link.viaHub = false` as it ends)
     self.hub_live = false
     if self.stopped || effect::is_interrupted() {
@@ -1375,6 +1353,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           let auth_rotated = ended[0] == ENDED_AUTH_ROTATED
           let post_freeze_idle = ended[0] == ENDED_IDLE_FROZEN
           let lasted = if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }
+          self.handoff.previous = Some((if opened_box[0] { ended_code(ended[0], ended_err[0].is_some()) } else { "open_failed" }, lasted))
           let mut auth_fast = false
           if opened_box[0] && auth_rotated {
             let paid_snapshot = snapshotted[0] || self.woke.missed_in_stream
@@ -1458,6 +1437,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         }
       }
       effect::Exit::Failed(_) => {
+        self.handoff.previous = Some((if opened_box[0] { "failed" } else { "open_failed" }, if opened_at[0] >= 0L { rt.now() - opened_at[0] } else { 0L }))
         if !opened_box[0] {
           self.attempts += 1
         }
