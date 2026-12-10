@@ -449,6 +449,12 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       Some(ev) => return Some(ev)
       None => ()
     }
+  } else {
+    // (the list whole: of what is kept too, where that is whole now)
+    match self.pw_profiles_whole(id, ws_scope) {
+      Some(ev) => return Some(ev)
+      None => ()
+    }
   }
   let infos = match self.page_stations(id, ws_scope) {
     Ok(s) => s
