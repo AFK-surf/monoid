@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
-import { chatFeedback } from "../src/feedback-replies.ts";
+import { chatFeedback, feedbackRevision } from "../src/feedback-replies.ts";
+import { LIMITED_MS } from "../src/sync/cloud.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { account, answers, apply, call, nowS, subscribe, v } from "./helpers.ts";
@@ -112,4 +113,114 @@ test("the replies are read as the events socket opens and as the cloud says they
   apply(host, values2);
   assert.deepEqual([v(values2, 1).reports[0].latestId, v(values2, 1).reports[0].dismissed, v(values2, 1).reports[0].latest], ["r10", false, "查到了，0.1.8701 已修。"]);
   core2.close();
+});
+
+test("startup and reconnect skip /feedback when /v1/me feedback_latest confirms empty or unchanged, and clear removed feedback locally", async () => {
+  const host = new FakeHost();
+  host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
+  const workspaces = Array.from({ length: 12 }, (_, i) => ({ id: `w${i + 1}`, name: `W${i + 1}` }));
+  let w1Kept: J = { feedback: [report(12, "chat:c-1", [team("r1", "第一条回复")])] };
+  let feedbackLatest: Record<string, string> = { w1: feedbackRevision(w1Kept)! };
+  host.onFetch((req) => {
+    const path = req.url.replace("https://stillfail.test", "");
+    if (path === "/v1/me") {
+      return jsonResponse(200, { user: { sub: "s1" }, workspaces, invitations: [], relay_url: "https://relay.test", feedback_latest: feedbackLatest });
+    }
+    const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
+    if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
+    if (path === "/v1/workspaces/w1/feedback" && req.method === "GET") return jsonResponse(200, w1Kept);
+    if (/^\/v1\/workspaces\/w\d+\/feedback$/.test(path) && req.method === "GET") return jsonResponse(200, { feedback: [] });
+    if (path === "/v1/auth/sessions") return jsonResponse(200, { sessions: [] });
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  const core = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "chatFeedback", station: "w1/st", session: "chat:c-1" });
+  const fbPaths = (since = 0) =>
+    host.requests.slice(since).map((r) => r.url.replace("https://stillfail.test", "")).filter((p) => p.endsWith("/feedback"));
+  try {
+    await host.settle();
+    apply(host, values);
+    // Only w1 has an entry in feedback_latest -> w2..w12 make 0 feedback requests.
+    assert.deepEqual(fbPaths(0), ["/v1/workspaces/w1/feedback"]);
+    assert.equal(v(values, 1).reports.length, 1);
+
+    // Reconnect with unchanged feedback_latest -> 0 feedback requests across all 12 workspaces.
+    const beforeReconnect = host.requests.length;
+    host.sockets.at(-1)!.end();
+    await host.time.pass(5_000, 50);
+    await host.settle();
+    assert.deepEqual(fbPaths(beforeReconnect), []);
+
+    // Reconnect with a new reply in feedback_latest -> fetches ONLY w1 once.
+    w1Kept = { feedback: [report(12, "chat:c-1", [team("r1", "第一条回复"), team("r2", "第二条回复")])] };
+    feedbackLatest = { w1: feedbackRevision(w1Kept)! };
+    const beforeUpdated = host.requests.length;
+    host.sockets.at(-1)!.end();
+    await host.time.pass(5_000, 50);
+    await host.settle();
+    apply(host, values);
+    assert.deepEqual(fbPaths(beforeUpdated), ["/v1/workspaces/w1/feedback"]);
+    assert.equal(v(values, 1).reports[0].latestId, "r2");
+
+    // Reconnect when feedback_latest no longer lists w1 -> clears cached feedback locally with 0 HTTP.
+    feedbackLatest = {};
+    const beforeClear = host.requests.length;
+    host.sockets.at(-1)!.end();
+    await host.time.pass(5_000, 50);
+    await host.settle();
+    apply(host, values);
+    assert.deepEqual(fbPaths(beforeClear), []);
+    assert.deepEqual(v(values, 1), { reports: [] });
+  } finally {
+    core.close();
+  }
+});
+
+test("a 429 on /feedback halts remaining queued feedback reads for that account and retries once after LIMITED_MS", async () => {
+  const host = new FakeHost();
+  host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
+  const workspaces = Array.from({ length: 12 }, (_, i) => ({ id: `w${i + 1}`, name: `W${i + 1}` }));
+  let rateLimit = true;
+  host.onFetch((req) => {
+    const path = req.url.replace("https://stillfail.test", "");
+    // Omit feedback_latest (older cloud) so all 12 workspaces enqueue /feedback on startup.
+    if (path === "/v1/me") return jsonResponse(200, { user: { sub: "s1" }, workspaces, invitations: [], relay_url: "https://relay.test" });
+    const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
+    if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
+    if (/^\/v1\/workspaces\/w\d+\/feedback$/.test(path) && req.method === "GET") {
+      if (rateLimit) return jsonResponse(429, { error: "rate_limited" });
+      return jsonResponse(200, { feedback: [report(12, "chat:c-1", [team("r1", "ok")])] });
+    }
+    if (path === "/v1/auth/sessions") return jsonResponse(200, { sessions: [] });
+    return jsonResponse(404, { error: "not_found" });
+  });
+
+  const core = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  const ui = core.connect();
+  const values = new Map();
+  subscribe(core, ui, 1, { topic: "chatFeedback", station: "w12/st", session: "chat:c-1" });
+  const fbPaths = (since = 0) =>
+    host.requests.slice(since).map((r) => r.url.replace("https://stillfail.test", "")).filter((p) => p.endsWith("/feedback"));
+  try {
+    await host.settle();
+    // Cloud lane concurrency is 4: once the first 429 lands, remaining queued feedback reads defer without hitting cloud.
+    const initialAttempts = fbPaths(0).length;
+    assert.ok(initialAttempts >= 1 && initialAttempts <= 4, `expected 1..4 feedback attempts before 429 cooldown, got ${initialAttempts}`);
+    // /v1/auth/sessions was enqueued before feedback and succeeded.
+    assert.ok(host.requests.some((r) => r.url.endsWith("/v1/auth/sessions")));
+
+    // After LIMITED_MS with rate limiting cleared, all 12 deferred workspaces retry and populate cache.
+    rateLimit = false;
+    const beforeRetry = host.requests.length;
+    await host.time.pass(LIMITED_MS + 100, 100);
+    await host.settle();
+    apply(host, values);
+    assert.equal(fbPaths(beforeRetry).length, 12);
+    assert.equal(v(values, 1).reports.length, 1);
+  } finally {
+    core.close();
+  }
 });

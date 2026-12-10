@@ -131,6 +131,10 @@ pub struct ClientCore {
   mut feedback_touched : Bool
   mut feedback_cloud_ready : Bool
   feedback_synced : Map[String, Bool]
+  feedback_dirty : Map[String, Bool]
+  mut feedback_retry_gen : Int
+  mut feedback_retry_active : Bool
+  feedback_retry_ids : Map[String, Bool]
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
@@ -546,6 +550,10 @@ pub fn ClientCore::new(
     feedback_touched: false,
     feedback_cloud_ready: false,
     feedback_synced: Map::new(),
+    feedback_dirty: Map::new(),
+    feedback_retry_gen: 0,
+    feedback_retry_active: false,
+    feedback_retry_ids: Map::new(),
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),

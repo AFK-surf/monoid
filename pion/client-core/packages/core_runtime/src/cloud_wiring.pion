@@ -143,8 +143,8 @@ fn wire_live_cloud_sync(
           let _ = reconcile_station_autodial(sess)
           sess.ws_detail_fetched.clear()
           read_linked_workspaces(sess)
-          sess.core.feedback_sync_linked()
           login_sessions_me_came(sess)
+          sess.core.feedback_me_updated()
         }
         Err(msg) => if msg == "reentrant_membership_commit" {
           schedule_deferred_me_reconcile(sess, cs)

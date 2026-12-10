@@ -267,8 +267,9 @@ export class Directory extends DurableObject<Env> {
     return this.#workspaces.joinBySignIn(email, role);
   }
 
-  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[] } & ReturnType<typeof relays> {
-    return this.#workspaces.me(sub);
+  me(sub: string): { user: MeView | null; workspaces: WorkspaceSummary[]; feedback_latest: Record<string, string> } & ReturnType<typeof relays> {
+    const view = this.#workspaces.me(sub);
+    return { ...view, feedback_latest: this.#feedback.feedbackLatestFor(view.workspaces.map((w) => w.id)) };
   }
 
   createWorkspace(sub: string, name: string, admin: boolean, code: unknown): WorkspaceView {

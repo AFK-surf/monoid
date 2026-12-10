@@ -311,6 +311,84 @@ export class DirectoryFeedback {
     return { feedback };
   }
 
+  /**
+   * Compact per-workspace revision tokens (`<reportCount>:<maxNumber>:<replyCount>:<maxReplyId>`) for all workspaces in
+   * `workspaces` that have at least one team-replied feedback report, matching `feedbackOf`'s visibility and
+   * `FEEDBACK_SHOWN` cap. Returned in `GET /v1/me` so clients skip `GET /v1/workspaces/<id>/feedback` on startup and
+   * reconnect for workspaces with no feedback or unchanged replies.
+   */
+  feedbackLatestFor(workspaces: readonly string[]): Record<string, string> {
+    if (workspaces.length === 0) return {};
+    const wsSet = new Set(workspaces);
+    const seenPerWs = new Map<string, number>();
+    const visibleByWs = new Map<string, { ids: string[]; maxNumber: number }>();
+    const allFeedbackIds = new Set<string>();
+    const rows: Row[] = [];
+    chunked([...wsSet], (batch, marks) => {
+      rows.push(
+        ...this.#db.rows(
+          `SELECT s.workspace AS member_ws, f.id, f.number, f.station, f.context
+           FROM feedback f JOIN station_members s ON s.station = f.station AND s.workspace IN (${marks})
+           WHERE EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id AND r.author = 'team')
+           ORDER BY f.number DESC`,
+          ...batch,
+        ),
+      );
+    });
+    if (rows.length === 0) return {};
+    if (wsSet.size > SQL_BATCH) rows.sort((a, b) => (b.number as number) - (a.number as number));
+
+    const chatWsCache = new Map<string, string | null>();
+    for (const r of rows) {
+      const ws = r.member_ws as string;
+      const seen = seenPerWs.get(ws) ?? 0;
+      if (seen >= FEEDBACK_SHOWN) continue;
+      seenPerWs.set(ws, seen + 1);
+      const fid = r.id as string;
+      let chatWs = chatWsCache.get(fid);
+      if (chatWs === undefined) {
+        chatWs = this.#chatWorkspace(r.station as string, r.context as string | null);
+        chatWsCache.set(fid, chatWs);
+      }
+      if (chatWs !== ws) continue;
+      const num = r.number as number;
+      let entry = visibleByWs.get(ws);
+      if (!entry) {
+        entry = { ids: [], maxNumber: num };
+        visibleByWs.set(ws, entry);
+      } else if (num > entry.maxNumber) {
+        entry.maxNumber = num;
+      }
+      entry.ids.push(fid);
+      allFeedbackIds.add(fid);
+    }
+    if (allFeedbackIds.size === 0) return {};
+
+    const replyStats = new Map<string, { count: number; maxId: string }>();
+    chunked([...allFeedbackIds], (batch, marks) => {
+      for (const r of this.#db.rows(
+        `SELECT feedback, COUNT(*) AS n, MAX(id) AS latest FROM feedback_replies WHERE feedback IN (${marks}) GROUP BY feedback`,
+        ...batch,
+      )) {
+        replyStats.set(r.feedback as string, { count: r.n as number, maxId: (r.latest as string | null) ?? "" });
+      }
+    });
+
+    const out: Record<string, string> = {};
+    for (const [ws, entry] of visibleByWs) {
+      let replyCount = 0;
+      let maxReplyId = "";
+      for (const fid of entry.ids) {
+        const st = replyStats.get(fid);
+        if (!st) continue;
+        replyCount += st.count;
+        if (st.maxId > maxReplyId) maxReplyId = st.maxId;
+      }
+      if (replyCount > 0) out[ws] = `${entry.ids.length}:${entry.maxNumber}:${replyCount}:${maxReplyId}`;
+    }
+    return out;
+  }
+
   /** A member answers, in the app, a report shown in a chat of the workspace: kept as theirs. */
   memberFeedbackReply(sub: string, workspace: string, id: string, text: string): { id: string } {
     this.#db.role(sub, workspace);

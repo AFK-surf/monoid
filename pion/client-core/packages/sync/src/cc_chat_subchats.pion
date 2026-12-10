@@ -483,6 +483,83 @@ fn ClientCore::call_feedback_dismiss(self : ClientCore, id : Int64, params : bas
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }
 
+/// How long background `/feedback` reads wait after the cloud answers HTTP 429 (`LIMITED_MS`).
+let FEEDBACK_LIMITED_MS : Int = 60000
+
+fn ClientCore::me_feedback_latest(self : ClientCore) -> Option[base_codec::Json] {
+  match store::get_account_doc(self.db, "me") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(doc) => match base_codec::json_get(doc, "feedback_latest") {
+        Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
+        _ => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Whether workspace `ws` needs a `GET /v1/workspaces/<ws>/feedback` read based on `/v1/me` `feedback_latest` and
+/// cached local feedback. Returns `true` for older clouds omitting `feedback_latest` or after an unlinked live event.
+/// Clears stale cached feedback locally with 0 HTTP when the cloud confirms no team-replied reports remain.
+fn ClientCore::feedback_needs_fetch(self : ClientCore, ws : String) -> Bool {
+  if self.feedback_dirty.get(ws) == Some(true) {
+    return true
+  }
+  let latest_map = match self.me_feedback_latest() {
+    Some(m) => m
+    None => return true
+  }
+  let expected : Option[String] = match base_codec::json_get(latest_map, ws) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+  let cached = present::feedback_revision(self.feedback_record(ws, present::FEEDBACK_RECORD))
+  match expected {
+    None => {
+      if cached.is_some() {
+        match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, "{\"feedback\":[]}") {
+          sql::SqlResult::Ok(_) => self.feedback_touched = true
+          sql::SqlResult::Err(_) => ()
+        }
+      }
+      false
+    }
+    Some(exp) => cached != Some(exp)
+  }
+}
+
+fn ClientCore::feedback_later(self : ClientCore, ws : String) -> Unit {
+  self.feedback_retry_ids.set(ws, true)
+  if self.feedback_retry_active {
+    return
+  }
+  self.feedback_retry_active = true
+  self.feedback_retry_gen += 1
+  let gen = self.feedback_retry_gen
+  let epoch = self.account_epoch
+  // timer: a retry after a failure (429), as `sync/cloud.ts` `#feedbackLater`
+  self.rt.after_with(FEEDBACK_LIMITED_MS, fn() -> Unit {
+    if self.account_epoch != epoch || self.feedback_retry_gen != gen {
+      return
+    }
+    self.feedback_retry_active = false
+    let pending = self.feedback_retry_ids.keys()
+    self.feedback_retry_ids.clear()
+    for w in pending {
+      if !self.can_read_workspace(w) {
+        continue
+      }
+      if self.links_workspace_now(w) {
+        self.feedback_changed(w)
+      } else {
+        self.feedback_synced.remove(w)
+        self.feedback_dirty.set(w, true)
+      }
+    }
+  }, true, "feedback:retry")
+}
+
 /// The team's replies on a workspace's bug reports changed (its event, its socket opening, an answer from here): read
 /// again of still.fail cloud as the account that holds it (`feedbackChanged` / `#feedback`): kept as given, let go of
 /// where the account is no member (404, 403); an answer after the account or the workspace's access moved not kept.
@@ -493,6 +570,11 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
   }
   if !force && !self.links_workspace_now(ws) {
     self.feedback_synced.remove(ws)
+    self.feedback_dirty.set(ws, true)
+    return
+  }
+  if self.feedback_retry_active {
+    self.feedback_later(ws)
     return
   }
   let exec = match self.lock_writes.cloud_exec {
@@ -503,6 +585,7 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
   let epoch = self.account_epoch
   let may = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen }
   self.feedback_synced.set(ws, true)
+  self.feedback_dirty.remove(ws)
   exec(sub, "GET", "/v1/workspaces/" + encode_uri_component(ws) + "/feedback", None, may, fn() -> Unit { () }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     if !may() || !self.can_read_workspace(ws) {
       if self.account_epoch == epoch {
@@ -512,15 +595,20 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
     }
     match r {
       Ok(reply) => if reply.status >= 200 && reply.status < 300 {
+        self.feedback_dirty.remove(ws)
         let kept = if present::cj_is_obj(reply.body) { reply.body } else { base_codec::json_obj([("feedback", base_codec::json_arr([]))]) }
         match store::put_workspace_pref(self.db, ws, present::FEEDBACK_RECORD, base_codec::json_stringify(kept)) {
           sql::SqlResult::Ok(_) => self.feedback_touched = true
           sql::SqlResult::Err(_) => ()
         }
       } else if reply.status == 404 || reply.status == 403 {
+        self.feedback_dirty.remove(ws)
         let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_RECORD)
         let _ = store::delete_workspace_pref(self.db, ws, present::FEEDBACK_DISMISSED)
         self.feedback_touched = true
+      } else if reply.status == 429 {
+        self.feedback_synced.remove(ws)
+        self.feedback_later(ws)
       } else {
         self.feedback_synced.remove(ws)
       }
@@ -529,16 +617,43 @@ pub fn ClientCore::feedback_changed(self : ClientCore, ws : String, force : Bool
   })
 }
 
-/// The account's events socket opened (`cloudSync.onOpen`): each linked workspace read again (what changed while it
-/// was closed); unlinked workspaces are left unsynced until switched to (`feedback_sync_linked`).
+/// The account's events socket opened (`cloudSync.onOpen`): each linked workspace read again where `/v1/me`
+/// `feedback_latest` indicates changes (or is absent on older clouds); unlinked workspaces stay unsynced until
+/// switched to (`feedback_sync_linked`).
 pub fn ClientCore::feedback_cloud_opened(self : ClientCore) -> Unit {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return
   }
   self.feedback_cloud_ready = true
   self.feedback_synced.clear()
+  self.feedback_dirty.clear()
   for ws in self.linked_workspaces() {
-    self.feedback_changed(ws)
+    if self.feedback_needs_fetch(ws) {
+      self.feedback_changed(ws)
+    } else {
+      self.feedback_synced.set(ws, true)
+      self.feedback_retry_ids.remove(ws)
+    }
+  }
+}
+
+/// Fresh `/v1/me` committed while the events socket is open: re-check linked workspaces against `feedback_latest`
+/// (falling back to `feedback_sync_linked` when an older cloud omits `feedback_latest`).
+pub fn ClientCore::feedback_me_updated(self : ClientCore) -> Unit {
+  if !self.feedback_cloud_ready || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return
+  }
+  if self.me_feedback_latest().is_none() {
+    self.feedback_sync_linked()
+    return
+  }
+  for ws in self.linked_workspaces() {
+    if self.feedback_needs_fetch(ws) {
+      self.feedback_changed(ws)
+    } else {
+      self.feedback_synced.set(ws, true)
+      self.feedback_retry_ids.remove(ws)
+    }
   }
 }
 
@@ -549,7 +664,12 @@ pub fn ClientCore::feedback_sync_linked(self : ClientCore) -> Unit {
   }
   for ws in self.linked_workspaces() {
     if self.feedback_synced.get(ws).is_none() {
-      self.feedback_changed(ws)
+      if self.feedback_needs_fetch(ws) {
+        self.feedback_changed(ws)
+      } else {
+        self.feedback_synced.set(ws, true)
+        self.feedback_retry_ids.remove(ws)
+      }
     }
   }
 }
