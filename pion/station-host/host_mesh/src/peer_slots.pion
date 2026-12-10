@@ -12,7 +12,12 @@ import "station_sys"
 // Waiting asks are taken up again once the plane has handled what may have freed a slot (every exchange ends on a
 // completion the plane loop handles, then ticks), never on a timer of their own; one still waiting after
 // `SLOT_WAIT_MS` (`LIST_MS` for a `station_list` row) is refused `PEER_TRANSPORT_BUSY` as before. Background syncs
-// are still refused at once: each asks again with its own backoff or wake (`on_outbound_freed`).
+// are still refused at once: each asks again with its own backoff or wake (`on_outbound_freed`). A station's word on
+// itself (`told_in_background`) waits for a background slot in a lane of its own: its sender (host_upkeep share.pion
+// `tell_auto`) is woken by nothing else, and a refusal waited out its whole pass backoff (60 s to 5 min), so a
+// station's labels changed by its owner reached the others that late. The plane's own syncs woken by
+// `on_outbound_freed` (lock, ways) may take a background slot freed in a tick before `slot_waits_tick` runs; the word
+// then waits for the next one to free.
 
 // No outbound exchange holds a slot longer than its dial and answer deadlines (`CONNECT_MS` + `ANSWER_MS`) without
 // its bytes moving, so a waiting ask is due one within about this; a synchronous `PlaneInbox::ask_reply` (75 s)
@@ -27,7 +32,7 @@ let SLOT_WAITERS_MOST : Int = 256
 fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L,meter : Option[AskMeter]=None) -> Unit {
   let method = station_common::json_str_field(request,"method").unwrap_or("")
   // (none waits once the station is stopping: `fail_all_pending` answered those waiting already)
-  let waits = !background && !background_peer_method(method) && self.inbox.stopping.load() == 0
+  let waits = (told_in_background(method) || (!background && !background_peer_method(method))) && self.inbox.stopping.load() == 0
   let deadline = if slot_deadline > 0L { slot_deadline } else { now + (if listed.is_some() { LIST_MS } else { SLOT_WAIT_MS }) }
   let wait = fn() -> Unit {
     self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline, meter: meter })
@@ -49,10 +54,15 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
   }
 }
 
+// A background method whose sender asks again only on its next pass, never as a slot frees: it waits for a background
+// slot instead of being refused at once (`share.autoChats`, a station's acceptance of auto chats and its scheduling's
+// labels, said once a run and as they change; host_upkeep share.pion `tell_auto`).
+fn told_in_background(method : String) -> Bool { method == "share.autoChats" }
+
 // Asks wait in order within a lane: one station's notifications (`priority_peer_method`), which have slots kept for
-// them, never wait behind its ordinary asks.
+// them, and what waits for a background slot never wait behind its ordinary asks.
 fn slot_lane(peer : String, method : String) -> String {
-  (if priority_peer_method(method) { "p:" } else { "n:" }) + peer
+  (if priority_peer_method(method) { "p:" } else if background_peer_method(method) { "b:" } else { "n:" }) + peer
 }
 
 fn ask_lane(ask : PendingAsk) -> String {
@@ -89,13 +99,14 @@ fn Plane::hub_takes(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
 // carry it, the Hub's while it is up or else the direct one with a fallback.
 fn Plane::slot_may_be_free(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
   let method = station_common::json_str_field(ask.request,"method").unwrap_or("")
-  let direct = fn() -> Bool { self.net.below_capacity(ask.peer,Some(priority_peer_method(method))) }
+  let background = ask.background || background_peer_method(method)
+  let direct = fn() -> Bool { self.net.below_capacity(ask.peer,Some(priority_peer_method(method)),background=background) }
   if ask.body.is_some() || ask.source.is_some() { return direct() }
   match self.hub_route(ask.wanted,ask.peer,ask.request,secs) {
     None => direct()
     Some(fallback) => {
       let up = self.hub_up(self.hub_ws(ask.wanted,ask.request))
-      if fallback { (up && self.hub_below_capacity(ask.peer,method)) || direct() } else { !up || self.hub_below_capacity(ask.peer,method) }
+      if fallback { (up && self.hub_below_capacity(ask.peer,method,background=background)) || direct() } else { !up || self.hub_below_capacity(ask.peer,method,background=background) }
     }
   }
 }
