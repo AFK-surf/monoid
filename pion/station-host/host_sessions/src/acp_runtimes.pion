@@ -22,6 +22,7 @@ struct AcpAsk {
 
 let AGY_NO_CATALOG_ERR : String = "Antigravity CLI could not load its model catalog: connection failed"
 let AGY_NO_EXPERIMENTS_ERR : String = "Antigravity CLI could not load its experiments: connection failed"
+let AGY_UNREACHED_ERR : String = "Antigravity CLI could not reach its model service: connection failed"
 
 // What a refused agy login's words are as a turn's failure: a sign-in's (the notice and failover say so) where the
 // station's failure words say auth, as agy.ts `failureOf` classifies the error `AgyDriver.begin` throws.

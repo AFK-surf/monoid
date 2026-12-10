@@ -32,6 +32,9 @@ struct TransientSim {
   threads : Map[String, Int]
   entries : Map[Int, Array[(Int, String)]]
   prompts : Array[(String, String)]
+  /// The entry of each message waiting, made once however often it is handed (as a thread keeps it).
+  entered : Map[String, (Int, Int)]
+  said_last : Map[String, String]
   notices : Array[(String, String, String)]
   opens : Array[String]
   gens : Map[String, Int]
@@ -39,6 +42,8 @@ struct TransientSim {
   mut next_gen : Int
   mut next_n : Int
   mut hold_open : Bool
+  /// Its next startups fail so, saying its model service was not reached (agy.ts `AgyUnreached` as Node says it).
+  mut unreached : Int
 }
 
 fn TransientSim::new() -> TransientSim {
@@ -50,6 +55,8 @@ fn TransientSim::new() -> TransientSim {
     threads: Map::new(),
     entries: Map::new(),
     prompts: [],
+    entered: Map::new(),
+    said_last: Map::new(),
     notices: [],
     opens: [],
     gens: Map::new(),
@@ -57,6 +64,7 @@ fn TransientSim::new() -> TransientSim {
     next_gen: 0,
     next_n: 0,
     hold_open: false,
+    unreached: 0,
   }
 }
 
@@ -136,9 +144,20 @@ fn TransientSim::respond(
     return Some(Ok(sessions_core::jbool(self.pending.contains(key))))
   }
   if f == "node.pendingAndFormat" {
+    // (a recovery asks with `allow_empty`: nothing waiting is an empty delivery, as Node answers it)
+    if !self.pending.contains(key) && args.length() > 0 && is_opt_json_true(Some(args[0])) {
+      return Some(Ok(base_codec::json_obj([("pending", base_codec::json_arr([])), ("text", sessions_core::jstr("")), ("widgets", base_codec::json_arr([]))])))
+    }
     match self.pending.get(key) {
       Some(text) => {
-        let (t, n) = self.entry(key, text)
+        let (t, n) = match self.entered.get(key + "\u{0}" + text) {
+          Some(tn) => tn
+          None => {
+            let tn = self.entry(key, text)
+            self.entered.set(key + "\u{0}" + text, tn)
+            tn
+          }
+        }
         return Some(
           Ok(
             base_codec::json_obj([
@@ -227,8 +246,13 @@ fn TransientSim::respond(
     }
     return Some(Ok(base_codec::json_arr(out)))
   }
+  if f == "node.saidLast" {
+    // (what the station said last in its chat, as Node reads it: a run of the same notice is told once)
+    return Some(Ok(match self.said_last.get(key) { Some(t) => sessions_core::jstr(t); None => base_codec::json_null() }))
+  }
   if f == "node.notice" {
     let text = arg_str(0)
+    self.said_last.set(key, text)
     let code = if args.length() > 6 { sessions_core::text_of(args[6], "key") } else { "" }
     self.notices.push((key, text, code))
     let (t, n) = self.entry(key, text)
@@ -245,6 +269,18 @@ fn TransientSim::respond(
     self.opens.push(key)
     if self.hold_open {
       return None
+    }
+    if self.unreached > 0 {
+      self.unreached = self.unreached - 1
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("message", sessions_core::jstr("Antigravity CLI could not reach its model service: connection failed")),
+            ("unreached", sessions_core::jbool(true)),
+            ("runtime", sessions_core::jstr("agy")),
+          ]),
+        ),
+      )
     }
     self.next_gen = self.next_gen + 1
     self.gens.set(key, self.next_gen)
@@ -270,7 +306,9 @@ fn TransientSim::respond(
   }
   if f == "node.words" {
     if arg_str(0) == "coded" {
-      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(arg_str(1))), ("code", sessions_core::field_of(args[2], "code"))])))
+      // (its words say what failed, as Node's do: two failures alike are one run of a notice)
+      let said = arg_str(1) + ": " + sessions_core::text_of(args[2], "message")
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr(said)), ("code", sessions_core::field_of(args[2], "code"))])))
     }
     return Some(Ok(sessions_core::jstr(arg_str(0))))
   }
@@ -634,4 +672,200 @@ test "transient: a try at a model not reached whose startup times out keeps its 
   let ps = sim.prompts_of("s1")
   assert_run(ps.length() == 2 && ps[1].contains("GO_ON_AFTER_NETWORK"), "tried again: " + ps.length().to_string())
   assert_run(sim.notices_with("station.notice.networkRetrying") == 1, "told once")
+}
+
+fn TransientSim::recover(self : TransientSim, key : String, runtime : String) -> Unit {
+  self.s.actors.heard(
+    "{\"call\":" + (self.s.rpcs.length() + 2000).to_string() + ",\"actor\":\"" + key + "\",\"runtime\":\"" + runtime + "\",\"method\":\"recover\",\"args\":[],\"now\":" + self.s.now.to_int().to_string() + "}",
+    self.s.disp,
+  )
+  self.drive()
+}
+
+fn TransientSim::opens_of(self : TransientSim, key : String) -> Int {
+  let mut n = 0
+  for k in self.opens {
+    if k == key {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "transient: a turn cut off by a restart whose startup times out starts again only after its wait" {
+  let sim = TransientSim::new()
+  sim.hold_open = true
+  sim.recover("s1", "agy")
+  let a = get_actor(sim.s.actors, "s1")
+  assert_run(sim.opens_of("s1") == 1, "its recovery opened it")
+  let mut tries = 0
+  while tries < START_RETRY_MOST {
+    let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+    let t0 = sim.s.timers.length()
+    sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
+    assert_run(
+      sim.opens_of("s1") == tries + 1,
+      "started again at once after timeout " + tries.to_string() + ": " + sim.opens_of("s1").to_string(),
+    )
+    let wait = match sim.timer_for(t0, retry_after(tries) * 1000.0) {
+      Some(t) => t
+      None => panic("no wait after timeout " + tries.to_string())
+    }
+    assert_run(a.open_retries == tries + 1, "counted")
+    sim.fire(wait, sim.s.now + retry_after(tries) * 1000.0)
+    tries = tries + 1
+    assert_run(sim.opens_of("s1") == tries + 1, "started again after its wait: " + sim.opens_of("s1").to_string())
+  }
+}
+
+fn TransientSim::call(self : TransientSim, key : String, method : String) -> Unit {
+  self.s.actors.heard(
+    "{\"call\":" + (self.s.rpcs.length() + 3000).to_string() + ",\"actor\":\"" + key + "\",\"runtime\":\"agy\",\"method\":\"" + method + "\",\"args\":[],\"now\":" + self.s.now.to_int().to_string() + "}",
+    self.s.disp,
+  )
+  self.drive()
+}
+
+test "transient: a message heard while a startup hung waits on that startup's retry, not starting it again at once" {
+  let sim = TransientSim::new()
+  sim.hold_open = true
+  sim.recover("s1", "agy")
+  sim.say("s1", "anyone there?")
+  let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+  sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
+  assert_run(sim.opens_of("s1") == 1, "started again at once: " + sim.opens_of("s1").to_string())
+  // Its wait over: the message goes with that try.
+  let wait = match sim.timer_for(0, retry_after(0) * 1000.0) {
+    Some(t) => t
+    None => panic("no wait")
+  }
+  sim.hold_open = false
+  sim.fire(wait, sim.s.now + retry_after(0) * 1000.0)
+  assert_run(sim.opens_of("s1") == 2, "tried again after its wait: " + sim.opens_of("s1").to_string())
+  let ps = sim.prompts_of("s1")
+  assert_run(ps.length() == 1 && ps[0].contains("anyone there?"), "its message given with the try")
+}
+
+test "transient: turns let go after a startup timed out do not start it again before its wait" {
+  let sim = TransientSim::new()
+  sim.hold_open = true
+  sim.recover("s1", "agy")
+  let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+  sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
+  sim.call("s1", "release")
+  assert_run(sim.opens_of("s1") == 1, "started again at once: " + sim.opens_of("s1").to_string())
+}
+
+test "transient: sessions recovered together whose startups time out together each wait before starting again" {
+  let sim = TransientSim::new()
+  sim.hold_open = true
+  sim.recover("s1", "agy")
+  sim.recover("s2", "agy")
+  sim.recover("s3", "agy")
+  let n = sim.s.timers.length()
+  let (d1, _) = sim.s.timers[n - 3]
+  let (d2, _) = sim.s.timers[n - 2]
+  let (d3, _) = sim.s.timers[n - 1]
+  sim.s.now = sim.s.now + OPEN_TIMEOUT_MS
+  sim.s.actors.heard("{\"due\":" + d1.to_string() + ",\"now\":" + sim.s.now.to_int().to_string() + "}", sim.s.disp)
+  sim.s.actors.heard("{\"due\":" + d2.to_string() + ",\"now\":" + sim.s.now.to_int().to_string() + "}", sim.s.disp)
+  sim.s.actors.heard("{\"due\":" + d3.to_string() + ",\"now\":" + sim.s.now.to_int().to_string() + "}", sim.s.disp)
+  sim.drive()
+  assert_run(sim.opens.length() == 3, "started again at once: " + sim.opens.length().to_string())
+}
+
+test "transient: a startup that did not reach its model service waits on it as such a turn does, past START_RETRY_MOST" {
+  let sim = TransientSim::new()
+  sim.unreached = START_RETRY_MOST + 2
+  sim.say("s1", "build it")
+  let a = get_actor(sim.s.actors, "s1")
+  let mut tries = 0
+  while tries < START_RETRY_MOST + 2 {
+    assert_run(a.net_failures == tries + 1 && a.net_waiting, "counted as its model not reached: " + a.net_failures.to_string())
+    assert_run(a.open_retries == 0, "not a startup that timed out")
+    let t = sim.s.timers.length()
+    let wait = match sim.timer_for(0, retry_after(tries) * 1000.0) {
+      Some(w) => w
+      None => panic("no wait after failure " + tries.to_string())
+    }
+    sim.fire(wait, sim.s.now + retry_after(tries) * 1000.0)
+    tries = tries + 1
+    assert_run(sim.opens_of("s1") == tries + 1, "started again after its wait: " + sim.opens_of("s1").to_string())
+    assert_run(sim.s.timers.length() > t, "armed again")
+  }
+  assert_run(
+    sim.notices_with("station.notice.networkRetrying") == 1,
+    "its chat told once for the run: " + sim.notices_with("station.notice.networkRetrying").to_string(),
+  )
+  assert_run(sim.notices_with("station.notice.openTimedOut") == 0 && sim.notices_with("station.notice.network") == 0, "never asked to reply")
+  let ps = sim.prompts_of("s1")
+  assert_run(ps.length() == 1 && ps[0].contains("build it"), "its message ran once it started")
+}
+
+test "transient: startups waiting on their runtime's model try it one at a time, woken as a turn there reaches it" {
+  let sim = TransientSim::new()
+  sim.unreached = 2
+  sim.say("s1", "one")
+  sim.say("s2", "two")
+  let a = get_actor(sim.s.actors, "s1")
+  let b = get_actor(sim.s.actors, "s2")
+  assert_run(a.net_waiting && b.net_waiting, "both wait on their model")
+  let waits : Array[Int] = []
+  for i in 0..<sim.s.timers.length() {
+    let (tid, ms) = sim.s.timers[i]
+    if ms == 30000.0 {
+      waits.push(tid)
+    }
+  }
+  assert_run(waits.length() == 2, "each waits 30 s: " + waits.length().to_string())
+  // Both waits over in the same step: one tries, the other waits on it.
+  sim.s.now = 31000.0
+  sim.s.actors.heard("{\"due\":" + waits[0].to_string() + ",\"now\":31000}", sim.s.disp)
+  sim.s.actors.heard("{\"due\":" + waits[1].to_string() + ",\"now\":31000}", sim.s.disp)
+  sim.drive()
+  assert_run(sim.opens.length() == 3, "one tried: " + sim.opens.length().to_string())
+  let (tried, other) = if sim.opens_of("s1") == 2 { (a, b) } else { (b, a) }
+  assert_run(is_some(tried.turn), "its turn runs")
+  assert_run(other.open_retry_at > 0.0 && other.net_waiting, "the other waits on it")
+  // The try reaches its model: the other is woken at once and starts.
+  let t1 = sim.s.timers.length()
+  sim.ends(tried.key, "{\"kind\":\"completed\"}")
+  let wake = match sim.timer_for(t1, 0.0) {
+    Some(t) => t
+    None => panic("not woken")
+  }
+  sim.fire(wake, 40000.0)
+  assert_run(sim.opens.length() == 4 && is_some(other.turn), "the other started once its runtime got through")
+}
+
+test "transient: a startup that timed out while its runtime's model is not reached waits on that model too" {
+  let sim = TransientSim::new()
+  sim.unreached = 1
+  sim.say("s1", "one")
+  let a = get_actor(sim.s.actors, "s1")
+  assert_run(a.net_waiting, "s1 waits on its model")
+  let wa = match sim.timer_for(0, 30000.0) {
+    Some(t) => t
+    None => panic("s1 waits")
+  }
+  sim.hold_open = true
+  sim.say("s2", "two")
+  let b = get_actor(sim.s.actors, "s2")
+  let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
+  sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
+  assert_run(b.net_waiting && b.net_failures == 1 && b.open_retries == 0, "counted as its model not reached")
+  assert_run(b.open_retry_at > 0.0, "tried again after a while")
+  // s1's turn reaches its model: s2 is woken.
+  sim.hold_open = false
+  sim.fire(wa, sim.s.now + 1000.0)
+  assert_run(is_some(a.turn), "s1 runs")
+  let t1 = sim.s.timers.length()
+  sim.ends("s1", "{\"kind\":\"completed\"}")
+  let wake = match sim.timer_for(t1, 0.0) {
+    Some(t) => t
+    None => panic("s2 not woken")
+  }
+  sim.fire(wake, sim.s.now + 1.0)
+  let ps = sim.prompts_of("s2")
+  assert_run(ps.length() == 1 && ps[0].contains("two"), "s2 started once its runtime got through: " + ps.length().to_string())
 }

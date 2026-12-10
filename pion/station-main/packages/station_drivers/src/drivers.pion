@@ -810,6 +810,67 @@ pub fn agy_experiments_failed(log_text : String) -> Bool {
   failed
 }
 
+/// Whether `line` of an Antigravity CLI log is an error or a warning (`E1210 …`, `W1210 …`; `F` too where `fatal`).
+fn agy_log_level_line(line : String, fatal : Bool) -> Bool {
+  if line.length() < 6 || line.code_unit_at(5) != 32 {
+    return false
+  }
+  let c = line.code_unit_at(0)
+  if c != 69 && c != 87 && !(fatal && c == 70) {
+    return false
+  }
+  for i in 1..<5 {
+    let d = line.code_unit_at(i)
+    if d < 48 || d > 57 {
+      return false
+    }
+  }
+  true
+}
+
+/// The line of an Antigravity CLI process's startup log (`--log-file`) saying it could not dial its model service,
+/// before it opened a conversation; None for any other (agy.ts `agyUnreached`, one rule for both stations): only an
+/// error or warning naming a dial that failed, never one to this machine (the station's own tools).
+pub fn agy_unreached(log_text : String) -> Option[String] {
+  let mut found : Option[String] = None
+  for line in log_text.split("\n") {
+    if line.contains("Created conversation") {
+      return None
+    }
+    if found.is_some() || !agy_log_level_line(line, false) {
+      continue
+    }
+    if !line.contains("dial tcp") && !line.contains("i/o timeout") && !line.contains("connection refused") {
+      continue
+    }
+    if line.contains("127.0.0.1") || line.contains("localhost") || line.contains("[::1]") || line.contains("unix:") {
+      continue
+    }
+    let at = line.index_of("] ")
+    let rest = if at >= 0 { line.slice(at + 2, line.length()) } else { line }
+    let said = rest.trim()
+    found = Some(if said.length() > 300 { said.slice(0, 300) } else { said })
+  }
+  found
+}
+
+/// The error and warning lines an Antigravity CLI startup log ended on (at most 12, 300 characters each): what an
+/// opening given up before it opened is logged with (agy.ts `agyUnopenedLines`).
+pub fn agy_unopened_lines(log_text : String) -> Array[String] {
+  let all : Array[String] = []
+  for line in log_text.split("\n") {
+    if agy_log_level_line(line, true) {
+      all.push(if line.length() > 300 { line.slice(0, 300) } else { line })
+    }
+  }
+  let from = if all.length() > 12 { all.length() - 12 } else { 0 }
+  let out : Array[String] = []
+  for i in from..<all.length() {
+    out.push(all[i])
+  }
+  out
+}
+
 pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   if !is_local_mcp_url(opts.mcp_url) {
     return Err("agy: mcp_url must be a local loopback address")

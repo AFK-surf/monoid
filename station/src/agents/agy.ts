@@ -1232,7 +1232,8 @@ export type AgyDriverOptions = {
   command?: string;
   /// Another station's subscription, borrowed (share/index.ts): its sign-in file written with the access token the
   /// station signed in on it lent (`write`, when it runs out).
-  lent?: { borrowed(profile: Profile): boolean; write(profile: Profile): Promise<number> };
+  /// `reachable`: whether a host could be asked now (the mesh attached: mesh/bus.ts `isAttached`); none says it can.
+  lent?: { borrowed(profile: Profile): boolean; write(profile: Profile): Promise<number>; reachable?(): boolean };
   /// Wrap consumer subscriptions with the per-process pure-Pion loopback upstream proxy (`stillfail-station-pion agy-upstream-proxy`).
   upstreamProxy?: boolean;
   /// Path to `stillfail-station-pion` used to run `agy-upstream-proxy` (defaults to `findStationPionBinary()`, failing open when absent).
@@ -1254,10 +1255,50 @@ const AGY_MODEL_UNSUPPORTED_RE = /\bunknown model id\b|\bmodel not supported\b|\
 /// What an opening that offered no models fails with: the network's words (`failureOf`), so its caller keeps the
 /// conversation it was resuming and says the network failed.
 export class AgyNoCatalog extends Error {
+  /// Its model service not reached (sessions mb-actor.ts `errorOf`): the session waits on that service as a turn that
+  /// could not reach it does, never counted as a startup that timed out.
+  readonly unreached = true;
   constructor() {
     super("Antigravity CLI could not load its model catalog: connection failed");
   }
 }
+
+/// What an opening whose process could not dial its model service fails with, as soon as its `--log-file` says so
+/// (`agyUnreached`): `agy` waits on each address it cannot resolve or reach (20 s a lookup with the usual resolver) and
+/// answers session/new only after them, past the station's deadline. The network's words (`failureOf`), so the
+/// conversation it was resuming is kept.
+export class AgyUnreached extends Error {
+  readonly unreached = true;
+  constructor(said: string) {
+    super(`Antigravity CLI could not reach its model service: connection failed (${said})`);
+  }
+}
+
+/// The line of an Antigravity CLI process's startup log (`--log-file`) that says it could not dial its model service,
+/// before it opened a conversation; null for any other. Only an error or warning naming a dial that failed (an address
+/// not resolved or not answering, refused), never one to this machine (the station's own tools).
+export function agyUnreached(log: string): string | null {
+  let found: string | null = null;
+  for (const line of log.split("\n")) {
+    if (line.includes("Created conversation")) return null;
+    if (found !== null || !/^[EW]\d{4} /.test(line)) continue;
+    if (!/dial tcp|i\/o timeout|connection refused/.test(line)) continue;
+    if (/127\.0\.0\.1|localhost|\[::1\]|unix:/.test(line)) continue;
+    const at = line.indexOf("] ");
+    found = (at >= 0 ? line.slice(at + 2) : line).trim().slice(0, 300);
+  }
+  return found;
+}
+
+/// The error and warning lines a process's startup log (`--log-file`) ended on, at most `AGY_UNOPENED_LINES` of
+/// `AGY_UNOPENED_CHARS` each: what an opening given up before it opened is logged with, its log removed with it.
+export function agyUnopenedLines(log: string): string[] {
+  return log.split("\n").filter((l) => /^[EWF]\d{4} /.test(l)).slice(-AGY_UNOPENED_LINES).map((l) => l.slice(0, AGY_UNOPENED_CHARS));
+}
+const AGY_UNOPENED_LINES = 12;
+const AGY_UNOPENED_CHARS = 300;
+/// How much of a startup log is read for it (its end).
+const AGY_STARTUP_LOG_MAX = 256 * 1024;
 
 /// How long `probeAgyNoCatalog` waits for `agy -p /usage` to report an immediate auth or verification refusal before
 /// letting `AgyDriver.begin` treat an empty model catalog as a transient connection failure and retry.
@@ -1423,6 +1464,13 @@ export class AgyDriver extends AcpDriver<AgySession> {
   private async renewLent(profile: Profile): Promise<void> {
     const until = await agyExpiry(profile.home);
     if (until - wall.now() >= AGY_LENT_RENEW_MS) return;
+    // (no host can be asked yet, a station just started: one that lasts long enough to start on is gone on with at
+    // once, lent anew behind it, rather than its opening waiting on the mesh)
+    if (this.lent!.reachable?.() === false && until - wall.now() >= AGY_LENT_LEAST_MS) {
+      log.info("agents::agy", "its borrowed sign-in runs out soon and no host can be asked yet; it goes on with the one it has", { profile: profile.id });
+      void this.lent!.write(profile).catch(() => {});
+      return;
+    }
     try {
       await this.lent!.write(profile);
     } catch (error) {
@@ -1642,6 +1690,8 @@ export class AgyDriver extends AcpDriver<AgySession> {
   }
 
   protected override async initialized(session: AgySession, answer: Json, options: OpenOptions): Promise<void> {
+    // (its backend booted as session/new or session/load is asked: a dial its log says failed ends the opening at once)
+    session.watchOpening();
     if (accessKind(options.profile) !== "api-provider" || !Array.isArray(answer?.result?.authMethods)) return;
     const provider = profileVia(options.profile).provider;
     const methodId = provider === "google" ? "gemini-api-key" : provider === "google-vertex" ? "agent-platform" : null;
@@ -1781,6 +1831,84 @@ export class AgySession extends AcpSession {
     this.#skillsDir = options.skills;
     this.#textOnlyHome = textOnly ? options.profile.home : null;
     this.#textOnlyDir = textOnly ? options.cwd : null;
+  }
+
+  /// Whether session/new or session/load answered (`opened`): one disposed before has its startup log's errors logged.
+  #opened = false;
+  /// The state directory followed while it opens (`watchOpening`), and its log's read under way, read again once more
+  /// when it changed meanwhile.
+  #openWatch: FSWatcher | null = null;
+  #openRead: Promise<void> | null = null;
+  #openDirty = false;
+
+  /// Follows its `--log-file` while it opens: a dial to its model service that failed ends the opening at once
+  /// (`AgyUnreached`), what waits on its answers failing with it, rather than at the station's deadline. Its directory
+  /// is the one `agy` made as it started (none: no log to follow).
+  watchOpening() {
+    const dir = this.#stateDir;
+    if (dir === null || this.#opened || this.#closed || this.#openWatch !== null) return;
+    try {
+      const watcher = watch(dir, () => this.#readOpening());
+      watcher.on("error", () => {
+        if (this.#openWatch === watcher) this.#unwatchOpening();
+      });
+      watcher.unref();
+      this.#openWatch = watcher;
+    } catch {
+      return;
+    }
+    // (what it wrote before it was followed)
+    this.#readOpening();
+  }
+
+  #readOpening() {
+    if (this.#openWatch === null) return;
+    if (this.#openRead !== null) {
+      this.#openDirty = true;
+      return;
+    }
+    const run = async () => {
+      do {
+        this.#openDirty = false;
+        const dir = this.#stateDir;
+        if (dir === null) return;
+        const said = agyUnreached(await this.#startupLog(dir));
+        if (said !== null && this.#openWatch !== null) {
+          this.#unwatchOpening();
+          log.warn("agents::agy", "its process could not reach its model service as it opened; given up at once", { said });
+          this.gaveUp(new AgyUnreached(said));
+          return;
+        }
+      } while (this.#openDirty && this.#openWatch !== null);
+    };
+    const reading = run().finally(() => {
+      if (this.#openRead === reading) this.#openRead = null;
+    });
+    this.#openRead = reading;
+  }
+
+  #unwatchOpening() {
+    const watcher = this.#openWatch;
+    this.#openWatch = null;
+    try {
+      watcher?.close();
+    } catch {}
+  }
+
+  /// The end of its startup log (`AGY_STARTUP_LOG_MAX`), "" where there is none.
+  async #startupLog(dir: string): Promise<string> {
+    const raw = await readFile(agyLogFile(dir)).catch(() => null);
+    if (raw === null) return "";
+    return raw.subarray(Math.max(0, raw.length - AGY_STARTUP_LOG_MAX)).toString("utf8");
+  }
+
+  /// An opening given up before its process opened (its deadline, a stop, a dial that failed): the errors its startup
+  /// log ended on, logged before the log goes with its state directory. Timestamps and errors only, never a prompt.
+  async #tellUnopened() {
+    const dir = this.#stateDir;
+    if (dir === null) return;
+    const lines = agyUnopenedLines(await this.#startupLog(dir));
+    if (lines.length > 0) log.warn("agents::agy", "a process ended before it opened; its log's last errors", { lines });
   }
 
   /// Restores the per-process state directory discovered during crash recovery before `adopted()` reads it.
@@ -1985,6 +2113,8 @@ export class AgySession extends AcpSession {
   }
 
   override async adopted() {
+    // (one opened, or taken up opened: its startup is not what its end is told of)
+    this.#opened = true;
     if (this.#proxied) await this.#syncProxyReset(false);
     await this.#syncHolding(false);
     await super.adopted();
@@ -2045,6 +2175,9 @@ export class AgySession extends AcpSession {
   override async dispose() {
     this.#closed = true;
     this.#unwatchState();
+    this.#unwatchOpening();
+    // (read before its process is ended: its end removes the state directory, `exited`)
+    if (!this.#opened) await this.#tellUnopened();
     await super.dispose();
     await this.#removeStateDir();
     await this.#cleanupTextOnly();
@@ -2056,6 +2189,8 @@ export class AgySession extends AcpSession {
   }
 
   opened(result: Json, resumed = false) {
+    this.#opened = true;
+    this.#unwatchOpening();
     super.opened(result, resumed);
     this.availableModels = agyModels(result);
     this.plan = agySessionPlan(result) ?? this.plan;
