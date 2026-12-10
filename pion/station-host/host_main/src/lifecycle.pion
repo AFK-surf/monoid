@@ -223,7 +223,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   let m = shown_port(mcp_port, control.shown_mcp).to_string()
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
-  fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
+  fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
     host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
@@ -621,16 +621,17 @@ fn Launcher::read(self : Launcher, w : World, data : String, dir : String) -> Re
   Ok(true)
 }
 
-fn owner(w : World, path : String) -> Int {
-  let m = read_object(w,path).unwrap_or(obj([]))
-  let pid = json::as_int(field_value(m,"pid")).unwrap_or(0L)
-  if pid > 0L && pid <= 2147483647L && pid.to_int() != getpid() && host_pid_alive(pid.to_int()) == 1 { pid.to_int() } else { 0 }
+// The process hub.json (or station.json) names, while it is there and still that process (station_ops previous.pion:
+// another user's, or a pid another process has since the machine restarted, holds nothing: FB-139), and one this user
+// may open (`host_pid_alive`: on Windows signal 0's probe takes a process it may not open for alive).
+fn owner(path : String) -> Int {
+  match station_ops::previous_holder(path, getpid()) { Some(pid) if host_pid_alive(pid) == 1 => pid; _ => 0 }
 }
 
 fn try_acquire(w : World, dir : String, standalone : Bool) -> Int {
   let lock = host_run_lock(dir.as_cstr())
   if lock < 0 { return lock }
-  if owner(w,dir + "/hub.json") > 0 || (standalone && owner(w,dir + "/station.json") > 0) { tcp_close(w,lock); return -2 }
+  if owner(dir + "/hub.json") > 0 || (standalone && owner(dir + "/station.json") > 0) { tcp_close(w,lock); return -2 }
   lock
 }
 
@@ -706,7 +707,7 @@ fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, wa
     close_watch: fn(fd : Int) -> Unit { tcp_close(w, fd) },
     clear_watch: host_clear_watch,
     try_lock: fn() -> Int { try_acquire(w, dir, false) },
-    open_owner_fd: fn() -> Int { host_owner_fd(owner(w, dir + "/hub.json")) },
+    open_owner_fd: fn() -> Int { host_owner_fd(owner(dir + "/hub.json")) },
     add_owner: fn(fd : Int) -> Bool {
       if !r.add(w, fd, Previous, net::EV_READ) { tcp_close(w, fd); false } else { true }
     },
