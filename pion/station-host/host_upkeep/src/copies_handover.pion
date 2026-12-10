@@ -253,6 +253,8 @@ fn holds_all_kept_with(
             // places.ts `holdsAllLogical`, a manifest's transcripts read and taken with the inline ones)
             for b in th.batches { if !tg.batches.contains(b) { return false } }
             if th.to > mh.to && !goes_on_from(th, mh) { return false }
+            // (a manifest the head there names must read whole, whatever its height: places.ts `holdsAllLogical`)
+            if th.to > mh.to && th.transcript_manifest is Some(_) && theirs_tf(th) is None { return false }
             if th.to == mh.to {
               if !station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files) { return false }
               match (mine_tf(mh), theirs_tf(th)) {

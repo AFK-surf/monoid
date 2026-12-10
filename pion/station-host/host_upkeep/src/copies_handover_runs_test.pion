@@ -46,3 +46,12 @@ test "a head at the same point holds as much only where it names the same batche
   debug_assert(!holds_all_kept(hrt_held(with_tf), hrt_held(other)), "a transcript the head there does not name")
   debug_assert(holds_all_kept(hrt_held(other), hrt_held(with_tf)), "more transcripts there")
 }
+
+test "a head further on naming a manifest that does not read keeps the copy" {
+  let mine = hrt_held(hrt_head(11L, [("bbbbbbbb", 1L)]))
+  let ahead = station_replica::Head::{ ..hrt_head(12L, [("bbbbbbbb", 1L)]), transcript_manifest: Some("2222222222222222222222222222222222222222222222222222222222222222") }
+  let unread = fn(_h : station_replica::Head) -> Option[Map[String, Int64]] { None }
+  let read = fn(_h : station_replica::Head) -> Option[Map[String, Int64]] { Some(Map::new()) }
+  debug_assert(!holds_all_kept_with(mine, hrt_held(ahead), inline_transcripts, unread), "a manifest there that does not read")
+  debug_assert(holds_all_kept_with(mine, hrt_held(ahead), inline_transcripts, read), "one that reads")
+}
