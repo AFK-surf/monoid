@@ -64,6 +64,20 @@ pub fn invite_error_key(code : String) -> Option[String] {
 }
 
 ///|
+/// Signed in from the way in and come into a workspace there was already: what made a workspace at once for one with
+/// none (landing_page_node) let go of, so leaving the last one later in the run never makes another unasked.
+pub fn landing_signed_in_done() -> Unit {
+  landing.signed_in_here.set(false)
+}
+
+///|
+/// Whether signing in from the way in is to make a workspace at once (landing_page_node), the next landing with
+/// nothing waiting (tests).
+pub fn landing_signed_in_pending() -> Bool {
+  landing.signed_in_here.get()
+}
+
+///|
 /// An error in words: an invite code's or a limit's as still.fail says them, else the core's.
 pub fn landing_error_words(e : codec::Json) -> String {
   let code = settings::text(Some(e), "code")

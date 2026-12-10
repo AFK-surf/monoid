@@ -77,6 +77,12 @@ pub fn local_station_heard(said : String) -> Unit {
 }
 
 ///|
+/// What the host said of this machine's station as last heard (local_said), read as a signal.
+pub fn local_station_said() -> String {
+  local_said().get()
+}
+
+///|
 /// The id of the station this machine is (its host's, the same in every workspace it is in), "" where it is none.
 fn local_station_id() -> String {
   if !local_station_managed() {
@@ -144,7 +150,13 @@ fn press_add_here(core : Core, here : Here, join_station : Option[String], close
       (core.call)("station.join", obj([("station", str(station)), ("workspace", str(here.workspace))]), fn(r) {
         match r {
           Ok(_) => if close_on_join { then() }
-          Err(e) => adding.here_error.set(error_text(e))
+          Err(e) => {
+            adding.here_error.set(error_text(e))
+            // (pressed where nothing under it says why: said, never dropped)
+            if open_local is Some(_) {
+              (core.say)(error_text(e))
+            }
+          }
         }
       })
     }
@@ -161,14 +173,15 @@ fn press_add_here(core : Core, here : Here, join_station : Option[String], close
 
 ///|
 /// Whether 添加这台 Mac is offered in `here`'s workspace outside its stations' page (a new chat's, the home's first
-/// station): the viewer manages it (only they are given a token) and this machine can be added to it.
+/// station): the viewer manages it (only they are given a token) and this machine can be added to it, its home's
+/// safe mode not keeping it out (that one is said, with why, on the stations' page, where 添加 station leads).
 pub fn add_here_offered(core : Core, here : Here) -> Bool {
   // (nothing of the core read where the app adds no station here: a phone's, a page's)
   if !local_station_managed() {
     return false
   }
   match station_ids(core, here) {
-    Some(ids) => manager_of(core, here) == Some(true) && local_station_addable_in(here.workspace, ids)
+    Some(ids) => manager_of(core, here) == Some(true) && local_station_addable_in(here.workspace, ids) && !local_here_join_state(core, here).1
     Option::None => false
   }
 }
@@ -197,6 +210,12 @@ pub fn add_here_now(core : Core, here : Here, open_local : () -> Unit) -> Unit {
 }
 
 ///|
+/// Why this machine could not be joined to `here`'s workspace over the mesh, as it was last pressed ("" none).
+pub fn add_here_error() -> String {
+  adding.here_error.get()
+}
+
+///|
 /// Where the first station is better added on another machine (a phone, a page in a browser) and how: 1 a phone or a
 /// tablet (no terminal at hand: the desktop app on a computer, its link sent there), 2 a page on a Mac or a PC (the
 /// desktop app adds the machine it is on in one click, over a command), 0 neither (the app adds this machine itself,
@@ -204,7 +223,8 @@ pub fn add_here_now(core : Core, here : Here, open_local : () -> Unit) -> Unit {
 pub fn station_relay() -> Int {
   match ui::platform() {
     1 | 2 => 1
-    4 => if ui::keys_system() == 0 || ui::keys_system() == 3 { 2 } else { 0 }
+    // (a page on a phone, as the phone's app: the desktop app on a computer first)
+    4 => if ui::keys_system() == 1 || ui::keys_system() == 2 { 1 } else if ui::keys_system() == 0 || ui::keys_system() == 3 { 2 } else { 0 }
     _ => 0
   }
 }

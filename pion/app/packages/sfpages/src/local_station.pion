@@ -42,15 +42,18 @@ pub fn local_station_node(v : view::View, core : settings::Core, on_back~ : () -
   }, fn() {
     if settings::text(s(), "data") == "" {
       ["none"]
-    } else if local_ready_at(s()) != "" {
-      ["card", "ready"]
     } else {
-      ["card"]
+      match local_ready_at(s()) {
+        "" => ["card"]
+        // (what comes next only for the workspace in view: one this machine is in elsewhere is that one's)
+        at if settings::workspace_of(at) == sfbase::attention_workspace() || sfbase::attention_workspace() == "" => ["card", "ready:" + at]
+        _ => ["card"]
+      }
     }
   }, fn(b, key) {
     match key {
       "none" => local_none_node(b, core, s, pc, asked)
-      "ready" => local_ready_node(b, core, s)
+      k if k.starts_with("ready:") => local_ready_node(b, core, s, utf16::substr(k, start=6, end=utf16::len(k)))
       _ => local_card_node(b, core, s, pc, asked)
     }
   })
@@ -394,9 +397,7 @@ fn local_failed_node(v : view::View, core : settings::Core, s : () -> Option[cod
     w.show(fn() { local_failed_retries(s()) }, fn(r) {
       sf::style_node(r, fn() { ls_failed_acts() }, loc="src/sfpages/local_station.pion@stillfail")
       sf::button_node(r, fn() { sf::t("common.retry") }, fn() {
-        let now = signals::untracked(s)
-        let ws = settings::field(now, "workspace")
-        (core.local_install)(!(ws is Some(codec::Json::Object(_))) || settings::flag(ws, "removed"))
+        (core.local_install)(local_retry_adds(signals::untracked(s)))
         asked()
       }, tone=.Primary, loc="src/sfpages/local_station.pion@stillfail")
       |> ignore
@@ -405,6 +406,14 @@ fn local_failed_node(v : view::View, core : settings::Core, s : () -> Option[cod
       }, loc="src/sfpages/local_station.pion@stillfail")
     }, loc="src/sfpages/local_station.pion@stillfail")
   }, loc="src/sfpages/local_station.pion@stillfail")
+}
+
+///|
+/// Whether 重试 adds this machine again (its token asked anew): its token was refused (in another workspace though it
+/// is), or it is in no workspace or was removed from it; else the installer runs as it did, updating.
+fn local_retry_adds(s : Option[codec::Json]) -> Bool {
+  let ws = settings::field(s, "workspace")
+  settings::local_enroll_failed() != "" || !(ws is Some(codec::Json::Object(_))) || settings::flag(ws, "removed")
 }
 
 ///|
@@ -482,13 +491,11 @@ fn local_ready_at(s : Option[codec::Json]) -> String {
 ///|
 /// What comes next once the station here runs in a workspace (no dead end after 添加这台 Mac): this machine's own
 /// logins no profile uses yet, each used here in one press (`profile.useMachineLogin`, as the profiles' list offers
-/// them, said to serve the workspace's chats on it), and 开始对话, the new chat opened.
-fn local_ready_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json]) -> Unit {
-  let address = fn() { local_ready_at(s()) }
-  let here = fn() { settings::here_of(core, settings::workspace_of(address()), "") }
+/// them, said to serve the workspace's chats on it), and 开始对话, the new chat opened. `at`: its address.
+fn local_ready_node(b : view::View, core : settings::Core, s : () -> Option[codec::Json], at : String) -> Unit {
+  let here = settings::here_of(core, settings::workspace_of(at), "")
   let name = fn() { local_station_name(s(), settings::local_machine_pc()) }
-  let at = signals::untracked(address)
-  let logins = fn() { settings::station_part(core, here(), address(), "machineLogins") }
+  let logins = fn() { settings::station_part(core, here, at, "machineLogins") }
   let offered = fn() {
     match logins() {
       Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
@@ -500,6 +507,8 @@ fn local_ready_node(b : view::View, core : settings::Core, s : () -> Option[code
     f.box(fn(l) {
       l.width_share(.Is(1.0), loc="src/sfpages/local_station.pion@stillfail") |> ignore
       machine_offers_list_node(l, core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { sfbase::open_page(.NewChat) }, fn(_) {
+        // (signed in again on the add page, then on to the new chat as one used here goes)
+        settings::profile_back_to_new_chat(at)
         (core.push)(.NewProfile(at))
       }, Option::None)
     }, loc="src/sfpages/local_station.pion@stillfail")

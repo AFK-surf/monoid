@@ -357,14 +357,18 @@ fn relay_card_node(v : view::View, core : Core, here : Here, phone : Bool) -> Un
     }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     sf::words_node(c, fn() {
-      fill(if phone { "android-settings.station.relayNote" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
+      // (the account it is signed in as named where it is known, else said to be this one)
+      let same = here.email == ""
+      fill(if phone { if same { "android-settings.station.relayNoteSame" } else { "android-settings.station.relayNote" } } else if same { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
     }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     c.box(fn(r) {
       sf::style_node(r, fn() { relay_acts() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      // (on a line of their own each where the two do not fit: a narrow phone, longer words)
+      r.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
       if phone {
         sf::button_node(r, fn() { tr("android-settings.station.relayShare") }, fn() {
-          let words = fill("android-settings.station.relayShareText", [("app", sf::product()), ("email", here.email), ("url", url)])
+          let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", url)])
           if !ui::share(words, "", "", Bytes::new(0)) {
             ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
           }

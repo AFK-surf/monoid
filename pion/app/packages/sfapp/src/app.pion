@@ -1091,6 +1091,12 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       None => ()
     }
   })
+  // (signed in into a workspace there was already: no landing to make one on, ever after in the run)
+  root.reacts(fn() { sfbase::workspace_in_view(src).0 is Some(_) }, fn(on) {
+    if on {
+      sfpages::landing_signed_in_done()
+    }
+  })
   // Clear cached workspace and list query whenever the account enters Landing (signed in with 0 workspaces).
   root.reacts(fn() { landing_now(src) }, fn(on) {
     if on {
