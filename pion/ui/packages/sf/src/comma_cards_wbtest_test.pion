@@ -1,0 +1,171 @@
+import "collections"
+import "dmath"
+import "ui"
+
+// Comma's look's sidebar cards (nav_item_node's `card_tone`) and thin meters (fill_chip_node's there). Each test says
+// what failed only after it has put the look back, so a failure never leaves the look on for the tests after it.
+
+///|
+fn cc_fail(fails : Array[String], ok : Bool, what : String) -> Unit {
+  if !ok {
+    fails.push(what)
+  }
+}
+
+///|
+/// The look put back, then the failures said.
+fn cc_end(fails : Array[String]) -> Unit {
+  set_comma_look(false)
+  set_dark(Option::None)
+  if fails.length() > 0 {
+    panic("comma cards: " + fails.join("; "))
+  }
+}
+
+///|
+fn cc_lum(c : Int64) -> Double {
+  let ch = fn(shift : Int) -> Double {
+    let v = ((c >> shift) & 0xFFL).to_double() / 255.0
+    if v <= 0.03928 { v / 12.92 } else { dmath::pow((v + 0.055) / 1.055, 2.4) }
+  }
+  0.2126 * ch(24) + 0.7152 * ch(16) + 0.0722 * ch(8)
+}
+
+///|
+/// The contrast of `a` and `b` (opaque both).
+fn cc_contrast(a : Int64, b : Int64) -> Double {
+  let la = cc_lum(a)
+  let lb = cc_lum(b)
+  let hi = if la > lb { la } else { lb }
+  let lo = if la > lb { lb } else { la }
+  (hi + 0.05) / (lo + 0.05)
+}
+
+///|
+/// Rows of every tone, open and not, on the sidebar in Comma's look. The Tester.
+fn cc_rows(dark : Bool) -> ui::Tester {
+  set_comma_look(true)
+  set_dark(Some(dark))
+  let t = ui::Tester::new(fn(_c) { }, w=320.0, h=640.0, dark=dark, platform=0, loc="src/controls/comma_cards_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(true)
+    set_dark(Some(dark))
+    root.ground(.By(fn() { theme().p.sidebar }), loc="src/controls/comma_cards_wbtest_test.pion@ui") |> ignore
+    root.box(fn(list) {
+      list.width(.Is(Some(300.0)), loc="src/controls/comma_cards_wbtest_test.pion@ui") |> ignore
+      let rows : Array[(String, Bool, CardTone)] = [("开着", true, CardTone::Plain), ("平常", false, CardTone::Plain), ("要修", false, CardTone::Error), ("要修开着", true, CardTone::Error), ("停用", false, CardTone::Off)]
+      for row in rows {
+        let (name, on, tone) = row
+        nav_item_node(list, .Side, fn() { on }, fn() { name }, fn(_) { }, fn(_) { }, fn(h) { nav_title_node(h, fn() { name }, away=fn() { tone is CardTone::Off }, loc="src/controls/comma_cards_wbtest_test.pion@ui") }, more=fn() { true }, card_tone=fn() { tone }, loc="src/controls/comma_cards_wbtest_test.pion@ui")
+      }
+    }, loc="src/controls/comma_cards_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  t
+}
+
+///|
+/// The `at`th row's card (as cc_rows makes them, top down): its ground over the sidebar, its line over that, its line's
+/// width.
+fn cc_card(t : ui::Tester, at : Int) -> (Int64, Int64, Double) {
+  let held = collections::arr_filter(t.boxes_held(), fn(b) { b.border_w > 0.0 && b.w >= 300.0 })
+  guard held.length() > at else { panic("comma cards: \{held.length()} cards, none \{at}th") }
+  let b = held[at]
+  let ground = over(theme().p.sidebar, b.bg)
+  (ground, over(ground, b.border_c), b.border_w)
+}
+
+///|
+test "comma cards: the open one stands apart by its ground and a line 3:1 against the sidebar; one to fix keeps red, open or not; one not in use flat, never faded" {
+  let fails : Array[String] = []
+  for dark in [false, true] {
+    let t = cc_rows(dark)
+    let side = theme().p.sidebar
+    let (open_g, open_e, open_w) = cc_card(t, 0)
+    let (rest_g, rest_e, rest_w) = cc_card(t, 1)
+    cc_fail(fails, open_w == 1.0 && rest_w == 1.0, "dark \{dark}: a hairline each")
+    cc_fail(fails, open_g != rest_g, "dark \{dark}: the open one's ground its own")
+    cc_fail(fails, cc_contrast(open_e, side) >= 3.0, "dark \{dark}: the open one's line \{cc_contrast(open_e, side)}:1 against the sidebar")
+    cc_fail(fails, cc_contrast(open_e, open_g) >= 3.0, "dark \{dark}: the open one's line \{cc_contrast(open_e, open_g)}:1 against its ground")
+    cc_fail(fails, cc_contrast(rest_e, side) < 3.0, "dark \{dark}: a card at rest a quiet hairline")
+    let (err_g, err_e, _) = cc_card(t, 2)
+    let (err_open_g, err_open_e, _) = cc_card(t, 3)
+    cc_fail(fails, err_open_e == over(err_open_g, theme().p.red), "dark \{dark}: the open one to fix lined in full red")
+    cc_fail(fails, err_open_e != err_e && err_open_g != err_g, "dark \{dark}: one to fix open apart from one not open")
+    cc_fail(fails, cc_contrast(err_open_e, side) >= 3.0, "dark \{dark}: the open one to fix's line \{cc_contrast(err_open_e, side)}:1")
+    cc_fail(fails, err_g != rest_g, "dark \{dark}: one to fix tinted")
+    let (off_g, _, _) = cc_card(t, 4)
+    cc_fail(fails, off_g == side, "dark \{dark}: one not in use on the sidebar's ground")
+  }
+  cc_end(fails)
+}
+
+///|
+/// Thin meters in rows of `w` (each its row's whole width, as the sidebar's columns are), `squeezes` or not. The Tester.
+fn cc_meters(chips : Array[(String, String, Int, String, Bool)], w : Double, squeezes~ : Bool) -> ui::Tester {
+  set_comma_look(true)
+  let t = ui::Tester::new(fn(_c) { }, w=480.0, h=480.0, platform=0, loc="src/controls/comma_cards_wbtest_test.pion:2@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    set_comma_look(true)
+    for chip in chips {
+      let (mark, words, fill, level, muted) = chip
+      root.box(fn(r) {
+        r.row(.Is(true), loc="src/controls/comma_cards_wbtest_test.pion@ui").width(.Is(Some(w)), loc="src/controls/comma_cards_wbtest_test.pion@ui") |> ignore
+        fill_chip_node(r, fn() { fill }, fn() { level }, fn() { mark }, fn() { words }, small=true, label_muted=muted, squeezes=squeezes, loc="src/controls/comma_cards_wbtest_test.pion@ui").grow(.Is(1.0), loc="src/controls/comma_cards_wbtest_test.pion@ui")
+        |> ignore
+      }, loc="src/controls/comma_cards_wbtest_test.pion@ui")
+      |> ignore
+    }
+  }, theme=ui_theme_now)
+  t.draw()
+  t
+}
+
+///|
+fn cc_words(t : ui::Tester, text : String) -> Option[ui::Laid] {
+  // (the words' own box: where their text is laid, as wide as they are)
+  let held = t.boxes_held()
+  for i, b in held {
+    if b.text == text && i > 0 {
+      return Some(held[i - 1])
+    }
+  }
+  Option::None
+}
+
+///|
+test "comma meters: a 4pt bar between mark and figure, figures right-aligned row under row whatever their digits; progress in the accent; a mark run on into its words kept whole" {
+  let fails : Array[String] = []
+  let t = cc_meters([("5h", "8%", 8, "red", true), ("5h", "62%", 62, "ok", true), ("5h", "100%", 100, "ok", true), ("内存", "19 G", 84, "progress", false), ("磁盘", "剩 420 G", 40, "ok", false)], 220.0, squeezes=false)
+  let ends = collections::arr_map(["8%", "62%", "100%"], fn(s) { collections::opt_map(cc_words(t, s), fn(b) { b.x + b.w }).unwrap_or(-1.0) })
+  cc_fail(fails, ends[0] > 0.0 && ends[0] == ends[1] && ends[1] == ends[2], "figures end on one edge: \{ends[0]} \{ends[1]} \{ends[2]}")
+  let bars = collections::arr_filter(t.boxes_held(), fn(b) { b.h == comma_meter_track_h() && b.w >= comma_meter_track_least(true) && b.bg == alpha(theme().p.text, 0.08) })
+  cc_fail(fails, bars.length() == 5, "a 4pt bar each, \{bars.length()}")
+  let accent = collections::arr_filter(t.boxes_held(), fn(b) { b.bg == theme().p.accent && b.h == comma_meter_track_h() })
+  cc_fail(fails, accent.length() == 1, "progress filled in the accent")
+  cc_fail(fails, cc_words(t, "磁盘剩 420 G") is Some(_), "a joined mark kept one line of words")
+  cc_end(fails)
+}
+
+///|
+test "comma meters squeezed: the bar gives its room up before the figure is cut short" {
+  let fails : Array[String] = []
+  let t = cc_meters([("内存", "19 G", 50, "ok", false)], 62.0, squeezes=true)
+  let bars = collections::arr_filter(t.boxes_held(), fn(b) { b.h == comma_meter_track_h() && b.bg == alpha(theme().p.text, 0.08) })
+  cc_fail(fails, bars.length() == 1 && bars[0].w < comma_meter_track_least(true), "its bar narrowed past its least")
+  let fig = cc_words(t, "19 G")
+  cc_fail(fails, fig is Some(_), "its figure there")
+  let chip_right = collections::arr_fold(t.boxes_held(), 0.0, fn(most, b) { if b.text != "" && b.x + b.w > most { b.x + b.w } else { most } })
+  cc_fail(fails, chip_right <= 62.0 + 0.5, "within its row: \{chip_right}")
+  match fig {
+    Some(f) => cc_fail(fails, f.w >= f.words_w - 0.5, "its figure whole while the bar has room to give: \{f.w} of \{f.words_w}")
+    Option::None => ()
+  }
+  cc_end(fails)
+}

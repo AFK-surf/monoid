@@ -393,3 +393,42 @@ test "nav_quota_room_node matches nav_quota_line_node and per-chip widths" {
     if !(widths == expect_widths) { panic("assert_eq failed at quota_chip_wbtest.mbt:483") }
   }
 }
+
+///|
+test "nav_quota_chip_w in the Comma look is the width its thin meter is laid out at: mark column, least bar, figure column; the look put back whatever fails" {
+  let chips : Array[(String, String, Bool)] = [("Fable", "52%", false), ("", "100%", false), ("5H", "8%", false), ("每周", "95%", false), ("5h", "42m", true), ("每周", "2d", true)]
+  let fails : Array[String] = []
+  let said : Array[Double] = collections::arr_map(chips, fn(_) { 0.0 })
+  let made : Array[Option[view::View]] = collections::arr_map(chips, fn(_) { Option::None })
+  let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=640.0, h=300.0, platform=0, loc="src/sfbase/quota_chip_wbtest_test.pion:1@stillfail")
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    let wide = nav_quota_chip_w(root)
+    for i, chip in chips {
+      let (mark, words, refill) = chip
+      said[i] = wide(mark, words, refill)
+      root.box(fn(r) {
+        r.row(.Is(true), loc="src/sfbase/quota_chip_wbtest_test.pion@stillfail") |> ignore
+        made[i] = Some(sf::fill_chip_node(r, fn() { if refill { 0 } else { 52 } }, fn() { if refill { "red" } else { "ok" } }, fn() { mark }, fn() { words }, small=true, label_muted=true, refill=fn() { refill }, loc="src/sfbase/quota_chip_wbtest_test.pion@stillfail"))
+      }, loc="src/sfbase/quota_chip_wbtest_test.pion@stillfail")
+      |> ignore
+    }
+  })
+  t.draw()
+  for i, chip in chips {
+    let laid = collections::opt_unwrap(made[i]).rect().2.ceil()
+    if said[i] != laid {
+      fails.push("\{chip.0} \{chip.1}: said \{said[i]}, laid \{laid}")
+    }
+    // (never narrower than the thin meter's least: mark, bar and figure columns)
+    if chip.0 != "" && said[i] < sf::comma_meter_mark_least(true) + 2.0 * sf::comma_meter_gap() + sf::comma_meter_track_least(true) + sf::comma_meter_figure_least(true) {
+      fails.push("\{chip.0} \{chip.1}: \{said[i]} under the thin meter's least")
+    }
+  }
+  sf::set_comma_look(false)
+  if fails.length() > 0 {
+    panic("comma chip widths: " + fails.join("; "))
+  }
+}

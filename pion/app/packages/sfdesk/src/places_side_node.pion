@@ -776,13 +776,14 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::list_row_line_node(k, fn(r) { sf::nav_meta_node(r, sub_line, loc="src/sfdesk/places_side_node.pion@stillfail") }, loc="src/sfdesk/places_side_node.pion@stillfail")
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
   }
+  // (in Comma's look its card: red only where it is to be fixed; a warning's tag says it on a card as any)
   let card_tone = fn() {
     if !usable() {
-      "disabled"
-    } else if tone() == "red" || tone() == "amber" {
-      "error"
+      sf::CardTone::Off
+    } else if tone() == "red" {
+      sf::CardTone::Error
     } else {
-      "normal"
+      sf::CardTone::Plain
     }
   }
   let show_foot = fn() { windows() && !(sf::comma_look() && !usable()) }
@@ -916,7 +917,7 @@ fn machine_side_row_node(line : view::View, src : sfbase::Source, core : setting
       }, loc="src/sfdesk/places_side_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, loc="src/sfdesk/places_side_node.pion@stillfail")
+  }, more=more, foot=fn(f) { sfbase::nav_quota_compact_node(f, quota, list_at, fn() { quota_grp_c.get() }, room_w, tips=tips, loc="src/sfdesk/places_side_node.pion@stillfail") }, foot_on=windows, foot_capsule=sf::fill_chip_small_h, card_tone=fn() { sf::CardTone::Plain }, loc="src/sfdesk/places_side_node.pion@stillfail")
 }
 
 ///|

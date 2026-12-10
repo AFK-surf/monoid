@@ -46,12 +46,13 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
   let build_comma = fn(b : view::View) {
     // (the Comma look's meter: its window's mark, a thin bar taking the room left, its figure in a column of its own at
-    // the end, so meters side by side split their row evenly and their bars and figures line up row under row)
+    // the end, so meters side by side split their row evenly and their bars and figures line up row under row; the
+    // geometry sfbase's nav_quota_chip_w measures: comma_meter_*)
     let h = if small { 16.0 } else { 18.0 }
     b
     .row(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
     .min_height(.Is(Some(h)), loc="src/controls/meter_atoms_node.pion@ui")
-    .gap(.Is(6.0), loc="src/controls/meter_atoms_node.pion@ui")
+    .gap(.Is(comma_meter_gap()), loc="src/controls/meter_atoms_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/meter_atoms_node.pion@ui")
     .bone_whole(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
     .shrink(.Is(if squeezes { 1.0 } else { 0.0 }), loc="src/controls/meter_atoms_node.pion@ui")
@@ -59,15 +60,24 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     if squeezes {
       b.min_width(.Is(Some(0.0)), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
     }
-    let mark_w = words_node(b, mark, fn() { ui::text_style(size=.Caption, weight=.Normal, color=.Subtle, tabular=true, wrap=false) }, loc="src/controls/meter_atoms_node.pion@ui")
-    mark_w.shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui").min_width(.Is(Some(if small { 14.0 } else { 16.0 })), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    // (a mark run on into its words, 磁盘剩 420 G, kept one line of words after the bar, as the chip keeps it)
+    let joined = fn() { !is_refill() && !label_muted && chip_joined(mark(), words()) }
+    let shown_mark = fn() { if joined() { "" } else { mark() } }
+    let mark_least = comma_meter_mark_least(small)
+    words_node(b, shown_mark, fn() { ui::text_style(size=.Caption, weight=.Normal, color=.Subtle, tabular=true, wrap=false) }, loc="src/controls/meter_atoms_node.pion@ui")
+    .shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui")
+    .min_width(.By(fn() { if shown_mark() == "" { Option::None } else { Some(mark_least) } }), loc="src/controls/meter_atoms_node.pion@ui")
+    |> ignore
+    let track_least = comma_meter_track_least(small)
     b.box(fn(track) {
+      // (squeezed, the bar gives its room up first, all of it before the figure is cut short)
       track
       .grow(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
-      .shrink(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
-      .min_width(.Is(Some(if small { 20.0 } else { 28.0 })), loc="src/controls/meter_atoms_node.pion@ui")
-      .height(.Is(Some(4.0)), loc="src/controls/meter_atoms_node.pion@ui")
-      .radius(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .shrink(.Is(if squeezes { 1000.0 } else { 1.0 }), loc="src/controls/meter_atoms_node.pion@ui")
+      .basis(.Is(if squeezes { Some(track_least) } else { Option::None }), loc="src/controls/meter_atoms_node.pion@ui")
+      .min_width(.Is(Some(if squeezes { 0.0 } else { track_least })), loc="src/controls/meter_atoms_node.pion@ui")
+      .height(.Is(Some(comma_meter_track_h())), loc="src/controls/meter_atoms_node.pion@ui")
+      .radius(.Is(comma_meter_track_h() / 2.0), loc="src/controls/meter_atoms_node.pion@ui")
       .clips(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
       .ground(.By(fn() { alpha(theme().p.text, if theme().dark { 0.14 } else { 0.08 }) }), loc="src/controls/meter_atoms_node.pion@ui")
       |> ignore
@@ -75,12 +85,13 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
         bar
         .height_share(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
         .width_share(.By(fn() { if is_refill() { 0.0 } else { dmax(0.0, dmin(1.0, part().to_double() / 100.0)) } }), loc="src/controls/meter_atoms_node.pion@ui")
-        .radius(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
+        .radius(.Is(comma_meter_track_h() / 2.0), loc="src/controls/meter_atoms_node.pion@ui")
         .ground(.By(fn() {
           let t = theme()
           match level() {
             "red" => t.p.red
             "amber" => t.p.warn_ink
+            "progress" => t.p.accent
             _ => alpha(t.p.text, if t.dark { 0.78 } else { 0.72 })
           }
         }), loc="src/controls/meter_atoms_node.pion@ui")
@@ -94,9 +105,9 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
       .row(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
       .lies_along(.Is(.End), loc="src/controls/meter_atoms_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/meter_atoms_node.pion@ui")
-      .gap(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
-      .min_width(.Is(Some(if small { 30.0 } else { 34.0 })), loc="src/controls/meter_atoms_node.pion@ui")
-      .shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .gap(.Is(comma_meter_icon_gap()), loc="src/controls/meter_atoms_node.pion@ui")
+      .min_width(.Is(Some(if squeezes { 0.0 } else { comma_meter_figure_least(small) })), loc="src/controls/meter_atoms_node.pion@ui")
+      .shrink(.Is(if squeezes { 1.0 } else { 0.0 }), loc="src/controls/meter_atoms_node.pion@ui")
       |> ignore
       match refill {
         Some(_) =>
@@ -105,15 +116,19 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
         }, loc="src/controls/meter_atoms_node.pion@ui")
         Option::None => ()
       }
-      words_node(end, words, fn() {
+      let f = words_node(end, fn() { if joined() { mark() + words() } else { words() } }, fn() {
         if is_refill() {
           chip_refill_text
         } else {
           ui::text_style(size=.Caption, weight=.Medium, color=if level() == "red" { .Danger } else { .Fg }, tabular=true, wrap=false)
         }
       }, loc="src/controls/meter_atoms_node.pion@ui")
-      .shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui")
-      |> ignore
+      // (squeezed past its bar: its figure cut short with an ellipsis, as the chip's is)
+      if squeezes {
+        f.shrink(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/meter_atoms_node.pion@ui").cuts(.Is(true), loc="src/controls/meter_atoms_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+      } else {
+        f.shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+      }
     }, loc="src/controls/meter_atoms_node.pion@ui")
     |> ignore
   }
@@ -223,6 +238,39 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
     _ => ()
   }
   chip
+}
+
+///|
+/// The Comma look's meter (fill_chip_node's there): its mark, bar and figure this far apart, its figure's icon from it.
+pub fn comma_meter_gap() -> Double {
+  6.0
+}
+
+///|
+pub fn comma_meter_icon_gap() -> Double {
+  2.0
+}
+
+///|
+/// Its bar's height.
+pub fn comma_meter_track_h() -> Double {
+  4.0
+}
+
+///|
+/// The least its mark's column, bar and figure's column take (a small meter's, a sidebar's, narrower).
+pub fn comma_meter_mark_least(small : Bool) -> Double {
+  if small { 14.0 } else { 16.0 }
+}
+
+///|
+pub fn comma_meter_track_least(small : Bool) -> Double {
+  if small { 20.0 } else { 28.0 }
+}
+
+///|
+pub fn comma_meter_figure_least(small : Bool) -> Double {
+  if small { 30.0 } else { 34.0 }
 }
 
 ///|
