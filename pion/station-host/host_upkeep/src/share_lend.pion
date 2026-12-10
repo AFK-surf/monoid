@@ -37,9 +37,11 @@ struct Lending {
   renewing : Map[String,Int64]
   // Async events queue to `host_sessions` (BorrowUnavailable, HostRecovered, HostStatusAsk).
   mut events : Option[ShareEventQueue]
+  // When a pool station next looks at its own sign-ins (share_pool.pion `pool_keep_due`; -1: at once).
+  mut keep_at : Int64
 }
 
-fn Lending::new() -> Lending { Lending::{waiting:[],renewing:Map::new(),events:None} }
+fn Lending::new() -> Lending { Lending::{waiting:[],renewing:Map::new(),events:None,keep_at:-1L} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = -1L
@@ -116,6 +118,8 @@ fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::
     req.answer(Err("the Claude login here has run out and cannot be renewed now"))
     return
   }
+  // (to a pool's target: never a token good for a year, share_pool.pion `pool_lent_ok`)
+  if req.outside && !pool_lent_ok("claude",expires,now) { req.answer(Err(POOL_TOO_LONG)); return }
   answer_json(req,base_codec::json_obj([("runtime",base_codec::json_str("claude")),("token",base_codec::json_str(token)),("expiresAt",base_codec::json_int64(expires))]))
 }
 
@@ -123,6 +127,7 @@ fn Sharing::lend_claude_now(self : Sharing, w : Option[World], req : host_mesh::
 fn Sharing::lend_codex_now(self : Sharing, w : Option[World], req : host_mesh::PeerRequest, file : String, since : Int64) -> Unit {
   let (auth,expires) = codex_auth(w,file)
   if expires - since < CODEX_MIN_MS || expires <= sh_now(w) { req.answer(Err("the Codex login here runs out soon and cannot be renewed now")); return }
+  if req.outside && !pool_lent_ok("codex",expires,sh_now(w)) { req.answer(Err(POOL_TOO_LONG)); return }
   let tokens = jget(auth,"tokens")
   let lent : Array[(String,base_codec::Json)] = []
   for k in ["id_token","access_token","account_id"] { match base_codec::json_get(tokens,k) { Some(v) => lent.push((k,v)); None => () } }
@@ -150,7 +155,7 @@ fn Sharing::fresh(self : Sharing, w : Option[World], what : Lending_, result : R
   if !now.known || now.removed { req.answer(Err(STATIONS_UNKNOWN)); return }
   self.rosters = now
   self.keep_seen()
-  let p = match self.lendable(w,share,req.peer,req.workspace) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
+  let p = match self.lendable(w,share,req.peer,req.workspace,as_ws=req_as(req)) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
   match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
   match what {
     Asked(_,_,rejected) => self.lend(w,req,p,rejected)

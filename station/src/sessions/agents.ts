@@ -79,6 +79,7 @@ import { type Accounts, checkConfig, type LoginLost, makeAccounts } from "../acc
 import { Sharing } from "../share/index.ts";
 import { MemorySync, sharesSkill } from "../share/memory.ts";
 import { ChatShares } from "../xshare/index.ts";
+import { composeOutside } from "../share/pool.ts";
 import { ChatShareIndexBuilder } from "../xshare/index-builder.ts";
 import { overview, type OverviewRound } from "../api/overview.ts";
 import { builtAt } from "../ops/version.ts";
@@ -480,7 +481,7 @@ export const AgentsLive = (control: Control) =>
         data,
         store,
         jobs,
-        jobsEnds: (ids, interactive) => readers.jobsEnds(ids, undefined, { background: interactive !== true }),
+        jobsEnds: (ids, interactive, withNotices) => readers.jobsEnds(ids, undefined, { background: interactive !== true, withNotices }),
         notify: (session, text) => hub.notify(session, text),
         places: hub.places,
         bus: meshBus,
@@ -663,7 +664,10 @@ export const AgentsLive = (control: Control) =>
       });
       hub.onPeer((station, request) => xshare.send(station, request, (r) => remote.ask(station, r)));
       hub.onOutsideChats((ws) => xshare.borrowed(ws));
-      remote.setOutside({ inside: (peer, request, ws) => xshare.inside(peer, request, ws), outside: (peer, request, ws) => xshare.outside(peer, request, ws) });
+      // Stations of other workspaces: an account pool's `share.*` (share/pool.ts OUTSIDE_SHARE_METHODS) is the
+      // shares', every other request xshare's; reached where either says.
+      const outside = composeOutside({ xshare, pool: () => sharing });
+      remote.setOutside({ inside: (peer, request, ws) => xshare.inside(peer, request, ws), outside: (peer, request, ws) => outside.handle(peer, request, ws) });
 
       const agentName = (session: string) => {
         let title = session;
@@ -762,11 +766,15 @@ export const AgentsLive = (control: Control) =>
       // stations in the workspace over the mesh when `shared: true`).
       const managedMcp = new ManagedMcp({
         config,
+        dataDir: data,
         clock: hub.clock,
         onStatusChanged: () => events.overviewSoon("processStatus"),
+        workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         peers: (ws) => {
+          const membership = cloud.membership(ws);
+          if (!membership) return null;
           const selfId = cloud.state?.station ?? null;
-          return (cloud.membership(ws)?.peers ?? [])
+          return membership.peers
             .filter((p) => p.id !== selfId)
             .map((p) => ({ id: p.id, name: p.name ?? p.id }));
         },
@@ -884,6 +892,10 @@ export const AgentsLive = (control: Control) =>
         accountProtection: (profileId) => hub.accounts.accountInProtection(profileId),
         localActiveForAccount: (accountKey) => hub.localActiveForAccount(accountKey),
         onSlotFreed: () => hub.drainCapQueue(),
+        poolHealth: (id) => {
+          const h = accounts.health(id);
+          return { check: h.check ?? null, quota: h.quota ?? null };
+        },
       });
       hub.setSlotCoordinator(sharing);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
@@ -1070,7 +1082,10 @@ export const AgentsLive = (control: Control) =>
           rowsSaid = now;
           events.rowsChanged(null);
         }),
-        cloud.listen(() => events.overviewSoon("cloud")),
+        cloud.listen(() => {
+          managedMcp.peersChanged();
+          events.overviewSoon("cloud");
+        }),
       ];
 
       // In a workspace, or out of it, as cloud.json says, from now on; and in which of them.
@@ -1485,7 +1500,8 @@ export const AgentsLive = (control: Control) =>
       agentsSide.current = self;
       if (agentsSide.keptSends) hub.attachKeptSends(agentsSide.keptSends.exportFn, agentsSide.keptSends.restoreFn);
       // And what the mesh asks of it (services.ts MeshSide).
-      meshSide.outside = xshare;
+      // (asked across workspaces: a station a chat is shared with, or an account pool's host or target)
+      meshSide.outside = outside;
       meshSide.forwarded = (port) => forwards.forwarded(port);
       meshSide.runtimes = () => hub.config().profiles.flatMap((p) => p.runtimes);
       parts.routes(agentsRoutes(self, { store, events }));

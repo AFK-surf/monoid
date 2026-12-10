@@ -362,11 +362,15 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
   let full_ask = make_ask(0L, None, None)
   let mut fast_queries = 0
   let mut fast_master = 0
+  let mut observed_said_sql = ""
   db.set_query_observer(
     Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
       fast_queries = fast_queries + 1
       if sql.contains("sqlite_master") {
         fast_master = fast_master + 1
+      }
+      if sql.contains("thread_state") && sql.contains("said_n") && sql.contains("JOIN entries e") {
+        observed_said_sql = sql
       }
     }),
   )
@@ -377,6 +381,16 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
     Err(e) => panic("outflow_chats_json full failed: " + read_err(e))
   }
   db.set_query_observer(None)
+
+  rop_assert(observed_said_sql.contains("INDEXED BY entries_said"), "outflow_chats_json must query entries via covering index entries_said, got: " + observed_said_sql)
+  let mut said_plan = ""
+  rop_assert(
+    db.each_row("EXPLAIN QUERY PLAN " + observed_said_sql, [base_codec::json_str("[\"1\"]")], fn(cur : sql_db::RowCursor) -> Unit {
+      said_plan = said_plan + " | " + cur.str(3)
+    }).is_ok(),
+    "explain observed said sql",
+  )
+  rop_assert(said_plan.contains("USING COVERING INDEX entries_said"), "expected covering index entries_said in plan, got: " + said_plan)
 
   let mut legacy_queries = 0
   db.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit { legacy_queries = legacy_queries + 1 }))
@@ -392,7 +406,7 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
   rop_assert(fast_full.contains("\"overflow-c\""), "expected >64 overflow slack router connect in output")
   rop_assert(fast_full.contains("9007199254740992") && fast_full.contains("9007199254740993"), "expected >2^53 thread IDs")
   rop_assert(fast_queries <= 32, "outflow_chats_json must stay O(1) queries (<=32 for 52 threads), got " + fast_queries.to_string())
-  rop_assert(fast_master <= 6, "outflow_chats_json must cache sqlite_master (<=6), got " + fast_master.to_string())
+  rop_assert(fast_master <= 5, "outflow_chats_json must cache sqlite_master (<=5), got " + fast_master.to_string())
   rop_assert(legacy_queries > 150, "sanity: legacy outflow_chats had N+1 (>150 queries), got " + legacy_queries.to_string())
 
   // 2. Paginated parity (page 1 -> page 2 via `next`, plus empty `since` page)
@@ -413,6 +427,16 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
   let fast_empty = match readops_usage::outflow_chats_json(db, client, base, "/", empty_ask) { Ok(s) => s; Err(e) => panic(read_err(e)) }
   let legacy_empty = match readops_usage::outflow_chats(db, client, base, "/", empty_ask) { Ok(j) => sql_db::stringify_json(j); Err(e) => panic(read_err(e)) }
   rop_assert(fast_empty == legacy_empty, "empty page mismatch: " + rop_first_diff(fast_empty, legacy_empty))
+
+  // 3. Fallback when `entries_said` index is absent (pre-migration DBs) stays byte-identical.
+  rop_assert(db.exec("DROP INDEX entries_said").is_ok(), "drop entries_said")
+  let fast_legacy_idx = match db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[String, readops_core::ReadError] {
+    readops_usage::outflow_chats_json(db, client, base, "/", full_ask)
+  }) {
+    Ok(s) => s
+    Err(e) => panic("outflow_chats_json fallback failed: " + read_err(e))
+  }
+  rop_assert(fast_legacy_idx == fast_full, "fallback without entries_said mismatch: " + rop_first_diff(fast_legacy_idx, fast_full))
 
   db.close()
   host_native::release_shell()

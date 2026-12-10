@@ -3,7 +3,7 @@ import type { Env } from "./env";
 import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
 
-const DEFAULT_L4ES = "https://sandbox.l4es.dev";
+const DEFAULT_L4ES = "https://l4es.afk.surf";
 const MAX_RESPONSE_BYTES = 16 * 1024;
 
 function l4esOrigin(input: unknown, env: Env): string | null {

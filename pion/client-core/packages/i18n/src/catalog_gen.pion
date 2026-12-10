@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3533
+pub let CATALOG_COUNT : Int = 3535
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1046,6 +1046,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.policy.noOption" => Some(LangEntries::{ zh: CatalogEntry::Plain("选项不存在"), zh_tw: CatalogEntry::Plain("選項不存在"), en: CatalogEntry::Plain("No such option"), ja: CatalogEntry::Plain("該当する選択肢がありません"), ko: CatalogEntry::Plain("옵션이 존재하지 않습니다") })
     "core-misc.policy.saving" => Some(LangEntries::{ zh: CatalogEntry::Plain("正在保存"), zh_tw: CatalogEntry::Plain("正在儲存"), en: CatalogEntry::Plain("Saving"), ja: CatalogEntry::Plain("保存中"), ko: CatalogEntry::Plain("저장 중") })
     "core-misc.presets.none" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个预设已经不在了，或者还没读到：重新打开预设列表再试"), zh_tw: CatalogEntry::Plain("這個預設已經不在了，或者還沒讀到：重新開啟預設清單再試"), en: CatalogEntry::Plain("This preset is gone, or not read yet: open the list of presets again and retry"), ja: CatalogEntry::Plain("このプリセットは削除されたか、まだ読み込まれていません。プリセット一覧を開き直してからやり直してください"), ko: CatalogEntry::Plain("이 프리셋이 삭제되었거나 아직 불러오지 못했습니다. 프리셋 목록을 다시 열고 시도하세요") })
+    "core-misc.presets.notYours" => Some(LangEntries::{ zh: CatalogEntry::Plain("这是别人的预设，只能查看、用它开对话或复制一份成自己的再改"), zh_tw: CatalogEntry::Plain("這是別人的預設，只能查看、用它開對話或複製一份成自己的再改"), en: CatalogEntry::Plain("This preset is someone else's: look at it, open a chat with it, or copy it to make your own to change"), ja: CatalogEntry::Plain("これは他のメンバーのプリセットです。閲覧やチャットの開始はできますが、編集するには自分用にコピーしてください"), ko: CatalogEntry::Plain("다른 사람의 프리셋입니다. 내용을 보거나 이 프리셋으로 대화를 시작할 수 있으며, 수정하려면 내 프리셋으로 복사하세요") })
     "core-misc.presets.readOnly" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读成员不能修改预设项目"), zh_tw: CatalogEntry::Plain("唯讀成員不能修改預設專案"), en: CatalogEntry::Plain("Read-only members cannot change preset projects"), ja: CatalogEntry::Plain("閲覧専用メンバーはプリセットのプロジェクトを変更できません"), ko: CatalogEntry::Plain("읽기 전용 멤버는 프리셋 프로젝트를 변경할 수 없습니다") })
     "core-misc.presets.signedOut" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有能进入这个工作区的已登录账号：先登录再改预设"), zh_tw: CatalogEntry::Plain("沒有能進入這個工作區的已登入帳號：先登入再改預設"), en: CatalogEntry::Plain("No signed-in account reaches this workspace: sign in to change presets"), ja: CatalogEntry::Plain("このワークスペースにアクセスできるサインイン済みアカウントがありません。プリセットを変更するにはサインインしてください"), ko: CatalogEntry::Plain("이 워크스페이스에 접근할 수 있는 로그인된 계정이 없습니다. 프리셋을 변경하려면 먼저 로그인하세요") })
     "core-misc.projects.invalidParams" => Some(LangEntries::{ zh: CatalogEntry::Plain("项目参数无效"), zh_tw: CatalogEntry::Plain("專案參數無效"), en: CatalogEntry::Plain("Invalid project parameters"), ja: CatalogEntry::Plain("プロジェクトのパラメーターが無効です"), ko: CatalogEntry::Plain("잘못된 프로젝트 매개변수입니다") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.notice.authNamed" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」认证失败"), zh_tw: CatalogEntry::Plain("「{name}」驗證失敗"), en: CatalogEntry::Plain("{name} sign-in failed"), ja: CatalogEntry::Plain("「{name}」の認証に失敗しました"), ko: CatalogEntry::Plain("\"{name}\" 인증 실패") })
     "core-views.notice.codexMissingTools" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法启动 agent：Codex 缺少执行组件，无法使用工具"), zh_tw: CatalogEntry::Plain("無法啟動 agent：Codex 缺少執行元件，無法使用工具"), en: CatalogEntry::Plain("Couldn't start the agent: Codex is missing a component its tools need"), ja: CatalogEntry::Plain("agent を起動できませんでした：Codex のツールに必要な実行コンポーネントが不足しています"), ko: CatalogEntry::Plain("agent를 시작할 수 없습니다: Codex에 도구 실행에 필요한 구성 요소가 없습니다") })
     "core-views.notice.codexNoNewVersion" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可用的更新版本"), zh_tw: CatalogEntry::Plain("沒有可用的新版 Codex"), en: CatalogEntry::Plain("No newer Codex version is available"), ja: CatalogEntry::Plain("利用可能な新しい Codex バージョンがありません"), ko: CatalogEntry::Plain("사용 가능한 새 Codex 버전이 없습니다") })
-    "core-views.notice.codexStillOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新后仍不支持此模型"), zh_tw: CatalogEntry::Plain("Codex 更新後仍不支援此模型"), en: CatalogEntry::Plain("Codex still doesn't support this model after the update"), ja: CatalogEntry::Plain("更新後も Codex がこのモデルに対応していません"), ko: CatalogEntry::Plain("업데이트 후에도 Codex가 이 모델을 지원하지 않습니다") })
     _ => catalog_entries_2(key)
   }
 }
