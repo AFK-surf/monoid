@@ -177,6 +177,20 @@ test("a change to one of what the station's key took in deploys it and runs its 
   }
 });
 
+test("pion-station-main.yml's planner runs the host's checks for every package and manifest the station builds from", () => {
+  const station = closure("pion/station-host/host_main");
+  const paths = [...station.built.map((d) => `${d}/pion.toml`), ...station.manifests];
+  const script = [
+    "import importlib.util, json, sys",
+    "spec = importlib.util.spec_from_file_location('planner', 'pion/station-main/scripts/ci_plan_pion_station_main.py')",
+    "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+    "print(json.dumps([p for p in json.load(sys.stdin) if not all(m.plan_paths([p])[k] for k in m.HOST_RUNTIME_KEYS)]))",
+  ].join("\n");
+  const r = spawnSync("python3", ["-c", script], { cwd: root, encoding: "utf8", input: JSON.stringify(paths) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), [], "pion/station-main/scripts/ci_plan_pion_station_main.py runs no host check for these");
+});
+
 test("every part whose inputs name Pion packages is walked here", () => {
   const walked = new Set(PRODUCTS.map((p) => p.part));
   const pion = partNames().filter((p) => inputsOf(p).some((i) => /^pion\/.+\/(packages|pion\.toml$)|^pion\/(station-host|station-main|cli)(\/|$)/.test(i)));

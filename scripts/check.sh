@@ -432,8 +432,8 @@ if part ts; then
   if touches '^scripts/native(\.ts|-download-test\.mjs)$'; then
     step "natives: a download asked again after a 5xx" node scripts/native-download-test.mjs
   fi
-  # (a Pion part's key against what its binary builds from, read from the manifests: any pion.toml may add a package)
-  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$'; then
+  # (a Pion part's key, and what plans its checks, against what its binary builds from: the manifests and build scripts)
+  if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/station-test-harness/build\.sh$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
     step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
