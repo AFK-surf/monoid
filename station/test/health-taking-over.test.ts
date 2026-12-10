@@ -30,13 +30,12 @@ function takeOver(t: { after(f: () => unknown): void }, next: number) {
   const gone = new Promise<void>((resolve) => (goneNow = resolve));
   say();
   takingOver(gone, say);
-  // (the one before's end: then what that set going, waited for, at most 5 s)
+  // (the one before's end: takingOver's callback on `gone` runs before this await's, so its write has begun)
   const ended = async () => {
     goneNow();
     await gone;
-    const until = Date.now() + 5000;
-    while (writes.length < 2 && Date.now() < until) await new Promise((r) => setImmediate(r));
-    await Promise.all(writes);
+    assert.equal(writes.length, 2, "written again as the one before is gone");
+    await writes[1];
   };
   return { data, writes, ended };
 }

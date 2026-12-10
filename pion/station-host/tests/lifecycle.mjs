@@ -151,9 +151,8 @@ try {
   assert.deepEqual(await a.ended, [0, null]);
   b.send({ op: "carried", carried: outA });
   assert.equal(await b.next("serving"), "admin");
-  // a has ended: run/health.json comes to be b's own (read again until it is, at most 5 s).
-  const healthOf = async () => { try { return JSON.parse(await readFile(join(data, "run", "health.json"), "utf8")).pid; } catch { return null; } };
-  for (const until = AbortSignal.timeout(5000); await healthOf() !== b.child.pid;) await delay(25, undefined, { signal: until });
+  // b first writes run/health.json once it holds the run directory, before it says it is serving.
+  assert.equal(JSON.parse(await readFile(join(data, "run", "health.json"), "utf8")).pid, b.child.pid, "health.json is the next station's");
   assert.equal((await stat(mcpSock)).mode & 0o777, 0o600, "mcp.sock recreated 0o600 after handover");
   assert.equal((await unixReq(mcpSock, "/mcp", "POST", "{}")).status, 401, "mcp.sock serves /mcp after handover");
   if (chromeFixture) await chromeFixture.chromeHandoverAfter(`http://127.0.0.1:${b.mcpPort}`, data, chrome);
@@ -163,7 +162,7 @@ try {
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
   // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
   const runDir = join(data, "run");
-  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${process.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
+  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
   for (const [name, text] of Object.entries(taker)) {
     await writeFile(join(runDir, `${name}.json.next`), text);
     await rename(join(runDir, `${name}.json.next`), join(runDir, `${name}.json`));
