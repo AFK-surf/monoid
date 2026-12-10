@@ -178,6 +178,55 @@ fn mine_pick(t : ui::Tester, duration : String, fixed~ : Bool) -> Unit {
 }
 
 ///|
+test "a card's mine checkbox box aligns on the card's text column and centers on the label's first line in narrow and wide layouts" {
+  let cases : Array[(String, Double, Double, Int, Double, Int)] = [
+    ("narrow 1x", 390.0, 844.0, 2, 1.0, 1),
+    ("narrow 1.3x", 390.0, 844.0, 2, 1.3, 2),
+    ("wide 1x", 1200.0, 800.0, 0, 1.0, 1),
+  ]
+  for c in cases {
+    let (at, w, h, platform, scale, expected_lines) = c
+    new_run()
+    sf::presenters_reset()
+    let calls : Array[String] = []
+    let t = ask_card(vault_src(["r1"], true, calls), timeout_kind="idle", timeout_seconds=3600, w=w, h=h, platform=platform, mine=true)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+    }
+    t.draw()
+    vt_rest(t)
+    let box_node = t.get(.Checkbox, label="我在这台 station 上的对话都可用")
+    let title_rect = collections::opt_unwrap(t.rect_of("使用 GitHub token"))
+    let cmd_rect = collections::opt_unwrap(t.rect_of("gh run rerun 1846 --failed"))
+    let allow_rect = collections::opt_unwrap(t.rect_of("允许"))
+    let bx = box_node.rect.0
+    if !((bx - title_rect.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: box x \{dmath::format_double_shortest(bx)} vs title x \{dmath::format_double_shortest(title_rect.0)}")
+    }
+    if !((bx - cmd_rect.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: box x \{dmath::format_double_shortest(bx)} vs cmd x \{dmath::format_double_shortest(cmd_rect.0)}")
+    }
+    if !((bx - allow_rect.0).abs() <= 0.5) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: box x \{dmath::format_double_shortest(bx)} vs allow x \{dmath::format_double_shortest(allow_rect.0)}")
+    }
+    let label_rect = collections::opt_unwrap(t.rect_of("我在这台 station 上的对话都可用"))
+    if expected_lines > 1 && !(label_rect.3 >= 40.0) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: expected wrapped label, got h=\{dmath::format_double_shortest(label_rect.3)}")
+    }
+    let first_line_h = label_rect.3 / expected_lines.to_double()
+    let box_mid_y = box_node.rect.1 + box_node.rect.3 / 2.0
+    let label_first_mid_y = label_rect.1 + first_line_h / 2.0
+    if !((box_mid_y - label_first_mid_y).abs() <= 1.0) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: box mid y \{dmath::format_double_shortest(box_mid_y)} vs label first line mid y \{dmath::format_double_shortest(label_first_mid_y)} (y=\{dmath::format_double_shortest(label_rect.1)} h=\{dmath::format_double_shortest(label_rect.3)})")
+    }
+    let faults = collections::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
+    if !(faults.is_empty()) {
+      panic("assertion failed at vault_cards_wbtest: \{at}: audit faults: " + faults.join(" | "))
+    }
+  }
+}
+
+///|
 test "a card the station offers for all its owner's chats there, its item shared: the row on the card ticked, how long still chosen; 7 days fixed, approved for the chat, mine" {
   let calls = []
   let t = mine_card(calls, mine=true)

@@ -674,7 +674,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
         }
       }
       if ticked {
-        at.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
+        at.width_share(.Is(1.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail").gap(.Is(4.0), loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
         sf::check_row_node(at, fn() { tr("android-settings.vault.scope.mine") }, mine_on, fn(on) {
           let r = signals::untracked(request)
           vault_picked.put(r + "#mine", if on { "1" } else { "0" })
@@ -682,7 +682,7 @@ pub fn vault_foot_node(v : view::View, core : Core, ws : () -> String, request :
           if on && signals::untracked(scope_) == "once" {
             vault_picked.put(r, signals::untracked(timeout).0)
           }
-        }, disabled=under, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
+        }, disabled=under, card_words=foot, loc="src/sfapp/settings/vault_ask_node.pion@stillfail")
         at.box(fn(r) { foot_of(r) }, loc="src/sfapp/settings/vault_ask_node.pion@stillfail") |> ignore
       } else {
         foot_of(at)
