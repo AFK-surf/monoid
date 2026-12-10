@@ -543,7 +543,7 @@ jobs:
         run: |
           set -euo pipefail
           # The launcher prebuilt for this commit's sources, else (a change to station/native/launcher, published only
-          # once it merges) built here as launcher-and-guards builds it: the gate's own resolve would need cargo-zigbuild.
+          # once it merges) built here as launcher-guards-and-harness builds it: the gate's own resolve would need cargo-zigbuild.
           if [ "${{ steps.build-portable.outputs.launcher_fetched }}" != "true" ]; then
             cargo build --manifest-path station/native/launcher/Cargo.toml
             export STILLFAIL_LAUNCHER="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
@@ -565,7 +565,7 @@ jobs:
 
   # Two stations moving chats between them (pion/station-host/tests/e2e) and black-box HTTP/member-door suites
   # (run-node-http-blackbox.mjs), apart from station-host's unit/CLI/live-peers suites and station-host-upkeep's
-  # integration contracts. Split in six shards (faults-0/1, moves-0/1, and blackbox-0/1), each
+  # integration contracts. Split in seven shards (faults-0/1, moves-0/1, and blackbox-0/1/2), each
   # building the host on its own CAS slot (seeded from station-host-engines', which builds the same host, until main
   # has saved it). What the host does not do yet is named and skipped: Comma's and Feishu's sockets.
   station-host-e2e:
@@ -624,14 +624,19 @@ jobs:
           # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
           - shard: blackbox-0
             mode: blackbox
-            blackbox_shard: "0/2"
-            suites: 67
-            pass: 120
+            blackbox_shard: "0/3"
+            suites: 45
+            pass: 82
           - shard: blackbox-1
             mode: blackbox
-            blackbox_shard: "1/2"
-            suites: 67
-            pass: 115
+            blackbox_shard: "1/3"
+            suites: 45
+            pass: 72
+          - shard: blackbox-2
+            mode: blackbox
+            blackbox_shard: "2/3"
+            suites: 44
+            pass: 81
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -1491,11 +1496,16 @@ jobs:
             echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
           fi
 
-  station-test-harness:
+  # The station test harness (pion/station-test-harness --all, when its planner says so) and the launcher's tests with
+  # the static guards (always), one job: each alone took about a minute, and the slot this frees runs the third
+  # black-box shard. Both run at once in one step, each cut before the job's end, the job red if either fails.
+  launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    env:
+      RUN_HARNESS: ${{ needs.pion-main-unit.outputs.test_harness == 'true' }}
     steps:
       - name: Record job start time
         run: |
@@ -1505,21 +1515,24 @@ jobs:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
 
-      - uses: ./.github/actions/node
+      - uses: ./.github/actions/setup
 
       - name: Cache pinned Pion toolchain
+        if: env.RUN_HARNESS == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
       - name: Restore shared Zig 0.16.0 toolchain
+        if: env.RUN_HARNESS == 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.tool_cache }}/zig-0.16.0
           key: zig-linux-x64-0.16.0-zb-0.24.1
 
       - name: Move shared Zig 0.16.0 toolchain into pion-station path
+        if: env.RUN_HARNESS == 'true'
         run: |
           if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
             mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
@@ -1528,6 +1541,7 @@ jobs:
           fi
 
       - name: Restore Zig sysroot cache (linux-x64)
+        if: env.RUN_HARNESS == 'true'
         id: zig-cache
         uses: actions/cache/restore@v4
         with:
@@ -1536,11 +1550,13 @@ jobs:
           restore-keys: pion-station-zig-sysroot-v1-linux-x64-0.16.0-
 
       - id: pion-cas
+        if: env.RUN_HARNESS == 'true'
         name: Restore Pion CAS & git checkouts (station-test-harness)
         uses: ./.github/actions/pion-cas
         with: { slot: station-test-harness-linux-x64, seed: station-pion-linux-x64 }
 
       - name: Configure git credentials for private AFK-surf/pion-packages
+        if: env.RUN_HARNESS == 'true'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
@@ -1549,26 +1565,72 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
 
-      - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/acquire-shell-station.sh linux-x64 68
-
-      - id: build
-        name: Build and run station-test-harness --all (linux-x64)
+      - name: Run the launcher's tests and static guards beside station-test-harness --all (linux-x64)
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
-          bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
-          harness_out="$("$HARNESS_BIN" --all)"
-          echo "$harness_out"
-          printf '%s\n' "$harness_out" | grep -q '"ok":true'
+          harness() {
+            bash scripts/acquire-shell-station.sh linux-x64 68
+            HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
+            bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
+            harness_out="$(bash scripts/with-timeout.sh @$((JOB_END - 25)) "$HARNESS_BIN" --all)"
+            echo "$harness_out"
+            printf '%s\n' "$harness_out" | grep -q '"ok":true'
+          }
+          launcher() {
+            pnpm --dir station install --frozen-lockfile --prefer-offline
+            need_rust_test=true
+            if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
+              base=""
+              if [ "$GITHUB_REF" = refs/heads/main ]; then
+                before="${{ github.event.before }}"
+                if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
+                  && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
+                  base="$before"
+                fi
+              elif bash scripts/git-history.sh main >/dev/null 2>&1; then
+                base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
+              fi
+              if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
+                if ! printf '%s\n' "$changed" | grep -Eq '^(station/native/launcher/|station/src/ops/launcher\.ts$|\.node-version$)'; then
+                  need_rust_test=false
+                fi
+              fi
+            fi
+            if [ "$need_rust_test" = false ] && dir="$(node scripts/native.ts fetch launcher)"; then
+              launcher_bin="$dir/stillfail-station"
+            else
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo test --manifest-path station/native/launcher/Cargo.toml
+              bash scripts/with-timeout.sh @$((JOB_END - 25)) cargo build --manifest-path station/native/launcher/Cargo.toml
+              launcher_bin="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
+            fi
+            test -x "$launcher_bin"
+            export STILLFAIL_LAUNCHER="$launcher_bin"
+            # W10-0 isolation, workflow paths, cross-engine parity, and static guard tests
+            bash scripts/with-timeout.sh @$((JOB_END - 25)) node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts
+            node scripts/mesh-base.ts
+            python3 scripts/ci-timeouts.py
+          }
+          # (each half in a background subshell: errexit holds there, never under `||` or `if !`, which would let a
+          # half's failed command pass unless its last one failed too)
+          p_h=""
+          if [ "$RUN_HARNESS" = "true" ]; then
+            ( set -euo pipefail; harness ) > "$RUNNER_TEMP/harness.log" 2>&1 & p_h=$!
+          fi
+          ( set -euo pipefail; launcher ) > "$RUNNER_TEMP/launcher.log" 2>&1 & p_l=$!
+          rc=0
+          if ! wait "$p_l"; then rc=1; fi
+          sed 's/^/[launcher] /' "$RUNNER_TEMP/launcher.log"
+          if [ -n "$p_h" ]; then
+            if ! wait "$p_h"; then rc=1; fi
+            sed 's/^/[harness] /' "$RUNNER_TEMP/harness.log"
+          fi
+          exit "$rc"
 
       - name: Save Pion CAS & git checkouts (station-test-harness)
-        if: always() && !cancelled()
+        if: always() && !cancelled() && env.RUN_HARNESS == 'true'
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
         with: { mode: save, slot: station-test-harness-linux-x64, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
@@ -1579,70 +1641,5 @@ jobs:
           ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::station-test-harness took ${ELAPSED}s (> 60s budget)"
-          fi
-
-  launcher-and-guards:
-    runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
-    timeout-minutes: 3
-    steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
-
-      - uses: ./.github/actions/setup
-
-      - name: Install station dependencies for TS isRig parity test
-        run: pnpm --dir station install --frozen-lockfile --prefer-offline
-
-      - name: Fetch prebuilt launcher or run Rust tests and build debug binary
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          need_rust_test=true
-          if [ "${GITHUB_EVENT_NAME:-}" = push ]; then
-            base=""
-            if [ "$GITHUB_REF" = refs/heads/main ]; then
-              before="${{ github.event.before }}"
-              if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
-                && git fetch --no-tags --depth=1 origin "$before" >/dev/null 2>&1; then
-                base="$before"
-              fi
-            elif bash scripts/git-history.sh main >/dev/null 2>&1; then
-              base="$(git merge-base origin/main HEAD 2>/dev/null || true)"
-            fi
-            if [ -n "$base" ] && changed="$(git diff --no-renames --name-only "$base" "$GITHUB_SHA" 2>/dev/null)"; then
-              if ! printf '%s\n' "$changed" | grep -Eq '^(station/native/launcher/|station/src/ops/launcher\.ts$|\.node-version$)'; then
-                need_rust_test=false
-              fi
-            fi
-          fi
-          if [ "$need_rust_test" = false ] && dir="$(node scripts/native.ts fetch launcher)"; then
-            launcher_bin="$dir/stillfail-station"
-            test -x "$launcher_bin"
-            echo "STILLFAIL_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
-          else
-            cargo test --manifest-path station/native/launcher/Cargo.toml
-            cargo build --manifest-path station/native/launcher/Cargo.toml
-            launcher_bin="$GITHUB_WORKSPACE/station/native/launcher/target/debug/stillfail-station"
-            test -x "$launcher_bin"
-            echo "STILLFAIL_LAUNCHER=$launcher_bin" >> "$GITHUB_ENV"
-          fi
-
-      - name: Run W10-0 isolation, workflow paths, cross-engine parity, and static guard tests
-        run: |
-          node --experimental-strip-types --test station/test/w10-0-station-pion-guards.test.ts
-          node scripts/mesh-base.ts
-          python3 scripts/ci-timeouts.py
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::launcher-and-guards took ${ELAPSED}s (> 60s budget)"
+            echo "::warning title=CI duration > 60s::launcher-guards-and-harness took ${ELAPSED}s (> 60s budget)"
           fi
