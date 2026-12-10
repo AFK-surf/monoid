@@ -156,6 +156,9 @@ sign() {
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/stillfail-updater"
+  # (AirDrop's OpenDropKit, as the updater: the hardened runtime and the timestamp notarization takes, nothing more)
+  [ ! -x "$APPDIR/Contents/Resources/opendropkit" ] ||
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Resources/opendropkit"
   # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风, apple_core.mm)
   local app=("${how[@]}")
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
@@ -372,6 +375,25 @@ plistlib.dump({"CFBundleIdentifier": id + ".shipit", "CFBundleExecutable": "Squi
   [ "$STILLFAIL_CORE" = pion ] || cp out/core/core.hbc "$APPDIR/Contents/Resources/core.hbc"
   cp "$ICON.icns" "$APPDIR/Contents/Resources/AppIcon.icns"
   cp "$ICON.assets/Assets.car" "$APPDIR/Contents/Resources/Assets.car"
+  # AirDrop (packages/stillfail_host/native/stillfail_airdrop_mac.m): the OpenDropKit release macos/opendropkit-release.json
+  # pins (scripts/opendropkit.py, held to its SHA-256; OPENDROPKIT_RELEASE_TOKEN reads the private repo's release), its
+  # program and licence in Resources, signed with the app (sign: no entitlement of its own, its anonymous mode needs
+  # none). Without it the app shows no AirDrop at all: refused where the token is given (CI's builds) or
+  # MBUI_OPENDROPKIT=required, left out with MBUI_OPENDROPKIT=off.
+  if [ "${MBUI_OPENDROPKIT:-}" != off ]; then
+    if odk=$(python3 "$D/opendropkit.py" fetch "$OUT/opendropkit"); then
+      cp "$odk/opendropkit" "$APPDIR/Contents/Resources/opendropkit"
+      cp "$odk/OpenDropKit-LICENSE" "$APPDIR/Contents/Resources/OpenDropKit-LICENSE"
+      chmod 0755 "$APPDIR/Contents/Resources/opendropkit"
+      lipo -archs "$APPDIR/Contents/Resources/opendropkit" | grep -qw arm64 ||
+        { echo "mac-app.sh: OpenDropKit's opendropkit is no arm64 program" >&2; exit 1; }
+    elif [ -n "${OPENDROPKIT_RELEASE_TOKEN:-}" ] || [ "${MBUI_OPENDROPKIT:-}" = required ]; then
+      echo "mac-app.sh: no OpenDropKit release to carry (macos/opendropkit-release.json)" >&2
+      exit 1
+    else
+      echo "mac-app.sh: no OpenDropKit release to carry (no OPENDROPKIT_RELEASE_TOKEN for AFK-surf/OpenDropKit): built without AirDrop" >&2
+    fi
+  fi
 fi
 # the oldest macOS the program runs on, as it was linked: the one asked for
 # (awk reads otool's output to its end: one that stopped at the first minos left otool writing into a closed pipe,
@@ -426,7 +448,9 @@ p = {
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticGraphicsSwitching": True,
     # the core reaches stations on the local network directly when it can (as still.fail's desktop app says it)
-    "NSLocalNetworkUsageDescription": e["NAME"] + " connects straight to your stations on the local network when it can.",
+    "NSLocalNetworkUsageDescription": e["NAME"] + " connects straight to your stations on the local network when it can, and receives AirDrop from devices nearby while you have it shown in AirDrop.",
+    # AirDrop's service, which OpenDropKit (Resources/opendropkit) offers and looks for while it is turned on
+    "NSBonjourServices": ["_airdrop._tcp"],
     # a remote screen's 麦克风: this Mac's microphone shared into the screen's virtual one while an app there records it
     # (client/hermes-host/apple_core.mm; without it the system ends an app that opens the microphone)
     "NSMicrophoneUsageDescription": e["NAME"] + " shares your microphone with a remote screen you control, only while an app there is recording and you turned it on.",
@@ -463,6 +487,8 @@ if [ "${MBUI_SIGN_AFTER_BUILD:-}" != 1 ]; then
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
   [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
     codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"
+  [ ! -x "$APPDIR/Contents/Resources/opendropkit" ] ||
+    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Resources/opendropkit"
   codesign --force --sign - --timestamp=none "$APPDIR"
 fi
 echo "mac-app.sh: $NAME.app 0.1.$N in $(secs $t0) s: the app and the core's parts $(python3 -c "print(f'{$t2-$t0:.1f}')") s," \

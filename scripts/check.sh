@@ -457,6 +457,12 @@ if part ts; then
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
     step "macOS DMG layout generator" python3 pion/app/scripts/mac_dmg_layout_test.py
   fi
+  if touches '^pion/app/scripts/(test_)?opendropkit\.py$|^pion/app/macos/opendropkit-release\.json$'; then
+    step "the Mac app's OpenDropKit pin and fetch" python3 pion/app/scripts/test_opendropkit.py
+  fi
+  if touches '^pion/app/native/airdrop_receive(_test\.c|\.h)$'; then
+    step "AirDrop's receiving helpers" sh -c 'cc -std=c11 -Wall -Wextra -Werror -Ipion/app/native pion/app/native/airdrop_receive_test.c -o "${TMPDIR:-/tmp}/airdrop_receive_test" && "${TMPDIR:-/tmp}/airdrop_receive_test"'
+  fi
   if touches '^scripts/(release-(included(\.test)?|prune|sign)|tui-release)\.ts$|^shared/release-signed\.ts$|^test/(release-prune|tui-release)\.test\.ts$'; then
     if [ $tests_ran = 1 ]; then
       step "release included-changes manifest test" node --test scripts/release-included.test.ts

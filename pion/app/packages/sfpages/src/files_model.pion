@@ -429,6 +429,23 @@ pub fn share_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEnt
 }
 
 ///|
+/// A file of the drive sent by AirDrop to a device nearby (a Mac whose app carries it): read whole through the core as
+/// 分享 reads it, then handed to the host, which looks for the devices to send to (sfbase's airdrop_send_bytes).
+pub fn airdrop_entry(src : sfbase::Source, at : sfbase::DriveAt, e : sfbase::DvEntry) -> Unit {
+  let root = at.root.unwrap_or("")
+  let all = collections::bytes_buf_new_with_capacity(if e.size > 0.0 { e.size.to_int() } else { 0 })
+  sfbase::drive_fetch(src, at.station, root, sfbase::dv_join(at.path, e.name), fn(b) {
+    all.write_bytesview(b)
+    true
+  }, fn(err) {
+    match err {
+      Option::None => sfbase::airdrop_send_bytes(e.name, all.to_bytes())
+      Some(err) => sfbase::toast_later(sf::t("android-misc.drive.fetchFailed", args=[("name", e.name), ("error", sfbase::dv_error(err))]))
+    }
+  }, listed=Some((e.mtime, e.size)))
+}
+
+///|
 /// An entry of the folder `in_` opened as its kind wants (FolderView openIn): a folder gone into, a text read, a video
 /// played, a picture or code previewed (with the pictures beside it, `near`), the rest downloaded; kept as what was
 /// last opened there.

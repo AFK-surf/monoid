@@ -1,5 +1,6 @@
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 import "view"
 
@@ -11,7 +12,9 @@ import "view"
 // stations are looked up in the Mainline DHT (`dht`, on unless turned off: off where a company's filter marks the DHT
 // as risky, the LAN's lookup kept), and (on macOS, Android, Linux) the DSCP value (`meshDscp`, 1–63 or off)
 // stamped onto iroh packets for router policy routing; not on iOS (relay TCP marking not enabled upstream), Windows
-// (ignores IP_TOS by default), or Web (relays alone).
+// (ignores IP_TOS by default), or Web (relays alone). AirDrop, on a Mac whose app carries it (sfbase's airdrop.pion):
+// 在 AirDrop 中显示 (this Mac's to keep, off until turned on), the name nearby devices see, and files of this Mac sent
+// to one of them.
 
 ///|
 fn dscp_presets() -> Array[(String, String)] {
@@ -66,6 +69,9 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
     if ui::platform() != 4 {
       out.push("dht")
     }
+    if sfbase::airdrop_here() {
+      out.push("airdrop")
+    }
     out
   }
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.network") }, on_back=on_back, frame=frame, said?=said, width?=width, blocks, fn(b, key) {
@@ -87,6 +93,7 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
       // (what was opened and let go goes on coming, and up to how big: what it brings now is 本机缓存's)
       // (what was opened and let go goes on coming, and up to how big: what it brings now is 本机缓存's)
       "fill" => section("android-settings.files.fill.title", fn(s) { settings::fill_group_node(s, core) })
+      "airdrop" => section("desktop.airdrop.title", fn(s) { airdrop_group_node(s) })
       _ =>
       section("web-pages.about.network", fn(s) {
         sf::group_node(s, fn(g) {
@@ -111,4 +118,25 @@ pub fn network_node(v : view::View, core : settings::Core, on_back~ : () -> Unit
       })
     }
   })
+}
+
+///|
+/// AirDrop's card (网络与同步's, on a Mac whose app carries it): 在 AirDrop 中显示 and what it does or why it is not
+/// on, the name nearby devices see (asked for; empty: this Mac's own), and files of this Mac sent to one of them.
+fn airdrop_group_node(s : view::View) -> Unit {
+  sf::group_node(s, fn(g) {
+    sf::switch_row_node(g, fn() { sf::t("desktop.airdrop.show") }, fn() { sfbase::airdrop_on() }, fn(on) { sfbase::airdrop_set(on) }, note=fn() { sfbase::airdrop_state_words() }, loc="src/sfpages/network.pion@stillfail")
+    sf::row_box_node(g, fn() { sf::t("desktop.airdrop.name") }, press=fn() {
+      let now = sfbase::airdrop_name()
+      let own = sfbase::airdrop_default_name()
+      sf::ask(sf::t("desktop.airdrop.name"), sf::t("common.save"), fn(name) { sfbase::airdrop_rename(name) }, value=if now == own { "" } else { now }, placeholder=own, hint=sf::t("desktop.airdrop.nameHint"), empty=true)
+    }, fn(r) {
+      r.value(fn() { sfbase::airdrop_name() }, cut=true)
+      r.chevron()
+    }, loc="src/sfpages/network.pion@stillfail")
+    sf::row_box_node(g, fn() { sf::t("desktop.airdrop.send") }, press=fn() { sfbase::airdrop_send_pick() }, fn(r) {
+      r.note(fn() { sf::t("desktop.airdrop.sendNote") })
+      r.chevron()
+    }, loc="src/sfpages/network.pion@stillfail")
+  }, loc="src/sfpages/network.pion@stillfail")
 }

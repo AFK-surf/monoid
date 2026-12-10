@@ -1,6 +1,7 @@
 // The app's own native calls handed to `invar/packages/host` as pure UTF-8 (`invar_host_app_calls_utf8`): this
 // machine's station on the desktops, `local_station` (what it is, as JSON; "" none) and `local_station_act`
-// (something done to it), read by `packages/stillfail`'s local station through `hostapi::app_said` / `app_tell`.
+// (something done to it), read by `packages/stillfail`'s local station through `hostapi::app_said` / `app_tell`, and
+// on macOS AirDrop's `airdrop` and `airdrop_act` (`stillfail_airdrop_mac.m`), read by sfbase's `airdrop.pion`.
 // Included by each desktop's station file (`stillfail_station_apple.m`, `stillfail_station_linux.c`,
 // `stillfail_station_win.c`), which defines `sf_station_said_utf8(reply, reply_ctx)` and
 // `sf_station_act_utf8(arg, arg_len)` declared here. Replaces `apps/mbui/src/host/station_calls.h`'s UTF-16 bridge.
@@ -41,6 +42,13 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx);
 // something done to it: `install {…}`, `update {…}`, `start`, `stop`, `restart`, `log`, `folder`, `move`, `uninstall`
 static void sf_station_act_utf8(const char *arg, size_t arg_len);
 
+#if defined(__APPLE__)
+// AirDrop on macOS (`stillfail_airdrop_mac.m`): `airdrop` what it is now as JSON ("" none), `airdrop_act` something
+// done to it ({act, …})
+void stillfail_airdrop_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx);
+void stillfail_airdrop_act_utf8(const char *arg, size_t arg_len);
+#endif
+
 // whether the borrowed `(s, n)` is exactly the ASCII `name` (no prefix or longer slice matches)
 static int sf_call_is_utf8(const char *s, size_t n, const char *name) {
   size_t k = strlen(name);
@@ -53,11 +61,17 @@ static void sf_app_said_utf8(
     invar_utf8_sink_fn reply,
     void *reply_ctx) {
   if (sf_call_is_utf8(name, name_len, "local_station")) sf_station_said_utf8(reply, reply_ctx);
+#if defined(__APPLE__)
+  else if (sf_call_is_utf8(name, name_len, "airdrop")) stillfail_airdrop_said_utf8(reply, reply_ctx);
+#endif
   // anything else: no reply, which the host reads as ""
 }
 
 static void sf_app_tell_utf8(const char *name, size_t name_len, const char *arg, size_t arg_len) {
   if (sf_call_is_utf8(name, name_len, "local_station_act")) sf_station_act_utf8(arg, arg_len);
+#if defined(__APPLE__)
+  else if (sf_call_is_utf8(name, name_len, "airdrop_act")) stillfail_airdrop_act_utf8(arg, arg_len);
+#endif
 }
 
 // handed over: by a constructor where the C has them, by `pion_stillfail_host_attach` too (MSVC's has none)

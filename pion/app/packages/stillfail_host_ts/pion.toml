@@ -25,6 +25,7 @@ c_sources = [
   "../stillfail_host/native/stillfail_reports_apple.m",
   "../stillfail_host/native/stillfail_station_apple.m",
   "../stillfail_host/native/stillfail_move_applications_mac.m",
+  "../stillfail_host/native/stillfail_airdrop_mac.m",
 ]
 cc_flags = [
   "-O2",
@@ -37,6 +38,9 @@ cc_flags = [
 frameworks = [
   "Foundation",
   "AppKit",
+  "Quartz",
+  "QuickLookThumbnailing",
+  "UniformTypeIdentifiers",
   "AuthenticationServices",
   "MetricKit",
   "SystemConfiguration",

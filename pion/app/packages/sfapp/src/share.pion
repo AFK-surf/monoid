@@ -15,7 +15,8 @@ import "view"
 //
 // In: what another app shares into still.fail (Android's share sheet: ACTION_SEND of a link, some text or files,
 // ACTION_SEND_MULTIPLE of files, iOS's share extension's as the app next comes to the front, @ui.shared_in;
-// MBUI_SHARE_TEXT and MBUI_SHARE_TITLE for scripted runs, the host's MBUI_SHARE_FILES on macOS and iOS) opens one
+// MBUI_SHARE_TEXT and MBUI_SHARE_TITLE for scripted runs, the host's MBUI_SHARE_FILES on macOS and iOS, what came by
+// AirDrop on macOS with no chat open: sfbase's airdrop.pion) opens one
 // sheet: what is shared at its top (its title, the app's subject or its first line; a link's mark or text's), 发到
 // the chats it can go to (the core's `shareIn` view: the one a thing from the same site went to last first, saying so;
 // 搜索 from six chats), 新 chat last (then which station,
@@ -222,6 +223,21 @@ fn share_in_frame(c : ui::Ctx, src : sfbase::Source) -> Unit {
       }
       // (the host's words are these: the scripted run's are not taken again)
       share_in.env_taken.set(true)
+    } else if sfbase::airdrop_sheet_take() is Some((words, title, picked)) {
+      // (what came by AirDrop with no chat open: its chat chosen here, as what is shared in; sfbase's airdrop.pion)
+      got = Some((words, Some(title)))
+      for p in picked {
+        let image = match pixels::image_size(p.bytes) {
+          Some(_) => {
+            share_files_made.v += 1
+            let key = "mem:share-in/\{share_files_made.v}"
+            ui::add_image(key, p.bytes)
+            key
+          }
+          Option::None => ""
+        }
+        files.push(SharedFile::{ name: p.name, bytes: p.bytes, image: image, held: 0, size: p.size })
+      }
     } else if !share_in.env_taken.get() {
       share_in.env_taken.set(true)
       let words = ui::env("MBUI_SHARE_TEXT")
