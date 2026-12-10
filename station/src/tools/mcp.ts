@@ -324,7 +324,11 @@ export class McpEndpoint {
   private heardBy = new Map<string, number>();
   private traces?: () => Traces | null;
   private runtimeOf?: (session: string) => string | undefined;
-  private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+  /// With `server`, those `/mcp/x/<server>` lists (each with `mcpServer` `server`).
+  private dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
+  /// What a new Claude process mounts besides session servers (`ManagedMcp.mountsFor`); absent, the names of
+  /// `dynamicTools`' servers.
+  private dynamicMounts?: (session: string) => readonly string[];
   private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
 
@@ -336,7 +340,8 @@ export class McpEndpoint {
     options?: {
       traces?: () => Traces | null;
       runtimeOf?: (session: string) => string | undefined;
-      dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+      dynamicTools?: (session: string, server?: string) => Promise<readonly Tool[]>;
+      dynamicMounts?: (session: string) => readonly string[];
       resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
       sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
     },
@@ -348,6 +353,7 @@ export class McpEndpoint {
     this.traces = options?.traces;
     this.runtimeOf = options?.runtimeOf;
     this.dynamicTools = options?.dynamicTools;
+    this.dynamicMounts = options?.dynamicMounts;
     this.resolveDynamicTool = options?.resolveDynamicTool;
     this.sessionTools = options?.sessionTools;
   }
@@ -402,7 +408,7 @@ export class McpEndpoint {
   /// (snapshot-backed, zero RPCs). Used by Claude Code to mount `sf-<server>` -> `/mcp/x/<server>`.
   async externalServersFor(session: string): Promise<string[]> {
     const [extra, scoped] = await Promise.all([
-      this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
+      this.dynamicTools && !this.dynamicMounts ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
       this.readSessionTools(session),
     ]);
     const names = new Set<string>();
@@ -420,6 +426,7 @@ export class McpEndpoint {
       if (shadowed?.has(t.mcpServer)) continue;
       names.add(t.mcpServer);
     }
+    for (const m of this.dynamicMounts?.(session) ?? []) if (!shadowed?.has(m.split("@")[0]!)) names.add(m);
     return [...names].sort();
   }
 
@@ -427,7 +434,7 @@ export class McpEndpoint {
     if (scoped.shadowedServers?.has(server)) {
       return scoped.tools.filter((t) => t.mcpServer === server);
     }
-    const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
+    const extra = this.dynamicTools ? await this.dynamicTools(session, server).catch(() => []) : [];
     const seen = new Set<string>();
     const out: Tool[] = [];
     for (const t of [...scoped.tools, ...this.tools(), ...extra]) {
