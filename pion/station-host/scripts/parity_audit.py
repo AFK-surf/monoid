@@ -2,7 +2,8 @@
 """Node -> Pion station parity audit: the one machine-checked account of what the Pion station still lacks.
 
   A. every station/src/**/*.ts file, and how far the Pion station carries it (from B-F, never from a table alone)
-  B. every station/test/*.test.ts, and whether it runs a real Pion binary
+  B. every station/test/*.test.ts, and whether it runs a real Pion binary, in three layers of evidence kept apart
+     (unit_ported, the black-box manifest, real_binary_verified: parity_audit_lib/evidence.py)
   C. every HTTP route, door by door, against the Pion station's own dispatch code
   D. every request between stations and hub frame Node serves, against Pion's dispatch
   E. every MCP tool and parameter
@@ -11,6 +12,9 @@
   --json       the whole report (deterministic: the same bytes for the same tree)
   --summary    Markdown (the default)
   --self-test  fixtures and goldens that pin the audit against false "covered" (parity_audit_lib/selftest.py)
+  --blackbox-results <json>  a run-node-http-blackbox.mjs --json run: what it proves on the real binary (B), with
+               --binary <path> naming the binary whose SHA-256 it must carry (else the path the run names)
+  --loc        the one count of the stations' lines (parity_audit_lib/loc.py), Markdown or with --json
 
 The rules of each part are in its module's docstring (parity_audit_lib/)."""
 
@@ -24,6 +28,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from parity_audit_lib.common import find_repo_root  # noqa: E402
+from parity_audit_lib.evidence import evidence_report  # noqa: E402
+from parity_audit_lib.loc import format_loc, loc_report  # noqa: E402
 from parity_audit_lib.mcp import audit_mcp_tools  # noqa: E402
 from parity_audit_lib.part_a import audit_station_src  # noqa: E402
 from parity_audit_lib.part_b import audit_station_tests  # noqa: E402
@@ -34,8 +40,9 @@ from parity_audit_lib.selftest import run_self_test  # noqa: E402
 from parity_audit_lib.stubs import audit_stubs  # noqa: E402
 
 
-def run_audit(repo: Path) -> dict:
+def run_audit(repo: Path, blackbox_results: str | None = None, binary: str | None = None) -> dict:
     b = audit_station_tests(repo)
+    b["evidence"] = evidence_report(repo, b, blackbox_results, binary)
     c = audit_http_routes(repo)
     d = audit_rpcs(repo)
     e = audit_mcp_tools(repo)
@@ -57,9 +64,16 @@ def main() -> int:
     ap.add_argument("--json", action="store_true", help="print the whole report as JSON")
     ap.add_argument("--summary", action="store_true", help="print a Markdown summary (the default)")
     ap.add_argument("--self-test", action="store_true", help="run the audit's fixtures and goldens")
+    ap.add_argument("--blackbox-results", help="a run-node-http-blackbox.mjs --json run to verify on the real binary")
+    ap.add_argument("--binary", help="the stillfail-station-pion the run must have run (its SHA-256)")
+    ap.add_argument("--loc", action="store_true", help="count the stations' lines of code (alone)")
     args = ap.parse_args()
     repo = find_repo_root(args.repo, Path(__file__).resolve())
-    report = run_audit(repo)
+    if args.loc:
+        rep = loc_report(repo)
+        sys.stdout.write(json.dumps(rep, indent=2, sort_keys=True) + "\n" if args.json else format_loc(rep))
+        return 0
+    report = run_audit(repo, args.blackbox_results, args.binary)
     if args.self_test:
         return run_self_test(repo, report)
     if args.json:

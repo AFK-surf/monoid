@@ -2,9 +2,12 @@
 // Deterministic black-box HTTP/member-door runner against a compiled `stillfail-station-pion` binary.
 // Resolves STILLFAIL_MB_STATION_BIN, STILLFAIL_MESH_NATIVE and STILLFAIL_RUNNER, runs the black-box
 // HTTP suites under `pion/station-host/tests/e2e/blackbox-http-*.test.ts` with optional sharding and
-// bounded concurrency, and prints a PASS/FAIL summary.
+// bounded concurrency, and prints a PASS/FAIL summary. `--json` is the evidence `parity_audit.py
+// --blackbox-results` reads: the tree (`git_sha`, `git_dirty`), the binary's and the manifest's SHA-256, and each
+// passed case named with the Node test file (and cases) the manifest says it stands for.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -187,6 +190,68 @@ export function verifyBlackboxManifestResults(results, opts = {}) {
     checkedSuites: checkedSuiteSet.size,
     checkedTests,
     errors,
+  };
+}
+
+export const BLACKBOX_RESULTS_SCHEMA = "stillfail-blackbox-results/1";
+
+function sha256File(path) {
+  return new Promise((resolveHash, rejectHash) => {
+    const h = createHash("sha256");
+    createReadStream(path)
+      .on("data", (chunk) => h.update(chunk))
+      .on("error", rejectHash)
+      .on("end", () => resolveHash(h.digest("hex")));
+  });
+}
+
+function gitOf(args) {
+  try {
+    return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return null;
+  }
+}
+
+function manifestEntriesOf(manifestPath) {
+  try {
+    const data = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const raw = Array.isArray(data) ? data : (data?.suites ?? data?.entries);
+    return Array.isArray(raw) ? raw.filter((e) => e && typeof e === "object" && !Array.isArray(e)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Each passed case of a suite, with the Node test files (and Node cases, where the manifest's `node_cases` names
+// them) the manifest says it stands for: a case no entry cites stands for none.
+export function casesOf(result, manifestEntries) {
+  const suite = posix.normalize(String(result.suite || "").replace(/\\/g, "/"));
+  return (result.passed || []).map((name) => {
+    const nodeTests = [];
+    for (const e of manifestEntries) {
+      const sf = typeof e.suite_file === "string" ? posix.normalize(e.suite_file.trim().replace(/\\/g, "/")) : "";
+      if (sf !== suite) continue;
+      const cited = [];
+      if (typeof e.suite_name === "string") cited.push(e.suite_name.trim());
+      if (Array.isArray(e.test_names)) for (const n of e.test_names) if (typeof n === "string") cited.push(n.trim());
+      if (!cited.includes(name)) continue;
+      const nodeCases = e.node_cases && typeof e.node_cases === "object" && Array.isArray(e.node_cases[name]) ? e.node_cases[name] : [];
+      nodeTests.push({ ts_file: String(e.ts_file || ""), status: String(e.status || ""), node_cases: nodeCases });
+    }
+    return { test: name, node_tests: nodeTests };
+  });
+}
+
+export async function evidenceOf(stationBin, manifestPath) {
+  const sha = gitOf(["rev-parse", "HEAD"]);
+  const status = gitOf(["status", "--porcelain", "--untracked-files=normal"]);
+  return {
+    schema: BLACKBOX_RESULTS_SCHEMA,
+    git_sha: sha ? sha.trim() : null,
+    git_dirty: status === null ? null : status.trim() !== "",
+    station_binary_sha256: await sha256File(stationBin),
+    manifest_sha256: existsSync(manifestPath) ? await sha256File(manifestPath) : null,
   };
 }
 
@@ -373,6 +438,7 @@ function runSuite(suite, childEnv, activeChildren) {
         passed,
         failed,
         skipped,
+        skippedNames,
         cancelled: reportedCancelled,
         output: ok ? "" : tap,
       });
@@ -495,11 +561,16 @@ async function main() {
   const shardLabel = shard ? `shard ${shard.index}/${shard.total} of ${allSuites.length}` : `all ${allSuites.length}`;
 
   if (jsonOut) {
+    const entries = manifestEntriesOf(defaultManifestPath);
+    for (const r of results) r.cases = casesOf(r, entries);
+    const evidence = await evidenceOf(stationBin, defaultManifestPath);
     console.log(
       JSON.stringify(
         {
+          ...evidence,
           binary: stationBin,
           shard: shard ? `${shard.index}/${shard.total}` : null,
+          filter: filter || null,
           concurrency,
           totalDiscovered: allSuites.length,
           suites: results.length,

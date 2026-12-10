@@ -52,15 +52,21 @@ test "SeenDevices records devices, absorbs endpoint-only rows, filters by role a
   // P1-2: real Ed25519 verified endpointProof records `base` and absorbs endpoint-only row.
   let alice_v2 = test_viewer("ws1", "alice", "owner", "ep-1", base=Some(base_a), proof=Some(proof_a))
   seen.saw(dir, now + 10L, alice_v2, None)
-  // P2-1: sync_persist=false defers disk write until flush() / of_json().
+  // A device new to the file is written at once though the handshake asks no sync: others (the vault's members and
+  // roles) read it from the file.
   let bob_v = test_viewer("ws1", "bob", "member", "ep-2", base=Some(base_b), proof=Some(proof_b))
-  seen.saw(dir, now + 20L, bob_v, Some(base_codec::json_obj([("kind", base_codec::json_str("web"))])), sync_persist=false)
-  debug_assert(seen.dirty, "sync_persist=false leaves dirty=true without blocking handshake")
-  let before_flush = SeenDevices::new()
-  match before_flush.of_json(dir, "ws1", now + 21L, "alice", true) {
-    form::Json::Arr(rows) => debug_assert(rows.length() == 1, "disk does not yet have bob before flush")
+  let web = Some(base_codec::json_obj([("kind", base_codec::json_str("web"))]))
+  seen.saw(dir, now + 20L, bob_v, web, sync_persist=false)
+  debug_assert(!seen.dirty, "a new device is written at once")
+  match SeenDevices::new().of_json(dir, "ws1", now + 21L, "alice", true) {
+    form::Json::Arr(rows) => debug_assert(rows.length() == 2, "the file has bob at once")
     _ => panic("expected array")
   }
+  // P2-1: a device only seen again, nothing of it changed, waits for the next flush (60 s after the last).
+  seen.saw(dir, now + 3700L, test_viewer("ws9", "dan", "owner", "ep-9"), None, sync_persist=false)
+  debug_assert(!seen.dirty, "another new device written at once")
+  seen.saw(dir, now + 3710L, bob_v, web, sync_persist=false)
+  debug_assert(seen.dirty, "seen again alone: dirty, its write deferred")
   let _ = seen.flush(dir)
   debug_assert(!seen.dirty, "flush clears dirty on successful write")
   // P2-1: flush on an unwritable path leaves dirty=true (does not swallow write error).
