@@ -70,12 +70,16 @@ fn station_ids(core : Core, here : Here) -> Option[Array[String]] {
 
 ///|
 /// A place's primary action (PlaceAction: the bar's notch, a pushed page's ＋), None where it has none now: Station's
-/// adds a station (its owners and admins, once its stations are read), Profile's a profile (once a station is online).
+/// adds a station (its owners and admins, once its stations are read and there is one: the first is the page's own),
+/// Profile's a profile (once a station is online).
 /// 连接's is its page's (src/sfpages connects.mbt connects_add).
 pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Beside) -> Unit] {
   match place {
     "stations" =>
     match station_ids(core, here) {
+      // (none yet, nor any that only runs tasks: the page itself adds the first, step by step (first_station_steps_node),
+      // so nothing over it says the same again)
+      Some(ids) if manager_of(core, here) == Some(true) && ids.length() == 0 && rigs_listed(core, here).length() == 0 => Option::None
       Some(ids) if manager_of(core, here) == Some(true) => Some(fn(from) { open_add_station(core, here, ids, from=from.anchor()) })
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
@@ -297,6 +301,8 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
   let now = adding_now(core, here)
   v.box(fn(col) {
     sf::style_node(col, fn() { first_steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    // (where one way is offered first, the others are links in the middle under it)
+    let centered = here_addable || relay == 1
     if here_addable {
       col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }, primary=true) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.addOther") })
@@ -310,6 +316,9 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       first_command_steps_node(col, core, here)
     }
     col.show(now.offered, fn(l) {
+      if centered {
+        sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      }
       sf::tap_text_node(l, fn() { tr("web-pages.settings.stations.firstExisting") }, fn() {
         open_add_station(core, here, [], existing=true)
       }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -336,6 +345,7 @@ fn first_command_steps_node(v : view::View, core : Core, here : Here) -> Unit {
 fn first_folded_steps_node(v : view::View, core : Core, here : Here, label : () -> String) -> Unit {
   let open = fn() { adding.others.get() || adding.made.get() is Some(_) }
   v.show(fn() { adding.made.get() is Option::None }, fn(l) {
+    sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::tap_text_node(l, label, fn() { adding.others.set(!adding.others.untracked()) }, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   v.show(open, fn(s) {
@@ -359,7 +369,7 @@ fn relay_card_node(v : view::View, core : Core, here : Here, phone : Bool) -> Un
     sf::words_node(c, fn() {
       // (the account it is signed in as named where it is known, else said to be this one)
       let same = here.email == ""
-      fill(if phone { if same { "android-settings.station.relayNoteSame" } else { "android-settings.station.relayNote" } } else if same { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
+      fill(if phone { "android-settings.station.relayNote" } else if same { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
     }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     c.box(fn(r) {
@@ -825,15 +835,27 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here, close : () ->
   }
   v.box(fn(b) {
     sf::style_node(b, fn() { here_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.pion@stillfail").words_centered(.Is(primary), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     b.show(fn() { state().2 != "" }, fn(w) {
       sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::button_node(b, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
-      let join_addr = signals::untracked(fn() { state().0 })
-      press_add_here(core, here, join_addr, true, close)
-    }, tone=if primary { .Primary } else { .Plain }, icon=if primary { "plus" } else { "" }, busy=joining, disabled=fn() { state().1 || joining() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    |> ignore
+    // (the first station's one way: a capsule as wide as its words, in the middle under them; the sheet's across it)
+    let button = fn(p : view::View) {
+      sf::button_node(p, fn() { tr(if pc { "web-pages.settings.thisPc.add" } else { "web-pages.settings.thisMac.add" }) }, fn() {
+        let join_addr = signals::untracked(fn() { state().0 })
+        press_add_here(core, here, join_addr, true, close)
+      }, tone=if primary { .Primary } else { .Plain }, icon=if primary { "plus" } else { "" }, busy=joining, disabled=fn() { state().1 || joining() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+    }
+    if primary {
+      b.box(fn(r) {
+        sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        button(r)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
+    } else {
+      button(b)
+    }
     b.show(fn() { adding.here_error.get() != "" }, fn(e) {
       sf::words_node(e, fn() { adding.here_error.get() }, fn() { add_error_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
