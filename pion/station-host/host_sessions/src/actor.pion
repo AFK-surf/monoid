@@ -991,6 +991,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Settings(key,body) => match base_codec::json_parse(body) {
                     Ok(args) => match configure_settings(w,db,owner,key,args) {
                       Ok(v) => {
+                        // (a person's change takes at once, as through the member door: session_actions.pion `switch_now`)
+                        let _ = switch_now(db,owner,key,prop(v,"before"),prop(v,"after"))
                         let _ = try_compact_to_cap(w,s,engine,db,owner,key)
                         reply(200,base_codec::json_stringify(v))
                       }
