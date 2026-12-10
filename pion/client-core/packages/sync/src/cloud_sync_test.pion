@@ -1581,6 +1581,8 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
   // Construct ClientCore with offline_transport (production cold-start path)!
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new("ws-prod", "ws-prod/st-prod-1", rt, db, core_offline_transport(), fn() -> Unit {})
   let cfg = MeshStationConfig::new(
     "ws-prod",
@@ -1814,6 +1816,8 @@ test "W27a-P1: ClientCore loads personal-lock-<hex(sub)>, rejects corrupt chains
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new("ws-moved-prod", "ws-moved-prod/st-moved-prod", rt, db, core_offline_transport(), fn() -> Unit {})
 
   // Reject corrupt / unsigned personal lock data!

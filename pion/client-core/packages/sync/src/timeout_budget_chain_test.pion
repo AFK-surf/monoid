@@ -201,7 +201,7 @@ fn tb_half_dead_run(seed : Int) -> Option[String] {
   if after.result != "status 200" { return Some("the replacement socket did not serve the next read: " + after.result + " " + cx.dump()) }
   for url in cx.pool.links.keys() {
     let link = cx.pool.links[url]
-    if link.streams.keys().length() != 0 || link.outgoing.available() != 1 || link.cold_events.available() != 8 {
+    if link.streams.keys().length() != 0 || !hub_writer_free(link) || link.cold_events.available() != 8 {
       return Some("leaked after settle: " + cx_link_report(link))
     }
   }

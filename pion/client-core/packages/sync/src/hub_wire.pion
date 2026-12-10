@@ -67,7 +67,17 @@ struct SharedHubLink {
   host : String
   workspaces : Array[String]
   ready : effect::Deferred[Unit]
-  outgoing : effect::Semaphore
+  // the binary frames waiting for the link's one writer, in the order they go (`SharedHubLink::enqueue`): those before
+  // `out_head` are gone; `out_cur` is the one the shell holds (`out_busy`), handed to it at `out_since` as the
+  // `out_seq`th, an OPEN of stream `out_open_sid` (0: none)
+  out_q : Array[HubOut]
+  mut out_head : Int
+  mut out_cur : Option[HubOut]
+  mut out_busy : Bool
+  mut out_pumping : Bool
+  mut out_seq : Int64
+  mut out_since : Int64
+  mut out_open_sid : Int64
   cold_events : effect::Semaphore
   streams : Map[Int64, HubStream]
   life : Map[String, HubLife]
@@ -326,6 +336,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
     for ws in self.workspaces { self.connector_changed(ws, false) }
   }
   (self.disconnected)(self.token_refused)
+  self.out_drain()
   for id in self.connector_calls.keys() {
     match self.connector_calls.get(id) {
       Some(call) => { let _ = call.reply.fail(hub_error(why)) }
@@ -457,7 +468,7 @@ fn SharedHubLink::send_text_k(
   may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   // Control JSON frames (`ping`, `pong`, `client.wake`, `hello`, `client.stations`) never allocate
-  // binary stream IDs and must not be head-of-line blocked behind binary `OPEN`/`DATA` writes on `outgoing`.
+  // binary stream IDs and must not be head-of-line blocked behind binary `OPEN`/`DATA` frames on the writer (`enqueue`).
   if !may_send() {
     k(effect::Exit::Interrupted)
     return
@@ -879,7 +890,8 @@ fn SharedHubLink::open_granted_k(
 /// back (the app in the background, the machine asleep) wakes long after anything could have been heard. A probe is
 /// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
 /// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
-/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake.
+/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake. A frame the shell has
+/// held `HUB_OUT_STALL_MS` lets the socket go at the wake after (`out_stalled`), within that and one `ping_ms`.
 fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit, wait_ms_opt : Option[Int] = None) -> Unit {
   // timer: one liveness probe for the socket and all of its noping=1 event streams.
   let wait_ms = match wait_ms_opt {
@@ -889,6 +901,11 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
   effect::sleep_k(wait_ms, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) if !self.closed => {
+        if self.out_stalled(self.sh.rt.now()) {
+          self.close(HUB_UNAVAILABLE)
+          k(effect::Exit::Succeeded(()))
+          return
+        }
         let mut next_wait : Option[Int] = None
         if self.welcomed {
           let now = self.sh.rt.now()
@@ -1174,7 +1191,14 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     host: mesh::url_host(url).unwrap_or(""),
     workspaces: workspaces,
     ready: effect::Deferred::new(),
-    outgoing: effect::Semaphore::new(1),
+    out_q: [],
+    out_head: 0,
+    out_cur: None,
+    out_busy: false,
+    out_pumping: false,
+    out_seq: 0L,
+    out_since: 0L,
+    out_open_sid: 0L,
     cold_events: effect::Semaphore::new(8),
     streams: Map::new(),
     life: life,
