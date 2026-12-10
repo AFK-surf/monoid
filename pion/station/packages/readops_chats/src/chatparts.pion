@@ -1894,6 +1894,9 @@ pub fn chat_shares_ordered(
   let out_idx : Map[String, Int] = Map::new()
   let rows = match ids {
     Some(arr) => {
+      if arr.length() == 0 {
+        return Ok(out)
+      }
       let js : Array[base_codec::Json] = []
       for i in 0..<arr.length() {
         js.push(base_codec::json_str(arr[i]))
