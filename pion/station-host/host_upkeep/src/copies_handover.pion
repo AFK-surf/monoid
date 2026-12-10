@@ -395,10 +395,10 @@ fn Copies::reset_hand_backoff_for_peer(self : Copies, ws : String, peer : String
   let roster = match self.of.get(ws) { Some(r) => r; None => return }
   let eligible : Array[String] = []
   if self.backup.accept_others {
-    for s in roster { eligible.push(s) }
+    for s in roster { if s == self.here || !self.not_lan.contains(s) { eligible.push(s) } }
   } else {
     for s in roster {
-      if s != self.here && self.accepts.get(s) != Some(false) { eligible.push(s) }
+      if s != self.here && self.accepts.get(s) != Some(false) && !self.not_lan.contains(s) { eligible.push(s) }
     }
   }
   let to_del : Array[String] = []
@@ -431,10 +431,10 @@ fn Copies::hand_over_kept_wait_on(
       if !station_replica::is_hex64(origin) || origin == self.here { continue }
       let eligible : Array[String] = []
       if self.backup.accept_others {
-        for s in roster { eligible.push(s) }
+        for s in roster { if s == self.here || !self.not_lan.contains(s) { eligible.push(s) } }
       } else {
         for s in roster {
-          if s != self.here && self.accepts.get(s) != Some(false) { eligible.push(s) }
+          if s != self.here && self.accepts.get(s) != Some(false) && !self.not_lan.contains(s) { eligible.push(s) }
         }
       }
       let should = keepers_for_origin(ws, origin, eligible)
@@ -488,7 +488,7 @@ fn Copies::hand_over_kept_wait_on(
         let peer = should[i]
         if self.old.contains(peer) { continue }
         let (ok, uploaded) = hand_over_one_kept_track(root, ws, origin, mine, fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-          ask(ws, peer, r, b)
+          self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
         })
         if uploaded { last_uploaded_idx = i }
         if !ok { all = false }
@@ -511,7 +511,7 @@ fn Copies::hand_over_kept_wait_on(
           for i in 0..<last_uploaded_idx {
             let peer = should[i]
             match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-              ask(ws, peer, r, b)
+              self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
             }, ws, origin) {
               Ok(h) => {
                 let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }

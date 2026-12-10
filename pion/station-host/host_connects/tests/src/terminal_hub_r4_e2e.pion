@@ -457,7 +457,7 @@ fn test_terminal_hub_r4_vt_evict_order_and_cleanup(w : World, base : String) -> 
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
-// The typing view is never let go for falling behind (terminal_hub.pion `lag_view`). Its reader is held still by the
+// The typing view is never let go for falling behind (terminal_hub_views.pion `lag_view`). Its reader is held still by the
 // test, not by the scheduler: nothing is read from its socket until the hub has taken every byte of a flood larger
 // than all its buffers together (the shell's OSC 7 after the flood moving the terminal's `cwd` says so, the runner
 // giving its output in order), then it is read. It must still be open, be given the screen as it is now (the flood's

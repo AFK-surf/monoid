@@ -286,6 +286,20 @@ pub fn ClientCore::answer_chat_topic(
   for_sub : Bool = true,
   attend_session : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
+  // (the workspace's record read once while the page is made and shaped, `workspace_doc`)
+  self.workspace_docs_while(fn() -> Option[protocol::CoreEvent] {
+    self.answer_chat_topic_made(id, topic, host, for_sub, attend_session)
+  })
+}
+
+fn ClientCore::answer_chat_topic_made(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+  host : TopicHost,
+  for_sub : Bool,
+  attend_session : Option[String],
+) -> Option[protocol::CoreEvent] {
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
   // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
   self.attention_asked = Map::new()

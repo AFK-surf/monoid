@@ -135,6 +135,8 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   let real = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
   let name = kind_name(kind)
   if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
+  // (fx updates itself the way its installer put it)
+  if kind == "fx" { return how(found.on_path, ["upgrade"]) }
   if kind == "hermes" { return Plan::Unable("station.updates.hermesExternal", []) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { devin_install_for_os(os) } else { Plan::Unable("station.updates.devinElsewhere", [("path", real)]) } }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return how(found.on_path, ["update"]) }
@@ -182,6 +184,7 @@ fn how_to_uninstall_for_os(path : String, home : String, local_app_data : String
   if kind == "hermes" { return Plan::Unable("station.updates.uninstallHermes", []) }
   if kind == "agy" { return Plan::Unable("station.updates.uninstallAgy", [("path", real)]) }
   if kind == "kiro" { return Plan::Unable("station.updates.uninstallKiro", [("path", real)]) }
+  if kind == "fx" { return Plan::Unable("station.updates.uninstallFx", [("path", real)]) }
   if kind == "devin" { return if real.contains("/devin/cli/_versions/") { how(found.on_path, ["uninstall", "--force"]) } else { elsewhere } }
   if kind == "pi" && !real.contains("/lib/node_modules/") { return Plan::Unable("station.updates.uninstallPi", [("path", real)]) }
   let pkg = kind_package(kind)
@@ -494,13 +497,25 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
     }
   }
   let found = find_command(path, kind_command(kind))
+  // (fx: only Vercel's, by what `status --json` prints, never its exit code; another `fx` on the PATH stays as it is)
+  match found {
+    Some(f) if kind == "fx" => {
+      let status = How::{ program: f.on_path, args: ["status", "--json"].to_imm(), node: None, no_update: None }
+      let (_, out, _) = run_lines(w, stop, status, path, station_drivers::fx_probe_env(), 20000L, fn(_line : String) -> Unit { () })
+      if !station_drivers::is_vercel_fx(out) {
+        return Seen::{ installed: false, version: None, latest: None, how: None, uninstall: None, unremovable: None, at: Some(f.on_path), repairable: false, note: Some(said("station.updates.fxOther", [("path", f.on_path)])) }
+      }
+    }
+    _ => ()
+  }
   let mut version : Option[String] = None
   let mut removal : Option[Plan] = None
   let mut repairable = false
   match found {
     Some(f) => {
       let ver_how = How::{ program: f.on_path, args: ["--version"].to_imm(), node: None, no_update: None }
-      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, 20000L, fn(_line : String) -> Unit { () })
+      let asked = if kind == "fx" { station_drivers::fx_probe_env() } else { [] } // (fx never upgrading itself)
+      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, asked, 20000L, fn(_line : String) -> Unit { () })
       if ver_ok { version = host_upkeep::version_in(ver_out) }
       removal = Some(how_to_uninstall(w, path, kind, f))
       if kind == "codex" && version is Some(_) {
@@ -518,6 +533,9 @@ fn read_runtime(w : World, stop : host_runtime::CancelToken, data : String, app 
   }
   let latest = if kind == "agy" {
     host_connects::latest_agy(w, stop, agy_host_build(), None)
+  } else if kind == "fx" {
+    // (its latest asked only of one installed: an update is what it is for)
+    if found is Some(_) { host_connects::latest_fx(w, stop) } else { None }
   } else if kind != "kiro" {
     latest_of(w, stop, kind)
   } else {
@@ -639,7 +657,7 @@ fn Updates::run_runtime(self : Updates, w : World, s : Scope, kind : String, pla
       let home = env_get(w, "HOME").unwrap_or("")
       spawn(s, fn() -> Unit { watch_agy_download(w, stop, watch_stop, door, works, home) })
     }
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress(kind, step, None)); None => () } })
     host_runtime::cancel(watch_stop)
     let words = host_upkeep::config_lang(w, data)
     let failed : Option[host_upkeep::Said] = if code == -2 { Some(said("station.updates.timedOut", [])) } else if !ok {
@@ -675,7 +693,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
       None => ()
     }
     let path = path_with_own_nodes(base_path, data)
-    let (ok, said_text, code) = run_lines(w, stop, plan, path, RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } })
+    let (ok, said_text, code) = run_lines(w, stop, plan, path, [], RUNTIME_LIMIT_MS, fn(line : String) -> Unit { match step_of(line) { Some(step) => works.put(door, Work::Progress("codex", step, None)); None => () } })
     let words = host_upkeep::config_lang(w, data)
     let launcher = prefix + "/bin/codex"
     let failed : Option[host_upkeep::Said] = if code == -2 {
@@ -686,7 +704,7 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
       Some(said("station.updates.codexRepairIncomplete", []))
     } else {
       let ver_how = How::{ program: launcher, args: ["--version"].to_imm(), node: plan.node, no_update: None }
-      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, 20000L, fn(_line : String) -> Unit { () })
+      let (ver_ok, ver_out, _) = run_lines(w, stop, ver_how, path, [], 20000L, fn(_line : String) -> Unit { () })
       if ver_ok && host_upkeep::version_in(ver_out) is Some(_) {
         let suffix = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
         let backup = found.on_path + ".stillfail-backup-" + suffix
@@ -704,10 +722,12 @@ fn Updates::run_codex_repair(self : Updates, w : World, s : Scope, found : Found
 
 /// `runLines`: a command to its end (`limit_ms` at most, cancelled by `stop`, its whole group ended on timeout/stop),
 /// what it said line by line (both streams), its exit (-1 a signal/stop, -2 timed out).
-fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
+/// (`extra` set in the program's environment beside its PATH)
+fn run_lines(w : World, stop : host_runtime::CancelToken, plan : How, path : String, extra : Array[(String, String)], limit_ms : Int64, on_line : (String) -> Unit) -> (Bool, String, Int) {
   let os = station_sys::os_name()
   let cwd = run_lines_cwd(os, env_get(w, "TMPDIR"), env_get(w, "TEMP"), env_get(w, "TMP"), station_sys::tmpdir())
   let opts = proc::SpawnOptions::{ cwd: cwd, env_set: Map::new(), env_unset: [], clear_env: false }
+  for kv in extra { opts.env_set.set(kv.0, kv.1) }
   opts.env_set.set("PATH", run_lines_path_for(plan, path, os))
   let argv = [plan.program]
   for a in plan.args { argv.push(a) }

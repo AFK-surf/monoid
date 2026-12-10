@@ -258,7 +258,7 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   const sent = JSON.parse(create.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   const enrollToken = sent.secrets.STILLFAIL_ENROLL_TOKEN;
   assert.deepEqual(sent, {
-    name: `monoid-${managed.id}`, image: "monoid-station", volume: `monoid-${managed.id}`, size: "large",
+    name: `monoid-${managed.id}`, image: "monoid-station", volume: `monoid-${managed.id}`, volume_mount: "/var/lib/stillfail", size: "large",
     semi_persistent: true, keep: true, start: true, env: { STILLFAIL_ORIGIN: h.origin },
     secrets: { STILLFAIL_ENROLL_TOKEN: enrollToken }, required_secrets: [], metadata: { monoid_workspace: ws },
   });

@@ -238,7 +238,7 @@ fn cfg_opt_nonneg_int(obj : base_codec::Json, key : String, profile_id : String)
 }
 
 fn cfg_runtimes() -> Array[String] {
-  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"]
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
 }
 
 fn cfg_access_kinds() -> Array[String] {
@@ -257,7 +257,7 @@ fn cfg_runtime_access_allowed(rt : RuntimeKind, kind : String) -> Bool {
     RuntimeKind::Codex => kind == "subscription" || kind == "opencode-go" || kind == "env" || kind == "api-provider"
     RuntimeKind::Dsh | RuntimeKind::Pi => kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
     RuntimeKind::Grok | RuntimeKind::Agy => kind == "subscription" || kind == "env" || kind == "api-provider"
-    RuntimeKind::Hermes => kind == "env"
+    RuntimeKind::Hermes | RuntimeKind::Fx => kind == "env"
     RuntimeKind::Cursor | RuntimeKind::Devin | RuntimeKind::Copilot | RuntimeKind::Kiro => kind == "subscription" || kind == "env"
   }
 }

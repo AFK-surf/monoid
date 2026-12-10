@@ -14,16 +14,30 @@ function extension(tabs: Tab[]) {
   const navigated: Array<[number, unknown]> = [];
   const opened: Array<{ url: string; windowId?: number; active: boolean }> = [];
   const activated: number[] = [];
+  const popups: number[] = [];
+  const closed: number[] = [];
+  const session: Record<string, unknown> = {};
   const stalled = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const resumed = Promise.withResolvers<void>();
   const noListener = { addListener: () => {} };
   let receive!: (message: unknown, sender: unknown, reply: Reply) => void;
+  let click!: (tab: { url: string }) => void;
+  let removed!: (windowId: number) => void;
   const chrome = {
-    action: { onClicked: noListener },
+    action: { onClicked: { addListener: (listener: typeof click) => { click = listener; } } },
     contextMenus: { onClicked: noListener },
-    runtime: { onInstalled: noListener, onMessageExternal: { addListener: (listener: typeof receive) => { receive = listener; } } },
-    storage: { sync: { get: async () => ({ origin }) } },
+    runtime: { id: "test-extension", onInstalled: noListener, onMessageExternal: { addListener: (listener: typeof receive) => { receive = listener; } } },
+    storage: {
+      sync: { get: async () => ({ origin }) },
+      session: {
+        get: async (defaults: Record<string, unknown>) => Object.fromEntries(
+          Object.entries(defaults).map(([key, value]) => [key, structuredClone(session[key] ?? value)]),
+        ),
+        set: async (updates: Record<string, unknown>) => { Object.assign(session, structuredClone(updates)); },
+        remove: async (key: string) => { delete session[key]; },
+      },
+    },
     tabs: {
       query: async () => tabs,
       update: async (id: number, update: { active: boolean; url?: string }) => {
@@ -33,7 +47,18 @@ function extension(tabs: Tab[]) {
       },
       create: async (tab: typeof opened[number]) => { opened.push(tab); },
     },
-    windows: { onRemoved: noListener, update: async () => {}, getLastFocused: async () => ({ id: 9 }) },
+    windows: {
+      onRemoved: { addListener: (listener: typeof removed) => { removed = listener; } },
+      update: async () => {},
+      getLastFocused: async () => ({ id: 9 }),
+      create: async () => {
+        const id = 10 + popups.length;
+        popups.push(id);
+        return { id };
+      },
+      get: async () => ({ type: "popup" }),
+      remove: async (id: number) => { closed.push(id); removed(id); },
+    },
     scripting: { executeScript: async ({ target, func, args }: { target: { tabId: number }; func: () => unknown; args: unknown[] }) => {
       const tab = tabs.find((tab) => tab.id === target.tabId)!;
       if (tab.stalled) {
@@ -52,14 +77,37 @@ function extension(tabs: Tab[]) {
       return [{ result }];
     } },
   };
-  runInNewContext(source, { chrome, URL, Date, setTimeout, clearTimeout });
+  runInNewContext(source, { chrome, URL, URLSearchParams, Date, setTimeout, clearTimeout });
   return {
-    navigated, opened, activated,
+    navigated, opened, activated, popups, closed,
+    showPopup: () => click({ url: "https://example.com" }),
     stalled: stalled.promise,
     resume: () => { resume.resolve(); return resumed.promise; },
-    share: () => new Promise<boolean>((resolve) => receive({ open: origin + path }, { url: origin + "/share" }, (reply) => resolve(reply.ok))),
+    share: (windowId?: number) => new Promise<boolean>((resolve) => {
+      receive({ open: origin + path }, { url: origin + "/share", tab: { windowId } }, (reply) => resolve(reply.ok));
+    }),
   };
 }
+
+test("share popups opened together each close after a chat is picked", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = extension([]);
+  app.showPopup();
+  app.showPopup();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(app.popups, [10, 11]);
+  for (const id of app.popups) assert.equal(await app.share(id), true);
+  t.mock.timers.tick(1200);
+  assert.deepEqual(app.closed, [10, 11]);
+});
+
+test("sharing from a popup the extension did not open leaves it open", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = extension([]);
+  assert.equal(await app.share(99), true);
+  t.mock.timers.tick(1200);
+  assert.deepEqual(app.closed, []);
+});
 
 test("sharing opens a new tab when the existing Monoid tab cannot receive the chat", async () => {
   const app = extension([{ id: 1, windowId: 8, lastAccessed: 4, ready: false }]);

@@ -157,9 +157,10 @@ fn sent_ask(
   ask : (Option[host_mesh::AskMeter]) -> Result[host_mesh::PeerAnswer, Failed],
 ) -> Result[host_mesh::PeerAnswer, Failed] {
   let kind = sent_kind(request)
-  if kind == "" { return ask(None) }
-  let meter = host_mesh::AskMeter::new()
+  // (a copy goes only direct on the local network, never through a relay: copies.ts `#asker`, `LAN_ONLY`)
+  let meter = host_mesh::AskMeter::new(lan_only=true)
   let got = ask(Some(meter))
+  if kind == "" { return got }
   let key = kind + "." + purpose + "." + meter.path()
   match minutes.add(peer, key, 1L, meter.sent(), meter.recv(), now()) { Some(line) => say(line); None => () }
   got
