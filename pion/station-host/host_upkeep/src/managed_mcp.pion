@@ -317,7 +317,7 @@ fn ManagedMcp::connect(self : ManagedMcp, w : World, workers : Scope, slot : Slo
       Slot::{ ..next, stdio: Some(asks) }
     }
     station_tools::ManagedTransport::Http => {
-      let h = HttpMcp::new(name, slot.cfg_raw)
+      let h = HttpMcp::new(name, slot.cfg_raw, egress=AGENT_EGRESS)
       spawn(workers, fn() -> Unit {
         let changed = fn() -> Unit { let _ = told.send(McpTold::Changed(name, gen)) }
         match h.connect(w, stop, changed) {
@@ -331,7 +331,7 @@ fn ManagedMcp::connect(self : ManagedMcp, w : World, workers : Scope, slot : Slo
       let cfg = slot.cfg()
       let conn_stop = host_runtime::CancelToken::new()
       if host_runtime::cancelled(stop) { host_runtime::cancel(conn_stop) }
-      let sse = SseMcp::new(name, cfg.url, cfg.headers, conn_stop)
+      let sse = SseMcp::new(name, cfg.url, cfg.headers, conn_stop, egress=AGENT_EGRESS)
       spawn(workers, fn() -> Unit {
         match sse.open_stream(w) {
           Err(e) => { sse.close(); let _ = told.send(McpTold::Exited(name, gen, e)) }
@@ -602,7 +602,9 @@ fn ManagedMcp::local_tool_for(self : ManagedMcp, ws : String, exported : String)
 }
 
 // `callTool`: a tool of one of this station's servers run, its reply as `{content, isError?}`.
-pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool : String, args : base_codec::Json) -> base_codec::Json {
+// `caller`: the asking request's own end (its agent gone), which ends a Streamable HTTP call's request upstream as Node's
+// fetch is aborted by it (managed-mcp-client.ts `combineSignals`); a stdio call is answered to no one, as Node's is.
+pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool : String, args : base_codec::Json, caller~ : Option[host_runtime::CancelToken] = None) -> base_codec::Json {
   let held = self.slots.lock()
   let (status, stdio, http, sse, gen) = match held.get(server) { Some(slot) => (slot.status, slot.stdio, slot.http, slot.sse, slot.gen); None => ("removed", None, None, None, 0) }
   self.slots.unlock()
@@ -621,7 +623,8 @@ pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool
     }
     (None, Some(h), _) => {
       let told = self.input
-      match h.call(w, tool, args, self.stop, fn() -> Unit { let _ = told.send(McpTold::Changed(server, gen)) }) { Ok(v) => v; Err(e) => error_reply_json(e) }
+      let stop = match caller { Some(c) => host_runtime::CancelToken::any(self.stop, c); None => self.stop }
+      match h.call(w, tool, args, stop, fn() -> Unit { let _ = told.send(McpTold::Changed(server, gen)) }) { Ok(v) => v; Err(e) => error_reply_json(e) }
     }
     (None, None, Some(s)) => {
       match s.call(w, tool, args) { Ok(v) => v; Err(e) => error_reply_json(e) }
@@ -632,8 +635,8 @@ pub fn ManagedMcp::call_tool(self : ManagedMcp, w : World, server : String, tool
 
 // A tool exported by this station or shared by another of `ws`'s (resolved against the full persisted catalog so
 // running sessions keep routing across online-peer-first renames and past the 15m listing grace period).
-pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : String, args : base_codec::Json) -> Option[base_codec::Json] {
-  match self.local_tool_for(ws, exported) { Some((server, tool)) => return Some(self.call_tool(w, server, tool, args)); None => () }
+pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : String, args : base_codec::Json, caller~ : Option[host_runtime::CancelToken] = None) -> Option[base_codec::Json] {
+  match self.local_tool_for(ws, exported) { Some((server, tool)) => return Some(self.call_tool(w, server, tool, args, caller=caller)); None => () }
   if ws == "" { return None }
   match self.resolve_remote_call(w, ws, exported) {
     Some((peer_id, peer_name, srv_name, orig_tool)) => self.call_remote_entry(w, ws, peer_id, peer_name, srv_name, orig_tool, args)
@@ -642,7 +645,7 @@ pub fn ManagedMcp::call(self : ManagedMcp, w : World, ws : String, exported : St
 }
 
 // A tool called via `/mcp/x/<server>` (bare tool name within `server`, or `<server>__<tool>` fallback).
-pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String, args : base_codec::Json) -> Option[base_codec::Json] {
+pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server : String, tool_name : String, args : base_codec::Json, caller~ : Option[host_runtime::CancelToken] = None) -> Option[base_codec::Json] {
   let ws_opt = if ws != "" { Some(ws) } else { None }
   let held = self.slots.lock()
   let mut local_orig : Option[String] = None
@@ -665,7 +668,7 @@ pub fn ManagedMcp::call_server(self : ManagedMcp, w : World, ws : String, server
   }
   self.slots.unlock()
   match local_orig {
-    Some(orig) => return Some(self.call_tool(w, server, orig, args))
+    Some(orig) => return Some(self.call_tool(w, server, orig, args, caller=caller))
     None => ()
   }
   if ws == "" { return None }

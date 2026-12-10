@@ -264,7 +264,7 @@ fn channel_name(s : String) -> Bool { s == "beta" || s == "stable" }
 fn config_path(w : World,data : String) -> String { env_get(w,"STILLFAIL_CONFIG").unwrap_or(data + "/config.json") }
 
 fn set_channel(w : World, data : String, value : String) -> Result[String,String] {
-  if !channel_name(value) { return Err("unknown update channel " + value) }
+  if !channel_name(value) { return Err(host_upkeep::config_lang(w,data).tr("station.cli.unknownChannel",[("channel",value)])) }
   let path = config_path(w,data)
   let cfg = state_file(w,path)?
   fs_write_atomic_bytes(path,json::stringify(replace_field(cfg,"updateChannel",json::JsonValue::JStr(value))).to_bytes())?

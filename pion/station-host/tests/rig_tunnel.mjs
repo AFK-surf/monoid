@@ -21,6 +21,28 @@ import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { installFixtureClaude, readFixturePrompts } from "./claude_fixture.mjs";
 
+// station_use tells its agent its request in words (rigs/tool.ts `said`), the request id among them: the request is
+// read from the asking station's store, as it keeps it.
+function asked(res, dir) {
+  const text = res.content?.[0]?.text ?? "";
+  const id = /^Your request (\S+) for /.exec(text)?.[1];
+  assert.ok(id, `station_use names its request: ${text}`);
+  const db = new DatabaseSync(join(dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+  try {
+    const row = db.prepare("SELECT body FROM rig_requests WHERE id = ?1").get(id);
+    assert.ok(row, `request ${id} kept: ${text}`);
+    return JSON.parse(row.body);
+  } finally {
+    db.close();
+  }
+}
+
+// How many requests station_use's `done` says it handed back (rigs/module.ts `done`: "Handed back: a (id), b (id).").
+function handedBack(res) {
+  const text = res.content?.[0]?.text ?? "";
+  return /^Handed back: (.*)\. What this chat ran there is stopped\.$/.exec(text)?.[1].split(", ").length ?? 0;
+}
+
 const require = createRequire(import.meta.url);
 const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
 const { RigGrants } = await import("../../../station/src/rig/grants.ts");
@@ -2543,15 +2565,15 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       // 1. P1 #2: `station_use` by rig NAME ("pion-rig") AND by full ID (`rigId`) both succeed!
       const useByName = await callMcp("station_use", { station: "pion-rig", reason: "run 20m build", timeout: { kind: "fixed", seconds: 3600 } });
       assert.ok(!useByName.isError, `station_use by name failed: ${useByName.content?.[0]?.text}`);
-      const reqByName = JSON.parse(useByName.content[0].text);
+      const reqByName = asked(useByName, wholeDir);
       assert.equal(reqByName.rig, rigId);
-      assert.equal(reqByName.station, wholeId);
+      assert.equal(reqByName.rigName, "pion-rig");
       assert.equal(reqByName.owner, "user-owner-b");
       assert.equal(reqByName.status, "pending");
 
       const useById = await callMcp("station_use", { station: rigId, reason: "run by id", timeout: { kind: "idle", seconds: 1800 } });
       assert.ok(!useById.isError, `station_use by ID failed: ${useById.content?.[0]?.text}`);
-      const reqById = JSON.parse(useById.content[0].text);
+      const reqById = asked(useById, wholeDir);
       assert.equal(reqById.rig, rigId);
       assert.equal(reqById.status, "pending");
 
@@ -2896,10 +2918,10 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
     // 1b. Same active-thread session calls `station_use` by name AND by ID -> deduplicated to the SAME request ID + approval card written in `entries`!
     const use1 = await callMcp("station_use", { station: "pion-rig", reason: "r13 build", timeout: { kind: "fixed", seconds: 3600 } });
     assert.ok(!use1.isError, `station_use by name failed: ${use1.content?.[0]?.text}`);
-    const req1 = JSON.parse(use1.content[0].text);
+    const req1 = asked(use1, wholeDir);
     const use2 = await callMcp("station_use", { station: rigId, reason: "r13 build again", timeout: { kind: "idle", seconds: 1800 } });
     assert.ok(!use2.isError, `station_use by ID failed: ${use2.content?.[0]?.text}`);
-    const req2 = JSON.parse(use2.content[0].text);
+    const req2 = asked(use2, wholeDir);
     assert.equal(req2.id, req1.id, `duplicate pending station_use must deduplicate: ${req1.id} vs ${req2.id}`);
 
     const cardDb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -2956,7 +2978,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
     // 4. Original session calls `station_use(station="pion-rig", done=true)` (NO reason!) -> releases grant on rig, next task refused!
     const relRes = await callMcp("station_use", { station: "pion-rig", done: true });
     assert.ok(!relRes.isError, `station_use done:true failed: ${relRes.content?.[0]?.text}`);
-    const relObj = JSON.parse(relRes.content[0].text);
+    const relObj = { released: handedBack(relRes) };
     assert.equal(relObj.released, 1, `expected 1 released grant: ${relRes.content[0].text}`);
     const afterRel = await callMcp("station_task", { station: "pion-rig", action: "prepare", key: "k-after-rel", name: "no", command: "echo NO", small: true });
     assert.equal(afterRel.isError, true, `task after station_use(done:true) must be refused: ${afterRel.content?.[0]?.text}`);
@@ -2964,7 +2986,7 @@ test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + 
     // 5. Re-request, approve via member door, then owner revokes via REAL member door `POST /rigs/requests/:id/revoke` -> next task refused!
     const use3 = await callMcp("station_use", { station: "pion-rig", reason: "r13 revoke test", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!use3.isError, `second station_use failed: ${use3.content?.[0]?.text}`);
-    const req3 = JSON.parse(use3.content[0].text);
+    const req3 = asked(use3, wholeDir);
     assert.notEqual(req3.id, req1.id);
     const now2 = Math.floor(Date.now() / 1000);
     const signed2 = owner.signRig("grant", {
@@ -3098,7 +3120,7 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     // ── 1. Official client/core-ts cardShown + decider + GET /rigs + decide + GET /rigs/:id/log ──
     const useA = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 core-ts card", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useA.isError, useA.content?.[0]?.text);
-    const reqA = JSON.parse(useA.content[0].text);
+    const reqA = asked(useA, wholeDir);
 
     // Read real card from SQLite `entries` and project with official `client/core-ts` `cardShown` & `decider`!
     const cdb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
@@ -3199,7 +3221,7 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     // ── 2. Whole clean restart -> revoke session A & `station_use(done:true)` session B ──
     const useB = await callMcp(sessB.token, "station_use", { station: "pion-rig", reason: "r14 restart done", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useB.isError, useB.content?.[0]?.text);
-    const reqB = JSON.parse(useB.content[0].text);
+    const reqB = asked(useB, wholeDir);
     const grantB = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessB.key,
       chat: reqB.chat, request: reqB.id, title: reqB.title, by: reqB.by,
@@ -3230,14 +3252,14 @@ test("R14: client/core-ts cardShown+decider, GET /rigs+log+settings, whole resta
     // After whole restart: session B calls `station_use(done:true)` -> released >= 1 & task refused!
     const relB = await callMcp(sessB.token, "station_use", { station: "pion-rig", done: true });
     assert.ok(!relB.isError, relB.content?.[0]?.text);
-    assert.ok(JSON.parse(relB.content[0].text).released >= 1, `expected released>=1 after restart: ${relB.content[0].text}`);
+    assert.ok(handedBack(relB) >= 1, `expected released>=1 after restart: ${relB.content[0].text}`);
     const afterRelB = await callMcp(sessB.token, "station_task", { station: "pion-rig", action: "prepare", key: "k-deny-b", name: "no", command: "echo NO", small: true });
     assert.equal(afterRelB.isError, true, "session B must be refused after post-restart done:true");
 
     // ── 3. Offline rig revoke -> `rig_outbox` -> Rig reconnects & auto-converges! ──
     const useOff = await callMcp(sessA.token, "station_use", { station: "pion-rig", reason: "r14 offline revoke", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useOff.isError, useOff.content?.[0]?.text);
-    const reqOff = JSON.parse(useOff.content[0].text);
+    const reqOff = asked(useOff, wholeDir);
     const now3 = Math.floor(Date.now() / 1000);
     const grantOff = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-r14", rig: rigId, station: wholeId, session: sessA.key,
@@ -3426,7 +3448,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     //    `station_use` reconciles and opens a BRAND-NEW pending request ID instead of returning the dead old grant!
     const use1 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 first grant", timeout: { kind: "idle", seconds: 60 } });
     assert.ok(!use1.isError, `station_use after vouch failed: ${use1.content?.[0]?.text}`);
-    const req1 = JSON.parse(use1.content[0].text);
+    const req1 = asked(use1, wholeDir);
     const grant1 = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-r15", rig: rigId, station: wholeId, session: sess.key,
       chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
@@ -3447,7 +3469,7 @@ test("R15: security-mode member-door POST /rigs/:id/add vouch + rigsWaiting 422 
     // Calling `station_use` again MUST reconcile against rig's empty grants and create a fresh pending request ID!
     const use2 = await callMcp("station_use", { station: "fresh-rig", reason: "r15 fresh after expiry", timeout: { kind: "idle", seconds: 60 } });
     assert.ok(!use2.isError, use2.content?.[0]?.text);
-    const req2 = JSON.parse(use2.content[0].text);
+    const req2 = asked(use2, wholeDir);
     assert.notEqual(req2.id, req1.id, `station_use must create a brand-new request after rig-side grant ended, not return dead ${req1.id}`);
     assert.equal(req2.status, "pending", `fresh request must be pending: ${JSON.stringify(req2)}`);
   } finally {
@@ -3609,7 +3631,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
     try { sess1 = sdb1.prepare("SELECT key, token FROM sessions LIMIT 1").get(); } finally { sdb1.close(); }
     const use1 = (await httpPost1("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1, params: { name: "station_use", arguments: { station: "rig-1", reason: "r17 first grant", timeout: { kind: "fixed", seconds: 600 } } } }, sess1.token)).result;
     assert.ok(!use1.isError, `station_use on whole-1 failed: ${use1.content?.[0]?.text}`);
-    const req1 = JSON.parse(use1.content[0].text);
+    const req1 = asked(use1, whole1Dir);
     const grant1 = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, station: whole1Id, session: sess1.key,
       chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
@@ -3663,7 +3685,7 @@ test("R16: dual-whole rig.proof auto-vouch, dual-sig rig_adds pin preservation, 
 
     const useOk = await callMcp2("station_use", { station: "rig-1", reason: "r16 whole2 proof", timeout: { kind: "fixed", seconds: 600 } });
     assert.ok(!useOk.isError, `station_use on whole-2 after rig.proof failed: ${useOk.content?.[0]?.text}`);
-    const req2 = JSON.parse(useOk.content[0].text);
+    const req2 = asked(useOk, whole2Dir);
     const grant2 = owner.signRig("grant", {
       v: 1, sub: "user-lin", ws: "ws-r16", rig: rigId, station: whole2Id, session: sess2.key,
       chat: req2.chat, request: req2.id, title: req2.title, by: req2.by,

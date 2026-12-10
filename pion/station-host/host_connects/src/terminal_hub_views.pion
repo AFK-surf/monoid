@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_runtime"
-import "terminals_proto"
 
 // What the terminals hub sends its views (terminal_hub.pion is the actor): frames, the bound a view holds, falling
 // behind and catching up, the end of a terminal, and screens asked of the runner for them.
@@ -49,11 +48,17 @@ fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
     ("cwd", base_codec::json_str(t.cwd)),
     ("inband", base_codec::json_bool(true)),
   ]
-  if t.ended {
-    let ended = terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }
-    fields.push(("ended", ended.to_json_value()))
-  }
+  if t.ended { fields.push(("ended", ended_json(t))) }
   encode_terminal_frame(TERM_KIND_STATE, base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+/// How its program ended, as link.ts `#end` says it: `{code, signal}` (each null when not said) once its runner said
+/// its exit, `null` when the runner went without saying.
+fn ended_json(t : ManagedTerminal) -> base_codec::Json {
+  if !t.ended_exit { return base_codec::json_null() }
+  let code = match t.ended_code { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
+  let signal = match t.ended_signal { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }
+  base_codec::json_obj([("code", code), ("signal", signal)])
 }
 
 // Single source of truth for GET /admin/api/terminals and SSE `terminals` events
@@ -67,7 +72,7 @@ fn terminal_shown_json(t : ManagedTerminal) -> base_codec::Json {
   ]
   if t.by_email != "" { fields.push(("byEmail", base_codec::json_str(t.by_email))) }
   match t.chat { Some(c) if c != "" => fields.push(("chat", base_codec::json_str(c))), _ => () }
-  if t.ended { fields.push(("ended", terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }.to_json_value())) }
+  if t.ended { fields.push(("ended", ended_json(t))) }
   base_codec::json_obj(fields)
 }
 
@@ -145,14 +150,18 @@ fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
 
 // The terminal is over (ended, or its runner let go): every view is told now, past its bound and whether behind or
 // not. One with no room in its mailbox falls behind as any other (`fall_behind`): a typing view is told at its catching
-// up, which is always answered (`HubCmd::ViewCaughtUp`), a looking one is let go.
-fn tell_over(t : ManagedTerminal, with_state : Bool) -> Unit {
+// up, which is always answered (`HubCmd::ViewCaughtUp`), a looking one is let go. `close` ends each view's stream (its
+// runner let go); an ended terminal's views stay until they go (terminals.ts `#add`), so one behind is told how it
+// ended at its catching up, as it is given the state then.
+fn tell_over(t : ManagedTerminal, with_state : Bool, close : Bool = true) -> Unit {
   for v in t.views {
     if v.lagging {
+      if !close { continue }
       v.lagging = false
       v.lag.store(0)
     }
-    let frames = if with_state { [state_frame_for(t, v.id), ""] } else { [""] }
+    let frames = if with_state { [state_frame_for(t, v.id)] } else { [] }
+    if close { frames.push("") }
     for f in frames {
       if !v.lagging {
         if v.out_box.try_send(f) {

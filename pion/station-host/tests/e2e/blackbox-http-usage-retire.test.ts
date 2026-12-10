@@ -222,8 +222,21 @@ test("blackbox: an interrupted retirement resumes and reopening does not restore
   });
   const env = { PATH: binOf("a-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a" };
   const dbPath = join(a.data, "stillfail.db");
+  // A station with nothing to retire or take in: the contexts kept from now on.
   const first = await launch(a.data, a.app, env);
-  await first.stop();
+  const contextsKept = () => {
+    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+    try {
+      return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_contexts'").get() !== undefined;
+    } finally {
+      db.close();
+    }
+  };
+  try {
+    await given("the contexts kept", contextsKept, first.err);
+  } finally {
+    await first.stop();
+  }
   // As a retirement cut short left it: the old writers stopped (no trigger), their tables not yet freed.
   const seed = new DatabaseSync(dbPath, { timeout: 5000 });
   try {

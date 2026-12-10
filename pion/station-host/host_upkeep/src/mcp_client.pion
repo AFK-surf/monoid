@@ -22,6 +22,7 @@ let MCP_LIST_PAGES : Int = 16
 let STDIO_TURN_MS : Int = 25
 
 extern "C" fn hn_http_full(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
+extern "C" fn hn_http_full_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, head_len : Ptr, body_out_len : Ptr) -> Ptr
 extern "C" fn upkeep_child_exited_nowait(pid : Int) -> Int
 
 // A tool an upstream server lists (`UpstreamTool`).
@@ -636,10 +637,12 @@ pub struct HttpMcp {
   // Its `Mcp-Session-Id`, once the server gave one (key "id").
   session : Mutex[Map[String, String]]
   next : AtomicInt
+  // The proxy agentEnv names, as the station holds it now (read at each request, as `profileFetch` reads it).
+  egress : Mutex[EgressProxy]
 }
 
-pub fn HttpMcp::new(name : String, cfg_raw : String) -> HttpMcp {
-  HttpMcp::{ name: name, url: server_config_of(cfg_raw).url, cfg_raw: cfg_raw, session: Mutex::new(Map::new()), next: AtomicInt::new(1) }
+pub fn HttpMcp::new(name : String, cfg_raw : String, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none())) -> HttpMcp {
+  HttpMcp::{ name: name, url: server_config_of(cfg_raw).url, cfg_raw: cfg_raw, session: Mutex::new(Map::new()), next: AtomicInt::new(1), egress: egress }
 }
 
 struct HttpAnswer {
@@ -673,7 +676,8 @@ fn HttpMcp::send(self : HttpMcp, w : World, method : String, body : String, time
   if wake < 0 { return Err("cannot watch MCP request cancellation") }
   let out = ptr_alloc(12L)
   let payload = body.to_bytes()
-  let raw = hn_http_full(method.as_cstr(), self.url.as_cstr(), lines.to_string().as_cstr(), bytes_data_ptr(payload), payload.length(), wake, timeout_ms.to_int(), MCP_MAX_FRAME, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
+  let (mode, proxy) = egress_now(self.egress, self.url)
+  let raw = hn_http_full_via(method.as_cstr(), self.url.as_cstr(), lines.to_string().as_cstr(), bytes_data_ptr(payload), payload.length(), wake, timeout_ms.to_int(), MCP_MAX_FRAME, mode, proxy.as_cstr(), out, ptr_offset(out, 4L), ptr_offset(out, 8L))
   let _ = payload.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) { ptr_free(out); return Err("request to " + self.name + " failed or timed out") }
