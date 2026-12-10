@@ -19,13 +19,14 @@ jobs:
       # (whole: the put imports scripts/ and shared/, and the node action is .github's)
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      # (in Debian 13, as L4ES builds its images: its erofs-utils extracts with xattrs, Ubuntu 24.04's cannot)
+      # (in Debian 13, as L4ES builds its images: its erofs-utils extracts with xattrs, Ubuntu 24.04's cannot; the checkout
+      # whole, read-only, as the builder takes its shared steps from scripts/l4es-image.sh)
       - run: |
-          docker run --rm --privileged -v "$PWD/station/l4es:/l4es:ro" -v "$RUNNER_TEMP:/out" debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c '
+          docker run --rm --privileged -v "$PWD:/repo:ro" -v "$RUNNER_TEMP:/out" debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 bash -c '
             set -e
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl zstd erofs-utils cryptsetup-bin > /dev/null
-            bash /l4es/mk-image.sh /out/image
+            bash /repo/station/l4es/mk-image.sh /out/image
             chown -R '"$(id -u):$(id -g)"' /out/image
           '
       - env:

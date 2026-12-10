@@ -39,16 +39,24 @@ node scripts/l4es-image-put.ts /tmp/relay-image monoid-relay     # --dry-run fir
 ## Register it in the services' L4ES workspace
 
 As a member of the L4ES workspace that runs the services, add the image under its name (§27.5; at most 5 live custom
-images in a workspace). A name already taken is removed first: a soft delete, so sandboxes already on it keep running.
+images in a workspace). L4ES refuses a name already taken (409), so remove the earlier image of that name first: a
+soft delete, which sandboxes already on it keep running.
 
 ```sh
 m=/tmp/relay-image/monoid-relay.json
+ssh _.WS@l4es.afk.surf image rm monoid-relay        # only when one is there already
 ssh _.WS@l4es.afk.surf image add monoid-relay "https://app.still.fail/releases/$(jq -r .file $m)" \
   "$(jq -r .sha256 $m)" "$(jq -r .verity.root_hash $m)" "$(jq -r .verity.salt $m)" "$(jq -r .verity.data_blocks $m)"
 ```
 
-Or `POST /api/workspaces/WS/images {name, url, sha256, verity}`, or the web UI's System images page. The node fetches
-the image as a sandbox first needs it and refuses one whose digest, size or verity tree does not match.
+Or over the API (`web_api.gleam`): `DELETE /api/workspaces/WS/images/monoid-relay`, then
+`POST /api/workspaces/WS/images` with `{name, url, sha256, verity: {root_hash, salt, data_blocks}}` (`verity` is the
+optional descriptor `images.verity_decoder` reads), or the web UI's System images page. The node fetches the image as
+a sandbox first needs it and refuses one whose digest, size or verity tree does not match.
+
+A sandbox's or service's `image` is resolved in its workspace (`images.resolve`): a live custom image of that name
+first, else an operator image of that id. So `monoid-relay` names the workspace's image, while a service still on an
+operator image id from before keeps it.
 
 ## Configure and check a relay
 
