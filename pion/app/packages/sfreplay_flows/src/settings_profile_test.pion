@@ -2,7 +2,7 @@ import "sf"
 import "sfreplay"
 import "ui"
 
-// 83-profile (e2e/traces/settings-profile.trace): the profile's page (sfpages accounts.mbt) → its name pressed (a
+// 83-profile (e2e/traces/settings-profile.trace): Profile's overview (a phone's), 全部账号 → the profile's page (sfpages accounts.mbt) → its name pressed (a
 // phone's: its head's large title), the name asked in the presenters' sheet (profile.put), its head's 重新检查
 // (profile.check), named cc again; ＋: the providers, Anthropic → API key, a made-up key, 验证并添加: refused, nothing added;
 // back to the providers, back again out of the page.
@@ -15,6 +15,9 @@ test "83-profile" {
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_profile_test.mbt:11:5-11:27@stillfail")
     f.tap("=Profile", loc="src/sfreplay/flows/settings_profile_test.mbt:12:5-12:22@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_profile_test.mbt:13:5-13:27@stillfail")
+    // (on a phone Profile opens on its overview: 全部账号 there, the accounts' list)
+    f.tap("=全部账号", loc="src/sfreplay/flows/settings_profile_test.pion:20:5-20:20@stillfail")
+    f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_profile_test.pion:21:5-21:27@stillfail")
     f.tap("=cc", loc="src/sfreplay/flows/settings_profile_test.mbt:14:5-14:17@stillfail")
     f.run_to(ui::nav_rest, loc="src/sfreplay/flows/settings_profile_test.mbt:15:5-15:27@stillfail")
     // its page: its settings card under its head (cc is a custom env profile without quota)
