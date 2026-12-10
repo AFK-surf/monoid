@@ -6,9 +6,9 @@
   secrets; never give pipeline a fork's trigger.
 - A pull request merges once its own checks passed (`gh pr merge --squash`), no queue before it. Red on main holds no
   one back and is mended forward by whoever brought it, never rolled back.
-- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
-- Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; `prebuild.yml` `build`
-  15m for cold Windows shell ~540s). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
+- Push-triggered workflows use `branches: ["**"]` (or listed branches) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
+- Every job declares `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
+  `security-checks.yml` `codeql`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
   (`if: always()`). Jobs needing longer are made faster,
   never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build may still save partial CAS under `<prefix>-<run_id>-<attempt>` — sharing `chk cache-prune`'s `kind_of` with the full key — to break cold-cache starvation while leaving `main` red; branches never save). Minutes are whole (the runner cut a

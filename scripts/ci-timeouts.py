@@ -54,7 +54,8 @@ MAX_PION_WORKFLOW_SLOTS = {
 # (2026-11-12: 4m59s; 2026-11-13: cut at 5); the side run's station part, its simulators one at a time; the iOS app's of
 # a run by hand or the day's, the Linux packages' too, and the Mac and Windows apps' builds of a run by hand, compiling
 # what main's store has none of whole (2026-11-13: cut at 5 after mbui moved), and Windows on ARM64's app as the x64
-# one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first)
+# one's (its builds of a run by hand, its beta's and stable's: a store of its own, with none of its units at first); and
+# the SOC 2 CodeQL scan (security-checks.yml, daily or by hand: 9m57s measured, 15 for margin)
 LONGER = {
     ("preview.yml", "windows"): 10,
     ("preview.yml", "windows-arm64"): 10,
@@ -66,6 +67,9 @@ LONGER = {
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).
     ("native-cargo-cache.yml", "warm"): 10,
+    # SOC 2 CodeQL scan of the shipped TypeScript (daily schedule and manual dispatch only; blocks no PR or push):
+    # 9m57s measured, 5 minutes' margin.
+    ("security-checks.yml", "codeql"): 15,
     ("rules.yml", "tools"): 10,
     ("prebuild.yml", "again"): 10,
     ("mbui-testflight.yml", "release"): 10,
