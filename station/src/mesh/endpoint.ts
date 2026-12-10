@@ -42,6 +42,8 @@ export type Connection = {
   via(): string | null;
   /// Every way it can go now (the native connection's; a test's may have none).
   paths?(): { id?: string; selected: boolean; relay?: string | null; ip?: string | null; rttMs?: number | null; txPackets: number; lostPackets: number; cwnd?: number; congestionEvents?: number }[];
+  /// Its paths asked of it now, where `paths` may say what it last heard (the mesh front's, front.ts).
+  pathsNow?(): Promise<{ selected: boolean; relay?: string | null; ip?: string | null }[]>;
   acceptBi(): Promise<Stream | null>;
   openBi(): Promise<Stream>;
   /// Whether the other end is still there: true once anything is heard from it within `withinMs` (superseded.ts).

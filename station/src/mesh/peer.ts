@@ -9,7 +9,7 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
-import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type PeerCall, Refused, type Rtt, bytesOf } from "./bus.ts";
+import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
@@ -204,6 +204,25 @@ async function sendBytes(stream: Stream, bytes: Bytes, failed?: (source: boolean
     void stream.reset(FAILED).catch(() => {});
     throw error;
   }
+}
+
+/// `stream`, what it takes and what comes on it counted in `meter` (bus.ts `METER`): a write once it was taken.
+export function metered(stream: Stream, meter: Meter): Stream {
+  return new Proxy(stream, {
+    get(target, key) {
+      if (key === "write") return async (piece: Buffer) => { await target.write(piece); meter.sent += piece.length; };
+      if (key === "read") return async () => { const piece = await target.read(); if (piece !== null) meter.recv += piece.length; return piece; };
+      const v = (target as any)[key];
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
+/// The kind of path `conn` goes on now, asked of it (the front's answered anew, front.ts `pathsNow`).
+async function pathNow(conn: Connection): Promise<PathKind> {
+  const paths = conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []);
+  const p = paths.find((x) => x.selected);
+  return p?.relay ? "relay" : p?.ip ? "direct" : "unknown";
 }
 
 /// Stations of other workspaces this one shares chats with (xshare/index.ts): whether it may ask one.
@@ -512,6 +531,10 @@ export function peerCall(
       try {
         const stream = body === null ? await c.openBi() : await within(answerMs, c.openBi(), late);
         opened = stream;
+        if (meter !== null) {
+          void pathNow(c).then((p) => { meter.path = p; }, () => {});
+          return metered(stream, meter);
+        }
         return stream;
       } catch (error) {
         if ((error as Error)?.message === late) starved = true;
@@ -521,6 +544,7 @@ export function peerCall(
       }
     };
     const late = lateWords(request?.method);
+    const meter = meterOf(request);
     // What goes after the request (a file): sent as the other end takes it, however long that is; the answer is
     // waited for answerMs once they all went.
     const body = bytesOf(request);

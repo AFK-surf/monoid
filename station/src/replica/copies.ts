@@ -18,6 +18,7 @@ import { FolderPlace, type Held, type Known, type Levelled, type Place, handOver
 import { type Ask, COPIES, MOST, PeerPlace, REPLICA_ENCODINGS, REPLICA_HEADS, keepers, ranked, serve } from "./peers.ts";
 import { NoLink, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
 import { Pace, bytesPerSecond } from "./pace.ts";
+import { type SentPurpose, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
 import type { Traces } from "../mesh/traces.ts";
 import { NotEmpty, type Outcome, type Ready, copyDir, outcomeFile, readyFile } from "./restore.ts";
@@ -394,15 +395,32 @@ export class Copies {
   get pace(): Pace {
     return this.#pace;
   }
-  /// `ask`, the bytes a request sends at that rate.
-  readonly #ask: Ask = (station, request) => {
-    const bytes = bytesOf(request);
-    return this.#d.ask(station, bytes === null ? request : withBytes({ ...request }, this.#pace.paced(bytes)));
-  };
+  /// What each keeper was sent and answered, said a minute at a time (sent.ts).
+  readonly #sent: SentMinutes;
+  /// `ask`, the bytes a request sends at that rate; a backup's (`purpose`) counted by what the transport says it carried
+  /// (mesh/bus.ts `METER`), an answer's bytes as they come (sent.ts).
+  #asker(purpose: SentPurpose | null): Ask {
+    return async (station, request) => {
+      const bytes = bytesOf(request);
+      const paced = bytes === null ? request : withBytes({ ...request }, this.#pace.paced(bytes));
+      const kind = purpose === null ? null : sentKind(request);
+      if (kind === null || purpose === null) return this.#d.ask(station, paced);
+      return countedAsk(this.#sent, station, kind, purpose, paced === request ? { ...request } : paced, (r) => this.#d.ask(station, r));
+    };
+  }
+  readonly #ask: Ask = this.#asker("sync");
+  readonly #handoverAsk: Ask = this.#asker("handover");
+  /// Asks of a copy a restore reads: not counted.
+  readonly #readAsk: Ask = this.#asker(null);
 
   constructor(d: CopiesDeps) {
     this.#d = d;
     this.#transcriptsWanted = this.#wantsTranscripts();
+    this.#sent = new SentMinutes(
+      () => d.fibers.now(),
+      (line) => log.info("replica", "replica sent minute", line),
+      (ms, f) => d.fibers.after(ms, f), // timer: a minute of a keeper's sends said once it is over, set only while one has any
+    );
     this.#pace = new Pace({
       now: () => d.fibers.now(),
       sleep: (ms) => d.fibers.sleep(ms),
@@ -463,6 +481,8 @@ export class Copies {
     await this.#passing?.catch(() => {});
     await this.#handing?.catch(() => {});
     while (this.#savingHistory !== null) await this.#savingHistory.catch(() => {});
+    // (what was counted by now: a level still under way is not waited for, sent.ts)
+    this.#sent.flush(true);
   }
 
   /// The station's settings told the copies changed: within `ms` (0: now).
@@ -790,8 +810,8 @@ export class Copies {
 
   /// `peer` told this station is up in `ws` (`replica.hello`, a few bytes its station's process answers): "up" where it
   /// answers, "old" where it refuses as a station from before copies does, "away" where the request fails.
-  #peerPlace(peer: string): PeerPlace {
-    return new PeerPlace(peer, this.#ask, {
+  #peerPlace(peer: string, purpose: SentPurpose | null = "sync"): PeerPlace {
+    return new PeerPlace(peer, purpose === "handover" ? this.#handoverAsk : purpose === null ? this.#readAsk : this.#ask, {
       zstd: this.#peerZstd.get(peer) === true,
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
       patch: this.#peerPatch.get(peer) === true,
@@ -1648,7 +1668,7 @@ export class Copies {
           if (this.#old.has(peer)) continue;
           let uploaded = false;
           try {
-            const ok = await handOver(this.kept, this.#peerPlace(peer), ws, origin, {
+            const ok = await handOver(this.kept, this.#peerPlace(peer, "handover"), ws, origin, {
               mine,
               onUploaded: () => { uploaded = true; },
             });
@@ -1672,7 +1692,7 @@ export class Copies {
             ? []
             : await Promise.all(
                 toRecheck.map(async (p) => {
-                  const peerPlace = this.#peerPlace(p);
+                  const peerPlace = this.#peerPlace(p, "handover");
                   try {
                     const h = await peerPlace.held(ws, origin);
                     const readTheirs = async (hash: string, maxBytes: number) => {
@@ -2026,7 +2046,7 @@ export class Copies {
       held = await place.held(ws, origin);
       stream = async (g, name) => place.stream(ws, origin, g, name);
     } else {
-      const place = this.#peerPlace(from.station);
+      const place = this.#peerPlace(from.station, null);
       held = await place.held(ws, origin);
       stream = (g, name) => place.read(ws, origin, g, name);
     }
