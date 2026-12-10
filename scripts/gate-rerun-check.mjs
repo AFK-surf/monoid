@@ -8,14 +8,15 @@
 //   - stopped at native.ts's exact missing-prebuild diagnostic, with no other failed step or failure in its log.
 //     The native build or test never started. Supplying its artifact lets that work start on the next attempt;
 //   - cancelled with its whole run (a push after it, by hand, a dead runner's queue given up), before a job's time;
-//   - recorded cancelled by GitHub after its work had ended: every step succeeded or was skipped, the last ending within
+//   - recorded cancelled by GitHub after its work had ended: every step succeeded or was skipped, the last the runner's
+//     own `Complete job`, ending within
 //     RAN_OUT_S, and the job stood idle IDLE_S or more after it before GitHub recorded it ended (its runners leave a
 //     job open after its last step now and then, on macOS, Windows and Linux alike: station-host-macos-build ended its
 //     steps at 228 s and was recorded cancelled at 301 s). One cancelled with less idle, its run not cancelled, was
 //     cut at its own limit (natives' 2 minutes, desktop-updater-mac's 3): not let through. Its log is not read;
 //   - each of whose failed steps the runner timed out getting its action's download for: the log names that step in
 //     `The action '<step>' has timed out after N minutes.` on the line right after `Getting action download info`,
-//     nothing said between (STALLED). None of the action ran;
+//     nothing said between (STALLED), a line for each failed step of that name. None of the action ran;
 //   - whose step failed with GitHub's or the network's failure in its log (INFRA_LOG), and nothing in it that is the
 //     change's own for certain (HARD_FAILED). Its log is read in that order: what is the change's for certain, then
 //     GitHub's or the network's, then a check's summary of a failure (SOFT_FAILED: scripts/check.sh's `… FAILED`, which
@@ -82,9 +83,10 @@ const MISSING_PREBUILD = /^native: ([a-z][a-z0-9-]*) ([a-z0-9]+(?:-[a-z0-9]+)+) 
 export const STARVED_S = 120;
 
 /** Seconds into the job its last step ended and seconds it then stood idle, where every step succeeded or was skipped,
- * each saying its start and end in order; else null. Read from the job as the jobs' listing gives it. */
+ * each saying its start and end in order, and the last is the runner's own `Complete job`, succeeded (a runner that
+ * stopped answering after some step reported no more); else null. Read from the job as the jobs' listing gives it. */
 function ended(job, steps) {
-  if (steps.length === 0) return null;
+  if (steps.length === 0 || steps.at(-1).name !== "Complete job" || steps.at(-1).conclusion !== "success") return null;
   const t0 = Date.parse(job.started_at), end = Date.parse(job.completed_at);
   if (!Number.isFinite(t0) || !Number.isFinite(end)) return null;
   let at = t0;
@@ -166,9 +168,13 @@ export async function judge(job, run, log) {
     }
     return { ok: true, why: `${names} stopped before its work: ${missing}` };
   }
-  // (every failed step named by the runner's download stall, on the line after it asked for the action; any other: below)
-  const stalled = new Set([...said.matchAll(STALLED)].map((m) => m[1]));
-  if (failed.every((s) => stalled.has(s.name))) {
+  // (every failed step named by the runner's download stall, on the line after it asked for the action, one such line
+  // for each failed step of that name: a workflow runs one action under one name more than once; any other: below)
+  const stalled = new Map();
+  for (const m of said.matchAll(STALLED)) stalled.set(m[1], (stalled.get(m[1]) ?? 0) + 1);
+  const failedOf = new Map();
+  for (const s of failed) failedOf.set(s.name, (failedOf.get(s.name) ?? 0) + 1);
+  if ([...failedOf].every(([name, n]) => (stalled.get(name) ?? 0) >= n)) {
     return { ok: true, why: `${names} timed out while the runner got its action's download, none of it run` };
   }
   const infra = first([...INFRA_LOG, SHUTDOWN]);

@@ -279,6 +279,8 @@ test("a job cancelled with its steps cut, out of order, ended past a job's time 
     ["idle 29 s", moved(180, 180 + IDLE_S - 1)],
     ["timed out, however long after", moved(180, 300, "timed_out")],
     ["every step passed but the job failed", { ...mac, conclusion: "failure" }],
+    // (the runner stopped answering after a step of its setting up: its silence is no idle after work done)
+    ["its steps stopping after its setting up, cancelled at 301 s", { ...mac, steps: mac.steps.slice(0, mac.steps.findIndex((s) => s.name === "Run ./.github/actions/pion-cas") + 1) }],
   ]) {
     const r = await hungRun(j, { [mac.id]: "##[error]The job has exceeded the maximum execution time of 5m0s\n" });
     assert.equal(r.ok, false, `${why}: ${r.said}`);
@@ -304,6 +306,12 @@ test("every failed step timed out while the runner got its action's download, th
   const r = await run([{ run: { conclusion: "failure" }, jobs: [PION_CAS, gateFailed] }], { [PION_CAS.id]: PION_CAS_LOG });
   assert.equal(r.ok, true, r.said);
   assert.match(r.said, /station-host-macos-sessions: let through: Run \.\/\.github\/actions\/pion-cas timed out while the runner got its action's download, none of it run/);
+  // (its restore, under the same name, passed: one line for its one failed step)
+  assert.equal(PION_CAS.steps.filter((s) => s.name === "Run ./.github/actions/pion-cas").length, 2);
+  // two failed steps of that name, a stall line for each
+  const two = job(18, "j", { took: 200, steps: [...setup, step("Run ./.github/actions/pion-cas", "failure"), step("Run ./.github/actions/pion-cas", "failure")] });
+  const both = await run([{ run: { conclusion: "failure" }, jobs: [two, gateFailed] }], { 18: stalled("Run ./.github/actions/pion-cas") + stalled("Run ./.github/actions/pion-cas") });
+  assert.equal(both.ok, true, both.said);
 });
 
 test("a download stall naming another step, a failed step it does not name, output between, or the change's failure beside it: not let through", async () => {
@@ -316,6 +324,8 @@ test("a download stall naming another step, a failed step it does not name, outp
     ["a line between the two", one, stalled("Run ./.github/actions/pion-cas").replace("Getting action download info\n", "Getting action download info\n##[group]Run pionc cache prune\n")],
     ["a step timed out on its own", one, "##[error]The action 'Run ./.github/actions/pion-cas' has timed out after 1 minutes.\n"],
     ["the change's failure for certain beside it", one, "AssertionError [ERR_ASSERTION]: 1 !== 2\n" + stalled("Run ./.github/actions/pion-cas")],
+    // (pion-cas runs twice under one name, its restore and its save: one stall line explains one of them)
+    ["two failed steps of one name, one stall line", jobOf([step("Run ./.github/actions/pion-cas", "failure"), step("Host tests", "skipped"), step("Run ./.github/actions/pion-cas", "failure")]), "line 92: HOST_GIT_LOCKS: unbound variable\n" + stalled("Run ./.github/actions/pion-cas")],
   ]) {
     const r = await run([{ run: { conclusion: "failure" }, jobs: [j, gateFailed] }], { 17: log });
     assert.equal(r.ok, false, `${why}: ${r.said}`);
