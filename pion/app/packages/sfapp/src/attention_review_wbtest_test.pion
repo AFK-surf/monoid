@@ -1,0 +1,83 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+
+// 待处理 gone through on a phone (sfbase's review.pion) over the triage fixture's chats: what moves it on and what it
+// leaves of the page going.
+
+///|
+test "a chat's two cards gone through from 待处理: another card of it answered moves nothing, its stop's own goes on" {
+  fresh_app()
+  // (the stops as the triage fixture's 待处理 lists them: each chat at its card's post)
+  let items = match settings::field(settings::field(settings::field(Some(sffixture::fix_triage_marks()), "workspaces"), "ws1"), "items") {
+    Some(codec::Json::Array(a)) => a
+    _ => []
+  }
+  let stops = collections::arr_map(items, fn(i) {
+    let v = Some(i)
+    let session = settings::text(v, "session")
+    sfbase::ReviewStop::{
+      chat: sfbase::ChatRef::{ station: settings::text(v, "station"), session: if session != "" { session } else { "thread:21" }, title: settings::text(v, "title"), station_name: "" },
+      seq: match settings::field(v, "seq") {
+        Some(codec::Json::Number(n, _)) => Some(n)
+        _ => Option::None
+      },
+    }
+  })
+  if stops.length() != 4 || stops[1].chat.session != "s-c1" || stops[2].chat.session != "s-c1" || stops[1].seq != Some(8.0) || stops[2].seq != Some(12.0) {
+    panic("the fixture's 待处理: two stops of s-c1, at 8 and 12")
+  }
+  sfbase::app.nav.replace(sfbase::Page::Place("attention"))
+  sfbase::app.nav.push(.Chat(stops[1].chat))
+  sfbase::review_begin(stops, 1)
+  let at = fn() { signals::untracked(fn() { sfbase::review_shown_at() }) }
+  // (its second card answered while the first is the stop: nothing moves)
+  sfbase::review_answered("ws1/st1", "s-c1", 12.0)
+  if at() != Some((2, 4)) {
+    panic("moved by a card not the stop's: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  }
+  // (the stop's own: on to the next, the same chat's other card)
+  sfbase::review_answered("ws1/st1", "s-c1", 8.0)
+  if at() != Some((3, 4)) {
+    panic("not on to the next by the stop's own card: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  }
+  // (the first, answered again: nothing; the stop's own now (12): on to the last)
+  sfbase::review_answered("ws1/st1", "s-c1", 8.0)
+  if at() != Some((3, 4)) {
+    panic("moved again by the card answered before")
+  }
+  sfbase::review_answered("ws1/st1", "s-c1", 12.0)
+  if at() != Some((4, 4)) {
+    panic("not on to the last: " + (match at() { Some((i, n)) => i.to_string() + "/" + n.to_string(), None => "none" }))
+  }
+  sfbase::review_reset()
+}
+
+///|
+test "past the last chat gone through, back to 待处理: the chat page going keeps its room under its bar as it goes, nothing shows it from then" {
+  fresh_app()
+  let chat = fn(s : String) { sfbase::ChatRef::{ station: "ws1/st1", session: s, title: s, station_name: "" } }
+  let stops = [sfbase::ReviewStop::{ chat: chat("a"), seq: Option::None }, sfbase::ReviewStop::{ chat: chat("b"), seq: Option::None }]
+  sfbase::app.nav.replace(sfbase::Page::Place("attention"))
+  sfbase::app.nav.push(.Chat(stops[1].chat))
+  sfbase::review_begin(stops, 1)
+  let serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
+  if review_room(serial) <= 0.0 {
+    panic("no room under the bar of the chat gone through")
+  }
+  // (完成: back to 待处理; the page going keeps its room, said by its own entry, and nothing gone through shows)
+  sfbase::review_next()
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != sfbase::Page::Place("attention") {
+    panic("not back to 待处理 past the last")
+  }
+  if review_room(serial) <= 0.0 {
+    panic("the page going lost its room in the frame it goes in")
+  }
+  if signals::untracked(fn() { sfbase::review_shown() }) is Some(_) {
+    panic("gone through still shown on 待处理")
+  }
+  sfbase::review_reset()
+}

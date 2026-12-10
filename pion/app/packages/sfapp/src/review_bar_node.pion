@@ -58,11 +58,9 @@ fn review_bar_node(v : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// The room the list of chat `r` keeps under its bar for what goes through 待处理 over it (review_bar_node), while it is
-/// the one gone through.
-fn review_room(r : sfbase::ChatRef) -> Double {
-  match sfbase::review_shown() {
-    Some(c) if c.station == r.station && c.session == r.session => review_bar_gap + review_bar_h
-    _ => 0.0
-  }
+/// The room the list of the chat page of the stack's entry `serial` keeps under its bar for what goes through 待处理 over
+/// it (review_bar_node), while that entry is the one gone through: by its own entry, not by what is on top, so the page
+/// going (back, past the last) keeps its room as it goes, never its list's room taken away in the frame it goes in.
+fn review_room(serial : Int) -> Double {
+  if sfbase::review_at(serial) is Some(_) { review_bar_gap + review_bar_h } else { 0.0 }
 }

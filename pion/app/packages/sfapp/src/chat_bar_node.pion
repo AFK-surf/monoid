@@ -18,7 +18,8 @@ import "view"
 ///|
 /// The bar of the chat page `page` is (none over any other) in node `v`, over the page's old view, from source `src`;
 /// its pictures asked for on the page's time on top, `stint`.
-fn chat_bar_node(v : view::View, src : sfbase::Source, page : () -> Option[sfbase::Page], stint : () -> Int) -> Unit {
+fn chat_bar_node(v : view::View, src : sfbase::Source, page : () -> Option[sfbase::Page], stint : () -> Int, serial? : Int) -> Unit {
+  let serial = match serial { Some(x) => x, None => -1 }
   let chat = fn() {
     match page() {
       Some(.Chat(r)) => Some(r)
@@ -28,7 +29,7 @@ fn chat_bar_node(v : view::View, src : sfbase::Source, page : () -> Option[sfbas
   // (by the chat it is of, given it: another one become in its place another bar)
   v.pick(fn() { BarOf::{ chat: chat() } }, fn(b, which) {
     guard which.chat is Some(r) else { return }
-    chat_bar_of(b, src, r, stint)
+    chat_bar_of(b, src, r, stint, serial)
   }, loc="src/sfapp/chat_bar_node.pion@stillfail")
 }
 
@@ -125,7 +126,7 @@ fn bar_clamp01(v : Double) -> Double {
 
 ///|
 /// Chat `r`'s bar (chat_bar_node) in `b`.
-fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint : () -> Int) -> Unit {
+fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint : () -> Int, serial : Int) -> Unit {
   let from_fresh = signals::untracked(fn() { sfbase::fresh.became.get() == Some(r) })
   if from_fresh {
     sfbase::fresh_choreo.v.arm(b)
@@ -227,7 +228,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   let collapsed_h = fn(s : view::View) { status_top_now(s.window_w()) + bar_h + 28.0 }
   // (and the room of 待处理 gone through under it while this chat is the one gone through: review_bar_node's, veiled as
   // the bar's own)
-  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(r) }
+  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial) }
   narrow_bar_scrim_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
     let base = bar_h + 28.0
     let extra : Double = extra_h(s)

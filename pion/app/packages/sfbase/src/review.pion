@@ -81,7 +81,9 @@ pub fn review_next() -> Unit {
   }
   let next = r.at + 1
   if next >= r.stops.length() {
-    review.set(Option::None)
+    // (what was gone through left as it was: the page going back keeps its room under its bar as it goes, said by its
+    // own entry (review_at); nothing shows it from then, the stack's top another (review_shown), and the next row
+    // pressed begins anew)
     history_act(fn() { back_pop() })
     return
   }
