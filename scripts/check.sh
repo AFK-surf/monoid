@@ -678,6 +678,12 @@ if part ts; then
     prep core deps client/core-ts
     step "pion client core plugins parity data from client/core-ts" after core node pion/client-core/scripts/gen-plugins-parity.mjs --check
   fi
+  # The workspace pc-scale-gate grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, with
+  # client/core-ts's packages): checked in, as pion-client-core-test's sparse checkout has no client/core-ts/test.
+  if touches '^client/core-ts/test/real-size\.ts$|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.br$'; then
+    prep core deps client/core-ts
+    step "pion client core scale gate fixture from client/core-ts's real-size workspace" after core node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
+  fi
   # What may be kept of a topic is the TypeScript core's (pion/client-core/scripts/gen-topic-policy-parity.mjs, with
   # client/core-ts's packages).
   if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/auth-gen\.ts$|^client/core-ts/src/protocol\.ts$|^pion/client-core/scripts/gen-topic-policy-parity\.mjs$|^pion/client-core/packages/protocol/src/topic_policy'; then

@@ -167,21 +167,22 @@ pub fn profile_field(key : String) -> ui::Field {
 pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, stint? : () -> Int) -> Unit {
   let stint = match stint { Some(x) => x, None => fn() { 0 } }
 
-  let s = fn() { settings::station_of(core, here(), address) }
+  // (its own bounded page, `profileDetail`: the station's head with this profile in its overview, as its blocks read a
+  // station whole, never the station whole itself)
+  let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
+  let s = fn() { pd_station(detail()) }
   let o = fn() { settings::field(s(), "overview") }
   let ws = settings::workspace_of(address)
   // (shown in a pane by a press that asked what it reads (sfbase's show_answered): what it asked let go once this first
   // build has read it)
   sfbase::shown_read(sfbase::profile_shown_at(address, id))
-  // (0 read the first time, 1 its profile there, 2 none of that id; the account it is, its own ask, answered too: the
-  // page opens whole, its stations' block with it. Opened from a list, it opens once both are answered and never shows
-  // this: a link straight to it may)
+  // (0 its page not yet said; 3 not yet said, what the row pressed showed of it drawn meanwhile; 1 its profile there;
+  // 2 none of that id. Pushed at the press: what the row drew is its head at once, never its bones)
   let found = fn() {
-    // (both read every time, so both are asked at once whichever comes first; its press waits for both before it
-    // opens it: sfbase's account_open.mbt)
-    let account = settings::profile_read(core, here(), address, id).value
-    if !(o() is Some(codec::Json::Object(_))) || account is Option::None {
-      0
+    let d = detail()
+    let state = settings::text(d, "state")
+    if !(d is Some(codec::Json::Object(_))) || state == "notReady" {
+      if sfbase::profile_carried_of(address, id) is Some(_) { 3 } else { 0 }
     } else if collections::arr_iter(settings::items(o(), "profiles")).any(fn(p) { settings::text(Some(p), "id") == id }) {
       1
     } else if sfbase::profile_move_holding(ws, .Profile(address, id)) is Some(_) {
@@ -231,6 +232,7 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
         })
         profile_found_node(p, core, here, s, address, id, on_back, frame, said, width, tips, stint)
       }
+      3 => profile_carried_node(p, core, here, address, id, on_back, frame, said, width, tips, stint)
       2 =>
       sf::page_node(p, fn() { "Profile" }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["none"] }, fn(b, _) {
         sf::page_note_node(b, fn() { sf::t("web-pages.profiles.notFound", args=[("id", id)]) }, loc="src/sfpages/accounts.pion@stillfail")
@@ -255,6 +257,68 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
       })
     }
   }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+///|
+/// The station as a profile's page reads it, of its bounded page (`profileDetail`): its head, its overview its flags,
+/// the connects using the profile and the profile alone among its profiles; None while not said.
+fn pd_station(d : Option[codec::Json]) -> Option[codec::Json] {
+  let st = settings::field(d, "station")
+  let p = settings::field(d, "profile")
+  match (st, p) {
+    (Some(codec::Json::Object(sm)), Some(pv)) => {
+      let ov = settings::field(st, "overview")
+      let o : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      match ov {
+        Some(codec::Json::Object(om)) => { let it = collections::ordered_map_iter_lazy(om); while true { match (it.next)() { Some((k, x)) => o.set(k, x), None => break } } }
+        _ => ()
+      }
+      o.set("profiles", codec::Json::Array([pv]))
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      { let it = collections::ordered_map_iter_lazy(sm); while true { match (it.next)() { Some((k, x)) => out.set(k, x), None => break } } }
+      out.set("overview", codec::Json::Object(o))
+      Some(codec::Json::Object(out))
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// The account a profile's page reads of its bounded page: its key, whether several own it, its members (the first page
+/// and its host's), and, as the block that lists them reads it (`with_places`), the workspace's stations it may be used
+/// on (`profilePlaces`, read as that block is drawn, never waited for).
+fn pd_entry(core : settings::Core, here : settings::Here, address : String, id : String, d : Option[codec::Json], with_places : Bool) -> Option[codec::Json] {
+  let a = settings::field(d, "account")
+  guard a is Some(codec::Json::Object(_)) else { return Option::None }
+  let members = settings::items(a, "items").copy()
+  match settings::field(a, "lender") {
+    Some(l) => if !collections::arr_iter(members).any(fn(m) { settings::text(Some(m), "station") == settings::text(Some(l), "station") && settings::text(Some(m), "profileId") == settings::text(Some(l), "profileId") }) { members.push(l) }
+    Option::None => ()
+  }
+  let pairs : Array[(String, codec::Json)] = [
+    ("key", settings::str(settings::text(a, "key"))),
+    ("several", if settings::flag(a, "several") { codec::Json::True } else { codec::Json::False }),
+    ("members", codec::Json::Array(members)),
+  ]
+  if with_places {
+    pairs.push(("stations", codec::Json::Array(settings::profile_places_items(core, here, address, id))))
+    // (its share's list of whom it allows cut to a page: who may is each station's own row's to say)
+    if collections::arr_iter(settings::items(d, "cut")).any(fn(c) { c == codec::Json::String("share.allow") }) {
+      pairs.push(("allowCut", codec::Json::True))
+    }
+  }
+  Some(settings::obj(pairs))
+}
+
+///|
+/// A profile's page while its own topic is not yet said, pressed from a row: its head as the row drew it (its name,
+/// mark, kind, plan and check), nothing under it yet and no bones; its blocks come with its page.
+fn profile_carried_node(v : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, on_back : () -> Unit, frame : () -> sf::PageFrame, said : Option[(sf::PageSaid) -> Unit], width : Option[() -> Double], tips : Option[sf::TipLayer], stint : () -> Int) -> Unit {
+  let p = fn() { sfbase::profile_carried_of(address, id) }
+  let s = fn() -> Option[codec::Json] { Option::None }
+  let entry = fn() -> Option[codec::Json] { Option::None }
+  let open = profile_open()
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core.quiet(), here, address, id, s, p, entry, open, stint, tips) }, fn() { [] }, fn(_b, _key) { })
 }
 
 ///|
@@ -289,14 +353,16 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
   let p = fn() -> Option[codec::Json] { p_now.get() }
   // the account it is, on whichever stations have it: its own topic (`profile`), never the workspace's list
-  let entry = fn() -> Option[codec::Json] { settings::profile_of(core, here(), address, id) }
+  let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
+  let entry_head = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), false) }
+  let entry = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), true) }
   let open = profile_open()
   // (a Colab account's machines' room only on a page whose account has told of any, and kept once told so it closes on
   // its way: an account that tells none builds nothing of it, not even its room)
   let machines_told = signals::computed(fn(was) {
     was == Some(true) || settings::items(settings::field(p(), "quota"), "machines").length() > 0
   }, loc="src/sfpages/accounts.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
       if machines_told.get() {
@@ -515,7 +581,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     }
     let email = settings::text(pv, "email")
     // of an account on several stations, this station's (each's own part is under Station), not all of them
-    let several = collections::arr_filter(settings::items(entry(), "members"), fn(m) { settings::text(Some(m), "role") != "user" }).length() > 1
+    let several = settings::flag(entry(), "several")
     let place = if several {
       sf::t("web-pages.profiles.onStation", args=[("station", settings::text(s(), "name"))])
     } else {
@@ -1129,8 +1195,9 @@ fn ProfileModelsSync::submit(self : ProfileModelsSync, core : settings::Core, ad
 ///|
 /// Opens the unified modal for managing which workspaces can use an owned multi-workspace profile.
 fn open_profile_disable_modal(core : settings::Core, here : settings::Here, address : String, id : String, ws_sync : ProfileWsSync, stint : () -> Int) -> Unit {
-  let ov_ver = fn() { settings::station_read(core, here, address).version }
-  let ov = fn() { settings::field(settings::station_of(core, here, address), "overview") }
+  let ov_ver = fn() { settings::profile_detail_read(core, here, address, id).version }
+  // (its station's head and the profile as its bounded page says them, never the station whole)
+  let ov = fn() { settings::field(pd_station(settings::profile_detail_read(core, here, address, id).value), "overview") }
   let now = fn() {
     let listed = settings::items(ov(), "profiles")
     match collections::arr_search_by(listed, fn(y) { settings::text(Some(y), "id") == id }) {
@@ -2059,7 +2126,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   let sid = fn() { settings::text(s(), "id") }
   let allowed = fn() -> Option[Array[String]] {
     match settings::field(share(), "allow") {
-      Some(codec::Json::Array(a)) => Some(collections::arr_filter_map(a, fn(x) { if x is codec::Json::String(v) { Some(v) } else { Option::None } }))
+      Some(codec::Json::Array(a)) =>
+      if settings::flag(entry(), "allowCut") {
+        Some(collections::arr_filter_map(stations(), fn(x) { if settings::flag(Some(x), "allowed") { Some(settings::text(Some(x), "id")) } else { Option::None } }))
+      } else {
+        Some(collections::arr_filter_map(a, fn(x) { if x is codec::Json::String(v) { Some(v) } else { Option::None } }))
+      }
       _ => Option::None
     }
   }
@@ -2302,7 +2374,7 @@ fn profile_moved_to(ws : String, old_route : settings::Route, next_route : setti
 /// Its settings in node `b`: its models, its key or machine login, how it runs (fast mode, background on message), the
 /// other workspaces the station serves, and its environment variables, in one Settings card.
 fn profile_settings_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
-  let ov_ver = fn() { settings::station_read(core, here(), address).version }
+  let ov_ver = fn() { settings::profile_detail_read(core, here(), address, id).version }
   let on = [("station", address), ("id", id)]
   let access = fn() { settings::field(p(), "access") }
   let kind = fn() { settings::text(access(), "kind") }

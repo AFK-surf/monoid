@@ -154,7 +154,7 @@ pub fn side_front_pressed(src : sfbase::Source, r : sfbase::ChatRef, tab : Strin
     }
     sfbase::show_answered_with(src, side_tab_reads(r, tab), placed, at, front)
   } else {
-    sfbase::show_answered_wait(src, side_tab_reads(r, tab), at, front)
+    sfbase::show_answered_wait(src, sfbase::decision_open(side_tab_reads(r, tab)), at, front)
   }
   if w.waiting() {
     side_front_wait.v = Some(w)
@@ -463,7 +463,7 @@ pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) ->
     return
   }
   let asks = if (src.gates_opens)() && !side_now(src, r).0.contains(tab) { side_tab_asks(src, r, tab) } else { [] }
-  sfbase::open_answered(src, asks, open, most=sf::open_hold_ms) |> ignore
+  sfbase::open_answered(src, sfbase::decision_open(asks), open, most=sf::open_hold_ms) |> ignore
 }
 
 ///|

@@ -574,3 +574,17 @@ pub fn shape_field_of(name : String, field : String) -> Option[SchTy] {
     _ => None
   }
 }
+
+/// The fields struct shape `name` says (none where it is not a struct): what a value of it may keep.
+pub fn shape_field_names(name : String) -> Array[String] {
+  match shape_of(name) {
+    Some(Shape::Struct(fields, _)) => {
+      let out : Array[String] = []
+      for f in fields {
+        out.push(f.name)
+      }
+      out
+    }
+    _ => []
+  }
+}

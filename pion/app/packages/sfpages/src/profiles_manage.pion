@@ -1304,6 +1304,8 @@ fn pm_build_share_action(parent : view::View, core : settings::Core, row_val : (
       sf::action_box_node(act, a11y_lbl, fn(_) {
         let k = signals::untracked(row_key)
         if k != "" {
+          // (what the row draws of it carried to its page, drawn there at once)
+          sfbase::profile_carry("", k, settings::field(signals::untracked(row_val), "profile"))
           (core.push)(.ProfileAccount(k))
         }
       }, fn(btn) {

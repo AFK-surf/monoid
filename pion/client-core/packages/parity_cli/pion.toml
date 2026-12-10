@@ -19,3 +19,7 @@ views = { workspace = true }
 vault = { workspace = true }
 vault_core = { workspace = true }
 wire = { workspace = true }
+
+[link]
+# (`prof.reset`: the profiling runtime's counters set back to none where it is linked, nothing elsewhere)
+c_sources = ["native/prof_reset.c"]

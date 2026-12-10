@@ -45,7 +45,8 @@ fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : 
   if mode != "settings" {
     settings::fixture_page(mode) |> ignore
   }
-  let src = over(sffixture::fixture(mode))
+  // (an account's page made of what `over` puts in its account and station, as the core makes it)
+  let src = sffixture::account_pages_over(over(sffixture::fixture(mode)))
   ready()
   sfbase::app.nav.push(sfbase::Page::Settings)
   sfbase::app.nav.push(sfbase::Page::Setting(route))

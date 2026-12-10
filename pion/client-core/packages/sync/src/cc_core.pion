@@ -158,6 +158,10 @@ pub struct ClientCore {
   chat_cc : Array[String]
   /// A profile's models being saved, shown over its overview, and their writes (`profile.put`'s models), the account's.
   profile_models : ProfileModels
+  /// The workspace's accounts kept apart (`cc_pc_accounts.pion`): rosters, settling asked: the account's.
+  pc : PcState
+  /// A profile's name or whether it is on shown while it is written (`cc_profile_put.pion`): the account's.
+  profile_puts : ProfilePuts
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
@@ -555,6 +559,8 @@ pub fn ClientCore::new(
     chats_windows: ChatsWindows::new(),
     chat_cc: [],
     profile_models: ProfileModels::new(),
+    pc: PcState::new(),
+    profile_puts: ProfilePuts::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),

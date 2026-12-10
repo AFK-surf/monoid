@@ -144,7 +144,7 @@ fn wide_pick_profile(t : ui::Tester, src : sfbase::Source, ws : String, route : 
   let handed_on_open = signals::ref_new(false)
   let res = wide_budget_step(t, fn() {
     if at != "" {
-      sfbase::show_answered(src, asks, at, fn() {
+      sfbase::show_answered(src, sfbase::decision_open(asks), at, fn() {
         handed_on_open.v = sfbase::shown_handed(at)
         sfbase::place_pick.put(sfbase::place_key(ws, "profiles"), route)
         sfbase::show_chosen()
@@ -174,7 +174,7 @@ fn wide_pick_station(t : ui::Tester, src : sfbase::Source, ws : String, address 
   let w = signals::untracked(fn() { collections::opt_unwrap(sfbase::workspace_in_view(src).0) })
   let handed_on_open = signals::ref_new(false)
   let res = wide_budget_step(t, fn() {
-    sfbase::show_answered(src, sfbase::route_open_asks(src, w, route), at, fn() {
+    sfbase::show_answered(src, sfbase::route_open(src, w, route), at, fn() {
       handed_on_open.v = sfbase::shown_handed(at)
       sfbase::place_pick.put(sfbase::place_key(ws, "stations"), route)
       sfbase::show_chosen()

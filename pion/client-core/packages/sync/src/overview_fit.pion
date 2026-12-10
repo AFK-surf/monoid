@@ -522,7 +522,7 @@ pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -
     return base_codec::Json::Null
   }
   self.sync_borrow_cache()
-  let has_edits = self.profile_models.edits.length() > 0
+  let has_edits = self.profile_models.edits.length() > 0 || self.profile_puts_shown()
   if !has_edits {
     match self.overview_cache.borrow_overviews.get(station) {
       Some(cached) => return cached

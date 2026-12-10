@@ -1018,3 +1018,27 @@ fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Ar
   }
   Some((names, list[found[0]].1))
 }
+
+/// The list's order of two accounts (`workspaceProfiles`' sort, `wp_order`): below zero where `a` goes first, and,
+/// where the list's order has them alike, by their keys (a window's place is said whole by its last row's).
+pub fn profiles_order(a : base_codec::Json, b : base_codec::Json) -> Int {
+  let o = wp_order(a, b)
+  if o != 0 {
+    return o
+  }
+  let ka = cj_string(a, "key").unwrap_or("")
+  let kb = cj_string(b, "key").unwrap_or("")
+  if ka < kb { -1 } else if ka > kb { 1 } else { 0 }
+}
+
+/// What of an account a window's place keeps (`profiles_order` reads it all): its kind, whether it needs a look, its
+/// title, its explicit priority and its key.
+pub fn profiles_place(item : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", cj_at(item, "key")),
+    ("group", cj_at(item, "group")),
+    ("look", base_codec::json_bool(cj_true(item, "look"))),
+    ("title", cj_at(item, "title")),
+    ("profile", base_codec::json_obj([("priority", cj_at(cj_at(item, "profile"), "priority"))])),
+  ])
+}

@@ -110,6 +110,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
     "profile.put" if is_profile_models_call(call_name, params) => return self.call_profile_models(id, params)
+    "profile.put" if is_profile_put_shown(call_name, params) => return self.call_profile_put(id, params)
     "profiles.reorder" => return self.call_profiles_reorder(id, params)
     "station.join" => return self.call_station_join(id, params)
     "device.add" => return self.call_device(id, call_name, params)

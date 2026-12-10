@@ -131,7 +131,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -2321,6 +2321,13 @@ export class Views implements Owner {
       // (one account: of the workspace's profiles, which follow its stations)
       case "profile":
         return [{ topic: "profilesWhole", scope: view.scope }];
+      // (and its station's page, where it reads that station's head, profile and connects)
+      case "profileDetail":
+      case "profilePlaces":
+        return [
+          { topic: "profilesWhole", scope: view.scope },
+          ...(typeof view.station === "string" ? [{ topic: "station", scope: view.scope, station: view.station }] : []),
+        ];
       // (an image of a chat steps through all of its, as far as it is on the device: its `letters`, all its entries)
       case "imageNear":
         return [
@@ -3202,6 +3209,10 @@ export class Views implements Owner {
         return this.#profilesView(view.scope as string);
       case "profile":
         return this.#profileOf(view);
+      case "profileDetail":
+        return this.#profileDetailOf(view);
+      case "profilePlaces":
+        return this.#profilePlacesOf(view);
       case "profilesOverview": {
         // The Profile overview's pools (views/profiles-overview.ts) of the accounts as the list's rows keep them (each
         // window's percent left and its refill's moment: no overview decorated whole) and their stations' hours, made
@@ -5997,6 +6008,72 @@ export class Views implements Owner {
     const found = arr(get(all.ok, "items")).find((e) =>
       key !== null ? get(e, "key") === key : arr(get(e, "members")).some((m) => get(m, "station") === station && get(m, "profileId") === id));
     return { ok: found ?? null };
+  }
+
+  /// One account's page, bounded (`profileDetail`, shapes ProfileDetail): its station's head (of its page), the profile
+  /// (as asked, else the one standing for its account), the connects using it and its account counted with a page of
+  /// its members (8, after `membersAfter`: a place this core says by its index). This core keeps no index of the
+  /// workspace's accounts apart (`pion/client-core`'s `cc_pc_accounts.pion` does): it is made of the account whole
+  /// (`#profileOf`) and the station's page, and always `fresh`.
+  #profileDetailOf(view: Topic): Value | undefined {
+    const scope = view.scope as string;
+    const found = this.#profileOf(view);
+    if (found === undefined || "err" in found) return found;
+    const e = found.ok;
+    const byKey = typeof view.key === "string";
+    const address = byKey ? str(get(e, "station")) : str(view.station);
+    const pid = byKey ? str(get(get(e, "profile"), "id")) : str(view.id);
+    if (address === null || pid === null) return { ok: { v: 1, state: "absent" } };
+    const page = this.value({ topic: "station", scope, station: address });
+    if (page === undefined || "err" in page) return page;
+    const ov = get(page.ok, "overview");
+    const profile = arr(get(ov, "profiles")).find((p) => get(p, "id") === pid);
+    if (profile === undefined) return { ok: { v: 1, state: "absent" } };
+    const used = arr(get(profile, "usedBy")).slice(0, 8);
+    const connects = arr(get(ov, "connects"));
+    const head: Record<string, unknown> = {};
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
+      const v = get(ov, k);
+      if (v !== undefined) head[k] = v;
+    }
+    head.connects = used.flatMap((u) => connects.filter((c) => get(c, "id") === u));
+    const station: Record<string, unknown> = { station: address, id: get(page.ok, "id"), name: get(page.ok, "name"), online: get(page.ok, "online") === true };
+    if (get(page.ok, "unprotected") === true) station.unprotected = true;
+    if (isObject(get(page.ok, "safeModeBlock"))) station.safeModeBlock = get(page.ok, "safeModeBlock");
+    station.overview = head;
+    let account: unknown = null;
+    if (isObject(e)) {
+      const members = arr(get(e, "members"));
+      const from = typeof view.membersAfter === "string" && /^[0-9]{1,9}$/.test(view.membersAfter) ? Number(view.membersAfter) + 1 : 0;
+      const items = members.slice(from, from + 8);
+      const owners = members.filter((m) => get(m, "role") !== "user").length;
+      const lender = members.find((m) => get(m, "role") === "host");
+      account = {
+        key: get(e, "key"),
+        group: get(e, "group"),
+        title: get(e, "title"),
+        members: members.length,
+        owners,
+        several: owners > 1,
+        items: items,
+        ...(from + 8 < members.length ? { cursor: String(from + 7) } : {}),
+        ...(lender !== undefined ? { lender: lender } : {}),
+      };
+    }
+    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: profile, account } };
+  }
+
+  /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its
+  /// account's `stations` (`rows` of them, 50 where none is asked, after `cursor`: an index), and how many there are.
+  #profilePlacesOf(view: Topic): Value | undefined {
+    const found = this.#profileOf(view);
+    if (found === undefined || "err" in found) return found;
+    if (!isObject(found.ok)) return { ok: { v: 1, state: "absent" } };
+    const all = arr(get(found.ok, "stations"));
+    const rows = typeof view.rows === "number" ? Math.min(Math.max(Math.floor(view.rows), 1), 200) : 50;
+    const from = typeof view.cursor === "string" && /^[0-9]{1,9}$/.test(view.cursor) ? Number(view.cursor) : 0;
+    const items = all.slice(from, from + rows);
+    return { ok: { v: 1, state: "fresh", items: items, total: all.length, ...(from + rows < all.length ? { cursor: String(from + rows) } : {}) } };
   }
 
   /// Which of a workspace's stations the viewer may change the mode of, as the cloud has it (cloud/src/directory/stations.ts

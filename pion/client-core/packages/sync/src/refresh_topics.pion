@@ -42,7 +42,7 @@ fn workspace_view_topics() -> Array[String] {
     "workspace", "stations", "station", "stationPart", "chats", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "chatWatch", "rigs", "devices",
     "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "otherPresets", "shareIn", "connects",
-    "connect", "connectCandidates", "profile", "joinable", "resources", "stationMove", "agentRates", "hub", "plugins", "plugin",
+    "connect", "connectCandidates", "profile", "profileDetail", "profilePlaces", "joinable", "resources", "stationMove", "agentRates", "hub", "plugins", "plugin",
   ]
 }
 
@@ -178,6 +178,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
       "profiles", "profilesOverview", "profilePace", "modelCache", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "stationRates", "settings",
       "projects", "project", "tags", "station", "stationPart", "overview", "agentCard", "live", "history", "session", "sessions",
       "chatSubchats", "imageNear", "shareIn", "connects", "driveBrowse", "connect", "connectCandidates", "profile",
+      "profileDetail", "profilePlaces",
     ]
   } else if key.starts_with("chat:") {
     let xs = ["chat"]

@@ -568,6 +568,7 @@ test "profilesPatch: OverviewRead replay updates profiles in place and fails ope
     edits: Map::new(),
     profile_edits: [],
     profile_patch_failed: false,
+    seq: 0,
   }
   let patch_doc = match base_codec::json_parse("{\"profilesPatch\":{\"set\":[{\"id\":\"p2\",\"v\":99}]}}") {
     Ok(v) => v
