@@ -18,7 +18,7 @@ import { parseCall, cancellable, callStation, counts, type Call } from "./core/c
 import { execute, handlers, hooks, rereadAfterWrite } from "./core/execute.ts";
 import { Router } from "./core/routing.ts";
 import { importFormer } from "./db/import.ts";
-import { Data, holds } from "./data.ts";
+import { Data, type OpenTiming, holds } from "./data.ts";
 import { chatDerive } from "./views/views.ts";
 import { Doing, FAILED_SHOWN_MS, heavy } from "./doing.ts";
 import { DriveKept } from "./drive-kept.ts";
@@ -308,6 +308,8 @@ function startTrace(inner: Inner, boot: Boot | undefined): { step: (name: string
   };
 }
 const START_TOLD_MS = 30_000;
+/// How many of the databases' opening steps `core.start` says (`stillfail.ensure.<step>`), the longest: few attributes a span.
+const ENSURE_STEPS_SAID = 5;
 
 /// Process-wide monotonic connection instance counter (seeded from persisted device storage on `Core.make`),
 /// ensuring Core restarts never regress `conn` to a value `<=` the client's previous `conn_id`.
@@ -442,12 +444,16 @@ export class Core {
       const firstSubs = defer ? [primarySub] : subs;
       const restSubs = defer ? subs.filter((s) => s !== primarySub) : [];
       inner.data.setOrder(subs, restSubs);
-      const dbTiming = { openMs: 0, ensureMs: 0, importMs: 0 };
+      const dbTiming: OpenTiming = { openMs: 0, ensureMs: 0, importMs: 0, steps: {} };
       yield* inner.data.openAccounts(firstSubs, dbTiming);
       start.set("stillfail.ms.db_device", Math.round(dbDeviceMs));
       start.set("stillfail.ms.db_open", Math.round(dbTiming.openMs));
       start.set("stillfail.ms.db_ensure", Math.round(dbTiming.ensureMs));
       start.set("stillfail.ms.db_import", Math.round(dbTiming.importMs));
+      // (the steps of the databases' opening that took longest, a few: what `db_ensure` went to)
+      const ensured = Object.entries(dbTiming.steps ?? {}).map(([step, ms]) => [step, Math.round(ms)] as const).filter(([, ms]) => ms > 0);
+      ensured.sort((a, b) => b[1] - a[1]);
+      for (const [step, ms] of ensured.slice(0, ENSURE_STEPS_SAID)) start.set(`stillfail.ensure.${step}`, ms);
       start.set("stillfail.db_deferred", restSubs.length);
       start.step("db");
       // Seed monotonic cross-restart connection id counter from device storage and wall clock (microseconds + jitter)

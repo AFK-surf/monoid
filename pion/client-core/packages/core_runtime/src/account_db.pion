@@ -337,12 +337,12 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       if marks_sql.length() > 0 && !marks_sql.contains("coalesce(led, 0) = 0") {
         let _ = acct.db.exec("DROP INDEX chat_marks")
       }
-      let _ = acct.db.exec(
-        "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
-        "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;\n" +
-        "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);\n" +
-        "DROP INDEX IF EXISTS chat_marked;"
-      )
+      // (made now where `chat` is empty, else after the first views: `store::ensure_chat_indexes_later`, as schema.ts
+      // `ensureChatColumns` leaves them to `later`)
+      let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
+        name == "chat_recent" || name == "chat_client" || name == "chat_marks"
+      })
+      let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
     }
     sql::SqlResult::Err(_) => ()
   }

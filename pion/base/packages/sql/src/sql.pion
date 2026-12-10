@@ -13,6 +13,9 @@ pub struct Sql {
   pub id : Int
   /// Optional tables whose definitions the caller verified on this connection.
   pub verified_tables : Map[String, Bool]
+  /// Indexes the caller left to make later (their tables held rows as it opened): a read naming one of them by
+  /// `INDEXED BY` runs without it meanwhile (`as_built`), walking its table, its answer the same.
+  pub indexes_later : Map[String, Bool]
   pub temporary : Bool
   mut on_failure : Option[(String) -> Unit]
   mut on_write : Option[(String) -> Unit]
@@ -52,7 +55,7 @@ pub fn Sql::open(sh : shell::Shell, name : String) -> SqlResult[Sql] {
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.open", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: name == ":memory:", on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -73,7 +76,7 @@ pub fn Sql::attach(
     shell::AskResult::Ok(ans) =>
     match handle_of("sql.attach", ans) {
       SqlResult::Err(e) => SqlResult::Err(e)
-      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
+      SqlResult::Ok(id) => SqlResult::Ok(Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), temporary: false, on_failure: None, on_write: None, trace_reads: None, full_error: None, full_changed: false, closed: false, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), row_caches: Map::new(), soon_open: false, soon_ready: None, soon_losses: 0L, cancel_soon: None })
     }
   }
 }
@@ -342,11 +345,46 @@ pub fn Sql::with_read_trace[T](self : Sql, trace : (String) -> Unit, read : () -
   result
 }
 
+/// `sql` as SQLite can run it while the indexes `indexes_later` names are not made: each `INDEXED BY` one of them left
+/// out (a name read whole, to its last letter, digit or `_`).
+pub fn Sql::as_built(self : Sql, sql : String) -> String {
+  if self.indexes_later.length() == 0 || !sql.contains("INDEXED BY ") {
+    return sql
+  }
+  let key = "INDEXED BY "
+  let out = StringBuilder::new()
+  let mut rest = sql
+  while true {
+    let at = rest.index_of(key)
+    if at < 0 {
+      break
+    }
+    let mut end = at + key.length()
+    while end < rest.length() {
+      let c = rest.code_unit_at(end)
+      if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 {
+        end += 1
+      } else {
+        break
+      }
+    }
+    let name = rest.slice(at + key.length(), end)
+    if self.indexes_later.contains(name) {
+      out.write_string(rest.slice(0, at))
+    } else {
+      out.write_string(rest.slice(0, end))
+    }
+    rest = rest.slice(end, rest.length())
+  }
+  out.write_string(rest)
+  out.to_string()
+}
+
 pub fn Sql::all(self : Sql, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let args = base_codec::json_obj([
     ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(sql)),
+    ("sql", base_codec::json_str(self.as_built(sql))),
     ("params", base_codec::json_arr(params)),
   ])
   match self.shell.ask("sql.all", args) {

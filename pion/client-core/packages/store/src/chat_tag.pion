@@ -203,6 +203,148 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1;"
 }
 
+/// `chat_agent` and `chat_tag` made where missing, and what `sql_chat_tag_ddl` drops (schema.ts `ensureChatColumns`'
+/// `CHAT_TABLES`): what an open makes at once where `chat` holds rows, its indexes made apart (`chat_indexes`).
+pub fn sql_chat_tag_tables() -> String {
+  "DROP INDEX IF EXISTS chat_running;\n" +
+  "DROP INDEX IF EXISTS chat_desk;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
+  "  tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,\n" +
+  "  station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,\n" +
+  "  mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,\n" +
+  "  thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,\n" +
+  "  archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,\n" +
+  "  PRIMARY KEY (tag, archived, station, id)\n" +
+  ") WITHOUT ROWID;\n"
+}
+
+/// Every index of `chat`, `chat_agent` and `chat_tag` either core makes, by name, of its table, in the order
+/// schema.ts `chatIndexes` makes them (the order those left to later are made in): the same statements
+/// `sql_chat_tag_ddl` and the runtime's own (`chat_recent`, `chat_client`, `chat_marks`: `account_db.pion`) run.
+pub fn chat_indexes() -> Array[(String, String, String)] {
+  [
+    ("chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
+    ("chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"),
+    ("chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"),
+    ("chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0"),
+    ("chat_unread", "chat", "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"),
+    ("chat_watched", "chat", "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1"),
+    ("chat_hidden", "chat", "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1"),
+    ("chat_unmade", "chat", "CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE " + sql_chat_unmade() + ""),
+    ("chat_archived_at", "chat", "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"),
+    ("chat_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1"),
+    ("chat_station_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1"),
+    ("chat_station_archive_project", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1"),
+    ("chat_listed", "chat", "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"),
+    ("chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"),
+    ("chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"),
+    ("chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)"),
+    ("chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)"),
+    ("chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"),
+    ("chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"),
+    ("chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"),
+    ("chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"),
+    ("chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"),
+    ("chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"),
+    ("chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"),
+    ("chat_tag_archive", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1"),
+  ]
+}
+
+/// What `ensure_chat_tag` makes of `chat_indexes` (the runtime makes the rest: `account_db.pion`).
+pub fn chat_index_of_tag(name : String) -> Bool {
+  name != "chat_recent" && name != "chat_client" && name != "chat_marks"
+}
+
+/// The `meta` key marking `chat_agent` and `chat_tag` to be made again whole (schema.ts `CHAT_REMAKE`): written in the
+/// transaction that made a trigger or `chat_tag` again where `chat` held rows, deleted in the one that made them.
+pub let CHAT_REMAKE : String = "chat_tag_rebuild"
+
+/// Whether `table` holds no row.
+fn chat_table_empty(db : sql::Sql, table : String) -> sql::SqlResult[Bool] {
+  match db.all("SELECT 1 FROM " + table + " LIMIT 1") {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() == 0)
+  }
+}
+
+/// The indexes of `names` (by `include`) missing: made now where their table is empty (and `chat_unmade` always: the
+/// open's own check of rows to derive reads it), else left to later (`indexes_later`), made after the first views
+/// (`ensure_chat_later_step`) as schema.ts `ensureChatColumns` leaves them.
+pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool) -> sql::SqlResult[Unit] {
+  let made : Map[String, Bool] = Map::new()
+  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for row in rows { made.set(sql::col_text(row, 0), true) }
+    }
+  }
+  let empty : Map[String, Bool] = Map::new()
+  for idx in chat_indexes() {
+    let (name, table, stmt) = idx
+    if !include(name) || made.contains(name) {
+      continue
+    }
+    let is_empty = match empty.get(table) {
+      Some(e) => e
+      None => match chat_table_empty(db, table) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(e) => {
+          empty.set(table, e)
+          e
+        }
+      }
+    }
+    if name == "chat_unmade" || is_empty {
+      match db.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    } else {
+      db.indexes_later.set(name, true)
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// One of what an open left to later made (schema.ts `ensureChatLater`), the first in `chat_indexes`' order, then
+/// `chat_agent` and `chat_tag` made again whole where `meta` marks them, in one transaction with the mark deleted.
+/// `None` where nothing is left; `Some(true)` where they were made again (what reads them is told again).
+pub fn ensure_chat_later_step(db : sql::Sql) -> Option[Bool] {
+  for idx in chat_indexes() {
+    let (name, _, stmt) = idx
+    if !db.indexes_later.contains(name) {
+      continue
+    }
+    match db.exec(stmt) {
+      // (no room to make it: its reads stay without it)
+      sql::SqlResult::Err(_) => ()
+      sql::SqlResult::Ok(_) => db.indexes_later.remove(name)
+    }
+    return Some(false)
+  }
+  let marked = match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(_) => false
+  }
+  if !marked {
+    return None
+  }
+  let burst = sql::Burst::new(db)
+  let remade = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for stmt in ["DELETE FROM chat_agent", sql_chat_agent_refill(), "DELETE FROM chat_tag", sql_chat_tag_refill()] {
+      match b.exec(stmt) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
+    }
+    match b.run("DELETE FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+  match remade {
+    // (no room: the mark stays for the next open)
+    sql::SqlResult::Err(_) => None
+    sql::SqlResult::Ok(_) => Some(true)
+  }
+}
+
 /// The rows not derived by the TypeScript core (schema.ts `ensureChatColumns` `unmade`).
 pub fn sql_chat_unmade() -> String {
   "made IS NULL OR made NOT IN (5, -5)"
@@ -356,8 +498,11 @@ pub struct ChatTagMade {
 /// Make the `chat` columns of `chat_added_columns`, `chat_project`, `chat_agent`, `chat_tag` and their triggers where any
 /// is missing or not as `client/core-ts` makes it, in one transaction: rows are derived once, when a column made of the
 /// JSON was added, `chat_agent` filled whole when it or a trigger was made (again), and `chat_tag` when it or a trigger
-/// was. Writes nothing where all of it is there.
-pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
+/// was. Writes nothing where all of it is there. With `later` (an account's open), what costs as `chat` holds rows waits
+/// as schema.ts `ensureChatColumns` leaves it to `later`: each index missing of a table not empty (`indexes_later`), and
+/// `chat_agent` and `chat_tag` made again (`CHAT_REMAKE` marked in `meta` in this transaction): both made after the
+/// first views (`ensure_chat_later_step`).
+pub fn ensure_chat_tag(db : sql::Sql, later~ : Bool = false) -> sql::SqlResult[ChatTagMade] {
   let has = match db.all("PRAGMA table_info(chat)") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => column_names(rows)
@@ -463,9 +608,25 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     if thread_old {
       match b.exec("DROP INDEX chat_thread") { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
-    match b.exec(sql_chat_tag_ddl()) {
+    // (`chat` holding rows at an open: its indexes and `chat_tag`'s made later, as schema.ts leaves them)
+    let waits = later && (match chat_table_empty(db, "chat") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(empty) => !empty
+    })
+    if waits {
+      match b.exec(sql_chat_tag_tables()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match ensure_chat_indexes_later(db, chat_index_of_tag) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    } else {
+      match b.exec(sql_chat_tag_ddl()) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
     for i in 0..<remake.length() {
       match had.get(remake[i].0) {
@@ -493,6 +654,16 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     } else {
       0
     }
+    let refill = dropped || tag_cols.length() == 0 || remake.length() > 0 || derive
+    // (made again after the first views, marked in this transaction so that an app stopped first makes them at its
+    // next open: schema.ts `CHAT_REMAKE`)
+    if waits && refill {
+      match b.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", params=[base_codec::json_str(CHAT_REMAKE)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      return sql::SqlResult::Ok(ChatTagMade::{ added: missing.length(), derived: derived, triggers: remake.length(), refilled: false })
+    }
     // (`chat_agent` made again whole where a trigger was made again, as schema.ts does)
     if remake.length() > 0 {
       match b.exec("DELETE FROM chat_agent") {
@@ -504,7 +675,6 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
         sql::SqlResult::Ok(_) => ()
       }
     }
-    let refill = dropped || tag_cols.length() == 0 || remake.length() > 0 || derive
     if refill {
       match b.exec("DELETE FROM chat_tag") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
