@@ -123,10 +123,14 @@ pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -
 }
 
 /// Re-push any incoming tasks whose last state wasn't pushed yet (`remote_source.mbt:56-67`).
+/// Batches job state + notices lookups off-actor via `store.jobsEnds(..., withNotices=true)` in 500-item
+/// chunks instead of firing 2N synchronous `getJob` + `jobNotices` RPCs across thousands of historical dirs.
 pub fn RemoteCtx::push_missed_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   let incoming = self.rjoin([self.state.root, "incoming"])
   self.readdir_names_k(incoming, fn(rex : effect::Exit[Array[String]]) -> Unit {
     bind_k(rex, k, fn(names) {
+      let candidates : Array[(String, base_codec::Json)] = []
+      let job_ids : Array[String] = []
       for_each_k(
         names,
         fn(_i : Int, name : String, nk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -140,27 +144,86 @@ pub fn RemoteCtx::push_missed_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Un
               effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
               effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
               effect::Exit::Succeeded(meta) => {
-                if sessions_core::text_of(meta, "push") == "" {
-                  nk(effect::Exit::Succeeded(()))
-                  return
+                if sessions_core::text_of(meta, "push") != "" {
+                  candidates.push((name, sessions_core::field_of(meta, "pushed")))
+                  job_ids.push("remote_" + name)
                 }
-                self.said_k(name, fn(sex : effect::Exit[base_codec::Json]) -> Unit {
-                  match sex {
-                    effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                    effect::Exit::Failed(e) => nk(effect::Exit::Failed(e))
-                    effect::Exit::Succeeded(said) => {
-                      if !json_equal(sessions_core::field_of(meta, "pushed"), said) {
-                        self.push_out(name)
-                      }
-                      nk(effect::Exit::Succeeded(()))
-                    }
-                  }
-                })
+                nk(effect::Exit::Succeeded(()))
               }
             }
           })
         },
-        k,
+        fn(fex : effect::Exit[Unit]) -> Unit {
+          bind_k(fex, k, fn(_) {
+            if self.state.stopped || candidates.length() == 0 {
+              k(effect::Exit::Succeeded(()))
+              return
+            }
+            self.jobs_ends_map_k(
+              job_ids,
+              false,
+              fn(eex : effect::Exit[Map[String, base_codec::Json]]) -> Unit {
+                bind_k(eex, k, fn(ends) {
+                  if self.state.stopped {
+                    k(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  let fallback : Array[(String, base_codec::Json)] = []
+                  for i in 0..<candidates.length() {
+                    if self.state.stopped {
+                      break
+                    }
+                    let (name, pushed) = candidates[i]
+                    match ends.get("remote_" + name) {
+                      None => ()
+                      Some(end) => match sessions_core::jget(end, "notices") {
+                        Some(base_codec::Json::Arr(items)) => {
+                          let h = self.rhash(base_codec::json_arr([
+                            sessions_core::field_of(end, "state"),
+                            sessions_core::field_of(end, "endedAt"),
+                            base_codec::json_arr(items),
+                          ]))
+                          if !json_equal(pushed, sessions_core::jstr(h)) {
+                            self.push_out(name)
+                          }
+                        }
+                        _ => fallback.push((name, pushed))
+                      }
+                    }
+                  }
+                  if fallback.length() == 0 {
+                    k(effect::Exit::Succeeded(()))
+                    return
+                  }
+                  for_each_k(
+                    fallback,
+                    fn(_i : Int, pair : (String, base_codec::Json), nk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                      if self.state.stopped {
+                        nk(effect::Exit::Succeeded(()))
+                        return
+                      }
+                      let (name, pushed) = pair
+                      self.said_k(name, fn(sex : effect::Exit[base_codec::Json]) -> Unit {
+                        match sex {
+                          effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
+                          effect::Exit::Failed(e) => nk(effect::Exit::Failed(e))
+                          effect::Exit::Succeeded(said) => {
+                            if !json_equal(pushed, said) {
+                              self.push_out(name)
+                            }
+                            nk(effect::Exit::Succeeded(()))
+                          }
+                        }
+                      })
+                    },
+                    k,
+                  )
+                })
+              },
+              with_notices=true,
+            )
+          })
+        },
       )
     })
   })

@@ -52,6 +52,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REVISION: ${{ inputs.revision }}
         run: python3 .github/stable-plan.py
+      # (a version on an app's feed already is never built again: its names are written once, scripts/release-put.sh;
+      # a release that failed in part is finished by "Re-run failed jobs" in the run that published the rest, FB-138)
+      - name: Refuse a version already published
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: node scripts/stable-published.ts "$VERSION"
       - id: tui
         name: Check whether the selected revision ships TUI releases
         env:

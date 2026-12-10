@@ -529,6 +529,9 @@ test("load.cold_start_multi_account opens only the active database and serves it
     const storageKey = (key) => path.join(dir, "key-" + Buffer.from(JSON.stringify({ key })).toString("hex"));
     fs.writeFileSync(storageKey("device/prefs"), JSON.stringify({ device: { workspace: "ws2" } }));
     await coldRuntime(dir, accounts, files, request);
+    // (the chats were put after the database was made: the first run left their indexes to after its first views, as
+    // `schema.ts` `ensureChatColumns` does; made now, as that run's background would, so the run counted is a steady one)
+    await pion.call(active, "l5real.runDeferredUpgrades", {});
     // The TS budget ends after data.chat(c0) and data.chat(c49). Count both native
     // keyed lookups on the file the runtime actually mounted. The wire page below
     // also exercises authorization, dispatch, and the full fifty-row window.

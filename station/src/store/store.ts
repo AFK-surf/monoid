@@ -6130,10 +6130,10 @@ export class Store {
 
   /// Lightweight batch lookup of job state and end time by id (the readers' `internalJobsEnds` reads the same off the
   /// station's thread for upkeep collect and remote expire: read/pool.ts `jobsEnds`).
-  jobsEnds(ids: readonly string[]): Record<string, JobEnd> {
+  jobsEnds(ids: readonly string[], withNotices = false): Record<string, JobEnd> {
     if (ids.length === 0) return {};
     if (!this.#jobEndsReady) this.#jobEndsReady = jobEndsReady(this.db);
-    return readJobsEnds(this.db, ids, this.#jobEndsReady);
+    return readJobsEnds(this.db, ids, this.#jobEndsReady, withNotices);
   }
 
   jobByToken(token: string): JobRow | null {

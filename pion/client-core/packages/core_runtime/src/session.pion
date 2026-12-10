@@ -127,6 +127,8 @@ struct RuntimeSession {
   device_seed : DeviceSeed
   // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
   mut wakes : Int
+  /// The topics a frame said again, waiting their turn after the app's messages (`drain.pion` `FrameRefreshes`).
+  refreshes : FrameRefreshes
   // what this run read of each account's sign-ins, by its sub (login_sessions.pion)
   login_sessions : Map[String, LoginSessionsRead]
   // `(sub + ":" + ws_id)` whose disk `cred:<ws>` deletion/overwrite failed; survives `account.switch` A -> B -> A.
@@ -622,6 +624,7 @@ fn new_runtime_session(
     identity: None,
     device_seed: DeviceSeed::new(),
     wakes: 0,
+    refreshes: FrameRefreshes::new(),
     login_sessions: Map::new(),
     cred_disk_delete_failed: match cred_disk_delete_failed { Some(m) => m; None => Map::new() },
   }

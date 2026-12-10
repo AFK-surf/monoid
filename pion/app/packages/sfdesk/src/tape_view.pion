@@ -427,7 +427,7 @@ fn tape_moves_from(at : Double, change : () -> Unit, velocity_px? : Double) -> U
     let dx = to.x - x
     let v_norm = if dx.abs() > 1.0 { sf::dmax(-6.0, sf::dmin(6.0, v_phys / dx)) } else { 0.0 }
     tape_goes.way.put(0.0, loc="src/sfdesk/tape_view.pion@stillfail")
-    tape_goes.way.go(1.0, motion::moved(over=far), velocity=v_norm, at=at, loc="src/sfdesk/tape_view.pion@stillfail")
+    tape_goes.way.go(1.0, sf::comma_move_unit(over=far), velocity=v_norm, at=at, loc="src/sfdesk/tape_view.pion@stillfail")
     tape_said()
     tape_rest_at(tape_goes.way.ends_at())
   })

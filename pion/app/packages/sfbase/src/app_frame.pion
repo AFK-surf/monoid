@@ -238,6 +238,8 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by mbui
   // (Comma's look has no glass: its surfaces solid whatever is chosen)
   ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
+  // (but for its scroll edges: the soft blur under a bar's bare title kept, as the system keeps it under a flat bar)
+  ui::set_glass_edge_blurs(settings::feature_from(prefs, "commaLook"))
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)

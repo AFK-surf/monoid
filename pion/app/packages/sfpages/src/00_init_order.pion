@@ -442,19 +442,44 @@ let attach_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, leading
 // origin: attach.mbt:118:1:28:28
 let attach_icon : Double = 22.0
 
+///|
+/// ＋'s sheet's head (照片和视频 ›): across it, 12 over the strip.
+fn attach_sheet_head() -> ui::Style {
+  css_kept(1622, "row w=Full pb=S3 gap=S1 align=ACenter")
+}
+
+///|
+/// How far under the sheet's grabber's room ＋'s sheet's head stands.
+let attach_sheet_head_over : Double = 8.0
+
+///|
+let attach_sheet_head_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, weight=.Semibold, wrap=false)
+
+///|
+/// ＋'s sheet's rows under the strip, the sheet's foot room under them.
+fn attach_sheet_rows() -> ui::Style {
+  css_kept(1623, "w=Full pt=S3 pb=S4")
+}
+
+///|
+/// A row of ＋'s sheet: a finger's height, its icon then its name 16 after it.
+fn attach_sheet_row_look() -> ui::Style {
+  css_kept(1624, "row w=Full h=S14 gap=S4 align=ACenter")
+}
+
+///|
+let attach_sheet_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)
+
+///|
+let attach_sheet_icon : Double = 24.0
+
 // origin: attach.mbt:123:5:29:29
 pub let attach_w : Double = 360.0
-
-// origin: attach.mbt:215:1:34:34
-let attach_shift_most : Double = sf::panel_card_in
 
 // origin: attach.mbt:238:1:36:36
 fn attach_files_col() -> ui::Style {
   css_kept(43, "w=Full align=AStart")
 }
-
-// origin: attach.mbt:242:1:34:34
-let attach_files_over : Double = 6.0
 
 // origin: attach.mbt:248:1:35:35
 fn attach_ask_band() -> ui::Style {
@@ -479,10 +504,6 @@ fn attach_foot_slot() -> ui::Style {
   style_kept(47, fn() { ui::style(w=sf::grow, h=.Fixed(attach_capsule_h)) })
 }
 
-// origin: attach.mbt:271:1:33:33
-// origin-probes: mbt_div_probe=271:50
-let attach_capsule_r : Double = attach_capsule_h / 2.0
-
 // origin: attach.mbt:275:1:33:33
 let attach_pill_icon : Double = 20.0
 
@@ -503,15 +524,6 @@ let attach_chevron : Double = 16.0
 // origin: attach.mbt:335:1:35:35
 let attach_chevron_end : Double = 9.0
 
-// origin: attach.mbt:408:1:30:30
-let attach_card_w : Double = 236.0
-
-// origin: attach.mbt:412:1:39:39
-let attach_card_name_least : Double = 44.0
-
-// origin: attach.mbt:416:1:30:30
-let attach_card_r : Double = 22.0
-
 // origin: attach.mbt:421:1:31:31
 fn attach_card() -> ui::Style {
   css_kept(49, "max_w=Full clip=true")
@@ -526,9 +538,6 @@ fn attach_card_row_look() -> ui::Style {
 fn attach_card_rule() -> ui::Style {
   style_kept(51, fn() { sf::rule_line.then(ui::css("mx=S3")) })
 }
-
-// origin: attach.mbt:442:1:37:37
-let attach_menu_words_in : Double = 8.0
 
 // origin: attach.mbt:447:1:38:38
 fn attach_beside_room() -> ui::Style {
@@ -545,9 +554,6 @@ fn attach_close_key() -> ui::Style {
   css_kept(54, "w=S11 h=S11 align=ACenter justify=JCenter")
 }
 
-// origin: attach.mbt:494:1:32:32
-let attach_key_turn : Double = -0.7853981633974483
-
 // origin: attach.mbt:563:1:35:35
 fn attach_two_room() -> ui::Style {
   css_kept(55, "row w=Full h=S11 align=ACenter")
@@ -563,49 +569,12 @@ fn attach_pair_half() -> ui::Style {
   css_kept(57, "row h=Full pl=S3 pr=S3 align=ACenter justify=JCenter")
 }
 
-// origin: attach.mbt:616:1:35:35
+// origin: attach.mbt:613:1:36:36
 let attach_pair_rule_h : Double = 18.0
 
-// origin: attach.mbt:613:1:36:36
 fn attach_pair_rule() -> ui::Style {
   style_kept(58, fn() { sf::rule_down.then(ui::style(h=.Fixed(attach_pair_rule_h))) })
 }
-
-// origin: attach.mbt:631:1:33:33
-let attach_wave_foot : Double = 0.0
-
-// origin: attach.mbt:635:1:34:34
-let attach_wave_strip : Double = 30.0
-
-// origin: attach.mbt:639:1:34:34
-let attach_wave_files : Double = 50.0
-
-// origin: attach.mbt:644:1:38:38
-let attach_wave_close : AttachWave = AttachWave::{ dx: 0.0, dy: 0.0, from: 0.92, about: .At(0.5, 0.5) }
-
-// origin: attach.mbt:649:1:39:39
-let attach_wave_photos : AttachWave = AttachWave::{ dx: -14.0, dy: 0.0, from: 0.9, about: .At(0.0, 0.5) }
-
-// origin: attach.mbt:654:1:41:41
-let attach_wave_strip_up : AttachWave = AttachWave::{ dx: 0.0, dy: 24.0, from: 0.94, about: .At(0.0, 1.0) }
-
-// origin: attach.mbt:659:1:41:41
-let attach_wave_files_up : AttachWave = AttachWave::{ dx: 0.0, dy: 18.0, from: 0.93, about: .At(0.0, 1.0) }
-
-// origin: attach.mbt:670:1:40:40
-let attach_close_spec : motion::Spec = motion::tween(sf::floating_sheet_leave_ms, ease=.Leave)
-
-// origin: attach.mbt:675:1:39:39
-let attach_swap_spec : motion::Spec = motion::tween(180.0, ease=.Out)
-
-// origin: attach.mbt:678:1:33:33
-let attach_swap_from : Double = 0.97
-
-// origin: attach.mbt:689:1:35:35
-let attach_fade_faster : Double = 1.8
-
-// origin: attach.mbt:694:1:51:51
-let attach_wave_lent : view::Lent[() -> Double] = view::Lent::new()
 
 // origin: attach.mbt:745:1:35:35
 fn attach_wave_box() -> ui::Style {

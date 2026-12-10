@@ -77,7 +77,9 @@ class Mesh {
       this.asks++;
       let m = this.asked.get(to);
       if (m === undefined) this.asked.set(to, (m = new Map()));
-      const what = request?.method === "replica.put" ? `put:${request.kind}` : String(request?.method);
+      // (a head, whole or as a patch of the one held, counts as a head put)
+      const kind = typeof request?.kind === "string" && request.kind.startsWith("head") ? "head" : request?.kind;
+      const what = request?.method === "replica.put" ? `put:${kind}` : String(request?.method);
       m.set(what, (m.get(what) ?? 0) + 1);
       this.log.push({ to, what });
       if (this.gone.has(to)) throw new NoLink("peer unavailable or does not support station RPC: timed out");
@@ -2085,7 +2087,7 @@ test("large-head peer keeper syncs coalesce continuous write bursts to PEER_LEVE
   const origAskA = a.bus.ask.bind(a.bus);
   a.bus.ask = async (to: string, req: any) => {
     const res = await origAskA(to, req);
-    if (to === B && req?.method === "replica.put" && req?.kind === "head") {
+    if (to === B && req?.method === "replica.put" && typeof req?.kind === "string" && req.kind.startsWith("head")) {
       putHeadCount++;
       for (let i = putHeadWaiters.length - 1; i >= 0; i--) {
         if (putHeadCount >= putHeadWaiters[i]!.target) {

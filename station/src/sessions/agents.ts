@@ -481,7 +481,7 @@ export const AgentsLive = (control: Control) =>
         data,
         store,
         jobs,
-        jobsEnds: (ids, interactive) => readers.jobsEnds(ids, undefined, { background: interactive !== true }),
+        jobsEnds: (ids, interactive, withNotices) => readers.jobsEnds(ids, undefined, { background: interactive !== true, withNotices }),
         notify: (session, text) => hub.notify(session, text),
         places: hub.places,
         bus: meshBus,
@@ -766,11 +766,15 @@ export const AgentsLive = (control: Control) =>
       // stations in the workspace over the mesh when `shared: true`).
       const managedMcp = new ManagedMcp({
         config,
+        dataDir: data,
         clock: hub.clock,
         onStatusChanged: () => events.overviewSoon("processStatus"),
+        workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         peers: (ws) => {
+          const membership = cloud.membership(ws);
+          if (!membership) return null;
           const selfId = cloud.state?.station ?? null;
-          return (cloud.membership(ws)?.peers ?? [])
+          return membership.peers
             .filter((p) => p.id !== selfId)
             .map((p) => ({ id: p.id, name: p.name ?? p.id }));
         },
@@ -1078,7 +1082,10 @@ export const AgentsLive = (control: Control) =>
           rowsSaid = now;
           events.rowsChanged(null);
         }),
-        cloud.listen(() => events.overviewSoon("cloud")),
+        cloud.listen(() => {
+          managedMcp.peersChanged();
+          events.overviewSoon("cloud");
+        }),
       ];
 
       // In a workspace, or out of it, as cloud.json says, from now on; and in which of them.
@@ -1221,7 +1228,7 @@ export const AgentsLive = (control: Control) =>
         control.taking();
         await accounts.restoreKiroSignIns();
         mkdirSync(run, { recursive: true });
-        writeFileSync(join(run, "hub.json"), JSON.stringify({ pid: process.pid }) + "\n");
+        writeFileSync(join(run, "hub.json"), prior.mark); // sync: once, as the station takes over (its mark before the sessions are taken up)
         if (!inWorkspace) hub.hold("unbound");
         // (a model server of before is taken up first: the sessions taken up on it are given its address)
         await modelServers.takeUp();

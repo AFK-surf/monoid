@@ -86,9 +86,10 @@ void mb_core_register_driver(const mb_core_driver_t *driver);
 //   may have scheduled new timers;
 // - when registered while the core runs;
 // - when the delay it last returned has elapsed.
-// A due timer or a pending `mb_core_wake()` (or registration, or the first call) alternates 1:1 with
-// queued messages: at most one message runs before it, and at most one `on_wake` runs before the next
-// message, so neither a message flood nor a wake storm (or `on_wake` returning 0) starves the other.
+// The app's queued messages go first: a due timer or a pending `mb_core_wake()` (or registration, or the
+// first call) waits behind them, but for at most `CORE_MSG_FIRST_CAP` messages in a row, and at most one
+// `on_wake` runs before the next queued message, so a burst of background work (`on_wake` returning 0)
+// never holds a page's message, and neither a message flood nor a wake storm starves the other.
 // The after-`on_send` call waits for the queue to drain, coalescing a burst into one call, but at most
 // `CORE_SEND_BURST_CAP` messages: then it takes its turn too, so timers `on_send` schedules during an
 // endless flood still get registered.
@@ -97,7 +98,7 @@ void mb_core_register_driver(const mb_core_driver_t *driver);
 // A delay returned by an `on_wake` that was replaced meanwhile is dropped.
 // Its return value is a RELATIVE delay in milliseconds from when it returns (no shared clock base):
 // - `< 0`: no timer; sleep until the next message, `mb_core_wake()` or `mb_core_stop()`;
-// - `0`: run `on_wake` again right away (alternating with queued messages, one message first);
+// - `0`: run `on_wake` again right away (after the queued messages, `CORE_MSG_FIRST_CAP` at most);
 // - `> 0`: run `on_wake` again after that many milliseconds (measured on a monotonic clock) unless
 //   something wakes it earlier; each `on_wake` return replaces the previous deadline.
 typedef int64_t (*mb_core_driver_wake_fn)(void *user_ctx);
@@ -199,6 +200,10 @@ static void ensure_cond_init(void) {
 
 // Messages handled before an after-`on_send` `on_wake` runs even though the queue is not empty.
 #define CORE_SEND_BURST_CAP 16
+
+// Queued messages handled in a row before a due timer or pending wake takes its turn: the page's messages
+// go first, and a timer still runs once this many have.
+#define CORE_MSG_FIRST_CAP 8
 
 // Delays beyond this (about 100 years) are clamped so deadline arithmetic never overflows.
 #define CORE_WAKE_DELAY_MOST_MS ((int64_t)3155760000000LL)
@@ -398,8 +403,6 @@ static void *core_worker_main(void *arg) {
     pthread_mutex_lock(&g_lock);
     // First `on_wake` right after `on_start` lets the driver arm its timers.
     g_wake_pending = 1;
-    // Whether the last callout was `on_wake`: a due or pending wake then yields to one queued message.
-    int last_ran_wake = 0;
     // Messages handled since the last `on_wake`.
     int sent_since_wake = 0;
     for (;;) {
@@ -414,9 +417,8 @@ static void *core_worker_main(void *arg) {
         }
         int wake_due = timer_due || g_wake_pending ||
                        (g_sent_wake_pending && sent_since_wake >= CORE_SEND_BURST_CAP);
-        // A due timer or pending wake and queued messages take turns, so neither starves the other.
-        if (g_head != NULL && (!wake_due || last_ran_wake)) {
-            last_ran_wake = 0;
+        // Queued messages first; a due timer or pending wake after `CORE_MSG_FIRST_CAP` of them in a row.
+        if (g_head != NULL && (!wake_due || sent_since_wake < CORE_MSG_FIRST_CAP)) {
             sent_since_wake += 1;
             core_msg_node_t *node = g_head;
             g_head = node->next;
@@ -448,7 +450,6 @@ static void *core_worker_main(void *arg) {
             continue;
         }
         if (wake_due || g_sent_wake_pending) {
-            last_ran_wake = 1;
             sent_since_wake = 0;
             // Clear before calling out so a `mb_core_wake()` made while `on_wake` runs is kept.
             g_wake_pending = 0;
