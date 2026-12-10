@@ -421,6 +421,9 @@ class SharedHubLink {
   #suspect = false;
   readonly #streamOpenedAt = new Map<number, number>();
   #wakeProbe = false;
+  /// The next retry dials at once (`hub_wire.pion` `probe_lost`, `note_wake`): the socket was judged dead by an unanswered
+  /// probe, or a wake back from the background found it down. Cleared as a dial starts.
+  #redialNow = false;
   #keepaliveWake = Deferred.makeUnsafe<void>();
   readonly #stationsReq = new Map<string, string>();
   readonly #connectorCalls = new Map<string, { method: HubConnectorMethod; reply: Deferred.Deferred<J, CoreError> }>();
@@ -521,18 +524,28 @@ class SharedHubLink {
 
   #startRetry(): void {
     if (this.#retired || this.connected() || this.#retry !== null) return;
+    let now = this.#redialNow;
+    this.#redialNow = false;
     // (a fiber forked on a runner already shut down ends before `fork` returns: its `ensuring` sees no `retry` yet)
     let ended = false;
     const retry: Fiber.Fiber<void, never> = this.#runner.fork(Effect.gen({ self: this }, function* () {
       let delay = 1000;
+      // A first attempt made at once leaves the backoff at its start: the next waits 1s.
+      const next = () => {
+        if (now) now = false;
+        else delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+      };
       while (!this.#retired && !this.connected()) {
-        yield* laterSleep(delay); // timer: reconnect a failed Hub WebSocket with backoff
+        // (at once still yields first: `fork` runs the fiber until it waits, and a dial refused before `#retry` is set
+        // would start a second retry from `#closed`)
+        if (now) yield* Effect.yieldNow;
+        else yield* laterSleep(delay); // timer: reconnect a failed Hub WebSocket with backoff
         if (this.#retired || this.connected()) break;
         if (this.#beforeRetry !== undefined) {
           const prep = yield* Effect.result(this.#beforeRetry());
           if (this.#retired || this.connected()) break;
           if (prep._tag === "Failure") {
-            delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+            next();
             continue;
           }
           if (prep.success !== null) {
@@ -554,7 +567,7 @@ class SharedHubLink {
         yield* Effect.ignore(this.probe().pipe(
           Effect.timeoutOption(HUB_REQ_TIMEOUT_MS), // timer: bound each failed WebSocket reconnect
         ));
-        delay = Math.min(delay * 2, HUB_REQ_TIMEOUT_MS);
+        next();
       }
     }).pipe(Effect.ensuring(Effect.sync(() => {
       ended = true;
@@ -804,6 +817,7 @@ class SharedHubLink {
       if (duplex === undefined) return Effect.fail(new CoreError("unsupported", "host has no bidirectional websocket"));
       const ready = Deferred.makeUnsafe<void, CoreError>();
       const generation = ++self.#generation;
+      self.#redialNow = false;
       self.#ready = ready;
       self.counts.dials++;
       self.#fiber = self.#runner.fork(Effect.scoped(Effect.gen(function* () {
@@ -916,7 +930,11 @@ class SharedHubLink {
         // An early probe is still inside its pong grace window: keep its id and wake when its grace expires.
         return Effect.succeed(Math.max(1, HUB_PROBE_GRACE_MS - age));
       }
-      if (this.#suspect) return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
+      if (this.#suspect) {
+        // Judged dead by a probe: the Hub is dialled again at once, not after a backoff.
+        this.#redialNow = true;
+        return Effect.fail(new CoreError("hub_down", "hub ping timeout"));
+      }
       this.#suspect = true;
     } else {
       this.#suspect = wakeProbe;
@@ -927,7 +945,9 @@ class SharedHubLink {
 
   /// Tells an active Hub socket about a device wake or network switch (`hub_wire.pion` `note_wake`).
   /// Only explicit network changes or user-requested retries (`suspect`) tear down the socket immediately;
-  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone.
+  /// returning after being away (`checks`) sends an immediate liveness probe instead of closing on silence alone,
+  /// and where the socket is already gone and a retry waits its backoff (grown while away), dials at once with the
+  /// backoff started over. A handshake under way is left to its own deadline.
   noteWake(suspect: boolean, checks: boolean): void {
     if (this.#retired) return;
     if (suspect) {
@@ -944,6 +964,10 @@ class SharedHubLink {
     } else if (checks && this.#negotiated && this.#socket !== null) {
       this.#wakeProbe = true;
       Deferred.doneUnsafe(this.#keepaliveWake, Effect.void);
+    } else if (checks && !this.connected() && this.#retry !== null) {
+      this.#stopRetry();
+      this.#redialNow = true;
+      this.#startRetry();
     }
   }
 
