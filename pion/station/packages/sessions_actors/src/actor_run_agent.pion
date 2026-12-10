@@ -409,6 +409,7 @@ pub fn ActorsGen::rpc_open_k(
           }
           None => {
             a.open_retries = 0
+            self.cancel_open_retry(a)
             k(effect::Exit::Succeeded(sessions_core::field_of(answer, "value")))
           }
         }

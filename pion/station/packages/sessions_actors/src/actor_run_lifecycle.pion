@@ -933,7 +933,8 @@ pub fn ActorsGen::take_wait_k(
                 return
               }
               if !opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "completed") &&
-              !retrying(last) {
+              !retrying(last) &&
+              !net_retrying(last) {
                 self.store_k(a, "forgetWait", [sessions_core::jstr(a.key)], fn(
                   ex_fw : effect::Exit[base_codec::Json],
                 ) -> Unit {
@@ -946,7 +947,11 @@ pub fn ActorsGen::take_wait_k(
                 return
               }
               let seconds = num_or(sessions_core::num_of(sessions_core::jget(last, "waitSeconds")), 0.0)
+              if net_retrying(last) {
+                self.net_wait_taken(a)
+              }
               if !retrying(last) &&
+              !net_retrying(last) &&
               !is_opt_json_true(sessions_core::jget(last, "waitWatch")) &&
               !is_some(a.silent_waiting_since) {
                 a.silent_waiting_since = Some(
@@ -2192,6 +2197,10 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("progressRemindedMs", progress_reminded_ms),
     ("nudges", sessions_core::jint(a.nudges)),
     ("stallRetries", sessions_core::jint(a.stall_retries)),
+    ("netFailures", sessions_core::jint(a.net_failures)),
+    ("netWaiting", sessions_core::jbool(a.net_waiting)),
+    ("openRetries", sessions_core::jint(a.open_retries)),
+    ("openRetryMs", if a.open_retry_at > 0.0 { sessions_core::jnum(max0(a.open_retry_at - now)) } else { base_codec::json_null() }),
     ("stallReopens", sessions_core::jint(a.stall_reopens)),
     ("turnStallRetriesStart", sessions_core::jint(a.turn_stall_retries_start)),
     ("turnText", sessions_core::jstr(a.turn_text)),
@@ -2299,6 +2308,16 @@ pub fn ActorsGen::adopt(
   }
   a.stall_retries = num_or(sessions_core::num_of(sessions_core::jget(snap, "stallRetries")), 0.0).to_int()
   a.stall_reopens = num_or(sessions_core::num_of(sessions_core::jget(snap, "stallReopens")), 0.0).to_int()
+  // (its tries at a model not reached, or at a startup that timed out, go on where the process before left them)
+  a.net_failures = num_or(sessions_core::num_of(sessions_core::jget(snap, "netFailures")), 0.0).to_int()
+  a.open_retries = num_or(sessions_core::num_of(sessions_core::jget(snap, "openRetries")), 0.0).to_int()
+  if is_opt_json_true(sessions_core::jget(snap, "netWaiting")) {
+    self.net_wait_taken(a)
+  }
+  match sessions_core::num_of(sessions_core::jget(snap, "openRetryMs")) {
+    Some(ms) => self.arm_open_retry(a, ms)
+    None => ()
+  }
   a.turn_stall_retries_start = num_or(
     sessions_core::num_of(sessions_core::jget(snap, "turnStallRetriesStart")),
     a.stall_retries.to_double(),
@@ -2444,7 +2463,7 @@ pub fn ActorsGen::stop_waiting_k(
   a.net_waiting = false
   a.refill = None
   a.refill_failures = 0
-  self.cancel_actor_timer(a, "open_retry")
+  self.cancel_open_retry(a)
   a.paused_cap = false
   a.cap_wait_notified = false
   a.force_session_cap = false
@@ -3182,7 +3201,9 @@ pub fn ActorsGen::called_k(
                               effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(words) => {
-                                a.net_resume = wk == "GO_ON_AFTER_NETWORK"
+                                if wk == "GO_ON_AFTER_NETWORK" {
+                                  a.net_words = words
+                                }
                                 self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, tk)
                               }
                             }

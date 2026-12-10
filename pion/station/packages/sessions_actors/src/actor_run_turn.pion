@@ -2085,6 +2085,11 @@ pub fn ActorsGen::warm_waited_on_k(
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                               effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
                                                               effect::Exit::Succeeded(_) => {
+                                                                // (a start tried again by itself has not failed its opener yet)
+                                                                if open_retried(e) {
+                                                                  k(effect::Exit::Succeeded(true))
+                                                                  return
+                                                                }
                                                                 self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
                                                                   match ex_to {
                                                                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2402,7 +2407,7 @@ pub fn ActorsGen::start_turn_k(
             if kind != "model_retry" {
               a.model_unsupported_tried = []
             }
-            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 {
+            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 && a.net_failures == 0 {
               a.stall_retries = 0
               a.stall_reopens = 0
             }
@@ -2599,6 +2604,10 @@ pub fn ActorsGen::start_turn_k(
                         })
                       }
                     }
+                    // (a try at a model not reached that could not start still waits on it: woken as it is reached)
+                    if a.net_words != "" && text == a.net_words {
+                      a.net_waiting = true
+                    }
                     self.after_open_timeout(a, e)
                     self.start_turn_handle_error_k(a, turn, e, finish)
                   }
@@ -2608,8 +2617,7 @@ pub fn ActorsGen::start_turn_k(
           })
         }
         // (trying again a turn at capacity, or one whose model was not reached: about what that one was about)
-        let net_resume = a.net_resume
-        a.net_resume = false
+        let net_resume = a.net_words != "" && text == a.net_words
         if text == ov_words || net_resume {
           self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
             match ex_lt {
@@ -2711,6 +2719,11 @@ fn ActorsGen::start_turn_handle_error_k(
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                         effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
                                                         effect::Exit::Succeeded(_) => {
+                                                          // (a start tried again by itself has not failed its opener yet)
+                                                          if open_retried(e) {
+                                                            finish(effect::Exit::Failed(e))
+                                                            return
+                                                          }
                                                           self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
                                                             match ex_to {
                                                               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -3905,7 +3918,8 @@ pub fn ActorsGen::fire_wait_k(
                       return
                     }
                     if !is_json_null(last) && net_retrying(last) {
-                      // (another session of its runtime tries its model now: this one waits on that, not beside it)
+                      // (another session of its runtime tries its model now: this one waits on that, not beside it; or
+                      // this one is that try, taken before anything is asked)
                       if self.net_probe_busy(a) {
                         let again = retry_after(if a.net_failures > 0 { a.net_failures - 1 } else { 0 })
                         self.log(a, "info", "another session tries the model service again now; waiting on it", [
@@ -3919,14 +3933,20 @@ pub fn ActorsGen::fire_wait_k(
                         ("seconds", sessions_core::jnum(seconds)),
                         ("tries", sessions_core::jint(a.net_failures)),
                       ])
+                      self.net_probe_take(a)
                       self.words_k(a, "GO_ON_AFTER_NETWORK", [], fn(ex_w : effect::Exit[String]) -> Unit {
                         match ex_w {
-                          effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+                          effect::Exit::Interrupted => {
+                            self.net_probe_let_go(a)
+                            finish(effect::Exit::Interrupted)
+                          }
+                          effect::Exit::Failed(e) => {
+                            self.net_probe_let_go(a)
+                            finish(effect::Exit::Failed(e))
+                          }
                           effect::Exit::Succeeded(words) => {
                             a.net_waiting = false
-                            a.net_resume = true
-                            self.net_probe_take(a)
+                            a.net_words = words
                             self.start_turn_k(a, "resume", words, turn_for_nobody(), None, true, 0, false, finish)
                           }
                         }
@@ -4986,7 +5006,9 @@ fn ActorsGen::on_turn_ended_body_k(
   }
   let overloaded_init = init_kind == "failed" && reason == "overloaded" && !stop_requested
   let stalled_init = init_kind == "failed" && reason == "network" && is_opt_json_true(sessions_core::jget(outcome, "stalled")) && !stop_requested && turn_undeclared
-  if !stalled_init && !overloaded_init {
+  // (a model not reached, tried again by itself: as a model at capacity, it keeps a stall's count)
+  let net_init = init_kind == "failed" && reason == "network" && !stop_requested
+  if !stalled_init && !overloaded_init && !net_init {
     a.stall_retries = 0
     a.stall_reopens = 0
   }

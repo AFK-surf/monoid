@@ -79,6 +79,10 @@ function samples(): { code: NoticeCode; quoted?: string }[] {
   return out;
 }
 
+/// Notices no station sent before codes: notice.ts' text rules (frozen) never knew their words, so their class is their
+/// code's alone (client/i18n/notice-codes.json).
+const CODED_ONLY = new Set(["station.notice.networkRetrying"]);
+
 test("every coded notice reads as its text reads where the reader's language is the station's", () => {
   for (const lang of ["zh", "en"] as Lang[]) {
     for (const { code: c, quoted } of samples()) {
@@ -93,7 +97,9 @@ test("every coded notice reads as its text reads where the reader's language is 
         if (!coded!.failed) continue;
         // (coded: an update refused for another installation is the person's to fix; its text never said so)
         const differs = code.key === "station.notice.codexUpdateFailed" && (code.args?.why as NoticeCode).key === "station.notice.codexDifferentPath";
-        if (!differs) assert.equal(cls.external, isExternalFailure(coded!.words, coded!.profileAction), what);
+        // (a notice only ever sent coded, its words newer than notice.ts' frozen ones: its code alone says it)
+        if (CODED_ONLY.has(code.key)) assert.equal(cls.external, true, what);
+        else if (!differs) assert.equal(cls.external, isExternalFailure(coded!.words, coded!.profileAction), what);
       }
     }
   }

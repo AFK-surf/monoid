@@ -179,10 +179,13 @@ pub struct Actor {
   pub mut net_failures : Int
   /// It waits to try such a turn again: woken sooner once another turn on its runtime reached its model.
   pub mut net_waiting : Bool
-  /// The next turn it starts tries again one that could not reach its model: about what that one was about.
-  pub mut net_resume : Bool
+  /// GO_ON_AFTER_NETWORK's words, once asked: a turn of them tries again one that could not reach its model, about
+  /// what that one was about (as one of GO_ON_AFTER_OVERLOADED's), however it came to start.
+  pub mut net_words : String
   /// Startups in a row that timed out, each tried again by itself (`after_open_timeout`).
   pub mut open_retries : Int
+  /// When the startup that timed out is tried again (`open_retry` armed), for a handover's snapshot.
+  pub mut open_retry_at : Double
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -751,8 +754,9 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         stall_reopens: 0,
         net_failures: 0,
         net_waiting: false,
-        net_resume: false,
+        net_words: "",
         open_retries: 0,
+        open_retry_at: 0.0,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,

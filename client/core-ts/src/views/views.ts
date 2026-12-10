@@ -6590,13 +6590,13 @@ export class Views implements Owner {
       const detail = str(get(turn, "detail")) ?? "";
       const outcome = get(turn, "outcome");
       if (key === undefined || (outcome !== "failed" && outcome !== "completed" && outcome !== "aborted") || get(about, "thread") !== id) continue;
-      // Waiting to retry at capacity: 取消; else one that failed for the provider or the connection, or is queued at its
+      // Waiting to retry at capacity, or with its model not reached: 取消; else one that failed for the provider or the connection, or is queued at its
       // account concurrency cap (`other: session_cap`, where `retryFailed` jumps the queue), or one the station stopped
       // asking for a state (回复即可继续), or one cut off by a non-update station restart, and is still where the session
       // stands: 重试, as a reply would (station actor.ts `retryable`).
       const status = present.sessionStatus(session);
       const canContinue = get(this.#chatOverview(station), "continueFailed") === true;
-      const mark = outcome === "failed" && detail.startsWith("overloaded:") && present.waiting(session) !== null ? "retrySession"
+      const mark = outcome === "failed" && (detail.startsWith("overloaded:") || detail.startsWith("network:")) && present.waiting(session) !== null ? "retrySession"
         : outcome === "failed" && status === "failed" && AGAIN.some((reason) => detail.startsWith(`${reason}:`)) ? "againSession"
         : outcome === "failed" && status === "queued" && detail === "other: session_cap" ? "againSession"
         : canContinue && outcome === "failed" && status === "failed" && CONTINUE.some((reason) => detail.startsWith(`${reason}:`)) ? "continueSession"
