@@ -114,6 +114,31 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for k in planner.HOST_RUNTIME_KEYS:
             self.assertFalse(res[k], k)
 
+    def test_every_package_and_manifest_the_station_builds_from_runs_the_host_jobs(self) -> None:
+        # One path each of what stillfail-station-pion's key took in (test/native-pion-closure.test.ts walks them all).
+        for path in [
+            "pion/station/pion.toml",
+            "pion/base/pion.toml",
+            "pion/sched/pion.toml",
+            "pion/plugin_registry/pion.toml",
+            "pion/base/packages/wire/src/wire.pion",
+            "pion/base/packages/wire/pion.toml",
+            "pion/sched/packages/sched_plugin/src/runtime.pion",
+        ]:
+            res = planner.plan_paths([path])
+            for k in planner.HOST_RUNTIME_KEYS:
+                self.assertTrue(res[k], path + " " + k)
+        # wire is the client core's too, and its tests change no binary.
+        self.assertTrue(planner.plan_paths(["pion/base/packages/wire/src/wire.pion"])["host_token"])
+        res = planner.plan_paths(["pion/base/packages/wire/src/wire_test.pion"])
+        for k in planner.HOST_RUNTIME_KEYS:
+            self.assertFalse(res[k], k)
+        # The manifests of the workspaces the station-main packages resolve through run those too.
+        for path in ["pion/station/pion.toml", "pion/base/pion.toml"]:
+            res = planner.plan_paths([path])
+            self.assertTrue(res["main_unit"], path)
+            self.assertTrue(res["test_harness"], path)
+
     def test_hub_open_contract_runs_the_station_streams(self) -> None:
         res = planner.plan_paths(["pion/client-core/test/fixtures/hub-open.json"])
         self.assertTrue(res["host_e2e"], res)
