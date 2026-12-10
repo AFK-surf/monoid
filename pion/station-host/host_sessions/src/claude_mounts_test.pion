@@ -1,3 +1,5 @@
+import "host_plugins"
+import "station_drivers"
 import "station_tools"
 
 test "a Claude process's mounts come from one source, each name shortened once, a session server's display shadowing the station's" {
@@ -19,4 +21,6 @@ test "a Claude process's mounts come from one source, each name shortened once, 
 test "the workspace's plugin tools are listed on merged /mcp and their own mount, never on /mcp/core" {
   debug_assert(plugin_tools_listed("") && plugin_tools_listed("plugins"), "merged and plugins")
   debug_assert(!plugin_tools_listed("core") && !plugin_tools_listed("x:winnow=winnow"), "never core nor a server's")
+  // (its mount's key leaves a plugin tool's longest name within Claude's 64)
+  debug_assert(("mcp__" + station_drivers::CLAUDE_PLUGINS_MOUNT + "__").length() + host_plugins::MAX_TOOL_NAME <= 64, "fits")
 }

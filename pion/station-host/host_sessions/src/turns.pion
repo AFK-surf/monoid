@@ -502,7 +502,7 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   claude_mounts(owner.cmft.shadowed_servers(key), managed)
 }
 
-// Whether a Claude process mounts the workspace's plugin tools apart (`plugins` -> `/mcp/plugins`): wherever the
+// Whether a Claude process mounts the workspace's plugin tools apart (`sf_plugins` -> `/mcp/plugins`): wherever the
 // station runs plugins and the chat is no external user's; what the chat may use of them is judged as they are listed
 // and called (`mcp_plugins_scope`).
 fn claude_plugins_mounted(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json]) -> Bool {
