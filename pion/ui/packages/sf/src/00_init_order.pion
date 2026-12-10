@@ -3349,6 +3349,10 @@ pub let floating_sheet_leave_ms : Double = 200.0
 // origin: panel_parts_node.mbt:38:1:43:43
 let panel_in_lent : view::Lent[PanelIn] = view::Lent::new()
 
+/// What a card's first row clearing the card's corner grew its room over its first line by (link_row_node's
+/// `clears_corner`), lent to what is in it: its corner button (row_corner_button_node) stands concentric from there.
+let row_clear_lent : view::Lent[Double] = view::Lent::new()
+
 // origin: panel_parts_node.mbt:82:5:50:50
 pub let panel_tips_lent : view::Lent[TipLayer] = view::Lent::new()
 

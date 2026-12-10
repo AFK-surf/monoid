@@ -680,9 +680,10 @@ pub fn list_card_node(parent : view::View, rows : (view::View) -> Unit, loc~ : S
 /// note and what is wrong under its first line, wide_list_note's, 2 apart; what is `below` as link_row_node has it.
 /// `press`: what is done as the row (given it) is pressed (link_row_made's `pressed_by`).
 
-fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::View) -> () -> Unit, value : () -> String, value_bad : () -> Bool, value_dot : () -> Bool, note : () -> String, trouble : () -> String, strong : Bool, danger : Bool, value_look : (ui::TextStyle) -> ui::TextStyle, note_look : (ui::TextStyle) -> ui::TextStyle, lead : RowLead, face : Bool, by_side : Bool, lead_ink : () -> Int64, goes : Bool, ends : Bool, mark : () -> String, acts : Bool, below : Option[(view::View) -> Unit], below_open : () -> Double, note_cut : () -> Bool, title_after : Option[(view::View) -> Unit], title_after_shown : () -> Bool, folds : Option[() -> Bool], tail : Option[(view::View) -> Unit], tail_shown : () -> Bool, control : Option[(view::View) -> Unit], title_look : Option[() -> ui::TextStyle], title_cut : Bool, value_cut : Bool, chevron_room : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, title_after_baseline? : Bool, busy? : () -> Bool, said_role? : view::Role, said_value? : Bool, loc~ : String = "") -> Unit {
+fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::View) -> () -> Unit, value : () -> String, value_bad : () -> Bool, value_dot : () -> Bool, note : () -> String, trouble : () -> String, strong : Bool, danger : Bool, value_look : (ui::TextStyle) -> ui::TextStyle, note_look : (ui::TextStyle) -> ui::TextStyle, lead : RowLead, face : Bool, by_side : Bool, lead_ink : () -> Int64, goes : Bool, ends : Bool, mark : () -> String, acts : Bool, below : Option[(view::View) -> Unit], below_open : () -> Double, note_cut : () -> Bool, title_after : Option[(view::View) -> Unit], title_after_shown : () -> Bool, folds : Option[() -> Bool], tail : Option[(view::View) -> Unit], tail_shown : () -> Bool, control : Option[(view::View) -> Unit], title_look : Option[() -> ui::TextStyle], title_cut : Bool, value_cut : Bool, chevron_room : Bool, lines_from_lead? : Bool, title_masked? : () -> Bool, title_after_baseline? : Bool, busy? : () -> Bool, said_role? : view::Role, said_value? : Bool, clear? : Double, loc~ : String = "") -> Unit {
   let said_role = said_role.unwrap_or(view::Role::Link)
   let said_value = said_value.unwrap_or(false)
+  let clear = clear.unwrap_or(0.0)
   let lines_from_lead = match lines_from_lead { Some(v) => v, None => false }
   let title_after_baseline = match title_after_baseline { Some(v) => v, None => false }
   let busy = match busy { Some(v) => v, None => fn() { false } }
@@ -723,13 +724,17 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
       |> ignore
     }
     o.box(fn(r) {
+      // (a card's first row clearing its corner (link_row_node's clears_corner): told to its corner button)
+      if clear > 0.0 {
+        r.lends(row_clear_lent, clear) |> ignore
+      }
       r
       .row(.Is(true), loc="src/controls/page_wide_node.pion@ui")
       .gap(.Is(12.0), loc="src/controls/page_wide_node.pion@ui")
       // (its words a row's room in at its sides, 10 over and under: the old view's wide_list_row_ground; in a panel's
       // card none of its own where it is not pressed, none in the card's corners: wide_list_row)
       .margin(.Is((-out, 0.0, -out, 0.0)), loc="src/controls/page_wide_node.pion@ui")
-      .padding(.Is((side, wide_row_over, side, wide_row_over)), loc="src/controls/page_wide_node.pion@ui")
+      .padding(.Is((side, wide_row_over + clear, side, wide_row_over)), loc="src/controls/page_wide_node.pion@ui")
       .radius(.By(fn() {
         if pin.small {
           small_panel_inner(r_menu)
