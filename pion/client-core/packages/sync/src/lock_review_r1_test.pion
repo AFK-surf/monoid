@@ -159,7 +159,7 @@ test "review r1: lock.open resumes a reset after 503 and pins a new genesis" {
   let keys = lw_keys()
   w.core.cloud_origin = LO_ORIGIN
   w.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.a1_sign, bytes)
+    let (_, sig) = t_sign(keys.a1_sign, bytes)
     Some(sig)
   }))
   let view = store::upsert_workspace(w.db, LW_WS, mw_view([mv_st(), mv_st2()]))

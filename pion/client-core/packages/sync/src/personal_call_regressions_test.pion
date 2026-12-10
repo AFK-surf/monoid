@@ -25,7 +25,7 @@ test "personal call: a full station gives the localized reset command for the ex
     core.set_viewer(email, sub=email, role="owner")
     core.membership.set_role(LW_WS, "owner")
     let keys = lw_keys()
-    let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+    let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
     core.lang = lang
     let host = PlHost::new(lw_seed(79))
     core.set_personal_host(host.host())
@@ -83,7 +83,7 @@ test "personal call: host refusal words stay exact and only no screen lock allow
     pc_check_secure_refusal(lw_frame(lw_frames(core), 740), core, code, key)
     pr_must(w.h.id.is_none() && w.cloud.asked.length() == 0, "a failed key creation publishes nothing")
 
-    w.h.id = Some(ed25519_key_id(w.h.seed))
+    w.h.id = Some(t_key_id(w.h.seed))
     pl_pin(core, [prior])
     w.h.refuse = Some(code)
     let _ = lw_call(core, 741, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
@@ -197,7 +197,7 @@ test "personal call: an append backs off on Cloud 429 and retries the exact sign
   let rt = effect::Runtime::new()
   let seed = lw_seed(90)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let station = LwStation::new(rt)
   let core = pl_core(rt, "personal-append-rate-limit", host, station, [])
   let cloud = LwCloud::new(rt)
@@ -345,10 +345,10 @@ test "personal call: ADB shows normalized approvers once per device when outside
   let genesis = pl_genesis(seed, None)
   let phone_id = lw_pub_hex(lw_seed(95))
   let android = lw_entry(seed, "person:u-alice", 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(96)))), ("id", lw_s(phone_id)), ("label", lw_s("still.fail Android · Pixel 9")),
+    ("key", lw_s(t_key_id(lw_seed(96)))), ("id", lw_s(phone_id)), ("label", lw_s("still.fail Android · Pixel 9")),
   ]))
   let duplicate = lw_entry(seed, "person:u-alice", 2, Some(lw_hash(android)), 2.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(97)))), ("id", lw_s(phone_id)), ("label", lw_s("Android Duplicate")),
+    ("key", lw_s(t_key_id(lw_seed(97)))), ("id", lw_s(phone_id)), ("label", lw_s("Android Duplicate")),
   ]))
   for member in [false, true] {
     let w = pr_world(if member { "personal-approvers-member" } else { "personal-approvers-outside" }, if member { seed } else { lw_seed(94) }, true)
@@ -405,14 +405,14 @@ test "personal call: during a Cloud outage grants still sign while both lock mut
   let station = LwStation::new(rt)
   let seed = lw_seed(105)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let core = pl_core(rt, "personal-grant-cloud-down", host, station, [])
   core.set_adb_host(AdKept::new().host())
   let keys = lw_keys()
   let other_seed = lw_seed(106)
   let other = lw_pub_hex(lw_seed(29))
-  let other_key = ed25519_key_id(other_seed)
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(keys.a1_sign)))
+  let other_key = t_key_id(other_seed)
+  let genesis = pl_genesis(seed, Some(t_key_id(keys.a1_sign)))
   let added = pr_device(seed, "u-alice", 1, lw_hash(genesis), other_seed, 29)
   pl_pin(core, [genesis, added])
   let ws = lw_genesis(keys, LW_WS)
@@ -533,10 +533,10 @@ test "personal call: leaving the personal lock signs no workspace entry" {
   let keys = lw_keys()
   let seed = lw_seed(125)
   let host = PlHost::new(seed)
-  let own_key = ed25519_key_id(seed)
+  let own_key = t_key_id(seed)
   host.id = Some(own_key)
   let core = pl_core(rt, "personal-remove-self", host, station, [])
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(keys.a1_sign)))
+  let genesis = pl_genesis(seed, Some(t_key_id(keys.a1_sign)))
   let other = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(126), 29)
   pl_pin(core, [genesis, other])
   let ws = lw_genesis(keys, LW_WS)
@@ -568,7 +568,7 @@ test "personal call: silent stations do not hold up signed removals and catch up
   for removals in [1, 2] {
     let seed = lw_seed(139)
     let w = pr_world("personal-remove-while-silent-" + removals.to_string(), seed, true)
-    let g = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+    let g = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
     let peer1 = lw_seed(140)
     let peer2 = lw_seed(141)
     let first = pr_device(seed, "u-alice", 1, lw_hash(g), peer1, 142)
@@ -579,7 +579,7 @@ test "personal call: silent stations do not hold up signed removals and catch up
     let peers = [peer1, peer2]
     for i in 0..<removals {
       let id = 751 + i
-      let key = ed25519_key_id(peers[i])
+      let key = t_key_id(peers[i])
       let _ = lw_call(w.core, id, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + key + "\"}")
       let _ = w.rt.run_ready()
       pr_must(w.cloud.asked.length() == i + 1 && w.cloud.asked[i].2 == PERSONAL_LOCK_PATH, "the next removal starts one personal CAS")
@@ -616,13 +616,13 @@ fn pc_bound_removal_world(name : String) -> (B6b1b2CloudWorld, PlHost, form::Jso
   let seed = lw_seed(144)
   let peer_key = lw_seed(145)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   w.core.set_personal_host(host.host())
   w.core.set_on_person_lock_pinned(fn(_sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
     host.kv.set("personal-chain", base_codec::json_stringify(base_codec::json_arr(entries)))
     done(true)
   })
-  let g = pl_genesis(seed, Some(ed25519_key_id(w.keys.a1_sign)))
+  let g = pl_genesis(seed, Some(t_key_id(w.keys.a1_sign)))
   let peer = pr_device(seed, "u-alice", 1, lw_hash(g), peer_key, 29)
   pl_pin(w.core, [g, peer])
   let ws = w.chain[0]
@@ -735,7 +735,7 @@ test "personal call: restoring the pinned lock makes kept ADB grants wanted befo
   let rt = effect::Runtime::new()
   let station = LwStation::new(rt)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let core = pl_core(rt, "personal-grant-after-restart", host, station, [])
   core.set_adb_host(disk.host())
   let _ = rt.run_ready()
@@ -753,7 +753,7 @@ test "personal call: restoring the pinned lock makes kept ADB grants wanted befo
 test "personal begin: an existing signer and the vault box key use the same prompt" {
   let (rt, core, host, cloud) = pm_begins_world("personal-begin-extra-key")
   let seed = host.seed
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let box = lw_seed(104)
   host.extras.set("vault-box", box)
   pr_must(core.personal_standing() == "none" && host.asked.length() == 0, "the signer already exists before the first lock begins")
@@ -807,10 +807,10 @@ test "personal call: a rig signs at its read deadline and pins a later station r
   let station = LwStation::new(rt)
   let seed = lw_seed(214)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let core = pl_core(rt, "personal-rig-late-read", host, station, [])
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let genesis = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
   pl_pin(core, [genesis])
   let other = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(215), 216)
   let cloud = LwCloud::new(rt)

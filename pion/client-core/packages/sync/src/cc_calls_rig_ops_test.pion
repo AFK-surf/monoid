@@ -488,7 +488,7 @@ test "4H-25 rig.vouch: the code compared; signed with this app's key on the work
   rg_must(rg_s(body) == "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"at\":" + now.to_string() + ",\"lock\":\"" + head + "\"}", "AddBody pinning the head: " + rg_s(body))
   let k = lw_keys()
   let sig = rg_at(rg_at(sent, "signed"), "sig")
-  rg_must(rg_str(sig, "key") == ed25519_key_id(k.a1_sign) && rg_str(sig, "sig") == rg_sig(k.a1_sign, "add", body), "signed with its key on the workspace's lock")
+  rg_must(rg_str(sig, "key") == t_key_id(k.a1_sign) && rg_str(sig, "sig") == rg_sig(k.a1_sign, "add", body), "signed with its key on the workspace's lock")
   let pin = rg_at(sent, "pin")
   rg_must(rg_s(rg_at(pin, "body")) == rg_s(body) && rg_str(rg_at(pin, "sig"), "sig") == rg_sig(pseed, "add", body), "the pin signed on her own lock")
   rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])), "her lock beside it")
@@ -507,7 +507,7 @@ test "4H-25 rig.vouch: the code compared; signed with this app's key on the work
   let k2 = lw_keys()
   off.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
     signed[0] += 1
-    let (_, sig) = mesh::ed25519_sign(k2.a1_sign, b)
+    let (_, sig) = t_sign(k2.a1_sign, b)
     Some(sig)
   }))
   let _ = lw_call(off, 4, "rig.vouch", p)
@@ -526,7 +526,7 @@ test "4H-25 rig.vouch: a host signing with another key, or a workspace in no saf
   let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
   // the host signs with a key the lock does not name for this device
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(lw_seed(99), b)
+    let (_, sig) = t_sign(lw_seed(99), b)
     Some(sig)
   }))
   let _ = lw_call(core, 1, "rig.vouch", p)
@@ -538,11 +538,11 @@ test "4H-25 rig.vouch: a host signing with another key, or a workspace in no saf
   let signed = [0]
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
     signed[0] += 1
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let h2 = PlHost::new(pseed)
-  h2.id = Some(ed25519_key_id(pseed))
+  h2.id = Some(t_key_id(pseed))
   h2.hold_unseal = true
   core.set_personal_host(h2.host())
   let _ = lw_call(core, 2, "rig.vouch", p)
@@ -666,7 +666,7 @@ test "4H-25 rig.setMode tasks and rig.add: no lock of hers known and its read fa
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let h = PlHost::new(lw_seed(247))
-  h.id = Some(ed25519_key_id(lw_seed(247)))
+  h.id = Some(t_key_id(lw_seed(247)))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "ro-none", h, st, kept)
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
@@ -735,14 +735,14 @@ test "4H-25 R2 rig.vouch: this device not the lock's signer under the key it kee
   let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
   let k = lw_keys()
   // its key kept here is another than the lock names for it
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(lw_seed(98))))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(lw_seed(98))))
   let reads = rg_held(st, "GET /lock/person")
   let _ = lw_call(core, 1, "rig.vouch", p)
   let _ = rt.run_ready()
   rg_must(rg_err(rg_frame(core, 1)) == ("lock_no_signer", i18n::tr("zh", "core-misc.rig.notSigner")), "not its signer: " + rg_s(rg_frame(core, 1)))
   rg_must(h.asked.length() == 0 && rg_held(st, "GET /lock/person") == reads, "nothing read, nobody asked")
   // the workspace's lock turned off: no safe mode, this device signs nothing there
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   let g = lw_genesis(k, LW_WS)
   let off = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "disable", form::Json::Obj([]))
   match core.apply_lock_chain([g, off], lw_hash(g)) {
@@ -759,7 +759,7 @@ test "4H-25 R2 rig.vouch: no lock of hers, its read ending after the workspace's
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let h = PlHost::new(lw_seed(251))
-  h.id = Some(ed25519_key_id(lw_seed(251)))
+  h.id = Some(t_key_id(lw_seed(251)))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "ro-vouch-none", h, st, kept)
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
@@ -768,7 +768,7 @@ test "4H-25 R2 rig.vouch: no lock of hers, its read ending after the workspace's
   let k = lw_keys()
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
     signed[0] += 1
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let p = "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"code\":\"" + lock_short_code(RG_RIG) + "\"}"
@@ -879,7 +879,7 @@ test "4H-25 R3 rig.vouch: this device's key on her lock not read: with her lock 
   let k = lw_keys()
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
     signed[0] += 1
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   h.id_unreadable = true
@@ -893,7 +893,7 @@ test "4H-25 R3 rig.vouch: this device's key on her lock not read: with her lock 
   // none pinned and the key not read: not known to be none
   let st2 = LwStation::new(rt)
   let h2 = PlHost::new(lw_seed(258))
-  h2.id = Some(ed25519_key_id(lw_seed(258)))
+  h2.id = Some(t_key_id(lw_seed(258)))
   let kept : Array[(String, Int)] = []
   let none = pl_core(rt, "ro-vouch-key-none", h2, st2, kept)
   let _ = none.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])

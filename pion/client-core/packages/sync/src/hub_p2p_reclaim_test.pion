@@ -51,7 +51,7 @@ test "hub p2p reclaim: the device's identity is read of its base key alone, no e
     Some(b) => b
     None => panic("hub p2p reclaim: kept")
   }
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
+  let (pk, _) = t_sign(seed, Bytes::new(0))
   hp_must(base_codec::hex_encode(pk) == ids[0].device_id, "its id is the base key's public half")
   // (what it signs a Hub credential's claim with verifies by that key)
   let claim = identity_claim(ids[0], SM_WS1)
@@ -360,7 +360,7 @@ test "hub p2p reclaim: concurrent get_k and identity_k while store.get_k is pend
     Some(b) => b
     None => panic("hub p2p reclaim: kept concurrent")
   }
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
+  let (pk, _) = t_sign(seed, Bytes::new(0))
   hp_must(ids.length() == 1 && ids[0].device_id == base_codec::hex_encode(pk), "concurrent identity_k also succeeds with the same key")
   sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()

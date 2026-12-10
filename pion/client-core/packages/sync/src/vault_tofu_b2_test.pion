@@ -43,7 +43,7 @@ fn tb2_unsealed(b : TfWorld, pb : PlHost) -> Bool {
       Err(_) => ()
     }
   })
-  got.length() == 1 && pb.seeds.get(got[0]).is_some() && ed25519_key_id(match pb.seeds.get(got[0]) { Some(s) => s; None => Bytes::new(0) }) == vj_text(tb_meta(pb), "key")
+  got.length() == 1 && pb.seeds.get(got[0]).is_some() && t_key_id(match pb.seeds.get(got[0]) { Some(s) => s; None => Bytes::new(0) }) == vj_text(tb_meta(pb), "key")
 }
 
 test "vault 6D-1c R2: a device the TypeScript core claimed for a lock is its member here and signs with that key, in either form it kept the claim" {
@@ -68,7 +68,7 @@ test "vault 6D-1c R2: a device the TypeScript core claimed for a lock is its mem
 
 test "vault 6D-1c R2: a device keeping another account's key on its own lock pre-registers and takes the lock, signing each by its own key" {
   let pb = PlHost::new(lw_seed(821))
-  let other = ed25519_key_id(lw_seed(822))
+  let other = t_key_id(lw_seed(822))
   pb.id = Some(other)
   let (b, st, _, _) = tb2_accepted("tb2-two", pb)
   vt_must(st.count("PUT /lock/device-keys") == 1, "pre-registered beside it")
@@ -183,7 +183,7 @@ test "vault 6D-1c R2: an account not mounted signing out has its pre-registratio
   let b = tb_world("tb2-other-out", rt, st, VtHost::new(), pb)
   let _ = tb_prereg(b)
   // (Bob's kept beside it, from when Bob was signed in here)
-  let bob = "{\"v\":1,\"sub\":\"u-bob\",\"base\":\"" + lw_pub_hex(tb_base()) + "\",\"key\":\"" + ed25519_key_id(lw_seed(830)) + "\",\"key_sig\":\"" + lw_pub_hex(lw_seed(831)) + lw_pub_hex(lw_seed(832)) + "\"}"
+  let bob = "{\"v\":1,\"sub\":\"u-bob\",\"base\":\"" + lw_pub_hex(tb_base()) + "\",\"key\":\"" + t_key_id(lw_seed(830)) + "\",\"key_sig\":\"" + lw_pub_hex(lw_seed(831)) + lw_pub_hex(lw_seed(832)) + "\"}"
   pb.kv.set(personal_prereg_key("u-bob"), bob)
   pb.sealed.set("personal-prereg-" + base_codec::hex_encode("u-bob".to_bytes()), lw_seed(830))
   let done = [false]

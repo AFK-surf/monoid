@@ -85,7 +85,7 @@ test "vault 6D-1c R7: the signer said again as the lock is taken goes once, a re
   let pb = PlHost::new(lw_seed(924))
   let (b, _, rt, _, _, c) = tb4_ready("tb7-restate", pb)
   // (this device's signer moved since it pre-registered)
-  let _ = b.core.set_device_identity(lw_pub_hex(tb_base()), Some(ed25519_key_id(lw_seed(925))))
+  let _ = b.core.set_device_identity(lw_pub_hex(tb_base()), Some(t_key_id(lw_seed(925))))
   let _ = b.core.handle_wire("{\"id\":41,\"call\":\"vault.acceptTofu\",\"params\":{" + vt_ws() + ",\"genesis\":\"" + vj_text(c, "genesis") + "\",\"head\":\"" + vj_text(c, "head") + "\",\"lockCodeDigest\":\"" + vj_text(c, "lockCodeDigest") + "\"}}")
   let _ = rt.run_ready()
   vt_must(b.cloud.waiting() == 1, "the signer said to the cloud: " + b.cloud.waiting().to_string())

@@ -249,7 +249,7 @@ test "adopt: a root's hello waits for the startup signer on its original connect
   ]))
   pt_settle(w.rt)
   pa_must(replies.sent.length() == 0 && pt_pairing(w.trusted).length() == 0, "the root's hello waits for the startup signer")
-  let _ = w.trusted.set_device_identity(trusted_id, Some(ed25519_key_id(w.k.a1_sign)))
+  let _ = w.trusted.set_device_identity(trusted_id, Some(t_key_id(w.k.a1_sign)))
   w.trusted.set_device_identity_loading(false)
   pt_settle(w.rt)
   pa_must(pt_any_sent(replies, "\"t\":\"code\"") && pt_any_sent(replies, "\"adoptRoot\":true"), "the original connection gets the root's confirmation code")
@@ -261,7 +261,7 @@ test "adopt: a hello asking a root's confirmation and into a person's own lock a
   // (the trusted device on alice's own lock too)
   let tp = lw_seed(351)
   let th = PlHost::new(tp)
-  th.id = Some(ed25519_key_id(tp))
+  th.id = Some(t_key_id(tp))
   w.trusted.set_personal_host(th.host())
   w.trusted.set_on_person_lock_pinned(fn(_s : String, _e : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   pa_must(w.trusted.load_person_lock_json(lw_codec([pp_genesis(tp, k.a1_base, k.a1_sign)]), "u-alice"), "her own lock pinned")
@@ -275,7 +275,7 @@ test "adopt: a hello asking a root's confirmation and into a person's own lock a
     ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([])),
     ("adoptRoot", base_codec::json_obj([("ws", base_codec::json_str(PT_WS)), ("genesis", base_codec::json_str(lw_hash(g2)))])),
-    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str("u-alice")])), ("key", base_codec::json_str(ed25519_key_id(lw_seed(352))))])),
+    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str("u-alice")])), ("key", base_codec::json_str(t_key_id(lw_seed(352))))])),
     ("kind", base_codec::json_str("app")),
   ]))
   pt_settle(w.rt)

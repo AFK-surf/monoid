@@ -1651,7 +1651,7 @@ test "W27a-P1: ClientCore loads personal-lock-<hex(sub)>, rejects corrupt chains
   for i in 0..<32 {
     seed[i] = ((0xA1 + i) & 0xFF) as Byte
   }
-  let (pub_bytes, _) = mesh::ed25519_sign(seed, Bytes::new(0))
+  let (pub_bytes, _) = t_sign(seed, Bytes::new(0))
   let key_id = "ed25519:" + base_codec::hex_encode(pub_bytes)
   let dev_base_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let unsigned_codec = base_codec::json_obj([
@@ -1685,7 +1685,7 @@ test "W27a-P1: ClientCore loads personal-lock-<hex(sub)>, rejects corrupt chains
     Some(b) => b
     None => panic("bad entry_hash")
   }
-  let (_, sig_bytes) = mesh::ed25519_sign(seed, to_sign)
+  let (_, sig_bytes) = t_sign(seed, to_sign)
   let signed_entry = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
     ("ws", base_codec::json_str("person:" + sub)),

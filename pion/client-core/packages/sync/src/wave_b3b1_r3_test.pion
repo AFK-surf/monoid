@@ -157,7 +157,7 @@ test "b3b1 r3: a station giving whole what the moved chain held is made of stand
   mh_records(db, fx)
   let st = MhStation::new(rt)
   let core = mh_core(rt, db, k, st, LW_WS, fx.chain)
-  let rm = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(add)), 4.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(41))))]))
+  let rm = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(add)), 4.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(41))))]))
   let log = [fx.root_log[0], fx.root_log[1], add, rm]
   st.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[[\"" + fx.root + "\",\"" + lw_hash(rm) + "\"]]}"))
   st.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([])), ("chains", base_codec::json_arr([mv_log_json(fx.root, log)]))]))))

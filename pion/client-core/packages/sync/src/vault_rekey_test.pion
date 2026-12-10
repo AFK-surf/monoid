@@ -176,9 +176,9 @@ fn vk_shared_lock(alice_first : Bool, alice_key : String, bob_key : String) -> v
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
   let a = vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(alice_key), own: true }
   let b = vault::Device::{ sub: "u-bob", kind: "app", sign_key: Some(bob_key), own: true }
-  let a_mac = vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(ed25519_key_id(lw_keys().a1_sign)), own: true }
+  let a_mac = vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(t_key_id(lw_keys().a1_sign)), own: true }
   devices.set(lw_pub_hex(lw_keys().a1_base), a_mac)
-  sign_keys.set(lw_pub_hex(lw_keys().a1_base), [ed25519_key_id(lw_keys().a1_sign)])
+  sign_keys.set(lw_pub_hex(lw_keys().a1_base), [t_key_id(lw_keys().a1_sign)])
   let x = vk_shared_id()
   let extra : Array[(String, vault::Device, Array[String])] = []
   if alice_first {
@@ -222,7 +222,7 @@ test "vault 6C (#9868): a device id two members share: alice's key under it take
   for alice_first in [true, false] {
     let order = if alice_first { "alice first" } else { "bob first" }
     // (alice's device under the id still in: nothing gone)
-    let kept = vk_shared_lock(alice_first, ed25519_key_id(alice_old), ed25519_key_id(bob))
+    let kept = vk_shared_lock(alice_first, t_key_id(alice_old), t_key_id(bob))
     vt_must(!vault_core::keys_gone(kept, sv) && vault_core::gone_of(kept, Some(kept), sv).length() == 0, order + ": nothing gone while hers is in")
     vt_must(vault_core::cert_owners(kept, signed_x, true) == ["u-alice"], order + ": the certificate is hers alone")
     // (alice's device under it taken out, bob's still listed by the same id: hers is gone all the same)
@@ -234,10 +234,10 @@ test "vault 6C (#9868): a device id two members share: alice's key under it take
     roles.set("u-bob", "member")
     let devices : form::OrderedMap[vault::Device] = form::OrderedMap::new()
     let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
-    devices.set(lw_pub_hex(k.a1_base), vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(ed25519_key_id(k.a1_sign)), own: true })
-    sign_keys.set(lw_pub_hex(k.a1_base), [ed25519_key_id(k.a1_sign)])
-    devices.set(vk_shared_id(), vault::Device::{ sub: "u-bob", kind: "app", sign_key: Some(ed25519_key_id(bob)), own: true })
-    sign_keys.set(vk_shared_id(), [ed25519_key_id(bob)])
+    devices.set(lw_pub_hex(k.a1_base), vault::Device::{ sub: "u-alice", kind: "app", sign_key: Some(t_key_id(k.a1_sign)), own: true })
+    sign_keys.set(lw_pub_hex(k.a1_base), [t_key_id(k.a1_sign)])
+    devices.set(vk_shared_id(), vault::Device::{ sub: "u-bob", kind: "app", sign_key: Some(t_key_id(bob)), own: true })
+    sign_keys.set(vk_shared_id(), [t_key_id(bob)])
     let out = vault::LockView::{ ws: LW_WS, members, roles, devices, sign_keys, extra_devices: [] }
     vt_must(vault_core::cert_owners(out, signed_x, true).length() == 0, order + ": bob's device never owns her certificate")
     vt_must(vault_core::keys_gone(out, sv), order + ": her key under the shared id is gone")
@@ -473,9 +473,9 @@ test "vault 6C: adb.personalRemove of another device outside safe mode: its vaul
   core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   let _ = store::put_account_doc(core.db, "me", "{\"user\":{\"sub\":\"u-alice\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\"}]}")
   let phone_key = lw_seed(215)
-  let g = pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))
+  let g = pl_genesis(ph.seed, Some(t_key_id(k.a1_sign)))
   let d = lw_entry(ph.seed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(vs_phone_device())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(phone_key))), ("id", lw_s(vs_phone_device())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   vt_must(core.load_person_lock_json(lw_codec([g, d]), "u-alice"), "pinned")
   let _ = vt_topic(core, 1, "vaults", "")
@@ -490,7 +490,7 @@ test "vault 6C: adb.personalRemove of another device outside safe mode: its vaul
   let _ = vs_item(core, id, "sk-own")
   let _ = vt_call(core, 4, "vault.lock", "{" + vt_ws() + "}")
   let asked = h.asked.length()
-  let _ = vt_call(core, 5, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = vt_call(core, 5, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(phone_key) + "\"}")
   let _ = rt.run_ready()
   vt_must(cloud.asked.length() == 1 && cloud.asked[0].3.contains("device.remove"), "taken off her own lock, the cloud first: " + cloud.asked.length().to_string())
   cloud.reply(200, base_codec::json_obj([]))
@@ -550,9 +550,9 @@ fn vk_personal(rt : effect::Runtime, name : String, st : VtStation, h : VtHost, 
   core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   let _ = store::put_account_doc(core.db, "me", "{\"user\":{\"sub\":\"u-alice\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\"}]}")
   let phone_key = lw_seed(215)
-  let g = pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))
+  let g = pl_genesis(ph.seed, Some(t_key_id(k.a1_sign)))
   let d = lw_entry(ph.seed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(vs_phone_device())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(phone_key))), ("id", lw_s(vs_phone_device())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   vt_must(core.load_person_lock_json(lw_codec([g, d]), "u-alice"), "pinned")
   let _ = vt_topic(core, 1, "vaults", "")
@@ -575,7 +575,7 @@ test "vault 6C R2: outside safe mode, her own lock taking the phone off as it co
   let ph = PlHost::new(lw_seed(211))
   let (core, _cloud, id, chain, phone_key) = vk_personal(rt, "vk-personal-come", st, h, ph)
   let asked = h.asked.length()
-  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
+  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(phone_key)))]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], rm]), "u-alice"), "her lock moved on")
   let _ = rt.run_ready()
   let after = vk_station_vault(st, id)
@@ -625,7 +625,7 @@ test "vault 6C R2: adb.personalRemove whose account went while the vaults were r
   let ph = PlHost::new(lw_seed(211))
   let (core, cloud, _id, _chain, phone_key) = vk_personal(rt, "vk-fence-personal", st, h, ph)
   st.hold = true
-  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(phone_key) + "\"}")
   let _ = rt.run_ready()
   vt_must(st.held.length() > 0, "the vaults being read")
   let asked = ph.asked.length()
@@ -723,7 +723,7 @@ test "vault 6C R2: a service's sign-in begun by another account on this device i
 }
 
 test "vault 6C R2: an old personal vault's recovery key the record shows not is kept by the one this device made it with" {
-  let lock = vk_shared_lock(true, ed25519_key_id(lw_seed(201)), ed25519_key_id(lw_seed(202)))
+  let lock = vk_shared_lock(true, t_key_id(lw_seed(201)), t_key_id(lw_seed(202)))
   let pub_ = vs_box_of(70)
   let v = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("id", lw_s("v_old")), ("owner", lw_s("u-alice")), ("members", form::Json::Arr([lw_s("u-alice")])),
@@ -741,7 +741,7 @@ test "vault 6C R3: a removal given up while the vaults were read keeps nothing o
   let ph = PlHost::new(lw_seed(211))
   let (core, _cloud, _id, _chain, phone_key) = vk_personal(rt, "vk-before-stands", st, h, ph)
   st.hold = true
-  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(phone_key) + "\"}")
   let _ = rt.run_ready()
   vt_must(st.held.length() > 0, "the vaults being read")
   // (signed out in the same run: the account's epoch as it was)
@@ -759,7 +759,7 @@ test "vault 6C R3: another version of the same number taken while the recovery m
   let k = lw_keys()
   let (core, _cloud, id, chain, phone_key) = vk_personal(rt, "vk-rekey-same-seq", st, h, ph)
   h.hold_get = true
-  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
+  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(phone_key)))]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], rm]), "u-alice"), "her lock moved on")
   let _ = rt.run_ready()
   vt_must(h.held.length() > 0 && h.gets[h.gets.length() - 1] == vault_core::pending_recovery_cert_key("u-alice", LW_WS), "the recovery map being read: " + h.gets.join(","))

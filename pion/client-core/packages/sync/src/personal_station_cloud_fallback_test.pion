@@ -13,7 +13,7 @@ test "personal lock conflict: station evidence decides first, then verified Clou
     let cloud_lock = pp_genesis(remote_seed, remote_seed, remote_seed)
     let foreign = lw_person_genesis(lw_seed(113), "another@example.com")
     let broken = codec_to_form(j_set_field(form_to_codec(cloud_lock), "sig", base_codec::json_obj([
-      ("key", base_codec::json_str(ed25519_key_id(remote_seed))),
+      ("key", base_codec::json_str(t_key_id(remote_seed))),
       ("alg", base_codec::json_str("Ed25519")),
       ("sig", base_codec::json_str(base_codec::hex_encode(Bytes::new(64)))),
     ])))
@@ -75,7 +75,7 @@ test "personal lock: several verified station roots offer every device for unver
   let a = pp_genesis(lw_seed(115), lw_seed(116), lw_seed(117))
   let b = pp_genesis(lw_seed(118), lw_seed(119), lw_seed(120))
   let c = lw_entry(lw_seed(118), "person:u-alice", 1, Some(lw_hash(b)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(121)))), ("id", lw_s(lw_pub_hex(lw_seed(122)))), ("label", lw_s("Tablet")),
+    ("key", lw_s(t_key_id(lw_seed(121)))), ("id", lw_s(lw_pub_hex(lw_seed(122)))), ("label", lw_s("Tablet")),
   ]))
   w.s1.routes.set("GET /lock/person", (200, pr_chains([[a]])))
   w.s2.routes.set("GET /lock/person", (200, pr_chains([[b, c]])))
@@ -119,7 +119,7 @@ test "personal lock: direct and recovered approvals pin only the root of the dev
     let (w, _, host) = pp_world("personal-recover-among-station-roots-" + scenario, [genesis], seed, own_seed, safe=false)
     let had_pin = scenario != "unpinned"
     if had_pin {
-      host.id = Some(ed25519_key_id(own_seed))
+      host.id = Some(t_key_id(own_seed))
       pl_pin(w.fresh, [own])
     }
     let past_root = w.fresh.personal_root()

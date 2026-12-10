@@ -106,7 +106,7 @@ test "vault 6D-1c R6: a read's candidates replace those before only as that read
   let _ = tb_prereg(b)
   let x = tb4_other_root()
   let ys = lw_seed(904)
-  let y = [lw_entry(ys, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(ys))), ("id", lw_s(lw_pub_hex(lw_seed(905)))), ("label", lw_s("Alice Laptop"))]))]))]
+  let y = [lw_entry(ys, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(ys))), ("id", lw_s(lw_pub_hex(lw_seed(905)))), ("label", lw_s("Alice Laptop"))]))]))]
   let rd = b.core.lock_writes.personal.read
   b.core.personal_record_candidates([x], false)
   let held : Array[() -> Unit] = []
@@ -129,12 +129,12 @@ test "vault 6D-1c R6: a read's candidates replace those before only as that read
 test "vault 6D-1c R6: a lock joined face to face onto another root as the claim is written opens nothing and says no code of it" {
   let pb = PlHost::new(lw_seed(906))
   let main = lw_seed(907)
-  pb.id = Some(ed25519_key_id(main))
+  pb.id = Some(t_key_id(main))
   let (b, _, rt, _, _, c) = tb4_ready("tb6-joined-by", pb)
   let other = lw_seed(908)
   let mac = lw_pub_hex(lw_seed(909))
-  let g = lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(other))), ("id", lw_s(mac)), ("label", lw_s("Alice Mac"))]))]))
-  let y = tb3_after([g], other, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(main))), ("id", lw_s(lw_pub_hex(tb_base()))), ("label", lw_s("Alice Phone"))]))
+  let g = lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(other))), ("id", lw_s(mac)), ("label", lw_s("Alice Mac"))]))]))
+  let y = tb3_after([g], other, "device", form::Json::Obj([("key", lw_s(t_key_id(main))), ("id", lw_s(lw_pub_hex(tb_base()))), ("label", lw_s("Alice Phone"))]))
   let joined : Array[String] = []
   let said = tb4_accept_held(b, rt, pb, c, fn() -> Unit {
     b.core.personal_joined_k(b.core.personal_fence(), y, Some([mac]), fn(x : Result[Unit, protocol::CoreError]) -> Unit { joined.push(match x { Ok(_) => "ok"; Err(e) => e.code }) })

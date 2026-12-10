@@ -35,9 +35,9 @@ fn lw_seed(b : Int) -> Bytes {
 }
 
 fn lw_pub_hex(seed : Bytes) -> String {
-  match crypto::ed25519_public_key(seed) {
-    Ok(pk) => base_codec::hex_encode(pk)
-    Err(_) => ""
+  match t_kp(seed) {
+    Some(kp) => base_codec::hex_encode(kp.public_key())
+    None => ""
   }
 }
 
@@ -59,7 +59,7 @@ fn lw_entry(seed : Bytes, ws : String, seq : Int, prev : Option[String], at : Do
     ("kind", form::Json::Str(kind)),
     ("body", body),
   ])
-  match sign_lock_entry(seed, unsigned) {
+  match t_sign_lock_entry(seed, unsigned) {
     Ok(e) => e
     Err(e) => panic("sign: " + e)
   }
@@ -87,7 +87,7 @@ fn lw_genesis(k : LwKeys, ws : String, named_station : Bool = true) -> form::Jso
   let dev = fn(id : String, sub : String, kind : String, label : String, sign : Option[Bytes]) -> form::Json {
     let fs : Array[(String, form::Json)] = [("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s(kind)), ("label", lw_s(label))]
     match sign {
-      Some(s) => fs.push(("sign_key", lw_s(ed25519_key_id(s))))
+      Some(s) => fs.push(("sign_key", lw_s(t_key_id(s))))
       None => fs.push(("exp", form::Json::Num(2592000.0)))
     }
     form::Json::Obj(fs)
@@ -246,10 +246,10 @@ fn lw_core(rt : effect::Runtime, name : String, k : LwKeys, sign_seed : Option[B
     Ok(_) => ()
     Err(e) => panic("genesis: " + e)
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   match sign_seed {
     Some(s) => core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(s, b)
+      let (_, sig) = t_sign(s, b)
       Some(sig)
     }))
     None => core.set_lock_signer(Some(fn(_b : Bytes) -> Option[Bytes] { None }))
@@ -484,7 +484,7 @@ test "lock write: renew signs through the host, commits to the cloud's CAS first
     }
     Err(e) => panic("the signed entry does not hold: " + lock::error_msg(e))
   }
-  lw_must(body.contains(ed25519_key_id(k.a1_sign)), "signed with the lock key")
+  lw_must(body.contains(t_key_id(k.a1_sign)), "signed with the lock key")
   cloud.reply(200, base_codec::json_obj([]))
   lw_must(lw_seq(core) == 1, "held once committed")
   lw_must(st.posts() == 1, "brought to the lock's station")
@@ -513,7 +513,7 @@ test "lock write: no signer in hand, or one signing with another key, signs noth
   lw_must(cloud2.asked.length() == 0, "nothing sent")
   // a device whose key the lock does not name (told it is bob's key): the stations would refuse it
   let core3 = lw_core(rt, "lw-notsigner", k, Some(lw_seed(99)), LwStation::new(rt))
-  let _ = core3.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(lw_seed(99))))
+  let _ = core3.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(lw_seed(99))))
   let cloud3 = LwCloud::new(rt)
   cloud3.wire(core3)
   let _ = lw_call(core3, 4, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
@@ -909,13 +909,13 @@ test "lock calls: another workspace's lock, a workspace not readable, or a moved
 fn lw_person_genesis(seed : Bytes, sub : String) -> form::Json {
   lw_entry(seed, "person:" + sub, 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s(sub)),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Mac"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(seed))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Mac"))])),
   ]))
 }
 
 fn lw_person_add(seed : Bytes, sub : String, seq : Int, prev : String, add : Bytes) -> form::Json {
   lw_entry(seed, "person:" + sub, seq, Some(prev), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(5 + seq)))), ("label", lw_s("Alice Phone")),
+    ("key", lw_s(t_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(5 + seq)))), ("label", lw_s("Alice Phone")),
   ]))
 }
 
@@ -1036,7 +1036,7 @@ test "lock R2: another account's key on this device signs nothing for this one" 
   let k = lw_keys()
   // bob's key (on the lock as bob's app device) handed by the host while alice is signed in here
   let core = lw_core(rt, "lw-r2-cross", k, Some(k.b_sign), LwStation::new(rt))
-  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(ed25519_key_id(k.b_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(t_key_id(k.b_sign)))
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
   let _ = lw_call(core, 30, "lock.renew", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + k.web_id + "\"}")
@@ -1564,7 +1564,7 @@ test "lock R5: a shorter branch the rules choose (a device.remove) is what is pi
   let a1 = lw_person_add(pseed, "u-alice", 1, lw_hash(pg), k1)
   let a2 = lw_person_add(pseed, "u-alice", 2, lw_hash(a1), lw_seed(151))
   let a3 = lw_person_add(pseed, "u-alice", 3, lw_hash(a2), lw_seed(171))
-  let r2 = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(a1)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(k1)))]))
+  let r2 = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(a1)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(k1)))]))
   lw_must(core.load_person_lock_json(lw_codec([pg]), "u-alice"), "pinned")
   // four entries, not a removal: pinned and written
   core.on_cloud_event("u-alice", CloudEvent::Other("personal_lock", base_codec::json_obj([])))

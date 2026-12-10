@@ -141,10 +141,10 @@ fn ad_sign_grant(seed : Bytes, st : String, g : base_codec::Json, sc : String, e
     ("exp", base_codec::json_int64(exp)),
   ])
   let bytes = match adb_signed_bytes(ADB_GRANT_TAG, body) { Some(b) => b; None => panic("no bytes") }
-  let (_, sig) = mesh::ed25519_sign(seed, bytes)
+  let (_, sig) = t_sign(seed, bytes)
   base_codec::json_obj([
     ("body", body),
-    ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(seed))), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(seed))), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
   ])
 }
 
@@ -196,7 +196,7 @@ fn ad_bool(j : base_codec::Json, key : String) -> Bool {
 /// A core with the person's own lock pinned, this device on it, and what is kept on the device read.
 fn ad_core(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation, kept : AdKept) -> (ClientCore, PlHost) {
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let pinned : Array[(String, Int)] = []
   let core = pl_core(rt, name, h, st, pinned)
   pl_pin(core, [pl_genesis(pseed, None)])
@@ -377,7 +377,7 @@ test "adb: what the person's device signs for a grant and for a taking back are 
   for i in 0..<32 {
     seed[i] = 7 as Byte
   }
-  let key = ed25519_key_id(seed)
+  let key = t_key_id(seed)
   ad_must(key == "ed25519:ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c", "key: " + key)
   let devices : form::OrderedMap[lock::PersonDevice] = form::OrderedMap::new()
   devices.set(key, lock::PersonDevice::{ key, id: "d1", label: "Lin's phone", sign_key: None, sign_keys: [] })
@@ -394,7 +394,7 @@ test "adb: what the person's device signs for a grant and for a taking back are 
     ("exp", base_codec::json_int(2000000000)),
   ])
   let mine = match adb_signed_bytes(ADB_GRANT_TAG, body) { Some(b) => b; None => panic("bytes") }
-  let (_, sig) = mesh::ed25519_sign(seed, mine)
+  let (_, sig) = t_sign(seed, mine)
   ad_must(base_codec::hex_encode(sig) == ts_sig, "the same signature: " + base_codec::hex_encode(sig))
   let signed = base_codec::json_obj([("body", body), ("sig", base_codec::json_obj([("key", base_codec::json_str(key)), ("sig", base_codec::json_str(ts_sig))]))])
   let g = base_codec::json_obj([
@@ -504,11 +504,11 @@ test "adb: a station's grants read as it is reached; a request allowed and a gra
     ("request", base_codec::json_str("r1")),
     ("exp", base_codec::json_int64(now + 3600L)),
   ])
-  let (_, rsig) = mesh::ed25519_sign(pseed, ad_b(adb_signed_bytes(ADB_REVOKE_TAG, rbody)))
-  let forged = base_codec::json_obj([("body", rbody), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(9)))), ("sig", base_codec::json_str(base_codec::hex_encode(rsig)))]))])
+  let (_, rsig) = t_sign(pseed, ad_b(adb_signed_bytes(ADB_REVOKE_TAG, rbody)))
+  let forged = base_codec::json_obj([("body", rbody), ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(lw_seed(9)))), ("sig", base_codec::json_str(base_codec::hex_encode(rsig)))]))])
   core.station_memory_told(station, "adb-revoke", forged)
   ad_must(ad_rows(ad_value(core)).length() == 1, "a taking back by a key not on the lock is held, not taken")
-  core.station_memory_told(station, "adb-revoke", base_codec::json_obj([("body", rbody), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(pseed))), ("sig", base_codec::json_str(base_codec::hex_encode(rsig)))]))]))
+  core.station_memory_told(station, "adb-revoke", base_codec::json_obj([("body", rbody), ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(pseed))), ("sig", base_codec::json_str(base_codec::hex_encode(rsig)))]))]))
   ad_must(ad_rows(ad_value(core)).length() == 0, "taken back by what was signed")
 }
 
@@ -582,7 +582,7 @@ test "adb: this core lends nowhere and says so; joining the person's own lock is
   let rt2 = effect::Runtime::new()
   let st2 = LwStation::new(rt2)
   let h2 = PlHost::new(lw_seed(214))
-  h2.id = Some(ed25519_key_id(lw_seed(214)))
+  h2.id = Some(t_key_id(lw_seed(214)))
   let core2 = pl_core(rt2, "adb-none", h2, st2, [])
   core2.set_adb_host(AdKept::new().host())
   let _ = rt2.run_ready()
@@ -610,7 +610,7 @@ test "adb: what is kept is never written over before it was read; read again for
   // (its reads held: what a station tells meanwhile writes nothing over what is kept)
   kept.hold = true
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let core = pl_core(rt, "adb-dirty", h, st, [])
   core.set_adb_host(kept.host())
   let _ = rt.run_ready()

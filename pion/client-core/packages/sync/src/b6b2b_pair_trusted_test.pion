@@ -11,7 +11,7 @@ test "pair: a newer lock that records the member's first signer prevents approva
     let other = lw_seed(837)
     let signed = lw_entry(keys.a1_sign, PT_WS, 1, Some(lw_hash(chain[0])), 1.0, "device", form::Json::Obj([
       ("id", lw_s(lw_pub_hex(other))), ("sub", lw_s("u-carol")), ("kind", lw_s("app")),
-      ("label", lw_s("Already signed")), ("sign_key", lw_s(ed25519_key_id(lw_seed(838)))),
+      ("label", lw_s("Already signed")), ("sign_key", lw_s(t_key_id(lw_seed(838)))),
     ]))
     let cloud_view = "{\"id\":\"" + PT_WS + "\",\"name\":\"Team\",\"lock\":{\"seq\":1,\"hash\":\"" + lw_hash(signed) + "\"}}"
     let _ = w.trusted.db.run(sql_workspace_put(), params=[base_codec::json_str(PT_WS), base_codec::json_str(cloud_view), base_codec::json_int64(1000L)])
@@ -77,14 +77,14 @@ test "pair: a verified workspace may show a code while another workspace's lock 
     let alternate_base = lw_pub_hex(lw_seed(882))
     let alternate_sign = lw_seed(883)
     if variant != "already ready" {
-      let _ = w.trusted.set_device_identity(alternate_base, Some(ed25519_key_id(alternate_sign)))
-      w.trusted.set_lock_signer(Some(fn(words) -> Option[Bytes] { Some(mesh::ed25519_sign(alternate_sign, words).1) }))
+      let _ = w.trusted.set_device_identity(alternate_base, Some(t_key_id(alternate_sign)))
+      w.trusted.set_lock_signer(Some(fn(words) -> Option[Bytes] { Some(t_sign(alternate_sign, words).1) }))
     }
     let append = fn(ws : String, genesis : form::Json, ensure_device : Bool) -> form::Json {
       if ensure_device {
         lw_entry(keys.a1_sign, ws, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
           ("id", lw_s(alternate_base)), ("sub", lw_s("u-alice")), ("label", lw_s("Work Laptop")), ("kind", lw_s("app")),
-          ("sign_key", lw_s(ed25519_key_id(alternate_sign))),
+          ("sign_key", lw_s(t_key_id(alternate_sign))),
         ]))
       } else {
         lw_entry(keys.a1_sign, ws, 1, Some(lw_hash(genesis)), 1.0, "member", form::Json::Obj([
@@ -142,7 +142,7 @@ test "pair: a verified workspace may show a code while another workspace's lock 
       }
       phone.send(base_codec::json_obj([
         ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("kind", base_codec::json_str("app")),
-        ("workspaces", base_codec::json_arr(creds)), ("sign_key", base_codec::json_str(ed25519_key_id(keys.n_sign))),
+        ("workspaces", base_codec::json_arr(creds)), ("sign_key", base_codec::json_str(t_key_id(keys.n_sign))),
       ]))
       (remote, phone.close_fn)
     }
@@ -213,7 +213,7 @@ test "pair: an unsigned app and an expired web session can finish a new approval
     lw_must(pt_ok(pt_answer(w.fresh, 972)), "the code is accepted")
     let e = lw_posted_entries(w.t_cloud.asked[0].3)[0]
     let body = form::json_field(Some(e), "body").unwrap_or(form::Json::Null)
-    let signer = if web { None } else { Some(ed25519_key_id(keys.n_sign)) }
+    let signer = if web { None } else { Some(t_key_id(keys.n_sign)) }
     lw_must(form_str(e, "kind") == Some("device") && form_str(body, "id") == Some(id), "the CAS updates only this device")
     lw_must(form_str(body, "sign_key") == signer && pt_signed_in(w).is_some(), "the renewed device is valid and the app signs")
   }

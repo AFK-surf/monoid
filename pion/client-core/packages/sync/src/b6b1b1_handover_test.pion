@@ -133,12 +133,12 @@ fn hf_setup(
   let pseed = lw_seed(401)
   let a_base = lw_pub_hex(k.a1_base)
   let my_dev_fields : Array[(String, form::Json)] = [
-    ("key", lw_s(ed25519_key_id(pseed))),
+    ("key", lw_s(t_key_id(pseed))),
     ("id", lw_s(a_base)),
     ("label", lw_s("s1's app")),
   ]
   if mine != "otherKey" {
-    my_dev_fields.push(("sign_key", lw_s(ed25519_key_id(k.a1_sign))))
+    my_dev_fields.push(("sign_key", lw_s(t_key_id(k.a1_sign))))
   }
   let my_g = lw_entry(pseed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
@@ -165,18 +165,18 @@ fn hf_setup(
   let devices_j : Array[form::Json] = []
   if mine == "admin" || mine == "second" {
     members_j.push(form::Json::Obj([("sub", lw_s("s0")), ("email", lw_s("o@example.com")), ("role", lw_s("owner"))]))
-    devices_j.push(form::Json::Obj([("id", lw_s(s0.app_id)), ("sub", lw_s("s0")), ("kind", lw_s("app")), ("label", lw_s("s0's app")), ("sign_key", lw_s(ed25519_key_id(s0.app_sign)))]))
+    devices_j.push(form::Json::Obj([("id", lw_s(s0.app_id)), ("sub", lw_s("s0")), ("kind", lw_s("app")), ("label", lw_s("s0's app")), ("sign_key", lw_s(t_key_id(s0.app_sign)))]))
   }
   members_j.push(form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s(if mine == "admin" { "admin" } else { "owner" }))]))
   members_j.push(form::Json::Obj([("sub", lw_s("r2")), ("email", lw_s("bob@example.com")), ("role", lw_s(if bob_owner { "owner" } else { "admin" }))]))
   members_j.push(form::Json::Obj([("sub", lw_s("r3")), ("email", lw_s("xena@example.com")), ("role", lw_s("member"))]))
   let my_chain_sign = if mine == "otherKey" { other_sign } else { k.a1_sign }
-  devices_j.push(form::Json::Obj([("id", lw_s(a_base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(ed25519_key_id(my_chain_sign)))]))
-  devices_j.push(form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(ed25519_key_id(bob.app_sign)))]))
-  devices_j.push(form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(ed25519_key_id(xena.app_sign)))]))
+  devices_j.push(form::Json::Obj([("id", lw_s(a_base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(t_key_id(my_chain_sign)))]))
+  devices_j.push(form::Json::Obj([("id", lw_s(bob.app_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("r2's app")), ("sign_key", lw_s(t_key_id(bob.app_sign)))]))
+  devices_j.push(form::Json::Obj([("id", lw_s(xena.app_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("r3's app")), ("sign_key", lw_s(t_key_id(xena.app_sign)))]))
   if more_not_ready {
     members_j.push(form::Json::Obj([("sub", lw_s("r4")), ("email", lw_s("r4@example.com")), ("role", lw_s("member"))]))
-    devices_j.push(form::Json::Obj([("id", lw_s(r4.app_id)), ("sub", lw_s("r4")), ("kind", lw_s("app")), ("label", lw_s("r4's app")), ("sign_key", lw_s(ed25519_key_id(r4.app_sign)))]))
+    devices_j.push(form::Json::Obj([("id", lw_s(r4.app_id)), ("sub", lw_s("r4")), ("kind", lw_s("app")), ("label", lw_s("r4's app")), ("sign_key", lw_s(t_key_id(r4.app_sign)))]))
   }
   if more_web {
     members_j.push(form::Json::Obj([("sub", lw_s("r5")), ("email", lw_s("r5@example.com")), ("role", lw_s("admin"))]))
@@ -213,7 +213,7 @@ fn hf_setup(
   if !unbound {
     after(my_chain_sign, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(g_me))]))
   } else {
-    after(k.a1_sign, "device", form::Json::Obj([("id", lw_s(s1_phone_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's phone")), ("sign_key", lw_s(ed25519_key_id(s1_phone_sign)))]))
+    after(k.a1_sign, "device", form::Json::Obj([("id", lw_s(s1_phone_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's phone")), ("sign_key", lw_s(t_key_id(s1_phone_sign)))]))
   }
   after(bob.app_sign, "person", form::Json::Obj([("sub", lw_s("r2")), ("person", lw_s(bob.genesis))]))
   after(xena.app_sign, "person", form::Json::Obj([("sub", lw_s("r3")), ("person", lw_s(xena.genesis))]))
@@ -267,14 +267,14 @@ fn hf_setup(
   })
   core.attach_station_transport(LW_WS + "/" + st_a.id, st_a.transport(), workspace=LW_WS)
   core.attach_station_transport(LW_WS + "/" + st_b.id, st_b.transport(), workspace=LW_WS)
-  let _ = core.set_device_identity(a_base, Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(a_base, Some(t_key_id(k.a1_sign)))
   core.set_lock_signer(Some(b6b1_signer(k.a1_sign)))
   core.set_pair_random(pt_random(811))
   core.device_build = build
 
   let host = PlHost::new(pseed)
   if mine != "unpinned" && !no_log {
-    host.id = Some(ed25519_key_id(pseed))
+    host.id = Some(t_key_id(pseed))
   }
   core.set_personal_host(host.host())
   core.set_lock_ask_person(fn(reason : String, k_ask : (Result[Unit, String]) -> Unit) -> Unit {
@@ -381,7 +381,7 @@ test "b6b1b1 lock-handover [1]-[8]: explicit lock.handOver carries unbound, web,
   let ph_sign = lw_seed(792)
   let tail6 = w6.chain[w6.chain.length() - 1]
   let add_ph = lw_entry(w6.bob.app_sign, LW_WS, w6.chain.length(), Some(lw_hash(tail6)), 1002.0, "device", form::Json::Obj([
-    ("id", lw_s(ph_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("bob's phone")), ("sign_key", lw_s(ed25519_key_id(ph_sign))),
+    ("id", lw_s(ph_id)), ("sub", lw_s("r2")), ("kind", lw_s("app")), ("label", lw_s("bob's phone")), ("sign_key", lw_s(t_key_id(ph_sign))),
   ]))
   w6.chain.push(add_ph)
   w6.cloud.chain.push(add_ph)
@@ -436,7 +436,7 @@ test "b6b1b1 lock-handover [9]-[12]: forbidden for admin/otherKey/unpinned, unkn
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(cred_r5))])])),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("r5's app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(r5.app_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(r5.app_sign))),
     ("log", lw_codec(r5.log)),
   ])
   let replies : Array[base_codec::Json] = []
@@ -472,11 +472,11 @@ test "b6b1b1 lock-handover [13]: two owners hand over concurrently on split stat
     let xph_sign = lw_seed(796)
     let head0 = w.chain[w.chain.length() - 1]
     let xenas = lw_entry(w.xena.app_sign, LW_WS, w.chain.length(), Some(lw_hash(head0)), w.core.pair_now_secs(), "device", form::Json::Obj([
-      ("id", lw_s(xph_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("xena's phone")), ("sign_key", lw_s(ed25519_key_id(xph_sign))),
+      ("id", lw_s(xph_id)), ("sub", lw_s("r3")), ("kind", lw_s("app")), ("label", lw_s("xena's phone")), ("sign_key", lw_s(t_key_id(xph_sign))),
     ]))
     let xph_key = lw_seed(797)
     w.xena.log.push(lw_entry(w.xena.seed, "person:r3", 1, Some(w.xena.genesis), w.core.pair_now_secs(), "device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(xph_key))), ("id", lw_s(xph_id)), ("label", lw_s("xena's phone")), ("sign_key", lw_s(ed25519_key_id(xph_sign))),
+      ("key", lw_s(t_key_id(xph_key))), ("id", lw_s(xph_id)), ("label", lw_s("xena's phone")), ("sign_key", lw_s(t_key_id(xph_sign))),
     ])))
     w.a.bring_log(w.xena.log)
     w.b.bring_log(w.xena.log)
@@ -624,7 +624,7 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
   })
   core29.attach_station_transport(LW_WS + "/" + w29.a.id, w29.a.transport(), workspace=LW_WS)
   core29.attach_station_transport(LW_WS + "/" + w29.b.id, w29.b.transport(), workspace=LW_WS)
-  let _ = core29.set_device_identity(w29.a_base, Some(ed25519_key_id(w29.a_sign)))
+  let _ = core29.set_device_identity(w29.a_base, Some(t_key_id(w29.a_sign)))
   core29.set_lock_signer(Some(b6b1_signer(w29.a_sign)))
   core29.set_pair_random(pt_random(829))
   core29.device_build = "0.2.9300"
@@ -684,7 +684,7 @@ test "b6b1b1 lock-handover [25]-[35]: station gates, upgrade.lines overview stat
   let cph_sign = lw_seed(799)
   let t35 = w35.chain[w35.chain.length() - 1]
   let add35 = lw_entry(w35.a_sign, LW_WS, w35.chain.length(), Some(lw_hash(t35)), 1002.0, "device", form::Json::Obj([
-    ("id", lw_s(cph_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's phone")), ("sign_key", lw_s(ed25519_key_id(cph_sign))),
+    ("id", lw_s(cph_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's phone")), ("sign_key", lw_s(t_key_id(cph_sign))),
   ]))
   w35.chain.push(add35)
   w35.cloud.chain.push(add35)
@@ -802,8 +802,8 @@ test "b6b1b1 lock-handover [36]-[42]: carried unbound piggyback bind and no-log 
   // [41] `noLog`: approving own new app (`person:u-alice`) face to face begins own log + binds + admits app in 1 ask
   let w41 = hf_setup("hf-41", early=true, mine="second", unbound=true, no_log=true)
   let app41 = lw_pub_hex(lw_seed(802))
-  let app41_key = ed25519_key_id(lw_seed(803))
-  let app41_sign = ed25519_key_id(lw_seed(804))
+  let app41_key = t_key_id(lw_seed(803))
+  let app41_sign = t_key_id(lw_seed(804))
   let (_, _, app_line, trusted41) = pt_link(w41.rt, 1)
   w41.core.pair_serve(app41, trusted41)
   let cred41 = pt_jwt(w41.grant_keys.cloud, LW_WS, app41, "u-alice", "alice@example.com", 4102444800.0)

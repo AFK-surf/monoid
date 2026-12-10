@@ -19,7 +19,7 @@ fn ho_must(cond : Bool, msg : String) -> Unit {
 fn ho_person(k : LwKeys, pseed : Bytes) -> form::Json {
   lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])),
   ]))
 }
 
@@ -32,14 +32,14 @@ fn ho_world(name : String, at : Double) -> (effect::Runtime, ClientCore, LwStati
   let core = lw_core(rt, name, k, Some(k.a1_sign), st)
   let pseed = lw_seed(401)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   core.set_personal_host(h.host())
   let pg = ho_person(k, pseed)
   let p_phone = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(402)))),
+    ("key", lw_s(t_key_id(lw_seed(402)))),
     ("id", lw_s(lw_pub_hex(lw_seed(29)))),
     ("label", lw_s("Alice Phone")),
-    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   let g = lw_genesis(k, LW_WS)
   let bind = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(pg)))]))
@@ -201,7 +201,7 @@ test "remove (6C R2): her phone taken off her own lock, the bound workspace's lo
   let phone = lw_pub_hex(lw_seed(29))
   let phone_key = lw_seed(402)
   let d = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(phone_key))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   ho_must(core.load_person_lock_json(lw_codec([pg, d]), "u-alice"), "her phone on her lock")
   let _ = lw_call(core, 7, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + phone + "\"}")
@@ -224,7 +224,7 @@ test "remove (6C R2): her phone taken off her own lock, the bound workspace's lo
   ho_must(lw_err(f).length() > 0, "the call fails: " + match f { Some(x) => base_codec::json_stringify(x); None => "none" })
   // (asked again with the same key, off her own lock already: the workspace's lock still letting it in is taken out)
   let asked = cloud.asked.length()
-  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(phone_key) + "\"}")
   let _ = rt.run_ready()
   ho_must(cloud.asked.length() == asked + 1 && cloud.asked[asked].3.contains("device.remove") && cloud.asked[asked].3.contains(phone), "taken out of the bound workspace's lock: " + cloud.asked.length().to_string())
   ho_must(!cloud.asked[asked].2.contains("personal-lock"), "nothing more signed on her own lock")
@@ -260,14 +260,14 @@ test "remove (6C R2): a cold start's lock.removeDevice of a bound device waits f
   let core = lw_core(rt, "ho-cold-remove", k, Some(k.a1_sign), st)
   let pseed = lw_seed(401)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let pkey = pr_hex_key("personal-lock-pending-")
   h.hold_reads.push(pkey)
   core.set_personal_host(h.host())
   let pg = ho_person(k, pseed)
   let phone = lw_pub_hex(lw_seed(29))
   let d = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(402)))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(lw_seed(402)))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   let g = lw_genesis(k, LW_WS)
   let bind = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(pg)))]))
@@ -299,7 +299,7 @@ fn ho_half_removed(name : String) -> (effect::Runtime, ClientCore, LwCloud, Stri
   let phone = lw_pub_hex(lw_seed(29))
   let phone_key = lw_seed(402)
   let d = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(phone_key))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   ho_must(core.load_person_lock_json(lw_codec([pg, d]), "u-alice"), "her phone on her lock")
   let _ = lw_call(core, 7, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + phone + "\"}")
@@ -325,7 +325,7 @@ fn ho_repair(core : ClientCore, phone : String, pseed : Bytes) -> Unit {
   let last = pinned[pinned.length() - 1]
   let seq = pinned.length()
   let again = lw_entry(pseed, "person:u-alice", seq, Some(lw_hash(last)), 10.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(403)))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(lw_seed(403)))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   let es = pinned.copy()
   es.push(again)
@@ -349,7 +349,7 @@ test "remove (6C R4): the old key asked again after the phone was paired again u
   let (rt, core, cloud, phone, key1, pseed) = ho_half_removed("ho-repaired")
   ho_repair(core, phone, pseed)
   let at = cloud.asked.length()
-  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(key1) + "\"}")
+  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(key1) + "\"}")
   let _ = rt.run_ready()
   let mut n = 0
   while cloud.waiting() > 0 && n < 6 {
@@ -387,7 +387,7 @@ test "remove (6C R5): a device paired again while its removal waited for the wor
   let held : Array[() -> Unit] = []
   core.in_lock_turn(LW_WS, fn(done : () -> Unit) -> Unit { held.push(done) })
   let at = cloud.asked.length()
-  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(key1) + "\"}")
+  let _ = lw_call(core, 9, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(key1) + "\"}")
   let _ = rt.run_ready()
   ho_must(held.length() == 1 && !ho_took_out_since(cloud, at, phone), "waiting for the turn")
   ho_repair(core, phone, pseed)

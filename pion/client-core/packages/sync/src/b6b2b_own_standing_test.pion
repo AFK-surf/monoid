@@ -2,7 +2,7 @@ import "form"
 import "views"
 
 fn b6b2b_ws_device(id : String, sub : String, key : Bytes, label : String, said : Option[String]) -> form::Json {
-  let fields = [("id", lw_s(id)), ("sub", lw_s(sub)), ("label", lw_s(label)), ("kind", lw_s("app")), ("sign_key", lw_s(ed25519_key_id(key)))]
+  let fields = [("id", lw_s(id)), ("sub", lw_s(sub)), ("label", lw_s(label)), ("kind", lw_s("app")), ("sign_key", lw_s(t_key_id(key)))]
   match said {
     Some(k) => fields.push(("person_key", lw_s(k)))
     None => ()
@@ -31,16 +31,16 @@ test "own lock: a matching device id cannot carry another workspace signer's end
   let signer_made_by_owner = lw_seed(413)
   let signer_on_personal_lock = lw_seed(414)
   let second_signer = lw_seed(415)
-  let second_personal = ed25519_key_id(lw_seed(416))
-  let first_personal = ed25519_key_id(lw_seed(417))
+  let second_personal = t_key_id(lw_seed(416))
+  let first_personal = t_key_id(lw_seed(417))
   b6b2b_ws_append(chain, keys.a1_sign, "device", b6b2b_ws_device(first, carol, signer_made_by_owner, "First", None))
   b6b2b_ws_append(chain, signer_made_by_owner, "device", b6b2b_ws_device(second, carol, second_signer, "Second", None))
   b6b2b_ws_append(chain, second_signer, "device", b6b2b_ws_device(second, carol, second_signer, "Second", Some(second_personal)))
   let standings = own_standings_of(chain, carol, 1.0)
   let child = b6b2b_standing_of(standings, second)
-  lw_must(child.by == Some(first) && child.by_key == Some(ed25519_key_id(signer_made_by_owner)), "the signed workspace entry records the key as well as the id")
+  lw_must(child.by == Some(first) && child.by_key == Some(t_key_id(signer_made_by_owner)), "the signed workspace entry records the key as well as the id")
   for matches in [false, true] {
-    let signer = ed25519_key_id(if matches { signer_made_by_owner } else { signer_on_personal_lock })
+    let signer = t_key_id(if matches { signer_made_by_owner } else { signer_on_personal_lock })
     let signers : Map[String, Bool] = Map::new()
     signers.set(signer, true)
     let said : Map[String, Bool] = Map::new()
@@ -64,8 +64,8 @@ test "own lock: a verified standing survives a restatement but starts over after
   let signer_c = lw_seed(422)
   let b = lw_pub_hex(lw_seed(423))
   let c = lw_pub_hex(lw_seed(424))
-  let key_b = ed25519_key_id(lw_seed(425))
-  let key_c = ed25519_key_id(lw_seed(426))
+  let key_b = t_key_id(lw_seed(425))
+  let key_c = t_key_id(lw_seed(426))
   let alice = "u-alice"
   let chain = [pt_genesis(keys, PT_WS, [])]
   b6b2b_ws_append(chain, keys.a1_sign, "device", b6b2b_ws_device(b, alice, signer_b, "Laptop", None))
@@ -79,9 +79,9 @@ test "own lock: a verified standing survives a restatement but starts over after
   let b0 = b6b2b_standing_of(initial, b)
   let c0 = b6b2b_standing_of(initial, c)
   lw_must(a0.by.is_none() && a0.by_key.is_none() && a0.by_sub.is_none() && a0.since == 0 && a0.said.is_none(), "the genesis signer has no voucher")
-  lw_must(g0.by == Some(owner) && g0.by_key == Some(ed25519_key_id(keys.a1_sign)) && g0.by_sub == Some(alice) && g0.since == 0 && g0.said.is_none(), "the genesis signer vouches for the other device")
-  lw_must(b0.by == Some(owner) && b0.by_key == Some(ed25519_key_id(keys.a1_sign)) && b0.by_sub == Some(alice) && b0.since == 1 && b0.said == Some(key_b), "the first addition keeps its own standing and stated key")
-  lw_must(c0.by == Some(b) && c0.by_key == Some(ed25519_key_id(signer_b)) && c0.by_sub == Some(alice) && c0.since == 2 && c0.said == Some(key_c), "the second addition keeps its immediate voucher")
+  lw_must(g0.by == Some(owner) && g0.by_key == Some(t_key_id(keys.a1_sign)) && g0.by_sub == Some(alice) && g0.since == 0 && g0.said.is_none(), "the genesis signer vouches for the other device")
+  lw_must(b0.by == Some(owner) && b0.by_key == Some(t_key_id(keys.a1_sign)) && b0.by_sub == Some(alice) && b0.since == 1 && b0.said == Some(key_b), "the first addition keeps its own standing and stated key")
+  lw_must(c0.by == Some(b) && c0.by_key == Some(t_key_id(signer_b)) && c0.by_sub == Some(alice) && c0.since == 2 && c0.said == Some(key_c), "the second addition keeps its immediate voucher")
   let ancestors = views::ancestors_of(initial, c)
   lw_must(ancestors.length() == 2 && ancestors[0].id == b && ancestors[1].id == owner && views::ancestors_of(initial, owner).length() == 0, "ancestors follow the original signing order")
   b6b2b_ws_append(chain, keys.a1_sign, "device", b6b2b_ws_device(b, alice, signer_b, "Renamed", None))
@@ -91,7 +91,7 @@ test "own lock: a verified standing survives a restatement but starts over after
   b6b2b_ws_append(chain, keys.a1_sign, "device.remove", form::Json::Obj([("id", lw_s(c))]))
   b6b2b_ws_append(chain, keys.a1_sign, "device", b6b2b_ws_device(c, alice, signer_c, "Tablet", None))
   let c1 = b6b2b_standing_of(stands(), c)
-  lw_must(c1.by == Some(owner) && c1.by_key == Some(ed25519_key_id(keys.a1_sign)) && c1.by_sub == Some(alice) && c1.since == 8 && c1.said.is_none(), "adding the removed device gives it a fresh standing")
+  lw_must(c1.by == Some(owner) && c1.by_key == Some(t_key_id(keys.a1_sign)) && c1.by_sub == Some(alice) && c1.since == 8 && c1.said.is_none(), "adding the removed device gives it a fresh standing")
   b6b2b_ws_append(chain, signer_c, "device", b6b2b_ws_device(c, alice, signer_c, "Tablet", Some(key_c)))
   lw_must(b6b2b_standing_of(stands(), c).said == Some(key_c), "the re-added app may say its key again")
   b6b2b_ws_append(chain, signer_b, "device.remove", form::Json::Obj([("id", lw_s(owner))]))

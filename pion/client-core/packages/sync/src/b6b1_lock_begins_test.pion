@@ -25,7 +25,7 @@ fn b6b1_carried_admin(name : String, role : String = "admin") -> (ClientCore, Mv
     ("sub", base_codec::json_str("u-bob")),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("Bob's app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(keys.a2_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(keys.a2_sign))),
   ]))
   let open = codec_to_form(with_field(form_to_codec(fixture.open), "cloud_keys", Some(form_to_codec(pt_cloud_keys(pt_keys())))))
   let body = codec_to_form(with_field(with_field(body, "members", Some(members)), "devices", Some(base_codec::json_arr(devices))))
@@ -46,9 +46,9 @@ fn b6b1_carried_admin(name : String, role : String = "admin") -> (ClientCore, Mv
   let _ = core.set_db_account_sub("u-bob")
   core.set_viewer("bob@example.com", sub="u-bob", role=role)
   core.membership.set_role(LW_WS, role)
-  let _ = core.set_device_identity(lw_pub_hex(bob_base), Some(ed25519_key_id(keys.a2_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(bob_base), Some(t_key_id(keys.a2_sign)))
   core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.a2_sign, words)
+    let (_, sig) = t_sign(keys.a2_sign, words)
     Some(sig)
   }))
   let host = PlHost::new(lw_seed(802))
@@ -154,9 +154,9 @@ test "b6b1 lock-statements: only a station advertising rootout lets another owne
   let bob = lw_seed(802)
   let person = lw_entry(bob, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-bob")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(bob))), ("id", lw_s(core.device_id)), ("label", lw_s("Bob's app"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(bob))), ("id", lw_s(core.device_id)), ("label", lw_s("Bob's app"))])),
   ]))
-  host.id = Some(ed25519_key_id(bob))
+  host.id = Some(t_key_id(bob))
   lw_must(core.load_person_lock_json(lw_codec([person]), "u-bob"), "the owner already stands on their personal log")
   core.auth_store.register_account(views::StoredAccount::{
     sub: "u-bob", email: "bob@example.com", name: "Bob", picture: "", access: "test-access", refresh: "test-refresh", access_expires: 0L,
@@ -242,7 +242,7 @@ test "b6b1 lock-statements: a root person rebound to a new log can turn safe mod
   let seed = lw_seed(623)
   let old_seed = lw_keys().a1_sign
   let device = lw_pub_hex(lw_seed(625))
-  let key = ed25519_key_id(seed)
+  let key = t_key_id(seed)
   let new_genesis = lw_entry(seed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([("key", lw_s(key)), ("id", lw_s(device)), ("label", lw_s("New app")), ("sign_key", lw_s(key))])),

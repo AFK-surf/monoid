@@ -19,7 +19,7 @@ test "bind person: tried again as the lock is read again with the same head, onc
     form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Station Two"))]))
   let chain = [genesis, station]
   match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
-  w.h.id = Some(ed25519_key_id(personal_seed))
+  w.h.id = Some(t_key_id(personal_seed))
   pl_pin(w.core, log)
   let probe = "GET /lock?after=999999999"
   let supports = "{\"head\":null,\"takes\":[\"person\"]}"

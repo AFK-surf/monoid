@@ -48,9 +48,9 @@ fn b6b1b2_cloud_world(name : String, prefix : Int) -> B6b1b2CloudWorld {
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, signature) = mesh::ed25519_sign(keys.a1_sign, bytes)
+    let (_, signature) = t_sign(keys.a1_sign, bytes)
     Some(signature)
   }))
   let cloud = LwCloud::new(rt)
@@ -202,7 +202,7 @@ test "b6b1b2 lock-pending: repeating a waiting removal returns the original row"
   let signing = [0]
   w.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
     signing[0] += 1
-    let (_, signature) = mesh::ed25519_sign(w.keys.a1_sign, bytes)
+    let (_, signature) = t_sign(w.keys.a1_sign, bytes)
     Some(signature)
   }))
   let immediate = b6b1b2_cloud_call(w, 1, "lock.removeDevice", device=device)
@@ -245,9 +245,9 @@ test "b6b1b2 cloud-lock-coordination: personal catch-up keeps a sibling removal 
   let w = b6b1b2_cloud_world("b6b1b2-personal-atomic", 0)
   let seed = lw_seed(21)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   w.core.set_personal_host(host.host())
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(w.keys.a1_sign)))
+  let genesis = pl_genesis(seed, Some(t_key_id(w.keys.a1_sign)))
   let chain = [genesis]
   let mut prev = lw_hash(genesis)
   for seq in 1..<126 {
@@ -263,7 +263,7 @@ test "b6b1b2 cloud-lock-coordination: personal catch-up keeps a sibling removal 
   chain.push(two)
   b6b1b2_cloud_must(w.core.load_person_lock_json(lw_codec(chain), "u-alice"), "could not load the prior device's signed history")
   let _ = b6b1b2_cloud_call(w, 1, "adb.personalRemove", params=[
-    ("sub", base_codec::json_str("u-alice")), ("key", base_codec::json_str(ed25519_key_id(key_one))),
+    ("sub", base_codec::json_str("u-alice")), ("key", base_codec::json_str(t_key_id(key_one))),
   ])
   b6b1b2_cloud_must(w.cloud.waiting() == 1 && w.cloud.asked[0].2 == PERSONAL_LOCK_PATH, "expected the personal lock CAS")
   let removing = lw_posted_entries(w.cloud.asked[0].3)
@@ -423,7 +423,7 @@ test "b6b1b2 lock-calls-answer: an app cannot be renewed on an unmoved chain" {
   let signatures : Array[Bytes] = []
   w.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
     signatures.push(bytes)
-    let (_, signature) = mesh::ed25519_sign(w.keys.a1_sign, bytes)
+    let (_, signature) = t_sign(w.keys.a1_sign, bytes)
     Some(signature)
   }))
   let once = b6b1b2_cloud_call(w, 1, "lock.renew", device=app)

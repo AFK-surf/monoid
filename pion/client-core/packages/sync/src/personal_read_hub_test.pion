@@ -80,7 +80,7 @@ test "personal lock: a cloud saying the person has a lock is noted unverified, n
   pr_must(w.s1.seen.contains("GET /lock/person") && w.s2.seen.contains("GET /lock/person"), "the scoped hint requests complete chains")
   let approvers = core.personal_approvers()
   pr_must(core.personal_standing() == "outside" && approvers.length() == 1 &&
-    approvers[0].id == lw_pub_hex(lw_keys().a1_base) && approvers[0].key == ed25519_key_id(owner_seed),
+    approvers[0].id == lw_pub_hex(lw_keys().a1_base) && approvers[0].key == t_key_id(owner_seed),
     "the verified station chain leaves this device outside, with the owner as its sole approver")
   pr_must(core.personal_pinned().length() == 0, "nothing pinned of the cloud's word")
   core.stop()

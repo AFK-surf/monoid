@@ -18,7 +18,7 @@ import "views"
 
 fn b6b1_signer(seed : Bytes) -> (Bytes) -> Option[Bytes] {
   fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(seed, b)
+    let (_, sig) = t_sign(seed, b)
     Some(sig)
   }
 }
@@ -626,9 +626,9 @@ fn hc_entry_kp(kp : crypto::Ed25519KeyPair, key_id : String, ws : String, seq : 
 }
 
 fn hc_kp(seed : Bytes) -> (crypto::Ed25519KeyPair, String) {
-  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
-    Ok(k) => k
-    Err(_) => panic("hc_kp from_seed")
+  let kp = match t_kp(seed) {
+    Some(k) => k
+    None => panic("hc_kp from_seed")
   }
   (kp, "ed25519:" + base_codec::hex_encode(kp.public_key()))
 }
@@ -655,10 +655,10 @@ fn hc_member(sub : String, role_idx : Int, with_phone : Bool) -> CrowdMember {
     let ph_base = b6b1_crowd_seed(15000 + role_idx)
     let ph_sign = b6b1_crowd_seed(16000 + role_idx)
     log.push(hc_entry_kp(pkp, pkey_id, "person:" + sub, 1, Some(lw_hash(g)), 1001.0, "device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(ph_key))),
+      ("key", lw_s(t_key_id(ph_key))),
       ("id", lw_s(lw_pub_hex(ph_base))),
       ("label", lw_s(sub + "'s phone")),
-      ("sign_key", lw_s(ed25519_key_id(ph_sign))),
+      ("sign_key", lw_s(t_key_id(ph_sign))),
     ])))
   }
   CrowdMember::{ sub, seed: pseed, app_id, app_sign, app_sign_id, app_sign_kp, log, genesis: lw_hash(g) }
@@ -670,10 +670,10 @@ fn hc_add_phone(m : CrowdMember, salt_idx : Int) -> Unit {
   let ph_sign = b6b1_crowd_seed(19000 + salt_idx)
   let prev = lw_hash(m.log[m.log.length() - 1])
   m.log.push(lw_entry(m.seed, "person:" + m.sub, m.log.length(), Some(prev), 1010.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(ph_key))),
+    ("key", lw_s(t_key_id(ph_key))),
     ("id", lw_s(lw_pub_hex(ph_base))),
     ("label", lw_s(m.sub + "'s extra phone")),
-    ("sign_key", lw_s(ed25519_key_id(ph_sign))),
+    ("sign_key", lw_s(t_key_id(ph_sign))),
   ])))
 }
 
@@ -693,10 +693,10 @@ fn hc_setup(
   let my_g = lw_entry(pseed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(pseed))),
+      ("key", lw_s(t_key_id(pseed))),
       ("id", lw_s(lw_pub_hex(k.a1_base))),
       ("label", lw_s("s1's app")),
-      ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+      ("sign_key", lw_s(t_key_id(k.a1_sign))),
     ])),
   ]))
   let g_me = lw_hash(my_g)
@@ -798,11 +798,11 @@ fn hc_setup(
     Some(sc) => core.attach_station_transport(LW_WS + "/" + sc.id, sc.transport(), workspace=LW_WS)
     None => ()
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core.set_lock_signer(Some(b6b1_signer(k.a1_sign)))
   core.device_build = build
   let host = PlHost::new(pseed)
-  host.id = Some(ed25519_key_id(pseed))
+  host.id = Some(t_key_id(pseed))
   core.set_personal_host(host.host())
   core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   ho_must(core.load_person_lock_json(lw_codec([my_g]), "u-alice"), "alice log pinned")

@@ -43,10 +43,10 @@ test "personal begin: quiet retries after a lost response or full station approv
     let w = ol_world("personal-quiet-approved-retry-" + lost.to_string(), false)
     let keys = lw_keys()
     let g = lw_genesis(keys, LW_WS)
-    let peer_key = ed25519_key_id(lw_seed(837))
+    let peer_key = t_key_id(lw_seed(837))
     let phone = lw_entry(keys.a2_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
       ("id", lw_s(lw_pub_hex(lw_seed(29)))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Workspace Phone")),
-      ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))), ("person_key", lw_s(peer_key)),
+      ("sign_key", lw_s(t_key_id(keys.a2_sign))), ("person_key", lw_s(peer_key)),
     ]))
     match w.core.apply_lock_chain([g, phone], lw_hash(g)) {
       Ok(_) => ()

@@ -276,7 +276,7 @@ test "vault W6D-1 R2: a recovery whose person's own lock got another root meanwh
   let _ = core.handle_wire("{\"id\":3,\"call\":\"vault.recover\",\"params\":{" + vt_ws() + ",\"words\":\"" + words + "\"}}")
   let _ = rt.run_ready()
   // (another root pinned as its write is out)
-  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(366), Some(ed25519_key_id(k.a1_sign))))]
+  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(366), Some(t_key_id(k.a1_sign))))]
   st.hold = false
   vr_release(rt, st.held)
   let _ = vr_answer(core, 3)
@@ -290,7 +290,7 @@ test "vault W6D-1 R2: in safe mode a set-up at a cold start waits for what is ke
   let h = VtHost::new()
   let core = vt_core(rt, "r2-safe-wal", st, h)
   let ph = PlHost::new(lw_seed(371))
-  ph.id = Some(ed25519_key_id(ph.seed))
+  ph.id = Some(t_key_id(ph.seed))
   ph.kv.set(personal_tofu_wal_key("u-alice"), "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"root\":\"" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "\",\"chain\":[],\"stage\":\"publishing\"}")
   core.set_personal_host(ph.host())
   let _ = vt_topic(core, 1, "vaults", "")

@@ -90,7 +90,7 @@ fn ad_setup(
   let me_sign = k.a1_sign
   let me_g = lw_entry(me_seed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(me_seed))), ("id", lw_s(me_id)), ("label", lw_s("s1's app")), ("sign_key", lw_s(ed25519_key_id(me_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(me_seed))), ("id", lw_s(me_id)), ("label", lw_s("s1's app")), ("sign_key", lw_s(t_key_id(me_sign)))])),
   ]))
   let me_log : Array[form::Json] = [me_g]
   let me_root = lw_hash(me_g)
@@ -161,10 +161,10 @@ fn ad_setup(
     form::Json::Obj([("sub", lw_s("s2")), ("email", lw_s("b@example.com")), ("role", lw_s(carried_s2_role))]),
   ]
   let g1_devs : Array[form::Json] = [
-    form::Json::Obj([("id", lw_s(me_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(ed25519_key_id(me_sign)))]),
+    form::Json::Obj([("id", lw_s(me_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("s1's app")), ("sign_key", lw_s(t_key_id(me_sign)))]),
   ]
   if carried_s2_app {
-    g1_devs.push(form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(722)))), ("sub", lw_s("s2")), ("kind", lw_s("app")), ("label", lw_s("s2 old app")), ("sign_key", lw_s(ed25519_key_id(lw_seed(723))))]))
+    g1_devs.push(form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(722)))), ("sub", lw_s("s2")), ("kind", lw_s("app")), ("label", lw_s("s2 old app")), ("sign_key", lw_s(t_key_id(lw_seed(723))))]))
   }
   for extra in carried_s2_extra {
     let (id, signer) = extra
@@ -190,7 +190,7 @@ fn ad_setup(
     let else_seed = lw_seed(709)
     let else_g = lw_entry(else_seed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-alice")),
-      ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(else_seed))), ("id", lw_s(lw_pub_hex(lw_seed(710)))), ("label", lw_s("Other Phone"))])),
+      ("device", form::Json::Obj([("key", lw_s(t_key_id(else_seed))), ("id", lw_s(lw_pub_hex(lw_seed(710)))), ("label", lw_s("Other Phone"))])),
     ]))
     st1.bring_log([else_g])
   }
@@ -203,13 +203,13 @@ fn ad_setup(
   core.membership.set_role(LW_WS, eff_role)
   core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "alice@example.com", name: "Alice", picture: "", access: "tok-a", refresh: "ref-a", access_expires: 0L })
   core.attach_station_transport(LW_WS + "/" + st1.id, st1.transport(), workspace=LW_WS)
-  let _ = core.set_device_identity(me_id, Some(ed25519_key_id(me_sign)))
+  let _ = core.set_device_identity(me_id, Some(t_key_id(me_sign)))
   core.set_lock_signer(Some(b6b1_signer(me_sign)))
   core.set_pair_random(pt_random(931))
 
   let host = PlHost::new(me_seed)
   if own_mode == "on" {
-    host.id = Some(ed25519_key_id(me_seed))
+    host.id = Some(t_key_id(me_seed))
   }
   core.set_personal_host(host.host())
   core.set_lock_ask_person(fn(r : String, k_ask : (Result[Unit, String]) -> Unit) -> Unit {
@@ -452,7 +452,7 @@ test "b6b1b1 lock-admits [9]-[16]: newcomer first-device roleText, lockAdded not
       base_codec::json_obj([("ws", base_codec::json_str(AD_WS2)), ("credential", base_codec::json_str(c_w2))]),
     ])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(ans9, "t") == Some("code"), "code shown for r9 across 2 workspaces")
   let pr9 = match w9.core.evaluate_lock_prompts_topic(1L, protocol::Topic::{ name: "lockPrompts", params: [] }) {
@@ -467,7 +467,7 @@ test "b6b1b1 lock-admits [9]-[16]: newcomer first-device roleText, lockAdded not
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w11.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(a11, "t") == Some("code") && (ad_prove(w11, l11, nc.app_id, [LW_WS]) is Ok(_)), "admitted without note")
   match w11.core.held_effective_lock(LW_WS) {
@@ -482,7 +482,7 @@ test "b6b1b1 lock-admits [9]-[16]: newcomer first-device roleText, lockAdded not
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w14.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(a14, "t") == Some("code") && (ad_prove(w14, l14, nc.app_id, [LW_WS]) is Ok(_)), "admitted viewer")
   match w14.core.held_effective_lock(LW_WS) {
@@ -497,7 +497,7 @@ test "b6b1b1 lock-admits [9]-[16]: newcomer first-device roleText, lockAdded not
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w13.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(a13_bad, "error") == Some("not_here") && w13.host.asked.length() == 0, "admin with owner note refused before code")
 }
@@ -552,10 +552,10 @@ test "b6b1b1 lock-admits [24],[25],[27],[28]: Bug #10 out refusal (lock_out_of, 
   let w27 = ad_setup("ad-27", root_alice=true, mine_role="none", own_mode="other")
   // Give station TWO conflicting personal geneses for `u-alice` with none pinned locally -> `personal_approvers_unverified() == true`!
   let g_unv1 = lw_entry(lw_seed(751), "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
-    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(751)))), ("id", lw_s(lw_pub_hex(lw_seed(752)))), ("label", lw_s("Phone 1"))])),
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(751)))), ("id", lw_s(lw_pub_hex(lw_seed(752)))), ("label", lw_s("Phone 1"))])),
   ]))
   let g_unv2 = lw_entry(lw_seed(753), "person:u-alice", 0, None, 1001.0, "genesis", form::Json::Obj([
-    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(753)))), ("id", lw_s(lw_pub_hex(lw_seed(754)))), ("label", lw_s("Phone 2"))])),
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(753)))), ("id", lw_s(lw_pub_hex(lw_seed(754)))), ("label", lw_s("Phone 2"))])),
   ]))
   let mh27 = MhStation::new(w27.rt)
   mh27.routes.set("GET /lock/person", (200, "{\"chains\":[" + base_codec::json_stringify(mv_log_json(lw_hash(g_unv1), [g_unv1])) + "," + base_codec::json_stringify(mv_log_json(lw_hash(g_unv2), [g_unv2])) + "]}"))
@@ -605,7 +605,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w37.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(ans_off, "error") == Some("off"), "Bug #6: moved off answers {t:'no', error:'off'}, got: " + base_codec::json_stringify(ans_off))
   ho_must(w37.st1.asked.length() > st_before, "reread lock on station")
@@ -626,7 +626,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w38.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ])
   let (_, a38_retry) = ad_serve_hello(w38, nc.app_id, hello38)
   ho_must(proto_str(a38_retry, "error") == Some("retry"), "Bug #6 [38.4]: transient view refresh failure -> retry")
@@ -639,7 +639,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w38.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))),
     ("log", lw_codec(r8.log)), ("logs", base_codec::json_obj([("r8", lw_codec(r8.log)), ("r9", lw_codec(nc.log))])),
   ]))
   ho_must(proto_str(a38_logs, "t") == Some("code"), "[38.2]: admitOf reads hello.logs[sub]")
@@ -666,7 +666,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w37.pk.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   ho_must(proto_str(a38_reopen, "t") == Some("code"), "Bug #6 [38.3]: reopened moved workspace refreshed -> code")
 
@@ -681,7 +681,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w40.grant_keys.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ])
   // 1) Station & cloud down during `beginsHere` personal refresh -> `"retry"`
   w40.a.down = true
@@ -713,7 +713,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
   let w41b = hf_setup("ad-41-outside", early=true, mine="second", unbound=true, no_log=true)
   let _ = w41b.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(ws40_doc), base_codec::json_int64(1005L)])
   let other_s1 = lw_entry(lw_seed(961), "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
-    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(961)))), ("id", lw_s(lw_pub_hex(lw_seed(962)))), ("label", lw_s("Other"))])),
+    ("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(961)))), ("id", lw_s(lw_pub_hex(lw_seed(962)))), ("label", lw_s("Other"))])),
   ]))
   w41b.a.bring_log([other_s1])
   w41b.b.bring_log([other_s1])
@@ -725,7 +725,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w41b.grant_keys.cloud, LW_WS, nc.app_id, "r9", "r9@example.com", 4102444800.0)))])])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
+    ("sign_key", base_codec::json_str(t_key_id(nc.app_sign))), ("log", lw_codec(nc.log)),
   ]))
   k40 = 0
   while g41b.length() == 0 && k40 < 20 { let _ = w41b.rt.run_ready(); w41b.rt.advance(300); k40 += 1 }
@@ -743,7 +743,7 @@ test "b6b1b1 lock-admits [37],[38],[39],[40],[41]: Bug #6 serveTrusted off/refre
   }
   let base39 : Array[(String, base_codec::Json)] = [
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("kind", base_codec::json_str("app")),
-    ("label", base_codec::json_str("测试设备")), ("sign_key", base_codec::json_str(ed25519_key_id(lw_seed(971)))),
+    ("label", base_codec::json_str("测试设备")), ("sign_key", base_codec::json_str(t_key_id(lw_seed(971)))),
     ("build", base_codec::json_str("0.1.0")), ("workspaces", base_codec::json_arr(wss10)),
     ("box", base_codec::json_str("pub")), ("boxCerts", base_codec::json_obj([("p1", base_codec::json_obj([("cert", base_codec::json_str(big_cert))]))])),
   ]
@@ -826,7 +826,7 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let (_, a45_1) = ad_serve_hello(w45_app, s2_m.app_id, base_codec::json_obj([
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w45_app.pk.cloud, LW_WS, s2_m.app_id, "s2", "b@example.com", 4102444800.0)))])])),
-    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")), ("sign_key", base_codec::json_str(ed25519_key_id(s2_m.app_sign))), ("log", lw_codec(s2_m.log)),
+    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")), ("sign_key", base_codec::json_str(t_key_id(s2_m.app_sign))), ("log", lw_codec(s2_m.log)),
   ]))
   ho_must(proto_str(a45_1, "error") == Some("not_here"), "[45.1] carried member with app refused")
 
@@ -835,7 +835,7 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let (_, a45_2) = ad_serve_hello(w45_mis, s2_m.app_id, base_codec::json_obj([
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w45_mis.pk.cloud, LW_WS, s2_m.app_id, "s2", "spoofed@example.com", 4102444800.0)))])])),
-    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")), ("sign_key", base_codec::json_str(ed25519_key_id(s2_m.app_sign))), ("log", lw_codec(s2_m.log)),
+    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Pixel")), ("sign_key", base_codec::json_str(t_key_id(s2_m.app_sign))), ("log", lw_codec(s2_m.log)),
   ]))
   ho_must(proto_str(a45_2, "error") == Some("not_here"), "[45.2] mismatched email refused")
 
@@ -846,12 +846,12 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let (la, aa) = ad_serve_hello(w45_pend, s2_a.app_id, base_codec::json_obj([
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w45_pend.pk.cloud, LW_WS, s2_a.app_id, "s2", "B@EXAMPLE.COM", 4102444800.0)))])])),
-    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Phone A")), ("sign_key", base_codec::json_str(ed25519_key_id(s2_a.app_sign))), ("log", lw_codec(s2_a.log)),
+    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Phone A")), ("sign_key", base_codec::json_str(t_key_id(s2_a.app_sign))), ("log", lw_codec(s2_a.log)),
   ]))
   let (lb, ab) = ad_serve_hello(w45_pend, s2_b.app_id, base_codec::json_obj([
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)),
     ("workspaces", base_codec::json_arr([base_codec::json_obj([("ws", base_codec::json_str(LW_WS)), ("credential", base_codec::json_str(pt_jwt(w45_pend.pk.cloud, LW_WS, s2_b.app_id, "s2", "b@example.com", 4102444800.0)))])])),
-    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Phone B")), ("sign_key", base_codec::json_str(ed25519_key_id(s2_b.app_sign))), ("log", lw_codec(s2_b.log)),
+    ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("Phone B")), ("sign_key", base_codec::json_str(t_key_id(s2_b.app_sign))), ("log", lw_codec(s2_b.log)),
   ]))
   ho_must(proto_str(aa, "t") == Some("code") && proto_str(ab, "t") == Some("code"), "both A and B shown codes")
   // Extract both prompt codes before proving A
@@ -889,7 +889,7 @@ test "b6b1b1 lock-admits [43],[45],[47]: Bug #9 switchToMonoid & legacyOrigin, S
   let (l_good_lat, _) = ad_serve_hello(w45_fb, s2_m.app_id, fb_hello("s2"))
   let good_later = base_codec::json_obj([
     ("label", base_codec::json_str("Phone")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(s2_m.app_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(s2_m.app_sign))),
     ("credentials", base_codec::json_obj([(LW_WS, base_codec::json_str(pt_jwt(w45_fb.pk.cloud, LW_WS, s2_m.app_id, "s2", "B@EXAMPLE.COM", 4102444800.0)))])),
     ("log", lw_codec(s2_m.log)),
   ])

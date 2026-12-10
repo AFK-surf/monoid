@@ -204,7 +204,7 @@ test "vault B6b-3c: an interrupted item rewrite resumes after opening, restart, 
     vt_must(base_codec::json_stringify(opened).contains("before-rekey") &&
       asking.asked.length() == asked + (if scenario == "restart" || scenario == "peer" { 1 } else { 0 }), "opening returns the original item with the expected number of prompts")
     vt_must(vj_num(saved, "version") == 1L && vj_num(saved, "epoch") == 1L &&
-      vj_sig_key(saved) == ed25519_key_id(signer) &&
+      vj_sig_key(saved) == t_key_id(signer) &&
       vault_core::signed_ok(codec_to_form(saved), vault_core::tag_item), "the station accepts the new signed item version")
     let mut wrap = base_codec::json_null()
     for sealed in vj_arr(base_codec::json_get(header, "keys")) {
@@ -436,7 +436,7 @@ test "vault B6b-3c: a different vault member can carry on an item after its owne
   let open = vt_ok(vt_call(core, 80, "vault.open", "{" + vt_ws() + ",\"item\":\"" + item + "\"}"))
   let stored = vk_station_item(st, vid)
   vt_must(base_codec::json_stringify(open).contains("member-example") && host.asked.length() == asked + 1 &&
-    vj_num(stored, "version") == 1L && vj_num(stored, "epoch") == 1L && vj_sig_key(stored) == ed25519_key_id(keys.a1_sign),
+    vj_num(stored, "version") == 1L && vj_num(stored, "epoch") == 1L && vj_sig_key(stored) == t_key_id(keys.a1_sign),
     "one prompt opens the original item and writes its next version as the surviving member")
   let decoded = match vault_core::decrypt(second, vj_text(stored, "ct"), vault_core::item_context(LW_WS, vid, item, 1L, 1L)) {
     Ok(value) => value
@@ -675,7 +675,7 @@ test "vault B6b-3c: republishing a box is a no-op and a new signer can renew the
   let root = lw_genesis(keys, LW_WS)
   let replaced = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device", form::Json::Obj([
     ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Reinstalled phone")),
-    ("sign_key", lw_s(ed25519_key_id(app_sign))),
+    ("sign_key", lw_s(t_key_id(app_sign))),
   ]))
   match core.apply_lock_chain([root, replaced], lw_hash(root)) {
     Ok(_) => ()

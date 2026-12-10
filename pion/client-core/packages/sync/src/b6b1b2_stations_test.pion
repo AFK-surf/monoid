@@ -253,9 +253,9 @@ test "b6b1b2 lock-pending: an old removal is reconciled after the station advanc
       Err(e) => panic(e)
     }
     b6b1b2_keep_removal(core.db, waiting)
-    let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+    let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
     core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-      let (_, signature) = mesh::ed25519_sign(keys.a1_sign, bytes)
+      let (_, signature) = t_sign(keys.a1_sign, bytes)
       Some(signature)
     }))
     rt.advance(1000)
@@ -408,7 +408,7 @@ test "b6b1b2 cloud-lock-coordination: a late personal read leaves the newer pin 
   cloud.wire(core)
   let seed = lw_seed(41)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   core.set_personal_host(host.host())
   let genesis = pl_genesis(seed, None)
   let phone_key = lw_seed(42)
@@ -426,10 +426,10 @@ test "b6b1b2 cloud-lock-coordination: a late personal read leaves the newer pin 
   b6b1b2_stream_hello(station.stream.streams[0], 1)
   let _ = rt.run_ready()
   let remove_phone = lw_entry(seed, "person:u-alice", 3, Some(lw_hash(tablet)), 1.0, "device.remove", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))),
+    ("key", lw_s(t_key_id(phone_key))),
   ]))
   let remove_tablet = lw_entry(seed, "person:u-alice", 4, Some(lw_hash(remove_phone)), 1.0, "device.remove", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(tablet_key))),
+    ("key", lw_s(t_key_id(tablet_key))),
   ]))
   let older = [genesis, phone, tablet, remove_phone]
   let latest = [genesis, phone, tablet, remove_phone, remove_tablet]
@@ -461,7 +461,7 @@ test "b6b1b2 lock-signs-again: a returning station gets personal keep once if it
     let _ = rt.run_ready()
     let seed = lw_seed(68)
     let host = PlHost::new(seed)
-    host.id = Some(ed25519_key_id(seed))
+    host.id = Some(t_key_id(seed))
     core.set_personal_host(host.host())
     let genesis = pl_genesis(seed, None)
     let device = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(69), 70)
@@ -507,9 +507,9 @@ test "b6b1b2 lock-pending: a later peer choice fails the second queued change on
     b6b1b2_waiting_item(role, "setRole", "bob@example.com"),
     b6b1b2_waiting_item(removal, "removeMember", "bob@example.com"),
   ])
-  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, signature) = mesh::ed25519_sign(keys.a1_sign, bytes)
+    let (_, signature) = t_sign(keys.a1_sign, bytes)
     Some(signature)
   }))
   rt.advance(1000)

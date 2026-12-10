@@ -129,7 +129,7 @@ test "plugins: in safe mode an owner's own device asks them, then signs a head p
   let (sent, expected) = pgt_sent(rg_answer(st, "POST /plugins/install", 200, "{\"ok\":true,\"epoch\":5}"))
   rg_must(expected == 4 && sent.epoch == 5L, "one epoch on")
   rg_must(!sent.entries[0].enabled && sent.entries[1].installed_epoch == 1L, "the one turned off, the rest as they were")
-  let key = ed25519_key_id(k.a1_sign)
+  let key = t_key_id(k.a1_sign)
   match sent.head_sig {
     Some(h) => rg_must(h.key_id == key && h.signer_sub == "u-alice" && h.sig_hex.length() == 128, "her key, her sub")
     None => panic("unsigned")
@@ -174,7 +174,7 @@ test "plugins: in safe mode a device signing for no owner changes nothing, signs
   let k = lw_keys()
   let core = lw_core(rt, "pt-admin", k, Some(k.b_sign), st)
   // (this device is bob's in the lock: alice's account signs nothing with it)
-  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(ed25519_key_id(k.b_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(t_key_id(k.b_sign)))
   let asked : Array[String] = []
   core.set_lock_ask_person(fn(reason : String, done : (Result[Unit, String]) -> Unit) -> Unit {
     asked.push(reason)
@@ -339,7 +339,7 @@ test "plugins: in safe mode a registry no owner signed is changed only by signin
   rg_must(asked.length() == 1 && asked[0].contains("2"), "asked with the count: " + asked.join("|"))
   let (sent, expected) = pgt_sent(rg_answer(st, "POST /plugins/install", 200, "{\"ok\":true}"))
   rg_must(expected == 4 && sent.epoch == 4L, "the same epoch")
-  let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: ed25519_key_id(k.a1_sign), sub: "u-alice" }])
+  let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: t_key_id(k.a1_sign), sub: "u-alice" }])
   rg_must(reg::verify_registry(sent, owner) is Ok(_), "her head now")
   core.stop()
 }

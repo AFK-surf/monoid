@@ -27,8 +27,8 @@ fn wvt_chain(sub : String, base : String, personal_seed : Bytes, work_seed : Byt
     ("device", form::Json::Obj([
       ("id", lw_s(base)),
       ("label", lw_s(label)),
-      ("key", lw_s(ed25519_key_id(personal_seed))),
-      ("sign_key", lw_s(ed25519_key_id(work_seed))),
+      ("key", lw_s(t_key_id(personal_seed))),
+      ("sign_key", lw_s(t_key_id(work_seed))),
     ])),
   ]))])
 }
@@ -73,11 +73,11 @@ test "workspace vault: a revoked fork cannot join and a reopened member lock can
   let reopened = lw_pub_hex(lw_seed(226))
   let root = vault_form_entries(vj_arr(Some(wvt_chain("u-bob", vs_bob_device(), seed, lw_keys().b_sign, "Bob Mac"))))[0]
   let device_body = form::Json::Obj([
-    ("id", lw_s(removed)), ("key", lw_s(ed25519_key_id(older))),
-    ("label", lw_s("Bob Phone")), ("sign_key", lw_s(ed25519_key_id(older))),
+    ("id", lw_s(removed)), ("key", lw_s(t_key_id(older))),
+    ("label", lw_s("Bob Phone")), ("sign_key", lw_s(t_key_id(older))),
   ])
   let add = lw_entry(seed, "person:u-bob", 1, Some(lw_hash(root)), 10.0, "device", device_body)
-  let remove = lw_entry(seed, "person:u-bob", 2, Some(lw_hash(add)), 11.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(older)))]))
+  let remove = lw_entry(seed, "person:u-bob", 2, Some(lw_hash(add)), 11.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(older)))]))
   let fork1 = lw_entry(older, "person:u-bob", 2, Some(lw_hash(add)), 12.0, "device", device_body)
   let fork2 = lw_entry(older, "person:u-bob", 3, Some(lw_hash(fork1)), 13.0, "device", device_body)
   let serve = fn(chain : base_codec::Json) -> Unit {
@@ -102,8 +102,8 @@ test "workspace vault: a revoked fork cannot join and a reopened member lock can
 
   let fresh = lw_entry(reopening, "person:u-bob", 0, None, 2000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-bob")), ("device", form::Json::Obj([
-      ("id", lw_s(reopened)), ("key", lw_s(ed25519_key_id(reopening))), ("label", lw_s("Bob New")),
-      ("sign_key", lw_s(ed25519_key_id(reopening))),
+      ("id", lw_s(reopened)), ("key", lw_s(t_key_id(reopening))), ("label", lw_s("Bob New")),
+      ("sign_key", lw_s(t_key_id(reopening))),
     ])),
   ]))
   serve(lw_codec([fresh]))
@@ -340,7 +340,7 @@ test "workspace vault: a second member folds station chains, reads items and tak
   let bob_id = vs_bob_device()
   let bob_chain = wvt_chain("u-bob", bob_id, bob_seed, keys.b_sign, "Bob Mac")
   let chains = base_codec::json_obj([
-    ("u-alice", lw_codec([pl_genesis(alice_seed, Some(ed25519_key_id(keys.a1_sign)))])),
+    ("u-alice", lw_codec([pl_genesis(alice_seed, Some(t_key_id(keys.a1_sign)))])),
     ("u-bob", bob_chain),
   ])
   st.boxes_more.push(("chains", chains))
@@ -358,13 +358,13 @@ test "workspace vault: a second member folds station chains, reads items and tak
   bob.set_viewer("bob@example.com", sub="u-bob", role="admin")
   bob.membership.set_role(LW_WS, "admin")
   wvt_roster(bob, [LW_ST])
-  let _ = bob.set_device_identity(bob_id, Some(ed25519_key_id(keys.b_sign)))
+  let _ = bob.set_device_identity(bob_id, Some(t_key_id(keys.b_sign)))
   bob.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.b_sign, bytes)
+    let (_, sig) = t_sign(keys.b_sign, bytes)
     Some(sig)
   }))
   let personal = PlHost::new(bob_seed)
-  personal.id = Some(ed25519_key_id(bob_seed))
+  personal.id = Some(t_key_id(bob_seed))
   bob.set_personal_host(personal.host())
   vt_must(bob.load_person_lock_json(bob_chain, "u-bob"), "Bob keeps his own chain")
   let host = VtHost::new()
@@ -419,9 +419,9 @@ test "workspace vault: a signer named only on a teammate's chain cannot create a
   core.station_memory_told(vt_addr(), "vault-discover", pwt_json("{\"vault\":\"v_read\"}"))
   let _ = rt.run_ready()
   vt_must(st.count("GET /vault/boxes") > 0, "the teammate's chain arrived before the write")
-  let _ = core.set_device_identity(lw_pub_hex(lw_seed(227)), Some(ed25519_key_id(signer)))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(227)), Some(t_key_id(signer)))
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(signer, bytes)
+    let (_, sig) = t_sign(signer, bytes)
     Some(sig)
   }))
   let refused = vt_call(core, 2, "vault.create", "{" + vt_ws() + ",\"name\":\"Personal\",\"scope\":\"personal\"}")
@@ -460,14 +460,14 @@ test "workspace vault: creation requires an admin in both modes and permits only
     let _ = bob.set_db_account_sub("u-bob")
     bob.set_viewer("bob@example.com", sub="u-bob", role="member")
     bob.membership.set_role(LW_WS, "member")
-    let _ = bob.set_device_identity(bob_id, Some(ed25519_key_id(keys.b_sign)))
+    let _ = bob.set_device_identity(bob_id, Some(t_key_id(keys.b_sign)))
     bob.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(keys.b_sign, bytes)
+      let (_, sig) = t_sign(keys.b_sign, bytes)
       Some(sig)
     }))
     if !safe {
       let personal = PlHost::new(bob_seed)
-      personal.id = Some(ed25519_key_id(bob_seed))
+      personal.id = Some(t_key_id(bob_seed))
       bob.set_personal_host(personal.host())
       vt_must(bob.load_person_lock_json(bob_chain, "u-bob"), "Bob keeps his own lock")
     }
@@ -534,10 +534,10 @@ test "workspace vault: three stations converge on the chosen approver after casc
 
   let phone = vs_phone_device()
   let phone_seed = lw_seed(212)
-  let g = pl_genesis(personal_seed, Some(ed25519_key_id(keys.a1_sign)))
+  let g = pl_genesis(personal_seed, Some(t_key_id(keys.a1_sign)))
   let newer = lw_entry(personal_seed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("id", lw_s(phone)), ("key", lw_s(ed25519_key_id(phone_seed))), ("label", lw_s("Alice Phone")),
-    ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+    ("id", lw_s(phone)), ("key", lw_s(t_key_id(phone_seed))), ("label", lw_s("Alice Phone")),
+    ("sign_key", lw_s(t_key_id(keys.a2_sign))),
   ]))
   let sim = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "wv-ask-phone") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.to_string()) }
@@ -546,13 +546,13 @@ test "workspace vault: three stations converge on the chosen approver after casc
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
   core.membership.set_role(LW_WS, "owner")
   wvt_roster(core, [LW_ST, LW_ST2, third_id])
-  let _ = core.set_device_identity(phone, Some(ed25519_key_id(keys.a2_sign)))
+  let _ = core.set_device_identity(phone, Some(t_key_id(keys.a2_sign)))
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.a2_sign, bytes)
+    let (_, sig) = t_sign(keys.a2_sign, bytes)
     Some(sig)
   }))
   let personal = PlHost::new(phone_seed)
-  personal.id = Some(ed25519_key_id(phone_seed))
+  personal.id = Some(t_key_id(phone_seed))
   core.set_personal_host(personal.host())
   vt_must(core.load_person_lock_json(lw_codec([g, newer]), "u-alice"), "the phone joins Alice's lock")
   let host = VtHost::new()
@@ -669,7 +669,7 @@ test "workspace vault: colliding member certificates keep independent clocks and
   vt_must(vj_text(setup, "made").starts_with("v_") && st.boxes.length() > 1, "setup publishes Alice's own certificate")
   let alice = st.boxes[st.boxes.length() - 1]
   let at = vj_num(alice, "at")
-  vt_must(at >= 0L && at < high.to_int64() && vj_sig_key(alice) == ed25519_key_id(keys.a1_sign), "Bob's later certificate does not advance Alice's clock")
+  vt_must(at >= 0L && at < high.to_int64() && vj_sig_key(alice) == t_key_id(keys.a1_sign), "Bob's later certificate does not advance Alice's clock")
   vt_must(host.storage.get(vault_core::box_at_key(LW_WS, device, "u-alice")) == Some(at.to_string().to_bytes()), "Alice's watermark is kept under her sub")
   vt_must(host.storage.get(vault_core::box_at_key(LW_WS, device, "u-bob")) == Some(high.to_string().to_bytes()), "Bob's watermark is unchanged")
 

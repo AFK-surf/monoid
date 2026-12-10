@@ -40,7 +40,7 @@ fn mv_genesis(k : LwKeys, stations : Array[String], ws : String = LW_WS) -> form
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr(sts)),
@@ -81,7 +81,7 @@ fn mv_fixture(k : LwKeys, stations : Array[String], confirm_signer : Bool = fals
   let c = native_lock_crypto()
   let g = mv_genesis(k, stations)
   let pg = if confirm_signer {
-    let key = lw_s(ed25519_key_id(k.a1_sign))
+    let key = lw_s(t_key_id(k.a1_sign))
     lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-alice")),
       ("device", form::Json::Obj([("key", key), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Fixture app")), ("sign_key", key)])),
@@ -146,7 +146,7 @@ fn mv_core(rt : effect::Runtime, db : sql::Sql, k : LwKeys, st : MvStation, stat
       Err(e) => panic("chain: " + e)
     }
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core
 }
 

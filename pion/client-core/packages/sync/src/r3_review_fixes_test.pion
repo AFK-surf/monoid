@@ -51,7 +51,7 @@ test "r3 P1-2: refusal-absorbed moved revocation advances authGen/cred_epoch and
 
   // Bob's device (k.b_sign) is trusted in the moved workspace, then revoked by Alice's root log.
   let bob_base = lw_pub_hex(lw_seed(83))
-  let bob_sign_key = ed25519_key_id(k.b_sign)
+  let bob_sign_key = t_key_id(k.b_sign)
   let bob_pg = lw_entry(k.b_sign, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-bob")),
     ("device", form::Json::Obj([
@@ -235,8 +235,8 @@ test "r3 P1-4: keep_person_sign_keys enforces last-said on personal chain and ne
   let k = lw_keys()
   let st = MvStation::new(rt)
   let dev_id = lw_pub_hex(k.a1_base)
-  let key_a = ed25519_key_id(k.a1_sign)
-  let key_b = ed25519_key_id(k.a2_sign)
+  let key_a = t_key_id(k.a1_sign)
+  let key_b = t_key_id(k.a2_sign)
   let core = mv_core(rt, db, k, st, mv_st(), [])
 
   // Personal chain: genesis embeds `sign_key: key_a`, then seq 1 restates same personal key with `sign_key: key_b`.
@@ -311,12 +311,12 @@ test "r4 P1-1: background keep_to_person device.remove interrupted by bound_ente
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)
   core.set_personal_host(ph.host())
   let old_dev_id = lw_pub_hex(lw_seed(88))
-  let old_dev_key = ed25519_key_id(lw_seed(89))
+  let old_dev_key = t_key_id(lw_seed(89))
 
   // Personal chain: genesis has a1, seq 1 adds old_dev, seq 2 removes old_dev.
   let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
@@ -408,14 +408,14 @@ test "r4 P1-2: keep_to_person_put_k recomputes latest rotated personal sign_key 
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)
   core.set_personal_host(ph.host())
   let dev2_id = lw_pub_hex(lw_seed(92))
-  let dev2_pkey = ed25519_key_id(lw_seed(93))
-  let key_a = ed25519_key_id(k.a2_sign)
-  let key_b = ed25519_key_id(k.b_sign)
+  let dev2_pkey = t_key_id(lw_seed(93))
+  let key_a = t_key_id(k.a2_sign)
+  let key_b = t_key_id(k.b_sign)
 
   // Initial personal chain: genesis has a1, seq 1 adds dev2 with sign_key = key_a.
   let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
@@ -604,14 +604,14 @@ test "r5 P1: extra_may_send aborts signed POST for stale key A when personal loc
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)
   core.set_personal_host(ph.host())
   let dev2_id = lw_pub_hex(lw_seed(96))
-  let dev2_pkey = ed25519_key_id(lw_seed(97))
-  let key_a = ed25519_key_id(k.a2_sign)
-  let key_b = ed25519_key_id(k.b_sign)
+  let dev2_pkey = t_key_id(lw_seed(97))
+  let key_a = t_key_id(k.a2_sign)
+  let key_b = t_key_id(k.b_sign)
 
   let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
@@ -729,14 +729,14 @@ test "r6 P1: extra_may_send aborts signed POST for stale key A when only source 
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)
   core.set_personal_host(ph.host())
   let dev2_id = lw_pub_hex(lw_seed(98))
-  let dev2_pkey = ed25519_key_id(lw_seed(99))
-  let key_a = ed25519_key_id(k.a2_sign)
-  let key_b = ed25519_key_id(k.b_sign)
+  let dev2_pkey = t_key_id(lw_seed(99))
+  let key_a = t_key_id(k.a2_sign)
+  let key_b = t_key_id(k.b_sign)
 
   // Personal lock has dev2 with NO sign_key (so sign_key comes solely from bound source workspace `ws_src`).
   let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
@@ -876,16 +876,16 @@ test "r7 P1: extra_may_send aborts queued device.remove when same-root personal 
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)
   core.set_personal_host(ph.host())
   let dev2_id = lw_pub_hex(lw_seed(101))
-  let dev2_pkey = ed25519_key_id(lw_seed(102))
+  let dev2_pkey = t_key_id(lw_seed(102))
   let dev3_id = lw_pub_hex(lw_seed(103))
-  let dev3_pkey = ed25519_key_id(lw_seed(104))
+  let dev3_pkey = t_key_id(lw_seed(104))
   let dev4_id = lw_pub_hex(lw_seed(105))
-  let dev4_pkey = ed25519_key_id(lw_seed(106))
+  let dev4_pkey = t_key_id(lw_seed(106))
 
   // Personal lock branch A: genesis(a1) -> add dev2 -> remove dev2 (so dev2 is in `ever` and NOT in `on`).
   let pg = lw_entry(k.a1_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
@@ -1012,7 +1012,7 @@ test "r8 P1: keep_to_person removes genesis-only app device of bound person not 
   )
 
   let a1_id = lw_pub_hex(k.a1_base)
-  let a1_key = ed25519_key_id(k.a1_sign)
+  let a1_key = t_key_id(k.a1_sign)
   let genesis_other_id = lw_pub_hex(lw_seed(29))
   let ph = PlHost::new(k.a1_sign)
   ph.id = Some(a1_key)

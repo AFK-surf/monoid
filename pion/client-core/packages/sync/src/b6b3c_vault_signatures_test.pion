@@ -91,7 +91,7 @@ test "vault B6b-3c: refusing to turn off the lock neither reads a Vault key nor 
   let approve = [false]
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
     signed.push(())
-    let (_, signature) = mesh::ed25519_sign(lw_keys().a1_sign, bytes)
+    let (_, signature) = t_sign(lw_keys().a1_sign, bytes)
     Some(signature)
   }))
   core.set_lock_ask_person(fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit {
@@ -373,7 +373,7 @@ test "vault B6b-3c: workspace lock devices are admitted only by authorized signe
   let root = lw_genesis(keys, LW_WS)
   let head = lw_hash(root)
   let device = lw_pub_hex(lw_seed(74))
-  let signer = ed25519_key_id(lw_seed(75))
+  let signer = t_key_id(lw_seed(75))
   let body = fn(sub : String) -> form::Json {
     form::Json::Obj([("id", lw_s(device)), ("sub", lw_s(sub)), ("kind", lw_s("app")),
       ("label", lw_s("New device")), ("sign_key", lw_s(signer))])
@@ -424,7 +424,7 @@ test "vault B6b-3c: pairing can continue after the app declines to make a box wi
 
 test "vault B6b-3c: confirming an old personal lock makes the missing app signer and enables setup" {
   let (rt, st, host, personal) = tf_new()
-  personal.id = Some(ed25519_key_id(personal.seed))
+  personal.id = Some(t_key_id(personal.seed))
   let w = tf_world("b6b3c-confirm-app-signer", rt, st, host, personal)
   let core = w.core
   let keys = lw_keys()
@@ -434,7 +434,7 @@ test "vault B6b-3c: confirming an old personal lock makes the missing app signer
   let makers = [0]
   core.set_lock_signer_maker(fn(done : (Result[String, String]) -> Unit) -> Unit {
     makers[0] += 1
-    let made = ed25519_key_id(keys.a1_sign)
+    let made = t_key_id(keys.a1_sign)
     let _ = core.set_device_identity(id, Some(made))
     done(Ok(made))
   })
@@ -469,7 +469,7 @@ test "vault B6b-3c: quietly starting a personal lock records the newly made sign
   let mk = [0]
   core.set_lock_signer_maker(fn(done : (Result[String, String]) -> Unit) -> Unit {
     mk[0] += 1
-    let signer = ed25519_key_id(keys.a1_sign)
+    let signer = t_key_id(keys.a1_sign)
     let _ = core.set_device_identity(id, Some(signer))
     done(Ok(signer))
   })
@@ -490,7 +490,7 @@ test "vault B6b-3c: quietly starting a personal lock records the newly made sign
   let shown = vt_topic(core, 2, "vaults", "")
   vt_must(began.length() == 1 && (began[0] is Ok(true)) && mk[0] == 1 &&
     personal.asked.length() == asked && posted.length() > 0 &&
-    base_codec::json_stringify(form_to_codec(posted[0][0])).contains(ed25519_key_id(keys.a1_sign)) &&
+    base_codec::json_stringify(form_to_codec(posted[0][0])).contains(t_key_id(keys.a1_sign)) &&
     shown.contains("\"canSign\":true") && !shown.contains("stateText"),
     "the first signed genesis contains the generated signer and the vault can sign when it is first shown: " + shown + " / began " + began.length().to_string() + " / maker " + mk[0].to_string() + " / prompts " + (personal.asked.length() - asked).to_string() + " / posts " + posted.length().to_string())
 }
@@ -502,9 +502,9 @@ test "vault B6b-3c: a sibling personal key without a work signer does not hide t
   let personal = PlHost::new(lw_seed(211))
   let core = vt_core_personal(rt, "b6b3c-sibling-personal-signer", st, host, personal)
   let keys = lw_keys()
-  let g = pl_genesis(personal.seed, Some(ed25519_key_id(keys.a1_sign)))
+  let g = pl_genesis(personal.seed, Some(t_key_id(keys.a1_sign)))
   let sibling = lw_entry(personal.seed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("id", lw_s(core.device_id)), ("key", lw_s(ed25519_key_id(lw_seed(212)))), ("label", lw_s("Sibling key")),
+    ("id", lw_s(core.device_id)), ("key", lw_s(t_key_id(lw_seed(212)))), ("label", lw_s("Sibling key")),
   ]))
   vt_must(core.load_person_lock_json(lw_codec([g, sibling]), "u-alice"), "both keys are verified in the log")
   let _ = vt_topic(core, 1, "vaults", "")
@@ -532,7 +532,7 @@ test "vault B6b-3c: a device entered under the owner's name by an admin never re
   let device = lw_pub_hex(lw_seed(160))
   let added = lw_entry(keys.b_sign, LW_WS, 2, Some(lw_hash(admin)), 2.0, "device", form::Json::Obj([
     ("id", lw_s(device)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Another phone")),
-    ("sign_key", lw_s(ed25519_key_id(foreign))),
+    ("sign_key", lw_s(t_key_id(foreign))),
   ]))
   let elevated = lw_entry(foreign, LW_WS, 3, Some(lw_hash(added)), 3.0, "member", form::Json::Obj([
     ("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("owner")),

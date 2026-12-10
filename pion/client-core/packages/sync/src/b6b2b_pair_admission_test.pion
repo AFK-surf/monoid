@@ -117,9 +117,9 @@ test "b6b2b left out: a station without an eligible approver leaves a carried me
     fresh.set_viewer("b@example.com", sub=sub, role="member")
     fresh.membership.set_role(LW_WS, "member")
     b6b1_r2_confirm_workspace(fresh, [mv_st()])
-    let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
     fresh.set_lock_signer(Some(fn(words) -> Option[Bytes] {
-      let (_, signature) = mesh::ed25519_sign(pt_keys().n_sign, words)
+      let (_, signature) = t_sign(pt_keys().n_sign, words)
       Some(signature)
     }))
     let host = PlHost::new(lw_seed(611))
@@ -216,9 +216,9 @@ test "b6b2b left out: only a checked owner approves the first carried app" {
     fresh.membership.set_role(LW_WS, role)
     b6b1_r2_confirm_workspace(fresh, [mv_st()])
     fresh.set_pair_random(pt_random(941))
-    let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
     fresh.set_lock_signer(Some(fn(words) -> Option[Bytes] {
-      let (_, signature) = mesh::ed25519_sign(pt_keys().n_sign, words)
+      let (_, signature) = t_sign(pt_keys().n_sign, words)
       Some(signature)
     }))
     let host = PlHost::new(lw_seed(611))

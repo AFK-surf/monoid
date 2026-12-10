@@ -123,10 +123,10 @@ fn pr_world(name : String, pseed : Bytes, seen : Bool, with_me : Bool = true, su
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)
   core.membership.set_role(LW_WS, role)
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core.attach_station_transport(LW_WS + "/" + LW_ST2, s2.transport())
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   core.set_personal_host(h.host())
   if with_me {
     let at = if seen { ",\"last_seen\":" + (rt.now() / 1000L).to_string() } else { "" }
@@ -162,7 +162,7 @@ fn pr_read_of(r : Option[Result[Option[LockRead], protocol::CoreError]]) -> Lock
 
 fn pr_device(seed : Bytes, sub : String, seq : Int, prev : String, add : Bytes, id : Int) -> form::Json {
   lw_entry(seed, "person:" + sub, seq, Some(prev), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(id)))), ("label", lw_s("Alice Phone")),
+    ("key", lw_s(t_key_id(add))), ("id", lw_s(lw_pub_hex(lw_seed(id)))), ("label", lw_s("Alice Phone")),
   ]))
 }
 
@@ -514,7 +514,7 @@ test "personal read: an older key of a device let in again not taken off: the ne
   let got : Array[String] = []
   (host.unseal)("let in", fn(u : Result[Int, String]) -> Unit {
     let handle = match u { Ok(h) => h; Err(e) => panic(e) }
-    w.core.personal_add_device_k(w.core.personal_fence(), handle, ed25519_key_id(lw_seed(333)), lw_pub_hex(lw_seed(332)), "Alice Phone", None, true, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    w.core.personal_add_device_k(w.core.personal_fence(), handle, t_key_id(lw_seed(333)), lw_pub_hex(lw_seed(332)), "Alice Phone", None, true, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
       got.push(match r { Ok(_) => "ok"; Err(e) => e.code })
     })
   })

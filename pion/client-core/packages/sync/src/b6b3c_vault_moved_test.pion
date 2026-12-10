@@ -26,20 +26,20 @@ fn b6b3c_moved_vault_world(
   let inherited_device = if inherited {
     Some(form::Json::Obj([
       ("id", lw_s(device)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")),
-      ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(signer))),
+      ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(signer))),
     ]))
   } else {
     carried
   }
   let own = if no_statement { Some(lw_person_genesis(personal, "u-alice")) } else { None }
   let w = mw_world(name, [mv_st()], [mv_st()], carried=inherited_device, own~)
-  let _ = w.core.set_device_identity(device, Some(ed25519_key_id(signer)))
+  let _ = w.core.set_device_identity(device, Some(t_key_id(signer)))
   let st = VtStation::new()
   let host = VtHost::new()
   let transport = b6b3c_vault_transport(st, w.st1.transport())
   let log = w.core.personal_pinned().copy()
   if !inherited {
-    let key = ed25519_key_id(signer)
+    let key = t_key_id(signer)
     log.push(lw_entry(personal, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 3.0, "device", form::Json::Obj([
       ("key", lw_s(key)), ("id", lw_s(w.core.device_id)), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(key)),
     ])))
@@ -48,7 +48,7 @@ fn b6b3c_moved_vault_world(
   b6b3c_confirm_vault_view(w.core)
   w.core.attach_station_transport(LW_WS + "/" + mv_st(), transport, workspace=LW_WS)
   w.core.set_lock_signer(Some(fn(body : Bytes) -> Option[Bytes] {
-    let (_, signature) = mesh::ed25519_sign(signer, body)
+    let (_, signature) = t_sign(signer, body)
     Some(signature)
   }))
   host.secure.set(VAULT_BOX_KEY, vt_box_priv())
@@ -91,9 +91,9 @@ test "vault B6b-3c: a device removed only in the moved workspace's personal log 
     let addr = LW_WS + "/" + mv_st()
     let keys = lw_keys()
     let phone = vs_phone_device()
-    let personal_phone = ed25519_key_id(lw_seed(74))
+    let personal_phone = t_key_id(lw_seed(74))
     log.push(lw_entry(keys.a1_sign, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 4.0, "device", form::Json::Obj([
-      ("key", lw_s(personal_phone)), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+      ("key", lw_s(personal_phone)), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(keys.a2_sign))),
     ])))
     vt_must(core.load_person_lock_json(lw_codec(log), "u-alice"), "the personal log has the phone")
     b6b3c_confirm_vault_view(core)
@@ -190,7 +190,7 @@ test "vault B6b-3c: a moved workspace gives a new member a wrap and rekeys befor
   let b_seed = lw_seed(238)
   let member_log = lw_entry(b_seed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-bob")), ("device", form::Json::Obj([
-      ("id", lw_s(member)), ("key", lw_s(ed25519_key_id(b_seed))), ("label", lw_s("Bob Mac")), ("sign_key", lw_s(ed25519_key_id(keys.b_sign))),
+      ("id", lw_s(member)), ("key", lw_s(t_key_id(b_seed))), ("label", lw_s("Bob Mac")), ("sign_key", lw_s(t_key_id(keys.b_sign))),
     ])),
   ]))
   let root = lw_hash(member_log)
@@ -266,7 +266,7 @@ test "vault B6b-3c: removing a moved workspace device takes its last authorized 
     let carried = if scenario == "carried" {
       Some(form::Json::Obj([
         ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")),
-        ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+        ("sign_key", lw_s(t_key_id(keys.a2_sign))),
       ]))
     } else {
       None
@@ -276,9 +276,9 @@ test "vault B6b-3c: removing a moved workspace device takes its last authorized 
     let addr = LW_WS + "/" + mv_st()
     let args = "{" + vt_ws()
     if carried.is_none() {
-      let phone_key = ed25519_key_id(lw_seed(74))
+      let phone_key = t_key_id(lw_seed(74))
       log.push(lw_entry(keys.a1_sign, "person:u-alice", log.length(), Some(lw_hash(log[log.length() - 1])), 5.0, "device", form::Json::Obj([
-        ("key", lw_s(phone_key)), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+        ("key", lw_s(phone_key)), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(keys.a2_sign))),
       ])))
       vt_must(core.load_person_lock_json(lw_codec(log), "u-alice"), "the phone is named in the personal log")
       b6b3c_confirm_vault_view(core)
@@ -409,7 +409,7 @@ fn b6b3c_check_grant_after_rekey(
   let seq = chain.length()
   chain.push(lw_entry(lw_keys().a1_sign, LW_WS, seq, Some(lw_hash(chain[seq - 1])), seq.to_double(), "device", form::Json::Obj([
     ("id", lw_s(tablet_id)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
-    ("sign_key", lw_s(ed25519_key_id(tablet_sign))),
+    ("sign_key", lw_s(t_key_id(tablet_sign))),
   ])))
   let cap = core.vault_cap(LW_WS, vid)
   r2_apply(core, chain)
@@ -491,8 +491,8 @@ fn b6b3c_vault_actual_handover(when : String) -> Unit {
   let member_log = w.bob.log.copy()
   member_log.push(lw_entry(w.bob.seed, "person:r2", member_log.length(), Some(lw_hash(member_log[member_log.length() - 1])),
     core.pair_now_secs(), "device", form::Json::Obj([
-      ("id", lw_s(friend_id)), ("key", lw_s(ed25519_key_id(lw_seed(170)))),
-      ("label", lw_s("Teammate phone")), ("sign_key", lw_s(ed25519_key_id(friend_sign))),
+      ("id", lw_s(friend_id)), ("key", lw_s(t_key_id(lw_seed(170)))),
+      ("label", lw_s("Teammate phone")), ("sign_key", lw_s(t_key_id(friend_sign))),
   ])))
   w.a.bring_log(member_log)
   w.b.bring_log(member_log)
@@ -529,8 +529,8 @@ fn b6b3c_vault_actual_handover(when : String) -> Unit {
   let second_id = lw_pub_hex(lw_seed(172))
   member_log.push(lw_entry(w.bob.seed, "person:r2", member_log.length(), Some(lw_hash(member_log[member_log.length() - 1])),
     core.pair_now_secs(), "device", form::Json::Obj([
-      ("id", lw_s(second_id)), ("key", lw_s(ed25519_key_id(lw_seed(173)))),
-      ("label", lw_s("Teammate tablet")), ("sign_key", lw_s(ed25519_key_id(second_sign))),
+      ("id", lw_s(second_id)), ("key", lw_s(t_key_id(lw_seed(173)))),
+      ("label", lw_s("Teammate tablet")), ("sign_key", lw_s(t_key_id(second_sign))),
   ])))
   w.a.bring_log(member_log)
   w.b.bring_log(member_log)

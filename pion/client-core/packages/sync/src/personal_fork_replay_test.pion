@@ -32,7 +32,7 @@ test "personal fork replay: confirmSigner replays add, remove, add in order with
   let seed = lw_seed(65)
   let third = lw_seed(66)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let station = LwStation::new(rt)
   let core = pl_core(rt, "personal-replay-three", host, station, [])
   let cloud = LwCloud::new(rt)
@@ -59,7 +59,7 @@ test "personal fork replay: confirmSigner replays add, remove, add in order with
   pr_must(lw_ok(lw_frame(lw_frames(core), 670)), "confirmSigner succeeds")
   pr_must(host.asked.length() == 1, "one prompt covers the replay and the new signature")
   match lock::fold_person(core.personal_pinned(), "u-alice", native_lock_crypto()) {
-    Ok(person) => pr_must(person.devices.contains(ed25519_key_id(third)), "the final add restores the third device")
+    Ok(person) => pr_must(person.devices.contains(t_key_id(third)), "the final add restores the third device")
     Err(e) => panic(lock::error_msg(e))
   }
 }
@@ -70,7 +70,7 @@ test "personal fork replay: a newer decision is retained and only another signer
     let seed = lw_seed(69)
     let target = lw_seed(70)
     let host = PlHost::new(seed)
-    host.id = Some(ed25519_key_id(seed))
+    host.id = Some(t_key_id(seed))
     let station = LwStation::new(rt)
     let core = pl_core(rt, if by_other { "personal-rename-other" } else { "personal-rename-own" }, host, station, [])
     let cloud = LwCloud::new(rt)
@@ -79,7 +79,7 @@ test "personal fork replay: a newer decision is retained and only another signer
     let lost = pr_device(seed, "u-alice", 2, lw_hash(chain.dz), target, 71)
     let signer = if by_other { lw_seed(240) } else { seed }
     let renamed = lw_entry(signer, "person:u-alice", 3, Some(lw_hash(chain.oth)), 3.0, "device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(target))), ("id", lw_s(lw_pub_hex(lw_seed(71)))), ("label", lw_s("Renamed")),
+      ("key", lw_s(t_key_id(target))), ("id", lw_s(lw_pub_hex(lw_seed(71)))), ("label", lw_s("Renamed")),
     ]))
     pl_pin(core, [chain.g, chain.dz, chain.oth, renamed])
     host.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([lost])))
@@ -196,7 +196,7 @@ test "personal fork: an old chain-only record accepts the winning signed fork an
 test "personal fork replay: a station read stays silent and the next grant restores the displaced device once" {
   let seed = lw_seed(200)
   let w = pr_world("personal-replay-after-read", seed, true)
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let genesis = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
   let common = pr_device(seed, "u-alice", 1, lw_hash(genesis), lw_seed(240), 204)
   let lost_seed = lw_seed(201)
   let lost = pr_device(seed, "u-alice", 2, lw_hash(common), lost_seed, 202)
@@ -227,7 +227,7 @@ test "personal fork replay: a station read stays silent and the next grant resto
     Ok(state) => state.devices
     Err(e) => panic(lock::error_msg(e))
   }
-  pr_must(current.length() == 4 && devices.contains(ed25519_key_id(lost_seed)), "the previously displaced device is back on the committed chain")
+  pr_must(current.length() == 4 && devices.contains(t_key_id(lost_seed)), "the previously displaced device is back on the committed chain")
   w.s1.answer("POST /adb", 200, "{}")
   pr_must(lw_ok(lw_frame(lw_frames(w.core), 761)) && w.s1.count("POST /adb") == 1, "the first signed grant succeeds after replay")
   let delivered = w.s1.count("POST /lock/person")
@@ -247,7 +247,7 @@ test "personal fork replay: signing for a rig restores a displaced entry with th
   cloud.wire(core)
   let c = pr_chain(seed)
   let restored = lw_seed(84)
-  let key = ed25519_key_id(restored)
+  let key = t_key_id(restored)
   let lost = pr_device(seed, "u-alice", 2, lw_hash(c.dz), restored, 85)
   pl_pin(core, [c.g, c.dz, c.oth])
   host.kv.set(personal_aside_key("u-alice"), base_codec::json_stringify(lw_codec([lost])))
@@ -280,7 +280,7 @@ test "personal lock: removed or out-of-chain signers cannot extend a verified ch
   let seed = lw_seed(206)
   let peer = lw_seed(207)
   let w = pr_world("personal-verified-signers", seed, true)
-  let g = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let g = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
   let add = pr_device(seed, "u-alice", 1, lw_hash(g), peer, 208)
   let c = native_person_crypto()
   match lock::fold_person([g, add], "u-alice", c) {
@@ -325,7 +325,7 @@ test "personal lock: adding and removing a web device and adding a commitment pr
   for chain in chains {
     match lock::fold_person(chain, "u-alice", c) {
       Ok(state) => {
-        pr_must(state.devices.keys() == [ed25519_key_id(seed)] && state.head == lw_hash(chain[chain.length() - 1]), "each accepted entry advances the head and preserves the app signer")
+        pr_must(state.devices.keys() == [t_key_id(seed)] && state.head == lw_hash(chain[chain.length() - 1]), "each accepted entry advances the head and preserves the app signer")
         pr_must(state.webs.contains(id) == (chain.length() == 3), "the browser is present only between its addition and removal")
       }
       Err(e) => panic(lock::error_msg(e))
@@ -343,12 +343,12 @@ test "personal fork replay: a conflicting add adopts the verified decision witho
     let signer = lw_seed(162)
     let target = lw_seed(163)
     let w = pr_world(if matching { "personal-add-equivalent" } else { "personal-add-renamed" }, seed, true)
-    let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+    let genesis = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
     let second = pr_device(seed, "u-alice", 1, lw_hash(genesis), signer, 164)
     let start = [genesis, second]
     pl_pin(w.core, start)
     let id = lw_pub_hex(lw_seed(165))
-    let key = ed25519_key_id(target)
+    let key = t_key_id(target)
     let won = lw_entry(signer, "person:u-alice", 2, Some(lw_hash(second)), 2.0, "device", form::Json::Obj([
       ("id", lw_s(id)), ("key", lw_s(key)), ("label", lw_s(if matching { "Tablet" } else { "Renamed tablet" })),
     ]))

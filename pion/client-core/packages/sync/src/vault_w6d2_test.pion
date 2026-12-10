@@ -40,10 +40,10 @@ fn w2_old_id() -> String {
 
 fn w2_old_device(more : Array[(String, form::Json)]) -> form::Json {
   let fs : Array[(String, form::Json)] = [
-    ("key", lw_s(ed25519_key_id(w2_old_key()))),
+    ("key", lw_s(t_key_id(w2_old_key()))),
     ("id", lw_s(w2_old_id())),
     ("label", lw_s("Old Mac")),
-    ("sign_key", lw_s(ed25519_key_id(w2_old_sign()))),
+    ("sign_key", lw_s(t_key_id(w2_old_sign()))),
   ]
   for f in more {
     fs.push(f)
@@ -138,16 +138,16 @@ fn w2_core(rt : effect::Runtime, name : String, kept : Option[(SimAccountDb, VtS
   let _ = core.set_db_account_sub(W2_SUB)
   core.set_viewer("alice@example.com", sub=W2_SUB, role="owner")
   core.membership.set_role(LW_WS, "owner")
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
-  ph.id = Some(ed25519_key_id(ph.seed))
+  ph.id = Some(t_key_id(ph.seed))
   core.set_personal_host(ph.host())
   let pinned = match chain {
     Some(entries) => entries
-    None => [pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))]
+    None => [pl_genesis(ph.seed, Some(t_key_id(k.a1_sign)))]
   }
   if pin {
     lw_must(core.load_person_lock_json(lw_codec(pinned), W2_SUB), "the account has its personal lock")
@@ -339,7 +339,7 @@ test "vault W6D-2: a teammate's chain of another root goes where the words' succ
   let sub = "u-bob"
   let tag = vault_core::recovery_ws_tag(sub, LW_WS)
   let pin = fn(seed : Bytes, g : form::Json, seq : Int, prev : String, more : Array[(String, form::Json)]) -> form::Json {
-    let fs : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]
+    let fs : Array[(String, form::Json)] = [("key", lw_s(t_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]
     for f in more {
       fs.push(f)
     }
@@ -347,7 +347,7 @@ test "vault W6D-2: a teammate's chain of another root goes where the words' succ
     lw_entry(seed, "person:" + sub, seq, Some(prev), seq.to_double(), "device", form::Json::Obj(fs))
   }
   let gen = fn(seed : Bytes, at : Double) -> form::Json {
-    lw_entry(seed, "person:" + sub, 0, None, at, "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]))]))
+    lw_entry(seed, "person:" + sub, 0, None, at, "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(t_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob"))]))]))
   }
   let rp = fn(root : String) -> form::Json {
     let sig = match vault_core::sign_person_recovery_pub(sseed, sub, tag, root) { Ok(s) => s; Err(e) => panic(e) }
@@ -396,7 +396,7 @@ test "vault W6D-2: a teammate's chain of another root goes where the words' succ
 test "vault W6D-2: a teammate's chain of another root no succession joins goes as the station chooses, in either order" {
   let sub = "u-bob"
   let chain = fn(seed : Bytes, sign : Bytes, at : Double, tail : Double) -> Array[form::Json] {
-    let dev = form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob")), ("sign_key", lw_s(ed25519_key_id(sign)))])
+    let dev = form::Json::Obj([("key", lw_s(t_key_id(seed))), ("id", lw_s(lw_pub_hex(seed))), ("label", lw_s("Bob")), ("sign_key", lw_s(t_key_id(sign)))])
     let g = lw_entry(seed, "person:" + sub, 0, None, at, "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", dev)]))
     [g, lw_entry(seed, "person:" + sub, 1, Some(lw_hash(g)), tail, "device", dev)]
   }
@@ -411,10 +411,10 @@ test "vault W6D-2: a teammate's chain of another root no succession joins goes a
   // (the later tail wins, whichever came first)
   vt_must(pick(old, newer, [], []) == vault_root_of(newer) && pick(newer, old, [], []) == vault_root_of(newer), "the later")
   // (a vault of theirs alive signed by the older root's device: the older, whichever came first)
-  let v = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(702))))]))])
+  let v = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(lw_seed(702))))]))])
   vt_must(pick(old, newer, [v], []) == vault_root_of(old) && pick(newer, old, [v], []) == vault_root_of(old), "the one signing a vault")
   // (a deleted one counts for nothing)
-  let gone = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("deleted", base_codec::json_bool(true)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(702))))]))])
+  let gone = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("deleted", base_codec::json_bool(true)), ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(lw_seed(702))))]))])
   vt_must(pick(old, newer, [gone], []) == vault_root_of(newer), "a deleted vault decides nothing")
   // (a box certificate the older root's device signed, newer than any of the other's: the older)
   let cert = match vault_core::sign_record(lw_seed(702), vault_core::tag_box, form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("device", lw_s(lw_pub_hex(lw_seed(701)))), ("box", lw_s(vt_box_pub())), ("at", form::Json::Num(80.0))])) {
@@ -428,11 +428,11 @@ test "vault W6D-2: the person's own other chains kept at most sixteen, the pinne
   let sub = W2_SUB
   let chains : Array[Array[form::Json]] = []
   for i in 0..<20 {
-    chains.push([lw_entry(lw_seed(500 + i), "person:" + sub, 0, None, (i + 1).to_double(), "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(500 + i)))), ("id", lw_s(lw_pub_hex(lw_seed(500 + i)))), ("label", lw_s("D")), ("sign_key", lw_s(ed25519_key_id(lw_seed(600 + i))))]))]))])
+    chains.push([lw_entry(lw_seed(500 + i), "person:" + sub, 0, None, (i + 1).to_double(), "genesis", form::Json::Obj([("sub", lw_s(sub)), ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(500 + i)))), ("id", lw_s(lw_pub_hex(lw_seed(500 + i)))), ("label", lw_s("D")), ("sign_key", lw_s(t_key_id(lw_seed(600 + i))))]))]))])
   }
   // (the oldest two: one pinned, one that signed a vault of hers)
   let pinned = vault_root_of(chains[0])
-  let signed = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(lw_seed(601))))]))])
+  let signed = base_codec::json_obj([("owner", base_codec::json_str(sub)), ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(lw_seed(601))))]))])
   let kept = match vault_own_chains_merged([], chains, sub, LW_WS, Some(pinned), [signed]) { Some(x) => x; None => panic("nothing kept") }
   vt_must(kept.length() == 16, "sixteen: " + kept.length().to_string())
   let roots : Array[String] = []
@@ -626,10 +626,10 @@ test "vault W6D-2 R2: a lock pinning other words refuses the succession once; no
   let k = lw_keys()
   // (root B already pins other words' key for this workspace)
   let ph_seed = lw_seed(420)
-  let g = pl_genesis(ph_seed, Some(ed25519_key_id(k.a1_sign)))
+  let g = pl_genesis(ph_seed, Some(t_key_id(k.a1_sign)))
   let sig = match vault_core::sign_person_recovery_pub(other_seed, W2_SUB, w2_tag(), lw_hash(g)) { Ok(x) => x; Err(e) => panic(e) }
   let e1 = lw_entry(ph_seed, "person:" + W2_SUB, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(ph_seed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+    ("key", lw_s(t_key_id(ph_seed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign))),
     ("recovery_pub", form::Json::Obj([("t", lw_s(w2_tag())), ("pub", lw_s(other_pub)), ("sig", lw_s(sig))])),
   ]))
   lw_must(w.core.load_person_lock_json(lw_codec([g, e1]), W2_SUB), "pinned B with other words")
@@ -802,11 +802,11 @@ test "vault W6D-2 R3: a lock pinning other words with nothing left to succeed re
   let root_a = lw_hash(chain_a[0])
   // (root B pins other words and says, by them, it succeeds A already)
   let ph_seed = lw_seed(420)
-  let g = pl_genesis(ph_seed, Some(ed25519_key_id(k.a1_sign)))
+  let g = pl_genesis(ph_seed, Some(t_key_id(k.a1_sign)))
   let psig = match vault_core::sign_person_recovery_pub(other_seed, W2_SUB, w2_tag(), lw_hash(g)) { Ok(x) => x; Err(e) => panic(e) }
   let ssig = match vault_core::sign_person_succeed(other_seed, W2_SUB, w2_tag(), root_a, lw_hash(g)) { Ok(x) => x; Err(e) => panic(e) }
   let e1 = lw_entry(ph_seed, "person:" + W2_SUB, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(ph_seed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+    ("key", lw_s(t_key_id(ph_seed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign))),
     ("recovery_pub", form::Json::Obj([("t", lw_s(w2_tag())), ("pub", lw_s(other_pub)), ("sig", lw_s(psig))])),
     ("recovery_succeeds", form::Json::Obj([("t", lw_s(w2_tag())), ("roots", form::Json::Arr([form::Json::Obj([("root", lw_s(root_a)), ("sig", lw_s(ssig))])]))])),
   ]))
@@ -872,7 +872,7 @@ test "vault W6D-2 R4: the root pinned moving while the first station is waited o
   let (first, other) = if w.st.count("PUT /vault/vaults") > 0 { (w.st, st_b) } else { (st_b, w.st) }
   // (the person's own lock begun anew elsewhere and pinned here: the root the recovery began under no more)
   let k = lw_keys()
-  let c = pl_genesis(lw_seed(693), Some(ed25519_key_id(k.a1_sign)))
+  let c = pl_genesis(lw_seed(693), Some(t_key_id(k.a1_sign)))
   w.core.person_lock_entries = [form_to_codec(c)]
   vt_must(w.core.vault_person_root(LW_WS, W2_SUB) == Some(lw_hash(c)), "another root pinned")
   other.hold = false
@@ -920,7 +920,7 @@ fn w2_root_moves_at(w : W2, st_b : VtStation, id : Int, words : String, what : S
   }
   let (first, other) = if w.st.count(what) > 0 { (w.st, st_b) } else { (st_b, w.st) }
   let before = other.count(what)
-  let c = pl_genesis(lw_seed(699), Some(ed25519_key_id(lw_keys().a1_sign)))
+  let c = pl_genesis(lw_seed(699), Some(t_key_id(lw_keys().a1_sign)))
   w.core.person_lock_entries = [form_to_codec(c)]
   other.hold = false
   first.held.clear()

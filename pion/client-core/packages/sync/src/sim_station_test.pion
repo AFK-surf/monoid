@@ -3652,8 +3652,8 @@ test "E2E 4: SimStation pushes forked lock chain + forged entry -> lock_bridge r
   let alice_seed = make_seed(11)
   let bob_seed = make_seed(22)
   let eve_seed = make_seed(33)
-  let alice_key = ed25519_key_id(alice_seed)
-  let bob_key = ed25519_key_id(bob_seed)
+  let alice_key = t_key_id(alice_seed)
+  let bob_key = t_key_id(bob_seed)
   let alice_dev_id = hex_64("1")
   let bob_dev_id = hex_64("2")
 
@@ -3712,7 +3712,7 @@ test "E2E 4: SimStation pushes forked lock chain + forged entry -> lock_bridge r
       ]),
     ),
   ])
-  let g_signed = match sign_lock_entry(alice_seed, g_unsigned) {
+  let g_signed = match t_sign_lock_entry(alice_seed, g_unsigned) {
     Ok(e) => e
     Err(e) => {
       sim_station_must(false, "sign genesis failed: " + e)
@@ -3725,7 +3725,7 @@ test "E2E 4: SimStation pushes forked lock chain + forged entry -> lock_bridge r
   }
 
   // Fork A (seq=1): Bob (admin, weight=2) adds Carol.
-  let fork_bob = match sign_lock_entry(
+  let fork_bob = match t_sign_lock_entry(
     bob_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -3749,7 +3749,7 @@ test "E2E 4: SimStation pushes forked lock chain + forged entry -> lock_bridge r
   }
 
   // Fork B (seq=1): Alice (owner, weight=3) adds Dave -> MUST WIN by role weight (3 > 2)!
-  let fork_alice = match sign_lock_entry(
+  let fork_alice = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -3773,7 +3773,7 @@ test "E2E 4: SimStation pushes forked lock chain + forged entry -> lock_bridge r
   }
 
   // Forged entry (seq=1): signed by Eve (not in lock) claiming Alice's key id -> MUST BE REJECTED!
-  let forged_eve = match sign_lock_entry(
+  let forged_eve = match t_sign_lock_entry(
     eve_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -4146,7 +4146,7 @@ test "E2E 8: SessionChanged/JobChanged live sync, account.doc & workspace/statio
 
   // 2. Pin a real Ed25519-signed genesis lock and query lock.status again
   let owner_seed = make_seed(44)
-  let owner_key = ed25519_key_id(owner_seed)
+  let owner_key = t_key_id(owner_seed)
   let owner_dev_id = hex_64("4")
   let gen_unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -4190,7 +4190,7 @@ test "E2E 8: SessionChanged/JobChanged live sync, account.doc & workspace/statio
       ]),
     ),
   ])
-  let gen_signed = match sign_lock_entry(owner_seed, gen_unsigned) {
+  let gen_signed = match t_sign_lock_entry(owner_seed, gen_unsigned) {
     Ok(e) => e
     Err(why) => panic("sign genesis failed: " + why)
   }
@@ -5102,9 +5102,9 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
   let alice_seed = gate2_seed(21)
   let bob_seed = gate2_seed(22)
   let evil_seed = gate2_seed(23)
-  let alice_key = ed25519_key_id(alice_seed)
-  let bob_key = ed25519_key_id(bob_seed)
-  let evil_key = ed25519_key_id(evil_seed)
+  let alice_key = t_key_id(alice_seed)
+  let bob_key = t_key_id(bob_seed)
+  let evil_key = t_key_id(evil_seed)
   let alice_dev = hex_64("1")
   let bob_dev = hex_64("2")
   let evil_dev = hex_64("9")
@@ -5144,12 +5144,12 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
       ]),
     ),
   ])
-  let e0 = match sign_lock_entry(alice_seed, g_raw) { Ok(e) => e; Err(m) => panic(m) }
+  let e0 = match t_sign_lock_entry(alice_seed, g_raw) { Ok(e) => e; Err(m) => panic(m) }
   let c = native_lock_crypto()
   let root_g = match lock::entry_hash(e0, c) { Ok(h) => h; Err(_) => panic("hash e0") }
 
   // e1 (seq=1): Bob (admin, weight=2) adds Carol
-  let e1 = match sign_lock_entry(
+  let e1 = match t_sign_lock_entry(
     bob_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5164,7 +5164,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
   let h1 = match lock::entry_hash(e1, c) { Ok(h) => h; Err(_) => panic("hash e1") }
 
   // e2 (seq=2): Bob adds Erin
-  let e2 = match sign_lock_entry(
+  let e2 = match t_sign_lock_entry(
     bob_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5209,7 +5209,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
       ]),
     ),
   ])
-  let e0_evil = match sign_lock_entry(evil_seed, g_evil_raw) { Ok(e) => e; Err(m) => panic(m) }
+  let e0_evil = match t_sign_lock_entry(evil_seed, g_evil_raw) { Ok(e) => e; Err(m) => panic(m) }
   let root_evil = match lock::entry_hash(e0_evil, c) { Ok(h) => h; Err(_) => panic("hash evil") }
   sim_station_must(root_evil != root_g, "evil root differs from pinned G")
 
@@ -5233,7 +5233,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
 
   // Attack 1b (spoofed root): Attacker claims `root = G` but sends a LONGER validly self-signed foreign chain
   // `[e0_evil, e1_evil, e2_evil, e3_evil]` -> MUST return Err, emit LockRejected, NEVER emit LockUpdated, and keep G/seq=2!
-  let e1_evil = match sign_lock_entry(
+  let e1_evil = match t_sign_lock_entry(
     evil_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5246,7 +5246,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
     ]),
   ) { Ok(e) => e; Err(m) => panic(m) }
   let h1_evil = match lock::entry_hash(e1_evil, c) { Ok(h) => h; Err(_) => panic("hash e1_evil") }
-  let e2_evil = match sign_lock_entry(
+  let e2_evil = match t_sign_lock_entry(
     evil_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5259,7 +5259,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
     ]),
   ) { Ok(e) => e; Err(m) => panic(m) }
   let h2_evil = match lock::entry_hash(e2_evil, c) { Ok(h) => h; Err(_) => panic("hash e2_evil") }
-  let e3_evil = match sign_lock_entry(
+  let e3_evil = match t_sign_lock_entry(
     evil_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5335,7 +5335,7 @@ test "E2E 17: Gate #2 lock root pinning, anti-hijack, anti-rollback, SQLite rest
   }
 
   // Legitimate higher-weight competing fork under same genesis G: Alice (owner, weight=3) at seq=1 beats Bob (admin, weight=2)
-  let e1_alice = match sign_lock_entry(
+  let e1_alice = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5438,11 +5438,11 @@ test "E2E 19: W27c GET /lock + SSE event: lock end-to-end persistence and G_evil
   let station = SimStation::new(rt)
   let alice_seed = make_seed(41)
   let evil_seed = make_seed(42)
-  let alice_key = ed25519_key_id(alice_seed)
-  let evil_key = ed25519_key_id(evil_seed)
+  let alice_key = t_key_id(alice_seed)
+  let evil_key = t_key_id(evil_seed)
   let c = native_lock_crypto()
 
-  let e0 = match sign_lock_entry(
+  let e0 = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5469,7 +5469,7 @@ test "E2E 19: W27c GET /lock + SSE event: lock end-to-end persistence and G_evil
   ) { Ok(e) => e; Err(m) => panic(m) }
   let root_g = match lock::entry_hash(e0, c) { Ok(h) => h; Err(_) => panic("hash e0") }
 
-  let e1 = match sign_lock_entry(
+  let e1 = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -5483,7 +5483,7 @@ test "E2E 19: W27c GET /lock + SSE event: lock end-to-end persistence and G_evil
   ) { Ok(e) => e; Err(m) => panic(m) }
   let h1 = match lock::entry_hash(e1, c) { Ok(h) => h; Err(_) => panic("hash e1") }
 
-  let e0_evil = match sign_lock_entry(
+  let e0_evil = match t_sign_lock_entry(
     evil_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),

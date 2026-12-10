@@ -43,7 +43,7 @@ test "personal call: a silent station bounds four calls and two signing operatio
         }
       })
       let signed : Array[Result[base_codec::Json, protocol::CoreError]] = []
-      let params = "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(peer_key) + "\"}"
+      let params = "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(peer_key) + "\"}"
       if operation == "signGrant" {
         w.core.station_memory_told(addr, "adb-grant", ad_grant("deadline", addr + "/session/chat", "pending", 1, []))
         let cap = match w.core.adb_cap(addr) { Some(c) => c; None => panic("grant capability") }

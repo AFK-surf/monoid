@@ -43,7 +43,7 @@ function loadPionCatalogKeys() {
   const keys = new Set();
   for (const f of files) {
     const src = readFileSync(join(PION_I18N_SRC, f), "utf8");
-    for (const m of src.matchAll(/^ {4}"((?:[^"\\]|\\.)*)" => Some\(LangEntries::\{/gm)) {
+    for (const m of src.matchAll(/^ {2}m\.set\("((?:[^"\\]|\\.)*)", LangEntries::\{/gm)) {
       keys.add(JSON.parse(`"${m[1]}"`));
     }
   }

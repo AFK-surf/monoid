@@ -104,7 +104,7 @@ fn mw_world(name : String, named : Array[String], listed : Array[String], web : 
   let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
   let host = PlHost::new(k.a1_sign)
-  host.id = Some(ed25519_key_id(k.a1_sign))
+  host.id = Some(t_key_id(k.a1_sign))
   core.set_personal_host(host.host())
   core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
   let pinned = match own {
@@ -224,7 +224,7 @@ test "lock statements: a failed cloud roster write keeps an accepted removal and
     ("sub", lw_s("u-bob")),
     ("kind", lw_s("app")),
     ("label", lw_s("Fixture app")),
-    ("sign_key", lw_s(ed25519_key_id(lw_keys().b_sign))),
+    ("sign_key", lw_s(t_key_id(lw_keys().b_sign))),
   ])
   for answers in [true, false] {
     let w = mw_world("statement-roster-refused-" + answers.to_string(), [mv_st()], [mv_st()], carried=Some(bob), confirm_signer=true)
@@ -268,7 +268,7 @@ test "lock statements: a failed cloud roster write keeps an accepted removal and
 test "moved write: only the root's person turns it off; a device off its own lock says nothing" {
   let w = mw_world("mw-root", [mv_st()], [mv_st()])
   // (this device's key not on the lock pinned: outside)
-  w.host.id = Some(ed25519_key_id(lw_seed(250)))
+  w.host.id = Some(t_key_id(lw_seed(250)))
   let _ = w.call(1, "lock.disable", "")
   mw_must(lw_err(w.frame(1)) == "lock_moved", "not trusted here: " + lw_err(w.frame(1)))
   mw_must(w.cloud.asked.length() == 0 && w.host.asked.length() == 0, "nobody asked, nothing sent")
@@ -465,7 +465,7 @@ test "moved write: switching to monoid says the origins anew from a legacy one; 
 
 test "moved write: plan says again whom a removal would take out besides, and refuses what it cannot" {
   let w = mw_world("mw-plan", [mv_st(), mv_st2()], [mv_st(), mv_st2()])
-  let own = StatementOwn::{ genesis: w.fx.root, sub: "u-alice", key: ed25519_key_id(lw_keys().a1_sign) }
+  let own = StatementOwn::{ genesis: w.fx.root, sub: "u-alice", key: t_key_id(lw_keys().a1_sign) }
   let logs = match w.core.moved_logs_of(LW_WS, false) {
     Ok(l) => l
     Err(e) => panic(e)
@@ -560,7 +560,7 @@ test "moved write: a device on a log of alice's that is not the root's turns not
   let k = lw_keys()
   let other = lw_entry(k.a1_sign, "person:u-alice", 0, None, 5.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(k.a1_sign))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Phone"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(k.a1_sign))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Alice Phone"))])),
   ]))
   let w = mw_world("mw-not-root", [mv_st()], [mv_st()], own=Some(other))
   mw_must(w.core.personal_standing() == "member" && w.core.personal_root() != Some(w.fx.root), "on a log of its own, not the root's")
@@ -597,7 +597,7 @@ test "moved write: a statement's body goes to the stations the state names alone
 
 test "moved write: plan refuses a change the rules would not make, as the TypeScript core does" {
   let w = mw_world("mw-plan-refuse", [mv_st()], [mv_st()])
-  let own = StatementOwn::{ genesis: w.fx.root, sub: "u-alice", key: ed25519_key_id(lw_keys().a1_sign) }
+  let own = StatementOwn::{ genesis: w.fx.root, sub: "u-alice", key: t_key_id(lw_keys().a1_sign) }
   let logs = match w.core.moved_logs_of(LW_WS, false) {
     Ok(l) => l
     Err(e) => panic(e)
@@ -616,7 +616,7 @@ test "moved write: plan refuses a change the rules would not make, as the TypeSc
 test "moved write (6C): an app device of the person's the chain as it moved carries is taken off their own log by a key put on and off at once, the person asked once" {
   let phone = lw_pub_hex(lw_seed(29))
   let w = mw_world("mw-carried", [mv_st()], [mv_st()], carried=Some(form::Json::Obj([
-    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(lw_keys().a2_sign))),
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(lw_keys().a2_sign))),
   ])))
   mw_must(w.force().devices.get(phone).is_some(), "carried by the chain as it moved")
   let asked = w.host.asked.length()
@@ -656,7 +656,7 @@ test "moved write (6C): an app device of the person's the chain as it moved carr
 fn mw_carried(name : String) -> (MwWorld, String) {
   let phone = lw_pub_hex(lw_seed(29))
   let w = mw_world(name, [mv_st()], [mv_st()], carried=Some(form::Json::Obj([
-    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(lw_keys().a2_sign))),
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(lw_keys().a2_sign))),
   ])))
   mw_must(w.force().devices.get(phone).is_some(), "carried by the chain as it moved")
   (w, phone)

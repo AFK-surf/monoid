@@ -25,9 +25,9 @@ fn ol_world(name : String, phone_seen : Bool) -> PrWorld {
     Ok(_) => ()
     Err(e) => panic("genesis: " + e)
   }
-  let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   w.core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let me = "{\"sub\":\"u-alice\",\"device\":\"" + lw_pub_hex(k.a1_base) + "\",\"last_seen\":1}"
@@ -481,7 +481,7 @@ test "own lock r5: a key given out while this device's signer is made begins wit
   let _ = w.rt.run_ready()
   ol_must(!w.h.kept_seed, "let go of")
   // (the signer made: the begin goes on with the seed it holds alone, and lands)
-  let sk = ed25519_key_id(k.a1_sign)
+  let sk = t_key_id(k.a1_sign)
   let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(sk))
   (held[0])(Ok(sk))
   let _ = w.rt.run_ready()
@@ -557,7 +557,7 @@ test "own lock r6: the account gone while this device's signer is made lets the 
   w.core.account_epoch += 1L
   w.core.lock_writes.reset_account()
   ol_must(!w.h.kept_seed && w.h.fresh == Some(key), "the seed let go of, the key still one to forget")
-  let sk = ed25519_key_id(k.a1_sign)
+  let sk = t_key_id(k.a1_sign)
   let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(sk))
   (held[0])(Ok(sk))
   let _ = w.rt.run_ready()
@@ -629,8 +629,8 @@ fn ol_r19_forget_while_approving(w : PrWorld, begin : ((Result[Bool, protocol::C
     ("sub", lw_s("u-alice")),
     ("kind", lw_s("app")),
     ("label", lw_s("Alice Phone")),
-    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
-    ("person_key", lw_s(ed25519_key_id(lw_seed(77)))),
+    ("sign_key", lw_s(t_key_id(k.a2_sign))),
+    ("person_key", lw_s(t_key_id(lw_seed(77)))),
   ]))
   match w.core.apply_lock_chain([g, phone], lw_hash(g)) {
     Ok(_) => ()

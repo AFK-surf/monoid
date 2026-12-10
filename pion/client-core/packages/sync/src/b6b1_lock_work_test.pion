@@ -46,7 +46,7 @@ fn b6b1_crowd_chain(keys : LwKeys, fixture : MvFixture, moved : Bool) -> (Array[
     let sub = "member-" + n.to_string()
     let seed = b6b1_crowd_seed(5000 + n)
     let id = lw_pub_hex(b6b1_crowd_seed(6000 + n))
-    let key = ed25519_key_id(seed)
+    let key = t_key_id(seed)
     members.push(form::Json::Obj([("sub", lw_s(sub)), ("email", lw_s(sub + "@example.com")), ("role", lw_s("member"))]))
     devices.push(form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s(sub)), ("sign_key", lw_s(key))]))
     logs.push([lw_entry(seed, lock::person_ws(sub), 0, None, 0.0, "genesis", form::Json::Obj([
@@ -144,7 +144,7 @@ test "b6b1 lock-topic-work: unchanged lock and vault pages for 300 members do no
       let log = logs[1].copy()
       let root = lw_hash(log[0])
       let new_device = b6b1_crowd_seed(6789)
-      let sign_key = ed25519_key_id(new_device)
+      let sign_key = t_key_id(new_device)
       let added = lw_entry(b6b1_crowd_seed(5001), "person:member-1", 1, Some(root), 1.0, "device", form::Json::Obj([
         ("key", lw_s(sign_key)), ("id", lw_s(lw_pub_hex(new_device))), ("label", lw_s("New app")), ("sign_key", lw_s(sign_key)),
       ]))
@@ -199,16 +199,16 @@ test "b6b1 lock-moved-carried: growing the root log changes the public lock with
   let phone = lw_seed(713)
   let device = lw_pub_hex(phone)
   let addition = lw_entry(seed, lock::person_ws(sub), own.length(), Some(head), 3.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone))),
+    ("key", lw_s(t_key_id(phone))),
     ("id", lw_s(device)),
     ("label", lw_s("New phone")),
-    ("sign_key", lw_s(ed25519_key_id(phone))),
+    ("sign_key", lw_s(t_key_id(phone))),
   ]))
   let chain = own.copy()
   chain.push(form_to_codec(addition))
   let before = lock::stepped_count()
   lw_must(core.load_person_lock_json(base_codec::json_arr(chain), sub), "a signed new personal device is taken")
-  let _ = core.set_device_identity(device, Some(ed25519_key_id(phone)))
+  let _ = core.set_device_identity(device, Some(t_key_id(phone)))
   lw_must(core.safe_mode_view_for(LW_WS).me.confirmed, "the moved workspace recognizes the new device")
   lw_must(lock::stepped_count() == before, "the workspace chain is not stepped when the personal log grows")
 }

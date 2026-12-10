@@ -82,7 +82,7 @@ fn mh_core(rt : effect::Runtime, db : sql::Sql, k : LwKeys, st : MhStation, ws :
     }
   }
   // (this device the root person's first, as their log names it)
-  let _ = core.set_device_identity(lw_pub_hex(lw_seed(3)), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(lw_seed(3)), Some(t_key_id(k.a1_sign)))
   core
 }
 

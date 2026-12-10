@@ -32,7 +32,7 @@ fn r2_stationless_genesis(k : PtKeys, ws : String) -> form::Json {
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([])),
@@ -44,7 +44,7 @@ fn r2_make_big_person_log(seed : Bytes, sub : String, dev_id : String, sign_id :
   let g = lw_entry(seed, "person:" + sub, 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s(sub)),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(seed))),
+      ("key", lw_s(t_key_id(seed))),
       ("id", lw_s(dev_id)),
       ("label", lw_s("App-" + sub)),
       ("sign_key", lw_s(sign_id)),
@@ -72,7 +72,7 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair per-peer framing (>56 KiB), moved vs
   let dev_base = lw_pub_hex(lw_seed(6410))
   let dev_sign = lw_seed(6411)
   let p_seed = lw_seed(6412)
-  let sign_id = ed25519_key_id(dev_sign)
+  let sign_id = t_key_id(dev_sign)
 
   let ws_list = [LW_WS, "w2", "w3", "w4", "w5", "w6"]
   let approvers : Array[String] = []
@@ -97,7 +97,7 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair per-peer framing (>56 KiB), moved vs
   core.set_pair_random(pt_random(6430))
 
   let host = PlHost::new(p_seed)
-  host.id = Some(ed25519_key_id(p_seed))
+  host.id = Some(t_key_id(p_seed))
   core.set_personal_host(host.host())
   core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
 
@@ -118,10 +118,10 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair per-peer framing (>56 KiB), moved vs
     let root_pg = lw_entry(root_owner_pseed, "person:root-" + i.to_string(), 0, None, 900.0, "genesis", form::Json::Obj([
       ("sub", lw_s("root-" + i.to_string())),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(root_owner_pseed))),
+        ("key", lw_s(t_key_id(root_owner_pseed))),
         ("id", lw_s(approvers[i])),
         ("label", lw_s("Approver-" + i.to_string())),
-        ("sign_key", lw_s(ed25519_key_id(root_owner_seed))),
+        ("sign_key", lw_s(t_key_id(root_owner_seed))),
       ])),
     ]))
     let g_ws = lw_entry(root_owner_seed, ws, 0, None, 900.0, "genesis", form::Json::Obj([
@@ -134,7 +134,7 @@ test "b6b1b1 r2 P1-1 [39]: public lock.pair per-peer framing (>56 KiB), moved vs
         form::Json::Obj([("sub", lw_s("s1")), ("email", lw_s("s1@example.com")), ("role", lw_s("member"))]),
       ])),
       ("devices", form::Json::Arr([
-        form::Json::Obj([("id", lw_s(approvers[i])), ("sub", lw_s("root-" + i.to_string())), ("kind", lw_s("app")), ("label", lw_s("Approver")), ("sign_key", lw_s(ed25519_key_id(root_owner_seed)))]),
+        form::Json::Obj([("id", lw_s(approvers[i])), ("sub", lw_s("root-" + i.to_string())), ("kind", lw_s("app")), ("label", lw_s("Approver")), ("sign_key", lw_s(t_key_id(root_owner_seed)))]),
       ])),
       ("passkeys", form::Json::Arr([])),
       ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
@@ -317,7 +317,7 @@ test "b6b1b1 r2 P1-2: pair_serve waits on the same connection while stale Cloud 
     ])])),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("Pixel 8")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(k.n_sign))),
   ]))
   pt_settle(w.rt)
   w.rt.advance(500)
@@ -343,7 +343,7 @@ test "b6b1b1 r2 P1-2: pair_serve waits on the same connection while stale Cloud 
     ])])),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("Pixel 8")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(k.n_sign))),
   ]))
   pt_settle(w_close.rt)
   phone_c.close()
@@ -421,7 +421,7 @@ test "b6b1b1 r2 P1-3: stationless workspace cold restart with unchanged Cloud he
   let _ = core2.set_db_account_sub("u-alice")
   core2.set_viewer("alice@example.com", sub="u-alice", role="owner")
   core2.membership.set_role(PT_WS, "owner")
-  let _ = core2.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core2.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core2.set_lock_signer(Some(b6b1_signer(k.a1_sign)))
   cloud2.wire(core2)
   core2.restore_lock_state()
@@ -598,7 +598,7 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
   })
   core_pre.attach_station_transport(LW_WS + "/" + w40.a.id, wrap_tr(base_a_tr), workspace=LW_WS)
   core_pre.attach_station_transport(LW_WS + "/" + w40.b.id, wrap_tr(base_b_tr), workspace=LW_WS)
-  let _ = core_pre.set_device_identity(w40.a_base, Some(ed25519_key_id(w40.a_sign)))
+  let _ = core_pre.set_device_identity(w40.a_base, Some(t_key_id(w40.a_sign)))
   core_pre.set_lock_signer(Some(b6b1_signer(w40.a_sign)))
   core_pre.set_pair_random(pt_random(965))
   core_pre.device_build = "0.2.9300"
@@ -705,7 +705,7 @@ test "b6b1b1 r2 P2-2: monotonic Int64 run token in deliver_lock_pending prevents
   let _ = w.trusted.set_db_account_sub("u-alice")
   w.trusted.set_viewer("alice@example.com", sub="u-alice", role="owner")
   w.trusted.membership.set_role(PT_WS, "owner")
-  let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   w.trusted.set_lock_signer(Some(b6b1_signer(k.a1_sign)))
   cloud_acct2.wire(w.trusted)
   let _ = w.trusted.apply_lock_chain_for_workspace(PT_WS, [g], lw_hash(g))
@@ -864,7 +864,7 @@ test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begi
   pt_call(w_cold.fresh, 3, "lock.pair", pt_ws_param(PT_WS))
   pt_settle(w_cold.rt)
   ho_must(parked_keys.length() == 2 && pt_answer(w_cold.fresh, 3).is_none(), "R3-2b: cold key_k #3 parked")
-  let _ = w_cold.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(ed25519_key_id(k.n_sign)))
+  let _ = w_cold.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(t_key_id(k.n_sign)))
   pt_call(w_cold.fresh, 4, "lock.pair", pt_ws_param(PT_WS))
   pt_settle(w_cold.rt)
   let dials_after_4 = cold_dials.length()
@@ -885,10 +885,10 @@ test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begi
   let alice_pg = lw_entry(alice_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(alice_pseed))),
+      ("key", lw_s(t_key_id(alice_pseed))),
       ("id", lw_s(alice_dev1)),
       ("label", lw_s("Alice Phone")),
-      ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+      ("sign_key", lw_s(t_key_id(k.a1_sign))),
     ])),
   ]))
   let g_mv = lw_entry(k.a1_sign, LW_WS, 0, None, 100.0, "genesis", form::Json::Obj([
@@ -897,7 +897,7 @@ test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begi
     ("rp_id", lw_s("stillfail.test")),
     ("cloud_keys", pt_cloud_keys(k)),
     ("members", form::Json::Arr([form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))])])),
-    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(alice_dev1)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(alice_dev1)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
     ("gateways", form::Json::Arr([])),
@@ -931,7 +931,7 @@ test "b6b1b1 r3 R3-2: cancellable attempt generation on pair_begin_k / pair_begi
       base_codec::json_int64(1000L),
     ],
   )
-  let _ = core.set_device_identity(new_dev, Some(ed25519_key_id(new_sign)))
+  let _ = core.set_device_identity(new_dev, Some(t_key_id(new_sign)))
   core.set_lock_signer(Some(b6b1_signer(new_sign)))
   let phost = PlHost::new(lw_seed(6605))
   core.set_personal_host(phost.host())

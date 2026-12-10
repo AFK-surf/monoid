@@ -43,7 +43,7 @@ test "b6b1 R2 refusal: a root device added to its log does not clear a later lef
   let _ = b6b1_me(core)
   pt_settle(rt)
   lw_must(station.count("POST /lock/given") > before, "the updated log arrived over the station transport")
-  lw_must(mv_pref(core, "lockLogs").contains(ed25519_key_id(lw_seed(704))), "the root's unrelated device entry was committed")
+  lw_must(mv_pref(core, "lockLogs").contains(t_key_id(lw_seed(704))), "the root's unrelated device entry was committed")
   let vault_after = b6b1_work_sub(core, 676, "vaults")
   lw_must(vault_after.contains("\"locked\":true") && vault_after.contains("\"canSign\":false"), "the same signed off cannot clear the later left: " + vault_after)
 }

@@ -20,7 +20,7 @@ test "b6b1 lock-follows-forks: a legacy pin follows a winning removal and keeps 
     let _ = core.set_db_account_sub("u-alice")
     core.set_viewer("alice@example.com", sub="u-alice", role="owner")
     core.membership.set_role(LW_WS, "owner")
-    let _ = core.set_device_identity(lw_pub_hex(key.a1_base), Some(ed25519_key_id(key.a1_sign)))
+    let _ = core.set_device_identity(lw_pub_hex(key.a1_base), Some(t_key_id(key.a1_sign)))
     let _ = core.safe_mode_view_for(LW_WS)
     let old_pin = core.lock_kept_entries_for(LW_WS)
     lw_must(old_pin.length() == 3 && lw_hash(old_pin[2]) == lw_hash(old), "older record without aside restores its pin")

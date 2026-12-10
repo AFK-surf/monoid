@@ -1,0 +1,112 @@
+// Test-only: one Ed25519 key pair a seed for this package's tests. The fixtures sign with a few fixed seeds
+// thousands of times, and every seed-taking call (`mesh::ed25519_sign`, `ed25519_key_id`, `sign_lock_entry`)
+// derives the pair again (SHA-512 and a base-point multiplication) before its one signature. A `*_test.pion` file
+// is compiled only into this package's test binaries, so no product build reaches the cache; the product's
+// seed-taking functions still derive and let go of the pair on every call. `t_sign_test`'s own test holds the
+// cached answers byte for byte to theirs.
+
+import "base_codec"
+import "crypto"
+import "form"
+import "mesh"
+
+// Tests in one process run one after another on one thread (`pionc test`'s batches), so the map needs no lock.
+let t_kp_cache : Map[String, crypto::Ed25519KeyPair] = Map::new()
+
+/// The seed's key pair, derived once a process; none for a seed `Ed25519KeyPair::from_seed` refuses.
+fn t_kp(seed : Bytes) -> Option[crypto::Ed25519KeyPair] {
+  let k = base_codec::hex_encode(seed)
+  match t_kp_cache.get(k) {
+    Some(kp) => Some(kp)
+    None =>
+    match crypto::Ed25519KeyPair::from_seed(seed) {
+      Ok(kp) => {
+        t_kp_cache.set(k, kp)
+        Some(kp)
+      }
+      Err(_) => None
+    }
+  }
+}
+
+/// `mesh::ed25519_sign(seed, msg)`: `(public key, signature)`.
+fn t_sign(seed : Bytes, msg : Bytes) -> (Bytes, Bytes) {
+  match t_kp(seed) {
+    Some(kp) => (kp.public_key(), kp.sign(msg))
+    None => mesh::ed25519_sign(seed, msg)
+  }
+}
+
+/// `ed25519_key_id(seed)`.
+fn t_key_id(seed : Bytes) -> String {
+  match t_kp(seed) {
+    Some(kp) => key_id_of(kp)
+    None => ed25519_key_id(seed)
+  }
+}
+
+/// `sign_lock_entry(seed, entry)`.
+fn t_sign_lock_entry(seed : Bytes, entry : form::Json) -> Result[form::Json, String] {
+  match t_kp(seed) {
+    Some(kp) => sign_lock_entry_with(kp, entry)
+    None => sign_lock_entry(seed, entry)
+  }
+}
+
+fn t_sign_text(j : form::Json) -> String {
+  match form::canonical(j) {
+    Ok(s) => s
+    Err(e) => panic("canonical: " + e)
+  }
+}
+
+fn t_sign_seed(n : Int) -> Bytes {
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = ((n * 37 + i * 11) & 0xff).to_byte()
+  }
+  seed
+}
+
+test "t_sign: a cached key pair signs, names and signs lock entries byte for byte as the seed-taking functions" {
+  let seeds : Array[Bytes] = [Bytes::new(32), t_sign_seed(1), t_sign_seed(2), t_sign_seed(255), t_sign_seed(4096)]
+  let msgs : Array[Bytes] = [Bytes::new(0), "stillfail-lock/1 sig".to_bytes(), Bytes::new(200)]
+  for si in 0..<seeds.length() {
+    let seed = seeds[si]
+    // Twice: the first call derives and caches, the second answers from the cache.
+    for round in 0..<2 {
+      if t_key_id(seed) != ed25519_key_id(seed) {
+        panic("t_key_id differs for seed " + si.to_string() + " round " + round.to_string())
+      }
+      for mi in 0..<msgs.length() {
+        let (pk_a, sig_a) = t_sign(seed, msgs[mi])
+        let (pk_b, sig_b) = mesh::ed25519_sign(seed, msgs[mi])
+        if base_codec::hex_encode(pk_a) != base_codec::hex_encode(pk_b) ||
+        base_codec::hex_encode(sig_a) != base_codec::hex_encode(sig_b) {
+          panic("t_sign differs for seed " + si.to_string() + " message " + mi.to_string())
+        }
+      }
+      let entry = form::Json::Obj([
+        ("v", form::Json::Num(1.0)),
+        ("ws", form::Json::Str("ws-t")),
+        ("seq", form::Json::Num(si.to_double())),
+        ("prev", form::Json::Null),
+        ("at", form::Json::Num(1000.0)),
+        ("kind", form::Json::Str("genesis")),
+        ("body", form::Json::Obj([("n", form::Json::Num(round.to_double()))])),
+      ])
+      match (t_sign_lock_entry(seed, entry), sign_lock_entry(seed, entry)) {
+        (Ok(a), Ok(b)) =>
+        if t_sign_text(a) != t_sign_text(b) {
+          panic("t_sign_lock_entry differs for seed " + si.to_string())
+        }
+        _ => panic("t_sign_lock_entry or sign_lock_entry refused seed " + si.to_string())
+      }
+    }
+  }
+  // A seed the library refuses goes to the seed-taking functions as it is.
+  let short = Bytes::new(31)
+  if t_key_id(short) != ed25519_key_id(short) {
+    panic("t_key_id differs for a short seed")
+  }
+}

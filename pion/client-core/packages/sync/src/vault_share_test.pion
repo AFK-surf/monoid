@@ -493,7 +493,7 @@ test "vault 6B-2: a new device approved face to face handed the vaults its perso
   core.vault_handover_for_approved_k(vs_phone_device(), Some("ed25519:other"), [], [LW_WS], Some(certs), None, fn() -> Bool { true }, fn(x : Array[base_codec::Json]) -> Unit { handed_none.push(x) })
   vt_must(handed_none.length() == 1 && handed_none[0].length() == 0, "another signer: nothing")
   let handed : Array[Array[base_codec::Json]] = []
-  core.vault_handover_for_approved_k(vs_phone_device(), Some(ed25519_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool { true }, fn(x : Array[base_codec::Json]) -> Unit { handed.push(x) })
+  core.vault_handover_for_approved_k(vs_phone_device(), Some(t_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool { true }, fn(x : Array[base_codec::Json]) -> Unit { handed.push(x) })
   let _ = rt.run_ready()
   vt_must(handed.length() == 1 && handed[0].length() == 1, "handed once, one vault")
   let v = match base_codec::json_get(handed[0][0], "vault") { Some(v) => v; None => panic("no vault") }

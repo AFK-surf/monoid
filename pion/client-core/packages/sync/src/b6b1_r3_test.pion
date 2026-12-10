@@ -153,10 +153,10 @@ test "b6b1 R3 pair: personal lock switching to outside during dial or queued wri
     let _ = core.set_db_account_sub("u-bob")
     core.set_viewer("bob@example.com", sub="u-bob", role="member")
     core.membership.set_role(LW_WS, "member")
-    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(t_key_id(pt_keys().n_sign)))
     let fresh_pseed = lw_seed(590)
     let phost = PlHost::new(fresh_pseed)
-    phost.id = Some(ed25519_key_id(fresh_pseed))
+    phost.id = Some(t_key_id(fresh_pseed))
     core.set_personal_host(phost.host())
     core.set_pair_random(pt_random(610))
     let own_seed = lw_seed(591)
@@ -164,20 +164,20 @@ test "b6b1 R3 pair: personal lock switching to outside during dial or queued wri
     let bob_g = lw_entry(own_seed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-bob")),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(own_seed))),
+        ("key", lw_s(t_key_id(own_seed))),
         ("id", lw_s(own_approver)),
         ("label", lw_s("Bob Primary")),
-        ("sign_key", lw_s(ed25519_key_id(lw_seed(592)))),
+        ("sign_key", lw_s(t_key_id(lw_seed(592)))),
       ])),
     ]))
     let bob_add_fresh = lw_entry(own_seed, "person:u-bob", 1, Some(lw_hash(bob_g)), 1.0, "device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(fresh_pseed))),
+      ("key", lw_s(t_key_id(fresh_pseed))),
       ("id", lw_s(fresh_mesh.device_id())),
       ("label", lw_s("Bob New")),
-      ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+      ("sign_key", lw_s(t_key_id(pt_keys().n_sign))),
     ]))
     let bob_rm_fresh = lw_entry(own_seed, "person:u-bob", 2, Some(lw_hash(bob_add_fresh)), 2.0, "device.remove", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(fresh_pseed))),
+      ("key", lw_s(t_key_id(fresh_pseed))),
     ]))
     lw_must(core.load_person_lock_json(lw_codec([bob_g, bob_add_fresh]), "u-bob"), "bob starts on his personal lock")
     let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"members\":[{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"member\"}],\"stations\":[{\"id\":\"" + mv_st() + "\",\"name\":\"S\",\"last_seen\":0}]}"
@@ -270,7 +270,7 @@ test "b6b1 R3 pair: moved workspace approval persisted on station recovers via e
   let a_sign = lw_keys().a1_sign
   let pseed = lw_seed(501)
   trusted.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(a_sign, words)
+    let (_, sig) = t_sign(a_sign, words)
     Some(sig)
   }))
   let t_cloud = LwCloud::new(rt)
@@ -285,11 +285,11 @@ test "b6b1 R3 pair: moved workspace approval persisted on station recovers via e
   fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
   b6b1_r2_confirm_workspace(fresh, [mv_st()])
   fresh.membership.set_role(LW_WS, "member")
-  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   fresh.set_pair_random(pt_random(517))
   let b_seed = lw_seed(611)
   let b_host = PlHost::new(b_seed)
-  b_host.id = Some(ed25519_key_id(b_seed))
+  b_host.id = Some(t_key_id(b_seed))
   fresh.set_personal_host(b_host.host())
   lw_must(fresh.load_person_lock_json(pm_log("u-bob", pm_peer()), "u-bob"), "bob holds his own personal log")
   match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
@@ -490,19 +490,19 @@ test "b6b1 R4 pair: removing recipient from left.approvers cancels in-flight wri
     let _ = core.set_db_account_sub("u-bob")
     core.set_viewer("bob@example.com", sub="u-bob", role="member")
     core.membership.set_role(LW_WS, "member")
-    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(t_key_id(pt_keys().n_sign)))
     let fresh_pseed = lw_seed(640)
     let phost = PlHost::new(fresh_pseed)
-    phost.id = Some(ed25519_key_id(fresh_pseed))
+    phost.id = Some(t_key_id(fresh_pseed))
     core.set_personal_host(phost.host())
     core.set_pair_random(pt_random(641))
     let bob_g = lw_entry(fresh_pseed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-bob")),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(fresh_pseed))),
+        ("key", lw_s(t_key_id(fresh_pseed))),
         ("id", lw_s(fresh_mesh.device_id())),
         ("label", lw_s("Bob New")),
-        ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+        ("sign_key", lw_s(t_key_id(pt_keys().n_sign))),
       ])),
     ]))
     lw_must(core.load_person_lock_json(lw_codec([bob_g]), "u-bob"), "bob holds his own personal log")
@@ -676,9 +676,9 @@ test "b6b1 R5 pair: first-device removal after code shown cancels confirm.later 
     let _ = core.set_db_account_sub("u-bob")
     core.set_viewer("bob@example.com", sub="u-bob", role="member")
     core.membership.set_role(LW_WS, "member")
-    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(t_key_id(pt_keys().n_sign)))
     core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(pt_keys().n_sign, bytes)
+      let (_, sig) = t_sign(pt_keys().n_sign, bytes)
       Some(sig)
     }))
     let box_host = VtHost::new()
@@ -687,16 +687,16 @@ test "b6b1 R5 pair: first-device removal after code shown cancels confirm.later 
     core.set_vault_host(box_host.host())
     let fresh_pseed = lw_seed(661)
     let phost = PlHost::new(fresh_pseed)
-    phost.id = Some(ed25519_key_id(fresh_pseed))
+    phost.id = Some(t_key_id(fresh_pseed))
     core.set_personal_host(phost.host())
     core.set_pair_random(pt_random(662))
     let bob_g = lw_entry(fresh_pseed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-bob")),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(fresh_pseed))),
+        ("key", lw_s(t_key_id(fresh_pseed))),
         ("id", lw_s(fresh_mesh.device_id())),
         ("label", lw_s("Bob First App")),
-        ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+        ("sign_key", lw_s(t_key_id(pt_keys().n_sign))),
       ])),
     ]))
     lw_must(core.load_person_lock_json(lw_codec([bob_g]), "u-bob"), "bob holds his own personal log")
@@ -845,19 +845,19 @@ test "b6b1 R5 pair: multi-workspace ordinary pairing narrows hello to remaining 
     core.set_viewer("bob@example.com", sub="u-bob", role="member")
     core.membership.set_role(LW_WS, "member")
     core.membership.set_role(PT_WS2, "member")
-    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(ed25519_key_id(pt_keys().n_sign)))
+    let _ = core.set_device_identity(fresh_mesh.device_id(), Some(t_key_id(pt_keys().n_sign)))
     let fresh_pseed = lw_seed(670)
     let phost = PlHost::new(fresh_pseed)
-    phost.id = Some(ed25519_key_id(fresh_pseed))
+    phost.id = Some(t_key_id(fresh_pseed))
     core.set_personal_host(phost.host())
     core.set_pair_random(pt_random(671))
     let bob_g = lw_entry(fresh_pseed, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-bob")),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(fresh_pseed))),
+        ("key", lw_s(t_key_id(fresh_pseed))),
         ("id", lw_s(fresh_mesh.device_id())),
         ("label", lw_s("Bob Dual App")),
-        ("sign_key", lw_s(ed25519_key_id(pt_keys().n_sign))),
+        ("sign_key", lw_s(t_key_id(pt_keys().n_sign))),
       ])),
     ]))
     lw_must(core.load_person_lock_json(lw_codec([bob_g]), "u-bob"), "bob holds his own personal log")
@@ -888,7 +888,7 @@ test "b6b1 R5 pair: multi-workspace ordinary pairing narrows hello to remaining 
           ("sub", lw_s("u-alice")),
           ("kind", lw_s("app")),
           ("label", lw_s("Shared Approver")),
-          ("sign_key", lw_s(ed25519_key_id(lw_keys().a1_sign))),
+          ("sign_key", lw_s(t_key_id(lw_keys().a1_sign))),
         ]),
       ])),
       ("passkeys", form::Json::Arr([])),
@@ -984,12 +984,12 @@ test "b6b1 R6 pair: verified personal pairing drops peer revoked on refreshed pe
   let a2_id = lw_pub_hex(k.a2_base)
   let a1_id = lw_pub_hex(k.a1_base)
   let add_d2 = lw_entry(tp, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("key", lw_s(t_key_id(d2_pseed))),
     ("id", lw_s(a2_id)),
     ("label", lw_s("Alice Old iPad")),
   ]))
   let rem_d2 = lw_entry(tp, "person:u-alice", 2, Some(lw_hash(add_d2)), 2.0, "device.remove", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("key", lw_s(t_key_id(d2_pseed))),
   ]))
   let (w, _th, _nh) = pp_world("b6b1-r6-personal-live", [g, add_d2], tp, np)
   let late_a2 : Array[() -> Unit] = []
@@ -1032,7 +1032,7 @@ test "b6b1 R6 pair: verified personal pairing drops peer revoked on refreshed pe
   let other_pseed = lw_seed(354)
   let g_other = pp_genesis(other_pseed, k.b_base, k.b_sign)
   let (w2, _th2, nh2) = pp_world("b6b1-r6-personal-elsewhere", [g], tp, lw_seed(355))
-  nh2.id = Some(ed25519_key_id(other_pseed))
+  nh2.id = Some(t_key_id(other_pseed))
   lw_must(w2.fresh.load_person_lock_json(lw_codec([g_other]), "u-alice"), "fresh pinned on another genesis")
   let told = match personal_check([g], "u-alice") {
     Some(d) => d.values()
@@ -1061,16 +1061,16 @@ test "b6b1 R7 pair: adoptNewRoot by member with pinned own personal log dials an
   // Carol's member app already has Carol's own personal log pinned (`personal_approvers()` is empty and excludes Alice's owner app).
   let carol_pseed = lw_seed(371)
   let carol_phost = PlHost::new(carol_pseed)
-  carol_phost.id = Some(ed25519_key_id(carol_pseed))
+  carol_phost.id = Some(t_key_id(carol_pseed))
   w.fresh.set_personal_host(carol_phost.host())
   w.fresh.set_on_person_lock_pinned(fn(_s, _e, done) -> Unit { done(true) })
   let carol_pg = lw_entry(carol_pseed, "person:u-carol", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-carol")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(carol_pseed))),
+      ("key", lw_s(t_key_id(carol_pseed))),
       ("id", lw_s(lw_pub_hex(k.n_base))),
       ("label", lw_s("Carol App")),
-      ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+      ("sign_key", lw_s(t_key_id(k.n_sign))),
     ])),
   ]))
   lw_must(w.fresh.load_person_lock_json(lw_codec([carol_pg]), "u-carol"), "carol personal log pinned")
@@ -1145,12 +1145,12 @@ test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks 
   let a2_id = lw_pub_hex(k.a2_base)
   let g_a = pp_genesis(tp_a, k.a1_base, k.a1_sign)
   let add_d2 = lw_entry(tp_a, "person:u-alice", 1, Some(lw_hash(g_a)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("key", lw_s(t_key_id(d2_pseed))),
     ("id", lw_s(a2_id)),
     ("label", lw_s("Alice Old iPad")),
   ]))
   let rem_d2 = lw_entry(tp_a, "person:u-alice", 2, Some(lw_hash(add_d2)), 2.0, "device.remove", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(d2_pseed))),
+    ("key", lw_s(t_key_id(d2_pseed))),
   ]))
   let g_b = pp_genesis(tp_b, k.a2_base, k.a2_sign)
 
@@ -1184,7 +1184,7 @@ test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks 
   lw_must(pt_ok(pt_answer(w.fresh, 1)) && late_a2.length() == 1 && w.ends.length() == 1, "single-root personalJoin dialed a1 and queued a2")
   let code = pt_code(w.trusted)
   let (n_end, _) = w.ends[0]
-  lw_must(pt_any_sent(n_end, ed25519_key_id(np)) && !pt_any_sent(n_end, "\"later\":true"), "initial single-root hello was built eagerly")
+  lw_must(pt_any_sent(n_end, t_key_id(np)) && !pt_any_sent(n_end, "\"later\":true"), "initial single-root hello was built eagerly")
 
   // Mid-flight, stations report two unpinned roots: Root A revoked `a2_id`, while Root B still lists `a2_id`.
   w.fresh.personal_put_seen([g_a, add_d2, rem_d2], None)
@@ -1220,7 +1220,7 @@ test "b6b1 R8 pair: unpinned direct personal pairing invalidates try and blocks 
 
   // Acceptance guard: unvouched `personal_joined_k(..., None, ...)` must fail closed while multiple unpinned roots exist.
   let add_fresh_b = lw_entry(tp_b, "person:u-alice", 1, Some(lw_hash(g_b)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(np))),
+    ("key", lw_s(t_key_id(np))),
     ("id", lw_s(lw_pub_hex(k.n_base))),
     ("label", lw_s("Alice New Phone")),
   ]))
@@ -1241,9 +1241,9 @@ test "b6b1 R8 pair: carried-unbound removal after code shown cancels confirm and
   let _ = fresh.set_db_account_sub("u-bob")
   fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
   fresh.membership.set_role(LW_WS, "member")
-  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(pt_keys().n_sign, words)
+    let (_, sig) = t_sign(pt_keys().n_sign, words)
     Some(sig)
   }))
   let f_pseed = lw_seed(813)

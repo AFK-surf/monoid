@@ -57,8 +57,8 @@ struct DaLockKit {
 fn da_make_lock_kit(ws_id : String) -> DaLockKit {
   let alice_seed = da_seed_bytes(0x41)
   let bob_seed = da_seed_bytes(0x42)
-  let alice_key = ed25519_key_id(alice_seed)
-  let bob_key = ed25519_key_id(bob_seed)
+  let alice_key = t_key_id(alice_seed)
+  let bob_key = t_key_id(bob_seed)
   let alice_dev_id = hex_64("a")
   let bob_dev_id = hex_64("b")
   let g_unsigned = form::Json::Obj([
@@ -115,7 +115,7 @@ fn da_make_lock_kit(ws_id : String) -> DaLockKit {
       ]),
     ),
   ])
-  let genesis = match sign_lock_entry(alice_seed, g_unsigned) {
+  let genesis = match t_sign_lock_entry(alice_seed, g_unsigned) {
     Ok(e) => e
     Err(e) => panic("sign genesis failed: " + e)
   }
@@ -149,7 +149,7 @@ fn da_sign_entry(
     ("kind", form::Json::Str(kind)),
     ("body", body),
   ])
-  let signed = match sign_lock_entry(kit.alice_seed, unsigned) {
+  let signed = match t_sign_lock_entry(kit.alice_seed, unsigned) {
     Ok(e) => e
     Err(e) => panic("sign " + kind + " failed: " + e)
   }
@@ -1902,7 +1902,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
   let kit = da_make_lock_kit(DA_WS1)
   let ws_genesis_codec = form_to_codec(kit.genesis)
   let p_seed = da_seed_bytes(0x77)
-  let p_key = ed25519_key_id(p_seed)
+  let p_key = t_key_id(p_seed)
   let p_dev_hex = hex_64("d")
   let p_unsigned = base_codec::json_obj([
     ("v", base_codec::json_int(1)),
@@ -1926,7 +1926,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
       ]),
     ),
   ])
-  let p_signed_form = match sign_lock_entry(p_seed, codec_to_form(p_unsigned)) {
+  let p_signed_form = match t_sign_lock_entry(p_seed, codec_to_form(p_unsigned)) {
     Ok(e) => e
     Err(e) => panic("sign person genesis failed: " + e)
   }
@@ -2003,7 +2003,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
   // Part E (R8): Protocol `lock::person_chain` personal lock reconciliation, unpinned refusal safety,
   // `device.remove` shorter-branch priority, silent workspace tail gap, and `boundary_seq` stability!
   let sign_person_gen = fn(seed : Bytes, sub : String, dev_hex : String, label : String) -> (base_codec::Json, String) {
-    let key = ed25519_key_id(seed)
+    let key = t_key_id(seed)
     let u = base_codec::json_obj([
       ("v", base_codec::json_int(1)),
       ("ws", base_codec::json_str("person:" + sub)),
@@ -2026,7 +2026,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
         ]),
       ),
     ])
-    let sf = match sign_lock_entry(seed, codec_to_form(u)) {
+    let sf = match t_sign_lock_entry(seed, codec_to_form(u)) {
       Ok(e) => e
       Err(e) => panic("sign person gen failed: " + e)
     }
@@ -2045,7 +2045,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
     dev_hex : String,
     label : String,
   ) -> (base_codec::Json, String) {
-    let dkey = ed25519_key_id(dev_seed)
+    let dkey = t_key_id(dev_seed)
     let u = base_codec::json_obj([
       ("v", base_codec::json_int(1)),
       ("ws", base_codec::json_str("person:" + sub)),
@@ -2062,7 +2062,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
         ]),
       ),
     ])
-    let sf = match sign_lock_entry(signer_seed, codec_to_form(u)) {
+    let sf = match t_sign_lock_entry(signer_seed, codec_to_form(u)) {
       Ok(e) => e
       Err(e) => panic("sign person dev failed: " + e)
     }
@@ -2088,7 +2088,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
       ("kind", base_codec::json_str("device.remove")),
       ("body", base_codec::json_obj([("key", base_codec::json_str(gone_key))])),
     ])
-    let sf = match sign_lock_entry(signer_seed, codec_to_form(u)) {
+    let sf = match t_sign_lock_entry(signer_seed, codec_to_form(u)) {
       Ok(e) => e
       Err(e) => panic("sign person remove failed: " + e)
     }
@@ -2118,7 +2118,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
 
   let (pg0, pg0_h) = sign_person_gen(p_seed, "sub-alice", hex_64("d"), "Alice Mac")
   let dev1_seed = da_seed_bytes(0x78)
-  let dev1_key = ed25519_key_id(dev1_seed)
+  let dev1_key = t_key_id(dev1_seed)
   let (pe1, pe1_h) = sign_person_dev(p_seed, "sub-alice", 1, pg0_h, dev1_seed, hex_64("e"), "Alice Phone")
   let (pe2, pe2_h) = sign_person_dev(p_seed, "sub-alice", 2, pe1_h, da_seed_bytes(0x79), hex_64("f"), "Alice iPad")
   let (pe3, _) = sign_person_dev(p_seed, "sub-alice", 3, pe2_h, da_seed_bytes(0x7B), hex_64("9"), "Alice Extra")
@@ -2168,7 +2168,7 @@ test "2B-2.14: lock_unconfirmed/lock_station bounded catchup (<=4 tries), in-fli
     "sig",
     base_codec::json_obj([
       ("alg", base_codec::json_str("Ed25519")),
-      ("key", base_codec::json_str(ed25519_key_id(p_seed))),
+      ("key", base_codec::json_str(t_key_id(p_seed))),
       ("sig", base_codec::json_str("00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000")),
     ]),
   )

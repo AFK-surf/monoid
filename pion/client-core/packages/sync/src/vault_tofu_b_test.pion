@@ -105,7 +105,7 @@ test "vault 6D-1c: B pre-registers asking nobody, A trusts it, B takes A's lock 
   // (nobody asked; the key made apart from any lock key; its record taken whole as A takes it)
   vt_must(pb.asked.length() == 0 && pb.id.is_none() && st.count("PUT /lock/device-keys") == 1, "unasked: " + pb.asked.join("|"))
   let p = match vault_core::prereg_of(rec, LW_WS, "u-alice", rt.now() / 1000L) { Some(x) => x; None => panic("not taken whole: " + base_codec::json_stringify(rec)) }
-  vt_must(p.base == lw_pub_hex(tb_base()) && p.sign_key == ed25519_key_id(tb_sign()) && vj_text(tb_meta(pb), "key") == p.key, "B's own keys")
+  vt_must(p.base == lw_pub_hex(tb_base()) && p.sign_key == t_key_id(tb_sign()) && vj_text(tb_meta(pb), "key") == p.key, "B's own keys")
   // (the same tuple again: sent nowhere twice)
   b.core.prereg_serves(LW_WS, LW_ST, false)
   b.core.prereg_serves(LW_WS, LW_ST, true)
@@ -212,7 +212,7 @@ test "vault 6D-1c: a pre-registration not of the shape written holds everything 
   let (rt, st) = tb_station()
   let pb = PlHost::new(lw_seed(806))
   // (all of it of its shape but its device's id)
-  let bad = "{\"v\":1,\"sub\":\"u-alice\",\"base\":\"nope\",\"key\":\"" + ed25519_key_id(lw_seed(811)) + "\",\"key_sig\":\"" + lw_pub_hex(lw_seed(812)) + lw_pub_hex(lw_seed(813)) + "\"}"
+  let bad = "{\"v\":1,\"sub\":\"u-alice\",\"base\":\"nope\",\"key\":\"" + t_key_id(lw_seed(811)) + "\",\"key_sig\":\"" + lw_pub_hex(lw_seed(812)) + lw_pub_hex(lw_seed(813)) + "\"}"
   pb.kv.set(personal_prereg_key("u-alice"), bad)
   let b = tb_world("tb-bad", rt, st, VtHost::new(), pb)
   b.shown()

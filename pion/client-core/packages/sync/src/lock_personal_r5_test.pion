@@ -9,7 +9,7 @@ test "personal lock R5: lock.state whose kept records cannot be read is refused;
   let rt = effect::Runtime::new()
   let pseed = lw_seed(510)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr5-state-unread", h, LwStation::new(rt), kept)
   let g = pl_genesis(pseed, None)
@@ -31,7 +31,7 @@ test "personal lock R5: a lock page shown while lock.state's read is on its way 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(511)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr5-state-and-page", h, LwStation::new(rt), kept)
   let g = pl_genesis(pseed, None)
@@ -86,7 +86,7 @@ test "personal lock R5: a page whose own read failed is told once a later act re
   let rt = effect::Runtime::new()
   let pseed = lw_seed(514)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr5-page-later", h, LwStation::new(rt), kept)
   let g = pl_genesis(pseed, None)

@@ -11,7 +11,7 @@ test "personal call: Cloud transport failure and 503 prevent all three removal p
       let _ = w.rt.run_ready()
       let device = lw_pub_hex(lw_seed(if call == "other-workspace-device" { 59 } else { 29 }))
       if call == "personal" {
-        let _ = lw_call(w.core, 830, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(peer_key) + "\"}")
+        let _ = lw_call(w.core, 830, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(peer_key) + "\"}")
       } else {
         let _ = b6b1b2_cloud_call(w, 830, "lock.removeDevice", device=device)
       }

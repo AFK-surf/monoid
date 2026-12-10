@@ -46,7 +46,7 @@ fn answer_timing_pair(station_mode : String, cloud_answers : Bool) -> Unit {
   b6b1b2_cloud_must(answer.is_some() && lw_ok(answer) == cloud_answers,
     "approval " + label + " replied " + base_codec::json_stringify(answer.unwrap_or(base_codec::json_null())))
   match pt_signed_in(w) {
-    Some(device) => b6b1b2_cloud_must(cloud_answers && device.sign_key == Some(ed25519_key_id(keys.n_sign)), "the signed device key changed")
+    Some(device) => b6b1b2_cloud_must(cloud_answers && device.sign_key == Some(t_key_id(keys.n_sign)), "the signed device key changed")
     None => b6b1b2_cloud_must(!cloud_answers && w.t_station.posts() == 0, "Cloud CAS did not admit the device")
   }
   w.fresh.stop()

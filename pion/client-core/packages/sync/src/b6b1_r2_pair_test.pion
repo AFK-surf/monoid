@@ -33,7 +33,7 @@ test "b6b1 r2 pair: an ordinary pairing excludes checked workspaces before crede
   box_host.storage.set("vault-box-pub", vt_box_pub().to_bytes())
   core.set_vault_host(box_host.host())
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.n_sign, bytes)
+    let (_, sig) = t_sign(keys.n_sign, bytes)
     Some(sig)
   }))
   let credential_reads : Array[String] = []
@@ -150,7 +150,7 @@ test "b6b1 r2 pair: a personal lock discovered during first-device preparation u
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  let _ = w.core.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = w.core.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   w.core.set_pair_random(pt_random(600))
   let own_seed = lw_seed(591)
   let own = lw_person_genesis(own_seed, "u-alice")
@@ -195,7 +195,7 @@ test "b6b1 r2 pair: a carried unbound member does not fall back to owners while 
     ("sub", lw_s("u-bob")),
     ("kind", lw_s("app")),
     ("label", lw_s("Bob's app")),
-    ("sign_key", lw_s(ed25519_key_id(lw_seed(840)))),
+    ("sign_key", lw_s(t_key_id(lw_seed(840)))),
   ])
   let fixture = mw_world("b6b1-r2-carried-source", [mv_st()], [mv_st()], carried=Some(carried_app)).fx
   let rt = effect::Runtime::new()
@@ -222,7 +222,7 @@ test "b6b1 r2 pair: a carried unbound member does not fall back to owners while 
   let _ = core.set_db_account_sub("u-bob")
   core.set_viewer("bob@example.com", sub="u-bob", role="member")
   core.membership.set_role(LW_WS, "member")
-  let _ = core.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = core.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   let host = PlHost::new(lw_seed(611))
   core.set_personal_host(host.host())
   core.set_pair_random(pt_random(601))

@@ -97,16 +97,16 @@ fn b6b1b2_bound_world(name : String, keep_old : Bool) -> B6b1b2BoundWorld {
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")
   let current_base = lw_pub_hex(lw_seed(191))
   let current_sign = lw_seed(192)
-  let _ = core.set_device_identity(current_base, Some(ed25519_key_id(current_sign)))
+  let _ = core.set_device_identity(current_base, Some(t_key_id(current_sign)))
   core.set_lock_signer(Some(b6b1_signer(current_sign)))
   let current_key = lw_seed(190)
   let host = PlHost::new(current_key)
-  host.id = Some(ed25519_key_id(current_key))
+  host.id = Some(t_key_id(current_key))
   core.set_personal_host(host.host())
   let old = lw_entry(current_key, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(current_key))), ("id", lw_s(current_base)), ("label", lw_s("Fixture tablet")),
+      ("key", lw_s(t_key_id(current_key))), ("id", lw_s(current_base)), ("label", lw_s("Fixture tablet")),
     ])),
   ]))
   let pin = if keep_old { [old] } else { fixture.root_log }
@@ -165,10 +165,10 @@ test "b6b1b2 lock-state-invariants: a replaced personal lock cannot offer signer
   let _ = approver.set_db_account_sub("u-alice")
   approver.set_viewer("alice@example.com", sub="u-alice", role="owner")
   let approver_base = lw_pub_hex(lw_seed(3))
-  let _ = approver.set_device_identity(approver_base, Some(ed25519_key_id(keys.a1_sign)))
+  let _ = approver.set_device_identity(approver_base, Some(t_key_id(keys.a1_sign)))
   approver.set_lock_signer(Some(b6b1_signer(keys.a1_sign)))
   let approver_host = PlHost::new(keys.a1_sign)
-  approver_host.id = Some(ed25519_key_id(keys.a1_sign))
+  approver_host.id = Some(t_key_id(keys.a1_sign))
   approver.set_personal_host(approver_host.host())
   approver.set_pair_random(pt_random(255))
   b6b1b2_cloud_must(approver.load_person_lock_json(lw_codec(fixture.root_log), "u-alice"), "the approver must already trust the new root")
@@ -282,8 +282,8 @@ fn b6b2b_readmit_restarted_member(removed_first : Bool, root_lost : Bool = false
   let old_log = member.personal_pinned()
   let seq = old_log.length()
   old_log.push(lw_entry(w.me_seed, "person:u-alice", seq, Some(lw_hash(old_log[seq - 1])), 1000.0, "device",
-    form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(phone_id)),
-      ("sign_key", lw_s(ed25519_key_id(phone_sign))), ("label", lw_s("still.fail Android · Pixel 9"))])))
+    form::Json::Obj([("key", lw_s(t_key_id(phone_key))), ("id", lw_s(phone_id)),
+      ("sign_key", lw_s(t_key_id(phone_sign))), ("label", lw_s("still.fail Android · Pixel 9"))])))
   w.st1.bring_log(old_log)
   w.cloud.person_chain = old_log
   pl_pin(member, old_log)
@@ -299,8 +299,8 @@ fn b6b2b_readmit_restarted_member(removed_first : Bool, root_lost : Bool = false
   let sign = lw_seed(7012)
   let seed = lw_seed(7013)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
-  let _ = member.set_device_identity(base, Some(ed25519_key_id(sign)))
+  host.id = Some(t_key_id(seed))
+  let _ = member.set_device_identity(base, Some(t_key_id(sign)))
   member.set_lock_signer(Some(b6b1_signer(sign)))
   member.set_personal_host(host.host())
   member.set_vault_host(VtHost::new().host())
@@ -319,10 +319,10 @@ fn b6b2b_readmit_restarted_member(removed_first : Bool, root_lost : Bool = false
   let owner = w.alice
   let _ = admin.set_db_account_sub(owner.sub)
   admin.set_viewer("owner@example.com", sub=owner.sub, role="owner")
-  let _ = admin.set_device_identity(owner.app_id, Some(ed25519_key_id(owner.app_sign)))
+  let _ = admin.set_device_identity(owner.app_id, Some(t_key_id(owner.app_sign)))
   admin.set_lock_signer(Some(b6b1_signer(owner.app_sign)))
   let owner_host = PlHost::new(owner.seed)
-  owner_host.id = Some(ed25519_key_id(owner.seed))
+  owner_host.id = Some(t_key_id(owner.seed))
   admin.set_personal_host(owner_host.host())
   admin.set_pair_random(pt_random(7031))
   admin.set_on_person_lock_pinned(fn(_, _, done) -> Unit { done(true) })

@@ -24,7 +24,7 @@ test "vault 6D-1c R5: a removal of the root named and another root told at once 
 test "vault 6D-1c R5: reads told while the claim is written are answered only once decided, in the order told, none lost" {
   let pb = PlHost::new(lw_seed(881))
   let (b, st, rt, rec, chain, c) = tb4_ready("tb5-two-reads", pb)
-  let grows = tb3_after(chain, lw_seed(701), "device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(882)))), ("id", lw_s(lw_pub_hex(lw_seed(883)))), ("label", lw_s("Alice Watch"))]))
+  let grows = tb3_after(chain, lw_seed(701), "device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(882)))), ("id", lw_s(lw_pub_hex(lw_seed(883)))), ("label", lw_s("Alice Watch"))]))
   let off = tb3_after(grows, lw_seed(701), "device.remove", form::Json::Obj([("key", lw_s(vj_text(rec, "key")))]))
   let heads : Array[String] = []
   let said = tb4_accept_held(b, rt, pb, c, fn() -> Unit {
@@ -47,12 +47,12 @@ test "vault 6D-1c R5: reads told while the claim is written are answered only on
 test "vault 6D-1c R5: a lock joined face to face while a claim is written waits for it and never pins over it" {
   let pb = PlHost::new(lw_seed(884))
   let main = lw_seed(885)
-  pb.id = Some(ed25519_key_id(main))
+  pb.id = Some(t_key_id(main))
   let (b, _, rt, _, chain, c) = tb4_ready("tb5-joined", pb)
   // (another lock of the person's with this device on it by its own key)
   let other = lw_seed(886)
-  let g = lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(other))), ("id", lw_s(lw_pub_hex(lw_seed(887)))), ("label", lw_s("Alice Mac"))]))]))
-  let y = tb3_after([g], other, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(main))), ("id", lw_s(lw_pub_hex(tb_base()))), ("label", lw_s("Alice Phone"))]))
+  let g = lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(other))), ("id", lw_s(lw_pub_hex(lw_seed(887)))), ("label", lw_s("Alice Mac"))]))]))
+  let y = tb3_after([g], other, "device", form::Json::Obj([("key", lw_s(t_key_id(main))), ("id", lw_s(lw_pub_hex(tb_base()))), ("label", lw_s("Alice Phone"))]))
   let joined : Array[String] = []
   let said = tb4_accept_held(b, rt, pb, c, fn() -> Unit {
     b.core.personal_joined_k(b.core.personal_fence(), y, None, fn(x : Result[Unit, protocol::CoreError]) -> Unit { joined.push(match x { Ok(_) => "ok"; Err(e) => e.code }) })

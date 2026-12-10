@@ -279,12 +279,12 @@ test "b6b2b left out: a personal approval refusal is actionable on the original 
       match core.apply_lock_chain([g, moved], lw_hash(g)) { Ok(_) => (); Err(e) => panic(e) }
     }
     let host = PlHost::new(lw_seed(991))
-    host.id = Some(ed25519_key_id(lw_seed(991)))
+    host.id = Some(t_key_id(lw_seed(991)))
     let cold = order == "refusal first" || order == "foreign chain"
     host.id_held = cold
     core.set_personal_host(host.host())
     let id = lw_pub_hex(lw_seed(992))
-    let _ = core.set_device_identity(id, Some(ed25519_key_id(lw_seed(993))))
+    let _ = core.set_device_identity(id, Some(t_key_id(lw_seed(993))))
     let offered = if order == "foreign chain" { lw_person_genesis(keys.a1_sign, "sub-bob") } else { first }
     let person = base_codec::json_arr([mv_log_json(lw_hash(offered), [offered])])
     if !cold {

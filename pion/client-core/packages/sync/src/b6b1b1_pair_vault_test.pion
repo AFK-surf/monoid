@@ -29,7 +29,7 @@ test "b6b1b1 P2-1: ordinary dual-workspace [A, B] approving only A writes zero v
     ("sub", lw_s("u-alice")),
     ("kind", lw_s("app")),
     ("label", lw_s("Alice New")),
-    ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+    ("sign_key", lw_s(t_key_id(k.n_sign))),
   ]))
 
   // Trusted device holds `[g_ws1]` and `[g_ws2]` and manages workspace vaults in both `PT_WS` and `PT_WS2`.
@@ -46,9 +46,9 @@ test "b6b1b1 P2-1: ordinary dual-workspace [A, B] approving only A writes zero v
   trusted.set_viewer("alice@example.com", sub="u-alice", role="owner")
   trusted.membership.set_role(PT_WS, "owner")
   trusted.membership.set_role(PT_WS2, "owner")
-  let _ = trusted.set_device_identity(a1_id, Some(ed25519_key_id(k.a1_sign)))
+  let _ = trusted.set_device_identity(a1_id, Some(t_key_id(k.a1_sign)))
   trusted.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let me_both = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + PT_WS + "\",\"name\":\"W1\",\"role\":\"owner\"},{\"id\":\"" + PT_WS2 + "\",\"name\":\"W2\",\"role\":\"owner\"}]}"
@@ -110,9 +110,9 @@ test "b6b1b1 P2-1: ordinary dual-workspace [A, B] approving only A writes zero v
   fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
   fresh.membership.set_role(PT_WS, "owner")
   fresh.membership.set_role(PT_WS2, "owner")
-  let _ = fresh.set_device_identity(n_id, Some(ed25519_key_id(k.n_sign)))
+  let _ = fresh.set_device_identity(n_id, Some(t_key_id(k.n_sign)))
   fresh.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.n_sign, b)
+    let (_, sig) = t_sign(k.n_sign, b)
     Some(sig)
   }))
   fresh.set_vault_host(f_vh.host())
@@ -186,7 +186,7 @@ test "b6b1b1 P2-1: ordinary dual-workspace [A, B] approving only A writes zero v
           }
           let handed_ws1 : Array[Array[base_codec::Json]] = []
           let need_box = if trusted.vault_needs_box_for_handover(n_id, [], [PT_WS], Some(certs_obj)) { Some("approve") } else { None }
-          trusted.vault_handover_for_approved_k(n_id, Some(ed25519_key_id(k.n_sign)), [], [PT_WS], Some(certs_obj), need_box, fn() -> Bool { true }, fn(x) -> Unit { handed_ws1.push(x) })
+          trusted.vault_handover_for_approved_k(n_id, Some(t_key_id(k.n_sign)), [], [PT_WS], Some(certs_obj), need_box, fn() -> Bool { true }, fn(x) -> Unit { handed_ws1.push(x) })
           let h_arr = if handed_ws1.length() > 0 { handed_ws1[0] } else { [] }
           b6b1b1_pv_must(handed_ws1.length() == 1 && h_arr.length() == 1 && base_codec::json_get(h_arr[0], "vault").is_some(), "trusted built valid PT_WS vault handover: " + base_codec::json_stringify(base_codec::json_arr(h_arr)))
           f_st1.routes.set("GET /lock", (200, base_codec::json_stringify(mv_lock_answer([g_ws1, add_n_ws1], "[\"told\"]"))))

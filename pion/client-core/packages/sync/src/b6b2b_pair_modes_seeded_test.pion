@@ -152,7 +152,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
   let base_seed = lw_seed(190)
   let base = lw_pub_hex(base_seed)
   let signing = lw_seed(191)
-  let signing_id = ed25519_key_id(signing)
+  let signing_id = t_key_id(signing)
   for i in 0..<count {
     let id = if carried {
       if i == 0 { lw_pub_hex(lw_seed(722)) } else { extra[i - 1].0 }
@@ -168,7 +168,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
     if i > 0 && same_owner {
       let len = own.length()
       own.push(lw_entry(w.me_seed, "person:" + sub, len, Some(lw_hash(own[len - 1])), 1000.0, "device",
-        b6b2b_mode_person_device(id, ed25519_key_id(lw_seed(185 + i)), ed25519_key_id(lw_seed(180 + i)))))
+        b6b2b_mode_person_device(id, t_key_id(lw_seed(185 + i)), t_key_id(lw_seed(180 + i)))))
     }
     if i > 0 && mode == "chain" {
       let len = workspace.length()
@@ -183,7 +183,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
   let personal_key = lw_seed(192)
   let host = PlHost::new(personal_key)
   host.base_seed = Some(base_seed)
-  if mode == "personal" { host.id = Some(ed25519_key_id(personal_key)) }
+  if mode == "personal" { host.id = Some(t_key_id(personal_key)) }
   let called_cloud = LwCloud::new(rt)
   let locks_signed : Array[String] = []
   let own_created : Array[form::Json] = []
@@ -222,7 +222,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
   fresh.device_kind = if mode == "web" { "web" } else { "app" }
   let _ = fresh.set_device_identity(base, if mode == "web" { None } else { Some(signing_id) })
   fresh.set_lock_signer(Some(fn(words) -> Option[Bytes] {
-    let (_, signature) = mesh::ed25519_sign(signing, words)
+    let (_, signature) = t_sign(signing, words)
     Some(signature)
   }))
   fresh.set_personal_host(host.host())
@@ -252,7 +252,7 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
   let approver_person = if carried {
     let first_app = peers[0]
     let genesis = lw_entry(carried_seed, "person:" + sub, 0, None, 1000.0, "genesis",
-      form::Json::Obj([("sub", lw_s(sub)), ("device", b6b2b_mode_person_device(first_app, ed25519_key_id(carried_seed), ed25519_key_id(carried_signer)))]))
+      form::Json::Obj([("sub", lw_s(sub)), ("device", b6b2b_mode_person_device(first_app, t_key_id(carried_seed), t_key_id(carried_signer)))]))
     [genesis]
   } else { own }
   let shown : Array[String] = []
@@ -313,9 +313,9 @@ fn b6b2b_modes_seed(seed : Int) -> (String, Int, Int, String) {
           if carried {
             let root = lw_hash(log[0])
             let bind = match statement_bind_bytes(LW_WS, sub, root, head) { Some(b) => b; None => panic("bind proof bytes") }
-            let (_, sig) = mesh::ed25519_sign(carried_signer, bind)
+            let (_, sig) = t_sign(carried_signer, bind)
             let body = ad_say(log, people_key, sub, LW_WS, "bind", [
-              ("key", lw_s(ed25519_key_id(carried_signer))), ("sig", lw_s(base_codec::hex_encode(sig))),
+              ("key", lw_s(t_key_id(carried_signer))), ("sig", lw_s(base_codec::hex_encode(sig))),
             ], None, 901)
             w.st1.bodies.set(mv_body_hash(body), body)
             for entry in log { own.push(entry) }

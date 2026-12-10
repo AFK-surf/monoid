@@ -223,7 +223,7 @@ test "vault W6D-1 R3: a recovery whose person's own lock got another root before
   core.vault.box_making = true
   let r = vt_call(core, 3, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
   let _ = rt.run_ready()
-  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(746), Some(ed25519_key_id(k.a1_sign))))]
+  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(746), Some(t_key_id(k.a1_sign))))]
   core.vault.box_making = false
   core.vault_box_next()
   let said = r3_said(core, 3, r)
@@ -239,7 +239,7 @@ test "vault W6D-1 R3: words waiting are shown whatever the person's own lock sta
   let _ = vt_topic(core, 2, "vaults", "")
   let _ = rt.run_ready()
   // (another's lock pinned as the person's own, this device not on it: no lock the vaults go by)
-  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(752), Some(ed25519_key_id(lw_seed(753)))))]
+  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(752), Some(t_key_id(lw_seed(753)))))]
   core.vault.keeps.clear()
   core.vault.keeps_swept.clear()
   vt_must(core.vault_lock_of(LW_WS) is Err(_), "no lock: " + core.personal_standing())
@@ -403,7 +403,7 @@ test "vault W6D-1 R4: a recovery whose person's own lock got another root before
   core.vault.box_making = true
   let r = vt_call(core, 2, "vault.recover", "{" + vt_ws() + ",\"words\":\"" + words + "\"}")
   let _ = rt.run_ready()
-  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(774), Some(ed25519_key_id(k.a1_sign))))]
+  core.person_lock_entries = [form_to_codec(pl_genesis(lw_seed(774), Some(t_key_id(k.a1_sign))))]
   core.vault.box_making = false
   core.vault_box_next()
   let said = r3_said(core, 2, r)

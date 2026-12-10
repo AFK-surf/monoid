@@ -54,7 +54,7 @@ fn r2_lock_entries() -> (form::Json, form::Json, form::Json, form::Json, String)
   let other = lw_pub_hex(lw_seed(75))
   let admitted = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device", form::Json::Obj([
     ("id", lw_s(other)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
-    ("sign_key", lw_s(ed25519_key_id(lw_seed(76)))),
+    ("sign_key", lw_s(t_key_id(lw_seed(76)))),
   ]))
   let first = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(admitted)), 2.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
   let second = lw_entry(keys.a1_sign, LW_WS, 3, Some(lw_hash(first)), 3.0, "device.remove", form::Json::Obj([("id", lw_s(other))]))
@@ -146,7 +146,7 @@ test "vault B6b-3c R2: a moved app admission cannot carry unrelated changes acro
   let root = lw_genesis(keys, LW_WS)
   let old = r2_moved_state(root)
   let device = lw_pub_hex(lw_seed(78))
-  let signer = ed25519_key_id(lw_seed(79))
+  let signer = t_key_id(lw_seed(79))
   let d = lock::Device::{ id: device, sub: "u-bob", kind: "app", label: "Phone", sign_key: Some(signer), endpoints: None, exp: None, by: None, own: true }
   let me = lw_pub_hex(keys.a1_base)
   for mode in ["admission", "person", "history", "added-history", "owner", "extra"] {
@@ -156,9 +156,9 @@ test "vault B6b-3c R2: a moved app admission cannot carry unrelated changes acro
     if mode == "person" {
       next.state.persons.set("u-bob", "different-personal-log")
     } else if mode == "history" {
-      next.state.sign_keys.set(me, [ed25519_key_id(keys.a1_sign), signer])
+      next.state.sign_keys.set(me, [t_key_id(keys.a1_sign), signer])
     } else if mode == "added-history" {
-      next.state.sign_keys.set(device, [signer, ed25519_key_id(keys.a1_sign)])
+      next.state.sign_keys.set(device, [signer, t_key_id(keys.a1_sign)])
     } else if mode == "owner" {
       let prior = r2_some(next.state.devices.get(me), "missing local device")
       next.state.devices.set(me, lock::Device::{ id: prior.id, sub: prior.sub, kind: prior.kind, label: prior.label,
@@ -329,12 +329,12 @@ test "vault B6b-3c R2: the persisted public signer projects a waiting vault with
   let (core, _, id, chain, phone_key) = vk_personal(rt, "vault-r2-cold-display", st, h, ph)
   let item = vj_text(vk_station_item(st, id), "id")
   let _ = vt_ok(vt_call(core, 81, "vault.lock", "{" + vt_ws() + "}"))
-  let removed = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
+  let removed = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(phone_key)))]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], removed]), "u-alice"), "the superseding personal log verifies")
   let _ = rt.run_ready()
-  let sibling_signer = ed25519_key_id(lw_seed(214))
+  let sibling_signer = t_key_id(lw_seed(214))
   let sibling = lw_entry(ph.seed, "person:u-alice", 3, Some(lw_hash(removed)), 3.0, "device", form::Json::Obj([
-    ("id", lw_s(core.device_id)), ("key", lw_s(ed25519_key_id(lw_seed(212)))), ("label", lw_s("Sibling app")),
+    ("id", lw_s(core.device_id)), ("key", lw_s(t_key_id(lw_seed(212)))), ("label", lw_s("Sibling app")),
     ("sign_key", lw_s(sibling_signer)),
   ]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], removed, sibling]), "u-alice"),

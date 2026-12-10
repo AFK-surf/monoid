@@ -11,7 +11,7 @@ fn pfr_setup(name : String) -> (PrWorld, Array[form::Json], Array[form::Json]) {
   let seed = lw_seed(171)
   let signer = lw_seed(172)
   let w = pr_world(name, seed, true)
-  let genesis = pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))
+  let genesis = pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))
   let second = pr_device(seed, "u-alice", 1, lw_hash(genesis), signer, 173)
   let removal = pr_device_entry(seed, 2, lw_hash(second), "device.remove", signer)
   let other = pr_device(signer, "u-alice", 2, lw_hash(second), lw_seed(174), 175)
@@ -25,7 +25,7 @@ fn pfr_setup(name : String) -> (PrWorld, Array[form::Json], Array[form::Json]) {
 
 fn pfr_add(w : PrWorld, answers : Array[String]) -> Unit {
   let host = w.h.host()
-  let key = ed25519_key_id(lw_seed(176))
+  let key = t_key_id(lw_seed(176))
   let id = lw_pub_hex(lw_seed(177))
   (host.unseal)("Approve device", fn(unsealed : Result[Int, String]) -> Unit {
     let handle = match unsealed { Ok(value) => value; Err(e) => panic(e) }

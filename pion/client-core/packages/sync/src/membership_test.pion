@@ -2933,7 +2933,7 @@ test "Slice 2B-1 R11: 200 write-error keeps R2 in use and writes it on the next 
   mcore.switch_workspace(ULID_WS2)
   let _ = mcore.membership.bind_station_checked(ULID_WS2, "st-2")
   let ws2_seed = make_seed(88)
-  let ws2_key = ed25519_key_id(ws2_seed)
+  let ws2_key = t_key_id(ws2_seed)
   let ws2_gen_unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ULID_WS2)),
@@ -2976,7 +2976,7 @@ test "Slice 2B-1 R11: 200 write-error keeps R2 in use and writes it on the next 
       ]),
     ),
   ])
-  let ws2_gen = match sign_lock_entry(ws2_seed, ws2_gen_unsigned) {
+  let ws2_gen = match t_sign_lock_entry(ws2_seed, ws2_gen_unsigned) {
     Ok(e) => e
     Err(why) => panic("sign ws2 genesis failed: " + why)
   }
@@ -3151,7 +3151,7 @@ test "Slice 2B-1 R13: rebind_default_station hydrates persisted Ed25519 lock roo
   let _ = setup_core.commit_cloud_me(mt_make_me("u-lock", "lock@still.fail", [(ULID_WS1, "Locked WS", "owner")]), req_seq=1L)
   let _ = setup_core.membership.bind_station_checked(ULID_WS1, "st-1")
   let seed = make_seed(93)
-  let key = ed25519_key_id(seed)
+  let key = t_key_id(seed)
   let gen_unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str(ULID_WS1)),
@@ -3194,7 +3194,7 @@ test "Slice 2B-1 R13: rebind_default_station hydrates persisted Ed25519 lock roo
       ]),
     ),
   ])
-  let gen_signed = match sign_lock_entry(seed, gen_unsigned) {
+  let gen_signed = match t_sign_lock_entry(seed, gen_unsigned) {
     Ok(e) => e
     Err(why) => panic("sign genesis failed: " + why)
   }

@@ -143,15 +143,15 @@ test "vault 6B-2 R4: a pairing's certificate goes past one of this device's that
     ("sub", lw_s("u-alice")),
     ("kind", lw_s("app")),
     ("label", lw_s("Alice Mac")),
-    ("sign_key", lw_s(ed25519_key_id(fresh))),
+    ("sign_key", lw_s(t_key_id(fresh))),
   ]))
   match core.apply_lock_chain([g, turned], lw_hash(g)) {
     Ok(_) => ()
     Err(e) => panic("turned: " + e)
   }
-  let _ = core.set_device_identity(device, Some(ed25519_key_id(fresh)))
+  let _ = core.set_device_identity(device, Some(t_key_id(fresh)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(fresh, b)
+    let (_, sig) = t_sign(fresh, b)
     Some(sig)
   }))
   // (a certificate its earlier key signed, later than any watermark here)

@@ -41,7 +41,8 @@ const ALLOC_BUDGET = {
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
   share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6459982 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061278 },
+  // (count and bytes down with i18n's catalog a table built once, no longer a match of 3,553 arms)
+  present: { count: 203382, bytes: 9111872, backing: 2745506, rc: 3061278 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

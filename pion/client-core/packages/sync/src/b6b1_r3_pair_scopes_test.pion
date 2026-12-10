@@ -13,7 +13,7 @@ test "b6b1 R9 pair: ordinary workspace pairing ignores unrequested personal chai
   let w = pt_world("b6b1-r9-smuggled-personal", "u-alice", "alice@example.com", "owner", [g_ws1], k)
   let np = lw_seed(421)
   let nh = PlHost::new(np)
-  nh.id = Some(ed25519_key_id(np))
+  nh.id = Some(t_key_id(np))
   w.fresh.set_personal_host(nh.host())
   let pinned_calls = [0]
   w.fresh.set_on_person_lock_pinned(fn(_s, _e, done) -> Unit {
@@ -28,17 +28,17 @@ test "b6b1 R9 pair: ordinary workspace pairing ignores unrequested personal chai
   let smug_pseed = lw_seed(422)
   let g_smug = pp_genesis(smug_pseed, k.a1_base, k.a1_sign)
   let add_fresh_smug = lw_entry(smug_pseed, "person:u-alice", 1, Some(lw_hash(g_smug)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(np))),
+    ("key", lw_s(t_key_id(np))),
     ("id", lw_s(n_id)),
     ("label", lw_s("Alice New Device")),
-    ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+    ("sign_key", lw_s(t_key_id(k.n_sign))),
   ]))
   let add_fresh_ws = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g_ws1)), 1.0, "device", form::Json::Obj([
     ("id", lw_s(n_id)),
     ("sub", lw_s("u-alice")),
     ("kind", lw_s("app")),
     ("label", lw_s("Alice New Device")),
-    ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+    ("sign_key", lw_s(t_key_id(k.n_sign))),
   ]))
 
   let code = "424242"
@@ -176,9 +176,9 @@ test "b6b1 R10 pair: personal lock requires explicit person workspace in code ac
     fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
     fresh.membership.set_role(LW_WS, "member")
     let n_sign = pt_keys().n_sign
-    let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(n_sign)))
+    let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(n_sign)))
     fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(n_sign, words)
+      let (_, sig) = t_sign(n_sign, words)
       Some(sig)
     }))
     let f_pseed = lw_seed(853)
@@ -220,10 +220,10 @@ test "b6b1 R10 pair: personal lock requires explicit person workspace in code ac
     let g_bob = lw_entry(bob_tp, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("u-bob")),
       ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(bob_tp))),
+        ("key", lw_s(t_key_id(bob_tp))),
         ("id", lw_s(trusted.device_id)),
         ("label", lw_s("Bob Trusted")),
-        ("sign_key", lw_s(ed25519_key_id(lw_seed(855)))),
+        ("sign_key", lw_s(t_key_id(lw_seed(855)))),
       ])),
     ]))
     let code = "535353"
@@ -254,7 +254,7 @@ test "b6b1 R10 pair: personal lock requires explicit person workspace in code ac
               ("key", lw_s(ckey)),
               ("id", lw_s(fresh.device_id)),
               ("label", lw_s("Bob Fresh")),
-              ("sign_key", lw_s(ed25519_key_id(n_sign))),
+              ("sign_key", lw_s(t_key_id(n_sign))),
             ]))
             built_chain.push([g_bob, add_fresh_bob])
             if mode == "explicit_gone" {
@@ -480,13 +480,13 @@ test "b6b1 R11 pair: direct personal pairing keeps vault handovers with sent box
     trusted.set_viewer("alice@example.com", sub="u-alice", role="owner")
     trusted.membership.set_role(PT_WS, "owner")
     trusted.membership.set_role(PT_WS2, "owner")
-    let _ = trusted.set_device_identity(a1_id, Some(ed25519_key_id(k.a1_sign)))
+    let _ = trusted.set_device_identity(a1_id, Some(t_key_id(k.a1_sign)))
     trusted.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+      let (_, sig) = t_sign(k.a1_sign, b)
       Some(sig)
     }))
     let th = PlHost::new(tp)
-    th.id = Some(ed25519_key_id(tp))
+    th.id = Some(t_key_id(tp))
     trusted.set_personal_host(th.host())
     trusted.set_on_person_lock_pinned(fn(_s, _e, done) -> Unit { done(true) })
     lw_must(trusted.load_person_lock_json(lw_codec([g_person]), "u-alice"), "trusted personal lock pinned")
@@ -546,9 +546,9 @@ test "b6b1 R11 pair: direct personal pairing keeps vault handovers with sent box
     let _ = fresh.set_db_account_sub("u-alice")
     fresh.set_viewer("alice@example.com", sub="u-alice", role="owner")
     fresh.membership.set_role(PT_WS, "owner")
-    let _ = fresh.set_device_identity(n_id, Some(ed25519_key_id(k.n_sign)))
+    let _ = fresh.set_device_identity(n_id, Some(t_key_id(k.n_sign)))
     fresh.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(k.n_sign, b)
+      let (_, sig) = t_sign(k.n_sign, b)
       Some(sig)
     }))
     let nh = PlHost::new(np)
@@ -621,15 +621,15 @@ test "b6b1 R11 pair: direct personal pairing keeps vault handovers with sent box
             lw_must(base_codec::json_get(certs_obj, PT_WS).is_some() && base_codec::json_get(certs_obj, PT_WS2).is_none(), "only PT_WS boxCert was sent by fresh in " + mode)
 
             let add_fresh = lw_entry(tp, "person:u-alice", 1, Some(lw_hash(g_person)), 1.0, "device", form::Json::Obj([
-              ("key", lw_s(ed25519_key_id(np))),
+              ("key", lw_s(t_key_id(np))),
               ("id", lw_s(n_id)),
               ("label", lw_s("Alice New")),
-              ("sign_key", lw_s(ed25519_key_id(k.n_sign))),
+              ("sign_key", lw_s(t_key_id(k.n_sign))),
             ]))
             lw_must(trusted.load_person_lock_json(lw_codec([g_person, add_fresh]), "u-alice"), "trusted updated personal lock with fresh")
 
             let handed_ws1 : Array[Array[base_codec::Json]] = []
-            trusted.vault_handover_for_approved_k(n_id, Some(ed25519_key_id(k.n_sign)), ["u-alice"], [], Some(certs_obj), None, fn() -> Bool { true }, fn(x) -> Unit { handed_ws1.push(x) })
+            trusted.vault_handover_for_approved_k(n_id, Some(t_key_id(k.n_sign)), ["u-alice"], [], Some(certs_obj), None, fn() -> Bool { true }, fn(x) -> Unit { handed_ws1.push(x) })
             let _ = rt.run_ready()
             lw_must(handed_ws1.length() == 1 && handed_ws1[0].length() == 1, "trusted built valid PT_WS vault handover")
 
@@ -642,7 +642,7 @@ test "b6b1 R11 pair: direct personal pairing keeps vault handovers with sent box
               ("at", form::Json::Num(400.0)),
             ])
             let handed_ws2 : Array[Array[base_codec::Json]] = []
-            trusted.vault_handover_for_approved_k(n_id, Some(ed25519_key_id(k.n_sign)), [], [PT_WS2], Some(base_codec::json_obj([(PT_WS2, cert_n_ws2)])), None, fn() -> Bool { true }, fn(x) -> Unit { handed_ws2.push(x) })
+            trusted.vault_handover_for_approved_k(n_id, Some(t_key_id(k.n_sign)), [], [PT_WS2], Some(base_codec::json_obj([(PT_WS2, cert_n_ws2)])), None, fn() -> Bool { true }, fn(x) -> Unit { handed_ws2.push(x) })
             let _ = rt.run_ready()
             lw_must(handed_ws2.length() == 1 && handed_ws2[0].length() == 1, "trusted built valid unrequested PT_WS2 vault handover")
 

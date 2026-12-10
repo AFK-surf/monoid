@@ -67,7 +67,7 @@ fn rg_core(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation) -
 /// `rg_core` with her own lock begun by the device of `gseed` (this one on it only where it is `pseed`).
 fn rg_core_on(rt : effect::Runtime, name : String, pseed : Bytes, st : LwStation, gseed : Bytes) -> (ClientCore, PlHost, form::Json) {
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, name, h, st, kept)
   let g = pl_genesis(gseed, None)
@@ -137,7 +137,7 @@ fn rg_body(line : String, prefix : String) -> base_codec::Json {
 fn rg_sig(seed : Bytes, kind : String, body : base_codec::Json) -> String {
   let tag = match present::rig_tag(kind) { Some(t) => t; None => panic("no tag") }
   let bytes = match adb_signed_bytes(tag, body) { Some(b) => b; None => panic("no bytes") }
-  let (_, sig) = mesh::ed25519_sign(seed, bytes)
+  let (_, sig) = t_sign(seed, bytes)
   base_codec::hex_encode(sig)
 }
 
@@ -205,7 +205,7 @@ test "4H-22a rig.decide: the chat's station read for the lock, the person asked 
   let now = rt.now() / 1000L
   let want = "{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\",\"station\":\"" + LW_ST + "\",\"session\":\"s1\",\"chat\":\"c1\",\"request\":\"r/1\",\"title\":\"标题\",\"by\":\"Lin\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":" + now.to_string() + ",\"exp\":" + (now + 3600L).to_string() + ",\"device\":\"0123456789abcdef\"}"
   rg_must(rg_s(body) == want, "the grant as rigs.ts makes it: " + rg_s(body))
-  rg_must(rg_str(rg_at(signed, "sig"), "key") == ed25519_key_id(pseed), "by her key on her lock")
+  rg_must(rg_str(rg_at(signed, "sig"), "key") == t_key_id(pseed), "by her key on her lock")
   rg_must(rg_str(rg_at(signed, "sig"), "sig") == rg_sig(pseed, "grant", body), "its signature over the TypeScript core's bytes")
   rg_must(rg_s(rg_at(sent, "chain")) == rg_s(lw_codec([g])), "her lock beside it")
   let f = rg_frame(core, 1)
@@ -550,7 +550,7 @@ test "4H-22a rig.decide: her own lock read as another root than it was asked und
   let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
   let _ = rt.run_ready()
   // (a lock of hers begun anew, this device on it too, put in place while the read is on its way)
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
   let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
   core.person_lock_entries = [form_to_codec(g2)]
   rg_must(core.personal_standing() == "member" && personal_root_of([g2]) != personal_root_of([g]), "on another root of hers")
@@ -813,7 +813,7 @@ test "4H-22a R3 rig.decide: her own lock begun anew while the person is asked: n
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [g])
   rg_must(h.unseal_held.length() == 1, "asked")
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
   let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
   core.person_lock_entries = [form_to_codec(g2)]
   (h.unseal_held[0])()
@@ -882,7 +882,7 @@ test "4H-22a R4 rig.decide refused and rig.log: signing nothing, her own lock be
   let st = LwStation::new(rt)
   let pseed = lw_seed(227)
   let (core, _, _) = rg_core(rt, "rg-deny-root", pseed, st)
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
   let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
   rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":false}").is_none(), "later")
   let _ = lw_call(core, 2, "rig.log", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}")
@@ -938,7 +938,7 @@ test "4H-22a R4 rig.decide: what it was asked under gone while this device is sa
   let _ = rg_person_reads(st, [g])
   rg_must(cloud.asked.length() == 1 && h.signs == 1, "said again first")
   // (her own lock begun anew while the cloud takes it: nothing after it)
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
   let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
   core.person_lock_entries = [form_to_codec(g2)]
   cloud.reply(200, base_codec::json_obj([]))
@@ -974,8 +974,8 @@ fn rg_phones(core : ClientCore, n : Int) -> Unit {
     ("sub", lw_s("u-alice")),
     ("kind", lw_s("app")),
     ("label", lw_s("Alice Phone")),
-    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
-    ("person_key", lw_s(ed25519_key_id(lw_seed(77)))),
+    ("sign_key", lw_s(t_key_id(k.a2_sign))),
+    ("person_key", lw_s(t_key_id(lw_seed(77)))),
   ]))
   let chain = [g, phone]
   if n > 1 {
@@ -985,10 +985,10 @@ fn rg_phones(core : ClientCore, n : Int) -> Unit {
         ("sub", lw_s("u-alice")),
         ("kind", lw_s("app")),
         ("label", lw_s("Alice Tablet")),
-        ("sign_key", lw_s(ed25519_key_id(lw_seed(61)))),
+        ("sign_key", lw_s(t_key_id(lw_seed(61)))),
       ]
       if person {
-        fs.push(("person_key", lw_s(ed25519_key_id(lw_seed(78)))))
+        fs.push(("person_key", lw_s(t_key_id(lw_seed(78)))))
       }
       lw_entry(seed, LW_WS, seq, Some(lw_hash(prev)), 1.0, "device", form::Json::Obj(fs))
     }
@@ -1085,7 +1085,7 @@ test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, i
   let st = LwStation::new(rt)
   let pseed = lw_seed(232)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "rg-again-turn", h, st, kept)
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
@@ -1116,7 +1116,7 @@ test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, i
   let _ = lw_call(core, 2, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r2\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
   let _ = rt.run_ready()
   let _ = rg_person_reads(st, [c.g, c.dz, c.oth])
-  let x = ed25519_key_id(lw_seed(287))
+  let x = t_key_id(lw_seed(287))
   let mut xs = 0
   for i in 0..<cloud.asked.length() {
     if cloud.asked[i].1 == "POST" && cloud.asked[i].3.contains(x) {

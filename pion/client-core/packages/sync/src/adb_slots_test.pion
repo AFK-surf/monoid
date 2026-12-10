@@ -55,7 +55,7 @@ fn as_bob(rt : effect::Runtime, st : LwStation) -> ClientCore {
   core.membership.set_role(AS_WB, "owner")
   core.membership.set_role(LW_WS, "member")
   // (bob's own lock pinned here, his phone on it: what signs his grants)
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(AS_BOB_SEED))), ("id", lw_s(lw_pub_hex(lw_seed(241)))), ("label", lw_s("Bob Phone"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(AS_BOB_SEED))), ("id", lw_s(lw_pub_hex(lw_seed(241)))), ("label", lw_s("Bob Phone"))]
   let genesis = lw_entry(AS_BOB_SEED, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-bob")), ("device", form::Json::Obj(dev))]))
   ad_must(core.load_person_lock_json(lw_codec([genesis]), "u-bob"), "bob's lock pinned")
   core
@@ -77,10 +77,10 @@ fn as_bob_grant(st : String, id : String, exp : Int64) -> base_codec::Json {
     ("exp", base_codec::json_int64(exp)),
   ])
   let bytes = match adb_signed_bytes(ADB_GRANT_TAG, body) { Some(b) => b; None => panic("no bytes") }
-  let (_, sig) = mesh::ed25519_sign(AS_BOB_SEED, bytes)
+  let (_, sig) = t_sign(AS_BOB_SEED, bytes)
   j_set_field(g, "signed", base_codec::json_obj([
     ("body", body),
-    ("sig", base_codec::json_obj([("key", base_codec::json_str(ed25519_key_id(AS_BOB_SEED))), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str(t_key_id(AS_BOB_SEED))), ("sig", base_codec::json_str(base_codec::hex_encode(sig)))])),
   ]))
 }
 

@@ -19,7 +19,7 @@ test "b6b1b2 lock-prompts: a station hello carries a recent approval even when t
     Err(e) => panic(e)
   }
   b6b1b2_cloud_must(base_codec::json_stringify(lw_codec(full)).length() > carry_bytes_limit(), "fixture history must exceed hello budget")
-  let _ = w.core.set_device_identity(base, Some(ed25519_key_id(lw_seed(86))))
+  let _ = w.core.set_device_identity(base, Some(t_key_id(lw_seed(86))))
   let carried = mesh_lock_carry_for_core(w.core, workspace=LW_WS).entries
   b6b1b2_cloud_must(carried.length() == 2 && lw_hash(codec_to_form(carried[0])) == lw_hash(approval) &&
     lw_hash(codec_to_form(carried[1])) == lw_hash(tail), "hello must carry the recent approval and its suffix")
@@ -84,7 +84,7 @@ fn b6b1b2_mesh_retry(core : ClientCore) -> MeshLockRetry {
 fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
   let (h, core) = b6b1b2_fixture_mesh("b6b1b2-retry-admission-" + personal.to_string())
   let keys = lw_keys()
-  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
   let root = b6b1b2_mesh_genesis(keys)
   match core.apply_lock_chain([root], lw_hash(root)) {
     Ok(_) => ()
@@ -114,7 +114,7 @@ fn b6b1b2_run_admission_retries(personal : Bool) -> Unit {
     let seed = lw_seed(95)
     let person = lw_entry(seed, "person:sub-alice", 0, None, 0.0, "genesis", form::Json::Obj([
       ("sub", lw_s("sub-alice")), ("device", form::Json::Obj([
-        ("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(lw_pub_hex(keys.a1_base))), ("label", lw_s("Fixture computer")),
+        ("key", lw_s(t_key_id(seed))), ("id", lw_s(lw_pub_hex(keys.a1_base))), ("label", lw_s("Fixture computer")),
       ])),
     ]))
     b6b1b2_cloud_must(core.load_person_lock_json(lw_codec([person]), "sub-alice"), "the verified personal root must be held")
@@ -182,7 +182,7 @@ test "b6b1b2 lock-prompts: a station refusing with another root stays parked and
   let id = "22223333444455556666777788889999aaaabbbbccccddddeeeeffff00001111"
   let address = DA_WS1 + "/" + id
   let keys = lw_keys()
-  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
   let genesis = b6b1b2_mesh_genesis(keys)
   let enrolled = lw_entry(keys.a1_sign, DA_WS1, 1, Some(lw_hash(genesis)), 1.0, "station",
     form::Json::Obj([("key", lw_s(id)), ("name", lw_s("Fixture studio"))]))

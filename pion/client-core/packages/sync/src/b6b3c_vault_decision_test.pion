@@ -13,7 +13,7 @@ test "vault B6b-3c: use approval opens a waiting personal vault and restarts rek
   let (core, _cloud, vid, chain, phone_key) = vk_personal(rt, "b6b3c-waiting-use", st, host, person)
   let _ = vt_ok(vt_call(core, 70, "vault.lock", "{" + vt_ws() + "}"))
   let remove = lw_entry(person.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(phone_key))),
+    ("key", lw_s(t_key_id(phone_key))),
   ]))
   vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], remove]), "u-alice"), "the station's new lock was kept")
   let _ = rt.run_ready()
@@ -723,13 +723,13 @@ test "vault B6b-3c: personal vault grants and pre-vault denials use the app sign
   let _ = vt_ok(w.call(80, "vault.deny", ",\"request\":\"r_no_personal_lock\""))
   let denial = vs_body(st, "POST /vault/denials")
   vt_must(w.core.personal_standing() == "none" && st.count("POST /lock/person") == 0 &&
-    vj_text(denial, "request") == "r_no_personal_lock" && vj_sig_key(denial) == ed25519_key_id(lw_keys().a1_sign) &&
+    vj_text(denial, "request") == "r_no_personal_lock" && vj_sig_key(denial) == t_key_id(lw_keys().a1_sign) &&
     vault_core::signed_ok(codec_to_form(denial), vault_core::tag_deny), "the empty app signs refusal without starting a personal lock")
 
   let (rt, st, host, personal) = tf_new()
   let begun = tf_world("b6b3c-personal-only-grant", rt, st, host, personal)
-  personal.id = Some(ed25519_key_id(personal.seed))
-  vt_must(begun.core.load_person_lock_json(lw_codec([pl_genesis(personal.seed, Some(ed25519_key_id(lw_keys().a1_sign)))]), "u-alice"),
+  personal.id = Some(t_key_id(personal.seed))
+  vt_must(begun.core.load_person_lock_json(lw_codec([pl_genesis(personal.seed, Some(t_key_id(lw_keys().a1_sign)))]), "u-alice"),
     "this personal lock already names the app's signer")
   let _ = vt_topic(begun.core, 1, "vaults", "")
   begun.pump()
@@ -816,7 +816,7 @@ test "vault B6b-3c: an app outside its personal lock may deny requests but canno
   let item = vs_item(owner.core, vid, "outside-example")
   let outside_host = VtHost::new()
   let outside_personal = PlHost::new(lw_seed(194))
-  outside_personal.id = Some(ed25519_key_id(outside_personal.seed))
+  outside_personal.id = Some(t_key_id(outside_personal.seed))
   let other = tf_world_as("b6b3c-outside-view", rt, st, outside_host, outside_personal, lw_seed(195), lw_seed(196), lw_seed(197))
   vt_must(other.core.load_person_lock_json(lw_codec(owner.core.personal_pinned()), "u-alice"), "the app has learned the personal lock")
   let _ = vt_topic(other.core, 1, "vaults", "")

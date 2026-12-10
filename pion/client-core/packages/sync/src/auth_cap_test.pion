@@ -382,12 +382,12 @@ test "auth_cap 3: full-set canonical_lock_digest seeds cleanly on cold/warm star
 
   let alice_seed = make_seed(11)
   let bob_seed = make_seed(22)
-  let alice_key = ed25519_key_id(alice_seed)
-  let bob_key = ed25519_key_id(bob_seed)
+  let alice_key = t_key_id(alice_seed)
+  let bob_key = t_key_id(bob_seed)
   let alice_dev_id = hex_64("a")
   let bob_dev_id = hex_64("b")
 
-  let g_signed = match sign_lock_entry(
+  let g_signed = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -448,7 +448,7 @@ test "auth_cap 3: full-set canonical_lock_digest seeds cleanly on cold/warm star
   auth_cap_must(sm.locked, "newcomer sees workspace locked state cleanly")
 
   // 3c. Station-only change -> bumps authGen ONLY (vaultGen unchanged)
-  let st_add = match sign_lock_entry(
+  let st_add = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -472,7 +472,7 @@ test "auth_cap 3: full-set canonical_lock_digest seeds cleanly on cold/warm star
   auth_cap_must(core2.auth.vault_workspace_gen("ws-ldig") == 1, "station-only change keeps vaultGen at 1")
 
   // 3d. Device removal -> security boundary changes -> bumps BOTH authGen AND vaultGen
-  let dev_rm = match sign_lock_entry(
+  let dev_rm = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -496,7 +496,7 @@ test "auth_cap 3: full-set canonical_lock_digest seeds cleanly on cold/warm star
 
   // 3e. `canonical_lock_digest` covers `device.endpoints`, `gateways`, `cloud_keys`, and `sign_keys`
   let make_st = fn(eps : Array[form::Json], gws : Array[form::Json], cks : Array[(String, form::Json)]) -> lock::LockState {
-    let g = match sign_lock_entry(
+    let g = match t_sign_lock_entry(
       alice_seed,
       form::Json::Obj([
         ("v", form::Json::Num(1.0)),
@@ -535,8 +535,8 @@ test "auth_cap 3: full-set canonical_lock_digest seeds cleanly on cold/warm star
   let ep2 = hex_64("2")
   let gw1 = hex_64("3")
   let gw2 = hex_64("4")
-  let ck1 = ed25519_key_id(make_seed(78))
-  let ck2 = ed25519_key_id(make_seed(79))
+  let ck1 = t_key_id(make_seed(78))
+  let ck2 = t_key_id(make_seed(79))
   let base_st = make_st([form::Json::Str(ep1)], [form::Json::Str(gw1)], [("k1", form::Json::Str(ck1))])
   let (full_base, sec_base) = canonical_lock_digest(base_st)
   let (_, sec_ep) = canonical_lock_digest(make_st([form::Json::Str(ep1), form::Json::Str(ep2)], [form::Json::Str(gw1)], [("k1", form::Json::Str(ck1))]))
@@ -795,10 +795,10 @@ test "auth_cap 6: multi-workspace attached station binds to its own workspace fo
 
   // 6c. Lock updates routed through `ws-B/st-b` MUST update ws-B's lock & advance ws-B's authGen (leaving ws-A untouched!)
   let alice_seed = make_seed(61)
-  let alice_key = ed25519_key_id(alice_seed)
+  let alice_key = t_key_id(alice_seed)
   let ws_a_gen_before = core.auth.workspace_auth_gen("ws-A")
   let ws_b_gen_before = core.auth.workspace_auth_gen("ws-B")
-  let g_b = match sign_lock_entry(
+  let g_b = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -821,7 +821,7 @@ test "auth_cap 6: multi-workspace attached station binds to its own workspace fo
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let root_b = match lock::entry_hash(g_b, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root_b") }
-  let st_b_add = match sign_lock_entry(
+  let st_b_add = match t_sign_lock_entry(
     alice_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -882,8 +882,8 @@ test "auth_cap 7: apply_lock_chain persists to SQLite FIRST; write failure leave
   let core = ClientCore::new("ws-pf", "ws-pf/st-1", rt, db, st.transport(), fn() -> Unit {})
 
   let seed = make_seed(71)
-  let key_id = ed25519_key_id(seed)
-  let g = match sign_lock_entry(
+  let key_id = t_key_id(seed)
+  let g = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -906,7 +906,7 @@ test "auth_cap 7: apply_lock_chain persists to SQLite FIRST; write failure leave
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let root = match lock::entry_hash(g, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root") }
-  let e1 = match sign_lock_entry(
+  let e1 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1135,9 +1135,9 @@ test "auth_cap 9: cross-ws identical-payload kept isolation, CompositeCapability
 
   // 9d. Structured JSON `canonical_lock_digest`: delimiter immunity + `signed`, `origins`, `rp_id`, `Device.by`
   let seed = make_seed(81)
-  let key_id = ed25519_key_id(seed)
+  let key_id = t_key_id(seed)
   let make_lock_st = fn(rp_id : String, origins : Array[form::Json]) -> lock::LockState {
-    let g = match sign_lock_entry(
+    let g = match t_sign_lock_entry(
       seed,
       form::Json::Obj([
         ("v", form::Json::Num(1.0)),
@@ -1185,8 +1185,8 @@ test "auth_cap 10: real SSE event:lock {workspace, head} triggers ungated GET /l
   let station = SimStation::new(env.rt)
 
   let seed = make_seed(91)
-  let key_id = ed25519_key_id(seed)
-  let g0 = match sign_lock_entry(
+  let key_id = t_key_id(seed)
+  let g0 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1209,7 +1209,7 @@ test "auth_cap 10: real SSE event:lock {workspace, head} triggers ungated GET /l
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let root = match lock::entry_hash(g0, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root") }
-  let e1 = match sign_lock_entry(
+  let e1 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1222,7 +1222,7 @@ test "auth_cap 10: real SSE event:lock {workspace, head} triggers ungated GET /l
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let h1 = match lock::entry_hash(e1, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("h1") }
-  let e2 = match sign_lock_entry(
+  let e2 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1337,10 +1337,10 @@ test "auth_cap 11: transient SQLite lock read error never caches empty slot or o
   // Build valid genesis pinned to root_good and forged/evil genesis root_evil for ws-B
   let seed_good = make_seed(101)
   let seed_evil = make_seed(102)
-  let key_good = ed25519_key_id(seed_good)
-  let key_evil = ed25519_key_id(seed_evil)
+  let key_good = t_key_id(seed_good)
+  let key_evil = t_key_id(seed_evil)
   let make_gen = fn(s : Bytes, kid : String) -> form::Json {
-    match sign_lock_entry(
+    match t_sign_lock_entry(
       s,
       form::Json::Obj([
         ("v", form::Json::Num(1.0)),
@@ -1367,7 +1367,7 @@ test "auth_cap 11: transient SQLite lock read error never caches empty slot or o
   let g_evil = make_gen(seed_evil, key_evil)
   let root_good = match lock::entry_hash(g_good, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root_good") }
   let root_evil = match lock::entry_hash(g_evil, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root_evil") }
-  let e1_good = match sign_lock_entry(
+  let e1_good = match t_sign_lock_entry(
     seed_good,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1481,8 +1481,8 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   let base_st = SimStation::new(rt)
 
   let seed = make_seed(121)
-  let key_id = ed25519_key_id(seed)
-  let g0 = match sign_lock_entry(
+  let key_id = t_key_id(seed)
+  let g0 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1505,7 +1505,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let root = match lock::entry_hash(g0, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("root") }
-  let e1 = match sign_lock_entry(
+  let e1 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1518,7 +1518,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
     ]),
   ) { Ok(e) => e; Err(e) => panic(e) }
   let h1 = match lock::entry_hash(e1, native_lock_crypto()) { Ok(h) => h; Err(_) => panic("h1") }
-  let e2 = match sign_lock_entry(
+  let e2 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -1743,7 +1743,7 @@ test "auth_cap 12: SSE event:lock {workspace, head} retries on transient 500 & S
   //      (`The server didn't respond`, `The server's response was cut off mid-line.`, Chinese msg)
   //      and `EffectError::IoError("io reset")` -> scheduler MUST retry and converge `authGen` 3 -> 4;
   //      then `mesh::MeshError("credential_refused", "connection timeout refused", "")` MUST halt in 1 attempt (0 retries)!
-  let e3 = match sign_lock_entry(
+  let e3 = match t_sign_lock_entry(
     seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),

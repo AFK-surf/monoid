@@ -252,17 +252,17 @@ test "vault B6b-3b: a peer on the replacement root saves a returning station's v
   let peer_base = lw_pub_hex(lw_seed(861))
   let tail = root_b[root_b.length() - 1]
   root_b.push(lw_entry(original.ph.seed, "person:" + W2_SUB, root_b.length(), Some(lw_hash(tail)), 1000.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(peer_person_seed))), ("id", lw_s(peer_base)),
-    ("label", lw_s("Second device")), ("sign_key", lw_s(ed25519_key_id(peer_sign_seed))),
+    ("key", lw_s(t_key_id(peer_person_seed))), ("id", lw_s(peer_base)),
+    ("label", lw_s("Second device")), ("sign_key", lw_s(t_key_id(peer_sign_seed))),
   ])))
   original.core.stop()
 
   let peer = w2_core(rt, "b6b3b-recover-peer", kept=Some((SimAccountDb::new(rt), original.st, VtHost::new(), PlHost::new(lw_seed(420)))))
   peer.ph.seed = peer_person_seed
-  peer.ph.id = Some(ed25519_key_id(peer_person_seed))
-  let _ = peer.core.set_device_identity(peer_base, Some(ed25519_key_id(peer_sign_seed)))
+  peer.ph.id = Some(t_key_id(peer_person_seed))
+  let _ = peer.core.set_device_identity(peer_base, Some(t_key_id(peer_sign_seed)))
   peer.core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(peer_sign_seed, b)
+    let (_, sig) = t_sign(peer_sign_seed, b)
     Some(sig)
   }))
   vt_must(peer.core.load_person_lock_json(w2_codec_chain(root_b), W2_SUB), "the peer pins the same replacement root")
@@ -312,7 +312,7 @@ test "vault B6b-3b: same-root recovery continues past a revoked device's earlier
   w.st.items.set(W2_VAULT + "/" + iid, w2_item(old_key, iid, 0L, "earlier-item"))
   let _ = vt_topic(w.core, 2, "vaults", "")
   let _ = rt.run_ready()
-  let removed = lw_entry(w.ph.seed, "person:" + W2_SUB, chain.length(), Some(lw_hash(device)), 1001.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(w2_old_key())))]))
+  let removed = lw_entry(w.ph.seed, "person:" + W2_SUB, chain.length(), Some(lw_hash(device)), 1001.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(w2_old_key())))]))
   chain.push(removed)
   vt_must(w.core.load_person_lock_json(w2_codec_chain(chain), W2_SUB), "the device is removed without replacing the root")
   w.st.vaults.set(W2_VAULT, current)
@@ -332,7 +332,7 @@ test "vault B6b-3b: a durable vaultTook from the replaced root still offers repl
   let original = w2_core(rt, name, kept=Some((SimAccountDb::new(rt), VtStation::new(), VtHost::new(), PlHost::new(w2_old_key()))), chain=Some(old))
   let key = lw_seed(884)
   let iid = "i_01J00000000000000000000AB4"
-  let _ = original.core.set_device_identity(w2_old_id(), Some(ed25519_key_id(w2_old_sign())))
+  let _ = original.core.set_device_identity(w2_old_id(), Some(t_key_id(w2_old_sign())))
   w2_replaced(original, old, key, pub_key, [(iid, "kept-took")])
   vt_must(original.core.vault_took_held(LW_WS).length() > 0, "the root-A snapshot was kept with the vault")
   original.core.stop()

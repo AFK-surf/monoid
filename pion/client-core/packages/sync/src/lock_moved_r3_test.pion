@@ -32,7 +32,7 @@ test "moved r3: what a read brings is written with TypeScript's word on safe mod
   mv_must(match core.lock_effective { Some(e) => e.state.devices.get(dev_id).is_some(); None => false }, "the device let in")
   match store::put_workspace_pref(db, LW_WS, "lockSafe", "{\"on\":true,\"stations\":[],\"keys\":[],\"moved\":true}") { _ => () }
   // the root's log takes the device off; its station gives it
-  let rm = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(add)), 4.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(dev_seed)))]))
+  let rm = lw_entry(k.a1_sign, "person:u-alice", 3, Some(lw_hash(add)), 4.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(dev_seed)))]))
   let log = [fx.root_log[0], fx.root_log[1], add, rm]
   st.routes.set("GET /lock/heads", (200, "{\"bodies\":[],\"lacking\":[],\"logs\":[[\"" + fx.root + "\",\"" + lw_hash(rm) + "\"]]}"))
   st.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([])), ("chains", base_codec::json_arr([mv_log_json(fx.root, log)]))]))))

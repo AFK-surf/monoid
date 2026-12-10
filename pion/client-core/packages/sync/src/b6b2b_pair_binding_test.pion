@@ -18,7 +18,7 @@ test "b6b2b bind person: both stations must support the signed binding" {
       form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Station Two"))]))
     let chain = [genesis, station]
     match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
-    w.h.id = Some(ed25519_key_id(personal_seed))
+    w.h.id = Some(t_key_id(personal_seed))
     pl_pin(w.core, log)
     let probe = "GET /lock?after=999999999"
     let supports = "{\"head\":null,\"takes\":[\"person\"]}"
@@ -85,14 +85,14 @@ test "b6b2b bind person: the bound workspace reconciles a missing signer from th
     let first = pp_genesis(personal_seed, keys.a1_base, keys.a1_sign)
     let root = lw_hash(first)
     let device_body = fn(signer : Option[String]) -> form::Json {
-      let fields = [("id", lw_s(laptop)), ("key", lw_s(ed25519_key_id(laptop_key))), ("label", lw_s("Laptop"))]
+      let fields = [("id", lw_s(laptop)), ("key", lw_s(t_key_id(laptop_key))), ("label", lw_s("Laptop"))]
       match signer { Some(key) => fields.push(("sign_key", lw_s(key))); None => () }
       form::Json::Obj(fields)
     }
     let log = [first, lw_entry(personal_seed, "person:u-alice", 1, Some(root), 1.0, "device",
-      device_body(if own_only { Some(ed25519_key_id(current)) } else if moved { Some(ed25519_key_id(previous)) } else { None }))]
+      device_body(if own_only { Some(t_key_id(current)) } else if moved { Some(t_key_id(previous)) } else { None }))]
     if moved {
-      log.push(lw_entry(laptop_key, "person:u-alice", 2, Some(lw_hash(log[1])), 1.0, "device", device_body(Some(ed25519_key_id(current)))))
+      log.push(lw_entry(laptop_key, "person:u-alice", 2, Some(lw_hash(log[1])), 1.0, "device", device_body(Some(t_key_id(current)))))
     }
     let other_chain : Array[form::Json] = []
     if !own_only {
@@ -127,14 +127,14 @@ test "b6b2b bind person: the bound workspace reconciles a missing signer from th
     if moved {
       let _ = b6b1_append_statement_ws(log, personal_seed, "u-alice", PT_WS2, open)
     }
-    w.h.id = Some(ed25519_key_id(personal_seed))
+    w.h.id = Some(t_key_id(personal_seed))
     pl_pin(w.core, log)
     if moved {
       match w.core.keep_moved_bodies(PT_WS2, [form_to_codec(open)]) { Ok(_) => (); Err(e) => panic(e) }
       let effective = match w.core.moved_effective_of(PT_WS2, other_chain, 3.0) { Some(state) => state; None => panic("the moved source verifies") }
       let found = moved_device_for(effective.state, "u-alice", laptop)
-      lw_must(found is Some(live) && live.sign_key == Some(ed25519_key_id(current)) &&
-        b6b2b_bound_device_signer(w.core, PT_WS2, laptop) == Some(ed25519_key_id(previous)),
+      lw_must(found is Some(live) && live.sign_key == Some(t_key_id(current)) &&
+        b6b2b_bound_device_signer(w.core, PT_WS2, laptop) == Some(t_key_id(previous)),
         "the moved source uses the newer personal signer while its workspace chain keeps the older field")
     }
     let routes = fn(entries : Array[form::Json]) -> Unit {
@@ -154,7 +154,7 @@ test "b6b2b bind person: the bound workspace reconciles a missing signer from th
     routes(chain)
     w.cloud.reply(200, base_codec::json_obj([]))
     pt_settle(w.rt)
-    lw_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(ed25519_key_id(current)), source + ": the verified target chain names the current signer")
+    lw_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(t_key_id(current)), source + ": the verified target chain names the current signer")
     w.core.keep_to_person(LW_WS)
     pt_settle(w.rt)
     lw_must(w.cloud.asked.length() == 1 && w.h.asked.length() == 0, "the repeated read signs nothing and prompts nobody")
@@ -166,7 +166,7 @@ test "b6b2b bind person: the bound workspace reconciles a missing signer from th
       match w.core.apply_lock_chain([altered], lw_hash(g)) { Ok(_) => (); Err(e) => panic(e) }
       w.core.keep_to_person(LW_WS)
       pt_settle(w.rt)
-      lw_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(ed25519_key_id(saved)) && w.cloud.asked.length() == 1,
+      lw_must(b6b2b_bound_device_signer(w.core, LW_WS, laptop) == Some(t_key_id(saved)) && w.cloud.asked.length() == 1,
         "a newer workspace signature is not overwritten by the older personal signer")
     }
   }
@@ -185,8 +185,8 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
   let origin = pp_genesis(personal, keys.a1_base, keys.a1_sign)
   let added = pr_device(personal, "u-alice", 1, lw_hash(origin), phone_seed, 29)
   let second = lw_entry(personal, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(new_seed))), ("id", lw_s(new_phone)), ("label", lw_s("New phone")),
-    ("sign_key", lw_s(ed25519_key_id(new_sign))),
+    ("key", lw_s(t_key_id(new_seed))), ("id", lw_s(new_phone)), ("label", lw_s("New phone")),
+    ("sign_key", lw_s(t_key_id(new_sign))),
   ]))
   let log = [origin, added, second]
   let genesis = lw_genesis(keys, LW_WS)
@@ -196,7 +196,7 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
     b6b2b_ws_device(new_phone, "u-alice", new_sign, "New phone", None))
   let chain = [genesis, binding, new_on_workspace]
   match w.core.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
-  w.h.id = Some(ed25519_key_id(personal))
+  w.h.id = Some(t_key_id(personal))
   pl_pin(w.core, log)
   for station in [w.s1, w.s2] {
     station.routes.set("GET /lock/person", (200, pr_chains([log])))
@@ -210,8 +210,8 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
   app.send(base_codec::json_obj([
     ("t", base_codec::json_str("hello")), ("v", base_codec::json_int(1)), ("workspaces", base_codec::json_arr([])),
     ("kind", base_codec::json_str("app")), ("label", base_codec::json_str("New app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(lw_seed(925)))),
-    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str("u-alice")])), ("key", base_codec::json_str(ed25519_key_id(lw_seed(926))))])),
+    ("sign_key", base_codec::json_str(t_key_id(lw_seed(925)))),
+    ("personal", base_codec::json_obj([("subs", base_codec::json_arr([base_codec::json_str("u-alice")])), ("key", base_codec::json_str(t_key_id(lw_seed(926))))])),
   ]))
   pt_settle(w.rt)
   let prompts = pt_pairing(w.core)
@@ -272,9 +272,9 @@ test "b6b2b bind person: the prompt names the workspace and its remove action cl
   let removed = ClientCore::new(LW_WS, LW_WS + "/" + mv_st(), w.rt, mv_db(w.rt, "b6b2b-bound-removed-phone"), w.s1.transport(), fn() -> Unit {})
   let _ = removed.set_db_account_sub("u-alice")
   removed.set_viewer("alice@example.com", sub="u-alice", role="owner")
-  let _ = removed.set_device_identity(phone, Some(ed25519_key_id(keys.a2_sign)))
+  let _ = removed.set_device_identity(phone, Some(t_key_id(keys.a2_sign)))
   let host = PlHost::new(phone_seed)
-  host.id = Some(ed25519_key_id(phone_seed))
+  host.id = Some(t_key_id(phone_seed))
   removed.set_personal_host(host.host())
   match removed.commit_cloud_workspace(mt_make_ws(LW_WS, "W", "owner", [mv_st()]), req_seq=1L) { Ok(_) => (); Err(e) => panic(e) }
   match removed.apply_lock_chain(chain, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
@@ -301,7 +301,7 @@ test "b6b2b bind person: a live app must be on the personal lock before binding"
   let root = lw_hash(first)
   let log = [first]
   match w.core.apply_lock_chain(workspace, lw_hash(genesis)) { Ok(_) => (); Err(e) => panic(e) }
-  w.h.id = Some(ed25519_key_id(own_seed))
+  w.h.id = Some(t_key_id(own_seed))
   pl_pin(w.core, log)
   let probe = "GET /lock?after=999999999"
   for endpoint in [w.s1, w.s2] {
@@ -314,12 +314,12 @@ test "b6b2b bind person: a live app must be on the personal lock before binding"
   w.core.keep_to_person(LW_WS)
   pt_settle(w.rt)
   lw_must(w.s1.count(probe) == 0 && w.cloud.asked.length() == 0 && w.core.lock_kept_entries().length() == 1 &&
-    b6b2b_bound_device_signer(w.core, LW_WS, device) == Some(ed25519_key_id(keys.a2_sign)),
+    b6b2b_bound_device_signer(w.core, LW_WS, device) == Some(t_key_id(keys.a2_sign)),
     "the live workspace app absent from the personal lock prevents both binding and removal")
 
   let phone = lw_entry(own_seed, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(871)))), ("id", lw_s(device)),
-    ("label", lw_s("Phone")), ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+    ("key", lw_s(t_key_id(lw_seed(871)))), ("id", lw_s(device)),
+    ("label", lw_s("Phone")), ("sign_key", lw_s(t_key_id(keys.a2_sign))),
   ]))
   log.push(phone)
   pl_pin(w.core, log)

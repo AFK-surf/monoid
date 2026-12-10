@@ -30,11 +30,11 @@ fn b6m_genesis_with_other(k : PtKeys, stations : Array[String], origins : Array[
     orig_j.push(lw_s(origins[i]))
   }
   let devs : Array[form::Json] = [
-    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
+    form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))]),
     form::Json::Obj([("id", lw_s(lw_pub_hex(k.b_base))), ("sub", lw_s("u-bob")), ("kind", lw_s("web")), ("label", lw_s("Bob Web")), ("exp", form::Json::Num(4000000000.0))]),
   ]
   if include_other {
-    devs.push(form::Json::Obj([("id", lw_s(lw_pub_hex(k.a2_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign)))]))
+    devs.push(form::Json::Obj([("id", lw_s(lw_pub_hex(k.a2_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign)))]))
   }
   lw_entry(k.a1_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")),
@@ -66,7 +66,7 @@ test "b6b1b1 lock-moved [9]: branch switch moved -> unmoved fork lets writer sig
   let r_base = lw_seed(72)
   let pg_root = lw_entry(r_sign, "person:u-root", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-root")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(ed25519_key_id(r_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(t_key_id(r_sign)))])),
   ]))
   let root_h = lw_hash(pg_root)
   let open = form::Json::Obj([
@@ -138,9 +138,9 @@ test "b6b1b1 lock-moved [9]: branch switch moved -> unmoved fork lets writer sig
   let st = MvStation::new(rt)
   let db = mv_db(rt, "b6b1b1-mv-9")
   let core = mv_core(rt, db, lk, st, st_id, [g0, mv1])
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   core.auth_store.register_account(views::StoredAccount::{
@@ -222,7 +222,7 @@ test "b6b1b1 lock-moved [10]: root log present while open body is lacking falls 
   let r_base = lw_seed(74)
   let pg_root = lw_entry(r_sign, "person:u-root", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-root")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(ed25519_key_id(r_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(t_key_id(r_sign)))])),
   ]))
   let root_h = lw_hash(pg_root)
   let open = form::Json::Obj([
@@ -263,7 +263,7 @@ test "b6b1b1 lock-moved [10]: root log present while open body is lacking falls 
   let st = MvStation::new(rt)
   let db = mv_db(rt, "b6b1b1-mv-10")
   let core = mv_core(rt, db, lk, st, st_id, [g0, mv])
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   // Station serves `out_alice` + `st_body` + `root_log`, while `open` body is lacking!
   st.routes.set("GET /lock/bodies", (200, base_codec::json_stringify(base_codec::json_obj([("bodies", lw_codec([out_alice, st_body])), ("lacking", base_codec::json_arr([base_codec::json_str(open_h)]))]))))
   st.routes.set("GET /lock/logs", (200, base_codec::json_stringify(base_codec::json_obj([("chains", base_codec::json_arr([mv_log_json(root_h, root_log)]))]))))
@@ -306,12 +306,12 @@ test "b6b1b1 lock-moved [11]: writers on moved chain when device is on no log of
   let r_base = lw_seed(76)
   let pg_root = lw_entry(r_sign, "person:u-root", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-root")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(ed25519_key_id(r_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(r_sign))), ("id", lw_s(lw_pub_hex(r_base))), ("label", lw_s("Root App")), ("sign_key", lw_s(t_key_id(r_sign)))])),
   ]))
   let root_h = lw_hash(pg_root)
   let pg_alice_other = lw_entry(k.a2_sign, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(k.a2_sign))), ("id", lw_s(lw_pub_hex(k.a2_base))), ("label", lw_s("Alice Other")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(k.a2_sign))), ("id", lw_s(lw_pub_hex(k.a2_base))), ("label", lw_s("Alice Other")), ("sign_key", lw_s(t_key_id(k.a2_sign)))])),
   ]))
   let alice_log_h = lw_hash(pg_alice_other)
   let open = mv_open_body()
@@ -340,9 +340,9 @@ test "b6b1b1 lock-moved [11]: writers on moved chain when device is on no log of
   let st = MvStation::new(rt)
   let db = mv_db(rt, "b6b1b1-mv-11")
   let core = mv_core(rt, db, lk, st, st_id, [g0, mv])
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let asked : Array[String] = []
@@ -451,7 +451,7 @@ test "b6b1b1 lock-moved [12]: background writers on a moved chain with own displ
   let db = mv_db(rt, "b6b1b1-mv-12")
   let core = mv_core(rt, db, k, st, mv_st(), [g0, x])
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let p_host = PlHost::new(lw_seed(77))
@@ -577,7 +577,7 @@ test "b6b1b1 lock-moved [13]: legacy lockPending waiting entry is marked failed 
   let db2 = mv_db(rt, "b6b1b1-mv-13-unmoved")
   let core2 = mv_core(rt, db2, k, st2, mv_st(), [g0])
   core2.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    let (_, sig) = t_sign(k.a1_sign, b)
     Some(sig)
   }))
   let _ = store::upsert_workspace(db2, LW_WS, ws_view)

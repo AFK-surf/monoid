@@ -17,7 +17,7 @@ test "personal lock R4: a waiting row kept that is no row is no read: the act re
   let rt = effect::Runtime::new()
   let pseed = lw_seed(410)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr4-row-broken", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -56,7 +56,7 @@ test "personal lock R4: a cold start's lock.state answers once what is kept was 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(413)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr4-state-cold", h, LwStation::new(rt), kept)
   let g = pl_genesis(pseed, None)
@@ -80,7 +80,7 @@ test "personal lock R4: a cold start's lock.state answers once what is kept was 
 
   // an account let go of meanwhile: signed out
   let h2 = PlHost::new(pseed)
-  h2.id = Some(ed25519_key_id(pseed))
+  h2.id = Some(t_key_id(pseed))
   let core2 = pl_core(rt, "pr4-state-switch", h2, LwStation::new(rt), kept)
   pl_pin(core2, [g])
   h2.hold_reads.push(pkey)
@@ -94,7 +94,7 @@ test "personal lock R4: dismissing an own row answers once it is dropped, else w
   let rt = effect::Runtime::new()
   let pseed = lw_seed(414)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let pkey = pr_hex_key("personal-lock-pending-")
   let g = pl_genesis(pseed, None)
@@ -111,7 +111,7 @@ test "personal lock R4: dismissing an own row answers once it is dropped, else w
   lw_must(!h.kv.contains(pkey), "dropped of the disk")
   // not read: refused, the disk as it is
   let h2 = PlHost::new(pseed)
-  h2.id = Some(ed25519_key_id(pseed))
+  h2.id = Some(t_key_id(pseed))
   let core2 = pl_core(rt, "pr4-dismiss-unread", h2, LwStation::new(rt), kept)
   pl_pin(core2, [g])
   h2.kv.set(pkey, pr4_failed_row(pseed, g))
@@ -121,7 +121,7 @@ test "personal lock R4: dismissing an own row answers once it is dropped, else w
   lw_must(h2.kv.contains(pkey), "the disk as it is")
   // an account let go of meanwhile: signed out, nothing dropped
   let h3 = PlHost::new(pseed)
-  h3.id = Some(ed25519_key_id(pseed))
+  h3.id = Some(t_key_id(pseed))
   let core3 = pl_core(rt, "pr4-dismiss-switch", h3, LwStation::new(rt), kept)
   pl_pin(core3, [g])
   h3.kv.set(pkey, pr4_failed_row(pseed, g))
@@ -137,7 +137,7 @@ test "personal lock R4: a station failing to take it waits OTHERS_MS for the oth
   let rt = effect::Runtime::new()
   let pseed = lw_seed(415)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let st1 = LwStation::new(rt)
   let core = pl_core(rt, "pr4-503-then-409", h, st1, kept)

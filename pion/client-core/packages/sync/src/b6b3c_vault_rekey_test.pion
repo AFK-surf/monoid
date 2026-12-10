@@ -407,7 +407,7 @@ fn b6b3c_readmission_case(mode : String) -> Unit {
   let removed = lw_entry(keys.a2_sign, LW_WS, seq, Some(lw_hash(prefix[seq - 1])), seq.to_double(), "device.remove", form::Json::Obj([("id", lw_s(device))]))
   let admitted = lw_entry(keys.a1_sign, LW_WS, seq + 1, Some(lw_hash(removed)), (seq + 1).to_double(), "device", form::Json::Obj([
     ("id", lw_s(device)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Phone")),
-    ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+    ("sign_key", lw_s(t_key_id(keys.a2_sign))),
   ]))
   let removed_chain = prefix.copy()
   removed_chain.push(removed)
@@ -644,7 +644,7 @@ fn vk_split_brain(resumed : Bool) -> Unit {
   let ipad = lw_pub_hex(lw_seed(89))
   let added = lw_entry(keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 1.0, "device", form::Json::Obj([
     ("id", lw_s(ipad)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("iPad")),
-    ("sign_key", lw_s(ed25519_key_id(ipad_sign))),
+    ("sign_key", lw_s(t_key_id(ipad_sign))),
   ]))
   for core in [mac, phone] {
     match core.apply_lock_chain([root, added], lw_hash(root)) {

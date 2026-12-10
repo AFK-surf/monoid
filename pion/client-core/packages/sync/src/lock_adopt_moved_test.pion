@@ -43,11 +43,11 @@ fn am_fixture() -> AmFixture {
   let pseed = lw_seed(501)
   let pg = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])),
   ]))
   let root = lw_hash(pg)
   let phone = lw_entry(pseed, "person:u-alice", 1, Some(root), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(502)))), ("id", lw_s(am_phone())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("key", lw_s(t_key_id(lw_seed(502)))), ("id", lw_s(am_phone())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign))),
   ]))
   let open = mv_open_body()
   let we = lw_entry(pseed, "person:u-alice", 2, Some(lw_hash(phone)), 2.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, root, c))), ("h", lw_s(mv_body_hash(open)))]))
@@ -61,7 +61,7 @@ fn am_world(rt : effect::Runtime, name : String, fx : AmFixture, st : MvStation,
   let k = lw_keys()
   let core = mv_core(rt, match db { Some(d) => d; None => mv_db(rt, name) }, k, st, mv_st(), [fx.old])
   let h = PlHost::new(lw_seed(501))
-  h.id = Some(ed25519_key_id(lw_seed(501)))
+  h.id = Some(t_key_id(lw_seed(501)))
   core.set_personal_host(h.host())
   am_must(core.load_person_lock_json(lw_codec(fx.log), "u-alice"), "her own log pinned")
   let bh = mv_body_hash(fx.open)
@@ -189,7 +189,7 @@ test "adopt moved: the trusted device says the heads of the logs in force, and c
   match store::put_workspace_pref(db, LW_WS, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(fx.open)]))]))) { _ => () }
   let core = mv_core(rt, db, k, MvStation::new(rt), mv_st(), [])
   let h = PlHost::new(lw_seed(501))
-  h.id = Some(ed25519_key_id(lw_seed(501)))
+  h.id = Some(t_key_id(lw_seed(501)))
   core.set_personal_host(h.host())
   am_must(core.load_person_lock_json(lw_codec(fx.log), "u-alice"), "her own log pinned")
   match core.apply_lock_chain(fx.chain, lw_hash(fx.chain[0])) {
@@ -203,7 +203,7 @@ test "adopt moved: the trusted device says the heads of the logs in force, and c
   am_must(core.adopt_moved_mine(LW_WS, lw_pub_hex(k.a1_base), Some("u-bob")), "as the owner, for another")
   am_must(!core.adopt_moved_mine(LW_WS, am_phone(), Some("u-alice")), "never as another device's id")
   // (off her own lock: confirms nothing)
-  h.id = Some(ed25519_key_id(lw_seed(504)))
+  h.id = Some(t_key_id(lw_seed(504)))
   am_must(!core.adopt_moved_mine(LW_WS, lw_pub_hex(k.a1_base), Some("u-alice")), "off her lock: nothing")
 }
 

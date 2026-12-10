@@ -72,7 +72,7 @@ fn pt_cloud_keys(k : PtKeys) -> form::Json {
         ("kty", lw_s("OKP")),
         ("crv", lw_s("Ed25519")),
         ("kid", lw_s("k1")),
-        ("x", lw_s(base_codec::base64url_encode(mesh::ed25519_sign(k.cloud, Bytes::new(0)).0))),
+        ("x", lw_s(base_codec::base64url_encode(t_sign(k.cloud, Bytes::new(0)).0))),
       ]),
     ])),
   ])
@@ -87,7 +87,7 @@ fn pt_genesis(k : PtKeys, ws : String, extra_members : Array[(String, String, St
       ("sub", lw_s(sub)),
       ("kind", lw_s("app")),
       ("label", lw_s(label)),
-      ("sign_key", lw_s(ed25519_key_id(sign))),
+      ("sign_key", lw_s(t_key_id(sign))),
     ])
   }
   let members : Array[form::Json] = [
@@ -131,7 +131,7 @@ fn pt_jwt(seed : Bytes, ws : String, device : String, sub : String, email : Stri
     ("name", base_codec::json_str("Someone")),
     ("exp", base_codec::Json::Num(exp, exp.to_int64().to_string())),
   ])).to_bytes())
-  let (_, sig) = mesh::ed25519_sign(seed, (head + "." + body).to_bytes())
+  let (_, sig) = t_sign(seed, (head + "." + body).to_bytes())
   head + "." + body + "." + base_codec::base64url_encode(sig)
 }
 
@@ -243,13 +243,13 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
     }
   }
   let key = match sign {
-    Some(s) => Some(ed25519_key_id(s))
+    Some(s) => Some(t_key_id(s))
     None => None
   }
   let _ = core.set_device_identity(lw_pub_hex(base), key)
   match sign {
     Some(s) => core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-      let (_, sig) = mesh::ed25519_sign(s, b)
+      let (_, sig) = t_sign(s, b)
       Some(sig)
     }))
     None => ()
@@ -522,7 +522,7 @@ test "pair: the whole of it, lock.pair → lockPrompts' code → lock.pairCode �
   match pt_signed_in(w) {
     Some(d) => {
       pt_must(d.sub == "u-alice" && d.kind == "app", "alice's app")
-      pt_must(d.sign_key == Some(ed25519_key_id(w.k.n_sign)), "signing with the key it brought")
+      pt_must(d.sign_key == Some(t_key_id(w.k.n_sign)), "signing with the key it brought")
     }
     None => panic("the new device is not in the trusted device's chain")
   }
@@ -669,7 +669,7 @@ test "pair: a forged, expired, another workspace's or another device's credentia
     ])])),
     ("kind", base_codec::json_str("app")),
     ("label", base_codec::json_str("x")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(lw_seed(98)))),
+    ("sign_key", base_codec::json_str(t_key_id(lw_seed(98)))),
   ]))
   pt_settle(w.rt)
   pt_must(pt_any_sent(b, "not_here") && pt_pairing(w.trusted).length() == 0, "another device's credential: not_here")
@@ -737,7 +737,7 @@ test "pair: a member's device never approves another person's; nor an owner's a 
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(k.n_sign))),
   ]))
   pt_settle(rt)
   pt_must(pt_any_sent(b, "not_here") && pt_pairing(bob).length() == 0, "a member's device shows no code for another's")
@@ -891,15 +891,15 @@ test "pair_rules: the one judgement, each refusal" {
     Err(_) => panic("fold")
   }
   let me = lw_pub_hex(k.a1_base)
-  let key = ed25519_key_id(k.a1_sign)
+  let key = t_key_id(k.a1_sign)
   let n = lw_pub_hex(k.n_base)
-  let nk = Some(ed25519_key_id(k.n_sign))
+  let nk = Some(t_key_id(k.n_sign))
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-alice", "", "app", nk, 1.0) == Ok(false), "alice's own new device: in, no member made")
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-new", "", "app", nk, 1.0) == Ok(true), "a newcomer's first device by the owner: in, made a member")
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-bob", "", "app", nk, 1.0).is_err(), "bob has a device that signs: not the owner's to approve")
-  pt_must(pair_rules(st, me, ed25519_key_id(lw_seed(5)), "u-alice", n, "u-alice", "", "app", nk, 1.0).is_err(), "not the key the lock names for this device")
+  pt_must(pair_rules(st, me, t_key_id(lw_seed(5)), "u-alice", n, "u-alice", "", "app", nk, 1.0).is_err(), "not the key the lock names for this device")
   pt_must(pair_rules(st, me, key, "u-bob", n, "u-alice", "", "app", nk, 1.0).is_err(), "another account's device")
-  pt_must(pair_rules(st, me, key, "u-alice", lw_pub_hex(k.a2_base), "u-alice", "", "app", Some(ed25519_key_id(k.a2_sign)), 1.0).is_err(), "already in, signing with its key")
+  pt_must(pair_rules(st, me, key, "u-alice", lw_pub_hex(k.a2_base), "u-alice", "", "app", Some(t_key_id(k.a2_sign)), 1.0).is_err(), "already in, signing with its key")
   pt_must(pair_rules(st, me, key, "u-alice", lw_pub_hex(k.a2_base), "u-alice", "", "app", nk, 1.0) == Ok(false), "in, a new key: made one that signs")
   pt_must(pair_rules(st, me, key, "u-alice", lw_pub_hex(k.a2_base), "u-bob", "", "app", nk, 1.0).is_err(), "in as alice's: never made bob's")
   pt_must(pair_rules(st, me, key, "u-alice", n, "", "", "app", nk, 1.0).is_err(), "no person")
@@ -907,7 +907,7 @@ test "pair_rules: the one judgement, each refusal" {
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-new", "BOB@example.com ", "app", nk, 1.0).is_err(), "a newcomer under bob's email: never")
   pt_must(pair_rules(st, me, key, "u-alice", n, "u-new", "new@example.com", "app", nk, 1.0) == Ok(true), "a newcomer under an email of their own")
   let bob_dev = lw_pub_hex(k.b_base)
-  pt_must(pair_rules(st, bob_dev, ed25519_key_id(k.b_sign), "u-bob", n, "u-new", "", "app", nk, 1.0).is_err(), "a member makes nobody a member")
+  pt_must(pair_rules(st, bob_dev, t_key_id(k.b_sign), "u-bob", n, "u-new", "", "app", nk, 1.0).is_err(), "a member makes nobody a member")
 }
 
 test "pair_credential_of: only the cloud's EdDSA credential of this workspace and device, not run out" {
@@ -980,7 +980,7 @@ test "pair: a share that is no point ends it (bad_share); a confirmation with an
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(k.n_sign))),
   ])
   let (_, b, da, db) = pt_link(w.rt, 1)
   w.trusted.pair_serve(lw_pub_hex(k.n_base), db)
@@ -1038,7 +1038,7 @@ test "pair_credential_of: four parts, or a key of another kind, is no credential
   let good = pt_jwt(k.cloud, PT_WS, dev, "u-alice", "alice@example.com", 2000.0)
   pt_must(pair_credential_of(good + ".x", pt_cloud_keys(k), PT_WS, dev, 1000.0).is_none(), "a fourth part")
   pt_must(pair_credential_of(good + ".", pt_cloud_keys(k), PT_WS, dev, 1000.0).is_none(), "an empty fourth part")
-  let x = base_codec::base64url_encode(mesh::ed25519_sign(k.cloud, Bytes::new(0)).0)
+  let x = base_codec::base64url_encode(t_sign(k.cloud, Bytes::new(0)).0)
   let keyed = fn(kty : String, crv : String) -> form::Json {
     form::Json::Obj([("keys", form::Json::Arr([form::Json::Obj([("kty", lw_s(kty)), ("crv", lw_s(crv)), ("kid", lw_s("k1")), ("x", lw_s(x))])]))])
   }
@@ -1065,7 +1065,7 @@ test "pair: a try that comes as the code runs out is too late, even before the c
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, lw_pub_hex(k.n_base), "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(k.n_sign))),
+    ("sign_key", base_codec::json_str(t_key_id(k.n_sign))),
   ]))
   pt_must(pt_any_sent(b, "\"t\":\"code\""), "a code shown at once")
   w.rt.advance(PAIR_WAIT_MS)
@@ -1085,7 +1085,7 @@ test "pair: a member made as the lock stands at its turn: the signer made an adm
   let w = pt_world("pt-demoted", "u-dave", "dave@example.com", "owner", [g], k)
   // erin's device: put in by the genesis signer (alice) is not hers to sign with, so give her one of her own first
   let erin_dev = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 0.0, "device", form::Json::Obj([
-    ("id", lw_s(lw_pub_hex(e_base))), ("sub", lw_s("u-erin")), ("kind", lw_s("app")), ("label", lw_s("Erin Mac")), ("sign_key", lw_s(ed25519_key_id(e_sign))),
+    ("id", lw_s(lw_pub_hex(e_base))), ("sub", lw_s("u-erin")), ("kind", lw_s("app")), ("label", lw_s("Erin Mac")), ("sign_key", lw_s(t_key_id(e_sign))),
   ]))
   match w.trusted.apply_lock_chain([g, erin_dev], lw_hash(g)) {
     Ok(_) => ()
@@ -1141,7 +1141,7 @@ fn pt_hello(k : PtKeys, device : String, sign : Bytes) -> base_codec::Json {
       ("credential", base_codec::json_str(pt_jwt(k.cloud, PT_WS, device, "u-alice", "alice@example.com", 4000000000.0))),
     ])])),
     ("kind", base_codec::json_str("app")),
-    ("sign_key", base_codec::json_str(ed25519_key_id(sign))),
+    ("sign_key", base_codec::json_str(t_key_id(sign))),
   ])
 }
 
@@ -1208,9 +1208,9 @@ test "pair: lock.pair given up while its key is made is answered pair_ended, nev
   pt_call(w.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
   pt_settle(w.rt)
   pt_must(pt_ok(pt_answer(w.fresh, 2)), "cancel answered")
-  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(ed25519_key_id(k.n_sign)))
+  let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(t_key_id(k.n_sign)))
   let f = made[0]
-  f(Ok(ed25519_key_id(k.n_sign)))
+  f(Ok(t_key_id(k.n_sign)))
   pt_settle(w.rt)
   pt_must(pt_err(pt_answer(w.fresh, 1)) == "pair_ended", "lock.pair answered pair_ended")
   pt_must(w.dials.length() == 0, "nobody dialled")
@@ -1318,7 +1318,7 @@ test "pair: a try given up leaves the one begun after it following its lock" {
   // alice's new tablet put in the lock meanwhile: the second try dials it too
   let tab = lw_seed(131)
   let added = lw_entry(k.a1_sign, PT_WS, 1, Some(lw_hash(g)), 0.0, "device", form::Json::Obj([
-    ("id", lw_s(lw_pub_hex(tab))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")), ("sign_key", lw_s(ed25519_key_id(lw_seed(137)))),
+    ("id", lw_s(lw_pub_hex(tab))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")), ("sign_key", lw_s(t_key_id(lw_seed(137)))),
   ]))
   match w.fresh.apply_lock_chain([g, added], lw_hash(g)) {
     Ok(_) => ()
@@ -1343,7 +1343,7 @@ test "pair: an incoming hello keeps its stream while the trusted device reads it
       pt_call(w.fresh, 2, "lock.pairCancel", pt_ws_param(PT_WS))
       pt_settle(w.rt)
     }
-    let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+    let _ = w.trusted.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
     w.trusted.set_device_identity_loading(false)
     pt_settle(w.rt)
     if cancelled {

@@ -9,7 +9,7 @@ import "store"
 fn b6b1b2_device(id : String, who : String, label : String, kind : String = "app", signer : Option[Bytes] = None, endpoint : String = "") -> form::Json {
   let fields = [("id", lw_s(id)), ("sub", lw_s(who)), ("label", lw_s(label)), ("kind", lw_s(kind))]
   match signer {
-    Some(seed) => fields.push(("sign_key", lw_s(ed25519_key_id(seed))))
+    Some(seed) => fields.push(("sign_key", lw_s(t_key_id(seed))))
     None => ()
   }
   if endpoint.length() > 0 { fields.push(("endpoints", form::Json::Arr([lw_s(endpoint)]))) }
@@ -89,9 +89,9 @@ test "b6b1b2 lock-prompts: devices group by app with this device first and the m
     b6b1b2_device_contact("u-bob", endpoint, "", now - 40 * 3600),
   ]))])))
   let core = b6b1b2_read_core(rt, "b6b1b2-device-use", station)
-  let _ = core.set_device_identity(mine, Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(mine, Some(t_key_id(keys.a1_sign)))
   core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(keys.a1_sign, bytes)
+    let (_, sig) = t_sign(keys.a1_sign, bytes)
     Some(sig)
   }))
   b6b1b2_stream_hello(station.stream.streams[0], 1)
@@ -254,7 +254,7 @@ test "b6b1b2 R2: an empty station contact list is known and only the viewer's du
   let station = B6b1b2ReadStation::new(rd_chain_answer([root, approval, peer]))
   station.devices_reply = Some("{\"devices\":[]}")
   let core = b6b1b2_read_core(rt, "b6b1b2-r2-empty-seen", station)
-  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(ed25519_key_id(keys.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(keys.a1_base), Some(t_key_id(keys.a1_sign)))
   b6b1b2_stream_hello(station.stream.streams[0], 1)
   let _ = rt.run_ready()
   let _ = b6b1b2_view(core, 10, "lock")

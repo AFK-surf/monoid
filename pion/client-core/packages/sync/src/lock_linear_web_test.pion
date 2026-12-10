@@ -25,7 +25,7 @@ fn llw_log(more : Array[(String, form::Json)]) -> Array[form::Json] {
   let pseed = lw_seed(511)
   let pg = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])),
   ]))
   let out = [pg]
   for i in 0..<more.length() {
@@ -51,7 +51,7 @@ fn llw_world(name : String, log : Array[form::Json], bound : Bool, chain_web : O
         ("cloud_keys", form::Json::Obj([])),
         ("members", form::Json::Arr([form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))])])),
         ("devices", form::Json::Arr([
-          form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
+          form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))]),
           form::Json::Obj([("id", lw_s(id)), ("sub", lw_s("u-alice")), ("kind", lw_s("web")), ("label", lw_s("Old page")), ("exp", form::Json::Num(4102444800.0))]),
         ])),
         ("passkeys", form::Json::Arr([])),
@@ -68,7 +68,7 @@ fn llw_world(name : String, log : Array[form::Json], bound : Bool, chain_web : O
   let db = mv_db(rt, name)
   let core = mv_core(rt, db, k, MvStation::new(rt), mv_st(), chain)
   let h = PlHost::new(lw_seed(511))
-  h.id = Some(ed25519_key_id(lw_seed(511)))
+  h.id = Some(t_key_id(lw_seed(511)))
   core.set_personal_host(h.host())
   llw_must(core.load_person_lock_json(lw_codec(log), "u-alice"), "her own log pinned")
   let cloud = LwCloud::new(rt)

@@ -47,7 +47,7 @@ fn answer_timing_call(name : String, extra : String, station_mode : String, clou
   let personal = pl_genesis(personal_key, None)
   let core = if person {
     let host = PlHost::new(personal_key)
-    host.id = Some(ed25519_key_id(personal_key))
+    host.id = Some(t_key_id(personal_key))
     let core = pl_core(rt, "answer-person-" + station_mode, host, station, [], named_station=named)
     pl_pin(core, [personal])
     core

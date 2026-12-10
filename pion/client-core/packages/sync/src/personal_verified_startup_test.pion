@@ -12,7 +12,7 @@ test "personal startup: a verified lock and its kept grant reuse signature check
   let addr = ad_station()
   let first_rt = effect::Runtime::new()
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let first = pl_core(first_rt, "personal-verified-first", host, LwStation::new(first_rt), [])
   first.set_vault_verification(Some(kept), host_check)
   first.set_adb_host(grants.host())

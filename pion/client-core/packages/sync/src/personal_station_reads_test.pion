@@ -178,7 +178,7 @@ test "personal startup read: the saved key and records share one wait for both c
   let rt = effect::Runtime::new()
   let seed = lw_seed(203)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let core = pl_core(rt, "personal-startup-one-read-wait", host, LwStation::new(rt), [])
   let own = pl_genesis(seed, None)
   pl_pin(core, [own])

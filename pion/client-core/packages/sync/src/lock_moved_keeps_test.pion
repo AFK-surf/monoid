@@ -79,7 +79,7 @@ test "moved: a chain moving in a read is held with what its state is made of, re
     Ok(_) => ()
     Err(e) => panic("chain: " + e)
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   core_cell[0] = Some(core)
   mv_must(core.moved_held(LW_WS).is_none(), "the chain held before its move, not moved")
   let bh = mv_body_hash(fx.open)

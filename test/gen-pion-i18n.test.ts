@@ -93,11 +93,11 @@ test("the keys said are the literals under a part's name in production sources, 
     "pion/client-core/packages/views/src/view_test.pion": `test "t" { i18n::tr("zh", "core-views.offline") + "core-views.new_chat" }\n`,
   });
   const out = generateClientCore(root);
-  const keys = [...out.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]);
+  const keys = [...out.matchAll(/^ {2}m\.set\("([^"]+)", LangEntries/gm)].map((m) => m[1]);
   // (a station's notice code may be of any station key: `client/i18n/notice-code.ts`)
   assert.deepEqual(keys, ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.ok"]);
   assert.match(out, /pub let CATALOG_COUNT : Int = 4\n/);
-  assert.match(out, /"core-views.offline" => Some\(LangEntries::\{ zh: CatalogEntry::Plain\("\{name\} 离线"\), zh_tw: /);
+  assert.match(out, /m\.set\("core-views.offline", LangEntries::\{ zh: CatalogEntry::Plain\("\{name\} 离线"\), zh_tw: /);
   assert.match(out, /pub fn stillfail_product\(\) -> Product \{/);
 });
 
@@ -149,7 +149,7 @@ test("the client core says every station key, and the pills' words and classes o
   });
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.x": { external: "startReason", software: { runtime: "codex", preferRepair: true }, pill: "core-views.notice.pill" } }));
   const core = generateClientCore(root);
-  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some\(LangEntries/gm)].map((m) => m[1]);
+  const keys = [...core.matchAll(/^ {2}m\.set\("([^"]+)", LangEntries/gm)].map((m) => m[1]);
   assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.pill", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
   assert.match(
     core,
@@ -171,7 +171,7 @@ test("a station.refused.json key reaches the station catalog and the client core
   const station = run({ targets: ["station"], check: false, root });
   assert.deepEqual(station, []);
   assert.match(readFileSync(join(root, STATION_OUT), "utf8"), /"station\.refused\.thing" => Some/);
-  assert.match(generateClientCore(root), /"station\.refused\.thing" => Some\(LangEntries/);
+  assert.match(generateClientCore(root), /m\.set\("station\.refused\.thing", LangEntries/);
   // notice-codes.json is untouched, so what the notice classes say does not change
   const codes = (r: string) => {
     run({ targets: ["client-core"], check: false, root: r });

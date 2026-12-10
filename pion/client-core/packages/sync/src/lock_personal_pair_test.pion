@@ -22,7 +22,7 @@ fn pp_must(cond : Bool, msg : String) -> Unit {
 fn pp_genesis(pseed : Bytes, base : Bytes, sign : Bytes) -> form::Json {
   lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(sign)))])),
   ]))
 }
 
@@ -33,7 +33,7 @@ fn pp_world(name : String, chain : Array[form::Json], t_pseed : Bytes, n_pseed :
   let workspace_chain = if safe { [pt_genesis(k, PT_WS, [])] } else { [] }
   let w = pt_world(name, "u-alice", "alice@example.com", "owner", workspace_chain, k)
   let th = PlHost::new(t_pseed)
-  th.id = Some(ed25519_key_id(t_pseed))
+  th.id = Some(t_key_id(t_pseed))
   w.trusted.set_personal_host(th.host())
   let nh = PlHost::new(n_pseed)
   w.fresh.set_personal_host(nh.host())
@@ -307,7 +307,7 @@ test "personal pair: adb.personalJoin → the trusted device's code → adb.pers
   pp_must(w.dials.contains(lw_pub_hex(k.a1_base)), "the device on the lock dialled")
   let code = pt_code(w.trusted)
   let (n_end, t_end) = w.ends[0]
-  pp_must(pt_any_sent(n_end, "\"personal\":{\"subs\":[\"u-alice\"],\"key\":\"" + ed25519_key_id(np) + "\"}"), "the hello asks into her lock with its key")
+  pp_must(pt_any_sent(n_end, "\"personal\":{\"subs\":[\"u-alice\"],\"key\":\"" + t_key_id(np) + "\"}"), "the hello asks into her lock with its key")
   pp_must(pt_any_sent(t_end, "person:u-alice"), "the code shown for her own lock")
   pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
   pt_settle(w.rt)
@@ -373,11 +373,11 @@ test "personal pair: the stations alone naming whom it asks, the hello says noth
   pt_settle(w.rt)
   pp_must(begun.length() == 1 && begun[0].is_ok(), "begun")
   let (n_end, _) = w.ends[0]
-  pp_must(pt_any_sent(n_end, "\"later\":true") && !pt_any_sent(n_end, ed25519_key_id(np)), "the hello names nothing of it: " + n_end.sent.join(" | "))
+  pp_must(pt_any_sent(n_end, "\"later\":true") && !pt_any_sent(n_end, t_key_id(np)), "the hello names nothing of it: " + n_end.sent.join(" | "))
   let code = pt_code(w.trusted)
   pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
   pt_settle(w.rt)
-  pp_must(pt_any_sent(n_end, ed25519_key_id(np)), "its key said with the confirmation")
+  pp_must(pt_any_sent(n_end, t_key_id(np)), "its key said with the confirmation")
   w.t_cloud.reply(200, base_codec::json_obj([]))
   pt_settle(w.rt)
   // (the workspace whose lock it holds read again first)
@@ -394,7 +394,7 @@ test "personal pair: a lock brought is pinned only with this device's key on it,
   let tp = lw_seed(331)
   let np = lw_seed(332)
   let (w, _th, nh) = pp_world("pp-joined", [], tp, np)
-  nh.id = Some(ed25519_key_id(np))
+  nh.id = Some(t_key_id(np))
   w.fresh.personal_loaded_k(w.fresh.personal_fence(), fn() -> Unit { () })
   pt_settle(w.rt)
   let g = pp_genesis(tp, k.a1_base, k.a1_sign)
@@ -404,7 +404,7 @@ test "personal pair: a lock brought is pinned only with this device's key on it,
   pt_settle(w.rt)
   pp_must(out.length() == 1 && out[0].is_err() && w.fresh.person_lock_kept_entries().length() == 0, "not on it: not pinned")
   // (one naming it, `by` a device not on it: never pinned; by the one on it: pinned)
-  let add = lw_entry(tp, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(np))), ("id", lw_s(lw_pub_hex(k.n_base))), ("label", lw_s("New"))]))
+  let add = lw_entry(tp, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([("key", lw_s(t_key_id(np))), ("id", lw_s(lw_pub_hex(k.n_base))), ("label", lw_s("New"))]))
   w.fresh.personal_joined_k(w.fresh.personal_fence(), [g, add], Some([lw_pub_hex(k.b_base)]), fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
   pt_settle(w.rt)
   pp_must(out.length() == 2 && out[1].is_err() && w.fresh.person_lock_kept_entries().length() == 0, "by a device not on it: not pinned")
@@ -421,10 +421,10 @@ test "personal pair: adb.personalRemove of another device: the vaults read first
   let d = pr_device(tp, "u-alice", 1, lw_hash(g), other, 313)
   let (w, th, _nh) = pp_world("pp-remove", [g, d], tp, lw_seed(314))
   pp_must(w.trusted.personal_standing() == "member", "on her own lock")
-  pt_call(w.trusted, 1, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(other) + "\"}")
+  pt_call(w.trusted, 1, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + t_key_id(other) + "\"}")
   pt_settle(w.rt)
   pp_must(th.asked.length() == 1, "the person asked once: " + th.asked.length().to_string())
-  pp_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[0].3.contains("device.remove") && w.t_cloud.asked[0].3.contains(ed25519_key_id(other)), "committed to the cloud first")
+  pp_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[0].3.contains("device.remove") && w.t_cloud.asked[0].3.contains(t_key_id(other)), "committed to the cloud first")
   pp_must(w.trusted.person_lock_kept_entries().length() == 2, "pinned only after the cloud took it")
 }
 
@@ -659,7 +659,7 @@ test "review: superseded workspace signer must retire visible finding if persona
     pp_cloud_says(w, [])
     pp_must(pt_err(pt_answer(w.fresh, 2)) == "personal_elsewhere_changed", "superseding request rejected during refresh")
     if signer_made {
-      let id = ed25519_key_id(keys.n_sign)
+      let id = t_key_id(keys.n_sign)
       let _ = w.fresh.set_device_identity(base, Some(id))
       (made[0])(Ok(id))
     } else {

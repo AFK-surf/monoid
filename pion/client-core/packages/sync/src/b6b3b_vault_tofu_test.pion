@@ -60,7 +60,7 @@ test "vault B6b-3b: a first setup trusting another device waits for every person
 
 test "vault B6b-3b: canceling a personal restart preserves the accepted TOFU claim and its signing identity" {
   let ph = PlHost::new(lw_seed(852))
-  ph.id = Some(ed25519_key_id(ph.seed))
+  ph.id = Some(t_key_id(ph.seed))
   let (b, station, _, _) = tb2_accepted("b6b3b-restart-cancel", ph)
   let claim = tb_meta(ph)
   let sub = "u-alice"

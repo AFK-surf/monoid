@@ -98,7 +98,7 @@ test "b6b1b1 r4 P1-2: cold-start lock.pair captures upfront was_first before key
   let pk = pt_keys()
   let dev_base = lw_pub_hex(lw_seed(7201))
   let dev_sign = lw_seed(7202)
-  let sign_id = ed25519_key_id(dev_sign)
+  let sign_id = t_key_id(dev_sign)
   let approver_ord = lw_pub_hex(lw_seed(7203))
   let approver_first = lw_pub_hex(lw_seed(7204))
 
@@ -125,7 +125,7 @@ test "b6b1b1 r4 P1-2: cold-start lock.pair captures upfront was_first before key
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(approver_ord)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(pk.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(approver_ord)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(pk.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
@@ -139,10 +139,10 @@ test "b6b1b1 r4 P1-2: cold-start lock.pair captures upfront was_first before key
   let owner_pg = lw_entry(owner_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(owner_pseed))),
+      ("key", lw_s(t_key_id(owner_pseed))),
       ("id", lw_s(approver_first)),
       ("label", lw_s("Alice Phone")),
-      ("sign_key", lw_s(ed25519_key_id(pk.a1_sign))),
+      ("sign_key", lw_s(t_key_id(pk.a1_sign))),
     ])),
   ]))
   let g_w2 = lw_entry(pk.a1_sign, "w-first", 0, None, 100.0, "genesis", form::Json::Obj([
@@ -155,7 +155,7 @@ test "b6b1b1 r4 P1-2: cold-start lock.pair captures upfront was_first before key
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(approver_first)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(pk.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(approver_first)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(pk.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st2())), ("name", lw_s("B"))])])),
@@ -224,10 +224,10 @@ test "b6b1b1 r4 P1-3: cancelling lock.pair while personal_begin_quietly_k make_q
   let owner_pg = lw_entry(owner_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(owner_pseed))),
+      ("key", lw_s(t_key_id(owner_pseed))),
       ("id", lw_s(owner_dev)),
       ("label", lw_s("Alice Mac")),
-      ("sign_key", lw_s(ed25519_key_id(pk.a1_sign))),
+      ("sign_key", lw_s(t_key_id(pk.a1_sign))),
     ])),
   ]))
   let g_mv = lw_entry(pk.a1_sign, LW_WS, 0, None, 100.0, "genesis", form::Json::Obj([
@@ -240,7 +240,7 @@ test "b6b1b1 r4 P1-3: cancelling lock.pair while personal_begin_quietly_k make_q
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(owner_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(pk.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(owner_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(pk.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
@@ -255,7 +255,7 @@ test "b6b1b1 r4 P1-3: cancelling lock.pair while personal_begin_quietly_k make_q
   let _ = core.set_db_account_sub("u-bob")
   core.set_viewer("bob@example.com", sub="u-bob", role="member")
   core.membership.set_role(LW_WS, "member")
-  let _ = core.set_device_identity(bob_dev, Some(ed25519_key_id(bob_sign)))
+  let _ = core.set_device_identity(bob_dev, Some(t_key_id(bob_sign)))
   core.set_lock_signer(Some(b6b1_signer(bob_sign)))
   core.set_pair_random(pt_random(7306))
 
@@ -532,10 +532,10 @@ fn r5_moved_bob_world(tag : String) -> (effect::Runtime, ClientCore, PlHost, Str
   let owner_pg = lw_entry(owner_pseed, "person:u-alice", 0, None, 100.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
     ("device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(owner_pseed))),
+      ("key", lw_s(t_key_id(owner_pseed))),
       ("id", lw_s(owner_dev)),
       ("label", lw_s("Alice Mac")),
-      ("sign_key", lw_s(ed25519_key_id(pk.a1_sign))),
+      ("sign_key", lw_s(t_key_id(pk.a1_sign))),
     ])),
   ]))
   let g_mv = lw_entry(pk.a1_sign, LW_WS, 0, None, 100.0, "genesis", form::Json::Obj([
@@ -548,7 +548,7 @@ fn r5_moved_bob_world(tag : String) -> (effect::Runtime, ClientCore, PlHost, Str
       form::Json::Obj([("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")), ("role", lw_s("member"))]),
     ])),
     ("devices", form::Json::Arr([
-      form::Json::Obj([("id", lw_s(owner_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(pk.a1_sign)))]),
+      form::Json::Obj([("id", lw_s(owner_dev)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(pk.a1_sign)))]),
     ])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(mv_st())), ("name", lw_s("A"))])])),
@@ -563,7 +563,7 @@ fn r5_moved_bob_world(tag : String) -> (effect::Runtime, ClientCore, PlHost, Str
   let _ = core.set_db_account_sub("u-bob")
   core.set_viewer("bob@example.com", sub="u-bob", role="member")
   core.membership.set_role(LW_WS, "member")
-  let _ = core.set_device_identity(bob_dev, Some(ed25519_key_id(bob_sign)))
+  let _ = core.set_device_identity(bob_dev, Some(t_key_id(bob_sign)))
   core.set_lock_signer(Some(b6b1_signer(bob_sign)))
   core.set_pair_random(pt_random(7506))
 
@@ -760,7 +760,7 @@ test "b6b1b1 r5 P1-2: cancelling while reusing an existing unconfirmed cloud_gen
 test "b6b1b1 r5 P2-1: personal_begin_with_extra_k checks still() after personal_make_k before unseal (0 unseal prompts on cancel)" {
   let (rt, core, ph, _owner_dev) = r5_moved_bob_world("r5-p2-1-make-unseal-cancel")
   // Pre-populate `ph.id` so `make_quiet` returns `Ok((id, None))`, causing `pair_prepare_admission_k` to fall through to `personal_begin_with_k`!
-  let pre_id = ed25519_key_id(ph.seed)
+  let pre_id = t_key_id(ph.seed)
   ph.id = Some(pre_id)
   let base_ph = ph.host()
   let parked_make : Array[(Result[(String, Option[Int]), String]) -> Unit] = []

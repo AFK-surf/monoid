@@ -9,7 +9,7 @@ test "personal review: ADB refuses a grant after the station reports the device 
   let w = pr_world("personal-grant-revocation", seed, true)
   let g = pl_genesis(owner, None)
   let added = pr_device(owner, "u-alice", 1, lw_hash(g), seed, 863)
-  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(seed)))]))
+  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(seed)))]))
   pl_pin(w.core, [g, added])
   pr_must(w.core.personal_standing() == "member", "the pin initially trusts this device")
   let answer = pr_chains([[g, added, removed]])
@@ -32,18 +32,18 @@ test "personal review: a rig's late same-root removal replaces the prior fork an
   let seed = lw_seed(864)
   let owner = lw_seed(865)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   let core = pl_core(rt, "personal-late-removal-fork", host, station, [])
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
   let g = pp_genesis(owner, lw_seed(866), lw_seed(870))
   let added = lw_entry(owner, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(seed))),
+    ("key", lw_s(t_key_id(seed))),
     ("id", lw_s(lw_pub_hex(lw_keys().a1_base))),
-    ("sign_key", lw_s(ed25519_key_id(lw_keys().a1_sign))),
+    ("sign_key", lw_s(t_key_id(lw_keys().a1_sign))),
     ("label", lw_s("Trusted Laptop")),
   ]))
   let rival = pr_device(owner, "u-alice", 2, lw_hash(added), lw_seed(867), 868)
-  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(seed)))]))
+  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(seed)))]))
   pl_pin(core, [g, added, rival])
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
@@ -84,7 +84,7 @@ test "personal review: joining reports a failed pin during WAL recovery" {
 test "personal review: a pinned ADB grant waits one read budget when its station is silent" {
   let seed = lw_seed(871)
   let w = pr_world("personal-grant-silent-station", seed, true)
-  pl_pin(w.core, [pl_genesis(seed, Some(ed25519_key_id(lw_keys().a1_sign)))])
+  pl_pin(w.core, [pl_genesis(seed, Some(t_key_id(lw_keys().a1_sign)))])
   let addr = LW_WS + "/" + LW_ST
   w.core.station_memory_told(addr, "adb-grant", ad_grant("offline", addr + "/session/chat", "pending", 1, []))
   let _ = lw_call(w.core, 871, "adb.decide", "{\"station\":\"" + addr + "\",\"request\":\"offline\",\"scope\":\"hour\"}")

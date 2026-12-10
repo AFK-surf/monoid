@@ -153,7 +153,7 @@ test "moved r2: a state made for a look holds nothing; one held stands for the c
     }
     x => x
   }
-  let g2 = match sign_lock_entry(k.a1_sign, web_g) {
+  let g2 = match t_sign_lock_entry(k.a1_sign, web_g) {
     Ok(e) => e
     Err(e) => panic("sign: " + e)
   }

@@ -123,7 +123,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
             Some(r) => self.asked.push(r)
             None => ()
           }
-          let id = ed25519_key_id(self.seed)
+          let id = t_key_id(self.seed)
           self.id = Some(id)
           self.next += 1
           self.seeds.set(self.next, self.seed)
@@ -186,7 +186,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       match self.seeds.get(h) {
         Some(s) => {
           self.signs += 1
-          let (_, sig) = mesh::ed25519_sign(s, b)
+          let (_, sig) = t_sign(s, b)
           Some(sig)
         }
         None => None
@@ -197,7 +197,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       match self.id {
         Some(id) => k(Ok((id, None)))
         None => {
-          let id = ed25519_key_id(self.seed)
+          let id = t_key_id(self.seed)
           self.id = Some(id)
           self.fresh = Some(id)
           self.kept_seed = true
@@ -240,7 +240,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
       } else {
         match self.base_seed {
           Some(seed) => {
-            let (_, sig) = mesh::ed25519_sign(seed, b)
+            let (_, sig) = t_sign(seed, b)
             k(Some(sig))
           }
           None => k(None)
@@ -249,8 +249,8 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
     },
     prereg_make: fn(sub : String, pop_of : (String) -> Bytes, k : (Result[(String, String), String]) -> Unit) -> Unit {
       let seed = self.pre_seed
-      let key = ed25519_key_id(seed)
-      let (_, sig) = mesh::ed25519_sign(seed, pop_of(key))
+      let key = t_key_id(seed)
+      let (_, sig) = t_sign(seed, pop_of(key))
       self.sealed.set("personal-prereg-" + base_codec::hex_encode(sub.to_bytes()), seed)
       self.writes.push("prereg " + sub)
       k(Ok((key, base_codec::hex_encode(sig))))
@@ -373,7 +373,7 @@ fn pl_core(rt : effect::Runtime, name : String, h : PlHost, st : LwStation, kept
 
 /// A person genesis of alice's naming `device_seed`'s key (no signer said), signed by it.
 fn pl_genesis(device_seed : Bytes, sign_key : Option[String]) -> form::Json {
-  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(device_seed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac"))]
+  let dev : Array[(String, form::Json)] = [("key", lw_s(t_key_id(device_seed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac"))]
   match sign_key {
     Some(s) => dev.push(("sign_key", lw_s(s)))
     None => ()
@@ -393,7 +393,7 @@ test "personal lock: confirmSigner unseals once, commits to the cloud first, pin
   let rt = effect::Runtime::new()
   let pseed = lw_seed(201)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let st = LwStation::new(rt)
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-confirm", h, st, kept)
@@ -415,8 +415,8 @@ test "personal lock: confirmSigner unseals once, commits to the cloud first, pin
   lw_must(core.person_lock_kept_entries().length() == 1 && kept.length() == 0, "nothing pinned before the cloud took it")
   lw_must(st.seen.length() == 0, "no station before the cloud took it")
   match lock::fold_person([g, posted[0]], "u-alice", native_lock_crypto()) {
-    Ok(pp) => match pp.devices.get(ed25519_key_id(pseed)) {
-      Some(d) => lw_must(d.sign_key == Some(ed25519_key_id(lw_keys().a1_sign)), "its signer said")
+    Ok(pp) => match pp.devices.get(t_key_id(pseed)) {
+      Some(d) => lw_must(d.sign_key == Some(t_key_id(lw_keys().a1_sign)), "its signer said")
       None => panic("this device gone")
     }
     Err(e) => panic("the signed entry does not hold: " + lock::error_msg(e))
@@ -440,7 +440,7 @@ test "personal lock: off the lock, the person cancelling, or no cloud answer sig
   let rt = effect::Runtime::new()
   let pseed = lw_seed(202)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-refused", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -475,7 +475,7 @@ test "personal lock: a lost answer read back is committed only where the cloud's
   let rt = effect::Runtime::new()
   let pseed = lw_seed(204)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-lost", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -495,7 +495,7 @@ test "personal lock: a conflict moves the pin on and signs again after it; a for
   let rt = effect::Runtime::new()
   let pseed = lw_seed(205)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-conflict", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -517,7 +517,7 @@ test "personal lock: a conflict moves the pin on and signs again after it; a for
 
   // a chain of another root the cloud keeps now: never taken, the write refused
   let h2 = PlHost::new(pseed)
-  h2.id = Some(ed25519_key_id(pseed))
+  h2.id = Some(t_key_id(pseed))
   let core2 = pl_core(rt, "pl-foreign", h2, LwStation::new(rt), kept)
   let cloud2 = LwCloud::new(rt)
   cloud2.wire(core2)
@@ -530,7 +530,7 @@ test "personal lock: a conflict moves the pin on and signs again after it; a for
 
   // a forged entry in the conflict's chain: nothing pinned, the refusal as it was
   let h3 = PlHost::new(pseed)
-  h3.id = Some(ed25519_key_id(pseed))
+  h3.id = Some(t_key_id(pseed))
   let core3 = pl_core(rt, "pl-forged", h3, LwStation::new(rt), kept)
   let cloud3 = LwCloud::new(rt)
   cloud3.wire(core3)
@@ -546,7 +546,7 @@ test "personal lock: a cloud behind on this very chain is caught up, the entry w
   let rt = effect::Runtime::new()
   let pseed = lw_seed(210)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-behind", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -664,7 +664,7 @@ test "personal lock: forgetOwn asks the person, then lets go of the lock pinned,
   let rt = effect::Runtime::new()
   let pseed = lw_seed(219)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-forget", h, LwStation::new(rt), kept)
   let asked : Array[String] = []
@@ -692,7 +692,7 @@ test "personal lock: an answer after the account was let go of pins nothing and 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(221)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-fence", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -718,7 +718,7 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   let rt = effect::Runtime::new()
   let pseed = lw_seed(241)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let st = LwStation::new(rt)
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pl-retire", h, st, kept)
@@ -741,7 +741,7 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   lw_must(best_rf.length() == 0, "retired-first mixed with stale must not select stale prefix")
   // Astra R2 P1-5: losing device-signed retire fork beside winning [g, add_d2] must NOT mark root retired!
   let d2_seed = lw_seed(242)
-  let d2_key = ed25519_key_id(d2_seed)
+  let d2_key = t_key_id(d2_seed)
   let add_d2 = lw_entry(pseed, "person:u-alice", 1, Some(gh), 101.0, "device", form::Json::Obj([
     ("key", lw_s(d2_key)),
     ("id", lw_s("2222222222222222222222222222222222222222222222222222222222222222")),
@@ -758,13 +758,13 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   lw_must(best_w2.length() == 2, "add-first beside losing device retire selects winning branch")
   // Opus R3 P1: genesis recovery retire at depth 3 globally beats higher-level stolen removal at depth 2 in BOTH orders!
   let rec_seed = lw_seed(243)
-  let rec_key = ed25519_key_id(rec_seed)
-  let p_key = ed25519_key_id(pseed)
+  let rec_key = t_key_id(rec_seed)
+  let p_key = t_key_id(pseed)
   let gen_rec_text = match form::canonical(form::Json::Obj([
     ("device", lw_s(p_key)), ("pub", lw_s(rec_key)), ("sub", lw_s("u-alice")), ("v", form::Json::Num(1.0)),
   ])) { Ok(s) => s; Err(_) => panic("canon") }
   let gen_rec_digest = (native_lock_crypto().sha256_hex)(gen_rec_text)
-  let (_, gen_rec_sig_bytes) = mesh::ed25519_sign(
+  let (_, gen_rec_sig_bytes) = t_sign(
     rec_seed,
     tagged_bytes("stillfail-person-recovery-genesis/1", base_codec::hex_decode(gen_rec_digest).unwrap_or(Bytes::new(0))),
   )
@@ -777,7 +777,7 @@ test "chain.retire Phase 1 client reader (Refs #11352): standing outside, approv
   let grh = match lock::entry_hash(g_rec, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("grh") }
   let a2 = lw_entry(pseed, "person:u-alice", 1, Some(grh), 101.0, "device", form::Json::Obj([("key", lw_s(d2_key)), ("id", lw_s("2222222222222222222222222222222222222222222222222222222222222222")), ("label", lw_s("d2"))]))
   let a2h = match lock::entry_hash(a2, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("a2h") }
-  let d3_key = ed25519_key_id(lw_seed(244))
+  let d3_key = t_key_id(lw_seed(244))
   let a3 = lw_entry(pseed, "person:u-alice", 2, Some(a2h), 102.0, "device", form::Json::Obj([("key", lw_s(d3_key)), ("id", lw_s("3333333333333333333333333333333333333333333333333333333333333333")), ("label", lw_s("d3"))]))
   let a3h = match lock::entry_hash(a3, native_lock_crypto()) { Ok(x) => x; Err(_) => panic("a3h") }
   let stolen_rm1 = lw_entry(d2_seed, "person:u-alice", 2, Some(a2h), 103.0, "device.remove", form::Json::Obj([("key", lw_s(p_key))]))
@@ -846,7 +846,7 @@ fn lw_copy(b : Bytes) -> Bytes {
 
 fn PlHost::prereg_open(self : PlHost, sub : String, key : String, extra : Array[String], k : (Result[(Int, Array[Option[Bytes]]), String]) -> Unit) -> Unit {
   match self.sealed.get("personal-prereg-" + base_codec::hex_encode(sub.to_bytes())) {
-    Some(seed) => if ed25519_key_id(seed) == key {
+    Some(seed) => if t_key_id(seed) == key {
       self.next += 1
       self.seeds.set(self.next, seed)
       let out : Array[Option[Bytes]] = []

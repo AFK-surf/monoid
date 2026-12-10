@@ -16,7 +16,7 @@ fn b6b1b2_personal_cloud_push(w : B6b1b2CloudWorld, chain : Array[form::Json]) -
 
 fn b6b1b2_personal_cloud_remove(w : B6b1b2CloudWorld, id : Int, key : Bytes) -> form::Json {
   let _ = b6b1b2_cloud_call(w, id, "adb.personalRemove", params=[
-    ("sub", base_codec::json_str("u-alice")), ("key", base_codec::json_str(ed25519_key_id(key))),
+    ("sub", base_codec::json_str("u-alice")), ("key", base_codec::json_str(t_key_id(key))),
   ])
   let req = w.cloud.asked[w.cloud.asked.length() - 1]
   b6b1b2_cloud_must(req.1 == "POST" && req.2 == PERSONAL_LOCK_PATH, "expected one personal CAS")
@@ -29,9 +29,9 @@ test "b6b1b2 cloud-lock-coordination: a lost write's readback confirms the remov
   let w = b6b1b2_cloud_world("b6b1b2-personal-readback", 0)
   let signer = lw_seed(101)
   let host = PlHost::new(signer)
-  host.id = Some(ed25519_key_id(signer))
+  host.id = Some(t_key_id(signer))
   w.core.set_personal_host(host.host())
-  let root = pl_genesis(signer, Some(ed25519_key_id(w.keys.a1_sign)))
+  let root = pl_genesis(signer, Some(t_key_id(w.keys.a1_sign)))
   let phone_key = lw_seed(102)
   let tablet_key = lw_seed(103)
   let phone = pr_device(signer, "u-alice", 1, lw_hash(root), phone_key, 61)
@@ -48,7 +48,7 @@ test "b6b1b2 cloud-lock-coordination: a lost write's readback confirms the remov
   w.cloud.fail("network")
   b6b1b2_cloud_must(w.cloud.asked.length() == 2 && w.cloud.asked[1].1 == "GET", "the lost response did not trigger one readback")
   let later = lw_entry(signer, "person:u-alice", 4, Some(lw_hash(removed)), 1.0, "device.remove",
-    form::Json::Obj([("key", lw_s(ed25519_key_id(tablet_key)))]))
+    form::Json::Obj([("key", lw_s(t_key_id(tablet_key)))]))
   let latest = [root, phone, tablet, removed, later]
   b6b1b2_personal_cloud_push(w, latest)
   let saved = base_codec::json_stringify(lw_codec(latest))
@@ -65,9 +65,9 @@ test "b6b1b2 cloud-lock-coordination: a push settling the same removal before it
   let w = b6b1b2_cloud_world("b6b1b2-personal-push-conflict", 0)
   let signer = lw_seed(111)
   let host = PlHost::new(signer)
-  host.id = Some(ed25519_key_id(signer))
+  host.id = Some(t_key_id(signer))
   w.core.set_personal_host(host.host())
-  let root = pl_genesis(signer, Some(ed25519_key_id(w.keys.a1_sign)))
+  let root = pl_genesis(signer, Some(t_key_id(w.keys.a1_sign)))
   let peer_seed = lw_seed(112)
   let tablet_key = lw_seed(113)
   let peer = pr_device(signer, "u-alice", 1, lw_hash(root), peer_seed, 61)
@@ -75,7 +75,7 @@ test "b6b1b2 cloud-lock-coordination: a push settling the same removal before it
   b6b1b2_cloud_must(w.core.load_person_lock_json(lw_codec([root, peer, tablet]), "u-alice"), "pin fixture history")
   let removed = b6b1b2_personal_cloud_remove(w, 1, tablet_key)
   let won = lw_entry(peer_seed, "person:u-alice", 3, Some(lw_hash(tablet)), 1.0, "device.remove",
-    form::Json::Obj([("key", lw_s(ed25519_key_id(tablet_key)))]))
+    form::Json::Obj([("key", lw_s(t_key_id(tablet_key)))]))
   let latest = [root, peer, tablet, won]
   b6b1b2_personal_cloud_push(w, latest)
   b6b1b2_cloud_must(lw_hash(removed) != lw_hash(won) && w.core.person_lock_kept_entries().length() == 4,
@@ -94,12 +94,12 @@ test "b6b1b2 cloud-lock-coordination: two devices still pinned to a retired root
   let mobile = lw_seed(122)
   let left = lw_seed(123)
   let right = lw_seed(124)
-  let root = pl_genesis(laptop, Some(ed25519_key_id(a.keys.a1_sign)))
+  let root = pl_genesis(laptop, Some(t_key_id(a.keys.a1_sign)))
   let phone = lw_pub_hex(lw_seed(29))
-  let phone_signer = ed25519_key_id(b.keys.a2_sign)
+  let phone_signer = t_key_id(b.keys.a2_sign)
   let _ = b.core.set_device_identity(phone, Some(phone_signer))
   let joined = lw_entry(laptop, "person:u-alice", 1, Some(lw_hash(root)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(mobile))), ("id", lw_s(phone)), ("label", lw_s("Fixture phone")),
+    ("key", lw_s(t_key_id(mobile))), ("id", lw_s(phone)), ("label", lw_s("Fixture phone")),
     ("sign_key", lw_s(phone_signer)),
   ]))
   let old_phone = pr_device(laptop, "u-alice", 2, lw_hash(joined), left, 61)
@@ -107,7 +107,7 @@ test "b6b1b2 cloud-lock-coordination: two devices still pinned to a retired root
   let prefix = [root, joined, old_phone, old_tablet]
   for device in [(a, laptop), (b, mobile)] {
     let host = PlHost::new(device.1)
-    host.id = Some(ed25519_key_id(device.1))
+    host.id = Some(t_key_id(device.1))
     device.0.core.set_personal_host(host.host())
     device.0.core.set_on_person_lock_pinned(fn(sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
       host.kv.set(person_lock_storage_key(sub), base_codec::json_stringify(base_codec::json_arr(entries)))
@@ -174,7 +174,7 @@ test "b6b1b2 cloud-lock-coordination: concurrent first personal locks elect one 
       station.routes.set("POST /lock/person", (200, "{}"))
     }
   }
-  let _ = right.core.set_device_identity(lw_pub_hex(lw_seed(192)), Some(ed25519_key_id(lw_seed(193))))
+  let _ = right.core.set_device_identity(lw_pub_hex(lw_seed(192)), Some(t_key_id(lw_seed(193))))
   for w in both {
     pt_call(w.core, 1, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
     let _ = w.rt.run_ready()

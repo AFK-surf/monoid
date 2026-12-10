@@ -35,9 +35,9 @@ fn pr_chain(pseed : Bytes) -> PrChain {
 
 fn pr_device_entry(seed : Bytes, seq : Int, prev : String, kind : String, key_of : Bytes) -> form::Json {
   let body = if kind == "device.remove" {
-    form::Json::Obj([("key", lw_s(ed25519_key_id(key_of)))])
+    form::Json::Obj([("key", lw_s(t_key_id(key_of)))])
   } else {
-    form::Json::Obj([("key", lw_s(ed25519_key_id(key_of))), ("id", lw_s(lw_pub_hex(lw_seed(250 + seq)))), ("label", lw_s("Alice Tablet"))])
+    form::Json::Obj([("key", lw_s(t_key_id(key_of))), ("id", lw_s(lw_pub_hex(lw_seed(250 + seq)))), ("label", lw_s("Alice Tablet"))])
   }
   lw_entry(seed, "person:u-alice", seq, Some(prev), 2.0, kind, body)
 }
@@ -66,7 +66,7 @@ test "personal lock R2: a pin's aside write answering after a switch is told as 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(232)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-fence-aside", h, LwStation::new(rt), kept)
   let c = pr_chain(pseed)
@@ -83,7 +83,7 @@ test "personal lock R2: a pin's aside write answering after a switch is told as 
   core.clear_account_scoped_runtime_state()
   let bob = lw_entry(lw_seed(233), "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(233)))), ("id", lw_s(lw_pub_hex(lw_seed(234)))), ("label", lw_s("B"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(233)))), ("id", lw_s(lw_pub_hex(lw_seed(234)))), ("label", lw_s("B"))])),
   ]))
   pl_pin(core, [bob])
   h.release()
@@ -98,7 +98,7 @@ test "personal lock R2: a pin's aside write failing after a switch is told as si
   let rt = effect::Runtime::new()
   let pseed = lw_seed(302)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-fence-aside-fail", h, LwStation::new(rt), kept)
   let c = pr_chain(pseed)
@@ -114,7 +114,7 @@ test "personal lock R2: a pin's aside write failing after a switch is told as si
   core.clear_account_scoped_runtime_state()
   let bob = lw_entry(lw_seed(304), "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(304)))), ("id", lw_s(lw_pub_hex(lw_seed(305)))), ("label", lw_s("B"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(304)))), ("id", lw_s(lw_pub_hex(lw_seed(305)))), ("label", lw_s("B"))])),
   ]))
   pl_pin(core, [bob])
   h.release()
@@ -147,7 +147,7 @@ test "personal lock R2: a key not read yet stands nowhere; read, a device on its
   let rt = effect::Runtime::new()
   let pseed = lw_seed(237)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   h.id_held = true
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-id-late", h, LwStation::new(rt), kept)
@@ -166,7 +166,7 @@ test "personal lock R2: an act waiting for the key is told as its account is let
   let rt = effect::Runtime::new()
   let pseed = lw_seed(238)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   h.id_held = true
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-waiters", h, LwStation::new(rt), kept)
@@ -206,7 +206,7 @@ test "personal lock R2: what is kept aside is taken only where it holds; a state
   let rt = effect::Runtime::new()
   let pseed = lw_seed(280)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-aside", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -220,7 +220,7 @@ test "personal lock R2: what is kept aside is taken only where it holds; a state
       let out : Array[(String, form::Json)] = []
       for i in 0..<fs.length() {
         if fs[i].0 == "body" {
-          out.push(("body", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(282)))), ("id", lw_s(lw_pub_hex(lw_seed(283)))), ("label", lw_s("F"))])))
+          out.push(("body", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(282)))), ("id", lw_s(lw_pub_hex(lw_seed(283)))), ("label", lw_s("F"))])))
         } else {
           out.push(fs[i])
         }
@@ -229,7 +229,7 @@ test "personal lock R2: what is kept aside is taken only where it holds; a state
     }
     _ => panic("entry")
   }
-  let other_lock = lw_entry(pseed, "person:u-bob", 2, Some(lw_hash(c.dz)), 2.0, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(284)))), ("id", lw_s(lw_pub_hex(lw_seed(285)))), ("label", lw_s("O"))]))
+  let other_lock = lw_entry(pseed, "person:u-bob", 2, Some(lw_hash(c.dz)), 2.0, "device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(284)))), ("id", lw_s(lw_pub_hex(lw_seed(285)))), ("label", lw_s("O"))]))
   h.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([add_x, stmt, forged, other_lock])))
   pl_pin(core, [c.g, c.dz, c.oth])
   let _ = lw_call(core, 40, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
@@ -257,7 +257,7 @@ test "personal lock R2: an entry and the one after it that lost their place are 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(286)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-before", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -275,7 +275,7 @@ test "personal lock R2: an entry and the one after it that lost their place are 
   cloud.reply(200, base_codec::json_obj([]))
   rt.advance(LOCK_ASKED_MS)
   match lock::fold_person(core.personal_pinned(), "u-alice", native_lock_crypto()) {
-    Ok(p) => lw_must(!p.devices.contains(ed25519_key_id(lw_seed(287))), "X off, as it was meant")
+    Ok(p) => lw_must(!p.devices.contains(t_key_id(lw_seed(287))), "X off, as it was meant")
     Err(e) => panic(lock::error_msg(e))
   }
 }
@@ -284,7 +284,7 @@ test "personal lock R2: a commit read back or held of a 409 whose pin the disk r
   let rt = effect::Runtime::new()
   let pseed = lw_seed(290)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-storage", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -331,7 +331,7 @@ test "personal lock R2: a station full of a genesis refuses the restart; a full 
   // two stations: one full, one refusing the entry
   let pseed = lw_seed(293)
   let h2 = PlHost::new(pseed)
-  h2.id = Some(ed25519_key_id(pseed))
+  h2.id = Some(t_key_id(pseed))
   let st1 = LwStation::new(rt)
   let core2 = pl_core(rt, "pr-full-409", h2, st1, kept)
   let st2 = LwStation::new(rt)
@@ -353,7 +353,7 @@ test "personal lock R2: the first station taking it answers at once; one refusin
   let rt = effect::Runtime::new()
   let pseed = lw_seed(294)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let st1 = LwStation::new(rt)
   let core = pl_core(rt, "pr-fast-slow", h, st1, kept)
@@ -395,7 +395,7 @@ test "personal lock R2: a workspace this device does not follow is not asked" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(295)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let st = LwStation::new(rt)
   let core = pl_core(rt, "pr-unlinked", h, st, kept)
@@ -416,7 +416,7 @@ test "personal lock R2: a lock let go of whose deletion did not go through is no
   let rt = effect::Runtime::new()
   let pseed = lw_seed(296)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-forget-retry", h, LwStation::new(rt), kept)
   core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
@@ -439,7 +439,7 @@ test "personal lock R2: the cloud's word of the person's lock writes again a del
   let rt = effect::Runtime::new()
   let pseed = lw_seed(306)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-forget-notified", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -461,7 +461,7 @@ test "personal lock R2: a failed row shows on the page and goes as it is read; o
   let rt = effect::Runtime::new()
   let pseed = lw_seed(298)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-rows", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -498,7 +498,7 @@ test "personal lock R2: an unmoved workspace's own lock signs whatever the perso
   let rt = effect::Runtime::new()
   let pseed = lw_seed(300)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr-signs", h, LwStation::new(rt), kept)
   pl_pin(core, [pl_genesis(pseed, None)])

@@ -11,7 +11,7 @@ import "protocol"
 import "sql"
 
 fn base_id_of(seed : Bytes) -> String {
-  let (pk, _) = mesh::ed25519_sign(seed, Bytes::new(0))
+  let (pk, _) = t_sign(seed, Bytes::new(0))
   base_codec::hex_encode(pk)
 }
 
@@ -24,7 +24,7 @@ fn lock_topic_text(core : ClientCore, id : Int64) -> String {
 
 /// A workspace lock begun by `dev_id`'s person, listing it with its signing key `sign_key`.
 fn first_bind_genesis(dev_id : String, sign_seed : Bytes, sign_key : String) -> form::Json {
-  match sign_lock_entry(
+  match t_sign_lock_entry(
     sign_seed,
     form::Json::Obj([
       ("v", form::Json::Num(1.0)),
@@ -78,7 +78,7 @@ test "device identity: the lock topic trusts this device only by its base key's 
   let sign_seed = make_seed(90)
   let other_sign_seed = make_seed(110)
   let dev_id = base_id_of(base_seed)
-  let sign_key = ed25519_key_id(sign_seed)
+  let sign_key = t_key_id(sign_seed)
   let genesis = first_bind_genesis(dev_id, sign_seed, sign_key)
   let root = match lock::entry_hash(genesis, native_lock_crypto()) {
     Ok(h) => h
@@ -130,7 +130,7 @@ test "device identity: the lock topic trusts this device only by its base key's 
   device_identity_lock_must(sm2.me.confirmed && !sm2.signs, "no key in hand: trusted, not signing")
 
   // another signing key than the lock lists: not signing
-  let _ = core.set_device_identity(dev_id, Some(ed25519_key_id(other_sign_seed)))
+  let _ = core.set_device_identity(dev_id, Some(t_key_id(other_sign_seed)))
   let sm3 = core.current_safe_mode_view()
   device_identity_lock_must(sm3.me.confirmed && !sm3.signs, "another key: not signing")
 
@@ -162,7 +162,7 @@ test "set_device_identity: a first start's device, unknown until the mesh binds,
   }
   let dev_id = base_id_of(make_seed(131))
   let sign_seed = make_seed(132)
-  let sign_key = ed25519_key_id(sign_seed)
+  let sign_key = t_key_id(sign_seed)
   let genesis = first_bind_genesis(dev_id, sign_seed, sign_key)
   let root = match lock::entry_hash(genesis, native_lock_crypto()) {
     Ok(h) => h

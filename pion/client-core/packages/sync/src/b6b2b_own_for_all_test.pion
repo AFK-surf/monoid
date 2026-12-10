@@ -20,23 +20,23 @@ fn b6b2b_own_waiting_seen(publishes : Bool) -> Unit {
   let b = lw_pub_hex(lw_seed(29))
   let c = lw_pub_hex(lw_seed(902))
   let (first, missing, sign) = if a < b { (a, b, keys.a1_sign) } else { (b, a, keys.a2_sign) }
-  let _ = w.core.set_device_identity(first, Some(ed25519_key_id(sign)))
+  let _ = w.core.set_device_identity(first, Some(t_key_id(sign)))
   w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(sign, words)
+    let (_, sig) = t_sign(sign, words)
     Some(sig)
   }))
   let genesis = lw_genesis(keys, LW_WS)
   let tablet = [
     ("id", lw_s(c)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Tablet")),
-    ("sign_key", lw_s(ed25519_key_id(lw_seed(904)))),
+    ("sign_key", lw_s(t_key_id(lw_seed(904)))),
   ]
   let missing_signer = if missing == a { keys.a1_sign } else { keys.a2_sign }
   let phone = [("id", lw_s(missing)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Other app")),
-    ("sign_key", lw_s(ed25519_key_id(missing_signer)))]
+    ("sign_key", lw_s(t_key_id(missing_signer)))]
   let removed = lw_entry(sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(missing))]))
   let vouched = lw_entry(sign, LW_WS, 2, Some(lw_hash(removed)), 1.0, "device", form::Json::Obj(phone.copy()))
   let added = lw_entry(sign, LW_WS, 3, Some(lw_hash(vouched)), 1.0, "device", form::Json::Obj(tablet.copy()))
-  tablet.push(("person_key", lw_s(ed25519_key_id(lw_seed(903)))))
+  tablet.push(("person_key", lw_s(t_key_id(lw_seed(903)))))
   let said = lw_entry(lw_seed(904), LW_WS, 4, Some(lw_hash(added)), 1.0, "device", form::Json::Obj(tablet))
   let chain = [genesis, removed, vouched, added, said]
   let seen = fn(id : String) -> base_codec::Json {
@@ -61,7 +61,7 @@ fn b6b2b_own_waiting_seen(publishes : Bool) -> Unit {
   pt_settle(w.rt)
   lw_must(w.cloud.asked.length() == 0, "a repeated read while it still comes does not create a lock")
   let latest = if publishes {
-    phone.push(("person_key", lw_s(ed25519_key_id(lw_seed(905)))))
+    phone.push(("person_key", lw_s(t_key_id(lw_seed(905)))))
     let announced = lw_entry(missing_signer, LW_WS, 5, Some(lw_hash(said)), 2.0, "device", form::Json::Obj(phone))
     chain.push(announced)
     announced
@@ -108,9 +108,9 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
   let c_sign = lw_seed(904)
   let gen = lw_genesis(keys, LW_WS)
   let body = fn(id : String, sign : Bytes, personal : Option[Bytes]) -> form::Json {
-    let fields = [("id", lw_s(id)), ("sub", lw_s("u-alice")), ("label", lw_s(id)), ("kind", lw_s("app")), ("sign_key", lw_s(ed25519_key_id(sign)))]
+    let fields = [("id", lw_s(id)), ("sub", lw_s("u-alice")), ("label", lw_s(id)), ("kind", lw_s("app")), ("sign_key", lw_s(t_key_id(sign)))]
     match personal {
-      Some(seed) => fields.push(("person_key", lw_s(ed25519_key_id(seed))))
+      Some(seed) => fields.push(("person_key", lw_s(t_key_id(seed))))
       None => ()
     }
     form::Json::Obj(fields)
@@ -143,7 +143,7 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
   for id in [a, b, c] {
     lw_must(wrote.contains(id), "the signed personal log names the device")
   }
-  lw_must(wrote.contains(ed25519_key_id(keys.a2_sign)) && wrote.contains(ed25519_key_id(c_sign)), "the log preserves both workspace signers")
+  lw_must(wrote.contains(t_key_id(keys.a2_sign)) && wrote.contains(t_key_id(c_sign)), "the log preserves both workspace signers")
   let root = lw_hash(codec_to_form(ours[0]))
   let binds : Array[form::Json] = []
   for i in 0..<w.cloud.asked.length() {
@@ -185,7 +185,7 @@ test "b6b2b own for all: a signed workspace approval lineage puts both devices o
   for facts in [(b, keys.a2_sign, b_personal), (c, c_sign, c_personal)] {
     let (device, workspace_key, personal_key) = facts
     let peer = pr_world("b6b2b-vouched-" + device, personal_key, true)
-    let _ = peer.core.set_device_identity(device, Some(ed25519_key_id(workspace_key)))
+    let _ = peer.core.set_device_identity(device, Some(t_key_id(workspace_key)))
     let _ = peer.core.apply_lock_chain(live_chain, lw_hash(gen))
     for st in [peer.s1, peer.s2] {
       st.routes.set("GET /lock?after=" + (live_chain.length() - 1).to_string(), (200, rd_chain_answer(live_chain)))
@@ -216,8 +216,8 @@ test "b6b2b own for all: a recent station's refusal releases quiet creation, an 
   let desktop = lw_pub_hex(keys.a1_base)
   let phone = lw_pub_hex(lw_seed(29))
   let (first, signer) = if desktop < phone { (desktop, keys.a1_sign) } else { (phone, keys.a2_sign) }
-  let _ = w.core.set_device_identity(first, Some(ed25519_key_id(signer)))
-  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+  let _ = w.core.set_device_identity(first, Some(t_key_id(signer)))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(t_sign(signer, words).1) }))
   let chain = [lw_genesis(keys, LW_WS)]
   let current = rd_chain_answer(chain)
   let devices = "{\"devices\":[{\"sub\":\"u-alice\",\"device\":\"" + first + "\",\"last_seen\":" + now + "}]}"
@@ -262,8 +262,8 @@ test "b6b2b own for all: a presence read cannot start a lock after the known wor
     let desktop = lw_pub_hex(keys.a1_base)
     let phone = lw_pub_hex(lw_seed(29))
     let (first, signer) = if desktop < phone { (desktop, keys.a1_sign) } else { (phone, keys.a2_sign) }
-    let _ = w.core.set_device_identity(first, Some(ed25519_key_id(signer)))
-    w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+    let _ = w.core.set_device_identity(first, Some(t_key_id(signer)))
+    w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(t_sign(signer, words).1) }))
     let newcomer = lw_pub_hex(lw_seed(936))
     let seen = fn(device : String) -> String {
       "{\"sub\":\"u-alice\",\"device\":\"" + device + "\",\"last_seen\":1}"
@@ -282,7 +282,7 @@ test "b6b2b own for all: a presence read cannot start a lock after the known wor
     if variant == "new head" {
       let added = lw_entry(signer, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device", form::Json::Obj([
         ("id", lw_s(newcomer)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("New laptop")),
-        ("sign_key", lw_s(ed25519_key_id(lw_seed(937)))),
+        ("sign_key", lw_s(t_key_id(lw_seed(937)))),
       ]))
       for station in [w.s1, w.s2] {
         station.routes.set("GET /lock?after=0", (200, rd_chain_answer([genesis, added])))
@@ -333,7 +333,7 @@ test "b6b2b own for all: an older first device is passed over only when it is no
     let a = lw_pub_hex(keys.a1_base)
     let b = lw_pub_hex(lw_seed(29))
     let (older, current, signer) = if a < b { (a, b, keys.a2_sign) } else { (b, a, keys.a1_sign) }
-    let _ = w.core.set_device_identity(current, Some(ed25519_key_id(signer)))
+    let _ = w.core.set_device_identity(current, Some(t_key_id(signer)))
     w.core.set_lock_signer(Some(b6b1_signer(signer)))
     let genesis = lw_genesis(keys, LW_WS)
     let row = fn(id : String) -> base_codec::Json {
@@ -381,21 +381,21 @@ test "b6b2b own for all: a device publishes its key after the workspace binds" {
   let peer_key = lw_seed(945)
   let own_genesis = pp_genesis(w.h.seed, keys.a1_base, keys.a1_sign)
   let peer_entry = lw_entry(w.h.seed, "person:u-alice", 1, Some(lw_hash(own_genesis)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(peer_key))), ("id", lw_s(peer_id)), ("label", lw_s("Phone")),
-    ("sign_key", lw_s(ed25519_key_id(keys.a2_sign))),
+    ("key", lw_s(t_key_id(peer_key))), ("id", lw_s(peer_id)), ("label", lw_s("Phone")),
+    ("sign_key", lw_s(t_key_id(keys.a2_sign))),
   ]))
   let personal = [own_genesis, peer_entry]
-  w.h.id = Some(ed25519_key_id(w.h.seed))
+  w.h.id = Some(t_key_id(w.h.seed))
   pl_pin(w.core, personal)
   let genesis = lw_genesis(keys, LW_WS)
   let s2 = lw_entry(keys.a2_sign, LW_WS, 1, Some(lw_hash(genesis)), 1.0, "device",
-    b6b2b_ws_device(peer_id, "u-alice", keys.a2_sign, "Phone", Some(ed25519_key_id(peer_key))))
+    b6b2b_ws_device(peer_id, "u-alice", keys.a2_sign, "Phone", Some(t_key_id(peer_key))))
   let binding = lw_entry(keys.a1_sign, LW_WS, 2, Some(lw_hash(s2)), 2.0, "person", form::Json::Obj([
     ("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(own_genesis))),
   ]))
   let bound = [genesis, s2, binding]
   let peer = pr_world("b6b2b-already-bound-peer", peer_key, true)
-  let _ = peer.core.set_device_identity(peer_id, Some(ed25519_key_id(keys.a2_sign)))
+  let _ = peer.core.set_device_identity(peer_id, Some(t_key_id(keys.a2_sign)))
   match peer.core.apply_lock_chain(bound, lw_hash(genesis)) {
     Ok(_) => ()
     Err(e) => panic(e)
@@ -420,7 +420,7 @@ test "b6b2b own for all: a device publishes its key after the workspace binds" {
   pt_settle(w.rt)
   let verified = w.core.lock_kept_entries()
   let own = b6b2b_standing_of(own_standings_of(verified, "u-alice", 3.0), me)
-  lw_must(own.said == Some(ed25519_key_id(w.h.seed)), "the workspace's original signer publishes the personal key after the binding")
+  lw_must(own.said == Some(t_key_id(w.h.seed)), "the workspace's original signer publishes the personal key after the binding")
   for st in [peer.s1, peer.s2] {
     st.routes.set("GET /lock?after=2", (200, rd_chain_answer(verified)))
     st.routes.set("GET /lock?after=3", (200, rd_chain_answer(verified)))
@@ -449,13 +449,13 @@ test "b6b2b own for all: a member brings the devices vouched for by its first ap
     b6b2b_ws_append(chain, voucher, "device", b6b2b_ws_device(devices[i], sub, signers[i], "App", None))
   }
   for i in 1..<devices.length() {
-    let said = Some(ed25519_key_id(personal[i]))
+    let said = Some(t_key_id(personal[i]))
     b6b2b_ws_append(chain, signers[i], "device", b6b2b_ws_device(devices[i], sub, signers[i], "App", said))
   }
   let w = pr_world("b6b2b-own-member", personal[0], true, sub=sub, email=email, role="member")
   w.h.id = None
-  let _ = w.core.set_device_identity(devices[0], Some(ed25519_key_id(signers[0])))
-  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signers[0], words).1) }))
+  let _ = w.core.set_device_identity(devices[0], Some(t_key_id(signers[0])))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(t_sign(signers[0], words).1) }))
   let came = base_codec::json_obj([("sub", base_codec::json_str(sub)), ("device", base_codec::json_str(devices[0])), ("last_seen", base_codec::json_int(1))])
   let presence = base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr([came]))]))
   for station in [w.s1, w.s2] {
@@ -486,7 +486,7 @@ test "b6b2b own for all: a member brings the devices vouched for by its first ap
   let own_json = base_codec::json_stringify(base_codec::json_arr(own))
   lw_must(own.length() == 3 && w.h.asked.length() == 0, "all three member devices join quietly")
   for i in 0..<devices.length() {
-    lw_must(own_json.contains(devices[i]) && own_json.contains(ed25519_key_id(signers[i])), "the signed log preserves the workspace signer on each device")
+    lw_must(own_json.contains(devices[i]) && own_json.contains(t_key_id(signers[i])), "the signed log preserves the workspace signer on each device")
   }
   let log : Array[form::Json] = []
   for entry in own {
@@ -497,7 +497,7 @@ test "b6b2b own for all: a member brings the devices vouched for by its first ap
   lw_must(head > 5, "the first device publishes its personal key in the workspace")
   for i in 1..<devices.length() {
     let peer = pr_world("b6b2b-own-member-" + i.to_string(), personal[i], true, sub=sub, email=email, role="member")
-    let _ = peer.core.set_device_identity(devices[i], Some(ed25519_key_id(signers[i])))
+    let _ = peer.core.set_device_identity(devices[i], Some(t_key_id(signers[i])))
     for station in [peer.s1, peer.s2] {
       station.routes.set("GET /lock?after=" + head.to_string(), (200, rd_chain_answer(current_chain)))
       station.routes.set("GET /lock/person", (200, pr_chains([log])))
@@ -531,8 +531,8 @@ fn b6b2b_own_two_workspaces(
   let email = "carol@example.com"
   let w = pr_world(name, lw_seed(853), true, sub=sub, email=email, role="member")
   w.h.id = None
-  let _ = w.core.set_device_identity(me, Some(ed25519_key_id(signer)))
-  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(mesh::ed25519_sign(signer, words).1) }))
+  let _ = w.core.set_device_identity(me, Some(t_key_id(signer)))
+  w.core.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] { Some(t_sign(signer, words).1) }))
   let _ = w.core.commit_cloud_me(mt_make_me(sub, email, [(LW_WS, "Team", "member"), (PT_WS2, "Other", "member")]), req_seq=3L)
   let other = PrStation::new(w.rt)
   let station_row = "{\"id\":\"" + LW_ST + "\",\"last_seen\":1}"
@@ -610,7 +610,7 @@ test "b6b2b own for all: the smaller first device begins only if trusted in both
     let peer = if starts { higher } else { lower }
     let signer = lw_seed(859)
     let current : (String, Bytes, Option[String]) = (id, signer, None)
-    let other = (peer, lw_seed(860), Some(ed25519_key_id(lw_seed(861))))
+    let other = (peer, lw_seed(860), Some(t_key_id(lw_seed(861))))
     let first = if disjoint { [current] } else { [current, other] }
     let second = if disjoint { [other] } else { [other, current] }
     let (w, secondary) = b6b2b_own_two_workspaces("b6b2b-own-election-" + variant, id, signer, first, second)

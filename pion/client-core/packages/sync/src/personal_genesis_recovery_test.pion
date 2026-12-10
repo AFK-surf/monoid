@@ -51,7 +51,7 @@ test "personal open: a refused pin keeps an accepted genesis for a refresh in th
     let _ = resumed.read()
     pr_must(resumed.core.personal_root() == Some(lw_hash(batch[0])) && resumed.core.personal_standing() == "member", "the read pins the exact accepted genesis as a member: " + suffix)
     pr_must(disk.length() == 1 && disk[0].length() == 1 && lw_hash(codec_to_form(disk[0][0])) == lw_hash(batch[0]) && resumed.h.kv.get(journal).is_none(), "the pin is durable before its journal is cleared")
-    pr_must(resumed.core.personal_key() == Some(ed25519_key_id(seed)), "the original device's key still owns the pin")
+    pr_must(resumed.core.personal_key() == Some(t_key_id(seed)), "the original device's key still owns the pin")
   }
 }
 
@@ -60,7 +60,7 @@ test "personal restart: a Cloud-accepted replacement survives a full station or 
     let rt = effect::Runtime::new()
     let seed = lw_seed(828)
     let host = PlHost::new(seed)
-    host.id = Some(ed25519_key_id(seed))
+    host.id = Some(t_key_id(seed))
     let station = LwStation::new(rt)
     let core = pl_core(rt, "personal-replacement-first-" + because, host, station, [])
     let cloud = LwCloud::new(rt)
@@ -157,7 +157,7 @@ test "personal read: a failed pin write cannot restore a revoked device's author
   let w = pr_world("personal-revocation-write-refused", seed, true)
   let g = pl_genesis(owner, None)
   let added = pr_device(owner, "u-alice", 1, lw_hash(g), seed, 845)
-  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(seed)))]))
+  let removed = lw_entry(owner, "person:u-alice", 2, Some(lw_hash(added)), 2.0, "device.remove", form::Json::Obj([("key", lw_s(t_key_id(seed)))]))
   pl_pin(w.core, [g, added])
   pr_must(w.core.personal_standing() == "member", "the booted pin still trusts this device")
   w.h.fail_keep = true

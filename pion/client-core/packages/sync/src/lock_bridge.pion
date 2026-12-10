@@ -3,6 +3,7 @@
 // these names hand on to it for the callers of this package.
 
 import "base_codec"
+import "crypto"
 import "form"
 import "lock"
 import "vault"
@@ -111,18 +112,44 @@ pub fn ed25519_key_id(seed : Bytes) -> String {
   }
 }
 
-/// Sign a lock entry (without `sig`) using an Ed25519 32-byte seed and attach `sig`.
+/// The Ed25519 key id (`ed25519:<64hex>`) of a key pair already derived (what `ed25519_key_id` says of its seed).
+pub fn key_id_of(kp : crypto::Ed25519KeyPair) -> String {
+  "ed25519:" + base_codec::hex_encode(kp.public_key())
+}
+
+/// Sign a lock entry (without `sig`) using an Ed25519 32-byte seed and attach `sig`. The key pair is derived
+/// for this one signature and let go of, as before `sign_lock_entry_with`.
 pub fn sign_lock_entry(seed : Bytes, entry : form::Json) -> Result[form::Json, String] {
+  let msg = match lock_entry_signed_bytes(entry) {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  let (pk, sig) = mesh::ed25519_sign(seed, msg)
+  lock_entry_with_sig(entry, pk, sig)
+}
+
+/// `sign_lock_entry` with a key pair the caller derived and keeps (tests reuse one a seed); the same bytes.
+pub fn sign_lock_entry_with(kp : crypto::Ed25519KeyPair, entry : form::Json) -> Result[form::Json, String] {
+  let msg = match lock_entry_signed_bytes(entry) {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  lock_entry_with_sig(entry, kp.public_key(), kp.sign(msg))
+}
+
+fn lock_entry_signed_bytes(entry : form::Json) -> Result[Bytes, String] {
   let c = native_lock_crypto()
   let h = match lock::entry_hash(entry, c) {
     Ok(x) => x
     Err(e) => return Err(lock::error_msg(e))
   }
-  let msg = match lock_signed_bytes(h) {
-    Some(m) => m
-    None => return Err("invalid entry hash")
+  match lock_signed_bytes(h) {
+    Some(m) => Ok(m)
+    None => Err("invalid entry hash")
   }
-  let (pk, sig) = mesh::ed25519_sign(seed, msg)
+}
+
+fn lock_entry_with_sig(entry : form::Json, pk : Bytes, sig : Bytes) -> Result[form::Json, String] {
   let key_id = "ed25519:" + base_codec::hex_encode(pk)
   let sig_obj = form::Json::Obj([
     ("key", form::Json::Str(key_id)),

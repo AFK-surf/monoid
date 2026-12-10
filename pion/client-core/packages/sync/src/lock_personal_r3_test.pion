@@ -52,7 +52,7 @@ test "personal lock R3: a restart let into the same lock meanwhile signs no gene
   lw_must(h.held.length() == 1, "the base key asked, the key made")
   // the other device let this one in meanwhile: the same root, this device on it
   let put_on = lw_entry(other, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(mine))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac")),
+    ("key", lw_s(t_key_id(mine))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac")),
   ]))
   let _ = core.load_person_lock_json(lw_codec([g, put_on]), "u-alice")
   lw_must(core.personal_standing() == "member", "on the lock now")
@@ -67,7 +67,7 @@ test "personal lock R3: a waiting row kept and not read refuses acts; read again
   let rt = effect::Runtime::new()
   let pseed = lw_seed(316)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr3-pending-unread", h, LwStation::new(rt), kept)
   let cloud = LwCloud::new(rt)
@@ -94,7 +94,7 @@ test "personal lock R3: a cold start's page shows the failed rows kept, and one 
   let rt = effect::Runtime::new()
   let pseed = lw_seed(318)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr3-cold-rows", h, LwStation::new(rt), kept)
   let g = pl_genesis(pseed, None)
@@ -127,7 +127,7 @@ test "personal lock R3: an unmoved workspace says the person's own lock was begu
   let rt = effect::Runtime::new()
   let pseed = lw_seed(320)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr3-replaced-unmoved", h, LwStation::new(rt), kept)
   pl_pin(core, [pl_genesis(pseed, None)])
@@ -142,7 +142,7 @@ test "personal lock R3: a page showing the lock whose kept records cannot be rea
   let rt = effect::Runtime::new()
   let pseed = lw_seed(322)
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   let kept : Array[(String, Int)] = []
   let core = pl_core(rt, "pr3-shown-unread", h, LwStation::new(rt), kept)
   pl_pin(core, [pl_genesis(pseed, None)])

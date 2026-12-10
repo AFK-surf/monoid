@@ -392,13 +392,13 @@ test "vault 6B-2 R2: a handover stops at once the pairing is no longer going" {
   let certs = base_codec::json_obj([(LW_WS, cert)])
   let seq_before = st.count("PUT /vault/vaults")
   let handed : Array[Array[base_codec::Json]] = []
-  core.vault_handover_for_approved_k(vs_phone_device(), Some(ed25519_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool { false }, fn(x : Array[base_codec::Json]) -> Unit { handed.push(x) })
+  core.vault_handover_for_approved_k(vs_phone_device(), Some(t_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool { false }, fn(x : Array[base_codec::Json]) -> Unit { handed.push(x) })
   let _ = rt.run_ready()
   vt_must(handed.length() == 1 && handed[0].length() == 0, "nothing handed")
   vt_must(st.count("PUT /vault/vaults") == seq_before, "nothing written")
   // (going as it began, ended before its vault is given)
   let checks = [0]
-  core.vault_handover_for_approved_k(vs_phone_device(), Some(ed25519_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool {
+  core.vault_handover_for_approved_k(vs_phone_device(), Some(t_key_id(k.a2_sign)), [], [LW_WS], Some(certs), None, fn() -> Bool {
     checks[0] += 1
     checks[0] <= 1
   }, fn(x : Array[base_codec::Json]) -> Unit { handed.push(x) })

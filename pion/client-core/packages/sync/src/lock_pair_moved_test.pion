@@ -26,7 +26,7 @@ fn pm_world(name : String) -> ClientCore {
   let pseed = lw_seed(501)
   let pg = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(pseed))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])),
   ]))
   let root = lw_hash(pg)
   let open = form::Json::Obj([
@@ -46,7 +46,7 @@ fn pm_world(name : String) -> ClientCore {
   match store::put_workspace_pref(db, LW_WS, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(open)]))]))) { _ => () }
   let core = mv_core(rt, db, k, MvStation::new(rt), mv_st(), [])
   let h = PlHost::new(pseed)
-  h.id = Some(ed25519_key_id(pseed))
+  h.id = Some(t_key_id(pseed))
   core.set_personal_host(h.host())
   pm_must(core.load_person_lock_json(lw_codec([pg, we]), "u-alice"), "her own log pinned")
   match core.apply_lock_chain([g, mv], lw_hash(g)) {
@@ -64,7 +64,7 @@ fn pm_log(sub : String, peer : String) -> base_codec::Json {
   let seed = lw_seed(611)
   lw_codec([lw_entry(seed, "person:" + sub, 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s(sub)),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(seed))), ("id", lw_s(peer)), ("label", lw_s("New Phone"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(seed))), ("id", lw_s(peer)), ("label", lw_s("New Phone"))])),
   ]))])
 }
 
@@ -233,7 +233,7 @@ fn pm_begins_world(name : String) -> (effect::Runtime, ClientCore, PlHost, LwClo
   let aseed = lw_seed(801)
   let pg = lw_entry(aseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(aseed))), ("id", lw_s(lw_pub_hex(lw_seed(29)))), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(aseed))), ("id", lw_s(lw_pub_hex(lw_seed(29)))), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(t_key_id(k.a2_sign)))])),
   ]))
   let root = lw_hash(pg)
   let open = form::Json::Obj([
@@ -243,7 +243,7 @@ fn pm_begins_world(name : String) -> (effect::Runtime, ClientCore, PlHost, LwClo
   ])
   let we = lw_entry(aseed, "person:u-alice", 1, Some(root), 1.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, root, c))), ("h", lw_s(mv_body_hash(open)))]))
   let dev = fn(id : String, sub : String, sign : Bytes) -> form::Json {
-    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s("App")), ("sign_key", lw_s(ed25519_key_id(sign)))])
+    form::Json::Obj([("id", lw_s(id)), ("sub", lw_s(sub)), ("kind", lw_s("app")), ("label", lw_s("App")), ("sign_key", lw_s(t_key_id(sign)))])
   }
   let g = lw_entry(k.a2_sign, LW_WS, 0, None, 0.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")), ("origins", form::Json::Arr([lw_s("https://app.still.fail")])), ("rp_id", lw_s("app.still.fail")),
@@ -269,7 +269,7 @@ fn pm_begins_world(name : String) -> (effect::Runtime, ClientCore, PlHost, LwClo
     Ok(_) => ()
     Err(e) => panic("chain: " + e)
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
   let me = "{\"user\":{\"sub\":\"u-bob\",\"email\":\"bob@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"member\"}]}"
   let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
   let h = PlHost::new(lw_seed(802))

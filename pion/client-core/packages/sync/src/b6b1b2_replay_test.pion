@@ -62,7 +62,7 @@ test "b6b1b2 lock-signs-again: a later roster decision stands and only a peer de
     let old_base = lw_pub_hex(lw_seed(33))
     let old = lw_entry(w.keys.a1_sign, LW_WS, 1, Some(lw_hash(root)), 0.0, "device", form::Json::Obj([
       ("id", lw_s(old_base)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Old tablet")),
-      ("sign_key", lw_s(ed25519_key_id(lw_seed(34)))),
+      ("sign_key", lw_s(t_key_id(lw_seed(34)))),
     ]))
     match w.core.apply_lock_chain([root, old], lw_hash(root)) {
       Ok(_) => ()
@@ -249,7 +249,7 @@ test "b6b1b2 lock-signs-again: a station read replays a displaced act once even 
       let restored = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, w.db, a.transport(), fn() -> Unit {})
       let _ = restored.set_db_account_sub("u-alice")
       restored.set_viewer("alice@example.com", sub="u-alice", role="owner")
-      let _ = restored.set_device_identity(lw_pub_hex(w.keys.a1_base), Some(ed25519_key_id(w.keys.a1_sign)))
+      let _ = restored.set_device_identity(lw_pub_hex(w.keys.a1_base), Some(t_key_id(w.keys.a1_sign)))
       restored.set_lock_signer(Some(b6b1_signer(w.keys.a1_sign)))
       restored
     } else {

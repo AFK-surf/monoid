@@ -112,13 +112,13 @@ fn lo_core_with(rt : effect::Runtime, db : sql::Sql, k : LwKeys, sign : Option[B
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("view: " + e.to_string())
   }
-  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), match sign { Some(s) => Some(ed25519_key_id(s)); None => None })
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), match sign { Some(s) => Some(t_key_id(s)); None => None })
   let seed = match sign {
     Some(s) => s
     None => k.a1_sign
   }
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(seed, b)
+    let (_, sig) = t_sign(seed, b)
     Some(sig)
   }))
   core
@@ -195,7 +195,7 @@ test "lock open: the genesis is made of the draft, checked, committed to the clo
       lw_must(s.genesis == gh && s.ws == LW_WS, "a genesis of this workspace")
       lw_must(s.members.get("u-alice").is_some() && s.members.get("u-bob").is_some(), "the view's members")
       match s.devices.get(lw_pub_hex(k.a1_base)) {
-        Some(d) => lw_must(d.sign_key == Some(ed25519_key_id(k.a1_sign)) && d.sub == "u-alice", "this device, its signer")
+        Some(d) => lw_must(d.sign_key == Some(t_key_id(k.a1_sign)) && d.sub == "u-alice", "this device, its signer")
         None => panic("this device not on it")
       }
       lw_must(s.devices.get(bob_base).is_some(), "bob's device that came to the station")
@@ -356,15 +356,15 @@ test "lock open: a key is made only where none is kept; a keyring that cannot be
   // a host that says it made a key it did not tell the core of: none taken
   core.set_lock_signer_maker(fn(mk : (Result[String, String]) -> Unit) -> Unit {
     made[0] += 1
-    mk(Ok(ed25519_key_id(k.a2_sign)))
+    mk(Ok(t_key_id(k.a2_sign)))
   })
   lo_open(core, 2)
   lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "lock_no_signer" && cloud.asked.length() == 0, "a key not told is none")
   // made and told: it goes on
   core.set_lock_signer_maker(fn(mk : (Result[String, String]) -> Unit) -> Unit {
     made[0] += 1
-    let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
-    mk(Ok(ed25519_key_id(k.a1_sign)))
+    let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(t_key_id(k.a1_sign)))
+    mk(Ok(t_key_id(k.a1_sign)))
   })
   lo_open(core, 3)
   lw_must(made[0] == 3, "made")

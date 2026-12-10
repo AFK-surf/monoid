@@ -164,11 +164,11 @@ test "b6b2b pair modes: a bound workspace sees approval on the personal lock eve
     b6b1_r2_confirm_workspace(fresh, [mv_st()])
     let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"Team\",\"role\":\"" + role + "\"}]}"
     let _ = db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
-    let _ = fresh.set_device_identity(base, Some(ed25519_key_id(signer)))
+    let _ = fresh.set_device_identity(base, Some(t_key_id(signer)))
     fresh.set_lock_signer(Some(b6b1_signer(signer)))
     fresh.set_pair_random(pt_random(888))
     let host = PlHost::new(lw_seed(890))
-    host.id = Some(ed25519_key_id(lw_seed(890)))
+    host.id = Some(t_key_id(lw_seed(890)))
     fresh.set_personal_host(host.host())
     fresh.set_on_person_lock_pinned(fn(_, _, done) -> Unit { done(true) })
     match fresh.apply_lock_chain(chain, lw_hash(chain[0])) {
@@ -270,9 +270,9 @@ fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> 
   let _ = fresh.set_db_account_sub("u-bob")
   fresh.set_viewer("bob@example.com", sub="u-bob", role="member")
   fresh.membership.set_role(LW_WS, "member")
-  let _ = fresh.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = fresh.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   fresh.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(pt_keys().n_sign, words)
+    let (_, sig) = t_sign(pt_keys().n_sign, words)
     Some(sig)
   }))
   let f_pseed = lw_seed(803)
@@ -352,7 +352,7 @@ fn b6b2b_carried_projection(station_ready : Bool, lose_reply : Bool = false) -> 
   // lock-left-out.test.ts:554. Only the existing app begins the lock.
   let hello = b6b1_json_line(n_end.sent[0])
   let personal = base_codec::json_get(hello, "personal").unwrap_or(base_codec::json_null())
-  lw_must(pair_jstr(personal, "key") == Some(ed25519_key_id(f_pseed)) &&
+  lw_must(pair_jstr(personal, "key") == Some(t_key_id(f_pseed)) &&
     base_codec::json_get(hello, "log").is_none() && fresh.personal_root().is_none() &&
     fresh.personal_standing() == "none" && f_host.asked.length() == 0,
     "the new app only sends its personal key and starts no lock")
@@ -476,9 +476,9 @@ fn b6b2b_moved_newcomer(name : String, refusal_kind : String = "current") -> (Ad
     fresh.device_kind = "web"
     let _ = fresh.set_device_identity(newcomer.app_id, None)
   } else {
-    let _ = fresh.set_device_identity(newcomer.app_id, Some(ed25519_key_id(newcomer.app_sign)))
+    let _ = fresh.set_device_identity(newcomer.app_id, Some(t_key_id(newcomer.app_sign)))
     let host = PlHost::new(newcomer.seed)
-    host.id = Some(ed25519_key_id(newcomer.seed))
+    host.id = Some(t_key_id(newcomer.seed))
     fresh.set_personal_host(host.host())
     lw_must(fresh.load_person_lock_json(lw_codec(newcomer.log), sub), "the requesting app holds its own signed log")
   }

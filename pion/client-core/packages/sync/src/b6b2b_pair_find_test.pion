@@ -25,7 +25,7 @@ test "b6b2b pair find: a failed signer read ends its try and a stale read cannot
     pt_call(w.fresh, 933, "lock.pair", pt_ws_param(PT_WS))
     pt_settle(w.rt)
     lw_must(reads.length() == 2, "retry starts a new read")
-    let signer = ed25519_key_id(k.n_sign)
+    let signer = t_key_id(k.n_sign)
     let _ = w.fresh.set_device_identity(lw_pub_hex(k.n_base), Some(signer))
     reads[1](Ok(signer))
     pt_settle(w.rt)
@@ -174,7 +174,7 @@ test "b6b2b pair find: a pending lock read can add an approver after old devices
       ("sub", lw_s("u-alice")),
       ("kind", lw_s("app")),
       ("label", lw_s("Tablet")),
-      ("sign_key", lw_s(ed25519_key_id(added))),
+      ("sign_key", lw_s(t_key_id(added))),
     ]))
     let chain = [genesis, entry]
     let approver = pt_core(w.rt, "b6b2b-find-new-peer-" + variant, "u-alice", "alice@example.com", "owner", chain, added, Some(added), LwStation::new(w.rt))

@@ -1083,9 +1083,9 @@ fn pm_core(rt : effect::Runtime, name : String, chain : Array[form::Json], id : 
     Ok(_) => ()
     Err(e) => panic("chain: " + e)
   }
-  let _ = core.set_device_identity(id, Some(ed25519_key_id(sign)))
+  let _ = core.set_device_identity(id, Some(t_key_id(sign)))
   core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(sign, b)
+    let (_, sig) = t_sign(sign, b)
     Some(sig)
   }))
   core.set_pair_random(pt_random(name.length() * 31 + 7))
@@ -1113,7 +1113,7 @@ test "pair over the mesh: the trusted device's endpoint takes pair_alpn, the new
       ("sub", lw_s("u-alice")),
       ("kind", lw_s("app")),
       ("label", lw_s("Alice Mac")),
-      ("sign_key", lw_s(ed25519_key_id(k.a1_sign))),
+      ("sign_key", lw_s(t_key_id(k.a1_sign))),
     ])])),
     ("passkeys", form::Json::Arr([])),
     ("stations", form::Json::Arr([form::Json::Obj([("key", lw_s(PT_ST)), ("name", lw_s("Station One"))])])),
@@ -1162,7 +1162,7 @@ test "pair over the mesh: the trusted device's endpoint takes pair_alpn, the new
   pt_must(pt_ok(pt_answer(fresh, 2)), "approved over the mesh")
   match lock::fold(trusted.lock_kept_entries(), Some(1.0), native_lock_crypto()) {
     Ok(st) => match st.devices.get(n_id) {
-      Some(d) => pt_must(d.sub == "u-alice" && d.sign_key == Some(ed25519_key_id(k.n_sign)), "the new device in, signing with its key")
+      Some(d) => pt_must(d.sub == "u-alice" && d.sign_key == Some(t_key_id(k.n_sign)), "the new device in, signing with its key")
       None => panic("not signed in")
     }
     Err(e) => panic("chain: " + lock::error_msg(e))

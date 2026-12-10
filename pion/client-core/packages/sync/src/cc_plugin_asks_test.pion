@@ -194,7 +194,7 @@ test "plugin asks: in safe mode the owner's own device asks them, then signs the
   rg_must(asked.length() == 1 && asked[0].contains(PAT_PLUGIN), "asked once: " + asked.join(" | "))
   let _ = rg_answer(st, "GET /plugins ", 200, pgt_answer(pgt_owned(pgt_reg(6L))))
   let (sent, _) = pat_sent(rg_answer(st, "POST /plugins/install", 200, "{\"ok\":true,\"epoch\":7,\"askClosed\":true}"))
-  let key = ed25519_key_id(k.a1_sign)
+  let key = t_key_id(k.a1_sign)
   let owner = reg::SafeModePolicy::Locked([reg::OwnerKey::{ key_id: key, sub: "u-alice" }])
   rg_must(reg::verify_registry(sent, owner) is Ok(_), "the station takes its head")
   rg_must(reg::entry_approval(LW_WS, pat_entry(sent), owner) is Ok(_), "and its install's approval")
@@ -452,7 +452,7 @@ test "plugin asks: what moves while the person is asked signs nothing and sends 
         "auth_stale"
       }
       "signer" => {
-        let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(ed25519_key_id(k.b_sign)))
+        let _ = core.set_device_identity(lw_pub_hex(lw_seed(59)), Some(t_key_id(k.b_sign)))
         "plugin_not_signer"
       }
       "registry" => "plugin_stale"

@@ -15,7 +15,7 @@ fn tb4_route(st : VtStation, chains : Array[Array[form::Json]]) -> Unit {
 /// Another lock of Alice's, begun by another device, without B on it.
 fn tb4_other_root() -> Array[form::Json] {
   let other = lw_seed(860)
-  [lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(other))), ("id", lw_s(lw_pub_hex(lw_seed(861)))), ("label", lw_s("Alice iPad"))]))]))]
+  [lw_entry(other, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(other))), ("id", lw_s(lw_pub_hex(lw_seed(861)))), ("label", lw_s("Alice iPad"))]))]))]
 }
 
 /// B, pre-registered, on A's lock `chain` as its station says: B's world, its record and the candidate shown.
@@ -73,7 +73,7 @@ test "vault 6D-1c R4: what the stations say while the claim is written is decide
     let (b, st, rt, rec, chain, c) = tb4_ready("tb4-meanwhile-" + case_, pb)
     let a_seed = lw_seed(701)
     let next = match case_ {
-      "grows" => [tb3_after(chain, a_seed, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(lw_seed(864)))), ("id", lw_s(lw_pub_hex(lw_seed(865)))), ("label", lw_s("Alice Watch"))]))]
+      "grows" => [tb3_after(chain, a_seed, "device", form::Json::Obj([("key", lw_s(t_key_id(lw_seed(864)))), ("id", lw_s(lw_pub_hex(lw_seed(865)))), ("label", lw_s("Alice Watch"))]))]
       "off" => [tb3_after(chain, a_seed, "device.remove", form::Json::Obj([("key", lw_s(vj_text(rec, "key")))]))]
       _ => [chain, tb4_other_root()]
     }
@@ -118,7 +118,7 @@ test "vault 6D-1c R4: a pre-registration is let go of record first; a seed left 
   let secret = "personal-prereg-" + base_codec::hex_encode("u-alice".to_bytes())
   // (another key than the one a caller saw: never let go of)
   let said : Array[Bool] = []
-  b.core.prereg_forget_k("u-alice", Some(ed25519_key_id(lw_seed(868))), None, fn(x : Bool) -> Unit { said.push(x) })
+  b.core.prereg_forget_k("u-alice", Some(t_key_id(lw_seed(868))), None, fn(x : Bool) -> Unit { said.push(x) })
   b.pump()
   vt_must(said == [false] && pb.kv.get(personal_prereg_key("u-alice")).is_some() && pb.sealed.get(secret).is_some(), "another's key: kept")
   // (the seed's letting go fails: the record gone all the same, the seed left behind)
@@ -134,7 +134,7 @@ test "vault 6D-1c R4: a pre-registration is let go of record first; a seed left 
   vt_must(st.count("PUT /lock/device-keys") == 2, "made again and sent: " + st.seen.join("|"))
   let again = tb_body(st, "PUT /lock/device-keys")
   let seed = match pb.sealed.get(secret) { Some(s) => s; None => panic("no seed") }
-  vt_must(vj_text(again, "key") != vj_text(rec, "key") && vj_text(again, "key") == ed25519_key_id(seed), "a key whose seed is kept")
+  vt_must(vj_text(again, "key") != vj_text(rec, "key") && vj_text(again, "key") == t_key_id(seed), "a key whose seed is kept")
   // (a seed alone, no record: let go of as the account goes)
   pb.kv.remove(personal_prereg_key("u-alice"))
   b.core.prereg_forget_k("u-alice", None, None, fn(x : Bool) -> Unit { said.push(x) })
@@ -162,25 +162,25 @@ test "vault 6D-1c R4: a lock a voucher signed with this device's claimed key on 
   let w = pr_world("tb4-vouch", pseed, true)
   // (this device is Alice's phone, put in by her Mac, which said its key on her own lock)
   let phone = lw_pub_hex(lw_seed(29))
-  let _ = w.core.set_device_identity(phone, Some(ed25519_key_id(k.a2_sign)))
+  let _ = w.core.set_device_identity(phone, Some(t_key_id(k.a2_sign)))
   let mac_key = lw_seed(871)
   let g = lw_genesis(k, LW_WS)
-  let said = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign))), ("person_key", lw_s(ed25519_key_id(mac_key)))]))
+  let said = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([("id", lw_s(lw_pub_hex(k.a1_base))), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Mac")), ("sign_key", lw_s(t_key_id(k.a1_sign))), ("person_key", lw_s(t_key_id(mac_key)))]))
   match w.core.apply_lock_chain([g, said], lw_hash(g)) {
     Ok(_) => ()
     Err(e) => panic("workspace lock: " + e)
   }
-  vt_must(w.core.personal_vouchers() == [ed25519_key_id(mac_key)], "her Mac vouches: " + w.core.personal_vouchers().join(","))
+  vt_must(w.core.personal_vouchers() == [t_key_id(mac_key)], "her Mac vouches: " + w.core.personal_vouchers().join(","))
   // (her lock, begun by the Mac, with this phone's pre-registered key on it under its id)
   let pre = lw_seed(872)
-  let pg = lw_entry(mac_key, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(mac_key))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac"))]))]))
-  let pe = lw_entry(mac_key, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([("key", lw_s(ed25519_key_id(pre))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone"))]))
+  let pg = lw_entry(mac_key, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj([("key", lw_s(t_key_id(mac_key))), ("id", lw_s(lw_pub_hex(k.a1_base))), ("label", lw_s("Alice Mac"))]))]))
+  let pe = lw_entry(mac_key, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([("key", lw_s(t_key_id(pre))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone"))]))
   w.s1.routes.set("GET /lock/person", (200, pr_chains([[pg, pe]])))
   w.s2.routes.set("GET /lock/person", (200, pr_chains([[pg, pe]])))
   let _ = w.read()
   vt_must(w.core.personal_pinned().length() == 0, "its own key not on it: not joined")
   // (claimed, as the TypeScript core writes it short: nothing said of what for)
-  w.core.lock_writes.personal.prereg = Some(PreRegKept::{ base: phone, key: ed25519_key_id(pre), key_sig: "", claimed: true, root: "", head: "", digest: "", chain: [] })
+  w.core.lock_writes.personal.prereg = Some(PreRegKept::{ base: phone, key: t_key_id(pre), key_sig: "", claimed: true, root: "", head: "", digest: "", chain: [] })
   let _ = w.read()
   vt_must(personal_root_of(w.core.personal_pinned()) == lw_hash(pg), "joined by its claimed key")
 }

@@ -62,9 +62,9 @@ fn rm_key(n : Int) -> RmKey {
   seed[29] = ((n >> 16) & 0xff).to_byte()
   seed[30] = ((n >> 8) & 0xff).to_byte()
   seed[31] = (n & 0xff).to_byte()
-  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
-    Ok(k) => k
-    Err(_) => panic("rm_key from_seed")
+  let kp = match t_kp(seed) {
+    Some(k) => k
+    None => panic("rm_key from_seed")
   }
   let hex = base_codec::hex_encode(kp.public_key())
   RmKey::{ seed: seed, kp: kp, hex: hex, id: "ed25519:" + hex }
@@ -117,10 +117,25 @@ fn rm_canonical(j : form::Json) -> String {
   }
 }
 
+// (the model hashes the same entries over and over as it levels and offers them; `lock::entry_hash` is
+// `sha256_hex(form::entry_text(e))`, so the hash of a text already hashed in this test is taken from `entry_hashes`,
+// the same bits. Each test makes its own `RmCryptoCache`, so nothing is shared between tests)
 fn rm_hash_of(cc : RmCryptoCache, e : form::Json) -> String {
-  match lock::entry_hash(e, cc.lock_c) {
-    Ok(h) => h
-    Err(err) => panic("rm_hash_of: " + lock::error_msg(err))
+  match form::entry_text(e) {
+    Ok(text) =>
+    match cc.entry_hashes.get(text) {
+      Some(h) => h
+      None => {
+        let h = (cc.lock_c.sha256_hex)(text)
+        cc.entry_hashes.set(text, h)
+        h
+      }
+    }
+    Err(_) =>
+    match lock::entry_hash(e, cc.lock_c) {
+      Ok(h) => h
+      Err(err) => panic("rm_hash_of: " + lock::error_msg(err))
+    }
   }
 }
 

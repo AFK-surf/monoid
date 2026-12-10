@@ -24,11 +24,11 @@ fn b6b1_moved_entrant(rt : effect::Runtime, name : String, entries : Array[form:
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role="member")
   core.membership.set_role(LW_WS, "member")
-  let _ = core.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = core.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   core.set_pair_random(pt_random(501))
   let seed = lw_seed(611)
   let host = PlHost::new(seed)
-  host.id = Some(ed25519_key_id(seed))
+  host.id = Some(t_key_id(seed))
   core.set_personal_host(host.host())
   lw_must(core.load_person_lock_json(pm_log(sub, pm_peer()), sub), "already has this person's own log")
   match core.apply_lock_chain(entries, lw_hash(entries[0])) {
@@ -56,7 +56,7 @@ test "b6b1 lock-left-out: checked first-device admission sends only the workspac
   trusted.set_pair_random(pt_random(307))
   let signing = lw_keys().a1_sign
   trusted.set_lock_signer(Some(fn(words : Bytes) -> Option[Bytes] {
-    let (_, sig) = mesh::ed25519_sign(signing, words)
+    let (_, sig) = t_sign(signing, words)
     Some(sig)
   }))
   let fresh = b6b1_moved_entrant(rt, "b6b1-checked-bob", trusted.lock_kept_entries_for(LW_WS))
@@ -158,7 +158,7 @@ test "b6b1 lock-left-out: a moved workspace's outside device asks only its own t
     Err(e) => panic(e)
   }
   pl_pin(w.core, [own])
-  let _ = w.core.set_device_identity(pm_peer(), Some(ed25519_key_id(pt_keys().n_sign)))
+  let _ = w.core.set_device_identity(pm_peer(), Some(t_key_id(pt_keys().n_sign)))
   w.core.set_pair_random(pt_random(600))
   for station in [w.s1, w.s2] {
     station.routes.set("GET /lock/person", (200, pr_chains([[own]])))
@@ -235,7 +235,7 @@ test "r5 review: a personal lock discovered during workspace pairing dials on a 
     Ok(_) => ()
     Err(e) => panic(e)
   }
-  let sign = ed25519_key_id(pt_keys().n_sign)
+  let sign = t_key_id(pt_keys().n_sign)
   let _ = w.core.set_device_identity(pm_peer(), None)
   w.core.set_pair_random(pt_random(600))
   let left = b6b1_first_device([base_codec::json_str(mv_st2())], false)

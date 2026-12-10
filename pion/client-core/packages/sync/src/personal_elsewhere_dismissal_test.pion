@@ -418,7 +418,7 @@ test "personal elsewhere: a notice and its saved dismissal preserve existing app
   let peer = lw_seed(72)
   let own_seed = lw_keys().a1_sign
   let world = pr_world("elsewhere-keeps-grants", seed, true)
-  let g = pl_genesis(seed, Some(ed25519_key_id(own_seed)))
+  let g = pl_genesis(seed, Some(t_key_id(own_seed)))
   let other = pr_device(seed, "u-alice", 1, lw_hash(g), peer, 73)
   let own = [g, other]
   pl_pin(world.core, own)

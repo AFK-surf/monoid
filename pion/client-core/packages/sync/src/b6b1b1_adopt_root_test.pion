@@ -68,7 +68,7 @@ fn ar_setup(
   let old_pseed = lw_seed(840)
   let old_pg = lw_entry(old_pseed, "person:u-alice", 0, None, 900.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(old_pseed))), ("id", lw_s(dev_b)), ("label", lw_s("Old B")), ("sign_key", lw_s(ed25519_key_id(b_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(old_pseed))), ("id", lw_s(dev_b)), ("label", lw_s("Old B")), ("sign_key", lw_s(t_key_id(b_sign)))])),
   ]))
   let old_root = lw_hash(old_pg)
   let old_open = form::Json::Obj([
@@ -89,7 +89,7 @@ fn ar_setup(
     ("owner", lw_s("u-alice")), ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
     ("rp_id", lw_s("stillfail.test")), ("cloud_keys", pt_cloud_keys(pk)),
     ("members", form::Json::Arr([form::Json::Obj([("sub", lw_s("u-alice")), ("email", lw_s("alice@example.com")), ("role", lw_s("owner"))])])),
-    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Old B")), ("sign_key", lw_s(ed25519_key_id(b_sign)))])])),
+    ("devices", form::Json::Arr([form::Json::Obj([("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Old B")), ("sign_key", lw_s(t_key_id(b_sign)))])])),
     ("passkeys", form::Json::Arr([])), ("stations", form::Json::Arr(st_list_j)), ("gateways", form::Json::Arr([])),
   ]))
   let old_chain : Array[form::Json] = [old_g0]
@@ -101,13 +101,13 @@ fn ar_setup(
   let root_seed = lw_seed(860)
   let new_pg = lw_entry(root_seed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(root_seed))), ("id", lw_s(dev_a_default)), ("label", lw_s("Dev A")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(root_seed))), ("id", lw_s(dev_a_default)), ("label", lw_s("Dev A")), ("sign_key", lw_s(t_key_id(k.a1_sign)))])),
   ]))
   let new_root = lw_hash(new_pg)
   let root_log : Array[form::Json] = [new_pg]
   if moved && new_includes_b {
     root_log.push(lw_entry(root_seed, "person:u-alice", 1, Some(new_root), 1001.0, "device", form::Json::Obj([
-      ("key", lw_s(ed25519_key_id(b_pseed))), ("id", lw_s(dev_b)), ("label", lw_s("Dev B")), ("sign_key", lw_s(ed25519_key_id(b_sign))),
+      ("key", lw_s(t_key_id(b_pseed))), ("id", lw_s(dev_b)), ("label", lw_s("Dev B")), ("sign_key", lw_s(t_key_id(b_sign))),
     ])))
   }
   let new_bodies : Array[form::Json] = []
@@ -136,10 +136,10 @@ fn ar_setup(
   }
 
   let new_devs : Array[form::Json] = [
-    form::Json::Obj([("id", lw_s(dev_a_default)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Dev A")), ("sign_key", lw_s(ed25519_key_id(k.a1_sign)))]),
+    form::Json::Obj([("id", lw_s(dev_a_default)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Dev A")), ("sign_key", lw_s(t_key_id(k.a1_sign)))]),
   ]
   if !moved && new_includes_b {
-    new_devs.push(form::Json::Obj([("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Dev B")), ("sign_key", lw_s(ed25519_key_id(b_sign)))]))
+    new_devs.push(form::Json::Obj([("id", lw_s(dev_b)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Dev B")), ("sign_key", lw_s(t_key_id(b_sign)))]))
   }
   let new_g0 = lw_entry(k.a1_sign, LW_WS, 0, None, 1000.0, "genesis", form::Json::Obj([
     ("owner", lw_s("u-alice")), ("origins", form::Json::Arr([lw_s("https://stillfail.test")])),
@@ -174,12 +174,12 @@ fn ar_setup(
   core_a.membership.set_role(LW_WS, approver_role)
   core_a.auth_store.register_account(views::StoredAccount::{ sub: approver_sub, email: approver_sub + "@example.com", name: "Approver", picture: "", access: "tok-a", refresh: "ref-a", access_expires: 0L })
   let a_sign_seed = approver_seed_opt.unwrap_or(k.a1_sign)
-  let _ = core_a.set_device_identity(dev_a, Some(ed25519_key_id(a_sign_seed)))
+  let _ = core_a.set_device_identity(dev_a, Some(t_key_id(a_sign_seed)))
   core_a.set_lock_signer(Some(b6b1_signer(a_sign_seed)))
   core_a.set_pair_random(pt_random(901))
   let a_pseed = approver_seed_opt.unwrap_or(root_seed)
   let host_a = PlHost::new(a_pseed)
-  host_a.id = Some(ed25519_key_id(a_pseed))
+  host_a.id = Some(t_key_id(a_pseed))
   core_a.set_personal_host(host_a.host())
   let cancel_ask_a = [false]
   let asks_a : Array[String] = []
@@ -237,7 +237,7 @@ fn ar_setup(
   if two_stations {
     core_b.attach_station_transport(LW_WS + "/" + s2_id, st_b2.transport(), workspace=LW_WS)
   }
-  let _ = core_b.set_device_identity(dev_b, Some(ed25519_key_id(b_sign)))
+  let _ = core_b.set_device_identity(dev_b, Some(t_key_id(b_sign)))
   core_b.set_lock_signer(Some(b6b1_signer(b_sign)))
   core_b.set_pair_random(pt_random(902))
   // Device B starts with no personal lock pinned (matching `setupTwoCoreCluster` in `lock-adopt-new-root.test.ts`, where
@@ -406,10 +406,10 @@ test "b6b1b1 lock-adopt-new-root [9],[11],[12],[14]: non-short-circuit keepLogs+
   let rogue_seed = lw_seed(136)
   let rogue_p0 = lw_entry(rogue_seed, "person:u-alice", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("u-alice")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(rogue_seed))), ("id", lw_s(c11.dev_a)), ("label", lw_s("Rogue A"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(rogue_seed))), ("id", lw_s(c11.dev_a)), ("label", lw_s("Rogue A"))])),
   ]))
   let rogue_p1 = lw_entry(rogue_seed, "person:u-alice", 1, Some(lw_hash(rogue_p0)), 1001.0, "device", form::Json::Obj([
-    ("key", lw_s(ed25519_key_id(lw_seed(137)))), ("id", lw_s(c11.dev_b)), ("label", lw_s("Rogue B")),
+    ("key", lw_s(t_key_id(lw_seed(137)))), ("id", lw_s(c11.dev_b)), ("label", lw_s("Rogue B")),
   ]))
   let fixed_code11 = "135790"
   let dev_b11 = c11.dev_b
@@ -570,11 +570,11 @@ test "b6b1b1 lock-adopt-new-root [13],[15],[20],[22]: unadmitted moved wipe/relo
   let adm_seed = lw_seed(982)
   let p_att = lw_entry(att_seed, "person:s0", 0, None, 995.0, "genesis", form::Json::Obj([
     ("sub", lw_s("s0")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(att_seed))), ("id", lw_s(shared_dev)), ("label", lw_s("Attacker Spoof"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(att_seed))), ("id", lw_s(shared_dev)), ("label", lw_s("Attacker Spoof"))])),
   ]))
   let p_adm = lw_entry(adm_seed, "person:s2", 0, None, 1000.0, "genesis", form::Json::Obj([
     ("sub", lw_s("s2")),
-    ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(adm_seed))), ("id", lw_s(shared_dev)), ("label", lw_s("Admin Mac"))])),
+    ("device", form::Json::Obj([("key", lw_s(t_key_id(adm_seed))), ("id", lw_s(shared_dev)), ("label", lw_s("Admin Mac"))])),
   ]))
   let c22 = ar_setup(
     "ar-22-collision",
