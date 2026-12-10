@@ -297,6 +297,8 @@ pub struct VaultAsk {
   pub lasts : String
   pub hosts : Array[String]
   pub save_plain : Bool
+  /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
+  pub mine : Bool
 }
 
 ///|
@@ -648,6 +650,7 @@ pub fn message_of(m : codec::Json) -> Message {
             lasts: settings::text(a, "lasts"),
             hosts: settings::strings(a, "hosts"),
             save_plain: settings::flag(a, "savePlain"),
+            mine: settings::flag(a, "mine"),
           })
           _ => Option::None
         },
@@ -922,14 +925,42 @@ pub fn agent_of(a : codec::Json) -> Agent {
     status_text: settings::text(session, "statusText"),
     cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
     since: opt_number(s, "since"),
-    wait: match settings::field(s, "wait") {
-      w if (match w { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(w, "since"), opt_number(w, "seconds"), settings::text(w, "text")))
-      _ => Option::None
-    },
+    wait: agent_wait_of(s),
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
   }
+}
+
+///|
+/// What an agent (a `ChatAgent` object) waits on in the background (`wait`: since, seconds, its words), if anything:
+/// `agent_of`'s and `agent_json_badge`'s one reading of it.
+fn agent_wait_of(a : Option[codec::Json]) -> Option[(Double, Option[Double], String)] {
+  match settings::field(a, "wait") {
+    w if (match w { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(w, "since"), opt_number(w, "seconds"), settings::text(w, "text")))
+    _ => Option::None
+  }
+}
+
+///|
+/// The corner badge core's `badge` becomes: `"run"` split into `"waiting"` while the agent waits on background work
+/// (`wait`), as the core's `stateLead` `"wait"` splits a chat's row (`row_tone`). Queued at its account's concurrency
+/// cap (`cap_queued`) stays `"run"`: the core counts a queued agent as at work (`present.ts rowStateLine`'s `atWork`),
+/// so its chat's row shows spokes and its badge does too.
+fn badge_of(badge : String, waits : Bool) -> String {
+  if badge == "run" && waits { "waiting" } else { badge }
+}
+
+///|
+/// Corner badge for an `Agent` (badge_of's).
+pub fn agent_badge(a : Agent) -> String {
+  badge_of(a.badge, a.wait is Some(_))
+}
+
+///|
+/// Corner badge for a raw `ChatAgent` JSON object (agent card, chat info panel, info sheets), as `agent_badge` says it.
+pub fn agent_json_badge(a : Option[codec::Json]) -> String {
+  badge_of(settings::text(a, "badge"), agent_wait_of(a) is Some(_))
 }
 
 ///|
@@ -1258,6 +1289,13 @@ pub fn stations_of(v : Option[codec::Json]) -> Array[Station] {
       // made again at every read of a chat's bar or page)
       Some(codec::Json::Array(list)) => match stations_made.v {
         Some((was, made)) if physical_equal(was, list) => made
+        // (a change of one station's row: the core's delta keeps every other row the same object, so what was made of
+        // those is kept and that row alone made again; a workspace of many stations reads one row a change, not all)
+        Some((was, made)) if was.length() == list.length() => {
+          let now = collections::arr_mapi(list, fn(i, x) { if physical_equal(was[i], x) { made[i] } else { station_read(x) } })
+          stations_made.v = Some((list, now))
+          now
+        }
         _ => {
           let made = stations_read(j)
           stations_made.v = Some((list, made))
@@ -1277,19 +1315,21 @@ pub fn stations_of(v : Option[codec::Json]) -> Array[Station] {
 /// The stations' rows as stations_of says them.
 fn stations_read(v : Option[codec::Json]) -> Array[Station] {
   match v {
-    Some(codec::Json::Array(list)) =>
-    collections::arr_map(list, fn(x) {
-      let s = Some(x)
-      let via = settings::station_via(s)
-      Station::{
-        address: settings::text(s, "station"),
-        name: settings::text(s, "name"),
-        emoji: settings::text(s, "emoji"),
-        icon: settings::text(s, "icon"),
-        via: via,
-      }
-    })
+    Some(codec::Json::Array(list)) => collections::arr_map(list, station_read)
     _ => []
+  }
+}
+
+///|
+/// One station's row as stations_of says it.
+fn station_read(x : codec::Json) -> Station {
+  let s = Some(x)
+  Station::{
+    address: settings::text(s, "station"),
+    name: settings::text(s, "name"),
+    emoji: settings::text(s, "emoji"),
+    icon: settings::text(s, "icon"),
+    via: settings::station_via(s),
   }
 }
 

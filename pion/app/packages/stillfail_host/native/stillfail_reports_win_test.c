@@ -666,7 +666,19 @@ static void test_watchdog_live_capture(void) {
 }
 #endif
 
+// What a `host_tell` of JSON goes up as: Android's Reports.java's names, an app carrying both cores' fallback too.
+static void test_said_events(void) {
+  check_eq("hang", sf_win_said_event("hang"), "ui_hang");
+  check_eq("hang_summary", sf_win_said_event("hang_summary"), "ui_hang_summary");
+  check_eq("bar_switch", sf_win_said_event("bar_switch"), "bar_switch");
+  check_eq("core_pion_fallback", sf_win_said_event("core_pion_fallback"), "core_pion_fallback");
+  check_eq("bar_switch_ready: none", sf_win_said_event("bar_switch_ready"), NULL);
+  check_eq("boot_ready: none", sf_win_said_event("boot_ready"), NULL);
+  check_eq("a prefix: none", sf_win_said_event("core_pion"), NULL);
+}
+
 int main(void) {
+  test_said_events();
   test_utf8_slices();
   test_json_escape();
   test_uuid_and_iso();

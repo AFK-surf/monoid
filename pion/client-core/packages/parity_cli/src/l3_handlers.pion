@@ -508,23 +508,6 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
   )
 
   // 7. Presets, otherPresets, stars, boardDrafts (downloads: `parity_download_row`)
-  sess.core.presets_held.push(views::PresetRecord::{
-    id: "pre-1",
-    owner: "user-alice",
-    rev: 1,
-    updated_at: now_ms,
-    gone: false,
-    name: "Default Agent",
-    instructions: "Be helpful",
-    dirs: [],
-    station: None,
-    stations: [st],
-    auto_station: false,
-    model: None,
-    created_by: "alice@example.com",
-    created_at: now_ms - 10000.to_int64(),
-    home: "s1",
-  })
   sess.core.other_presets_held.push(views::PresetRecord::{
     id: "pre-other-1",
     owner: "user-bob",
@@ -563,6 +546,27 @@ fn seed_all_views_fixture(sess : ParityCoreSession, now_ms : Int64) -> Unit {
 }
 
 /// A download as the list holds it, for its shape (a chat's file under way, opened from its message).
+/// The person's own preset the otherPresets view leaves out (`project_other_presets`'s own).
+fn parity_own_presets(st : String, now_ms : Int64) -> Array[views::PresetRecord] {
+  [views::PresetRecord::{
+    id: "pre-1",
+    owner: "user-alice",
+    rev: 1,
+    updated_at: now_ms,
+    gone: false,
+    name: "Default Agent",
+    instructions: "Be helpful",
+    dirs: [],
+    station: None,
+    stations: [st],
+    auto_station: false,
+    model: None,
+    created_by: "alice@example.com",
+    created_at: now_ms - 10000.to_int64(),
+    home: "s1",
+  }]
+}
+
 fn parity_download_row(st : String, now_ms : Int64) -> views::DownloadRow {
   views::DownloadRow::{
     id: "chat\n" + st + "\nchat:c-1\n2026-11-23T10-00-00-abcdef-report.pdf",
@@ -923,7 +927,7 @@ pub fn handle_l3_op(
         relay_name: fn(_h : String) -> Option[String] { None },
       }),
     ))
-    out.push(("otherPresets", views::project_other_presets([fresh.core.other_presets_held], fresh.core.presets_held, "user-alice", false)))
+    out.push(("otherPresets", views::project_other_presets([fresh.core.other_presets_held], parity_own_presets(st, now_ms), "user-alice", false)))
     out.push(("boardDrafts", views::project_board_drafts(fresh.core.board_drafts_held, "user-alice")))
     out.push(("downloads", views::project_downloads([parity_download_row(st, now_ms)], [])))
     match views::project_archive(fresh.db, ws, briefs, now_ms) {

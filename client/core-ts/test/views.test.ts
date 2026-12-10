@@ -2147,6 +2147,28 @@ test("connects_say_the_slack_apps_waiting_and_whether_the_first_step_is_a_profil
   assert.deepEqual([all.value.noProfile, mine.value.noProfile], [false, false]);
 });
 
+test("connects_say_the_platforms_each_up_station_offers_a_new_connect_on", async () => {
+  // Where a new connect may go once its platform is chosen first: each station up whose overview is read, in its
+  // wizard's order; none of a station whose overview is not read yet or could not be.
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, { topic: "connects", scope: "ws" });
+  t.set(workspace(), stations(t.nowS()));
+  for (const st of ["ws/a", "ws/b", "ws/c"]) t.set(link(st), { state: "online" });
+  t.set(overview("ws/a"), { ...overviewOf([], []), group: true, comma: true, weixinRegistrations: [], feishuRegistrations: [] });
+  t.fail(overview("ws/c"), new CoreError("offline", "连不上"));
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"] });
+  t.set(overview("ws/b"), { ...overviewOf([], []), weixin: true });
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"], "ws/b": ["slack", "weixin"] });
+  // (Slack's and Feishu's alone, what a station not said is taken to offer: not said)
+  t.set(overview("ws/b"), { ...overviewOf([], []), feishuRegistrations: [] });
+  await t.read(u, 1);
+  assert.deepEqual(u.value.stationPlatforms, { "ws/a": ["slack", "feishu", "weixin", "comma", "group"] });
+  assert.ok("ok" in conformTy("ConnectsView", u.value));
+});
+
 test("a_stopped_view_lets_its_topics_go", async () => {
   const t = setup();
   const u = ui();
@@ -2288,7 +2310,7 @@ test("connects_lists_every_online_stations_connects", async () => {
   sameTopics(t.started(), [workspace(), ...each("ws/a"), ...each("ws/b"), ...each("ws/c")]);
   t.set(link("ws/c"), { state: "offline" });
   const me = { id: "Me@x.com", email: "Me@x.com" };
-  assert.deepEqual(u.value as J, { me, items: [], wait: { reading: true, text: "正在从 3 台 station 读取", failing: [], empty: false }, slackApps: [], noProfile: false });
+  assert.deepEqual(u.value as J, { me, items: [], wait: { reading: true, text: "正在从 3 台 station 读取", failing: [], empty: false }, slackApps: [], noProfile: false, stationPlatforms: {} });
   const c1 = { ...connect("c1", "one"), createdBy: { id: "me@x.com", name: "我" } };
   const c2 = connect("c2", "two");
   t.set(overview("ws/a"), overviewOf([c1, c2], []));
@@ -3488,6 +3510,10 @@ test("only the overload notice belonging to a waiting retry offers its cancellat
     await t.read(u, 1);
     assert.equal(u.value.messages[2].notice.retrySession, undefined);
   }
+  // A wait to try again a model not reached is cancelled the same way.
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: { ...waiting, detail: "network: EAI_AGAIN" } }), threads: [chat], turns: [] });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[2].notice.retrySession, "k");
 });
 
 test("only the notice of a failed turn still where its agent stands offers 重试, for a failure a retry can mend", async () => {
@@ -5602,4 +5628,48 @@ test("passwordsChanged_and_vaultChanged_with_null_reproject_chat_cards", async (
   } finally {
     t.store.runner.shutdown();
   }
+});
+
+test("an_accounts_page_names_the_chat_a_colab_machines_task_is_of_where_its_station_told_it_and_the_device_has_that_chat", async () => {
+  const t = setup({ all: true });
+  const other = "a".repeat(64);
+  t.set(workspace(), { id: "ws", stations: [{ id: "st", name: "studio", last_seen: null, version: null }, { id: other, name: "lab", last_seen: null, version: null }] });
+  t.set(link("ws/st"), { state: "online" });
+  t.set(link(`ws/${other}`), { state: "online" });
+  t.set(overview(`ws/${other}`), overviewOf([], []));
+  const now = t.host.nowMs();
+  const machine = (id: string, chat?: J): J => ({ id, gpu: "G4", highRam: false, pool: { startedAt: now - 60_000, ...(chat !== undefined ? { chat } : {}) } });
+  const quota = { state: "ok", windows: [], detail: null, checkedAt: now, machines: [
+    // (this station's chat; another station's of the workspace; one this device's lists have not; one told nothing)
+    machine("gpu-g4-s-1", { session: "chat:c-here" }),
+    machine("gpu-g4-s-2", { station: other, session: "chat:c-there" }),
+    machine("gpu-g4-s-3", { session: "chat:c-unknown" }),
+    machine("gpu-g4-s-4"),
+  ] };
+  t.set(overview("ws/st"), overviewOf([], [profile("colab-1", { quota })]));
+  t.set(rows("ws/st"), [{ ...row("c-here", now), session: "chat:c-here", title: "训练 LoRA" }]);
+  t.set(rows(`ws/${other}`), [{ ...row("c-there", now), session: "chat:c-there", title: "渲染样片" }]);
+  const u = ui();
+  t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/st", id: "colab-1" });
+  await t.host.time.pass(100);
+  await t.read(u, 1);
+  assert.ok(u.value !== undefined, JSON.stringify(u.error));
+  const machines = (u.value as J).profile.quota.machines as J[];
+  assert.deepEqual(machines.map((m) => m.chat ?? null), [
+    { station: "ws/st", session: "chat:c-here", title: "训练 LoRA" },
+    { station: `ws/${other}`, session: "chat:c-there", title: "渲染样片" },
+    null,
+    null,
+  ]);
+  // (nothing of the station's own words for it goes out: no pool, the rows' words alone)
+  assert.equal(JSON.stringify(machines).includes("chat:c-unknown"), false);
+  assert.ok(machines.every((m) => !("pool" in m)));
+  // A chat renamed: its row says so (the page reads its lists).
+  t.set(rows("ws/st"), [{ ...row("c-here", now), session: "chat:c-here", title: "训练 LoRA（二）" }]);
+  await t.read(u, 1);
+  assert.equal(((u.value as J).profile.quota.machines as J[])[0].chat.title, "训练 LoRA（二）");
+  // Its station telling no chat (a viewer of another workspace is told none): no row names one.
+  t.set(overview("ws/st"), overviewOf([], [profile("colab-1", { quota: { ...quota, machines: quota.machines.map((m: J) => ({ ...m, pool: { startedAt: m.pool.startedAt } })) } })]));
+  await t.read(u, 1);
+  assert.ok(((u.value as J).profile.quota.machines as J[]).every((m) => !("chat" in m)));
 });

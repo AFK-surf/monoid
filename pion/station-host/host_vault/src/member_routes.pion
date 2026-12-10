@@ -283,6 +283,10 @@ fn VaultDoor::route_with(
     ("PUT", "/joins/dismiss") => station_vault::handle_put_join_dismiss(ctx, viewer, next, now_ms=now_ms)
     _ => return said(404, "vault_unknown", "this station does not serve " + method + " /vault" + rest + " yet")
   }
+  // A vault or item written: the grants held of it are checked again at once (secrets.ts, on the vault store's change).
+  if method == "PUT" && (rest == "/vaults" || rest == "/items") && r.status < 300 {
+    let _ = self.actor.recheck_locked(Some(m.workspace), lock_fn, now_ms / 1000L)
+  }
   routed(r)
 }
 

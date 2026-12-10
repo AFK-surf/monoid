@@ -187,7 +187,7 @@ test "hub keepalive: control ping and pong bypass binary outgoing permit and nev
   h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
   let link = match h.pool.link("a") { Some(l) => l; None => panic("link missing") }
   // Hold the binary outgoing semaphore indefinitely.
-  hub_must(link.outgoing.try_acquire(), "reserve binary outgoing permit")
+  hub_must(hub_hold_writer(link), "reserve binary outgoing permit")
   let before = h.text.length()
   // Server ping -> client must reply pong immediately without blocking on outgoing.
   h.control("{\"type\":\"ping\",\"id\":\"srv-1\"}")
@@ -198,7 +198,7 @@ test "hub keepalive: control ping and pong bypass binary outgoing permit and nev
   h.drain()
   hub_must(h.text.length() == before + 2 && j_str(h.text[h.text.length() - 1], "type") == "ping",
     "heartbeat ping bypasses outgoing semaphore")
-  link.outgoing.release()
+  hub_release_writer(link)
   h.stop()
 }
 

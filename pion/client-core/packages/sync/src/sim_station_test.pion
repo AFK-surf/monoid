@@ -4710,9 +4710,9 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
     None => sim_station_must(false, "expected accounts")
   }
 
-  // 3. preset.copy (the station's `presets` topic is its own list, read of it: `cc_station_presets_test.pion`)
-  match core.handle_wire("{\"id\":4,\"call\":\"preset.copy\",\"params\":{\"id\":\"pr-bob\",\"newId\":\"pr-mine-1\",\"name\":\"My Copy\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("pr-mine-1") && txt.contains("\"editable\":true"), "preset.copy")
+  // 3. preset.copy names the station it is made on, as `views/presets.ts` `run` asks (its copies: `presets_calls_test.pion`)
+  match core.handle_wire("{\"id\":4,\"call\":\"preset.copy\",\"params\":{\"id\":\"pr-bob\",\"name\":\"My Copy\"}}") {
+    Some((txt, _)) => sim_station_must(txt.contains("\"error\""), "preset.copy with no station refused: " + txt)
     None => sim_station_must(false, "expected preset.copy")
   }
 

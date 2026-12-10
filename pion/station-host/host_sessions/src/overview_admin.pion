@@ -45,24 +45,6 @@ fn read_presence_online(w : World, data : String) -> Bool {
   }
 }
 
-// A policy's options, each with what the checks of the last days put under it: none counted here.
-fn counted_options(options : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for o in options {
-    match o {
-      Obj(fs) => {
-        let f : Array[(String, base_codec::Json)] = []
-        for kv in fs { if kv.0 != "count" && kv.0 != "chats" { f.push(kv) } }
-        f.push(("count", base_codec::json_int(0)))
-        f.push(("chats", base_codec::json_arr([])))
-        out.push(base_codec::json_obj(f))
-      }
-      _ => ()
-    }
-  }
-  out
-}
-
 // The overview, with the sessions a restart cut off waiting to be taken up again, of the viewer's workspace
 // (overview.ts `interrupted`, hub.ts `interruptedIn`: said only while there are some).
 fn build_overview_json(

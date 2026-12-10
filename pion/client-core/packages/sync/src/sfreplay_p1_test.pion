@@ -245,11 +245,23 @@ test "sfreplay_p1: prefs, client.device (string build), notify.set persistence &
       sf_expect_str(d, "locale", "zh-CN")
       sf_expect_bool(d, "phone", true)
       sf_expect_bool(d, "handoff", false)
-      sf_expect_str(d, "sentFrom", "ios 1420")
-      sf_expect_bool(d, "mac", true)
-      sf_expect_str(d, "name", "still.fail iOS")
+      // (what the device is called and where it sent from are kept, the core's alone: the topic says `DeviceView`)
+      for k in ["sentFrom", "mac", "name", "client"] {
+        sfreplay_p1_must(base_codec::json_get(d, k).is_none(), "the prefs topic says the device's " + k)
+      }
     }
     None => sfreplay_p1_must(false, "missing device in prefs")
+  }
+  match core.current_prefs_doc() {
+    sql::SqlResult::Ok(doc) => match base_codec::json_get(doc, "device") {
+      Some(d) => {
+        sf_expect_str(d, "sentFrom", "ios 1420")
+        sf_expect_bool(d, "mac", true)
+        sf_expect_str(d, "name", "still.fail iOS")
+      }
+      None => sfreplay_p1_must(false, "missing device in the kept prefs")
+    }
+    sql::SqlResult::Err(e) => sfreplay_p1_must(false, "kept prefs: " + e.to_string())
   }
 
   // Insert an unread chat matching TS `chat_marks` (`tone IS NOT NULL OR asks = 1`) and verify workspaceMarks counts it!

@@ -1386,7 +1386,7 @@ jobs:
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
   station-win-arm64-tests:
     needs: [plan, natives-build, natives-linux-readers]
-    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-build.result) && contains(fromJSON('["success","skipped"]'), needs.natives-linux-readers.result) && github.ref != 'refs/heads/main' && (needs.plan.outputs.station == 'true' || needs.plan.outputs.station_windows_test == 'true') }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:
@@ -1497,7 +1497,7 @@ jobs:
       - name: Full check (station, core)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # Its guards beside it: the stable release's selection, and (a branch) nothing merged into main taken back by
           # a squash onto a main that moved (scripts/undone.sh), and the changelog's trailers (scripts/changelog.ts: no
           # `Changelog: none`, the parts said).
@@ -1625,7 +1625,7 @@ jobs:
         run: |
           range='${{ needs.plan.outputs.range }}'
           if [ "$range" = all ]; then changed=$(git ls-files); else changed=$(git diff --name-only "$range"); fi
-          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
+          if printf '%s\n' "$changed" | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then changed=$(git ls-files); fi
           touches() { printf '%s\n' "$changed" | grep -qE "$1"; }
           status=0
           if touches '^(station/native/helper/|vendor/(PermissionFlow|serve-sim)/)'; then
@@ -1646,6 +1646,20 @@ jobs:
           if touches '^pion/app/packages/stillfail_host/native/stillfail_reports_apple(_test)?\.m$'; then
             if clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o "$RUNNER_TEMP/stillfail_reports_apple_test" > "$RUNNER_TEMP/apple-reports.log" 2>&1 && "$RUNNER_TEMP/stillfail_reports_apple_test" >> "$RUNNER_TEMP/apple-reports.log" 2>&1; then echo "· Apple memory runaway reports test … ok"
             else echo "· Apple memory runaway reports test … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-reports.log"; status=1; fi
+          fi
+          # (an app carrying both cores, STILLFAIL_CORE=dual: the switch and its watchdog, the dual host's one choice of
+          # core and every call to it, and iOS's silent push over either core, plain and -DSTILLFAIL_CORE_DUAL: ASan/UBSan)
+          if touches '^(pion/app/native/core_mode_switch(_test)?\.[ch]$|pion/app/packages/stillfail_host/native/stillfail_host_(dual|pushed_apple)(_test)?\.[cm]$)'; then
+            d=pion/app/packages/stillfail_host/native
+            if { clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native pion/app/native/core_mode_switch_test.c -o "$RUNNER_TEMP/core_mode_switch_test" &&
+                 "$RUNNER_TEMP/core_mode_switch_test" &&
+                 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclient/hermes-host -Ipion/app/native $d/stillfail_host_dual_test.c -o "$RUNNER_TEMP/stillfail_host_dual_test" &&
+                 "$RUNNER_TEMP/stillfail_host_dual_test" &&
+                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_test" &&
+                 "$RUNNER_TEMP/pushed_test" &&
+                 clang -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -DSTILLFAIL_HOST_PUSHED_TEST -DSTILLFAIL_PUSH_BRING_NS=NSEC_PER_SEC -DSTILLFAIL_CORE_DUAL -Ipion/app/native -framework Foundation $d/stillfail_host_pushed_apple_test.m -o "$RUNNER_TEMP/pushed_dual_test" &&
+                 "$RUNNER_TEMP/pushed_dual_test"; } > "$RUNNER_TEMP/apple-dual.log" 2>&1; then echo "· Dual-core switch, host and push tests … ok"
+            else echo "· Dual-core switch, host and push tests … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/apple-dual.log"; status=1; fi
           fi
           # (macOS Move to Applications decision, localization & atomic install: Foundation+AppKit + ASan/UBSan)
           if touches '^pion/app/packages/stillfail_host/native/stillfail_move_applications_mac(_test)?\.m$'; then
@@ -1677,8 +1691,6 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
-      # (MoonBit for the base's checks, libs/base and libs/client-core, when they changed)
-      - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - uses: actions/cache/restore@v4
@@ -1697,7 +1709,7 @@ jobs:
       - name: Full check (ts)
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
@@ -1759,7 +1771,7 @@ jobs:
       - name: The station's tests, slice ${{ matrix.shard }} of 8
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           # (exec: the runner's signal when the job's time is up reaches the check, which says what was still running)
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
@@ -1792,7 +1804,7 @@ jobs:
       - name: The core's tests, slice ${{ matrix.shard }} of 3
         run: |
           range='${{ needs.plan.outputs.range }}'
-          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
+          if git diff --name-only "$(git merge-base origin/main HEAD)" HEAD | grep '^\.github/' | grep -qvE '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|apptools\.yml$|side\.yml$|pion-(ui|station|station-main|updater)\.yml$)'; then range=all; fi
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
 
   # A branch: what main would deploy, built and bundled beside the check (not after it: the build is most of the run);
@@ -1956,7 +1968,9 @@ jobs:
       - uses: actions/checkout@v5
       - run: bash scripts/git-history.sh
       - uses: ./.github/actions/setup
-      - uses: ./.github/actions/moonbit
+      # (chk's logwait, which scripts/e2e-local.sh waits with)
+      - uses: ./.github/actions/apptools
+        with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
         with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: side (${{ matrix.part }})
@@ -2098,6 +2112,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           # Non-host_sessions unit tests (host_sessions runs in station-host-macos-sessions; build & contracts in station-host-macos-build).
           pionc test --json --exclude host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
@@ -2171,6 +2188,9 @@ jobs:
             export GIT_CONFIG_VALUE_0
           fi
           export PATH="$(dirname "$compiler"):$PATH"
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           pionc test --json --package host_sessions pion/station-host
       - if: always() && !cancelled() && runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -2251,7 +2271,9 @@ jobs:
           hc_bin="$RUNNER_TEMP/host-connects-tests-darwin-arm64"
           pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
-          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"' EXIT
+          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          trap 'rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"; find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true; rm -rf "$job_tmp"' EXIT
+          export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
           # Phase 1: build release host_main and all 6 debug contract/integration binaries BEFORE
           # starting any timing-sensitive test suite, so unbounded 7-way compilation never starves
@@ -2424,6 +2446,7 @@ jobs:
             pion/ui
             pion/app
             pion/client-core
+            pion/station/packages/sqlite_ffi
             pion/plugin_registry/packages/plugin_registry
             pion/plugin_sdk/packages/plugin_proto
             pion/base
@@ -3008,90 +3031,12 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
           sh scripts/release-put.sh --drop "$HANDED"
 
-  # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
-  # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built, signed and notarized on the
-  # GitHub's Mac, warm from the build caches this job keeps (scripts/release.sh desktop). The beta Windows app is
-  # desktop-win's.
-  # monoid's beta Mac app: still.fail's unsigned bundle (desktop-build's mac-unsigned artifact) renamed, signed and
-  # notarized in parallel with desktop (not built again), its archive put in monoid's bucket and its feed handed to
-  # monoid-desktop-put on ubuntu-24.04 for delta generation and feed publishing (offloading ~77 s of deltas from macos-26).
-  monoid-desktop:
-    needs: [plan, desktop-build]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.desktop-build.result == 'success' }}
-    runs-on: macos-26
-    outputs:
-      hand: ${{ steps.hand.outputs.key }}
-    environment: production
-    timeout-minutes: 5
-    env:
-      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
-      MBUI_CACHE: ${{ github.workspace }}/.ci/release
-      MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
-    steps:
-      - run: |
-          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: |
-            /.github/actions/node/
-            /.github/release-desktop.sh
-            /.github/mac_signing.py
-            /.node-version
-            /scripts/
-            /shared/
-            /pion/app/mbui.json
-            /pion/app/scripts/
-          sparse-checkout-cone-mode: false
-      - uses: ./.github/actions/node
-      - name: Fetch unsigned beta Mac bundle from R2 handoff
-        if: needs.desktop-build.outputs.hand != ''
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.desktop-build.outputs.hand }}
-          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
-        run: |
-          set -eu
-          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
-          # shellcheck disable=SC2086 # names, one word each
-          sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
-      - if: needs.desktop-build.outputs.hand == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: mac-unsigned-${{ github.sha }}
-          path: .ci/mac-unsigned
-      - name: Check the app handed over for signing
-        run: |
-          set -eu
-          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::monoid-desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
-          ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
-          plist="$MBUI_MAC_FROM/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
-          test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
-          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
-      - name: Rename, sign and notarize still.fail's beta Mac app as monoid's
-        env:
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
-          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: sh .github/release-desktop.sh --product monoid --out "$RUNNER_TEMP/release"
-      - name: Put its files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
-      - id: hand
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -o pipefail
-          sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
-          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
-
-  # Offload monoid Mac delta generation and feed publishing from macos-26 to ubuntu-24.04.
+  # monoid's beta Mac app (build.monoid.desktop.beta), signed and notarized by desktop beside still.fail's on its one
+  # macos-26 Mac, its files put in monoid's bucket and its feed handed here (desktop's monoid_hand): its deltas made and
+  # its feed put on ubuntu-24.04 (~77 s of deltas off the Mac).
   monoid-desktop-put:
-    needs: [plan, monoid-desktop]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.monoid-desktop.result == 'success' && needs.monoid-desktop.outputs.hand != '' }}
+    needs: [plan, desktop]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.desktop.result == 'success' && needs.desktop.outputs.monoid_hand != '' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -3109,7 +3054,7 @@ jobs:
       - name: Make monoid Mac deltas and put its feed
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.monoid-desktop.outputs.hand }}
+          HANDED: ${{ needs.desktop.outputs.monoid_hand }}
         run: |
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/monoid" "$HANDED"
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
@@ -3176,7 +3121,7 @@ jobs:
 
   desktop-build:
     # (the Apple parts alone: shell-apple for darwin-arm64, natives-mac's, never natives' slower Linux build; on main
-    # built warm on Mini1 unless vars.MINI1 == 'off' and handed to desktop/monoid-desktop through R2 --hand, mirroring
+    # built warm on Mini1 unless vars.MINI1 == 'off' and handed to desktop through R2 --hand, mirroring
     # stable.yml and freeing a hosted macos-26 slot for signing/notarization)
     needs: [plan, natives-mac, desktop-updater-mac]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
@@ -3249,7 +3194,7 @@ jobs:
           [ -n "$cc" ] && [ -n "$shell_key" ]
           key=$(printf '%s\n' 'macos 12.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
           echo "key=natives-shell-apple-darwin-arm64-$shell_key" >> "$GITHUB_OUTPUT"
-          echo "apple-native=mbui-mac-apple-native-$key" >> "$GITHUB_OUTPUT"
+          echo "apple-native=mbui-mac-apple-native-dual-$key" >> "$GITHUB_OUTPUT"
       # (saved by main alone, below: a branch that changed the mesh saved it in its Post Run, after its five minutes)
       - uses: actions/cache/restore@v4
         id: shell
@@ -3265,26 +3210,26 @@ jobs:
           restore-keys: |
             shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-
             shell-apple-target-v2-darwin-arm64-
-      # (the core's engine, core.sh's libmbui_core.a: compiled again on every fresh runner otherwise. Keyed by all the
+      # (the core's engine, core.sh's libmbui_core_dual.a (STILLFAIL_CORE=dual's): compiled again on every fresh runner otherwise. Keyed by all the
       # engine is made of, its sources and the headers they include, core.sh, the compiler, the macOS it is for and
       # Hermes; only that exact key is taken, never an older engine. Saved by main alone, below)
       - uses: actions/cache/restore@v4
         id: apple-native
         if: runner.environment != 'self-hosted'
         with:
-          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
           key: ${{ steps.native-keys.outputs.apple-native }}
       # (newer than every source and than core.sh, as engine() asks)
       - if: runner.environment != 'self-hosted' && steps.apple-native.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+        run: touch pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
       - name: The core's Apple parts (the engine, the shell, Hermes) for macOS 12.0
         run: |
           mkdir -p pion/app/out && echo 12.0 > pion/app/out/.macos-min
           if [ "${{ runner.environment }}" = "self-hosted" ]; then
-            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+            MACOSX_DEPLOYMENT_TARGET=12.0 bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-darwin
           else
             MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$GITHUB_WORKSPACE/pion/app/out/core-target-macos12.0" \
-              bash pion/app/scripts/core.sh apple-native aarch64-apple-darwin
+              bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-darwin
           fi
       # pnpm and its store only where the core's bytecode is not kept (HBC_CACHE): only a core made here installs the
       # packages. Asked with the PostHog project the build makes it with, so that the key is the build's.
@@ -3501,12 +3446,12 @@ jobs:
           path: pion/app/out/core-target*/native/shell-apple-darwin-arm64
           key: shell-apple-target-v2-darwin-arm64-${{ hashFiles('client/Cargo.lock') }}-${{ github.sha }}
       # (main's, when it compiled the engine here: a build that went through, the app handed over above)
-      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core.a') != ''
+      - if: runner.environment != 'self-hosted' && github.ref == 'refs/heads/main' && steps.apple-native.outputs.cache-hit != 'true' && hashFiles('pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a') != ''
         uses: actions/cache/save@v4
         continue-on-error: true
         timeout-minutes: 1
         with:
-          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-darwin/libmbui_core_dual.a
           key: ${{ steps.native-keys.outputs.apple-native }}
       # Keep core-ts-nm-v1-* updated on main after client/core-ts/pnpm-lock.yaml changes, only after a complete build
       # (so core.sh's pnpm install finished cleanly) and when >=25 s remain before JOB_END.
@@ -3546,6 +3491,10 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ env.PNPM_CACHE_KEY }}
+  # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
+  # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built by desktop-build and
+  # signed and notarized here on GitHub's Mac, monoid's beside it (scripts/release.sh desktop). The beta Windows app is
+  # desktop-win's.
   # The expensive build is already handed over; keep signing, notarization and release checks in their own budget.
   desktop:
     needs: [plan, desktop-build]
@@ -3553,6 +3502,7 @@ jobs:
     runs-on: macos-26
     outputs:
       hand: ${{ steps.hand.outputs.key }}
+      monoid_hand: ${{ steps.monoid-hand.outputs.key }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
     env:
@@ -3568,6 +3518,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/node/
             /.github/release-desktop.sh
+            /.github/release-desktop-both.sh
             /.github/mac_signing.py
             /.node-version
             /scripts/
@@ -3602,7 +3553,12 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
           test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
-      - name: Sign and notarize the beta Mac app
+      # still.fail's and (MONOID_CI=on) monoid's beta Mac apps, signed and notarized beside each other on this one Mac in
+      # one keychain opened once (.github/release-desktop-both.sh): mostly waits on Apple's notary service, so one
+      # hosted macos-26 does both in the time of the longer instead of a second queued for minutes (monoid-desktop's,
+      # 6-17 min queued for under 2 min of work, main 48456517507, 2026-12-09). monoid's failing never fails this job.
+      # No Cloudflare token here: each bucket's is given to its own put below alone.
+      - name: Sign and notarize the beta Mac app (and monoid's beside it)
         if: github.ref == 'refs/heads/main'
         env:
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
@@ -3611,7 +3567,8 @@ jobs:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: sh .github/release-desktop.sh --out "$RUNNER_TEMP/release"
+          MONOID_CI: ${{ vars.MONOID_CI }}
+        run: python3 .github/mac_signing.py run -- sh .github/release-desktop-both.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/monoid"
       - name: Sign and verify the beta Mac app without publishing
         if: github.ref != 'refs/heads/main'
         env:
@@ -3637,6 +3594,33 @@ jobs:
           set -o pipefail
           sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+      # monoid's, when it was made: its files in monoid's bucket (nothing points at them until monoid-desktop-put writes
+      # the feed), then its feed handed to monoid-desktop-put, each with monoid's token alone. Either failing warns and
+      # hands nothing: monoid's app comes with the next release, still.fail's was put above all the same.
+      - name: Put monoid's files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
+        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made: nothing to put"; exit 0; }
+          sh scripts/release-put.sh --files "$RUNNER_TEMP/monoid" && exit 0
+          echo "::warning::monoid's beta Mac app's files were not put: left for the next release"
+          rm -rf "$RUNNER_TEMP/monoid"
+      - id: monoid-hand
+        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made or put: nothing to hand"; exit 0; }
+          if sh scripts/release-put.sh --hand "$RUNNER_TEMP/monoid" > "$RUNNER_TEMP/monoid-hand.out"; then
+            cat "$RUNNER_TEMP/monoid-hand.out"
+            echo "key=$(tail -1 "$RUNNER_TEMP/monoid-hand.out")" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/monoid-hand.out"
+            echo "::warning::monoid's beta Mac app's feed was not handed over: left for the next release"
+          fi
   # The beta Windows app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place, as the Mac
   # one), on win/beta/latest.json and desktop/stillfail-beta.yml (which moves an installed Electron beta over): built on
   # GitHub's Windows runner as preview.yml's windows job builds it, packed in its installer (pion/app/windows/setup.c)
@@ -3790,9 +3774,9 @@ jobs:
           [ -x "$d/node.exe" ] || exit 0
           cygpath -w "$d" >> "$GITHUB_PATH"
           echo "kept=true" >> "$GITHUB_OUTPUT"
-          # (the natives' keys, the two the app links, made beside MSVC's setup)
+          # (the natives' keys, the three the app links, made beside MSVC's setup)
           K=$RUNNER_TEMP/native-keys; mkdir -p "$K"
-          nohup bash -c 'PATH="$1:$PATH"; k="natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)" && printf %s "$k" > "$0/key"; echo $? > "$0/status"' "$K" "$d" > /dev/null 2>&1 &
+          nohup bash -c 'PATH="$1:$PATH"; k="natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" && printf %s "$k" > "$0/key"; echo $? > "$0/status"' "$K" "$d" > /dev/null 2>&1 &
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v5
         with: { node-version-file: .node-version, package-manager-cache: false }
@@ -3808,15 +3792,16 @@ jobs:
           K=$RUNNER_TEMP/native-keys
           if [ -d "$K" ]; then while [ ! -f "$K/status" ]; do sleep 0.2; done; fi
           if [ "$(cat "$K/status" 2>/dev/null)" = 0 ]; then echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
-          else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"; fi
+          else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The Windows engine and shell, prebuilt
+      - name: The Windows engine, shell and ghostty-vt, prebuilt
         run: |
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-x64
       # The beta app built in the background from here on (MBUI_WIN_CORE=0: its core put beside it below), as the
       # release builds it (MBUI_VARIANT, MBUI_BUILD: release.sh takes it as built, MBUI_WIN_BUILT); "Build, pack and sign"
       # waits for it. The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
@@ -4094,16 +4079,17 @@ jobs:
       - uses: ./.github/actions/msvc
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The ARM64 engine and shell, prebuilt, and x64's hermesc
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt, and x64's hermesc
         run: |
           node scripts/native.ts fetch shell win32-arm64
           node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
       # As desktop-win's, for aarch64-pc-windows-msvc (pionc's arm64_win), cross-built here: Visual Studio's
       # x64 clang named aarch64-pc-windows-msvc-clang(++) beside itself, which takes its target from that prefix (win.sh
       # picks it up); main's CAS falls back to pion-ui.yml's pion-app-ui-windows-arm64', the same library's
@@ -4585,9 +4571,8 @@ jobs:
         if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          # Drop desktop-build's R2 handoff here only when monoid-desktop is disabled; when MONOID_CI=on,
-          # monoid-desktop may still be queued/unhanding in parallel, so scripts/release-prune.ts prunes it after 2 days.
-          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }} ${{ vars.MONOID_CI != 'on' && needs.desktop-build.outputs.hand || '' }}
+          # (desktop-build's R2 handoff too: desktop, which signs both apps from it, is its one reader and done by now)
+          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }} ${{ needs.desktop-build.outputs.hand }}
         run: |
           keys="$HANDED"
           [ -z "${STILLFAIL_STAGED_LIST:-}" ] || [ ! -f "$STILLFAIL_STAGED_LIST" ] || keys="$keys $(tr '\n' ' ' < "$STILLFAIL_STAGED_LIST")"
@@ -4730,7 +4715,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

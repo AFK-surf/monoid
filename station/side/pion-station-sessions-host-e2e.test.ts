@@ -1545,6 +1545,9 @@ rl.on("line", async (line) => {
     JSON.stringify({
       engine: "pion",
       driveRoots: [join(data, "drive")],
+      // (every runtime but Codex keeps its process warm, each idle one counted against this cap as hub.ts `evictIdle`
+      // counts them: room for all eight here, so the legacy agy process is still warm for the handover below)
+      maxWarmClaude: 16,
       profiles: [
         mkProfile("p-agy", "agy", { models: ["gemini-4-neon"] }),
         mkProfile("p-devin", "devin"),
@@ -1684,7 +1687,11 @@ rl.on("line", async (line) => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatTid) as Array<{ text: string }>;
-        return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
+        if (r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"))) return true;
+        // (the network's words before its prompt went: its start made again after a while, a few times, its message held:
+        // sessions_actors transient_step, host_sessions net_retry.pion)
+        const t = db.prepare("SELECT outcome, detail FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(noCatObj.key) as { outcome: string | null; detail: string | null } | undefined;
+        return t?.outcome === "failed" && (t.detail ?? "").startsWith("network:");
       } finally { db.close(); }
     }, 8_000);
     const noCatRetries = s1.stderr().slice(stderrBeforeNoCat).match(noCatRetryRe) ?? [];

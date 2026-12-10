@@ -6,7 +6,7 @@
 IOS_BUNDLE_D="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_bundle() {
   # (the Pion core's app, STILLFAIL_CORE=pion: neither)
-  if [ "${STILLFAIL_CORE:-ts}" != pion ]; then
+  if [ "${STILLFAIL_CORE:-dual}" != pion ]; then
     cp -p out/core/core.hbc $APPDIR/core.hbc
     mkdir -p $APPDIR/Frameworks
     cp -R $HERMES_SLICE/hermes.framework $APPDIR/Frameworks/
@@ -38,7 +38,7 @@ app_bundle() {
     plutil -replace StillfailPosthogKey -string "$key" $APPDIR/Info.plist
     echo "PostHog's key: in the Info.plist (crash reports go)"
   fi
-  if [ "${STILLFAIL_CORE:-ts}" = pion ]; then
+  if [ "${STILLFAIL_CORE:-dual}" = pion ]; then
     echo "the core: the Pion core, linked in (no core.hbc, no hermes.framework)"
   else
     echo "the core: core.hbc $(wc -c < $APPDIR/core.hbc | tr -d ' ') bytes, hermes.framework $(du -sh $APPDIR/Frameworks/hermes.framework | cut -f1)"

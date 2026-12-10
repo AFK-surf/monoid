@@ -852,6 +852,11 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
     sess.core.search_station_changed(st)
     return ok_resp(base_codec::json_arr(vw_drain_frames(sess)))
   }
+  // (what is allocated from now on counted alone, where the profiling runtime is linked: `pc-scale-gate.test.mjs`)
+  if op == "viewwork.profReset" {
+    pion_prof_reset()
+    return ok_resp(base_codec::json_bool(true))
+  }
   if op == "viewwork.advance" {
     let total = j_i(args, "ms")
     let fixed_step = match base_codec::json_get(args, "stepMs") {
@@ -901,3 +906,6 @@ fn viewwork_call(op : String, args : base_codec::Json, sess : ParityCoreSession,
   }
   err_resp("unknown viewwork operation: " + op)
 }
+
+/// The profiling runtime's counters set back to none (`native/prof_reset.c`: nothing where it is not linked).
+extern "C" fn pion_prof_reset() -> Unit

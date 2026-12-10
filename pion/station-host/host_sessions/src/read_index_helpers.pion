@@ -387,26 +387,6 @@ pub fn ReadIndexBuilder::prepare_session_list(self : ReadIndexBuilder, cancel : 
   self.wait_key(KEY_SESSION_LIST, cancel)
 }
 
-pub fn ReadIndexBuilder::prepare_session_directory(self : ReadIndexBuilder, cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  self.wait_key(KEY_SESSION_DIR, cancel)
-}
-
-pub fn ReadIndexBuilder::prepare_session_up_jobs(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_SESSION_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
-pub fn ReadIndexBuilder::prepare_session_chat(self : ReadIndexBuilder, sessions : Array[String], cancel : host_runtime::CancelToken) -> Result[Unit, String] {
-  for s in sessions {
-    if s == "" { continue }
-    self.wait_key(KEY_CHAT_PREFIX + s, cancel)?
-  }
-  Ok(())
-}
-
 pub fn enqueue_session_directory() -> Unit {
   match active_read_index_builder() {
     Some(b) => b.enqueue_keys([KEY_SESSION_DIR])
@@ -480,14 +460,6 @@ fn step_error_text(e : builders_core::StepError) -> String {
     builders_core::StepError::Sql(sq) => sq.message
     builders_core::StepError::App(m) => m
     builders_core::StepError::Fallback => "index step fell back"
-  }
-}
-
-pub fn enqueue_session_chat(session : String) -> Unit {
-  if session == "" { return }
-  match active_read_index_builder() {
-    Some(b) => b.enqueue_keys([KEY_CHAT_PREFIX + session])
-    None => ()
   }
 }
 

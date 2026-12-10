@@ -198,9 +198,9 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // phone home→connects (366→475 +29.8% made, 257→329 +28.0% laid);
         // station line on workspace profile rows trims initial visible rows in 360×740: phone home→profiles (560→508 made, 405→358 laid);
         // splitting non-window credits/detail onto Line 3 drops empty inline pick boxes (-5 laid, +1 made for sub-foot anchor: 508→509 made, 358→353 laid))
-        // what the account pool does with an account said on its row's second line where it is out of the ordinary
-        // (cooling, past 80% of its five hours, a key behind a subscription): 509→517 made, 353→355 laid)
-        if !(home_again_peak.v == (if place == "profiles" { (517, 0, 355) } else { (475, 0, 329) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
+        // a row's own state as a tag after its station's name: 509→515 made, 353 laid)
+        // (the place come in made in a node of its own that puts it by as another comes to rest over it, sfapp covered_parked: +2 made, +1 laid)
+        if !(home_again_peak.v == (if place == "profiles" { (517, 0, 354) } else { (477, 0, 330) })) { panic("assert_eq failed at home_again_test.mbt:196: \{tag} home→\{place}") }
         t.run_for(sfapptest::kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
         halt::println(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
@@ -355,15 +355,17 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       // PR-B4 fill_chip_node + quota_chips_node flattening lowers tall profiles further -> made=654, laid=495;
       // compact grouped Profiles & Connects rows fit more visible rows in tall viewport:
       // tall home→profiles (654→747 +14.2% made, 495→538 +8.7% laid; station line on workspace rows: 747→734 made, 538→512 laid;
-      // splitting non-window credits/detail onto Line 3: 734→735 made, 512→504 laid; the account pool's word on a row
-      // where it is out of the ordinary: 735→746 made, 504→506 laid),
+      // splitting non-window credits/detail onto Line 3: 734→735 made, 512→504 laid; a row's own state as a tag after its
+      // station's name: 735→744 made, 504 laid),
       // tall home→connects (440→648 +47.3% made, 308→448 +45.5% laid))
+      // (each place come in made in a node of its own that puts it by as another comes to rest over it, sfapp
+      // covered_parked: +2 made, +1 laid; 用量, laid within its own frame too, +2)
       let first = if place == "profiles" {
-        (746, 0, 506)
+        (746, 0, 505)
       } else if place == "connects" {
         // (-2 made/-1 laid: a page's room under its last block its list's end_room, no block of it;
         // compact grouped Connects rows with inline session counts & metadata slots: 440→648 +47.3% made, 308→448 +45.5% laid)
-        (648, 0, 448)
+        (650, 0, 449)
       } else {
         // (用量's controls that are a button only while they filter, its rank rows and its legend, each over
         // action_box_while_node's pick; 3 seg_fill_nodes -> made unchanged, +9 initial laid; -1 structure-box in usage_node;
@@ -375,7 +377,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         // +1 made/+0 laid (508→509): conditional show anchor for the auto-to-owner switch in usage_ranks_node;
         // +3 made/+2 laid (509→512, 423→425): Export CSV icon button in usage actions bar + conditional costSplit show anchor;
         // tall phone home→usage drops to (393, 0, 309) once real-size usage view carries costSplit pills above the fold)
-        (393, 0, 309)
+        (395, 0, 311)
       }
       if !(home_again_peak.v == first) { panic("assert_eq failed at home_again_test.mbt:388: \{tag} home→\{place}") }
       t.run_for(sfapptest::kept_switch_over_ms)

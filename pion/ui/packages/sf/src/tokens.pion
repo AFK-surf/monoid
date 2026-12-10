@@ -848,10 +848,20 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 // moved to 00_init_order.pion: r_menu
 
 ///|
+/// Corner radius for a menu or pick row inside `r_menu`: Comma's `radius-sm` (6 pt, concentric with 12 pt menu
+/// container + 6 pt `panel_pad`), or `small_panel_inner(r_menu)` in the default look.
+fn menu_item_corner() -> Double {
+  if comma_look_set.untracked() { 6.0 } else { small_panel_inner(r_menu) }
+}
+
+///|
 /// How far a small panel's row `height` high reaches past its padding: a capsule (as high as twice the corner it would
 /// have there, or less) to where it is concentric with the panel's corner (capsule_in: a mouse's 36, none past
 /// its padding), as every capsule in a corner stands; a taller row, rounded, none.
 pub fn menu_row_reach(height : Double) -> Double {
+  if comma_look_set.untracked() {
+    return 0.0
+  }
   if height / 2.0 <= small_panel_inner(r_menu) + 0.5 {
     dmax(0.0, panel_pad - paint::capsule_in(r_menu, height))
   } else {
@@ -1918,7 +1928,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
 
 ///|
 /// A visualization in a message: its place while it comes (120 high), the ways
-/// under it (22 boxes); a whole page's corners (Smooth 20, the web's card) on its paper (#F6F2EA, dark #22252D); the
+/// under it (22 boxes); a whole page's corners (Smooth 20, the web's card) on its paper (#F6F2EA, dark #26272B); the
 /// full screen's name 18 in.
 // moved to 00_init_order.pion: viz_wait_h
 
@@ -2964,7 +2974,7 @@ pub fn find_marker_bg(dark : Bool) -> Int64 {
 /// Active (current) in-page find (`⌘F`) match highlight ground for `dark` or light themes.
 pub fn find_active_marker_bg(dark : Bool) -> Int64 {
   if dark {
-    0xE5500059L
+    0xE5500054L
   } else {
     0xFFCC00D9L
   }

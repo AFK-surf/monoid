@@ -502,6 +502,7 @@ fn vault_request_asked(rv : Option[codec::Json]) -> settings::Asked {
     cross_vault_name: settings::text(settings::field(rv, "cross"), "vaultName"),
     hosts: settings::strings(rv, "hosts"),
     save_plain: settings::text(rv, "vault") == "plain",
+    mine: settings::flag(rv, "mine"),
   }
 }
 
@@ -2054,7 +2055,11 @@ fn vault_row_node(row : view::View, core : settings::Core, ws : () -> String, r 
             _ => ""
           }
         }
-        let lead : sf::RowLead = .LeadMade(fn(l : view::View) { l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.pion@stillfail") |> ignore })
+        // (where the others' marks are, a closed eye in the muted ink: what is kept out of sight till it is unlocked)
+        let lead : sf::RowLead = .LeadMade(fn(l : view::View) {
+          l.width(.Is(Some(vt_no_mark_w)), loc="src/sfpages/vault.pion@stillfail") |> ignore
+          sf::icon_node(l, "eye-off", vt_glyph, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/vault.pion@stillfail") |> ignore
+        })
         if how == 3 {
           sf::link_row_node(p, words, fn() { }, lead=lead, goes=false, loc="src/sfpages/vault.pion@stillfail")
         } else {

@@ -274,12 +274,12 @@ fn claude_code_of(raw : String, auth_url : Option[String]) -> Result[String, Str
     state = query_param(callback, "state").unwrap_or("").trim()
   } else {
     let parts = clean.split("#")
-    if parts.length() != 2 { return Err("paste the full code#state value shown after signing in") }
+    if parts.length() != 2 { return Err("station.login.claudeIncompleteCode") }
     code = parts[0].trim()
     state = parts[1].trim()
   }
-  if code == "" || state == "" { return Err("paste the full code#state value shown after signing in") }
-  if expected != "" && state != expected { return Err("code state does not match this sign-in") }
+  if code == "" || state == "" { return Err("station.login.claudeIncompleteCode") }
+  if expected != "" && state != expected { return Err("station.login.claudeWrongState") }
   Ok(code + "#" + state)
 }
 
@@ -456,7 +456,17 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       let _ = station_sys::unlink(opened)
       profile_login_finalize_pty_parts(kiro_st, agy_st, false)
       if fresh { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
-      reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("cannot start login: " + e))])))
+      // A command that cannot run is a failed sign-in saying why (login.ts `start`), kept to be read as any other.
+      let p = ProfileLogin::{
+        id: id, runtime: runtime, service: "", home: home, fresh: fresh, workspace: workspace,
+        state: "failed", url: None, user_code: None, error: Some(w_lang.tr("station.login.cannotRun", [("error", e)])),
+        started_at: now, expires_at: now, created: None, create_error: None,
+        child: None, event_id: ev_id, out_eof: true, err_eof: true, exited: true, exit_code: None,
+        raw_output: "", output: "", opened: "", page: host_connects::LoginPageLife::new(), browser: false,
+        screen: None, kiro: None, agy: None, words: w_lang,
+      }
+      self.pending.set(id, p)
+      reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("job", profile_login_job_json(p))])))
     }
     Ok(child) => {
       let p = ProfileLogin::{
@@ -567,7 +577,8 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
   let clean = if p.runtime == "claude" {
     match claude_code_of(trimmed, p.url) {
       Ok(v) => v
-      Err(e) => return (reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))), false)
+      // (its words the asker's, as login.ts `claudeCodeOf` says them)
+      Err(key) => return (reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(match words { Some(w) => w.tr(key, []); None => p.words.tr(key, []) }))]))), false)
     }
   } else {
     trimmed
@@ -697,7 +708,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
         let (_, expired_key, _) = interactive_error_keys(st.kind)
         interactive_tr(st.words, expired_key, [])
       }
-      None => "sign-in timed out"
+      None => p.words.tr(if p.state == "verifying" { "station.login.verifyTimedOut" } else { "station.login.timedOut" }, [])
     }
     p.state = "failed"
     p.error = Some(timeout_msg)
@@ -825,7 +836,7 @@ fn ProfileLogins::on_sys_with(
       } else {
         profile_login_finalize_pty(p, false)
         p.state = "failed"
-        p.error = Some("sign-in command failed")
+        p.error = Some(profile_login_exit_error(p))
         self.close_page(p,if p.fresh { "" } else { p.home })
         if p.fresh && p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
       }

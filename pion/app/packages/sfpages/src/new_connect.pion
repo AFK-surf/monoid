@@ -57,12 +57,29 @@ fn new_connect_reset() -> Unit {
 /// A new connect on `station`, in a dialog of nodes that goes in steps (NewConnectDialog): from the start, or
 /// (`made_app`) from a Slack app made before. Its wizard is opened as it is, and let go of as the dialog closes; the
 /// dialog's steps follow the wizard's (nc_follow), each its title, count and what it is about as the core says them.
+/// (Monoid Hub is where a connect may run beside the stations, chosen before a station: connect_wizard.pion.)
 pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, made_app? : String, rebind_weixin? : String) -> Unit {
   let made_app = match made_app { Some(x) => x, None => "" }
   let rebind_weixin = match rebind_weixin { Some(x) => x, None => "" }
+  let _ = here
+  let f = nc_flow_new(station, rebind_weixin)
+  let view = nc_view_of(core, f)
+  // (back on any step the wizard's: told to the core, which goes back or says it is closed; the dialog's steps follow)
+  let shut = fn() { sf::close_presented() }
+  let close = fn() { nc_close(core, f, shut) }
+  let back = fn() { nc_go(core, f, "back", close) }
+  // (the step the dialog opens on: the wizard's first, as the core first says it)
+  let first : signals::Signal[String] = signals::signal("")
+  nc_open(core, f, made_app, "")
+  open_dialog_nodes(if rebind_weixin != "" { sf::t("web-pages.connect.weixin.rebind") } else { sf::t("web-pages.connects.add") }, wide=true, steps=true, back=back, live=fn() { nc_words_at(f, view, 0) }, nc_first_body(src, core, f, view, first, close, back), nc_first_foot(core, f, view, first, close), on_gone=fn() { nc_drop(core, f) })
+}
 
+///|
+/// A wizard of a new connect on `station` (its form one of its own), not opened yet; `rebind_weixin` the WeChat connect
+/// bound again ("" none).
+fn nc_flow_new(station : String, rebind_weixin : String) -> NcFlow {
   nc_made.v += 1
-  let f : NcFlow = NcFlow::{
+  NcFlow::{
     station: station,
     form: "desk-connect-" + nc_made.v.to_string(),
     app_id: ui::Field::new(),
@@ -81,22 +98,31 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
     words: collections::ordered_map_new(),
     stint: sfbase::app.nav.top_stay().1,
   }
-  let view = fn() { (core.topic)("connectFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(pairs) })).get().value }
-  // (back on any step the wizard's: told to the core, which goes back or says it is closed; the dialog's steps follow)
-  let shut = fn() { sf::close_presented() }
-  let close = fn() { nc_close(core, f, shut) }
-  let back = fn() { nc_go(core, f, "back", close) }
-  // (the step the dialog opens on: the wizard's first, as the core first says it)
-  let first : signals::Signal[String] = signals::signal("")
+}
+
+///|
+/// The wizard as the core says it now (`connectFlow {station, form}`).
+fn nc_view_of(core : settings::Core, f : NcFlow) -> () -> Option[codec::Json] {
+  fn() { (core.topic)("connectFlow", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(f.station)), ("form", settings::str(f.form))]; collections::ordered_map_from_array(pairs) })).get().value }
+}
+
+///|
+/// The wizard opened (`connect.flow.open`): from the start, from a Slack app made before (`made_app`), a WeChat
+/// connect bound again (the flow's own), or on a platform chosen before (`platform`, its first step of its own; ""
+/// none).
+fn nc_open(core : settings::Core, f : NcFlow, made_app : String, platform : String) -> Unit {
+  let input : Array[(String, codec::Json)] = [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) })]
+  if f.rebind_weixin != "" {
+    input.push(("rebindWeixin", settings::str(f.rebind_weixin)))
+  }
+  if platform != "" {
+    input.push(("platform", settings::str(platform)))
+  }
   (core.call)(
     "connect.flow.open",
-    settings::obj([("station", settings::str(station)), ("form", settings::str(f.form)), // (no `mobile`: one page draws the one flow, the web desktop's, on every screen; told it, the core's phone flow
-      // asked for a step of its own (token) this page has not)
-      ("input", settings::obj(if rebind_weixin == "" {
-        [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) })]
-      } else {
-        [("resume", if made_app == "" { codec::Json::Null } else { settings::str(made_app) }), ("rebindWeixin", settings::str(rebind_weixin))]
-    }))]),
+    // (no `mobile`: one page draws the one flow, the web desktop's, on every screen; told it, the core's phone flow
+    // asked for a step of its own (token) this page has not)
+    settings::obj([("station", settings::str(f.station)), ("form", settings::str(f.form)), ("input", settings::obj(input))]),
     fn(r) {
       match r {
         Ok(_) =>
@@ -108,7 +134,13 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
       }
     },
   )
-  open_dialog_nodes(if rebind_weixin != "" { sf::t("web-pages.connect.weixin.rebind") } else { sf::t("web-pages.connects.add") }, wide=true, steps=true, back=back, live=fn() { nc_words_at(f, view, 0) }, fn(v, _) {
+}
+
+///|
+/// What the wizard's first page holds: the core's first step as it first says it (`first`), the steps after it
+/// following the wizard's (nc_follow); `close` closes it all, `back` is the wizard's.
+fn nc_first_body(src : sfbase::Source, core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], first : signals::Signal[String], close : () -> Unit, back : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+  fn(v, _) {
     // (the dialog's steps brought to the wizard's as the core says its step)
     v.reacts(fn() { nc_step_of(view()) }, fn(step) { nc_follow(src, core, f, view, step, first, v, close, back) })
     v.pick(fn() { first.get() }, fn(p, step) {
@@ -116,22 +148,20 @@ pub fn new_connect_dialog(src : sfbase::Source, core : settings::Core, here : se
         sf::wait_line_node(p, fn() { sf::t("common.reading") }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       } else {
         nc_body_node(p, src, core, f, view, close, step)
-        if made_app == "" {
-          p.show(fn() { hub_can_add(core, here) }, fn(h) {
-            hub_action_button(h, sf::t("web-pages.connect.hub.hosted"), fn() {
-              close()
-              hub_new_dialog(core, here)
-            })
-          })
-        }
       }
     }, loc="src/sfpages/new_connect.pion@stillfail")
-  }, fn(v, _) {
+  }
+}
+
+///|
+/// What is at the foot of the wizard's first page (nc_first_body's): its first step's buttons.
+fn nc_first_foot(core : settings::Core, f : NcFlow, view : () -> Option[codec::Json], first : signals::Signal[String], close : () -> Unit) -> (view::View, () -> Unit) -> Unit {
+  fn(v, _) {
     v.pick(fn() { first.get() }, fn(p, step) {
       sf::foot_part_node(p, loc="src/sfpages/new_connect.pion@stillfail")
       nc_foot_node(p, core, f, view, close, step)
     }, loc="src/sfpages/new_connect.pion@stillfail")
-  }, on_gone=fn() { nc_drop(core, f) })
+  }
 }
 
 ///|

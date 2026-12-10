@@ -100,6 +100,16 @@ fn node_text_lines(scale : Double, high : Double) -> Int {
 }
 
 ///|
+/// Tallest the composer's waiting quotes area grows before scrolling internally, in a window `high` tall.
+fn node_quotes_max_height(high : Double) -> Double {
+  if high <= 0.0 {
+    quotes_most
+  } else {
+    sf::dmin(quotes_most, high * quotes_window_share)
+  }
+}
+
+///|
 /// Where a chat's composer made as nodes stands: as wide as the column it is in is laid out (`wide`), at the system's
 /// size of words (`scale`), in a panel of its own where `apart` (its corners `pane`: what stands in them concentric
 /// with them), else alone.
@@ -2199,7 +2209,7 @@ fn attach_node(parent : view::View, src : sfbase::Source, w : sfbase::Writing, t
     b
     .width(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
-    .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { side / 2.0 }), loc="src/sfpages/composer_node.pion@stillfail")
+    .radius(.Is(side / 2.0), loc="src/sfpages/composer_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
@@ -2319,7 +2329,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
       1.0 - (1.0 - x) * (1.0 - x)
     }
   }
-  let attach_motion = fn(room : view::View, item : view::View, fill_across : Bool, force_anim : Bool, build : (view::View) -> Unit) {
+  let attach_motion = fn(room : view::View, item : view::View, fill_across : Bool, force_anim : Bool, overflow : () -> Bool, leave_dy : () -> Double, build : (view::View) -> Unit) {
     let animates = item.allows_transition() || (force_anim && !ui::reduced_motion())
     let enter : Option[() -> Double] = if animates {
       Some(motion::presence_in(item, sf::waiting_in.spec, carries=true))
@@ -2330,7 +2340,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
     if animates {
       signals::after_flush(fn() {
         guard item.alive() && room.alive() else { return }
-        let s = signals::untracked(fn() { room.come_share_of(item) })
+        let s = signals::untracked(fn() { if overflow() { 1.0 } else { room.come_share_of(item) } })
         from_room.set(Some(s < 0.999))
       })
     }
@@ -2350,8 +2360,9 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
       }
       wrap
       .takes_unseen(.By(fn() { !item.leaving() }))
+      .offset(.By(fn() { if item.leaving() { (0.0, leave_dy()) } else { (0.0, 0.0) } }), loc="src/sfpages/composer_node.pion@stillfail")
       .scale(.By(fn() {
-        let s = room.come_share_of(item)
+        let s = if overflow() { 1.0 } else { room.come_share_of(item) }
         if item.leaving() {
           if s < 0.999 {
             room_scale(s)
@@ -2373,7 +2384,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
         }
       }), about=if fill_across { .At(0.5, 0.0) } else { .At(0.0, 0.0) }, loc="src/sfpages/composer_node.pion@stillfail")
       .alpha(.By(fn() {
-        let s = room.come_share_of(item)
+        let s = if overflow() { 1.0 } else { room.come_share_of(item) }
         if item.leaving() {
           if s < 0.999 {
             sf::seen_at(s)
@@ -2463,105 +2474,210 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
           }
         })
         |> ignore
+        // (10 over what follows it, outside the scroll viewport so bottom fade and bar end cleanly above files/words;
+        // collapses to 0 when empty so no gone_empty out-flag blocks focus)
+        qs_room
+        .padding(.By(fn() {
+          if w.quotes.get().length() > 0 {
+            (0.0, 0.0, 0.0, ui::Space::px(.S2_5))
+          } else {
+            (0.0, 0.0, 0.0, 0.0)
+          }
+        }), loc="src/sfpages/composer_node.pion@stillfail")
+        |> ignore
         if q_any {
           qs_room.resizes(open_top=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
         }
+        let quotes_scroll = view::Scroll::new()
+        let quote_live_count = signals::ref_new(0)
+        let quote_rows_alive = signals::signal(false, same=fn(a, b) { a == b })
+        let quotes_open = fn() { w.quotes.get().length() > 0 || quote_rows_alive.get() }
+        let show_quote_row = fn(row : view::View) {
+          row.tree.show_in_sight(row.id(), within=fn() {
+            let reach = signals::untracked(fn() { sf::corner_remove_reach(inner()) })
+            let h = row.laid_window_now().3
+            Some((-reach, h))
+          })
+        }
         let q_moves : signals::Ref[Option[motion::Moves]] = signals::ref_new(Option::None)
         let q_first : Array[view::View] = []
-        qs_room.box(fn(qs) {
-          // (each 10 over what follows it, within it; padding collapses to 0 when empty so no gone_empty out-flag blocks focus)
-          qs
-          .gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/composer_node.pion@stillfail")
-          .padding(.By(fn() {
-            if w.quotes.get().length() > 0 {
-              (0.0, 0.0, 0.0, ui::Space::px(.S2_5))
+        qs_room.box(fn(qs_clip) {
+          // (extend the scroll viewport outward by `reach` on top and right via negative margin + matching inner
+          // padding so each card's overhanging corner ✕ stays inside clip & input bounds while card width and y
+          // stay unchanged; kept while leaving rows fade out so pop_leave does not shift them)
+          qs_clip
+          .margin(.By(fn() {
+            if quotes_open() {
+              let reach = sf::corner_remove_reach(inner())
+              (0.0, -reach, -reach, 0.0)
             } else {
               (0.0, 0.0, 0.0, 0.0)
             }
           }), loc="src/sfpages/composer_node.pion@stillfail")
+          .max_height(.By(fn() {
+            if quotes_open() {
+              let reach = sf::corner_remove_reach(inner())
+              let cap = sf::dmax(0.0, node_quotes_max_height(qs_clip.window_h()) - ui::Space::px(.S2_5))
+              Some(cap + reach)
+            } else {
+              Option::None
+            }
+          }), loc="src/sfpages/composer_node.pion@stillfail")
           |> ignore
-          qs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.quotes.get() }, fn(q) { settings::text(Some(q), "id") }, fn(row, q) {
-            track_live(row)
-            match q_moves.v {
-              Some(m) => m.moves_with(row)
-              Option::None => q_first.push(row)
-            }
-            let id = settings::text(Some(signals::untracked(fn() { q.get() })), "id")
-            let v = fn() { Some(q.get()) }
-            // (its comment's field, kept by the quote's id; a new one where the one kept is still another row's, that row
-            // still leaving as this one comes in (the same quote put in again within its way out): a field is one editor's)
-            let live_key = w.key + "\u{1}" + id
-            let live = collections::ordered_map_get_mapkey(comment_rows_live, live_key).unwrap_or(0)
-            let f = match collections::ordered_map_get_mapkey(composing.comments, id) {
-              Some(f) if live == 0 => f
-              _ => {
-                let f = ui::Field::new(text=settings::text(signals::untracked(v), "comment"))
-                composing.comments.set(id, f)
-                f
+          qs_clip.scrolls(quotes_scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), bar_clear=fn() {
+            (if quotes_open() { sf::corner_remove_reach(inner()) } else { 0.0 }, 0.0)
+          }, fn(qs) {
+            qs
+            .gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/composer_node.pion@stillfail")
+            .padding(.By(fn() {
+              if quotes_open() {
+                let reach = sf::corner_remove_reach(inner())
+                (0.0, reach, reach, 0.0)
+              } else {
+                (0.0, 0.0, 0.0, 0.0)
               }
-            }
-            comment_rows_live.set(live_key, live + 1)
-            row.owns(fn() {
-              match collections::ordered_map_get_mapkey(comment_rows_live, live_key) {
-                Some(n) if n > 1 => comment_rows_live.set(live_key, n - 1)
-                _ => comment_rows_live.remove(live_key)
-              }
-            })
+            }), loc="src/sfpages/composer_node.pion@stillfail")
             |> ignore
-            let card_key = w.key + "\u{1}" + id
-            attach_motion(qs_room, row, true, mounting.v && q_any, fn(wrap) {
-              sf::composer_quote_card_node(wrap, tips, fn() { settings::text(v(), "author") }, fn() { settings::text(v(), "text") }, fn() { settings::text(v(), "role") }, fn(line) {
-                // (round its words the field's to a press too: a tap its caret and 粘贴)
-                ui::field_backdrop(line, f)
-                ui::field(line, f, placeholder=sf::t("web-main.quote.commentPlaceholder"), font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=1, enter_sends=true, colors_by=fn() {
-                  let p = sf::theme().p
-                  (p.text, p.subtle, p.accent)
-                }, edited=fn(now) { sfbase::writing_comment(src, w, id, now) }, submitted=fn(_) { w.field.focus() })
-                .grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-                |> ignore
-              }, fn() {
-                if f.focused() {
-                  w.field.focus()
+            qs.each(leave=sf::leave_ms, pop_leave=true, fn() { w.quotes.get() }, fn(q) { settings::text(Some(q), "id") }, fn(row, q) {
+              track_live(row)
+              quote_live_count.v = quote_live_count.v + 1
+              quote_rows_alive.set(true)
+              row.owns(fn() {
+                quote_live_count.v = quote_live_count.v - 1
+                if quote_live_count.v <= 0 {
+                  quote_live_count.v = 0
+                  quote_rows_alive.set(false)
                 }
-                sfbase::writing_unquote(src, w, id)
-              }, fn() { sf::t("web-main.quote.remove") }, pictured=fn() { quote_picture_now(src, w, r.station, v()) is Some(_) }, picture=fn(b) {
-                // (its picture flies on its own as it is sent, from its square to its place in the message's card: none of
-                // it in the card flown from here, View::flies_apart)
-                b.flies_apart(loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-                // (a message's video on the station: its still, as a message's file shows it: video_still_node)
-                let still = quote_still_node(b, src, r.station, v)
-                let tile = waiting_tile_of(b, fn() {
-                  match collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.0 }) {
-                    Some("") => still()
-                    Some(k) => k
-                    None => ""
-                  }
-                }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") })
-                // (its square, for what is sent to fly from: composer_sent_parts)
-                composer_sent_parts_kept(w.key + "\u{1}" + id + "\u{1}picture", tile)
-              }, whole=fn(h) {
-                let made = signals::untracked(fn() { draft_sent_into(w.key) })
-                h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-              }, loc="src/sfpages/composer_node.pion@stillfail")
+              })
               |> ignore
-            })
-            // (the one the core says asks for the focus: given it, told; none where it says none, a quote of its own with no id
-            // among them)
-            // (given once what it is made in is held from the window's root, and once a menu or a sheet its quote was asked
-            // from is closing: in a change of that moment after the one that closed it, once the layer it was has let the
-            // keys go (Tree::takes_keys) and given back the focus it held, the focus given to it after that)
-            row.reacts(fn() { w.focus.get() != "" && w.focus.get() == id && !sf::presenting() }, fn(asks) {
-              if asks {
-                row.at_moment(row.cause_at(), fn() {
-                  if signals::untracked(fn() { w.focus.get() }) == id {
-                    f.focus()
-                    sfbase::writing_focused(src, w)
+              match q_moves.v {
+                Some(m) => m.moves_with(row)
+                Option::None => q_first.push(row)
+              }
+              let id = settings::text(Some(signals::untracked(fn() { q.get() })), "id")
+              let v = fn() { Some(q.get()) }
+              // (its comment's field, kept by the quote's id; a new one where the one kept is still another row's, that row
+              // still leaving as this one comes in (the same quote put in again within its way out): a field is one editor's)
+              let live_key = w.key + "\u{1}" + id
+              let live = collections::ordered_map_get_mapkey(comment_rows_live, live_key).unwrap_or(0)
+              let f = match collections::ordered_map_get_mapkey(composing.comments, id) {
+                Some(f) if live == 0 => f
+                _ => {
+                  let f = ui::Field::new(text=settings::text(signals::untracked(v), "comment"))
+                  composing.comments.set(id, f)
+                  f
+                }
+              }
+              comment_rows_live.set(live_key, live + 1)
+              row.owns(fn() {
+                match collections::ordered_map_get_mapkey(comment_rows_live, live_key) {
+                  Some(n) if n > 1 => comment_rows_live.set(live_key, n - 1)
+                  _ => comment_rows_live.remove(live_key)
+                }
+              })
+              |> ignore
+              let card_key = w.key + "\u{1}" + id
+              // (when a quote leaves while the quotes list is scrolled, clamping scroll_x shifts `qs` down; keep the
+              // popped leaving card anchored at its pre-leave viewport y so it never lands on top of surviving quotes,
+              // and adjust scroll via `grew_above` so `corrected` stays continuous with `moves_for`)
+              let leave_scroll : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+              // (its comment's field, once made: what is brought into sight as it grows)
+              let comment_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+              row.on_leaving(fn() {
+                // (what the list holds changed by data: its bar's thumb takes the new length in this frame, as a page's
+                // list's does when its keys change, Scroll::keys_changed)
+                quotes_scroll.keys_changed()
+                let old_x = signals::untracked(fn() { quotes_scroll.at(row.tree) })
+                leave_scroll.v = Some(old_x)
+                if old_x > 0.0 && signals::untracked(fn() { w.quotes.get().length() }) > 0 {
+                  let old_most = quotes_scroll.most()
+                  let drop_h = row.placed_now().3 + ui::Space::px(.S1_5)
+                  let next_most = sf::dmax(0.0, old_most - drop_h)
+                  if old_x > next_most {
+                    quotes_scroll.grew_above(next_most - old_x)
                   }
+                }
+              })
+              |> ignore
+              attach_motion(qs_room, row, true, mounting.v && q_any, fn() { quotes_scroll.goes() }, fn() {
+                match leave_scroll.v {
+                  Some(s0) => quotes_scroll.drawn(row.tree) - s0
+                  Option::None => 0.0
+                }
+              }, fn(wrap) {
+                sf::composer_quote_card_node(wrap, tips, fn() { settings::text(v(), "author") }, fn() { settings::text(v(), "text") }, fn() { settings::text(v(), "role") }, fn(line) {
+                  // (round its words the field's to a press too: a tap its caret and 粘贴)
+                  ui::field_backdrop(line, f)
+                  ui::field(line, f, placeholder=sf::t("web-main.quote.commentPlaceholder"), font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=4, enter_sends=true, colors_by=fn() {
+                    let p = sf::theme().p
+                    (p.text, p.subtle, p.accent)
+                  }, edited=fn(now) { sfbase::writing_comment(src, w, id, now) }, submitted=fn(_) { w.field.focus() })
+                  .grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
+                  |> fn(fv : view::View) { comment_view.v = Some(fv) }
+                }, fn() {
+                  if f.focused() {
+                    w.field.focus()
+                  }
+                  sfbase::writing_unquote(src, w, id)
+                }, fn() { sf::t("web-main.quote.remove") }, pictured=fn() { quote_picture_now(src, w, r.station, v()) is Some(_) }, picture=fn(b) {
+                  // (its picture flies on its own as it is sent, from its square to its place in the message's card: none of
+                  // it in the card flown from here, View::flies_apart)
+                  b.flies_apart(loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+                  // (a message's video on the station: its still, as a message's file shows it: video_still_node)
+                  let still = quote_still_node(b, src, r.station, v)
+                  let tile = waiting_tile_of(b, fn() {
+                    match collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.0 }) {
+                      Some("") => still()
+                      Some(k) => k
+                      None => ""
+                    }
+                  }, fn() { collections::opt_map(quote_picture_now(src, w, r.station, v()), fn(p) { p.1 }).unwrap_or(false) }, fn() { going_now(settings::field(v(), "own")) }, fn() { gone_up(settings::field(v(), "own")) }, fn() { settings::text(settings::field(v(), "own"), "error") != "" }, fn() { sfbase::writing_retry(src, w, settings::text(settings::field(v(), "own"), "id")) }, retries=fn() { settings::flag(settings::field(v(), "own"), "retryable") })
+                  // (its square, for what is sent to fly from: composer_sent_parts)
+                  composer_sent_parts_kept(w.key + "\u{1}" + id + "\u{1}picture", tile)
+                }, whole=fn(h) {
+                  let made = signals::untracked(fn() { draft_sent_into(w.key) })
+                  h.shared(.By(fn() { composer_quote_shared(w.key, card_key, made) }), sent_part_flight, container=true, loc="src/sfpages/composer_node.pion@stillfail") |> ignore
                 }, loc="src/sfpages/composer_node.pion@stillfail")
                 |> ignore
+              })
+              if !mounting.v {
+                show_quote_row(row)
               }
-            })
-          }, loc="src/sfpages/composer_node.pion@stillfail")
+              // (its comment written in grows it up to 4 lines (its field's max_lines): while it has the focus, the card
+              // brought into sight again as it is next laid out, then its field, so the line the caret is on stays in
+              // sight even where the cap is shorter than the whole card)
+              row.reacts(fn() { if f.focused() { Some(f.text()) } else { Option::None } }, fn(typed) {
+                guard typed is Some(_) else { return }
+                show_quote_row(row)
+                match comment_view.v {
+                  Some(fv) if fv.alive() => fv.tree.show_in_sight(fv.id())
+                  _ => ()
+                }
+              }, at_start=false)
+              // (the one the core says asks for the focus: given it, told; none where it says none, a quote of its own with no id
+              // among them)
+              // (given once what it is made in is held from the window's root, and once a menu or a sheet its quote was asked
+              // from is closing: in a change of that moment after the one that closed it, once the layer it was has let the
+              // keys go (Tree::takes_keys) and given back the focus it held, the focus given to it after that)
+              row.reacts(fn() { w.focus.get() != "" && w.focus.get() == id && !sf::presenting() }, fn(asks) {
+                if asks {
+                  row.at_moment(row.cause_at(), fn() {
+                    if signals::untracked(fn() { w.focus.get() }) == id {
+                      f.focus()
+                      sfbase::writing_focused(src, w)
+                      show_quote_row(row)
+                    }
+                  }, loc="src/sfpages/composer_node.pion@stillfail")
+                  |> ignore
+                }
+              })
+            }, loc="src/sfpages/composer_node.pion@stillfail")
+          })
+          // (cut at its box only while overflowing: below the cap, leaving cards animate smoothly through
+          // qs_room.resizes(open_top=true) and corner ✕ buttons stay unconstrained)
+          .clips(.By(fn() { quotes_scroll.goes() }), loc="src/sfpages/composer_node.pion@stillfail")
+          .bounds_input(.By(fn() { quotes_scroll.goes() }), loc="src/sfpages/composer_node.pion@stillfail")
+          |> ignore
         }, loc="src/sfpages/composer_node.pion@stillfail")
         |> ignore
         let qm = motion::moves_for(qs_room, fn() { collections::arr_map(w.quotes.get(), fn(q) { settings::text(Some(q), "id") }) })
@@ -2606,7 +2722,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               Some(m) => m.moves_with(item)
               Option::None => f_first.push(item)
             }
-            attach_motion(fs_room, item, false, mounting.v && f_any, fn(wrap) {
+            attach_motion(fs_room, item, false, mounting.v && f_any, fn() { false }, fn() { 0.0 }, fn(wrap) {
               composer_file_node(wrap, src, r, w, tips, fn() { Some(f.get()) }, inner, stand)
             })
           }, loc="src/sfpages/composer_node.pion@stillfail")

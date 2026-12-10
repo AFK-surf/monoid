@@ -14,7 +14,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, endpoint::presets::Minimal};
+use iroh::{Endpoint, EndpointAddr, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey};
+#[cfg(test)]
+use iroh::endpoint::presets::Minimal;
 
 /// What the station and its keepers speak: nothing, only the connection is wanted.
 const ALPN: &[u8] = b"stillfail/keep/1";
@@ -78,7 +80,7 @@ async fn hold(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>, tok
     let key = SecretKey::generate();
     let keeper = tokio::time::timeout(
         SETUP,
-        Endpoint::builder(Minimal)
+        mesh_transport::pq_endpoint_builder()
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))
@@ -139,7 +141,7 @@ pub async fn probe(endpoint: &Endpoint, relay: &RelayUrl, entries: Vec<RelayUrl>
     let key = SecretKey::generate();
     let Ok(Ok(probe)) = tokio::time::timeout(
         PROBE_TIMEOUT,
-        Endpoint::builder(Minimal)
+        mesh_transport::pq_endpoint_builder()
             .secret_key(key.clone())
             .clear_ip_transports()
             .relay_mode(alone_on(endpoint, relay, entries, &key, token))

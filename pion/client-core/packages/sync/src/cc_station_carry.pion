@@ -674,6 +674,8 @@ fn ClientCore::presets_owed_to(self : ClientCore, address : String) -> Bool {
 /// them (`resumed`).
 fn ClientCore::station_choices_opened(self : ClientCore, st : String) -> Unit {
   self.station_presets_again(st)
+  // (a skill's sharing waiting on a read of the agents' memory that never came: read again)
+  self.puts_memory_again(st)
   if self.presets_owed_to(st) {
     self.carry_presets(st)
   }

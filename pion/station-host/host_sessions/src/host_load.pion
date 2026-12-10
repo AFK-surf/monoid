@@ -190,10 +190,30 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       connector_models(cfg, cloud, statuses)
     } else { base_codec::json_null() }
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
-    let host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
+    let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
     plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
     gpus = host_upkeep::probe_host_gpus(w,stop)
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
+    // (before the CPUs were followed a while: the host page's own look, two readings a moment apart, said with no span,
+    // as load.ts `measure` says `{ share: info.cpuBusy, seconds: null }`; taken only after the station said itself, so
+    // the moment it takes never holds back the first description, which the hub is told of once it is welcomed)
+    if sample.cpu_busy is None {
+      let (own, _) = sample_host_cpu_busy(
+        None,
+        None,
+        cpu_sample_from_stats_json(station_sys::machine_stats_json(), clock_now_ms(w)),
+        fn() -> Int64 { clock_now_ms(w) },
+        fn() -> Option[station_jobs::CpuSample] { cpu_sample_from_stats_json(station_sys::machine_stats_json(), clock_now_ms(w)) },
+        fn(ms : Int) -> Bool { host_sleep_cancellable(w, stop, ms) },
+      )
+      match (own, info) {
+        (Some(v), Obj(fields)) => {
+          base_codec::json_obj_set(fields,"cpuBusy",base_codec::json_obj([("share",base_codec::json_num(v)),("seconds",base_codec::json_null())]))
+          host = sampled_host_json(w,stop,data,own)
+        }
+        _ => ()
+      }
+    }
     // (read again after the probe, which takes its time; one said meanwhile by PUT /scheduling/station is never said over,
     // `read_at`)
     let read_at = plane.scheduling_read_at()

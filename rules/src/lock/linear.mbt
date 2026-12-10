@@ -112,7 +112,7 @@ pub fn resolve_linear_persons(
       return false
     }
     let p = log_of(d.sub, bound.get(d.sub).unwrap())
-    if p is Some(p) && p.removed_webs.contains(d.id) {
+    if p is Some(p) && (p.retired || p.removed_webs.contains(d.id)) {
       return false
     }
     w.pre || (p is Some(p) && !w.passkey && live_key(p, w.key))
@@ -157,6 +157,9 @@ pub fn resolve_linear_persons(
       if !needs.contains(root) {
         needs.push(root)
       }
+      continue
+    }
+    if p.retired {
       continue
     }
     for _, d in p.devices {
@@ -269,14 +272,24 @@ fn walk(
               None => bound[sub] = root
               Some(cur) if cur != root => {
                 let by_cur = match log_of(sub, cur) {
-                  Some(p) => !by.passkey && live_key(p, key)
+                  Some(p) =>
+                    !by.passkey &&
+                    (!p.retired || p.retired_by == Some("device") || p.successor == Some(root)) &&
+                    key_on_person(p, key)
+                  None => false
+                }
+                let rec_successor = match log_of(sub, cur) {
+                  Some(was) =>
+                    was.retired &&
+                    was.retired_by == Some("recovery") &&
+                    was.successor == Some(root)
                   None => false
                 }
                 let succeeds = match (log_of(sub, cur), log_of(sub, root)) {
                   (Some(was), Some(p)) => succeeds(was, p, sub, st.ws, cur, c)
                   _ => false
                 }
-                if by_cur || succeeds {
+                if by_cur || rec_successor || succeeds {
                   bound[sub] = root
                 }
               }
@@ -320,12 +333,18 @@ fn walk(
 }
 
 ///|
-/// Whether `key` is one an app device on log `p` signs with (now or before, while it is on it).
-fn live_key(p : Person, key : String) -> Bool {
+/// Whether `key` is one an app device on log `p` signs with (now or before, while it is on it), regardless of retirement.
+fn key_on_person(p : Person, key : String) -> Bool {
   key != "" &&
   p.devices
   .values()
   .any(fn(d) { d.sign_key == Some(key) || d.sign_keys.contains(key) })
+}
+
+///|
+/// Whether `key` is one an active app device on non-retired log `p` signs with (now or before, while it is on it).
+fn live_key(p : Person, key : String) -> Bool {
+  !p.retired && key_on_person(p, key)
 }
 
 ///|

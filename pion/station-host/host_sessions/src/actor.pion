@@ -699,6 +699,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.gone_local(token)
               }
               Some(SharedOfRead(done)) => remoting.shared_events_done(done,fn(v : host_mesh::Viewer) -> Option[String] { match overview_for(Some(v)) { Ready(ov) => Some(base_codec::json_stringify(ov)); NotReady | Err(_) => None } })
+              Some(SessionsOfRead(done)) => remoting.events.sessions_read_done(done)
               Some(LiveEvent(session, payload)) => {
                 let now_wall = owner.wall_ms(w)
                 let now_m = owner.mono_ms()
@@ -1269,6 +1270,8 @@ fn actor_handle_ended_with(
     _ => ()
   }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
+  // (a model reached again, or a count of tries to start anew: net_retry.pion)
+  if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.
@@ -1282,7 +1285,19 @@ fn actor_handle_ended_with(
     on_stopping(run)
     return false
   }
+  // (a silent stall's turn goes on in a new process, stall_reopen.pion; its words people read have no mark)
+  if !is_compact && error.is_some() && stall_reopened(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, on_start=on_start) {
+    if owner.active.contains(key) {
+      owner.active[key].pending = run.relaunch_pending()
+      owner.active[key].thread_id = run.thread_id
+      owner.active[key].trigger_ts = run.trigger_ts
+    }
+    return true
+  }
+  let error = match error { Some(e) => { let (_, said) = stall_reopen_of(e); Some(said) }; None => None }
   if error.is_none() {
+    let _ = owner.failover.stalls.remove(key)
+    let _ = owner.failover.stalls.remove(AUTH_REOPENS + key)
     owner.failover.note_turn_succeeded(run.profile, key=key)
   } else if !is_compact && handle_turn_ended_failover_with(w_opt, s_opt, engine, db, owner, key, run, error.unwrap_or(""), now_ms, now_mono_ms, on_start=on_start, fail_kind=fail_kind) {
     if owner.active.contains(key) {

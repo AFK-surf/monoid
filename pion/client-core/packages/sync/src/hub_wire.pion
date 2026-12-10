@@ -67,7 +67,17 @@ struct SharedHubLink {
   host : String
   workspaces : Array[String]
   ready : effect::Deferred[Unit]
-  outgoing : effect::Semaphore
+  // the binary frames waiting for the link's one writer, in the order they go (`SharedHubLink::enqueue`): those before
+  // `out_head` are gone; `out_cur` is the one the shell holds (`out_busy`), handed to it at `out_since` as the
+  // `out_seq`th, an OPEN of stream `out_open_sid` (0: none)
+  out_q : Array[HubOut]
+  mut out_head : Int
+  mut out_cur : Option[HubOut]
+  mut out_busy : Bool
+  mut out_pumping : Bool
+  mut out_seq : Int64
+  mut out_since : Int64
+  mut out_open_sid : Int64
   cold_events : effect::Semaphore
   streams : Map[Int64, HubStream]
   life : Map[String, HubLife]
@@ -134,7 +144,8 @@ pub fn HubClientPool::new(
   }
 }
 
-/// Override stream head / keepalive timers for subsequent links (primarily for fast live-shell tests).
+/// Override stream head / keepalive timers for subsequent links (a value not above 0 keeps the one before):
+/// `core_runtime`'s `hub_client_pool` gives what an end-to-end build's `pion_core_e2e_hub_timeout_ms` says (0 in apps).
 pub fn HubClientPool::set_timeouts(
   self : HubClientPool,
   req_timeout_ms : Int = HUB_REQ_TIMEOUT_MS,
@@ -325,6 +336,7 @@ fn SharedHubLink::close(self : SharedHubLink, why : String, remote_eof : Bool = 
     for ws in self.workspaces { self.connector_changed(ws, false) }
   }
   (self.disconnected)(self.token_refused)
+  self.out_drain()
   for id in self.connector_calls.keys() {
     match self.connector_calls.get(id) {
       Some(call) => { let _ = call.reply.fail(hub_error(why)) }
@@ -456,7 +468,7 @@ fn SharedHubLink::send_text_k(
   may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   // Control JSON frames (`ping`, `pong`, `client.wake`, `hello`, `client.stations`) never allocate
-  // binary stream IDs and must not be head-of-line blocked behind binary `OPEN`/`DATA` writes on `outgoing`.
+  // binary stream IDs and must not be head-of-line blocked behind binary `OPEN`/`DATA` frames on the writer (`enqueue`).
   if !may_send() {
     k(effect::Exit::Interrupted)
     return
@@ -878,7 +890,8 @@ fn SharedHubLink::open_granted_k(
 /// back (the app in the background, the machine asleep) wakes long after anything could have been heard. A probe is
 /// sent instead; one still unanswered at the next wake puts the socket under suspicion and sends another, given
 /// `HUB_PROBE_GRACE_MS`; that one unanswered as well (two wakes in a row with nothing heard) the Hub is down. Before
-/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake.
+/// the welcome nothing is probed nor judged: `HUB_HANDSHAKE_MS` (`start`) bounds the handshake. A frame the shell has
+/// held `HUB_OUT_STALL_MS` lets the socket go at the wake after (`out_stalled`), within that and one `ping_ms`.
 fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> Unit, wait_ms_opt : Option[Int] = None) -> Unit {
   // timer: one liveness probe for the socket and all of its noping=1 event streams.
   let wait_ms = match wait_ms_opt {
@@ -888,6 +901,11 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
   effect::sleep_k(wait_ms, fn(ex : effect::Exit[Unit]) -> Unit {
     match ex {
       effect::Exit::Succeeded(_) if !self.closed => {
+        if self.out_stalled(self.sh.rt.now()) {
+          self.close(HUB_UNAVAILABLE)
+          k(effect::Exit::Succeeded(()))
+          return
+        }
         let mut next_wait : Option[Int] = None
         if self.welcomed {
           let now = self.sh.rt.now()
@@ -923,6 +941,43 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
       other => k(other)
     }
   })
+}
+
+/// A stream's head missed its deadline on a socket not yet under suspicion (`hub-wire.ts` `#suspectOnTimeout`): it
+/// falls under suspicion at once (`hub_alive` false, so nothing new is handed to it and a stream it carries is read
+/// again), a probe sent now unless one is still inside its grace, and the keepalive woken to judge that probe after its
+/// grace alone. A socket whose upstream died while its downstream still talks is let go of within the head's deadline
+/// and one grace, never a whole keepalive wake later; a real round trip (`note_roundtrip`) clears it, so a healthy
+/// socket that only answered one stream slowly stays.
+fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
+  if !self.welcomed || self.closed || self.suspect {
+    return
+  }
+  let now = self.sh.rt.now()
+  let grace = self.probe_grace_ms.to_int64()
+  let in_grace = self.probe_sent_at >= 0L && self.pong_at < self.probe_sent_at && now - self.probe_sent_at < grace
+  if !in_grace {
+    // (a probe write still held by the shell is let go of so this one is sent: `heartbeat_k`)
+    match self.ping {
+      Some(f) => {
+        self.ping = None
+        f.interrupt()
+      }
+      None => ()
+    }
+    self.probe_sent_at = now
+    self.send_probe(now)
+  }
+  self.suspect = true
+  match self.heartbeat {
+    Some(f) => f.interrupt()
+    None => ()
+  }
+  let rem = grace - (now - self.probe_sent_at)
+  let wait = if rem > 1L { rem.to_int() } else { 1 }
+  self.heartbeat = Some(self.sh.rt.fork_quiet_named("hub-heartbeat", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.heartbeat_k(done, wait_ms_opt=Some(wait))
+  }))
 }
 
 /// Whether the socket is under suspicion (`hub-wire.ts` `suspect`): a probe went unanswered a whole keepalive wake
@@ -1136,7 +1191,14 @@ fn HubClientPool::link(self : HubClientPool, workspace : String) -> Option[Share
     host: mesh::url_host(url).unwrap_or(""),
     workspaces: workspaces,
     ready: effect::Deferred::new(),
-    outgoing: effect::Semaphore::new(1),
+    out_q: [],
+    out_head: 0,
+    out_cur: None,
+    out_busy: false,
+    out_pumping: false,
+    out_seq: 0L,
+    out_since: 0L,
+    out_open_sid: 0L,
     cold_events: effect::Semaphore::new(8),
     streams: Map::new(),
     life: life,

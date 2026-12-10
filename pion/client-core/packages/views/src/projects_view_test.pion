@@ -72,8 +72,8 @@ fn pj_open(d : PjDb) -> sql::Sql {
   }
 }
 
-/// A `projectSummary` row: project (null for none), count, running, latest, alert, asking, unread.
-fn pj_row(proj : String, n : Int, running : Int, latest : Int, alert : Int, asking : Int, unread : Int) -> base_codec::Json {
+/// A `projectSummary` row: project (null for none), count, running, latest, alert, asking, unread, waiting.
+fn pj_row(proj : String, n : Int, running : Int, latest : Int, alert : Int, asking : Int, unread : Int, waiting : Int = 0) -> base_codec::Json {
   base_codec::json_arr([
     if proj.length() > 0 { base_codec::json_str(proj) } else { base_codec::json_null() },
     base_codec::json_int(n),
@@ -82,6 +82,7 @@ fn pj_row(proj : String, n : Int, running : Int, latest : Int, alert : Int, aski
     base_codec::json_int(alert),
     base_codec::json_int(asking),
     base_codec::json_int(unread),
+    base_codec::json_int(waiting),
   ])
 }
 
@@ -251,4 +252,23 @@ test "project note cursors use UTF-16 offsets and resume the note on a character
   pj_must(cursor == "n:" + utf16_len(one).to_string(), "the first cursor counts UTF-16 units")
   let next = pj_ok(project_detail(db, ["ws/a"], "ws", "P", cursor=cursor))
   pj_must(one + pj_text(next, "note") == note, "UTF-16 cursor resumes without losing a character")
+}
+
+test "projects and project detail sum waitingCount across stations and omit it when zero" {
+  let d = PjDb::new()
+  d.projects.set("ws/a", [pj_row("Alpha", 2, 1, 50, 0, 0, 0, waiting=1), pj_row("Beta", 1, 1, 40, 0, 0, 0, waiting=0)])
+  d.projects.set("ws/b", [pj_row("Alpha", 3, 2, 70, 0, 0, 0, waiting=1)])
+  let db = pj_open(d)
+  let v = pj_ok(project_projects(db, ["ws/a", "ws/b"], "ws", ProjectPages::new()))
+  match base_codec::json_get(v, "items") {
+    Some(base_codec::Json::Arr(xs)) => {
+      pj_must(pj_field(xs[0], "runningCount") == "3" && pj_field(xs[0], "waitingCount") == "2", "Alpha waitingCount summed: " + base_codec::json_stringify(xs[0]))
+      pj_must(pj_field(xs[1], "runningCount") == "1" && pj_field(xs[1], "waitingCount") == "absent", "Beta omits zero waitingCount: " + base_codec::json_stringify(xs[1]))
+    }
+    _ => panic("items")
+  }
+  let alpha = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Alpha"))
+  pj_must(pj_field(alpha, "runningCount") == "3" && pj_field(alpha, "waitingCount") == "2", "Alpha detail waitingCount: " + base_codec::json_stringify(alpha))
+  let beta = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Beta"))
+  pj_must(pj_field(beta, "runningCount") == "1" && pj_field(beta, "waitingCount") == "absent", "Beta detail omits zero waitingCount: " + base_codec::json_stringify(beta))
 }

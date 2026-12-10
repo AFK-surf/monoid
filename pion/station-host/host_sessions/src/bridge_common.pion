@@ -3,6 +3,7 @@ import "host_http"
 import "host_runtime"
 import "js_json"
 import "net"
+import "pieces"
 import "proc"
 import "station_drivers"
 
@@ -39,6 +40,98 @@ fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) 
     clean_base
   } else {
     clean_base + " (stderr: " + head_chars(tail, 512) + ")"
+  }
+}
+
+// Cursor's, GitHub Copilot's or Pi's process as a session's turns go on it (own-process.ts `OwnProcessSession`): its
+// lines, what came of a line not whole yet, its session ("" until one is open on it: a turn then opens one, else it is
+// prompted at once), and the number its next request goes by. One taken up from the process before is open already, its
+// requests numbered apart from what that process sent it.
+struct BridgeProcess {
+  io : AgentIo
+  parts : pieces::Pieces
+  mut opened : Bool
+  mut session : String
+  mut seq : Int
+  // Whether a turn is opening its session, its prompt not written yet: no next process could follow it.
+  mut opening : Bool
+  // Whole lines read after a turn's end in the chunk that ended it, not acknowledged yet: the next turn's first.
+  pending : Array[Bytes]
+  // Whether a turn's prompt was given it and the turn has not ended (what a next station follows).
+  mut busy : Bool
+}
+
+fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
+  BridgeProcess::{ io: io, parts: pieces::Pieces::new(), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+}
+
+// Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts
+// `snapshot`): its session, whether a turn is under way on it, the station's tools it was opened with, its model; its
+// live steps not kept here (null: the next station's begin anew).
+fn BridgeProcess::snapshot(self : BridgeProcess, kind : station_drivers::RuntimeKind, runner : String, tools : String, model : String, effort : String) -> String {
+  let opt = fn(v : String) -> base_codec::Json { if v == "" { base_codec::json_null() } else { base_codec::json_str(v) } }
+  let turn : Array[(String, base_codec::Json)] = [("busy", base_codec::json_bool(self.busy))]
+  if kind is station_drivers::RuntimeKind::Pi { turn.push(("prompted", base_codec::json_bool(self.busy))) }
+  turn.push(("aborting", base_codec::json_bool(false)))
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runtime", base_codec::json_str(station_drivers::runtime_kind_to_str(kind))),
+    ("id", base_codec::json_str(self.session)),
+    ("runner", base_codec::json_str(runner)),
+    ("turn", base_codec::json_obj(turn)),
+    ("tools", opt(tools)),
+    ("live", base_codec::json_null()),
+  ]
+  if !(kind is station_drivers::RuntimeKind::Pi) { fields.push(("model", opt(model))) }
+  if kind is station_drivers::RuntimeKind::Copilot { fields.push(("effort", opt(effort))) }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+// What a turn reads next of its process: whole lines (with how many bytes they took, acknowledged once taken in), lines a
+// turn before left (none to acknowledge), stderr, its end, or nothing yet.
+enum BridgeRead {
+  BridgeLines(Array[Bytes], Int64)
+  BridgeStderr(Bytes)
+  BridgeGone
+  BridgeNothing
+}
+
+fn BridgeProcess::next(self : BridgeProcess) -> Result[BridgeRead, String] {
+  if self.pending.length() > 0 {
+    let lines : Array[Bytes] = []
+    for l in self.pending { lines.push(l) }
+    self.pending.clear()
+    let mut taken = 0L
+    for l in lines { taken = taken + l.length().to_int64() + 1L }
+    return Ok(BridgeRead::BridgeLines(lines, taken))
+  }
+  match (self.io.read)()? {
+    Out(bytes) => { let (lines, taken) = whole_lines(self.parts, bytes); Ok(BridgeRead::BridgeLines(lines, taken)) }
+    ErrorStream(b) => Ok(BridgeRead::BridgeStderr(b))
+    Closed => Ok(BridgeRead::BridgeGone)
+    Idle => Ok(BridgeRead::BridgeNothing)
+  }
+}
+
+// The turn ended on `lines[at]`: the lines up to it acknowledged (`taken`: what the whole of `lines` took), those after
+// it kept for the next turn, not acknowledged until taken in, so a station taking the process up meanwhile reads them.
+fn BridgeProcess::ended_at(self : BridgeProcess, lines : Array[Bytes], at : Int, taken : Int64) -> Unit {
+  let mut rest = 0L
+  for i in (at + 1)..<lines.length() {
+    self.pending.push(lines[i])
+    rest = rest + lines[i].length().to_int64() + 1L
+  }
+  self.busy = false
+  if taken - rest > 0L { (self.io.consumed)(taken - rest) }
+}
+
+// A turn on `p` by its runtime's wire (`prompt` "" for one under way on a process taken up: nothing written, its end read
+// on, adopt_turn.pion).
+fn bridge_exchange(p : BridgeProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, stop : host_runtime::CancelToken, input : RunnerInput, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit, String] {
+  let text = if prompt == "" { "" } else { bridge_prompt_text(prompt)? }
+  match spec.runtime {
+    station_drivers::RuntimeKind::Pi => pi_exchange_on(p, spec, text, prompt == "", stop, input, fail_kind=fail_kind)
+    station_drivers::RuntimeKind::Copilot => cursor_exchange_on(p, spec, text, prompt == "", stop, input, "Copilot", fail_kind=fail_kind)
+    _ => cursor_exchange_on(p, spec, text, prompt == "", stop, input, "Cursor", fail_kind=fail_kind)
   }
 }
 

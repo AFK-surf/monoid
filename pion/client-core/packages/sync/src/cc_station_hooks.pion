@@ -289,6 +289,13 @@ fn ClientCore::wire_station_hooks(
     let want_whole = scoped_sessions.length() == 0 && scoped_threads.length() == 0
     self.schedule_marks_read(station, sync, scoped_sessions, scoped_threads, want_whole)
   })
+  // (a read the station told: the page of its thread says how far it is read now; its row and the marks go by the
+  // read's own `ThreadReadChanged`)
+  events.set_read_told_hook(fn(th : Int) -> Unit {
+    // (as a page's focus moving tells it: the router's pages and, through the drain, the runtime's own, a chat's page
+    // asked by its thread, its session or its key alike)
+    self.focus_chats_told([(station, Some(th), None)])
+  })
   // (read to its middle on another device: its summary read again, as a read here to its middle is: `putRead`)
   events.set_read_partial_hook(fn(th : Int) -> Unit {
     self.schedule_read_summary(station, th, self.rt.now())
@@ -450,6 +457,7 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
+  events.set_on_overview_read(fn(st : String, _seq : Int) -> Unit { self.puts_known(st) })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
@@ -457,6 +465,8 @@ fn ClientCore::wire_station_hooks(
     self.forget_drawn_stations(ws)
     self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)
+    self.pc_station_written(ws)
+    self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)
     }

@@ -1,6 +1,6 @@
 # Working in `pion/base` (for agents)
 
-Program-agnostic pure-Pion client base workspace (`pion.toml`), mirroring the non-mesh and mesh foundation of `libs/base` on top of official `AFK-surf/pion-packages` ecosystem dependencies and the flat C ABI shell bridge.
+Program-agnostic pure-Pion client base workspace (`pion.toml`), on top of official `AFK-surf/pion-packages` ecosystem dependencies and the flat C ABI shell bridge.
 
 ## Ecosystem Dependencies (`AFK-surf/pion-packages`)
 
@@ -31,6 +31,9 @@ Declared in `[workspace.dependencies]` in `pion.toml` via official Git tags:
 - Keep every package strictly program-agnostic: no product or domain words in `packages/`. Only the existing C ABI symbols (`sf_shell_start`, `sf_shell_stop`, `sf_shell_call`, `sf_shell_call_sync`, `sf_shell_set_say`, `sf_shell_set_media`, `sf_shell_screen_ack`, `sf_shell_screen_ack_wait`, `sf_shell_screen_input`, `sf_free`) are referenced in `packages/shell/native/shell_pion.c`.
 - In `shell_pion.c`, each started shell's completion `ctx` is its generation: `bsh_stop` (and a repeated `bsh_start` or `bsh_attach`) bumps it, drops queued answers, and waits for in-flight users before `sf_shell_stop`, because the Rust shell shuts down in the background and can still answer old ids that a restarted shell reuses. Replacing a wake callback (`bsh_on_wake`, `bsh_attach`) returns only after running calls of the old one end (except from inside one), so its `ctx` may be freed then. Never hold `g_lock` across a call into the shell or a wake callback, and never call `bsh_stop`, `bsh_start` or `bsh_attach` from a wake callback (they abort). `bsh_on_wake` waits for replaced callbacks before counting its own immediate call, or a concurrent `bsh_stop` deadlocks.
 - `bsh_screen_ack` / `bsh_screen_ack_wait` / `bsh_screen_input` are plain C for foreign (media) threads: bind them directly from native code, never through a Pion function, since Pion values are not safe across threads.
+- `Shell::turn_taking` runs until nothing is ready. A host loop whose thread also takes the app's messages passes
+  `yield_now` and takes answers with `pump_one` (`pion/client-core/packages/core_runtime/src/drain.pion` `app_waits`), or
+  a burst of answers (a wake's, a stream's catch-up) holds every message the app sent meanwhile behind it.
 - Run `shell_abi_test.c` with `shell_pion.c` under `-Wall -Wextra -Werror` plain, `-fsanitize=thread`, and `-fsanitize=address,undefined`.
 - Qualify hash calls as `crypto::sha256` / `crypto::sha256_hex` (avoid unqualified `sha256_hex` shadowing in `pionc 0.1.0`).
 - Verify with `pionc fmt --check pion/base`, `pionc check --json pion/base`, `pionc test --json pion/base`, `cc -Wall -Wextra -Werror -fsyntax-only -I"$HOME/.pion/share/pion/runtime" pion/base/packages/shell/native/shell_pion.c`, and `pionc build --target wasm32 pion/base/packages/mesh`.

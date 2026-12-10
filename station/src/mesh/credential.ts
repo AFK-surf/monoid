@@ -3,8 +3,19 @@
 // and not revoked. Which issuer and type it bears is the provider's (cloud/provider.ts): still.fail cloud's unless
 // told otherwise.
 import { createPublicKey, verify } from "node:crypto";
+import {
+  GRANT_MLDSA87_ALG,
+  GRANT_MLDSA87_KTY,
+  MLDSA87_PUBLIC_KEY_BYTES,
+  MLDSA87_SPKI_PREFIX_HEX,
+  decodeBase64UrlStrict,
+  isMlDsa87PubB64Url,
+  parseMlDsa87Sig,
+} from "../../../shared/pq-sig.ts";
 import { type Accepted, STILLFAIL } from "../cloud/provider.ts";
 import { wall } from "../ops/fibers.ts";
+
+const MLDSA87_SPKI_PREFIX = Buffer.from(MLDSA87_SPKI_PREFIX_HEX, "hex");
 
 /// `lockDevice`: the device's base key and its proof for this endpoint, as its hello gave them (cloud/lock.ts).
 /// `home`: whether `workspace` is the station's home one, as of the request; absent is yes. `lockId`: the device's id in
@@ -22,13 +33,32 @@ export function verifyMember(credential: string, keys: any, workspace: string, d
   const parts = credential.split(".");
   if (parts.length !== 3) throw new Error("malformed credential");
   const [head, body, sig] = parts;
+  if (head === undefined || body === undefined || sig === undefined) throw new Error("malformed credential");
   const header = JSON.parse(b64(head).toString());
-  if (header.alg !== "EdDSA" || !accepted.types.includes(header.typ ?? "")) throw new Error("not a member's credential");
+  const alg = header.alg;
+  if ((alg !== "EdDSA" && alg !== GRANT_MLDSA87_ALG) || !accepted.types.includes(header.typ ?? "")) {
+    throw new Error("not a member's credential");
+  }
   const kid: string | undefined = typeof header.kid === "string" ? header.kid : undefined;
-  const jwk = (Array.isArray(keys?.keys) ? keys.keys : []).find((k: any) => kid === undefined || k.kid === kid);
+  const keyList = Array.isArray(keys?.keys) ? keys.keys : [];
+  const matchesAlg = (k: any) =>
+    alg === GRANT_MLDSA87_ALG
+      ? k?.kty === GRANT_MLDSA87_KTY && k?.alg === GRANT_MLDSA87_ALG && typeof k?.pub === "string"
+      : (k?.kty === "OKP" || k?.kty === undefined) && typeof k?.x === "string";
+  const jwk = keyList.find((k: any) => matchesAlg(k) && (kid === undefined || k.kid === kid));
   if (!jwk) throw new Error("unknown credential key");
-  const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: jwk.x }, format: "jwk" });
-  if (!verify(null, Buffer.from(`${head}.${body}`), key, b64(sig))) throw new Error("credential signature invalid");
+  if (alg === GRANT_MLDSA87_ALG) {
+    if (!isMlDsa87PubB64Url(jwk.pub)) throw new Error("unknown credential key");
+    const pubRaw = decodeBase64UrlStrict(jwk.pub);
+    if (!pubRaw || pubRaw.length !== MLDSA87_PUBLIC_KEY_BYTES) throw new Error("unknown credential key");
+    const sigRaw = parseMlDsa87Sig(sig);
+    if (!sigRaw) throw new Error("credential signature invalid");
+    const key = createPublicKey({ key: Buffer.concat([MLDSA87_SPKI_PREFIX, pubRaw]), format: "der", type: "spki" });
+    if (!verify(null, Buffer.from(`${head}.${body}`), key, sigRaw)) throw new Error("credential signature invalid");
+  } else {
+    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: jwk.x }, format: "jwk" });
+    if (!verify(null, Buffer.from(`${head}.${body}`), key, b64(sig))) throw new Error("credential signature invalid");
+  }
   const claims = JSON.parse(b64(body).toString());
   const text = (k: string) => (typeof claims[k] === "string" ? claims[k] : "");
   if (!accepted.issuers.includes(text("iss"))) throw new Error(accepted === STILLFAIL.credential ? "credential not issued by still.fail cloud" : "credential not issued by the control plane");

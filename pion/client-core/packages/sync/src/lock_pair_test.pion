@@ -230,6 +230,8 @@ fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, ro
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open: " + e.to_string())
   }
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new(PT_WS, PT_WS + "/" + PT_ST, rt, db, st.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub(sub)
   core.set_viewer(email, sub=sub, role=role)

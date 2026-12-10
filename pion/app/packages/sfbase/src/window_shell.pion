@@ -296,6 +296,8 @@ fn window_shell_gone(wid : Int) -> Unit {
         window_shells.remove(w)
       }
       shell_gens.remove(sid)
+      // (its bar's places read ahead: let go of with its node, places_ahead_node; forgotten with it)
+      ahead_bars.remove(sid)
       if process_host.untracked() == sid {
         process_host_hand_on(sid)
       }

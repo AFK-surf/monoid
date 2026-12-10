@@ -415,7 +415,7 @@ test "a mermaid chart is the app's own picture, no page for it; over the whole s
 test "a visualization's document: a fragment in the stylesheet with its tokens and what it kept; a whole page as written" {
   let doc = sfbase::viz_document("<p>hi</p>", Some(codec::Json::Object(collections::ordered_map_from_array([("a", codec::Json::String("<b>"))]))), true, 0xF7F6F3FFL)
   if !(doc.starts_with("<!doctype html><html data-theme=\"dark\">")) { panic("assertion failed at viz_wbtest.mbt:430: expected true") }
-  if !(doc.contains("--e-canvas:#22252d")) { panic("assertion failed at viz_wbtest.mbt:431: expected true") }
+  if !(doc.contains("--e-canvas:#26272b")) { panic("assertion failed at viz_wbtest.mbt:431: expected true") }
   if !(doc.contains("--e-line:#f3f5f820")) { panic("assertion failed at viz_wbtest.mbt:432: expected true") }
   if !(doc.contains("{\"widgetState\":{\"a\":\"\\u003cb>\"}}")) { panic("assertion failed at viz_wbtest.mbt:433: expected true") }
   if !(doc.contains(":root:root{background:#f7f6f3}")) { panic("assertion failed at viz_wbtest.mbt:434: expected true") }

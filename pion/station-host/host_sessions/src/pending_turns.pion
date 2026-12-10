@@ -720,6 +720,8 @@ fn deliver_pending_with(
         let thawing = on_files_wait(row)
         if thawing == Some("") { continue }
         if on_start_turn(batch, row, key, keyarg, thawing, prompt, pending, newest)? {
+          // (this turn holds its messages: a start held for a model not reached is not made again besides)
+          net_redeliver_drop(owner, key)
           commit_turn_notes(db, key, next_told)
           mark_workspace_projects_told(owner, key, proj_names, proj_tags)
         }

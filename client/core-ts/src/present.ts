@@ -213,6 +213,88 @@ function presentReset(r: Record<string, unknown>, c: Clock): Record<string, unkn
   };
 }
 
+/// The GPU each of Colab's accelerator keys is, and its memory in GB, as Google Cloud's GPU documentation gives them for
+/// its machine families (Colab's G4 is the G4 family's GPU); none said where Colab has more than one size (A100: 40 or
+/// 80 GB). Its names are the makers': never put into words.
+const COLAB_GPUS: Record<string, [string, string | null]> = {
+  T4: ["NVIDIA Tesla T4", "16"],
+  L4: ["NVIDIA L4", "24"],
+  G4: ["NVIDIA RTX PRO 6000 Blackwell", "96"],
+  A100: ["NVIDIA A100", null],
+  H100: ["NVIDIA H100", "80"],
+};
+
+/// A span of whole minutes in words, as an agent's work says it (views/brief.ts): 5 分钟, 2 小时 5 分.
+export function minutesWords(minutes: number): string {
+  return minutes < 60
+    ? t("core-views.agent.minutes", { m: minutes })
+    : t("core-views.agent.hours", { h: Math.trunc(minutes / 60), m: minutes % 60 });
+}
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/// The chat a pool's machine is held for, as its station told it (to a viewer of that chat's workspace alone): its
+/// session key, and its station's id where that is not the station telling it; none where it is not well formed.
+function machineChat(c: unknown): { chat: { session: string; station?: string } } | null {
+  if (!isObject(c) || typeof c.session !== "string" || c.session === "") return null;
+  if (c.station !== undefined && (typeof c.station !== "string" || c.station === "" || c.station.includes("/"))) return null;
+  return { chat: { session: c.session, ...(typeof c.station === "string" ? { station: c.station } : {}) } };
+}
+
+/// A machine of a Colab account as its page's row says it: what it runs on (`title`: its GPU's model, a TPU "v5e-1
+/// TPU" (Colab's key V5E1), else Colab's key, none "CPU"), what else of it (`note`: Colab's key of a GPU it names, its
+/// memory, more of the machine's own, and that this station did not start it where its pool does not hold it), and
+/// what it has cost (`usage`: how long it has run, about how much that used, its rate; each only where it can be
+/// told). The chat its task is of (`pool.chat`) stays as the station told it, and the one an account's page named of it
+/// (`chat`, views.ts `#machinesChats`) as that page named it. Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
+/// that grows. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
+/// where it goes out again.
+function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<string, unknown> {
+  const gpu = str(m.gpu) ?? null;
+  const highRam = m.highRam === true;
+  const pool = isObject(m.pool) ? m.pool : null;
+  const startedAt = pool !== null && finite(pool.startedAt) ? pool.startedAt : null;
+  const rate = finite(m.rateHourly) && m.rateHourly > 0 ? m.rateHourly : null;
+  const known = gpu !== null && Object.prototype.hasOwnProperty.call(COLAB_GPUS, gpu) ? COLAB_GPUS[gpu]! : null;
+  const tpu = gpu === null ? null : /^V(\d+)E(\d+)$/.exec(gpu);
+  const title = known !== null
+    ? known[0]
+    : gpu === null || gpu === ""
+      ? t("core-views.present.machine.cpu")
+      : tpu !== null
+        ? t("core-views.present.machine.tpu", { tpu: `v${tpu[1]}e-${tpu[2]}` })
+        : t("core-views.present.machine.gpu", { gpu });
+  const note = [
+    ...(known !== null ? [gpu!] : []),
+    ...(known !== null && known[1] !== null ? [t("core-views.present.machine.vram", { gb: known[1] })] : []),
+    ...(highRam ? [t("core-views.present.machine.highRam")] : []),
+    ...(pool === null ? [t("core-views.present.machine.notOurs")] : []),
+  ].join(" · ");
+  const ran = startedAt !== null && finite(checkedAt) && checkedAt > startedAt ? checkedAt - startedAt : null;
+  const minutes = ran === null ? 0 : Math.round(ran / 60_000);
+  const usage = [
+    ...(ran === null
+      ? []
+      : [minutes < 1 ? t("core-views.present.machine.ranUnderMinute") : t("core-views.present.machine.ran", { time: minutesWords(minutes) })]),
+    ...(ran !== null && rate !== null ? [t("core-views.present.machine.used", { cu: ((rate * ran) / 3_600_000).toFixed(2) })] : []),
+    ...(rate !== null ? [t("core-views.present.machine.rate", { cu: rate.toFixed(2) })] : []),
+  ].join(" · ");
+  return {
+    id: str(m.id) ?? "",
+    gpu,
+    highRam,
+    ...(finite(m.rateHourly) ? { rateHourly: m.rateHourly } : {}),
+    ...(pool !== null ? { pool: { ...(startedAt !== null ? { startedAt } : {}), ...(machineChat(pool.chat) ?? {}) } } : {}),
+    title,
+    note,
+    usage,
+    // (the chat its task is of, as an account's page named it: kept as the page's value is put again going out)
+    ...(isObject(m.chat) && typeof m.chat.station === "string" && typeof m.chat.session === "string" && typeof m.chat.title === "string"
+      ? { chat: { station: m.chat.station, session: m.chat.session, title: m.chat.title } }
+      : {}),
+  };
+}
+
 /// Every time in a value, in words beside it: an object with some gets `time: { <field>: stamp }`; a quota's windows
 /// are put as they are drawn. A new value where anything is put; a part with nothing put is the part as it was.
 /// An object is copied only as something is first put in it, its keys looked up in sets: walking a station's 150 KB
@@ -277,6 +359,12 @@ export function times(value: unknown, c: Clock): unknown {
       const kinds = Array.isArray(map.resets) ? map.resets.filter(isObject) : count > 0 ? [{ kind: "credit", left: count, expiries: map.resetExpiries, usable: true }] : [];
       map.resets = kinds.map((r) => presentReset(r, c));
     }
+    // (a Colab account's machines running now; none told by a station from before, or of another provider)
+    const machines = (map ?? from).machines;
+    if (Array.isArray(machines)) {
+      const checkedAt = (map ?? from).checkedAt;
+      (map ??= { ...from }).machines = machines.filter(isObject).map((m) => presentMachine(m, checkedAt));
+    }
   }
   if (stamps !== null) {
     map ??= { ...from };
@@ -287,7 +375,7 @@ export function times(value: unknown, c: Clock): unknown {
 }
 
 /// What `times` puts in a value, for the test that holds it to how it was written before (present.test.ts).
-export const timesParts = { windows, resetsText, presentReset };
+export const timesParts = { windows, resetsText, presentReset, presentMachine };
 
 const NO_TICK = new Set(["chats", "live", "thread", "letters", "history", "host", "net", "way", "stationNet", "status", "notices", "notify", "connection", "draft", "composer", "prefs", "doing", "slackTokens", "joinable", "memberships", "screenCard", "terminalCard", "longJobs", "workspaceMarks"]);
 
@@ -446,6 +534,12 @@ export function badge(status: string): string | null {
 export function rowState(agents: J[]): string | null {
   const marks = agents.map(markOf).filter((m) => m !== null);
   return ["block", "run", "failed"].find((b) => marks.includes(b)) ?? null;
+}
+
+/// Whether a chat at work (`rowState === "run"`) has every running agent waiting on work it started (none actively
+/// running or queued), matching `rowStateLine`'s `atWork` check.
+export function rowWaiting(agents: J[]): boolean {
+  return rowState(agents) === "run" && !agents.some((a) => shownStatus(a) === "queued" || (shownStatus(a) === "running" && waiting(a) === null));
 }
 
 /// Ended: each of its agents ended all_done and no card waits for the viewer, read or not.
@@ -885,6 +979,19 @@ export function maker(m: string | null | undefined, said?: J): J {
   return found ? { id: found[0], name: found[1] } : null;
 }
 
+/// The platforms a station's overview offers a connect on (`overview`): Slack's always; Feishu's where it says
+/// `feishuRegistrations` (a station from before the Feishu connect says none), WeChat's where it says `weixin` or
+/// `weixinRegistrations`, Comma's where it says `comma`, the group's where it says `group`.
+export function connectPlatforms(overview: J): string[] {
+  return [
+    "slack",
+    ...(Array.isArray(get(overview, "feishuRegistrations")) ? ["feishu"] : []),
+    ...(get(overview, "weixin") === true || Array.isArray(get(overview, "weixinRegistrations")) ? ["weixin"] : []),
+    ...(get(overview, "comma") === true ? ["comma"] : []),
+    ...(get(overview, "group") === true ? ["group"] : []),
+  ];
+}
+
 /// A connect with its state and how it runs in words.
 export function connect(c: J): J {
   if (!isObject(c)) return c;
@@ -1063,6 +1170,48 @@ export function profilePlanText(p: J, quota = legacyCodexQuota(p)): string {
   const newerQuota = typeof checkAt === "number" && typeof quotaAt === "number" && quotaAt > checkAt;
   const plan = newerQuota ? quotaPlan || checkPlan : checkPlan || quotaPlan;
   return plan === undefined ? "" : planName(plan, str(get(p, "runtime")));
+}
+
+/// The API credits a coding subscription includes, by its runtime and the plan its page names (`planText`): its
+/// maker's API (`gemini`, `claude`, `openai`, each with its words under `core-views.present.apiCredits`), how many US
+/// dollars a month or billing cycle, and where they are claimed. Antigravity CLI: Google AI Pro and Ultra (the station's
+/// `agyPlan`, g1-pro-tier, g1-ultra-lite-tier and g1-ultra-tier). Claude: Max and Ultra (the station's `claudePlan`).
+/// Codex: ChatGPT Pro (`CODEX_PLAN_NAMES`). Every other plan has none (Google AI Plus, Claude Pro, ChatGPT Plus, Team,
+/// Business and Enterprise included).
+const API_CREDITS: Record<string, Record<string, [string, number]>> = {
+  agy: { pro: ["gemini", 10], "ultra 5x": ["gemini", 40], "ultra 20x": ["gemini", 100] },
+  claude: { max: ["claude", 100], ultra: ["claude", 200] },
+  codex: { "pro 100": ["openai", 100], "pro 200": ["openai", 200], "pro 500": ["openai", 500] },
+};
+const API_CREDITS_AT: Record<string, string> = {
+  gemini: "https://aistudio.google.com/",
+  claude: "https://claude.ai/settings/billing",
+  openai: "https://chatgpt.com/settings/billing",
+};
+
+export type ApiCredits = { title: string; claim: string; amount: string; text: string; url: string };
+
+/// The API credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`): its group's title, its row's
+/// title, how much in words, where and how in words, and the page to claim them on; none for any other profile, and none
+/// for another station's copy of one (`share.role` user: only the subscriber's own account claims them). Of the profile
+/// as its page shows it (its runtime, kind and `planText`).
+export function apiCredits(p: unknown): ApiCredits | null {
+  if (get(get(p, "access"), "kind") !== "subscription") return null;
+  if (get(get(p, "share"), "role") === "user") return null;
+  const runtime = str(get(p, "runtime")) ?? "";
+  const plans = Object.prototype.hasOwnProperty.call(API_CREDITS, runtime) ? API_CREDITS[runtime]! : null;
+  const plan = str(get(p, "planText")) ?? "";
+  const key = plan.toLowerCase();
+  const found = plans !== null && Object.prototype.hasOwnProperty.call(plans, key) ? plans[key]! : null;
+  if (found === null) return null;
+  const [maker, n] = found;
+  return {
+    title: t(`core-views.present.apiCredits.${maker}.title`),
+    claim: t(`core-views.present.apiCredits.${maker}.claim`),
+    amount: t("core-views.present.apiCredits.amount", { n }),
+    text: t(`core-views.present.apiCredits.${maker}.text`),
+    url: API_CREDITS_AT[maker]!,
+  };
 }
 
 /// A profile's display name: `name` if it is a string, else non-empty `label`, else `id` (or `""`).

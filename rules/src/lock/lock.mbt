@@ -233,7 +233,7 @@ fn device(v : Json?, at : Double, c : &Crypto) -> Device raise LockError {
     None => None
     Some(k) =>
       match k {
-        String(k) if kind == "app" && k.length() <= 200 && c.valid_key_id(k) => Some(k)
+        String(k) if kind == "app" && k.length() <= 3500 && c.valid_key_id(k) => Some(k)
         _ => raise Refused("only an app's device signs, with an ed25519 or p256 key")
       }
   }

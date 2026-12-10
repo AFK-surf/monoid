@@ -1197,6 +1197,7 @@ export class Links {
               let authStale = false;
               let left = false;
               const burst = parser.feed(chunk);
+              const wasEstablished = established;
               if (!established) {
                 for (const [evName, , evId] of burst) {
                   if (resumed) {
@@ -1215,6 +1216,8 @@ export class Links {
                   }
                 }
               }
+              // (established on the Hub: its backoff of handing streams back to it begins anew, `HubStationWire`)
+              if (viaHub && established && !wasEstablished) opened.success.established?.();
               // (what a later event of the burst makes nothing of is not told: burst.ts)
               const told = coalesced(burst);
               let sliceAt = core.host.monotonicMs();

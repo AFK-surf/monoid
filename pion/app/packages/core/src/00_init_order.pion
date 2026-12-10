@@ -79,26 +79,35 @@ let decode_fg_ms : signals::Ref[Double] = signals::ref_new(0.0)
 /// Foreground predicate for `decode_fg_ms` (default: always true until host wires visibility).
 let decode_fg_check : signals::Ref[Option[() -> Bool]] = signals::ref_new(Option::None)
 
+// origin: core.pion: parsed_in
+let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+// origin: core.pion: parsed_moved
+let parsed_moved : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
+// origin: core.pion: wire_moving_at
+/// When a finger was last said to drag (set_wire_moving), on decode_now_ms's clock; -1 never.
+let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
+
+// origin: core.pion: wire_moving_ms
+/// How long after a finger was said to drag what the core says is counted as said while it dragged: two frames.
+let wire_moving_ms : Double = 100.0
+
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)
 
 /// Single-parse outlier cap (ms): a single JSON parse exceeding 60 s reflects OS sleep / clock jump.
 let decode_single_outlier_ms : Double = 60000.0
 
-// origin: core.mbt:519:1:42:42
-let ahead_void : Array[(String, Bool)] = []
-
-// origin: core.mbt:523:1:27:39
-let ahead_at : signals::Ref[Int] = signals::ref_new(0)
-
-// origin: core.mbt:529:1:37:37
-let voided : Array[(Int, String)] = []
-
 // origin: core.mbt:658:5:48:65
 pub let on_failed : signals::Ref[Option[(String) -> Unit]] = signals::ref_new(Option::None)
 
 // origin: core.mbt:663:5:45:62
 pub let on_restarted : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+
+/// Told after the core engine stops (`stop()` or before restart's `ffi_start()`), so hosts can drop
+/// any pre-stop messages still buffered in the UI queue (`ui::invalidate_channel("core")`).
+pub let on_stopped : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
 
 // origin: delta.mbt:1142:1:28:28
 let keyed_at_least : Int = 32
@@ -121,7 +130,7 @@ let reports : Array[String] = ["client.focus", "client.shown", "client.reports",
   "markdown", "code.ink", "history.tool", "ref.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"]
 
 // origin: replay.mbt:160:1:31:31
-let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback"]
+let ambient : Array[String] = ["downloads", "driveTransfers", "chatFeedback", "profileDetail", "profilePlaces"]
 
 // origin: replay.mbt:170:1:33:33
 let outs_said : Array[String] = []

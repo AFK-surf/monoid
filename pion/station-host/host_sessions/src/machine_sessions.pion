@@ -503,23 +503,16 @@ pub fn copy_transcript(roots : String, found : MachineFound, shared : String, st
   Ok(trim_trailing_slash(shared) + "/" + primary_rel)
 }
 
-// All profiles configured for `runtime` that are allowed in `ws` (lifecycle.ts `hub.profilesIn(ws).filter(...)`).
-fn workspace_runtime_profiles(w : World, owner : TurnOwner, runtime : String, ws : Option[String]) -> Array[station_drivers::Profile] {
-  let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => return [] }
-  let home = home_workspace(w, owner.data)
-  let raw = match prop(cfg, "profiles") {
-    Arr(v) => v
-    _ => [base_codec::json_obj([("id", base_codec::json_str("default")), ("runtime", base_codec::json_str(runtime)), ("home", base_codec::json_str("profiles/default"))])]
+// The model a session taken up from this machine ran, kept where a login of its workspace runs it (`profiles`, as the
+// pool reads each); else none, the one picked running its own (lifecycle.ts `continueFound`).
+fn machine_kept_model(profiles : Array[station_drivers::Profile], model : Option[String]) -> Option[String] {
+  match model {
+    Some(m) => {
+      for p in profiles { if station_drivers::profile_serves_model(p, Some(m)) { return Some(m) } }
+      None
+    }
+    None => None
   }
-  let out : Array[station_drivers::Profile] = []
-  for entry in raw {
-    let id = field(entry, "id")
-    if id == "" { continue }
-    let prof = match profile_config(w, owner.data, id, runtime) { Ok(p) => p; Err(_) => continue }
-    if !profile_allowed_in(entry, prof, ws, home) || !borrowed_serves(w, owner.data, id, ws, home) { continue }
-    out.push(prof)
-  }
-  out
 }
 
 // Returns true if `ticket` now owns `found.id`; false if another ticket owns it (and `(ticket, found)` was queued).
@@ -662,21 +655,15 @@ fn MachineDoor::going_on(self : MachineDoor, w : World, s : Scope, db : sql_db::
     FoundHere(_, None) => {
       if found.runtime == "agy" && !self.agy_try_acquire(ticket, found) { return }
       let ws : Option[String] = if viewer.home { None } else { Some(viewer.workspace) }
-      let profiles = workspace_runtime_profiles(w, owner, found.runtime, ws)
+      // (each as the pool reads it: lifecycle.ts' `hub.profilesIn`, its last check's models)
+      let cfg = match disk_json(w, owner.data + "/config.json") { Ok(c) => c; Err(_) => base_codec::json_null() }
+      let profiles = workspace_runtime_candidates(Some(w), db, cfg, owner.data, found.runtime, ws, home_workspace(w, owner.data))
       if profiles.length() == 0 {
         let title = match station_drivers::runtime_kind_from_str(found.runtime) { Some(k) => station_drivers::runtime_label(k); None => found.runtime }
         finish(said_coded(words, 400, "station.session.noProfile", args=[("runtime", title)]), false)
         return
       }
-      // (the model it ran, where a profile of the workspace runs it; else the one picked runs its own)
-      let kept_model = match found.model {
-        Some(m) => {
-          let mut ok = false
-          for p in profiles { if station_drivers::profile_serves_model(p, Some(m)) { ok = true; break } }
-          if ok { Some(m) } else { None }
-        }
-        None => None
-      }
+      let kept_model = machine_kept_model(profiles, found.model)
       let profile = match kept_model {
         Some(m) => match select_profile(w, db, owner, found.runtime, Some(m), ws, [], [], true) {
           Ok(p) => p

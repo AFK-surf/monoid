@@ -515,7 +515,7 @@ test "Hub routing and handoff labels fit at 320 points in English at 1.3 scale" 
   if !has_action || words != [] { panic("Hub detail labels do not fit at 320 points") }
 }
 
-test "Connect wizard starts on Station and switches to Hub only on press" {
+test "Connect wizard opens one Station's own wizard, and asks the platform then where it runs where the Hub may run it" {
   for hosted in [false, true] {
     let mode = if hosted { "settings-new-connect-platform-hub" } else { "settings-new-connect-platform" }
     let t = setting_tester(.Connects(""), 1280.0, mode=mode)
@@ -524,16 +524,21 @@ test "Connect wizard starts on Station and switches to Hub only on press" {
     let title = sf::t("web-pages.connect.hub.hosted")
     let authorization = sf::t("web-pages.connect.hub.authorization")
     if t.find("Slack").is_none() || t.find(authorization).is_some() {
-      panic("expected Station's platform wizard")
+      panic("expected a platform first")
     }
-    if t.find(title).is_some() != hosted { panic("Hub opt-in availability") }
+    // (no Hub button at the foot of a station's wizard: the Hub is where it runs, chosen after the platform)
+    if t.find(title).is_some() { panic("Hub button at the foot") }
+    if t.find(sf::t("web-pages.connects.wizard.platformLead")).is_some() != hosted { panic("the wizard of choices only where the Hub may run it") }
     if hosted {
-      t.tap_text(title)
+      t.tap_text(sf::t("web-pages.connect.next"))
       t.run_for(ui::move_most_ms)
-      if t.find(authorization).is_none() { panic("expected Hub setup after opt-in") }
+      if t.find(hub_title()).is_none() { panic("the Hub offered where it runs") }
+      t.tap_text(sf::t("web-pages.connect.next"))
+      t.run_for(ui::move_most_ms)
+      if t.find(authorization).is_none() { panic("expected Hub setup once chosen") }
       t.tap_text(sf::t("common.cancel"))
       t.run_for(ui::move_most_ms)
-      if sf::presenting() { panic("Station setup remained open under Hub setup") }
+      if sf::presenting() { panic("Hub setup left open") }
     }
   }
 }

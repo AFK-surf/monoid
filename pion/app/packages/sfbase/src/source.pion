@@ -452,6 +452,8 @@ fn sanitize_profile_array_json(arr : codec::Json) -> (Bool, codec::Json) {
 pub fn sanitize_kept_json(name : String, value : codec::Json) -> codec::Json {
   match (name, value) {
     ("stationPart", Array(_)) => sanitize_profile_array_json(value).1
+    // (an account's page: its profile's active login)
+    ("profileDetail", .Object(_)) => sanitize_profile_item_json(value)
     ("profiles", .Object(obj)) => {
       let has_top = collections::ordered_map_contains_mapkey(obj, "machineLogins") || collections::ordered_map_contains_mapkey(obj, "manages")
       let (items_changed, clean_items) = match collections::ordered_map_get_mapkey(obj, "items") {
@@ -641,6 +643,11 @@ pub fn invalidate_auth_scope(src : Source, matches : (String, collections::Order
   last_said.v = collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
   })
+  // (the workspace's size said by its list last read may be another account's now: stillfail's reports)
+  chats_scale_seen.v = (0, 0)
+  // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
+  // places_ahead_node)
+  places_ahead_forgot()
   let pending_bumps : Array[signals::Signal[Int]] = []
   followed_invalidate_matching(src, matches, pending_bumps)
   kept_forget_matching(src, fn(key) {

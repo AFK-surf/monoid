@@ -140,10 +140,6 @@ fn CmftState::flush_all_pending_usage(self : CmftState, owner : TurnOwner) -> Un
   for cid in self.pending_usage.keys() { cmft_flush_usage_on(self, owner.comma_bridge, cid) }
 }
 
-fn CmftState::send_usage(self : CmftState, owner : TurnOwner, connect_id : String, params : base_codec::Json) -> Unit {
-  cmft_send_usage_on(self, owner.comma_bridge, connect_id, base_codec::json_stringify(params))
-}
-
 fn CmftState::draft(self : CmftState, owner : TurnOwner, t : CmftTurn, status : String, preview : String, at : Int64, step : Option[(String, String)]) -> Unit {
   if t.suppress { return }
   let (name, id) = step.unwrap_or(("", ""))

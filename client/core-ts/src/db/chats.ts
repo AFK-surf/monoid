@@ -150,6 +150,7 @@ export class ChatsStore {
       asks: this.#env.derive.asks(row) ? 1 : 0,
       state: this.#env.derive.state(row),
       watched: this.#env.derive.watched(row) ? 1 : 0,
+      waiting: this.#env.derive.waiting?.(row) ? 1 : 0,
     };
   }
 
@@ -157,7 +158,7 @@ export class ChatsStore {
   #putChatRow(station: string, archived: number, id: string, row: J, ord: number, before: J | undefined, ordBefore: number | undefined, c: ChatCols = this.#chatCols(row)): void {
     // (asked before the record is put: its triggers take the row kept beside it)
     const beside = this.#env.kept.writing("chat", [station, id]);
-    this.#env.run(PUT_CHAT, [station, id, archived, ord, c.thread, c.session, c.clientKey, c.lastActive, c.pinnedAt, c.unread, c.mine, c.running, c.tone, c.asks, c.state, c.watched, c.json]);
+    this.#env.run(PUT_CHAT, [station, id, archived, ord, c.thread, c.session, c.clientKey, c.lastActive, c.pinnedAt, c.unread, c.mine, c.running, c.tone, c.asks, c.state, c.watched, c.waiting, c.json]);
     this.#chatsHeld.get(K(archived ? "archived" : "chats", station))?.set(id, { row, ord });
     const kept = frozen(JSON.parse(JSON.stringify(row)));
     this.#env.cache.set(K("chat", station, archived, id), kept);

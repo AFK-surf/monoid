@@ -806,6 +806,43 @@ export interface QuotaReset {
 	refills?: string;
 }
 
+/** A chat a Colab pool's machine is held for, as its station tells a viewer of that chat's workspace. */
+export interface QuotaMachineChat {
+	/** The chat's session key on its station. */
+	session: string;
+	/** The station it is on, by its id, where that is not the station telling the quota. */
+	station?: string;
+}
+
+export interface QuotaMachinePool {
+	/** When the pool started it (ms). */
+	startedAt?: number;
+	/**
+	 * The chat whose task holds it now: told only to a viewer of that chat's workspace (a station from before tells
+	 * none).
+	 */
+	chat?: QuotaMachineChat;
+}
+
+/** A machine a Google Colab account runs now, as its station tells it, with its words. */
+export interface QuotaMachine {
+	/** Colab's endpoint name for the VM: its key. */
+	id: string;
+	/** Its accelerator as Colab names it (T4, L4, G4, A100, H100, V5E1, V6E1); none: CPU only. */
+	gpu?: string;
+	highRam?: boolean;
+	/** Compute units an hour of this machine; absent where its station cannot tell (machines of different types on the account). */
+	rateHourly?: number;
+	/** Present only where the station's own Colab pool holds it (that station started it). */
+	pool?: QuotaMachinePool;
+	/** What it runs on: its GPU's model (NVIDIA L4), a TPU (v5e-1 TPU), CPU. */
+	title?: string;
+	/** The rest of it in words: Colab's key of a GPU its title names, its memory, more memory of the machine's own, and that this station did not start it (empty: nothing to say). */
+	note?: string;
+	/** What it has cost, in words: how long it ran until the quota was read, about how much that used, its rate (empty: none can be told). */
+	usage?: string;
+}
+
 /** How full something is. */
 export type Level = "ok" | "amber" | "red";
 
@@ -837,6 +874,8 @@ export interface Quota {
 	resetText?: string;
 	/** Each kind of reset it holds, as offered (all of them together, as one, where the provider has one kind or its station tells no kinds); present with `resetCount`. */
 	resets?: QuotaReset[];
+	/** A Google Colab account's machines running now; absent from a station of before, on other providers and where the list could not be read. */
+	machines?: QuotaMachine[];
 	/** ok | unsupported | unavailable | blocked (the provider refuses the account) */
 	state: string;
 	windows: QuotaWindow[];
@@ -1181,6 +1220,31 @@ export interface PickQuotaWindow {
 	refillShort?: string;
 }
 
+/** The chat a machine's task is of, as its row names it and opens it. */
+export interface ProfileMachineChat {
+	/** Its station's address. */
+	station: string;
+	session: string;
+	/** What it is called, as the device's lists have it. */
+	title: string;
+}
+
+/** A machine of an allowance as its page's row says it. */
+export interface ProfileMachine {
+	id: string;
+	/** As QuotaMachine's. */
+	title: string;
+	/** As QuotaMachine's. */
+	note: string;
+	/** As QuotaMachine's. */
+	usage: string;
+	/**
+	 * The chat whose task holds it now, on an account's page (`profileDetail`) alone: where its station told it
+	 * (to a viewer of that chat's workspace) and this device's lists have that chat.
+	 */
+	chat?: ProfileMachineChat;
+}
+
 /** A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.) */
 export interface Ago {
 	ago: string;
@@ -1188,8 +1252,9 @@ export interface Ago {
 
 /**
  * An allowance as a profile's row, chips and page read it (quota_chip.mbt, profiles.mbt quota_section, accounts.mbt):
- * each window's chip, why it cannot be read, its credits, its resets, when it was read. The rest of a Quota (its plan,
- * its credits' figures, its windows' percentages and times) is the core's.
+ * each window's chip, why it cannot be read, its credits, its resets, its machines, when it was read. The rest of a
+ * Quota (its plan, its credits' figures, its windows' percentages and times, what its machines' words are made of) is the
+ * core's.
  */
 export interface ProfileQuota {
 	/** As Quota's: chips only where ok. */
@@ -1200,6 +1265,8 @@ export interface ProfileQuota {
 	resetCount?: number;
 	/** As Quota's. */
 	resets?: QuotaReset[];
+	/** As Quota's: a row each in a section of their own on its page. */
+	machines?: ProfileMachine[];
 	/** When it was read (`checkedAt`), in words. */
 	time?: Record<string, Ago>;
 }
@@ -2204,8 +2271,6 @@ export interface PrefsView {
 	rateOverlay?: string;
 	/** How files dragged into a chat go unless the chat says otherwise (`dropFiles`): file, or (none) path. */
 	dropAs?: string;
-	/** Where external http(s) links open on this device when an in-app browser is available: `system` for the system browser, or `app` / (none) for the built-in browser. */
-	openLinks?: string;
 	/**
 	 * The model Poke (the selection-intent helper) asks on this device: `<runtime> <model>` as the `pick` view names them (runtime `claude`,
 	 * `codex`, `agy` or `dsh`, one space, the model's id), or (none) a small one the station chooses.
@@ -2294,10 +2359,9 @@ export interface PrefsView {
 	 */
 	previewSizes?: Record<string, string>;
 	/**
-	 * Each sidebar of the wide frame as it was left on this device, by its group
-	 * (`<chats|settings|files|profiles|stations|tabs>`): its width, the person's in every workspace, by `\n<group>`; folded, each
-	 * workspace's own, `closed` by `<workspace>\n<group>` (a width kept there before, `<width>` or `<width>,closed`, is read where
-	 * none is kept by the group alone).
+	 * The wide frame's sidebar as it was left on this device, one for every place and workspace: `\nside` (`\ntabs` beside
+	 * the system's tabs), `<width>` or `<width>,closed`. Kept before by its group (`<chats|settings|files|profiles|stations|tabs>`):
+	 * its width by `\n<group>`, folded by `<workspace>\n<group>`, the chats' read where none is kept.
 	 */
 	sidebars?: Record<string, string>;
 	/**
@@ -2771,6 +2835,11 @@ export interface VaultAsk {
 	answer?: string;
 	/** With answer approve, a use: the longest it may be given for (once | hour | chat). */
 	lasts?: string;
+	/**
+	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`): one
+	 * more choice, `vault.approve` with scope `chat`, the card's timeout and `mine: true`. Absent otherwise.
+	 */
+	mine?: boolean;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
 	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */

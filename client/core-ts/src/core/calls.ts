@@ -391,7 +391,7 @@ export const VAULT_CALLS = ["state", "lock", "setup", "setupPreview", "acceptTof
 export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock", "sync", "setSettings", "disconnect", "approve", "deny", "signinFill", "saveFromVault"];
 
 /// The workspace lock's calls (views/lock.ts).
-export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn", "adoptNewRoot"];
+export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn", "adoptNewRoot", "readyNewcomer"];
 
 /// The calls on a new device showing this one's code (views/pair.ts, `lockPrompts`).
 export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
@@ -445,6 +445,28 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "worst_tree_ms",
   "worst_msgs_ms",
   "worst_paint_ms",
+  "moved_frames",
+  "moved_laid_frames",
+  "late_vsync",
+  "late_vsync_max_ms",
+  "present_frames",
+  "present_jank",
+  "present_missed_beats",
+  "active_frames",
+  "active_jank",
+  "active_low_hz",
+  "true_gpu_frames",
+  "true_gpu_over_8",
+  "true_gpu_over_16",
+  "true_gpu_max_ms",
+  "present_miss_max_ms",
+  "top_hz",
+  "core_msgs",
+  "core_bytes",
+  "moved_core_msgs",
+  "moved_core_bytes",
+  "stations_bucket",
+  "chats_bucket",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {

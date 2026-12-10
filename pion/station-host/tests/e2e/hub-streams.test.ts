@@ -180,6 +180,7 @@ test("Pion serves real member streams after cloud token and ML-DSA-87 proof", { 
   const h1 = await head(1);
   assert.ok(h1.kind === "RES" && h1.meta.status === 200 && h1.flags & FLAG_SSE_PRIO);
   assert.equal(Object.fromEntries(h1.meta.headers)["stillfail-follows"], "running");
+  assert.equal(Object.fromEntries(h1.meta.headers)["stillfail-live-rates"], "1");
   const cursor = await given("real made and cursor", () => text(1).includes("event: made") && /^id: (.+)$/m.exec(text(1))?.[1], detail);
   const cam = signMemberJwt("w1", peer, "viewer", { sub: "user-cam", email: "cam@example.com" });
   open(2, "/admin/api/events?noping=1&since=" + cursor, true, cam);

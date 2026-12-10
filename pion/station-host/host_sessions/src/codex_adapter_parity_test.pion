@@ -159,7 +159,7 @@ test "parity(codex): live codex_actor_io full lifecycle, rollout learning, steer
   let acct_stop = host_runtime::CancelToken::new()
   let box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(16)
   let acct_box = match box_r { Ok(m) => m; Err(e) => panic(e) }
-  let account = AccountRunner::{ box: acct_box, stop: acct_stop, renew: Channel::new(4) }
+  let account = AccountRunner::new(acct_box, acct_stop, Channel::new(4))
   let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
   let state = CodexState::{
@@ -322,7 +322,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let stop_s = host_runtime::CancelToken::new()
   let box_s_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
   let box_s = match box_s_r { Ok(m) => m; Err(e) => panic(e) }
-  let acct_s = AccountRunner::{ box: box_s, stop: stop_s, renew: Channel::new(2) }
+  let acct_s = AccountRunner::new(box_s, stop_s, Channel::new(2))
   let sess_s_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sess_s = match sess_s_r { Ok(m) => m; Err(e) => panic(e) }
   let st_s = CodexState::{ profile: "p-st", sessions: sess_s, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
@@ -371,7 +371,7 @@ test "parity(codex): production steer capability, steer confirmation timings (ac
   let stop_f = host_runtime::CancelToken::new()
   let box_f_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(8)
   let box_f = match box_f_r { Ok(m) => m; Err(e) => panic(e) }
-  let acct_f = AccountRunner::{ box: box_f, stop: stop_f, renew: Channel::new(4) }
+  let acct_f = AccountRunner::new(box_f, stop_f, Channel::new(4))
   let sess_f_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
   let sess_f = match sess_f_r { Ok(m) => m; Err(e) => panic(e) }
   let st_f = CodexState::{ profile: "p-fail", sessions: sess_f, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }
@@ -547,7 +547,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let acct_stop = host_runtime::CancelToken::new()
   let box_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(16)
   let acct_box = match box_r { Ok(m) => m; Err(e) => panic(e) }
-  let account = AccountRunner::{ box: acct_box, stop: acct_stop, renew: Channel::new(4) }
+  let account = AccountRunner::new(acct_box, acct_stop, Channel::new(4))
   let sess_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
   let sessions = match sess_r { Ok(m) => m; Err(e) => panic(e) }
   let state = CodexState::{
@@ -638,7 +638,7 @@ test "parity(codex): live codex_actor_io 2-strike bare Bad Request recovery, tur
   let init_err_script = "#!/bin/sh\nIFS= read -r _line\nprintf '%s\\n' '{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"bad init\"}}'\n"
   let stop_ie = host_runtime::CancelToken::new()
   let box_ie_r : Result[host_runtime::Mailbox[CodexTurn], String] = host_runtime::Mailbox::new(4)
-  let acct_ie = AccountRunner::{ box: match box_ie_r { Ok(m) => m; Err(e) => panic(e) }, stop: stop_ie, renew: Channel::new(2) }
+  let acct_ie = AccountRunner::new(match box_ie_r { Ok(m) => m; Err(e) => panic(e) }, stop_ie, Channel::new(2))
   let sess_ie_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let sess_ie = match sess_ie_r { Ok(m) => m; Err(e) => panic(e) }
   let state_ie = CodexState::{ profile: "p-ie", sessions: sess_ie, pending: Map::new(), turns: Map::new(), loaded: Map::new(), refused: Map::new(), next_id: 2, ready: false }

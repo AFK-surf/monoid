@@ -127,22 +127,6 @@ pub fn ServeEndpoint::is_member_open(self : ServeEndpoint, conn_id : Int64) -> B
   }
 }
 
-/// Signal EOF on a member connection's control stream.
-pub fn ServeEndpoint::eof_member_control(
-  self : ServeEndpoint,
-  conn_id : Int64,
-) -> Array[mesh_door::DoorAction] {
-  let door = match self.doors.get(conn_id) {
-    Some(d) => d
-    None => return []
-  }
-  let acts = door.eof_control()
-  if door.is_closed() {
-    self.accept.mark_handler_closed(conn_id)
-  }
-  acts
-}
-
 /// Process control-stream bytes for a member connection using caller-provided admit/renew callbacks.
 /// Renew failures returning `MemberRenewResult::SoftError` reply `{error}` without closing the connection.
 pub fn ServeEndpoint::feed_member_control(
@@ -226,47 +210,6 @@ pub fn ServeEndpoint::accept_member_stream(
     self.accept.mark_handler_closed(conn_id)
   }
   acts
-}
-
-/// Poll deadlines & expiry for a member connection at `now_ms`.
-pub fn ServeEndpoint::poll_member_deadlines(
-  self : ServeEndpoint,
-  conn_id : Int64,
-  cloud : CloudRoster,
-  now_ms : Int64,
-  hooks : MemberCheckHooks,
-) -> Array[mesh_door::DoorAction] {
-  let door = match self.doors.get(conn_id) {
-    Some(d) => d
-    None => return []
-  }
-  let remote_id = self.remotes.get(conn_id).unwrap_or("")
-  let sess_opt = self.members.get(conn_id)
-  let acts = door.poll_deadlines(
-    now_ms,
-    fn() -> mesh_door::StreamGuardVerdict {
-      match sess_opt {
-        None => mesh_door::StreamGuardVerdict::Close(3, "credential_expired")
-        Some(sess) => check_member_gone(cloud, sess, remote_id, now_ms, hooks)
-      }
-    },
-  )
-  if door.is_closed() {
-    self.accept.mark_handler_closed(conn_id)
-  }
-  acts
-}
-
-pub fn ServeEndpoint::close_connection(
-  self : ServeEndpoint,
-  conn_id : Int64,
-  remote_id : String,
-) -> Option[mesh_accept::CloseDirective] {
-  self.superseded.forget(remote_id, conn_id)
-  self.doors.remove(conn_id)
-  self.members.remove(conn_id)
-  self.remotes.remove(conn_id)
-  self.accept.on_served(conn_id)
 }
 
 // ── Waiting moved-lock refusal & admission recovery (`station/src/mesh/serve.ts` #9067) ──

@@ -13,7 +13,8 @@ import { Effect } from "effect";
 import { Data, HEARD_FLUSH_MS, TRANSCRIPT_FLUSH_MS, dbName, type RowChange } from "../src/data.ts";
 import { CHUNK, importFormer } from "../src/db/import.ts";
 import { placesFor, sameTurns } from "../src/db/account.ts";
-import { VERSION, giveBackRoomStep } from "../src/db/schema.ts";
+import { outboxAsideKey } from "../src/db/docs.ts";
+import { MIGRATIONS, VERSION, giveBackRoomStep } from "../src/db/schema.ts";
 import { type Sql, type SqlRow, type SqlValue, SqlError } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -2466,4 +2467,70 @@ test("letting_many_transcripts_go_counts_what_they_take_once_not_once_for_each",
     const sums = sql.reads.slice(from).filter((q) => /sum\(bytes\)/.test(q) && /log_bytes/.test(q)).length;
     assert.ok(sums <= 2, `${sums} sums of every transcript's count for ${gone} let go`);
   } finally { runner.shutdown(); }
+});
+
+/// An account an older core wrote (the base schema alone, none of the tables, columns and triggers made at open), one
+/// of its chats' documents broken JSON, its queued message and draft beside it (`dirty_db_test.pion`'s twin).
+function olderWithBrokenChat(host: FakeHost, sub: string): void {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  host.sqls.set(dbName(sub), sql);
+  sql.exec(MIGRATIONS[0]!);
+  sql.exec(`PRAGMA user_version = ${VERSION}`);
+  for (let i = 0; i < 4; i++) {
+    const doc = i === 3 ? "{" : JSON.stringify({ id: `c-${i}`, session: `k-${i}`, thread: 100 + i, title: `Chat ${i}`, lastActiveAt: 2000 + i * 10 });
+    sql.run("INSERT INTO chat (station, id, archived, ord, thread, session, last_active, unread, json) VALUES (?, ?, 0, ?, ?, ?, ?, 0, ?)",
+      ["w/a", `c-${i}`, i, 100 + i, `k-${i}`, 2000 + i * 10, doc]);
+  }
+  sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["w/a", 101, JSON.stringify([{ id: "out-1", text: "queued while away" }])]);
+  sql.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["w/a", 102, "{"]);
+  sql.run("INSERT INTO draft (station, chat, json) VALUES (?, ?, ?)", ["w/a", "c-2", JSON.stringify({ text: "half written" })]);
+  // (an unreadable outbox row's text set aside before: `docs.ts` `#outboxAside`)
+  sql.run("INSERT INTO meta (key, value) VALUES (?, ?)", [outboxAsideKey("w/a", 103, "{"), "{"]);
+}
+
+test("an_account_whose_chat_document_is_broken_json_is_made_again_with_what_was_done_here_never_locked_out", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  olderWithBrokenChat(host, "s1");
+  const before = host.sqls.get(dbName("s1"));
+  const data = new Data(host, runner, { owner: () => "s1" });
+  await run(data.open(["s1"]));
+  assert.deepEqual([...data.notes.values()], [], "the account opens on its file, not in memory this run");
+  assert.notEqual(host.sqls.get(dbName("s1")), before, "made again, as a damaged one is");
+  assert.deepEqual(host.reported.map((e) => e.name), ["LocalDbMadeAgain"]);
+  assert.match(host.reported[0]!.message, /malformed JSON/);
+  // What was done here is kept as it was, the unreadable outbox row's text too; the chats come again from the station.
+  assert.deepEqual(host.rows(dbName("s1"), "SELECT thread, json FROM outbox ORDER BY thread"),
+    [[101, JSON.stringify([{ id: "out-1", text: "queued while away" }])], [102, "{"]]);
+  assert.deepEqual(data.locals("outbox").map(([, k, v]) => [k, Array.isArray(v)]), [["101", true], ["102", false]], "the unreadable row is not read as messages");
+  assert.deepEqual(host.rows(dbName("s1"), "SELECT json FROM draft"), [[JSON.stringify({ text: "half written" })]]);
+  assert.deepEqual(host.rows(dbName("s1"), "SELECT count(*) FROM chat"), [[0]]);
+  assert.deepEqual(host.rows(dbName("s1"), "SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'"), [[outboxAsideKey("w/a", 103, "{"), "{"]], "what was set aside is kept too");
+  runner.shutdown();
+});
+
+test("an_outbox_row_that_cannot_be_read_is_set_aside_whole_never_written_over_by_the_next_message", async () => {
+  for (const raw of ["{", JSON.stringify({ id: "out-0", text: "a lone object no core writes" })]) {
+    const host = new FakeHost();
+    const runner = new Runner(host.time.clock);
+    const data = new Data(host, runner, { owner: () => "s1" });
+    await run(data.open(["s1"]));
+    host.sqls.get(dbName("s1"))!.run("INSERT INTO outbox (station, thread, json) VALUES (?, ?, ?)", ["w/a", 102, raw]);
+    assert.deepEqual(data.locals("outbox").map(([, k, v]) => [k, v === undefined || !Array.isArray(v)]), [["102", true]], "read as no list, never thrown");
+    data.putLocal("outbox", "w/a", "102", [{ id: "out-2", text: "sent after it" }]);
+    await run(data.written);
+    assert.deepEqual(host.rows(dbName("s1"), "SELECT json FROM outbox WHERE thread = 102"), [[JSON.stringify([{ id: "out-2", text: "sent after it" }])]]);
+    assert.deepEqual(host.rows(dbName("s1"), "SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'"), [[outboxAsideKey("w/a", 102, raw), raw]], "the unreadable text kept whole beside it");
+    // (its last message confirmed: the row deleted, what was set aside stays)
+    data.putLocal("outbox", "w/a", "102", undefined);
+    await run(data.written);
+    assert.equal(host.rows(dbName("s1"), "SELECT key FROM meta WHERE key LIKE 'outbox-aside:%'").length, 1);
+    runner.shutdown();
+  }
+});
+
+test("an_outbox_aside_key_is_the_pion_cores", () => {
+  // (`dirty_db_test.pion` holds the same two)
+  assert.equal(outboxAsideKey("w/a", 102, "{"), "outbox-aside:w/a:102:021fb596db81e6d0");
+  assert.equal(outboxAsideKey("ws/st", 7, "中文"), "outbox-aside:ws/st:7:72726d8818f69306");
 });

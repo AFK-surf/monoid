@@ -37,29 +37,13 @@
 # long they may take, 90 s), which never hold a release back. The Windows installer goes with its raw form (`--raw`,
 # <exe>.raw.zst: what later releases' deltas are made from), its hash in the signed words.
 set -eu
-# The feeds installed apps update from carry the Hermes core's apps alone (pion/app's STILLFAIL_CORE=ts): an
-# environment that asks for the Pion core's (pion/app/scripts' STILLFAIL_CORE=pion, made apart and put on no feed) is
-# refused before anything is built, signed or put, whatever is asked of this script.
-# Android's APK carries both cores (pion/app/scripts/beta.sh build: android-pion.sh's STILLFAIL_CORE=dual, under ts as
-# here), so STILLFAIL_CORE=dual is taken where Android alone is asked.
-case "${STILLFAIL_CORE:-ts}" in
-  ts) ;;
-  dual)
-    # (the arguments read below: --product <name>, --beta, then the platforms; android alone among them)
-    dual_android=
-    dual_value=
-    for asked in "$@"; do
-      if [ -n "$dual_value" ]; then dual_value=; continue; fi
-      case $asked in
-        --product) dual_value=yes ;;
-        --beta) ;;
-        android) dual_android=yes ;;
-        *) echo "release.sh: STILLFAIL_CORE=dual is Android's alone, not $asked's" >&2; exit 1 ;;
-      esac
-    done
-    [ -n "$dual_android" ] || { echo "release.sh: STILLFAIL_CORE=dual is Android's alone: name android" >&2; exit 1; }
-    ;;
-  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts (or Android's dual) alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
+# The feeds installed apps update from carry apps with the Hermes core in them: pion/app's STILLFAIL_CORE=dual (the
+# default, what every platform's release ships: both cores, Hermes unless the person turns 纯 Pion 核心 on) or ts (the
+# Hermes core alone). An environment that asks for the Pion core's alone (pion/app/scripts' STILLFAIL_CORE=pion, made
+# apart and put on no feed) is refused before anything is built, signed or put, whatever is asked of this script.
+case "${STILLFAIL_CORE:-dual}" in
+  dual | ts) ;;
+  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=dual or ts alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
@@ -298,7 +282,13 @@ for platform in $platforms; do
       app_dmg="$out/mbui/mac/app-$variant.dmg"
       dmg=""
       if [ -f "$app_dmg" ]; then
-        hdiutil verify "$app_dmg" >/dev/null || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
+        # (tried again as mac-dmg.sh's: diskimagesiod answers EAGAIN now and then, two images verified at once on one Mac)
+        verified=
+        for attempt in 1 2 3; do
+          if hdiutil verify "$app_dmg" >/dev/null; then verified=1; break; fi
+          [ "$attempt" = 3 ] || { echo "release.sh: hdiutil verify $app_dmg failed (attempt $attempt/3); again in 2 s" >&2; sleep 2; }
+        done
+        [ -n "$verified" ] || { echo "release.sh: $app_dmg failed hdiutil verify: not released" >&2; exit 1; }
         codesign --verify --verbose=2 "$app_dmg" || { echo "release.sh: $app_dmg does not verify (codesign): not released" >&2; exit 1; }
         dmg_signed=$(codesign -dvv "$app_dmg" 2>&1)
         dmg_team=$(printf '%s\n' "$dmg_signed" | sed -n 's/^TeamIdentifier=//p')
@@ -310,8 +300,9 @@ for platform in $platforms; do
         put "$app_dmg" "desktop/$dmg" application/x-apple-diskimage
       fi
       if [ -z "${RELEASE_DIR:-}" ]; then
-        sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.zip"
-        [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "$root/pion/app/out/mac/$product${beta:+-beta}-$build-arm64-mac.dmg"
+        macout=${MBUI_MAC_OUT:-$root/pion/app/out/mac}
+        sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.zip"
+        [ -z "$dmg" ] || sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$dmg" "${macout%/}/$product${beta:+-beta}-$build-arm64-mac.dmg"
       fi
       sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml" "$app_zip.sig" "$dmg"
       put_feed "$out/mac-latest.json" "mac/${beta:+beta/}latest.json" application/json "desktop/$zip=$app_zip"
@@ -379,7 +370,7 @@ for platform in $platforms; do
       # fail.still.android on android/latest.json; with --beta fail.still.android.beta on android/beta/latest.json. The
       # beta app is the pure-Pion app (pion/app) in the place of the one in Kotlin: the same package, signed with
       # the same key, so an installed beta updates to it, its files and sign-ins taken as they are (its CoreHost);
-      # built by pion/app/scripts/beta.sh build (MoonBit for the APK's packer alone, the engine and shell prebuilt). The
+      # built by pion/app/scripts/beta.sh build (its APK's packer in Pion, the engine and shell prebuilt). The
       # stable app is too (the Kotlin one stopped at 0.1.4520): apk.json's `stable` variant, fail.still.android, the
       # same key, updating the Kotlin app in place.
       variant=${beta:+beta}
@@ -397,7 +388,7 @@ for platform in $platforms; do
           bash "$root/pion/app/scripts/beta.sh" tools
           node "$root/scripts/native.ts" fetch engine android-arm64 > /dev/null
           node "$root/scripts/native.ts" fetch shell android-arm64 > /dev/null
-          MBUI_TOOLS=$MBUI_CACHE/tools bash "$root/pion/app/scripts/beta.sh" build
+          bash "$root/pion/app/scripts/beta.sh" build
         '
       apk="$out/mbui/android/app-$variant.apk"
       # its signature verified before anything is uploaded: one that does not verify is not released (it was, printed

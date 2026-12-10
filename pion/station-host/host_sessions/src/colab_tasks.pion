@@ -143,10 +143,12 @@ fn colab_command(data : String, assets : String, place : base_codec::Json, comma
   if gpu == "" { return Err("no Colab sandbox "+name+" in this station's config.json any more") }
   let argv_ports : Array[base_codec::Json] = []
   for port in ports { argv_ports.push(base_codec::json_int(port)) }
-  let pool = host_upkeep::ColabLeasePool::{pool:data+"/colab",accounts:accounts}.to_json_value()
+  let pool = host_upkeep::ColabLeasePool::{pool:host_upkeep::colab_pool(data),accounts:accounts}.to_json_value()
   let spec = base_codec::json_obj([
     ("pool",prop(pool,"pool")),("accounts",prop(pool,"accounts")),("data",base_codec::json_str(data)),
-    ("gpu",base_codec::json_str(gpu)),("chat",prop(place,"session")),("command",base_codec::json_str(command)),
+    ("gpu",base_codec::json_str(gpu)),("chat",prop(place,"session")),
+    // (the chat's workspace, kept with it in the pool: its machine's chat is told to that workspace's viewers alone)
+    ("ws",base_codec::json_str(ws)),("command",base_codec::json_str(command)),
     ("cwd",base_codec::json_str(cwd)),("ports",base_codec::json_arr(argv_ports)),("lostFile",base_codec::json_str(lost_file)),
     ("back",base_codec::json_arr(values(prop(place,"back")))),("bridge",base_codec::json_str(assets+"/sandbox-bridge.mjs")),
   ])

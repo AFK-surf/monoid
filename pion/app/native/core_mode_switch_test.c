@@ -4,17 +4,34 @@
  * `boot_ready` while in front, health 10 s after it, `fatal`, a clean stop, a push's short run).
  *
  *   cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -Ipion/app/native \
- *     pion/app/native/core_mode_switch_test.c -lpthread -o /tmp/core_mode_switch_test && /tmp/core_mode_switch_test */
+ *     pion/app/native/core_mode_switch_test.c -lpthread -o /tmp/core_mode_switch_test && /tmp/core_mode_switch_test
+ *
+ * On Windows (`pion-ui.yml`'s `pion-app-host-windows`), the same over Windows' own lock, condition and thread:
+ *   clang -std=c11 -Wall -Wextra -Werror -D_CRT_SECURE_NO_WARNINGS -Ipion/app/native \
+ *     pion/app/native/core_mode_switch_test.c -o core_mode_switch_test.exe && core_mode_switch_test.exe */
+#ifndef _WIN32
 #define _GNU_SOURCE
+#endif
 #include "core_mode_switch.c"
 
 #include <assert.h>
-#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#define test_mkdir(p) _mkdir(p)
+#define test_rmdir(p) _rmdir(p)
+#define test_yield() SwitchToThread()
+#else
+#include <sched.h>
 #include <unistd.h>
+#define test_mkdir(p) mkdir(p, 0700)
+#define test_rmdir(p) rmdir(p)
+#define test_yield() sched_yield()
+#endif
 
 static int64_t g_now;
 static int64_t test_clock(void) { return g_now; }
@@ -32,7 +49,7 @@ static int g_dirs;
 static const char *fresh_dir(void) {
   static char dir[512];
   snprintf(dir, sizeof dir, "%s/d%d", g_base, ++g_dirs);
-  assert(mkdir(dir, 0700) == 0);
+  assert(test_mkdir(dir) == 0);
   return dir;
 }
 
@@ -56,6 +73,20 @@ static void put_raw(const char *dir, const char *text) {
   assert(f);
   fputs(text, f);
   fclose(f);
+}
+
+/* `<dir>` made to refuse what this writes, on every system and as any user: its temporary file's name taken by a
+ * directory, which no file can be written to or renamed from (and allowed again). */
+static void refuse_writes(const char *dir) {
+  char p[600];
+  snprintf(p, sizeof p, "%s/%s.tmp", dir, CORE_MODE_FILE);
+  assert(test_mkdir(p) == 0);
+}
+
+static void allow_writes(const char *dir) {
+  char p[600];
+  snprintf(p, sizeof p, "%s/%s.tmp", dir, CORE_MODE_FILE);
+  assert(test_rmdir(p) == 0);
 }
 
 static void put(const char *dir, core_want want, int pending, const char *ver, core_reason why, int shown) {
@@ -214,12 +245,12 @@ static void test_decide(void) {
   assert(!file_exists(d));
 
   /* a directory that refuses writes: `pending` cannot be kept, so Hermes (never a Pion core no crash would be seen of) */
-  if (geteuid() != 0) {
+  {
     d = fresh_dir();
     put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
-    assert(chmod(d, 0500) == 0);
+    refuse_writes(d);
     assert(core_mode_decide(d, "8123", 1, NULL, NULL) == CORE_ENGINE_TS);
-    assert(chmod(d, 0700) == 0);
+    allow_writes(d);
     assert(kept(d).pending == 0);
     /* (a missing directory is the same) */
     char gone[600];
@@ -314,7 +345,7 @@ static void test_watchdog(void) {
 
   /* healthy, but the file cannot be written then: nothing taken for kept, tried again, kept once it can be; a fatal
    * after health falls back no more */
-  if (geteuid() != 0) {
+  {
     new_process();
     d = fresh_dir();
     put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
@@ -322,12 +353,12 @@ static void test_watchdog(void) {
     core_mode_rt_pion_started(1);
     g_now = 1000;
     core_mode_rt_boot_ready();
-    assert(chmod(d, 0500) == 0);
+    refuse_writes(d);
     assert(core_mode_rt_tick(11000) == 11000 + CORE_MODE_COMMIT_AGAIN_MS);
     assert(kept(d).pending == 1);
     core_mode_rt_fatal();
     assert(kept(d).fallback_reason == CORE_REASON_NONE);
-    assert(chmod(d, 0700) == 0);
+    allow_writes(d);
     assert(core_mode_rt_tick(11000 + CORE_MODE_COMMIT_AGAIN_MS) == -1);
     assert(kept(d).pending == 0);
     new_process();
@@ -341,9 +372,9 @@ static void test_watchdog(void) {
     core_mode_rt_pion_started(1);
     g_now = 1000;
     core_mode_rt_boot_ready();
-    assert(chmod(d, 0500) == 0);
+    refuse_writes(d);
     assert(core_mode_rt_tick(11000) == 11000 + CORE_MODE_COMMIT_AGAIN_MS);
-    assert(chmod(d, 0700) == 0);
+    allow_writes(d);
     core_mode_rt_stopped();
     assert(kept(d).pending == 0);
     new_process();
@@ -592,6 +623,72 @@ static void test_off_killed_on(void) {
   assert(core_mode_rt_status() == (CORE_MODE_SUPPORTED | CORE_MODE_FELL_BACK | CORE_MODE_NOTICE));
 }
 
+/* iOS's prewarmed launch (`ActivePrewarm=1`, `defer_pending`): Pion chosen with no `pending` written, so a prewarmed
+ * process the system takes away unseen is no crash; once its core starts (the app in front, or a push) it is watched
+ * as any; a crash left by the process before still falls back. */
+static void test_prewarm(void) {
+  /* taken away before any core started: nothing kept, the next start runs Pion */
+  new_process();
+  const char *d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  assert(core_mode_rt_status() & CORE_MODE_ACTIVE_PION);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 1 && kept(d).fallback_ver[0] == '\0');
+
+  /* brought to the front, its core started, killed before healthy: the next start falls back */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  assert(kept(d).pending == 0);
+  core_mode_rt_foreground_enter();
+  core_mode_rt_pion_started(1);
+  core_mode_state s = kept(d);
+  assert(s.pending == 1 && strcmp(s.pending_ver, "8123") == 0);
+  new_process();
+  assert(core_mode_rt_choose(d, "8123", 1, NULL) == CORE_ENGINE_TS);
+  assert(kept(d).fallback_reason == CORE_REASON_CRASH);
+
+  /* ...its core started by a push instead (no front): kept pending the same, cleared as it answers */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  core_mode_rt_pion_started(0);
+  assert(kept(d).pending == 1);
+  core_mode_rt_background_ready();
+  assert(kept(d).pending == 0);
+
+  /* ...healthy in front: kept so */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 0, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_PION);
+  core_mode_rt_foreground_enter();
+  core_mode_rt_pion_started(1);
+  g_now = 1000;
+  core_mode_rt_boot_ready();
+  assert(core_mode_rt_tick(11000) == -1);
+  assert(kept(d).pending == 0 && kept(d).fallback_ver[0] == '\0');
+
+  /* the process before crashed: a prewarmed one falls back all the same */
+  new_process();
+  d = fresh_dir();
+  put(d, CORE_WANT_PION, 1, "", CORE_REASON_NONE, 0);
+  assert(core_mode_rt_choose_ex(d, "8123", 1, NULL, 1) == CORE_ENGINE_TS);
+  s = kept(d);
+  assert(s.fallback_reason == CORE_REASON_CRASH && strcmp(s.fallback_ver, "8123") == 0 && s.pending == 0);
+
+  /* the switch off: Hermes, as without it */
+  new_process();
+  d = fresh_dir();
+  assert(core_mode_decide_ex(d, "8123", 1, NULL, NULL, 1) == CORE_ENGINE_TS);
+  assert(!file_exists(d));
+}
+
 /* The watchdog's own thread: started as the app's core starts, stopped and joined (no test clock). */
 static void test_thread(void) {
   core_mode_rt_reset();
@@ -612,29 +709,43 @@ static void test_thread(void) {
   core_mode_rt_pion_started(1);
   core_mode_rt_fatal();
   for (;;) {
-    pthread_mutex_lock(&R.lock);
+    core_mode_lock();
     int up = R.thread_up;
-    pthread_mutex_unlock(&R.lock);
+    core_mode_unlock();
     if (!up) break;
-    sched_yield();
+    test_yield();
   }
   assert(kept(d).fallback_reason == CORE_REASON_FATAL);
   core_mode_rt_reset();
 }
 
 int main(void) {
+#ifdef _WIN32
+  char tmp[MAX_PATH];
+  DWORD tn = GetTempPathA(sizeof tmp, tmp);
+  assert(tn > 0 && tn < sizeof tmp);
+  snprintf(g_base, sizeof g_base, "%score-mode-test-%lu-%llu", tmp, (unsigned long)GetCurrentProcessId(),
+           (unsigned long long)GetTickCount64());
+  assert(test_mkdir(g_base) == 0);
+#else
   const char *tmp = getenv("TMPDIR");
   snprintf(g_base, sizeof g_base, "%s/core-mode-test-XXXXXX", tmp && *tmp ? tmp : "/tmp");
   assert(mkdtemp(g_base) != NULL);
+#endif
   test_format();
   test_decide();
   test_watchdog();
   test_switch();
   test_off_killed_on();
+  test_prewarm();
   test_thread();
   core_mode_rt_reset();
   char rm[400];
+#ifdef _WIN32
+  snprintf(rm, sizeof rm, "rmdir /s /q \"%s\"", g_base);
+#else
   snprintf(rm, sizeof rm, "rm -rf '%s'", g_base);
+#endif
   assert(system(rm) == 0);
   printf("core_mode_switch_test: all cases passed\n");
   return 0;

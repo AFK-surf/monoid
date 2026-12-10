@@ -663,6 +663,16 @@ int64_t pion_core_wall_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
+// A monotonic clock in microseconds, for what the core times of its own work (`sync` `timed_part`: a chat's opening
+// told by its parts, `stillfail.ms.*`); the wall clock above jumps and counts whole milliseconds.
+int64_t pion_core_mono_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+}
+
 int32_t pion_core_dscp_supported(void) {
 #if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
     return 1;
@@ -890,6 +900,12 @@ int32_t pion_core_e2e_handover_auto(void) { return 0; }
 int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
+// The Hub's stream head / keepalive / probe grace timers in ms (`which` 0, 1, 2) a test shortens; 0 keeps the
+// production one (`hub_wire.pion` `HubClientPool::set_timeouts`).
+int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
+    (void)which;
+    return 0;
+}
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;

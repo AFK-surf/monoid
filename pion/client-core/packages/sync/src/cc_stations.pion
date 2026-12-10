@@ -85,6 +85,8 @@ pub fn ClientCore::attach_station_transport(
   on_request_done : Option[(String, String, HttpReply, Int64) -> Unit] = None,
   // (whether the Hub carrying it is heard now, where a Hub wraps it: `HubWrappedStation::hub_alive`)
   hub_alive : Option[() -> Bool] = None,
+  // (told as a stream over that Hub is established: `HubWrappedStation::note_events_established`)
+  hub_established : Option[() -> Unit] = None,
   upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
 ) -> Unit {
   let target_ws = self.resolve_station_workspace(station, explicit_ws=workspace)
@@ -141,6 +143,7 @@ pub fn ClientCore::attach_station_transport(
     self.events.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
     self.events.woke.mesh_health_k = mesh_health_k
     self.events.hub_alive = hub_alive
+    self.events.hub_established = hub_established
     self.station_contact(station).woke = Some(self.events.woke)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
     self.events.wants_host = self.host_wanted(station)
@@ -162,6 +165,7 @@ pub fn ClientCore::attach_station_transport(
           ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
           ev.woke.mesh_health_k = mesh_health_k
           ev.hub_alive = hub_alive
+          ev.hub_established = hub_established
           self.station_contact(station).woke = Some(ev.woke)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
           ev.wants_host = self.host_wanted(station)
@@ -187,6 +191,7 @@ pub fn ClientCore::attach_station_transport(
       ev.set_event_stream(event_stream, mesh_lock_retry_at=mesh_lock_retry_at)
       ev.woke.mesh_health_k = mesh_health_k
       ev.hub_alive = hub_alive
+      ev.hub_established = hub_established
       ev.viewer_email = self.events.viewer_email
       ev.viewer_selves = self.events.viewer_selves
       ev.shared_lang = self.lang

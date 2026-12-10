@@ -45,6 +45,12 @@ pub struct UseAsked {
   pub timeout : (String, Int)
   // Source workspace metadata for cross-workspace personal secret requests: `(workspace, workspaceName, vaultName)`.
   pub cross : Option[(String, String, String)]
+  // Its card offers approving it for all the chats its owner starts here (`Request.mine`).
+  pub mine : Bool
+  // Granted at once by that request's grant, approved for all its owner's chats (`Request.reused`): no card.
+  pub reused : String
+  // The station its commands run on (`Request.runOn`'s name), "" for this one.
+  pub run_on : String
   pub reply : String
 }
 
@@ -139,7 +145,7 @@ fn VaultDoor::ask_with(
     }
   }
   let db = match sql_db::Db::attach(self.actor.path) { Ok(d) => d; Err(_) => return Err("vault storage unavailable") }
-  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing]), GrantError] {
+  let found_res = with_find_snapshot(db, "vault_ask_find", fn(s : sql_db::Db) -> Result[(String, String, Option[FoundListing], String), GrantError] {
     let session = authenticate(s, caller, home)?
     let owner = listing_owner(s, session, field(args, "person"))?
     let mut member_sub = ""
@@ -155,7 +161,8 @@ fn VaultDoor::ask_with(
       _ => ()
     }
     let f = find_listing(s, caller.workspace, session, owner, member_sub, is_plain, wanted)?
-    Ok((session, owner, f))
+    let mine_sub = match f { Some(fl) => mine_of(s, caller.workspace, session, owner, member_sub, fl)?; None => "" }
+    Ok((session, owner, f, mine_sub))
   })
   db.close()
   if is_plain {
@@ -166,7 +173,7 @@ fn VaultDoor::ask_with(
       _ => return Err("vault authorization changed")
     }
   }
-  let (resolved_session, resolved_owner, found_opt) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
+  let (resolved_session, resolved_owner, found_opt, mine_sub) = match found_res { Ok(v) => v; Err(e) => return Err(grant_error(e)) }
   let found = match found_opt {
     Some(f) => f
     None => return Err("No secret named \"" + wanted + "\" may be asked for here: secret_list lists those that may.")
@@ -182,6 +189,29 @@ fn VaultDoor::ask_with(
   for h in arr(args, "hosts") { hosts.push(jscase::lower(h.trim())) }
   let id = "r_" + ulid(now)
   let q = UseRequest::{ id: id, item: item, mode: mode, hosts: hosts, reason: reason, command: field(args, "command"), timeout: req_timeout }
+  let mine = mine_sub != "" && run_on.is_none() && mode != "browser"
+  if mine {
+    let asked_hosts = if hosts.length() > 0 { hosts } else if mode == "proxy" { found.hosts } else { [] }
+    match self.actor.reuse_mine(caller.workspace, MineAsk::{ session: resolved_session, vault: vault, item: item, hosts: asked_hosts, sub: mine_sub, q: q, lock: lock_fn() }, now / 1000L) {
+      Some(source) => {
+        let granted = match sql_db::Db::attach(self.actor.path) {
+          Ok(rdb) => {
+            let d = self.decided_in(rdb, caller.workspace, id)
+            rdb.close()
+            match d { Some(d) => d.text.unwrap_or(""); None => "" }
+          }
+          Err(_) => ""
+        }
+        return Ok(UseAsked::{
+          request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
+          hosts: if mode == "proxy" { asked_hosts } else { [] }, owner: "", scopes: [], timeout: q.timeout, cross: None,
+          mine: true, reused: source, run_on: "",
+          reply: "Granted at once, with no card: its owner approved 「" + name + "」 for all the chats they start on this station. " + granted,
+        })
+      }
+      None => ()
+    }
+  }
   let done = if found.cross.is_some() {
     if lock_fn().is_none() {
       return Err("Cross-workspace secret use requires a workspace or personal lock.")
@@ -193,7 +223,7 @@ fn VaultDoor::ask_with(
     wdb.close()
     match r { Ok(_) => Ok(()); Err(e) => Err(e) }
   } else {
-    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on) { Ok(_) => Ok(()); Err(e) => Err(e) }
+    match self.actor.request_locked(caller, home, vault, q, now / 1000L, fn(_ : String, v : String, i : String) -> Bool { v == vault && i == item }, run_on=run_on, mine=mine) { Ok(_) => Ok(()); Err(e) => Err(e) }
   }
   match done { Ok(_) => (); Err(e) => return Err(grant_error(e)) }
   let owner = if found.cross.is_some() {
@@ -209,7 +239,8 @@ fn VaultDoor::ask_with(
   Ok(UseAsked::{
     request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
     hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
-    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross,
+    owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, reused: "",
+    run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })
 }
@@ -252,10 +283,17 @@ fn cancel_request_in_db(
   let done = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
     let session = authenticate(tx, caller, home)?
     let ws = caller.workspace
+    // (secrets.ts `cancel`: one of another chat is none here; one decided is said as it stands)
+    let status = match tx.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2 AND session=?3", [text(ws), text(rid), text(session)]) {
+      Ok(Some(r)) => row_text(r, "status")
+      Ok(None) => return Err(Refused(404, "No such request in this chat: give the id (r_…) secret_list, secret_use, secret_save, secret_describe or secret_delete answered."))
+      Err(_) => return Err(Storage)
+    }
+    if status != "pending" { return Err(Refused(409, "Request " + rid + " is no longer pending (" + status + "): nothing to withdraw.")) }
     let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
     match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
-      Ok(1) => Ok("Request " + rid + " withdrawn.")
-      Ok(_) => Err(Refused(404, "No pending request \"" + rid + "\" for this chat."))
+      Ok(1) => Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      Ok(_) => Err(Refused(409, "Request " + rid + " changed while it was withdrawn; try again."))
       Err(_) => Err(Storage)
     }
   }, storage)

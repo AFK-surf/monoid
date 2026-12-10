@@ -295,6 +295,24 @@ struct ChatOpeningTrace {
   generation : Int64
   mut computes : Int64
   mut work_ms : Int64
+  /// The core it is made by: where its time went is read of it as it ends (`spent`, `md_fresh_chars`).
+  core : sync::ClientCore
+  /// What the core had spent on each part (µs) and read afresh of Markdown as it began (`store.ts` `spentFrom`, `mdFrom`).
+  spent_from : Map[String, Int64]
+  md_from : Int64
+}
+
+/// Where the core's time went while a chat opened, by part (`store.ts` `spentSince`): this chat's making and whatever
+/// else ran meanwhile, each part that took half a millisecond or more; and the Markdown read afresh meanwhile.
+fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
+  let now = t.core.spent_now()
+  for part in now.keys() {
+    let us = now.get(part).unwrap_or(0L) - t.spent_from.get(part).unwrap_or(0L)
+    if us >= 500L {
+      (t.span.own_fn)("ms." + part, mesh::SpanValue::Int((us + 500L) / 1000L))
+    }
+  }
+  (t.span.own_fn)("md_chars", mesh::SpanValue::Int(t.core.md_fresh_chars() - t.md_from))
 }
 
 fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cancelled : Bool = false) -> Unit {
@@ -302,6 +320,7 @@ fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cance
     Some(t) => {
       (t.span.own_fn)("computes", mesh::SpanValue::Int(t.computes))
       (t.span.own_fn)("work_ms", mesh::SpanValue::Int(t.work_ms))
+      chat_open_trace_spent(t)
       if failed { (t.span.fail_fn)() }
       if cancelled { (t.span.own_fn)("cancelled", mesh::SpanValue::Flag(true)) }
       (t.span.end_fn)()

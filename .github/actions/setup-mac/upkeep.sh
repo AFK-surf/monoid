@@ -157,19 +157,40 @@ done
 # are intentionally excluded.
 sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
 tmp_primary=${TMPDIR:-/tmp}
+rm_err_count=0
+upkeep_rm_stale() {
+  stale_dir=$1
+  # Restore owner rwx on read-only/unsearchable test subdirs (0555/0000) top-down without following symlinks.
+  find "$stale_dir" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm_err=$(rm -rf "$stale_dir" 2>&1) || {
+    if [ "$rm_err_count" -lt 5 ]; then
+      rm_err_count=$((rm_err_count + 1))
+      first_line=$(printf '%s\n' "$rm_err" | head -n 1)
+      echo "upkeep rm failed ($stale_dir): $first_line"
+    fi
+  }
+}
 for tmp_root in "$tmp_primary" "$sys_tmp"; do
   [ -d "$tmp_root" ] || continue
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sft-*' -o \
+    -name 'sf-ci-*' -o \
     -name 'sf-empty-db-*' -o \
     -name 'sf-agy-*' -o \
     -name 'sf-hub-rig-*' -o \
+    -name 'sf-afb-*' -o \
+    -name 'sf-xmesh-*' -o \
+    -name 'sf-prewarm-*' -o \
+    -name 'fb66-warm-*' -o \
+    -name 'pion-dirsync-*' -o \
+    -name 'vault_boxed_e2e_*' -o \
     -name 'station-host-build-*' -o \
     -name 'host-upkeep-*' -o \
     -name 'host_connects_int_*' -o \
     -name 'host_connects_interop_*' -o \
     -name 'host-connects-w7b-*' -o \
     -name 'host_sessions_*' -o \
+    -name 'host-sessions-*' -o \
     -name 'host_mesh_*' -o \
     -name 'launcher-test-*' -o \
     -name 'pion-comma-e2e-*' -o \
@@ -188,7 +209,7 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     while IFS= read -r stale; do
       [ -n "$stale" ] || continue
       if [ -n "$(find "$stale" -mmin -15 2>/dev/null)" ]; then continue; fi
-      rm -rf "$stale" 2>/dev/null || true
+      upkeep_rm_stale "$stale"
     done
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sf-dmg.*' -o \
@@ -206,7 +227,7 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     while IFS= read -r stale; do
       [ -n "$stale" ] || continue
       if [ -n "$(find "$stale" -mmin -60 2>/dev/null)" ]; then continue; fi
-      rm -rf "$stale" 2>/dev/null || true
+      upkeep_rm_stale "$stale"
     done
   [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
 done
@@ -347,6 +368,7 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     tmp_groups="${tmp_groups}${grp}"
   done
   if [ -n "$tmp_summary" ]; then echo "upkeep low-disk tmp:${tmp_summary}"; fi
+  # Diagnostic-only prefix grouping (verify non-test creators before adding any prefix to cleanup rules).
   if [ -n "$tmp_groups" ]; then echo "upkeep low-disk tmp-groups:${tmp_groups}"; fi
   sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
   sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"

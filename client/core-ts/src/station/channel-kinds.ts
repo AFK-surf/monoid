@@ -39,17 +39,18 @@ export const ENTRIES: Kind = {
 
 /// A session's transcript (GET /sessions/:key/timeline): numbered from 0 by where an item stands (a page says where it
 /// starts), in brief but for a stretch read whole (`whole`: a step opened). Read only while something shows it (sync.ts
-/// `#transcriptSpared`): its latest page is brought, and from the lowest item held on it is kept whole (`holes`): what
-/// came after what is held and a hole a stream left are read as soon as anything says it goes further (its session's
-/// summary, `transcriptLength`; a stream telling where it stands; an answer's `end`); the pages before as they are gone
-/// back to, or all of them while its history is shown (`Held.whole`). What was read of it stays when it is no longer
-/// shown. A station from before says neither `after` nor `end`: its latest page is what comes after what is held there.
+/// `#transcriptSpared`): its latest page is brought, and what came after what is held there and a hole a stream left in
+/// it are read as soon as anything says it goes further (its session's summary, `transcriptLength`; a stream telling
+/// where it stands; an answer's `end`); the pages before as they are gone back to, or a page each time it is brought
+/// while a chat reads what its agent said in Slack from it (`Held.whole`). A hole below its latest page (a chat opened
+/// again after its agent went on for days) is never read whole in one go: a router's asked its station for thousands
+/// of pages. What was read of it stays when it is no longer shown. A station from before says neither `after` nor `end`:
+/// its latest page is what comes after what is held there.
 export const TRANSCRIPT: Kind = {
   name: "transcript",
   first: 0,
   page: TRANSCRIPT_PAGE,
   whole: false,
-  holes: true,
   task: (id) => `transcript/${id}`,
   path: (id, read) => {
     const timeline = `/sessions/${encode(id)}/timeline`;
@@ -99,7 +100,7 @@ export const transcriptOf = (station: string, session: string): Channel => ({ ki
 /// Where the channels' items are held: the logs of the core's database, by number (data.ts), let go for room where a
 /// chat was not opened for long (KEPT). How far a thread goes is its summary's `last` there; a transcript, its session's
 /// summary's `transcriptLength`, or further as a stream or a read said. A transcript nothing shows is left as it is
-/// (`transcriptSpared`), and one shown is brought whole while `transcriptWhole` says (sync.ts).
+/// (`transcriptSpared`), and one shown is gone back in a page a bring while `transcriptWhole` says (sync.ts).
 export function heldIn(data: Data, transcriptSpared?: (station: string, key: string) => boolean, transcriptWhole?: (station: string, key: string) => boolean): Held {
   const table = (c: Channel) => (c.kind === ENTRIES ? "entry" : c.kind === LETTERS ? "letter" : "transcript");
   // (how far a thread's letters go, as told since its summary: a letter told before its summary is read again)
@@ -121,9 +122,6 @@ export function heldIn(data: Data, transcriptSpared?: (station: string, key: str
       else if (c.kind === LETTERS) lettersRaised.set(`${c.station}\u0001${c.id}`, Math.max(n, lettersRaised.get(`${c.station}\u0001${c.id}`) ?? 0));
       else data.raiseTranscript(c.station, c.id, n);
     },
-    // (a transcript's holes and what came after what is held only while it is brought whole: an agent's card asks its
-    // latest page alone, channels.ts `next`)
-    holes: (c) => c.kind !== TRANSCRIPT || transcriptWhole?.(c.station, c.id) === true,
     whole: (c) => c.kind === TRANSCRIPT && transcriptWhole?.(c.station, c.id) === true,
   };
 }

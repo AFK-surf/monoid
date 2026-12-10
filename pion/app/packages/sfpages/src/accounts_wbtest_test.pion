@@ -980,6 +980,77 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
 }
 
 ///|
+/// The Colab account of `colab_machines_page`'s tests, its allowance `quota`.
+fn colab_with_quota(id : String, quota : codec::Json) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("name", codec::Json::String("gpu@example.com")), ("email", codec::Json::String("gpu@example.com")), ("runtime", codec::Json::Null), ("service", codec::Json::String("colab")), ("runtimes", codec::Json::Array([])), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("service")), ("key", codec::Json::String("")), ("service", codec::Json::String("colab")), ("login", codec::Json::False)]))), ("usedBy", codec::Json::Array([])), ("loginCommand", codec::Json::String("")), ("machine", codec::Json::False), ("enabled", codec::Json::True), ("fast", codec::Json::Null), ("check", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("time", codec::Json::Object(collections::ordered_map_from_array([("checkedAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("2 分钟前"))])))])))]))), ("login", codec::Json::Null), ("quota", quota), ("checkText", codec::Json::String("可用")), ("checkTone", codec::Json::String("green")), ("trouble", codec::Json::Null), ("makers", codec::Json::Object(collections::ordered_map_new())), ("names", codec::Json::Object(collections::ordered_map_new())), ("series", codec::Json::Array([])), ("modelsText", codec::Json::String("尚未列出模型")), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("modelsReading", codec::Json::False), ("uses", codec::Json::Array([])), ("providerName", codec::Json::String("Google Colab")), ("providerMark", codec::Json::String("colab")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("workspaces", codec::Json::Array([])), ("kindText", codec::Json::String("Google Colab")), ("planText", codec::Json::String("")), ("signInProvider", codec::Json::String("Google Colab")), ("signInKind", codec::Json::String("colab")), ("checkLine", codec::Json::String("已登录"))]))
+}
+
+test "a Colab account's page: its machines in a section of their own under its allowance, a row each (its GPU's model, the rest of it under that, what it has cost as its value, on its own lines under its title where the row is narrow, never cut); no section where its station tells none" {
+  let page = fn(id : String, quota : codec::Json, width : Double) {
+    let colab = colab_with_quota(id, quota)
+    setting_tester(.Profile("ws1/st1", id), width, over=fn(s) {
+      let inject = fn(x : codec::Json) -> codec::Json { accounts_inject(colab, x) }
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        let r = s.topic(name, params).get().snapshot()
+        sfbase::Topic::{ ..r, value: collections::opt_map(r.value, inject) }
+      } }
+    })
+  }
+  let used = "已运行 2 小时 5 分 · 约 25.73 CU · 12.35 CU/h"
+  let quota = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("detail", codec::Json::String("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([colab_machine("gpu-g4-s-a1b2", "NVIDIA RTX PRO 6000 Blackwell", "G4 · 显存 96 GB", used), colab_machine("gpu-t4-s-c3d4", "NVIDIA Tesla T4", "T4 · 显存 16 GB · 高内存 · 不是这台 station 启动的", "")]))]))
+  let t = page("colab-m", quota, 1280.0)
+  // (the allowance's card as it was: its credits and their note alone)
+  if !(t.find("2,541.24 CU") is Some(_)) { panic("colab page must still show its credits") }
+  if !(t.find("2 台运行中 · 24.70 CU/h") is Some(_)) { panic("colab page must still show its running note") }
+  for w in ["运行中的机器", "NVIDIA RTX PRO 6000 Blackwell", "G4 · 显存 96 GB", used, "NVIDIA Tesla T4", "T4 · 显存 16 GB · 高内存 · 不是这台 station 启动的"] {
+    if !(t.find(w) is Some(_)) { panic("colab page must show its machines' words: " + w) }
+  }
+  let y_in = fn(tt : ui::Tester, w : String) { match tt.find(w) { Some(at) => at.1; None => 0.0 } }
+  let y_of = fn(w : String) { y_in(t, w) }
+  if !(y_of("2,541.24 CU") < y_of("运行中的机器") && y_of("运行中的机器") < y_of("NVIDIA RTX PRO 6000 Blackwell") && y_of("NVIDIA RTX PRO 6000 Blackwell") < y_of("NVIDIA Tesla T4")) {
+    panic("the machines' section comes under the allowance's, its rows in the order told")
+  }
+  if !(y_of("运行中的机器") < y_of("所在 station")) { panic("the machines' section comes before 设置 (所在 station)") }
+  // (wide: what it has cost the row's value, whole on its title's line; the rest of it under the title)
+  if !((y_of(used) - y_of("NVIDIA RTX PRO 6000 Blackwell")).abs() < 4.0) { panic("wide, a machine's cost is its row's value, on its title's line") }
+  if !(y_of("G4 · 显存 96 GB") > y_of("NVIDIA RTX PRO 6000 Blackwell") && y_of("G4 · 显存 96 GB") < y_of("NVIDIA Tesla T4")) { panic("the rest of a machine is under its title") }
+  if !(t.audit() == []) { panic("assert_eq failed: colab machines page audit") }
+  // (narrow: the model and what it has cost cannot share a line: the cost goes under the title, its words whole on the
+  // card, taking more lines where it must, never cut; a machine that tells no cost has its title and note alone)
+  let tn = page("colab-n", quota, 390.0)
+  for w in ["运行中的机器", "NVIDIA RTX PRO 6000 Blackwell", "G4 · 显存 96 GB", used, "NVIDIA Tesla T4", "T4 · 显存 16 GB · 高内存 · 不是这台 station 启动的"] {
+    if !(tn.find(w) is Some(_)) { panic("narrow colab page must show, whole: " + w) }
+  }
+  let box = fn(w : String) -> (Double, Double, Double, Double) {
+    let all = tn.words()
+    match collections::arr_search_by(all, fn(x) { x.0 == w }) {
+      Some(i) => (all[i].1, all[i].2, all[i].3, all[i].4)
+      None => panic("narrow colab page has no words of its own: " + w)
+    }
+  }
+  let (tx, ty, _, th) = box("NVIDIA RTX PRO 6000 Blackwell")
+  let (ux, uy, uw, _) = box(used)
+  if !(uy >= ty + th) { panic("narrow, a machine's cost is under its title") }
+  if !(ux >= tx - 0.5 && ux + uw <= 390.0) { panic("narrow, a machine's cost stays on the card, under its title") }
+  if !(y_in(tn, "NVIDIA Tesla T4") > uy) { panic("narrow, the next machine comes after the cost of the one before") }
+  if !(tn.audit() == []) { panic("assert_eq failed: narrow colab machines page audit") }
+
+  // A station of before (or a list it could not read): no machines' section, the page as it was.
+  let t0 = page("colab-0", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("detail", codec::Json::String("2 台运行中 · 24.70 CU/h"))])), 1280.0)
+  if !(t0.find("2,541.24 CU") is Some(_)) { panic("colab page without machines still shows its credits") }
+  for w in ["运行中的机器", "NVIDIA RTX PRO 6000 Blackwell", "NVIDIA Tesla T4", used] {
+    if !(t0.find(w) is Option::None) { panic("no machines' section where none is told: " + w) }
+  }
+  if !(t0.audit() == []) { panic("assert_eq failed: colab page without machines audit") }
+}
+
+///|
+/// A machine of `colab_with_quota`'s allowance, as the core words it.
+fn colab_machine(id : String, title : String, note : String, usage : String) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("title", codec::Json::String(title)), ("note", codec::Json::String(note)), ("usage", codec::Json::String(usage))]))
+}
+
+///|
 test "profiles list shows Google Colab as its own group apart from Google and add profile flow picks colab method under Google" {
   let agy_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("agy-lin@example.com")), ("group", codec::Json::String("agy")), ("groupTitle", codec::Json::String("Google")), ("title", codec::Json::String("lin@example.com")), ("usable", codec::Json::True), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("tone", codec::Json::String("neutral"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("agy-1")), ("name", codec::Json::String("lin@example.com")), ("runtime", codec::Json::String("agy")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("subscription"))]))), ("providerMark", codec::Json::String("gemini")), ("kindText", codec::Json::String("Google 订阅")), ("planText", codec::Json::String("Ultra 5x")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([]))])))])))]))
   let colab_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("colab-lin@example.com")), ("group", codec::Json::String("colab")), ("groupTitle", codec::Json::String("Google Colab")), ("title", codec::Json::String("lin@example.com")), ("usable", codec::Json::True), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("state", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("tone", codec::Json::String("neutral"))]))), ("profile", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("colab-1")), ("name", codec::Json::String("lin@example.com")), ("runtime", codec::Json::Null), ("service", codec::Json::String("colab")), ("access", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("service")), ("service", codec::Json::String("colab"))]))), ("providerMark", codec::Json::String("colab")), ("kindText", codec::Json::String("Google Colab")), ("planText", codec::Json::String("")), ("quota", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,500 CU")), ("detail", codec::Json::String("1 台运行中 · 10.05 CU/h"))])))])))]))
@@ -4524,4 +4595,213 @@ test "profiles_manage rows show each account's plan inline beside its name, wide
   if !(tight.find("Claude 主账号") is Some(_)) { panic("tight: account name stays visible when plan drops") }
   let tight_faults = tight.audit()
   if tight_faults.length() != 0 { panic("tight: audit faults: " + settings::join(tight_faults, "; ")) }
+}
+
+///|
+test "newest only: each series' strongest, Gemini 4's code names each its own, smaller and older lines left off" {
+  let got = newest_models([
+    ("Opus", ["claude-opus-5-6", "claude-opus-5-6[1m]", "claude-opus-5-5", "claude-opus-5-5[1m]"]),
+    ("Sonnet", ["claude-sonnet-5-5", "claude-sonnet-4-6"]),
+    ("Gemini", ["gemini-4.1-carbon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash", "gemini-3-pro"]),
+    ("GPT", ["gpt-6.1-terra", "gpt-6-mini", "gpt-5.5", "gpt-5.3-codex"]),
+    ("o 系列", ["o4-mini", "o3-mini"]),
+  ])
+  let want = ["claude-opus-5-6", "claude-opus-5-6[1m]", "claude-sonnet-5-5", "gemini-4.1-carbon", "gemini-4-argon", "gemini-4-hydrogen", "gemini-4-neon", "gpt-6.1-terra", "o4-mini"]
+  if got != want { panic("newest_models: " + got.join(", ")) }
+}
+
+///|
+test "available models panel: 只选最新 is off while only each series' newest is on, and turns them back on" {
+  for pair in [(390.0, 2), (1280.0, 0)] { let (w, platform) = pair;
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      } }
+    })
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    scrolled_to(t, w, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(motion::presence_in_ms)
+    // Opus 5.5, Sonnet 5 and Haiku 5 are each their series' newest: all on is newest only.
+    if !(t.get(.Button, label="只选最新").disabled) { panic("\{at}: newest-only disabled while only the newest are on") }
+    t.click(.Button, label="全不选")
+    t.frame()
+    if t.get(.Button, label="只选最新").disabled { panic("\{at}: newest-only enabled when none are on") }
+    t.click(.Button, label="只选最新")
+    t.frame()
+    for m in ["启用 Opus 5.5", "启用 Sonnet 5", "启用 Haiku 5"] {
+      if !(t.get(.Checkbox, label=m).check == Some(view::Check::On)) { panic("\{at}: \{m} on after newest-only") }
+    }
+    let puts = collections::arr_filter(calls, fn(c) { c.0 == "profile.put" })
+    if puts.length() != 2 { panic("\{at}: 全不选 then 只选最新 send a profile.put each, sent \{puts.length()}") }
+    if !(t.audit() == []) { panic("\{at}: audit") }
+  }
+}
+
+///|
+test "newest only over real accounts' models: a Claude subscription's fourteen, an Antigravity account's eleven" {
+  let claude = newest_models([
+    ("Fable", ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"]),
+    ("Opus", ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5-20251101"]),
+    ("Sonnet", ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"]),
+    ("Haiku", ["claude-haiku-5-5", "claude-haiku-4-5-20251001"]),
+  ])
+  if claude != ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] { panic("claude: " + claude.join(", ")) }
+  let agy = newest_models([
+    ("Opus", ["claude-opus-5-5"]),
+    ("Sonnet", ["claude-sonnet-5-5"]),
+    ("GPT", ["gpt-oss-120b"]),
+    ("Gemini", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]),
+  ])
+  if agy != ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"] { panic("agy: " + agy.join(", ")) }
+}
+
+///|
+test "newest only: models of no known family (the core's 其他) are each their own, all on" {
+  let got = newest_models([
+    ("Opus", ["claude-opus-5-6", "claude-opus-5-5"]),
+    ("其他", ["acme-coder-7", "mylab-2", "foo-chat"]),
+  ])
+  if got != ["claude-opus-5-6", "acme-coder-7", "mylab-2", "foo-chat"] { panic("newest_models: " + got.join(", ")) }
+}
+
+///|
+test "available models panel: 只选最新 over a Claude subscription's fourteen turns the older ones off" {
+  for pair in [(390.0, 2), (1280.0, 0)] { let (w, platform) = pair;
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Profile("ws1/st1", "cc"), w, platform=platform, mode="settings-profile-newest", over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      } }
+    })
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    scrolled_to(t, w, "可用模型")
+    t.tap_text("可用模型")
+    t.run_for(motion::presence_in_ms)
+    if t.get(.Button, label="只选最新").disabled { panic("\{at}: newest-only disabled with older models on") }
+    t.click(.Button, label="只选最新")
+    t.frame()
+    let puts = collections::arr_filter(calls, fn(c) { c.0 == "profile.put" })
+    if puts.length() != 1 { panic("\{at}: 只选最新 sends one profile.put, sent \{puts.length()}") }
+    for m in ["Fable 5.2", "Opus 5.5", "Sonnet 5.5", "Haiku 5.5"] {
+      if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::On)) { panic("\{at}: \{m} on after newest-only") }
+    }
+    for m in ["Fable 5.1", "Fable 5", "Opus 5", "Opus 4.8", "Opus 4.7", "Opus 4.6", "Opus 4.5", "Sonnet 5", "Sonnet 4.6", "Haiku 4.5"] {
+      if !(t.get(.Checkbox, label="启用 \{m}").check == Some(view::Check::Off)) { panic("\{at}: \{m} off after newest-only") }
+    }
+    if !(t.get(.Button, label="只选最新").disabled) { panic("\{at}: newest-only enabled once only the newest are on") }
+    if !(t.audit() == []) { panic("\{at}: audit") }
+  }
+}
+
+///|
+test "available models panel: at 390 in English and Japanese the bar's three buttons and count fit whole" {
+  for lang in ["en", "ja"] {
+    let t = setting_tester(.Profile("ws1/st1", "cc"), 390.0, platform=2, mode="settings-profile-newest")
+    sf::set_language(Some(lang))
+    t.draw()
+    let head = sf::t("web-pages.profiles.availableModels")
+    if head == "可用模型" { sf::set_language(None); panic("\{lang}: still in Chinese") }
+    scrolled_to(t, 390.0, head)
+    t.tap_text(head)
+    t.run_for(motion::presence_in_ms)
+    let rects : Array[(String, Double, Double, Double, Double)] = []
+    for k in ["web-pages.profiles.selectNewestModels", "web-pages.profiles.selectAllModels", "web-pages.profiles.deselectAllModels"] {
+      let label = sf::t(k)
+      let (x, y, bw, bh) = t.get(.Button, label=label).rect
+      if x < 0.0 || x + bw > 390.0 { sf::set_language(None); panic("\{lang}: \{label} out of the window: \{x} + \{bw}") }
+      let said = collections::arr_filter(t.words_said(), fn(s) { s.0 == label })
+      if said.is_empty() { sf::set_language(None); panic("\{lang}: \{label} not said whole") }
+      rects.push((label, x, y, x + bw, y + bh))
+    }
+    let count = collections::arr_filter(t.words_said(), fn(s) { s.0 == "14 / 14" })
+    if count.is_empty() { sf::set_language(None); panic("\{lang}: the count not said whole") }
+    let c = count[0]
+    rects.push((c.0, c.1, c.2, c.1 + c.3, c.2 + c.4))
+    for i in 0..<rects.length() {
+      for j in (i + 1)..<rects.length() {
+        let (a, b) = (rects[i], rects[j])
+        if a.1 < b.3 - 0.5 && b.1 < a.3 - 0.5 && a.2 < b.4 - 0.5 && b.2 < a.4 - 0.5 { sf::set_language(None); panic("\{lang}: \{a.0} and \{b.0} overlap") }
+      }
+    }
+    let cut = t.words_over_faults()
+    let faults = t.audit()
+    sf::set_language(None)
+    if cut.length() != 0 { panic("\{lang}: words cut: " + settings::join(cut, "; ")) }
+    if faults.length() != 0 { panic("\{lang}: audit: " + settings::join(faults, "; ")) }
+  }
+}
+
+///|
+test "a Colab machine a chat's task holds: its row names the chat first under its model and opens it; one naming none opens nothing" {
+  let named = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gpu-g4-s-a1b2")), ("title", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")), ("note", codec::Json::String("G4 · 显存 96 GB")), ("usage", codec::Json::String("已运行 2 小时 5 分")), ("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("训练 LoRA 微调"))])))]))
+  let quota = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("machines", codec::Json::Array([named, colab_machine("gpu-t4-s-c3d4", "NVIDIA Tesla T4", "T4 · 显存 16 GB · 不是这台 station 启动的", "")]))]))
+  let colab = colab_with_quota("colab-chat", quota)
+  let t = setting_tester(.Profile("ws1/st1", "colab-chat"), 390.0, over=fn(s) {
+    let inject = fn(x : codec::Json) -> codec::Json { accounts_inject(colab, x) }
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = s.topic(name, params).get().snapshot()
+      sfbase::Topic::{ ..r, value: collections::opt_map(r.value, inject) }
+    } }
+  })
+  let note = "「训练 LoRA 微调」在用 · G4 · 显存 96 GB"
+  if !(t.find(note) is Some(_)) { panic("the row names the chat its task is of, then the rest of it") }
+  if !(t.find("T4 · 显存 16 GB · 不是这台 station 启动的") is Some(_)) { panic("a machine naming no chat keeps its note as it was") }
+  if !(t.audit() == []) { panic("assert_eq failed: a machine naming a chat, audit") }
+  // (one naming none opens nothing: the page stays)
+  let top = sfbase::app.nav.top()
+  match t.find("NVIDIA Tesla T4") {
+    Some((x, y)) => {
+      t.press_at(x, y)
+      t.run_for(ui::tap_indication_ms)
+      t.release(x, y)
+    }
+    None => panic("its other machine")
+  }
+  if sfbase::app.nav.top() is sfbase::Page::Chat(_) { panic("a machine naming no chat opens none") }
+  let _ = top
+  match t.find(note) {
+    Some((x, y)) => {
+      t.press_at(x, y)
+      t.run_for(ui::tap_indication_ms)
+      t.release(x, y)
+    }
+    None => panic("its row")
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(r) => if r.station != "ws1/st1" || r.session != "s-c1" { panic("it opened another chat: " + r.station + " " + r.session) }
+    _ => panic("pressing the row opens the chat its task is of")
+  }
+}
+
+test "a subscription whose plan includes API credits: a section of its own titled by whose API, one row to claim them on its maker's site with how much as its value, where and how under it; none on Enterprise Ultra" {
+  for c in [
+    ("settings-profile-ultra", "gp", "Gemini API 赠金", "在 AI Studio 领取", "$100/月", "在 AI Studio 左侧菜单点"),
+    ("settings-profile-google", "gp", "Gemini API 赠金", "在 AI Studio 领取", "$40/月", "在 AI Studio 左侧菜单点"),
+    ("settings-profile-claude-max", "cc", "Claude API 赠金", "在 claude.ai 领取", "$100/月", "在 claude.ai 的 Settings"),
+    ("settings-profile-codex-pro", "cx", "OpenAI API 赠金", "在 ChatGPT 领取", "$200/月", "在 ChatGPT 的 Settings"),
+  ] {
+    for w in [1280.0, 390.0] {
+      let t = setting_tester(.Profile("ws1/st1", c.1), w, mode=c.0, h=1600.0)
+      for s in [c.2, c.3, c.4] {
+        if !(t.find(s) is Some(_)) { panic(c.0 + " must show: " + s) }
+      }
+      if !collections::arr_iter(t.words()).any(fn(x) { x.0.starts_with(c.5) }) { panic(c.0 + " must say where and how under the section: " + c.5) }
+      let y_of = fn(s : String) { match t.find(s) { Some(at) => at.1; None => 0.0 } }
+      // (its own section, its row under its title, before the account's settings; its amount on its row's line wide)
+      if !(y_of(c.2) < y_of(c.3) && y_of(c.3) < y_of("所在 station")) { panic(c.0 + ": the credits' section comes before the settings") }
+      if w > 1000.0 && !((y_of(c.4) - y_of(c.3)).abs() < 4.0) { panic(c.0 + ": wide, how much is its row's value") }
+      if !(t.audit() == []) { panic(c.0 + ": audit") }
+    }
+  }
+  // (a company's Gemini Enterprise Ultra: no Google AI plan, no section)
+  for c in [("settings-profile-google", "gw")] {
+    let t = setting_tester(.Profile("ws1/st1", c.1), 1280.0, mode=c.0, h=1600.0)
+    for s in ["API 赠金", "在 AI Studio 领取", "在 claude.ai 领取", "在 ChatGPT 领取"] {
+      if collections::arr_iter(t.words()).any(fn(x) { x.0.contains(s) }) { panic(c.0 + " " + c.1 + " must not show: " + s) }
+    }
+  }
 }

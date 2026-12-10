@@ -100,6 +100,31 @@ test "composer /: skills follow attached agent (Claude shows Claude skills, not 
 }
 
 ///|
+test "composer /: a message begun with a skill picked, sent: the next one begun with `/` opens the menu again" {
+  let calls : Array[Made] = []
+  let t = skill_chat_tester(calls, "agy", session="s-agy")
+  t.draw()
+  t.tap_text("发消息")
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  t.type_text("sw")
+  t.run_for(ui::move_most_ms)
+  t.key(ui::key_code_enter)
+  t.frame()
+  let (_, words, _, _) = t.ime()
+  if !(words == "/swarm ") { panic("assert_eq failed: picked: " + words) }
+  t.run_for(motion::pop_out_ms)
+  t.key(ui::key_code_enter)
+  t.draw()
+  t.run_for(sfbase::flight_ms)
+  let (_, words, _, _) = t.ime()
+  if !(words == "") { panic("assert_eq failed: sent: " + words) }
+  t.type_text("/")
+  t.run_for(motion::pop_ms)
+  if !(t.find("调用 Skill · Antigravity") is Some(_)) { panic("assertion failed: no menu for the next message's `/`") }
+}
+
+///|
 test "composer /: Escape closes / menu and @ menu independently without clobbering on_key" {
   let calls : Array[Made] = []
   let t = skill_chat_tester(calls, "agy", session="s-agy")

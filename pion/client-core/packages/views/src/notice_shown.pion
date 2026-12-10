@@ -432,7 +432,7 @@ pub fn mark_turn_notices(
       }
       false
     }
-    let mark : Option[String] = if failed && detail.starts_with("overloaded:") && is_session_waiting(session) {
+    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:")) && is_session_waiting(session) {
       Some("retrySession")
     } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
       Some("againSession")

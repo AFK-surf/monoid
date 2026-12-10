@@ -91,6 +91,8 @@ fn topic_policy_known(name : String, _params : codec::Json) -> Bool {
     "stationPart" => true
     "profiles" => true
     "profile" => true
+    "profileDetail" => true
+    "profilePlaces" => true
     "profilesOverview" => true
     "modelCache" => true
     "connects" => true
@@ -264,6 +266,7 @@ pub fn topic_policy_keep_by(name : String, params : codec::Json, views : Bool, p
     "chatRow" => if views && !topic_policy_typed(params) { 32 } else { 0 }
     "station" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "profile" => if views && !topic_policy_typed(params) { 16 } else { 0 }
+    "profileDetail" => if views && !topic_policy_typed(params) { 16 } else { 0 }
     "profilesOverview" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
     "modelCache" => if views && policy && !topic_policy_typed(params) { 4 } else { 0 }
     "connect" => if views && !topic_policy_typed(params) { 16 } else { 0 }
@@ -305,7 +308,7 @@ pub fn topic_policy_show_kept_by(name : String, params : codec::Json, views : Bo
     return false
   }
   match name {
-    "projects" | "project" | "tags" | "chatRow" | "station" | "profile" | "connect" | "connectCandidates" | "agentCard" | "pick" | "chatJobs" | "chatOutline" | "agentRates" | "drivePlace" => true
+    "projects" | "project" | "tags" | "chatRow" | "station" | "profile" | "profileDetail" | "connect" | "connectCandidates" | "agentCard" | "pick" | "chatJobs" | "chatOutline" | "agentRates" | "drivePlace" => true
     "presets" | "profilesOverview" | "modelCache" | "otherPresets" | "usageWorkload" | "releases" | "fonts" => policy
     "stationMove" =>
     match topic_policy_param_str(params, "to") {

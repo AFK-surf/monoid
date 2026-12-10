@@ -11,7 +11,7 @@
   15m for cold Windows shell ~540s). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
   (`if: always()`). Jobs needing longer are made faster,
-  never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build may still save partial CAS under `<prefix>-<run_id>-<attempt>` — sharing `cache_prune.mbt`'s `kind_of` with the full key — to break cold-cache starvation while leaving `main` red; branches never save). Minutes are whole (the runner cut a
+  never finished over several pushes or reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build may still save partial CAS under `<prefix>-<run_id>-<attempt>` — sharing `chk cache-prune`'s `kind_of` with the full key — to break cold-cache starvation while leaving `main` red; branches never save). Minutes are whole (the runner cut a
   step's 3.8 at 3): a step that
   must end some seconds before its job, for the caches saved after it, runs under `scripts/with-timeout.sh`
   `@$((JOB_END - 35))` (by what follows it), JOB_END written by the
@@ -106,12 +106,12 @@
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
   same library; main saves).
-- `desktop-build` waits on `natives-mac` alone (Apple parts, not `natives-mac-reader`); `desktop` and
-  `monoid-desktop` wait on `desktop-build` alone and sign its unsigned bundle (R2 `--hand` on Mini1,
-  `mac-unsigned-<sha>` on `macos-26`) in parallel (`monoid-desktop-put` runs monoid Mac deltas on `ubuntu-24.04`),
+- `desktop-build` waits on `natives-mac` alone (Apple parts); `desktop` waits on it alone and signs its unsigned
+  bundle (R2 `--hand` on Mini1, `mac-unsigned-<sha>` on `macos-26`) as still.fail's and monoid's at once on one Mac
+  (`release-desktop-both.sh`, monoid's failing warns; `monoid-desktop-put` deltas on `ubuntu-24.04`),
   never waiting on Linux `natives` or readers. On main, `api`, `static`, `monoid-*`, `put`, and `changelog` deploy
   directly after their builds without waiting on `check*` (`done` still waits on `check*` so `deployed/beta` never
-  advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop`, `monoid-desktop-put`,
+  advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop-put`,
   `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
   API with token, wrangler only without). `release-prune` runs after `put`/`tui-put` without blocking `done` or
   `station-update`.

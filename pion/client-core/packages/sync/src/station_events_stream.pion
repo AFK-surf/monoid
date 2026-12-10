@@ -352,6 +352,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let marks_dirty : Array[(String, base_codec::Json)] = []
   let newly_dirty : Array[Int] = []
   self.partial_reads.clear()
+  self.told_reads.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
@@ -556,6 +557,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
     sql::SqlResult::Err(e) => {
       self.burst_rolled_back()
       self.partial_reads.clear()
+      self.told_reads.clear()
       self.clear_overview_baselines()
       self.cursor.put_back(cursor_was)
       self.rows_told_clear()
@@ -645,6 +647,12 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       self.partial_reads.clear()
       for th in partial {
         let cb = self.on_read_partial
+        cb(th)
+      }
+      let told = self.told_reads.copy()
+      self.told_reads.clear()
+      for th in told {
+        let cb = self.on_read_told
         cb(th)
       }
       if missed_flag[0] {
@@ -1151,6 +1159,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                 established[0] = true
                 if hub_watched[0] {
                   self.stop_idle_watch()
+                  self.note_hub_established()
                 }
                 break
               }
@@ -1264,6 +1273,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.woke.hub_watched_last = true
             if established[0] {
               self.stop_idle_watch()
+              self.note_hub_established()
             }
             stop_local_health()
           }

@@ -28,7 +28,10 @@ on:
       - "shared/moved-from.ts"
       - "shared/station-busy.ts"
       - "shared/tofu-form.ts"
+      - "shared/box-keys.ts"
+      - "shared/pq-sig.ts"
       - "shared/release-keys.ts"
+      - "shared/revocations.ts"
       - "shared/release-signed.ts"
       - "shared/delta.ts"
       - "shared/hub-stream-frame.ts"
@@ -259,15 +262,16 @@ jobs:
       # 9440b484, 40668393099)
       - name: The Linux natives' keys
         id: native-keys
-        run: echo "key=natives-linux-${{ matrix.arch }}-$(node scripts/native.ts key shell linux-${{ matrix.arch }})-$(node scripts/native.ts key engine linux-${{ matrix.arch }})" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-linux-${{ matrix.arch }}-$(node scripts/native.ts key shell linux-${{ matrix.arch }})-$(node scripts/native.ts key engine linux-${{ matrix.arch }})-$(node scripts/native.ts key ghostty-vt linux-${{ matrix.arch }})" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The Linux engine and shell, prebuilt
+      - name: The Linux engine, shell and ghostty-vt, prebuilt
         run: |
           node scripts/native.ts fetch engine linux-${{ matrix.arch }}
           node scripts/native.ts fetch shell linux-${{ matrix.arch }}
+          node scripts/native.ts fetch ghostty-vt linux-${{ matrix.arch }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; x64's main
       # falls back to pion-ui.yml's pion-app-host-build's), for linux.sh's link (link-stillfail-ts.sh linux)
       - id: pion-ui
@@ -516,7 +520,7 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-native/shell-apple
           key: ${{ steps.native-keys.outputs.key }}
-      # (the device's engine, core.sh's libmbui_core.a for aarch64-apple-ios, keyed by all it is made of, as
+      # (the device's engine, core.sh's libmbui_core_dual.a (STILLFAIL_CORE=dual's) for aarch64-apple-ios, keyed by all it is made of, as
       # pipeline.yml's desktop-build keeps the Mac's: its sources and the headers they include, core.sh, the compiler,
       # the iOS it is for and Hermes; only that exact key is taken. Saved by main alone, below; mbui-testflight.yml takes
       # it by the same key)
@@ -531,15 +535,15 @@ jobs:
             client/hermes-host/apple_collate.h pion/app/native/electron_sealed.h client/hermes-host/core_api.h \
             client/hermes-host/listen_api.h pion/app/scripts/core.sh)
           key=$(printf '%s\n' 'ios 17.0' "$cc" '${{ steps.hermes.outputs.key }}' "$sources" | shasum -a 256 | cut -c1-16)
-          echo "key=mbui-ios-engine-$key" >> "$GITHUB_OUTPUT"
+          echo "key=mbui-ios-engine-dual-$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: ios-engine
         with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
           key: ${{ steps.ios-engine-key.outputs.key }}
       # (newer than every source and than core.sh, as engine() asks)
       - if: steps.ios-engine.outputs.cache-hit == 'true'
-        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+        run: touch pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for ios.sh's link
       # (link-stillfail-ts.sh ios: pionc's ios_arm64), main's kept as mbui-testflight.yml's release's seed
       - id: pion-ui
@@ -563,7 +567,7 @@ jobs:
         run: |
           export MBUI_BUILD_TREE=$(cat "$RUNNER_TEMP/build-tree")
           MBUI_IOS_SDK=iphoneos MBUI_IOS_ID=fail.still.mbui SF_SRC=$PWD bash scripts/with-timeout.sh @$((JOB_END - 36)) bash -ec '
-            bash pion/app/scripts/core.sh apple-native aarch64-apple-ios
+            bash pion/app/scripts/core.sh apple-native-dual aarch64-apple-ios
             touch "$RUNNER_TEMP/ios-engine-made"
             H=$RUNNER_TEMP/ios-hermes
             if [ -f "$H/pid" ]; then
@@ -640,7 +644,7 @@ jobs:
         run: |
           left=$(( JOB_END - $(date +%s) ))
           room=12; [ "${{ steps.build.outcome }}" != success ] || room=18
-          if [ -f "$RUNNER_TEMP/ios-engine-made" ] && [ -s pion/app/out/core/aarch64-apple-ios/libmbui_core.a ] && [ "$left" -gt "$room" ]; then
+          if [ -f "$RUNNER_TEMP/ios-engine-made" ] && [ -s pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a ] && [ "$left" -gt "$room" ]; then
             echo "save=true" >> "$GITHUB_OUTPUT"
           else
             echo "the iOS engine not saved (${left} s left, ${room} needed)"
@@ -650,7 +654,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 1
         with:
-          path: pion/app/out/core/aarch64-apple-ios/libmbui_core.a
+          path: pion/app/out/core/aarch64-apple-ios/libmbui_core_dual.a
           key: ${{ steps.ios-engine-key.outputs.key }}
 
   windows:
@@ -740,17 +744,18 @@ jobs:
       # pipeline.yml's desktop-win: a download is not every run's to break off, 39431384793)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"
       - id: win-natives-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
       - id: win-natives-fetch
-        name: The Windows engine and shell, prebuilt (the prebuild workflow's, when asked)
+        name: The Windows engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked)
         run: |
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-x64
       # The host's checks (collate, sealed, hello: MSVC and the natives above alone, nothing of the app's build; hello's
       # WinRT UserConsentVerifier::CheckAvailabilityAsync alone took 41-72 s on cold windows-2025 runners, 44733105178)
       # started here, collected after the build
@@ -1030,16 +1035,17 @@ jobs:
       # bytecode here)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The ARM64 engine and shell, prebuilt (the prebuild workflow's, when asked), and x64's hermesc
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked), and x64's hermesc
         run: |
           node scripts/native.ts fetch shell win32-arm64
           node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
       # As pipeline.yml's desktop-win-arm64: Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) beside
       # itself, which takes its target from that prefix (win.sh picks it up); main's CAS falls back to pion-ui.yml's
       # pion-app-ui-windows-arm64', the same library's

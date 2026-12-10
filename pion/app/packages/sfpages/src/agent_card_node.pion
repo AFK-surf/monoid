@@ -256,7 +256,7 @@ fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () ->
       sf::maker_mark_node(m, k.0, k.1, dmath::round_half_up((side * agent_logo_of)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // (over the tile, as large as it: the badge at its corner)
-    t.pick(fn() { settings::text(a(), "badge") }, fn(b, badge) {
+    t.pick(fn() { sfbase::agent_json_badge(a()) }, fn(b, badge) {
       b.over(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail").width(.Is(Some(side)), loc="src/sfpages/agent_card_node.pion@stillfail").height(.Is(Some(side)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       agent_badge_node(b, badge, side, ground=fn() { sf::panel_ground() })
     }, loc="src/sfpages/agent_card_node.pion@stillfail")

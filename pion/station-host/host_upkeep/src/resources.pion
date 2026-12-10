@@ -21,6 +21,12 @@ pub struct ColabAccount { pub id : String; pub auth_file : String }
 // @json
 pub struct ColabLeasePool { pub pool : String; pub accounts : Array[ColabAccount] }
 
+/// Where the station keeps its Colab pool (colab-sandbox.mjs; station/src/accounts/colab.ts `colabPool`): its tasks,
+/// its upkeep and the quota (host_sessions) read the one place.
+pub fn colab_pool(data : String) -> String {
+  data + "/colab"
+}
+
 // This is the same on-disk pool as the task runner. It holds its directory
 // lock across reservation and counts starting VMs towards the limit of three.
 // Reap must see credentials of disabled accounts too, so it can stop their VMs.
@@ -52,14 +58,14 @@ pub fn plan_reap_colab(data : String, profiles : base_codec::Json, node : String
     accounts[sj + 1] = cur
     si = si + 1
   }
-  let pool = data + "/colab"
+  let pool = colab_pool(data)
   if accounts.length() == 0 && station_sys::stat_raw(pool + "/vms").is_none() && station_sys::stat_raw(pool + "/state.json").is_none() { return None }
   Some([node,script,"reap",ColabLeasePool::{pool:pool,accounts:accounts}.to_json()])
 }
 
 pub fn reap_colab(w : World, t : host_runtime::CancelToken, data : String, profiles : base_codec::Json, node : String, script : String) -> Result[Unit,String] {
   if host_runtime::cancelled(t) { return Err("Colab upkeep cancelled") }
-  reap_unstarted(w,data + "/colab")?
+  reap_unstarted(w,colab_pool(data))?
   match plan_reap_colab(data,profiles,node,script) {
     Some(args) => { let _ = command(w,t,args,600000)?; Ok(()) }
     None => Ok(())

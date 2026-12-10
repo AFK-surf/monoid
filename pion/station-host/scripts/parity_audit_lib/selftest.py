@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import mcp, node_routes, part_b, pion_routes, rpcs, selftest_goldens, selftest_rpcs, stubs
+from . import mcp, node_routes, part_b, pion_routes, rpcs, selftest_evidence, selftest_goldens, selftest_rpcs, stubs
 from .regex_paths import expand
 
 
@@ -553,11 +553,14 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
         ]}), encoding="utf-8")
         v_down = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_down)
         _check(len(v_down["errors"]) == 2 and all("cannot downgrade" in e for e in v_down["errors"])
-               and v_down["entries_by_test"]["station/test/pn.test.ts"]["status"] == "ported_new"
+               and v_down["entries_by_test"]["station/test/pn.test.ts"]["status"] == "partial"
+               and v_down["entries_by_test"]["station/test/pn.test.ts"].get("manifest_conflict") is True
+               and v_down["entries_by_test"]["station/test/pn.test.ts"].get("missing_assertions") == ["x"]
+               and v_down["blackbox_manifest"]["ledger_ported_new_vs_manifest_partial"] == 1
                and suite_rel in v_down["entries_by_test"]["station/test/pn.test.ts"].get("blackbox_suites", [])
                and v_down["entries_by_test"]["station/test/ce.test.ts"]["status"] == "covered_existing"
                and v_down["entries_by_test"]["station/test/no.test.ts"]["status"] == "node_only",
-               f"manifest keeps ported_new additive and rejects downgrade of ce/no: {v_down}", failures)
+               f"manifest partial over a ledger's ported_new is a counted conflict and partial; downgrade of ce/no refused: {v_down}", failures)
 
         # 4. Negative cases: duplicate ts_file, missing ts_file, missing suite_file, non-runner suite_file, traversal,
         #    ghost/commented/string/skipped test_name, partial missing missing_assertions.
@@ -713,7 +716,8 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
 
 def run_self_test(repo: Path, report: dict[str, Any]) -> int:
     failures: list[str] = []
-    n = fixtures(failures) + selftest_goldens.goldens(repo, report, failures)
+    n = fixtures(failures) + selftest_evidence.fixtures(failures) + selftest_goldens.goldens(repo, report, failures)
+    n += selftest_evidence.goldens(repo, report, failures)
     if failures:
         print("parity_audit self-test FAILED:")
         for x in failures:

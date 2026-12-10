@@ -437,6 +437,7 @@ fn runtime_attach_mesh_station(
     event_stream=Some(record_station_events(wrapped.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
     hub_alive=Some(fn() -> Bool { wrapped.hub_alive() }),
+    hub_established=Some(fn() -> Unit { wrapped.note_events_established() }),
     mesh_health_k=Some(fn(was : Bool, k : (effect::Exit[Bool]) -> Unit) -> Unit {
       match sm.now() {
         Some(m) => m.health_change_k(peer_id, was, k, link_scope=target_ws)

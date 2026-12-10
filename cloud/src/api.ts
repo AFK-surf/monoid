@@ -23,7 +23,7 @@ import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKey
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
-import { pushKey, registration, stationNotify } from "./push";
+import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveHubLoad } from "./hub-load";
@@ -36,7 +36,7 @@ import { servePicture } from "./pictures";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  workspace_not_found: 404, member_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
+  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409,
@@ -216,6 +216,9 @@ async function jsonBody(request: Request, maximum?: number): Promise<Record<stri
 const MARK_BODY = ICON_URL_CHARS + 8192;
 /** Maximum JSON body size for lock chain writes (POST /v1/me/personal-lock and POST /v1/workspaces/:id/lock). */
 const LOCK_BODY = 256 * 1024;
+/** A person's own lock written whole in one write, its `MAX_ENTRIES` of entries at most (a `reconcile` of a long branch
+ * never in parts: personal-lock.ts `tryReconcile`), within what the Account DO keeps under one key. */
+const PERSONAL_LOCK_BODY = 2 * 1024 * 1024;
 const LOCK_WRITE_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/lock)$/;
 
 export async function api(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response | null> {
@@ -465,7 +468,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const maxBody =
       (method === "PATCH" && path.startsWith("/v1/workspaces/")) || path === "/v1/me/picture"
         ? MARK_BODY
-        : method === "POST" && LOCK_WRITE_ROUTE.test(path)
+        : method === "POST" && path === "/v1/me/personal-lock"
+          ? PERSONAL_LOCK_BODY
+          : method === "POST" && LOCK_WRITE_ROUTE.test(path)
           ? LOCK_BODY
           : method === "PUT" && path.endsWith("/l4es") ? 8192 : undefined;
     input = await body(request, maxBody);
@@ -518,13 +523,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;
-      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root)));
+      const state = await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root));
+      return reply({ ...state, serves: ["person-retire"] });
     }
     if (method === "POST") {
       const lock = env.ACCOUNTS.getByName(sub);
       const replace = typeof input.replace === "string" ? input.replace : undefined;
       const root = typeof input.root === "string" ? input.root : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root, reconcile: input.reconcile === true });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
@@ -713,8 +719,28 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   if (kind === "lock" && target === "requests") {
     if (!action && method === "GET") return directory(() => readDirectory(env, (d) => d.lockRequests(sub, ws)));
-    if (!action && method === "POST") return directory(() => dir.requestLock(sub, ws, input));
-    if (action && method === "DELETE") return directory(() => dir.dropLockRequest(sub, ws, action));
+    // (its owners and admins pushed to as it is asked, the newcomer told when one of them says they are there: whom to
+    // push to is asked of a call of its own, never in an answer a Worker from before would send on; `notified`: how many
+    // of their devices it reached, 0 within the wait, with nobody to tell or the Directory from before)
+    if (!action && method === "POST") return directory(async () => {
+      const made = await dir.requestLock(sub, ws, input);
+      let notified = 0;
+      let cooled = false;
+      try {
+        const said = await dir.lockRequestNotify(sub, ws, made.base);
+        cooled = said.cooled === true;
+        if (said.notify) notified = await lockRequestPush(env, said.notify.devices, ws, said.notify.title, "cloud.notice.approveAsk", said.notify.name, said.notify.tag);
+      } catch (error) {
+        console.warn(`lock request push: ${error}`);
+      }
+      return { ...made, notified, ...(cooled ? { cooled: true } : {}) };
+    });
+    if (action && parts[4] === "ready" && parts.length === 5 && method === "POST") return directory(async () => {
+      // (`noted`: its page told, whatever was pushed; none where the workspace is not in safe mode)
+      const { notify, cooled, off } = await dir.readyLockRequest(sub, ws, action);
+      return { sent: notify ? await lockRequestPush(env, notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag) : 0, noted: off !== true, ...(cooled ? { cooled: true } : {}) };
+    });
+    if (action && parts.length === 4 && method === "DELETE") return directory(() => dir.dropLockRequest(sub, ws, action));
   }
   if (kind === "devices" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.devices(sub, ws)));
   if (kind === "stations" && target && validKeyHex(target)) {

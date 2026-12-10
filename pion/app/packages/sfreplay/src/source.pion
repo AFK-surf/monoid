@@ -432,6 +432,41 @@ fn connects_made(name : String, params : collections::OrderedMap[String, codec::
 }
 
 ///|
+/// The run's own word of topic `name` (`profile` or `station`) with `params`, as the app's source reads it.
+fn replay_said(name : String, params : collections::OrderedMap[String, codec::Json]) -> sfbase::Topic {
+  if name == "profile" && profiles_whole() {
+    return profile_made(params)
+  }
+  if stations_whole() && of_stations(name) {
+    return stations_made(name, params, follow_stations(name, params), Option::None)
+  }
+  let s = core::follow_topic(name, params=replay_topic_params(name, params))
+  sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
+}
+
+///|
+/// An account's bounded page (`profileDetail`) and where it may be used (`profilePlaces`) of a run from before they
+/// were asked: made of the run's `profile` and its station's `station`, as the core makes them.
+fn replay_account_page(name : String, params : collections::OrderedMap[String, codec::Json]) -> sfbase::Topic {
+  let asked = params.copy()
+  for k in ["membersAfter", "rows", "cursor"] {
+    asked.remove(k) |> ignore
+  }
+  let whole = replay_said("profile", asked)
+  if name == "profilePlaces" {
+    return sfbase::Topic::{ value: settings::profile_places_said(whole.value, params), error: whole.error, version: whole.version }
+  }
+  let mut version = whole.version
+  let value = settings::profile_detail_said(whole.value, fn(address) {
+    let pairs : Array[(String, codec::Json)] = [("scope", params.get("scope").unwrap_or(codec::Json::Null)), ("station", codec::Json::String(address))]
+    let st = replay_said("station", collections::ordered_map_from_array(pairs))
+    version = version * 4096 + st.version
+    st.value
+  }, params)
+  sfbase::Topic::{ value, error: whole.error, version }
+}
+
+///|
 // moved to 00_init_order.pion: init_source_2
 
 ///|
@@ -439,6 +474,10 @@ fn connects_made(name : String, params : collections::OrderedMap[String, codec::
 pub fn source() -> sfbase::Source {
   sfbase::Source::{
     topic_read: fn(name, params) {
+      // (an account's bounded page, of a run from before it was asked: made of what the run said of its account)
+      if (name == "profileDetail" || name == "profilePlaces") && core::follow_topic(name, params=replay_topic_params(name, params)).value is Option::None {
+        return replay_account_page(name, params)
+      }
       if chat_rows_listed() && name == "chatRow" {
         return chat_row_made(params)
       }

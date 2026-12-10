@@ -143,7 +143,8 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   let read = fn() { view() is Some(_) }
   b.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) => sfbase::station_marks(src, w.id) |> ignore
+      // (held while the bar is, read by what shows a station's mark: its rows taken, never made into marks here)
+      Some(w) => sfbase::station_rows(src, w.id) |> ignore
       Option::None => ()
     }
     src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get() |> ignore
@@ -989,7 +990,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
       match view() {
         Some(v) =>
         match collections::arr_iter(v.agents).find_first(fn(x) { x.key == key }) {
-          Some(x) => x.badge
+          Some(x) => sfbase::agent_badge(x)
           None => ""
         }
         Option::None => ""

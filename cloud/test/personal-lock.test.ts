@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, personFold, signedBytes, type Entry } from "../../shared/lock.ts";
-import { coordinatePersonal, extendPersonal, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
+import { entryHash, PERSON_RECOVERY_GENESIS_TAG, personFold, personRecoveryGenesisDigest, signedBytes, type Entry } from "../../shared/lock.ts";
+import { coordinatePersonal, extendPersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "../src/personal-lock.ts";
 
 const SUB = "s1";
 
@@ -161,4 +161,106 @@ test("a chain with web devices and a workspace's commitments is kept as it is; o
   assert.throws(() => extendPersonal(SUB, kept, [entry(a, 4, hashOf(gone), "ws.member", { ws: "w1", sub: "dan", lock: "ee".repeat(32), role: "member" })]), /lock_refused/);
   // Past its bounds: refused.
   assert.throws(() => extendPersonal(SUB, today, [entry(a, 1, hashOf(first), "web", { id: "bb".repeat(32), label: "x", exp: 1 + 31 * 86400 + 1 })]), /lock_refused/);
+});
+
+test("chain.retire Phase 1 (Refs #11352): retiring active lock allows fresh genesis without replace; new genesis cannot start retired; archived roots accept chain.retire", () => {
+  const a = key(), b = key(), c = key();
+  const gA = entry(a, 0, null, "genesis", { sub: SUB, device: device(a) });
+  const rA = entry(a, 1, hashOf(gA), "chain.retire", { by: "device" });
+  const gB = entry(b, 0, null, "genesis", { sub: SUB, device: device(b) });
+  const rB = entry(b, 1, hashOf(gB), "chain.retire", { by: "device" });
+
+  // 1. Brand-new genesis cannot start already retired
+  assert.throws(() => coordinatePersonal(SUB, { entries: [], strict: true }, [gA, rA], { cas: true }), /lock_refused/);
+
+  // 2. Active chain can be retired via linear append
+  const s1 = coordinatePersonal(SUB, { entries: [], strict: true }, [gA], { cas: true });
+  const s2 = coordinatePersonal(SUB, { entries: s1.entries, strict: true }, [rA], { cas: true });
+  assert.equal(s2.changed, true);
+  assert.equal(personFold(s2.entries, SUB).retired, true);
+
+  // 3. Once active chain is retired, a fresh active genesis succeeds without `replace` (archiving retired gA),
+  //    while a mismatched explicit `replace` is still refused, and an already-retired new genesis is refused.
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true, replace: "00".repeat(32) }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_exists",
+  );
+  assert.throws(() => coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB, rB], { cas: true }), /lock_refused/);
+  const s3 = coordinatePersonal(SUB, { entries: s2.entries, strict: true }, [gB], { cas: true });
+  assert.equal(s3.replaced, true);
+  assert.equal(hashOf(s3.entries[0]!), hashOf(gB));
+
+  // 4. Archived replaced root accepts `chain.retire` in `extendReplacedRevoke`
+  const gC = entry(c, 0, null, "genesis", { sub: SUB, device: device(c) });
+  const rC = entry(c, 1, hashOf(gC), "chain.retire", { by: "device" });
+  const ext = extendReplacedRevoke(SUB, [gC], [rC]);
+  assert.equal(ext.changed, true);
+  assert.equal(personFold(ext.entries, SUB).retired, true);
+
+  // 5. validateExternalRetired accepts complete valid retired chain and rejects active or mismatched root
+  assert.equal(validateExternalRetired(SUB, hashOf(gC), [gC, rC]).length, 2);
+  assert.throws(() => validateExternalRetired(SUB, hashOf(gC), [gC]), /lock_refused/);
+  assert.throws(() => validateExternalRetired(SUB, "00".repeat(32), [gC, rC]), /lock_conflict/);
+});
+
+test("chain.retire Phase 1 reconcile (Opus R3 P1): genesis recovery retire overrides higher-level stolen removal and cannot be undone", () => {
+  const signTagged = (k: ReturnType<typeof key>, tag: string, digest: string) =>
+    sign(null, Buffer.concat([Buffer.from(`${tag}\0`), Buffer.from(digest, "hex")]), k.privateKey).toString("hex");
+  const d1 = key(), d2 = key(), d3 = key(), rec = key();
+
+  // Stolen D2 forks ONE LEVEL HIGHER at addD2 (removing D1) while honest 24-word genesis recovery retires at addD3:
+  // reconcile: true MUST let honest recovery retire override stolen D2, and MUST refuse stolen D2 trying to undo recovery retire!
+  const g = entry(d1, 0, null, "genesis", {
+    sub: SUB,
+    device: device(d1),
+    recovery_pub: { pub: rec.id, sig: signTagged(rec, PERSON_RECOVERY_GENESIS_TAG, personRecoveryGenesisDigest(SUB, d1.id, rec.id)) },
+  });
+  const gH = hashOf(g);
+  const addD2 = entry(d1, 1, gH, "device", { ...device(d2), id: "22".repeat(32) });
+  const addD3 = entry(d1, 2, hashOf(addD2), "device", { ...device(d3), id: "33".repeat(32) });
+  const stolenRmD1 = entry(d2, 2, hashOf(addD2), "device.remove", { key: d1.id });
+  const recRetire = entry(rec, 3, hashOf(addD3), "chain.retire", { by: "recovery" });
+
+  // Cloud holds higher-level stolen D2 branch -> honest recovery retire reconciles cleanly
+  const cloudStolen: PersonalState = { entries: [g, addD2, stolenRmD1], strict: true };
+  const won = coordinatePersonal(SUB, cloudStolen, [addD3, recRetire], { cas: true, reconcile: true });
+  assert.equal(won.changed, true);
+  assert.equal(personFold(won.entries, SUB).retired, true);
+  assert.equal(personFold(won.entries, SUB).retired_by, "recovery");
+
+  // Cloud holds recovery retire -> stolen D2 trying to reconcile back is refused with 409 lock_conflict!
+  assert.throws(
+    () => coordinatePersonal(SUB, { entries: won.entries, strict: true }, [stolenRmD1], { cas: true, reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+
+  // Astra R4 P1-3: extendReplacedRevoke reconciles a shorter recovery-signed retirement fork onto an archived root
+  // (e.g. archived [g, addD2, addD3] reconciled by shorter [g, retAt1]), while refusing non-recovery forks!
+  const retAt1 = entry(rec, 1, gH, "chain.retire", { by: "recovery" });
+  const archived = [g, addD2, addD3];
+  assert.throws(
+    () => extendReplacedRevoke(SUB, archived, [g, retAt1]),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+  const recArch = extendReplacedRevoke(SUB, archived, [g, retAt1], { reconcile: true });
+  assert.equal(recArch.changed, true);
+  assert.equal(recArch.reconciled, true);
+  assert.equal(recArch.entries.length, 2);
+  assert.equal(personFold(recArch.entries, SUB).retired, true);
+  assert.equal(personFold(recArch.entries, SUB).retired_by, "recovery");
+  // Non-recovery fork (device.remove) on archived root with reconcile: true is still refused
+  assert.throws(
+    () => extendReplacedRevoke(SUB, archived, [stolenRmD1], { reconcile: true }),
+    (err: unknown) => err instanceof PersonalLockRefused && err.code === "lock_conflict",
+  );
+
+  // Opus R5 P1: a compromised device injecting a `ws` entry at same parent OR higher level MUST NOT block recovery retire reconcile
+  const thiefWs = entry(d2, 2, hashOf(addD2), "ws", { t: "ab".repeat(32), h: "cd".repeat(32) });
+  const retSame = entry(rec, 2, hashOf(addD2), "chain.retire", { by: "recovery" });
+  const wonOverWsSame = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [retSame], { cas: true, reconcile: true });
+  assert.equal(wonOverWsSame.changed, true);
+  assert.equal(personFold(wonOverWsSame.entries, SUB).retired_by, "recovery");
+  const wonOverWsHigh = coordinatePersonal(SUB, { entries: [g, addD2, thiefWs], strict: true }, [addD3, recRetire], { cas: true, reconcile: true });
+  assert.equal(wonOverWsHigh.changed, true);
+  assert.equal(personFold(wonOverWsHigh.entries, SUB).retired_by, "recovery");
 });

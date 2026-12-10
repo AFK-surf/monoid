@@ -2120,22 +2120,20 @@ pub fn shared_rows(
     }
     row_members.push(mkeys)
   }
-  let wanted : Option[Array[String]] = match chat_scope {
-    None => None
-    Some(_) => {
-      let ws : Array[String] = []
-      for i in 0..<ids.length() {
-        if in_rows.contains(ids[i]) {
-          let mks = row_members[i]
-          for j in 0..<mks.length() {
-            if !host_shim::str_arr_contains(ws, mks[j]) {
-              ws.push(mks[j])
-            }
-          }
+  let wanted : Option[Array[String]] = if has_scope || !archived {
+    let ws : Array[String] = []
+    let seen_ws : Map[String, Bool] = Map::new()
+    for i in 0..<ids.length() {
+      if !has_scope || in_rows.contains(ids[i]) {
+        let mks = row_members[i]
+        for j in 0..<mks.length() {
+          push_new(ws, seen_ws, mks[j])
         }
       }
-      Some(ws)
     }
+    Some(ws)
+  } else {
+    None
   }
   let (openers, opened) = match openers_opened(db, wanted) {
     Ok(v) => v
@@ -2168,27 +2166,7 @@ pub fn shared_rows(
         None => ()
       }
     }
-    let merged_opened : Array[base_codec::Json] = []
-    for j in 0..<mkeys.length() {
-      match opened.get(mkeys[j]) {
-        Some(children) => {
-          for k in 0..<children.length() {
-            let c = children[k]
-            let mut dup = false
-            for m in 0..<merged_opened.length() {
-              if mb_json_eq(merged_opened[m], c) {
-                dup = true
-                break
-              }
-            }
-            if !dup {
-              merged_opened.push(c)
-            }
-          }
-        }
-        None => ()
-      }
-    }
+    let merged_opened = merge_opened_children(mkeys, opened)
     if merged_opened.length() > 0 {
       obj_set(row, "opened", base_codec::json_arr(merged_opened))
     }
@@ -2203,6 +2181,44 @@ pub fn shared_rows(
     out.push(base_codec::json_obj(row))
   }
   Ok(out)
+}
+
+/// Merge `opened` child entries across a row's member session keys in O(N), preserving first-seen
+/// order and deduplicating for parity with the TS reference (`opened_chats` has PK `(child_station,
+/// child)` and `mkeys` is deduplicated, so duplicates do not arise in standard stores, but the
+/// previous O(N^2) `mb_json_eq` scan still paid quadratic map allocations on every unique child).
+/// Every element is built by `opened_named` with deterministic field order, so `stringify` matches
+/// `mb_json_eq` / TS `JSON.stringify`.
+fn merge_opened_children_with(
+  mkeys : Array[String],
+  opened : Map[String, Array[base_codec::Json]],
+  stringify : (base_codec::Json) -> String,
+) -> Array[base_codec::Json] {
+  let merged_opened : Array[base_codec::Json] = []
+  let seen_opened : Map[String, Bool] = Map::new()
+  for j in 0..<mkeys.length() {
+    match opened.get(mkeys[j]) {
+      Some(children) => {
+        for k in 0..<children.length() {
+          let c = children[k]
+          let ck = stringify(c)
+          if !seen_opened.contains(ck) {
+            seen_opened.set(ck, true)
+            merged_opened.push(c)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  merged_opened
+}
+
+fn merge_opened_children(
+  mkeys : Array[String],
+  opened : Map[String, Array[base_codec::Json]],
+) -> Array[base_codec::Json] {
+  merge_opened_children_with(mkeys, opened, sql_db::stringify_json)
 }
 
 pub fn keys_arg(v : Option[base_codec::Json]) -> Option[Array[String]] {

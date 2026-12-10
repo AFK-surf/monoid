@@ -185,10 +185,6 @@ fn MoveHandle::tool_later(self : MoveHandle, args : String, session : String, ws
   if !self.asks.send(MoveAsk::Tool(args,session,ws,rid,done)) { answer(rid,Err("station is stopping"),done) }
 }
 
-fn MoveHandle::send_later(self : MoveHandle, read : Bool, station : String, ws : String, request : String, rid : String, done : host_http::Pending) -> Unit {
-  if !self.asks.send(MoveAsk::Send(read,station,ws,request,rid,done)) { answer(rid,Err("station is stopping"),done) }
-}
-
 pub fn MoveHandle::moved_later(self : MoveHandle, ws : String, q : String, done : host_http::Pending) -> Unit {
   if !self.asks.send(MoveAsk::List(ws,q,done)) { let _ = done.send(move_error(503,"station is stopping")) }
 }

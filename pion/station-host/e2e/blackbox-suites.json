@@ -14,23 +14,48 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-config.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, config.json persistence & manager RBAC"
+        "blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, config.json persistence & manager RBAC",
+        "blackbox HTTP: config.json is checked as accounts/check.ts checks it (refusals in words, what passes), never written when refused, read as hubConfig reads it, and its access given to Claude Code as accessEnv gives it"
       ],
       "missing_assertions": [
-        "Full checkConfig validation refusal messages, maxConcurrentTurns stripping, cloudflare access passthrough, and pre-providers config load",
-        "in-process accessEnv/codexOverrides/dshRoute/piRoute environment synthesis and pool pickProfile tie-breaking"
-      ]
+        "Codex's provider config (codexOverrides in thread/start), DeepSeek Harness and Pi routes (dshRoute/piRoute) and their keys as each runtime is started: only Claude Code's environment (accessEnv for anthropic-api, opencode-go, OpenRouter) is checked on the real binary",
+        "Command Code / Open Design gateways, google-vertex ADC environment, a subscription's tier model list and disabledModels gates (pickProfile, fitsModel, title/intent fallbacks) on the real binary",
+        "hubConfig's filled-in profile (env X, OPENCODE_GO_KEY for Codex, warmMinutes -> warmMs)"
+      ],
+      "node_cases": {
+        "blackbox HTTP: config.json is checked as accounts/check.ts checks it (refusals in words, what passes), never written when refused, read as hubConfig reads it, and its access given to Claude Code as accessEnv gives it": [
+          "a maxConcurrentTurns left in config.json is ignored",
+          "what cannot run is refused in words",
+          "the cloudflare access setting of before, and what the station does not know, pass",
+          "a config from before providers loads as it was",
+          "an edit the check refuses is not written",
+          "a profile on the machine's login loses the 「本机」 it was named with; another keeps its name as written"
+        ]
+      }
     },
     {
       "ts_file": "station/test/accounts-login.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-accounts-login.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /profiles/:id/login-token & /profiles/claude-token enforce RBAC, validation & 404"
+        "blackbox HTTP: /profiles/:id/login-token & /profiles/claude-token enforce RBAC, validation & 404",
+        "blackbox HTTP: a subscription sign-in relays its link, code and result; Claude's code checked before it goes in (in the asker's words), one its command refuses or fails ending the sign-in saying why; a cancelled one stops; one whose command cannot run fails saying so"
       ],
       "missing_assertions": [
-        "Full 22-case LoginManager PTY/OAuth state machine across Claude, Codex, Agy, Kiro, Grok, Devin, and cancel/timeout races"
-      ]
+        "a code Claude's command says nothing of failing with verifyTimedOut after VERIFY_WAIT_MS on the binary (the state verifying and the refused code's words are checked; the 90 s wait only in host_sessions accounts_login_parity_test)",
+        "a sign-in's page opened in the station's browser and its tab closed as it ends (accounts-login.test.ts:157-198)",
+        "the machine's own logins read from the machine's own homes: Ultra vs Max, signed out / not installed / keychain-only words, a machine codex profile's auth.json link, an unexecutable claude stub (accounts-login.test.ts:206-335)",
+        "Kiro: menu answered by the way asked, a signed-in profile's sign-in set aside and put back, refusals, whoami naming, recovery, macOS isolation (accounts-login.test.ts:337-1084, 11 cases)"
+      ],
+      "node_cases": {
+        "blackbox HTTP: a subscription sign-in relays its link, code and result; Claude's code checked before it goes in (in the asker's words), one its command refuses or fails ending the sign-in saying why; a cancelled one stops; one whose command cannot run fails saying so": [
+          "a subscription sign-in relays the link, the code and the result",
+          "Claude's code is checked before it goes in: one it would not take is refused saying what to paste, the sign-in still waiting for a code",
+          "Claude's pasted code is read as its command takes it",
+          "device codes and escapes are read",
+          "Claude login failure preserves the trailing error instead of front-truncating after a long authorize URL"
+        ]
+      }
     },
     {
       "ts_file": "station/test/accounts-quota.test.ts",
@@ -63,12 +88,22 @@
     {
       "ts_file": "station/test/agent-env.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-agent-env.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env parsing, validation & config persistence"
+        "blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env parsing, validation & config persistence",
+        "blackbox: a job the agent starts gets the variables too, this machine kept out of the proxy",
+        "blackbox: the runtime gets its variables over the station's own environment, scrubbed as before, read again at each start",
+        "blackbox: with a proxy, this machine is left out of it in both cases of NO_PROXY, beside what they name"
       ],
-      "missing_assertions": [
-        "station/test/agent-env.test.ts: explicit NO_PROXY bypass without custom SSL_CERT_FILE/caPem is blocked by client/shell/src/net.rs:1048 (falls back to default self.http process proxy when both proxy and caPem are None; requires client/shell follow-up)"
+      "node_internal": [
+        {
+          "assertion": "checkConfig's in-process refusals of an agent environment and the proxy status/204 of its unit",
+          "why": "the check and the proxy's status are called in-process by Node's test",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/agent_env_parity_test.pion::parity(agent-env): agent_env_view sorts keys and masks secrets; check_agent_env rejects multiline/NUL/tooMany",
+            "pion/station-host/host_sessions/src/agent_env_parity_test.pion::parity(agent-env): https_url_host_port and no_proxy_matches enforce loopback and NO_PROXY rules"
+          ]
+        }
       ]
     },
     {
@@ -85,49 +120,93 @@
     {
       "ts_file": "station/test/card-outcomes-no-history.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-card-outcomes-no-history.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /usage & /threads/:id/entries handle card entries with zero turn history cleanly"
+        "blackbox: an archived answer does not change an existing decision outcome",
+        "blackbox: an old archive without decisions leaves existing decision statistics available",
+        "blackbox: an old database keeps new decisions but never reports its missing history as complete",
+        "blackbox: restoring old archived chats does not reconstruct their decision statistics"
       ],
-      "missing_assertions": [
-        "station/test/card-outcomes-no-history.test.ts:71-148: compressed v12 archive restore (fileAway) with pre-card_outcomes entries remains Node-only because Pion station_store explicitly rejects legacy v12 databases",
-        "in-process usage builder card-outcome aggregation without turn history rows"
+      "node_internal": [
+        {
+          "assertion": "installing decision statistics only checks whether old messages exist (a SQLite authorizer and a MinuteReader counting reads)",
+          "why": "an authorizer and read counts on Node's in-process connection",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/card_parity_before_place_test.pion::parity(card-outcomes-no-history): v13 upgrade non-blocking install, zero entries column scan, incomplete persistence & usage_page",
+            "pion/station-host/host_main/src/schema_v12_test.pion::parity(card-outcomes-no-history): host_main::open_schema_db handles with-cards, without-cards, and existing-outcome v12 archives"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/chat-create-opener.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-chat-create-opener.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: opened_chats parent/child opener metadata projects on /sessions/:key & /chats with workspace scoping"
-      ],
-      "missing_assertions": [
-        "Full multi-turn live runner lifecycle from U1 message -> turn completion -> U2 message -> background/job turn -> remote chat_create.",
-        "live chat_create MCP tool invocation creating opener rows and sending parent turn-end notifications"
+        "blackbox: a chat opened in a chat of several people goes to the one whose message the turn answers, not the chat's starter",
+        "blackbox: a legacy thread whose created_by was written as the session key is skipped by chat_create and chat_list(me)",
+        "blackbox: an agent whose turns never worked for anyone opens a chat for its chat's starter",
+        "blackbox: opening a new platform thread via slack_api records the session's human starter, never the session key",
+        "blackbox: the Slack thread a mention opens is recorded as its starter's, slack:<connect>:<user>, as its session"
       ]
     },
     {
       "ts_file": "station/test/chat-history-pending-card.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-chat-history-pending-card.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /threads/:id/entries projects pending options card & workspace isolation"
+        "blackbox HTTP: GET /threads/:id/entries projects pending options card & workspace isolation",
+        "blackbox MCP: chat_history says which card is still pending (the latest unanswered), each older one no longer, a malformed one none, and a cardless page needs no status"
       ],
-      "missing_assertions": [
-        "station/test/chat-history-pending-card.test.ts:115-144: Node Readers pool + AbortController concurrent cancellation sharing for card_posts preparation after handover.",
-        "in-process chat_history MCP tool pending-card status annotation and reader pagination"
+      "node_cases": {
+        "blackbox MCP: chat_history says which card is still pending (the latest unanswered), each older one no longer, a malformed one none, and a cardless page needs no status": [
+          "history's card status comes from a reader, and a cardless page needs no status",
+          "the pending card number preserves options, malformed cards, closing and answers"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "the status comes from a reader (hub.historyPendingCard), never the station's store.pendingCard, and a cardless page asks none (chat-history-pending-card.test.ts:18-39, by mocks that throw)",
+          "why": "which in-process object answers is Node's wiring; the binary answers the same words either way",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion::parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0"
+          ]
+        },
+        {
+          "assertion": "the pending number and its answer read in one snapshot while another connection writes (:66-89) and an unprepared old message's edits are not read (:91-113)",
+          "why": "SQLite snapshots and a counted scan of legacy edit rows are the store's implementation, seen only from inside",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/chat_history_scope_share_parity_test.pion::parity(chat-history-pending-card): cardless page skips pending lookup, two-conn snapshot isolation, and unprepared legacy_edit_meta scanned==0",
+            "pion/station-host/host_sessions/src/chat_parity_history_test.pion::parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"
+          ]
+        },
+        {
+          "assertion": "history readers share an old card's preparation after handover when one cancels (:115-144)",
+          "why": "Node's Readers pool and AbortController sharing; the binary prepares card posts in its own process",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/chat_parity_history_test.pion::parity(chat-history-pending-card): options fallback, malformed card, closed_cards, person answer, and pending card_posts preparation"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/chat-list-index.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-chat-list-index.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /chats & POST /changed/chats order active/archived chats & isolate workspaces"
+        "blackbox HTTP: GET /chats & POST /changed/chats order active/archived chats & isolate workspaces",
+        "blackbox HTTP: the chat list's recent ordering follows what another connection writes, never a stale page"
       ],
-      "missing_assertions": [
-        "station/test/chat-list-index.test.ts:22-29: authorizer-enforced install prohibition on reading historical tables and transaction-start failure leaving index uninstalled.",
-        "SQLite chat_list_index EXPLAIN QUERY PLAN assertions and incremental index backfill"
+      "node_internal": [
+        {
+          "assertion": "an authorizer refusing old history reads at install, the 5 rowid replacement forms under recursive_triggers, and an install racing a WAL mid-query",
+          "why": "an authorizer, trigger matrices and snapshots inside the store",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/chat_parity_recent_schema_index_test.pion::parity(chat-list-index-entry-rowid): 3 scopes x 2 recursive modes x 5 SQLite rowid replacement forms",
+            "pion/station-host/host_sessions/src/chat_list_bounded_parity_test.pion::parity(chat-list-index-schema): two-connection WAL mid-query install race stays snapshot-isolated",
+            "pion/station-host/host_sessions/src/chat_list_bounded_parity_test.pion::parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix"
+          ]
+        }
       ]
     },
     {
@@ -177,23 +256,44 @@
     {
       "ts_file": "station/test/conversation-archive.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-conversation-archive.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sessions/:key enforce lifecycle, RBAC & workspace isolation"
+        "blackbox HTTP: /threads/:id/archive, /sessions/:key/archive & DELETE /sessions/:key enforce lifecycle, RBAC & workspace isolation",
+        "blackbox: a conversation is archived and brought back whole, by hand or by the station, its home chat hidden and shown with it",
+        "blackbox: archiving through a member of a conversation from before (anchor conv NULL) archives the anchor and hides its home chat",
+        "blackbox: auto-archive takes a conversation only when ALL its members are idle",
+        "blackbox: the binary's database answers archiving and unarchiving by the sessions key and sessions_conv, never a scan",
+        "blackbox: two bots mentioned in one Slack thread are one conversation"
       ],
-      "missing_assertions": [
-        "cold workspace tar.zst archive packing/unarchiving and transcript restore"
+      "node_internal": [
+        {
+          "assertion": "a handed session archiving itself, and a cold restore failing for one member while the others unarchive (a mocked hub.cold.restore)",
+          "why": "the handed state and the injected restore failure are made inside Node's hub",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/conversation_parity_test.pion::parity(conversation-archive): multi-member archive/unarchive, handed session, legacy NULL conv anchor, and EXPLAIN QUERY PLAN",
+            "pion/station-host/host_sessions/src/cold_and_slack_parity_test.pion::parity(cold-hub): RoomUses serializes pack/restore/close races and settle_restore_state clears or records errors"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/device-keys.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-lock-routes.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: /lock & /lock/{bodies,device-keys,devices,heads,logs,person} enforce reads, validation, RBAC & workspace scoping"
+        "blackbox HTTP: /lock & /lock/{bodies,device-keys,devices,heads,logs,person} enforce reads, validation, RBAC & workspace scoping",
+        "blackbox HTTP: /lock/device-keys checks every signature and the hello's endpointProof, caps its body, answers each person alone, keeps sign-out tombstones, a per-person cap, and drops all once the person's own lock is kept",
+        "blackbox HTTP: a workspace in security mode takes no pre-registered device keys"
       ],
-      "missing_assertions": [
-        "empty-state unlocked response structure verified only; non-empty cross-workspace lock fixture isolation, device-key Ed25519 signature verification, and safe-mode lock pinning CAS"
+      "node_internal": [
+        {
+          "assertion": "the copy-on-write commit rolled back on a disk write failure, a body read aborted before EOF past 8 KiB across 3 chunks, and the PreRegDeviceKeys store's own cases",
+          "why": "a failing disk and a chunked stream made inside Node's process; the routes' answers are checked on the binary",
+          "pion_refs": [
+            "pion/station-host/host_mesh/src/member_lock_parts_test.pion::parity(device-keys): persistence rollback on disk write failure and live streaming >8 KiB chunk-abort before EOF",
+            "pion/station-main/packages/station_vault/src/device_keys_test.pion::PreRegDeviceKeys verifies all 3 signatures + box_cert, enforces caps, idempotency, conflicts, and clear_sub"
+          ]
+        }
       ]
     },
     {
@@ -229,23 +329,43 @@
     {
       "ts_file": "station/test/egress.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-egress.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /host egress omission, GET /workspaces & POST /workspaces/join enforce RBAC and validation"
+        "blackbox HTTP: GET /host egress omission, GET /workspaces & POST /workspaces/join enforce RBAC and validation",
+        "blackbox HTTP: a member's GET /host says where the machine's traffic leaves once the trace was read, as its local page does",
+        "blackbox HTTP: a trace says the country and data centre it was seen from; no country, a refusal or a failed look says nothing",
+        "blackbox HTTP: the machine's sample says nothing of its egress before Cloudflare's trace is read, then where it leaves, looked at once"
       ],
-      "missing_assertions": [
-        "Cloudflare trace polling and cached egress retention across offline probes"
+      "node_internal": [
+        {
+          "assertion": "a look that fails keeps what the last one saw (egress.test.ts:21-35), driven by hand through EgressLook",
+          "why": "looks come every EGRESS_EVERY_MS (30 min) on the station's clock; no run of the binary sees a second look in a test's time",
+          "pion_refs": [
+            "pion/station-host/host_upkeep/src/egress_parity_test.pion::parity(egress): a look that fails keeps what the last one saw"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/event-log.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-event-log.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver workspace-scoped events"
+        "blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver workspace-scoped events",
+        "blackbox HTTP: a handed-over log that is no log is not gone on from: the next run its own",
+        "blackbox HTTP: a stream goes on from any id in order, a thing said whole told once where it was last said, what adds to a thing every time"
       ],
-      "missing_assertions": [
-        "Last-Event-ID header replay, ring-buffer eviction overflow missed-event, and handover events.json replay"
+      "node_internal": [
+        {
+          "assertion": "what is kept bounded by 4 hours, 50,000 events and 32 MB, a log let go of whole when idle (clear), appendSerialized byte-equal to append, nextSeq/seqOf, and the array's compaction",
+          "why": "bounds no test can fill in its time and in-process byte/array identity of Node's EventLog",
+          "pion_refs": [
+            "pion/station-host/host_http/src/event_log_test.pion::parity(event-log): 4h, 50,000-event count cap, 32 MiB byte cap, and coalescing byte stability",
+            "pion/station-host/host_http/src/event_log_test.pion::parity(event-log): custom keeps, handover validation, array compaction, and next_seq",
+            "pion/station-host/host_http/src/event_log_test.pion::parity(event-log): clear invalidates prior ids, keeps numbering, and survives handover",
+            "pion/station-host/host_sessions/src/member_events_test.pion::parity(event-log): MemberEvents idle linger clears EventLog after EVENTS_KEPT_MS with no listeners"
+          ]
+        }
       ]
     },
     {
@@ -279,12 +399,34 @@
     {
       "ts_file": "station/test/host-info.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-host-info.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces"
+        "blackbox HTTP: GET /host returns live host sample, STILLFAIL_TEST_HOST=1 fictional sample, allows viewer & scopes workspaces",
+        "blackbox HTTP: simultaneous GET /host requests share one sample, kept ten seconds"
       ],
-      "missing_assertions": [
-        "concurrent GET /host requests sharing a single in-flight tick-delta sample without duplicate reads"
+      "node_internal": [
+        {
+          "assertion": "a host read takes the first CPU ticks without waiting for them to move (needsTicks, mocked platform.host.cpuTicks)",
+          "why": "the ticks are mocked in Node's process; the binary reads the machine's",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/api_connects_parity_test.pion::GET /host cpuBusy reuses plane load, computes delta within 60s, polls on first sample, and parses live OS ticks"
+          ]
+        },
+        {
+          "assertion": "unmoved ticks are looked at again after [500, 100] ms on a mocked wall.sleep, the sample shared by simultaneous askers",
+          "why": "a mocked clock's delays; the sharing itself is checked on the binary (simultaneous GET /host byte-identical)",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/host_load_parity_test.pion::parity(host-info): HostSampleFlight shares simultaneous in-flight GET /host requests and sample_host_cpu_busy retries unmoved ticks"
+          ]
+        },
+        {
+          "assertion": "CPU ticks that cannot be read are no unhandled rejection and are read again on the next beat (mocked wall.every)",
+          "why": "a rejection inside Node's event loop and a mocked timer",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/host_load_parity_test.pion::parity(host-info): HostSampleFlight shares simultaneous in-flight GET /host requests and sample_host_cpu_busy retries unmoved ticks",
+            "pion/station-host/host_sessions/src/api_connects_parity_test.pion::GET /host cpuBusy reuses plane load, computes delta within 60s, polls on first sample, and parses live OS ticks"
+          ]
+        }
       ]
     },
     {
@@ -312,14 +454,42 @@
     {
       "ts_file": "station/test/jobs-logs.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-jobs-logs.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /jobs/:id/log tails lines with ?lines= bound, allows viewer & isolates workspaces"
+        "blackbox HTTP: GET /jobs/:id/log tails lines with ?lines= bound, allows viewer & isolates workspaces",
+        "blackbox HTTP: a running job's log past its cap is cut where it is and read on across the cut; long-over and gone jobs' files collected; an exit code whole or not at all; a job's group ended though it ignores TERM"
       ],
-      "missing_assertions": [
-        "real-process Unix PGID SIGTERM-ignored -> SIGKILL process-group cleanup and atomic .exit tmp+mv shell wrapper execution",
-        "Jobs.collect delegating to Readers.jobsEnds with failure-retention semantics",
-        "log file rotation, truncation beyond max size, and live streaming writes during job execution"
+      "node_cases": {
+        "blackbox HTTP: a running job's log past its cap is cut where it is and read on across the cut; long-over and gone jobs' files collected; an exit code whole or not at all; a job's group ended though it ignores TERM": [
+          "a running job's log past its cap is cut where it is, and read on across the cut",
+          "the files of a job long over, and of one the store no longer has, are collected; a running job's stay",
+          "a job's exit code is there whole or not at all: written aside, then moved into place",
+          "what a job left running in its group when its shell ended is made to end, a TERM ignored too"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "a job whose end the store has just kept is collected whole inside a wrapped store.jobEnded, before the program answers its end (jobs-logs.test.ts:117-134)",
+          "why": "the interleaving is made by wrapping Node's in-process Store method; no request to the binary can stop it between those two steps",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/jobs_logs_process_parity_test.pion::parity(jobs-logs): JobManager::upkeep collect retains recent/unended/running/failed-stat files and collects expired/orphan"
+          ]
+        },
+        {
+          "assertion": "collecting gives the loop back every COLLECT_YIELD_EVERY files and reads no job up (:136-184), and asks its jobs' ends of the readers in batches, never the store on the station's thread (:213-251)",
+          "why": "yields and which in-process object a query goes to are counted on Node's event loop and mocks",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/jobs_logs_process_parity_test.pion::parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors",
+            "pion/station-main/packages/station_jobs/src/station_jobs_test.pion::Upkeep step_upkeep yields across ticks, prunes stale jobs/state/*.json, finalize_job_exit escalates SIGKILL, and dangling symlink exists=false"
+          ]
+        },
+        {
+          "assertion": "a store or reader that cannot say a batch's jobs keeps their files and collects them once it can (:186-211, :253-267)",
+          "why": "the failure is injected into Node's in-process store and readers",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/jobs_logs_process_parity_test.pion::parity(jobs-logs): upkeep_with_ends delegates to readops_core::jobs_ends in batches and retains files on DB-locked/reader-closed errors"
+          ]
+        }
       ]
     },
     {
@@ -338,25 +508,42 @@
     {
       "ts_file": "station/test/legacy-decision-session-dropped.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-legacy-decision-session-dropped.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart"
+        "blackbox HTTP: GET /overview automaticDecisions recovers cleanly after dropping decision session index and restart",
+        "blackbox HTTP: overviews resume after the decisions' session lookup is removed while the station runs, with what another connection wrote meanwhile"
       ],
-      "missing_assertions": [
-        "handover rebuild across station restart and concurrent reader snapshot isolation during repair (legacy-decision-session-dropped.test.ts:90)",
-        "SQLite EXPLAIN QUERY PLAN scan-bound assertions while legacy decision session lookup rebuilds"
+      "node_internal": [
+        {
+          "assertion": "rows a lookup visits bounded, a repair index cleaned in 7-row batches rolled back and resumed, and a reader's WAL snapshot kept while the repair index is rebuilt",
+          "why": "visit counts, batch rollbacks and snapshots inside the store",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/legacy_edits_and_decision_parity_test.pion::parity(legacy-decision-time-startup): reuse existing time index over >64 checks, bounded 40/400 install, and writer-lock recheck",
+            "pion/station-host/host_sessions/src/legacy_notice_close_parity_test.pion::parity(legacy-decision-session-dropped): repair index cleans in bounded 7-row batches, rolls back on trigger abort, and resumes after reopen",
+            "pion/station-host/host_sessions/src/legacy_entries_decisions_store_parity_test.pion::parity(legacy-decision-session-dropped): reopen after dropped separate index and WAL snapshot isolation during repair"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/load.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-load.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /host & GET /usage/workload return live machine telemetry, cache host sample & allow viewer"
+        "blackbox HTTP: GET /host & GET /usage/workload return live machine telemetry, cache host sample & allow viewer",
+        "blackbox HTTP: GPUs as nvidia-smi says them (unknown fields left out), kept ten seconds, the last answer given while a slow one is asked, asked again after a failure",
+        "blackbox HTTP: a station without nvidia-smi says no NVIDIA GPU, and none at all on a Linux machine without a DRM card",
+        "blackbox HTTP: the load a station tells the others is measured from its host sample (station_list)"
       ],
-      "missing_assertions": [
-        "1-minute CPU rolling average, Windows AMD+NVIDIA enumeration, unknown memory floor, and nvidia-smi spawn failure recovery",
-        "CpuWindow synthetic 60s rolling ticks and macOS/Windows/NVIDIA GPU command parsers"
+      "node_internal": [
+        {
+          "assertion": "the Net line's relay ping, and the summary/detailed lines of an older or unmeasured station",
+          "why": "the load line is made by formatters Node's test calls in-process; the binary's station_list shape is checked",
+          "pion_refs": [
+            "pion/station-main/packages/station_jobs/src/load_summary_test.pion::parity(load): a load said in one line, its relay's ping too; an older station's and an unmeasured one's said so",
+            "pion/station-main/packages/station_jobs/src/load_summary_test.pion::parity(load): detailed says a station's load in a line, an older station's as none, a sandbox as it came"
+          ]
+        }
       ]
     },
     {
@@ -370,12 +557,39 @@
     {
       "ts_file": "station/test/machine-sessions.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-machine-sessions.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: /machine-sessions list, detail & import enforce RBAC, traversal rejection & validation"
+        "blackbox HTTP: /machine-sessions list, detail & import enforce RBAC, traversal rejection & validation",
+        "blackbox HTTP: the machine's sessions are listed with the station session that could own each (its runtime id, or one it ran before under that runtime), and a huge line in a rollout's head is passed over"
       ],
-      "missing_assertions": [
-        "local Claude/Codex/Antigravity transcript import and VACUUM INTO snapshot"
+      "node_cases": {
+        "blackbox HTTP: the machine's sessions are listed with the station session that could own each (its runtime id, or one it ran before under that runtime), and a huge line in a rollout's head is passed over": [
+          "listing machine sessions finds only the station sessions that could own them",
+          "a huge line in a rollout's head is passed over: the session is still found, with what was said around it"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "SESSION_OF_RUNTIME's EXPLAIN QUERY PLAN uses sessions_by_runtime_id and runtime_sessions_by_id, scanning neither table (machine-sessions.test.ts:50-53)",
+          "why": "a query plan is the reader's own SQL, which no request to the binary shows",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/machine_sessions_test.pion::parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip"
+          ]
+        },
+        {
+          "assertion": "a SQLite authorizer denying sessions.token leaves the owners as they were (machine-sessions.test.ts:55-57)",
+          "why": "an authorizer is installed on Node's in-process connection; the binary's reads cannot be intercepted from outside",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/machine_sessions_test.pion::parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip"
+          ]
+        },
+        {
+          "assertion": "the reader over hand-made schemas without runtime_sessions or its runtime column (machine-sessions.test.ts:66-96)",
+          "why": "the Pion station opens only a current store (an older one is refused at start: 'unsupported schema version 0; this station uses 13'), so its reader never reads such a schema",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/machine_sessions_test.pion::parity(machine-sessions): machine_sessions entry forbids token/star reads, checks EXPLAIN QUERY PLAN, legacy schemas, and 2 MiB Codex rollout skip"
+          ]
+        }
       ]
     },
     {
@@ -389,12 +603,25 @@
     {
       "ts_file": "station/test/mesh-lines.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-mesh-lines.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong workspace, wrong device & malformed tokens cleanly"
       ],
-      "missing_assertions": [
-        "log-line formatting assertions for rejected mesh connections"
+      "node_cases": {
+        "blackbox HTTP: mesh member-door hello admits valid JWT and refuses wrong workspace, wrong device & malformed tokens cleanly": [
+          "a member's connection is said as it comes and as it ends, with the trace of the device's dial",
+          "a device whose credential the station refuses is told why, and its connection closed for that, not as the station's stopping"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "the refusal's close armed by a 200 ms wall.after timer the test fires by hand, nothing said before it, and the line said at INFO (mesh-lines.test.ts:83-106)",
+          "why": "a mocked timer and a log record's level are Node's in-process implementation: the binary closes a refused door on its transport's completion under a monotonic cap and says the line on stderr with no level",
+          "pion_refs": [
+            "pion/station-main/packages/mesh_door/src/door_test.pion::refused door closes on transport completion and enforces monotonic fail-open cap independent of wall clock",
+            "pion/station-main/packages/mesh_door/src/door_test.pion::door phase predicates track AwaitingHello, Open, RefusedPendingClose, and eof_control"
+          ]
+        }
       ]
     },
     {
@@ -422,43 +649,94 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-model-tiers.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: PUT /connects/:id bind.auto tier validation, persistence & overview.autoModels"
+        "blackbox HTTP: PUT /connects/:id bind.auto tier validation, persistence & overview.autoModels",
+        "blackbox HTTP: PUT /connects/:id takes an automatic run of a verified decision model, its medium what older stations read",
+        "blackbox HTTP: a Comma connect's Workers take an automatic run of their own; another kind takes no workerBind",
+        "blackbox HTTP: a Slack conversation runs on its first message's tier, asked once and kept; a long message shown cut; a model the message names wins unasked; a failing or unverified decision model starts it on medium",
+        "blackbox HTTP: a tier changed alone is put on the run as it is then: two changes at once both stand; the decision model kept stands unverified, another must be verified",
+        "blackbox HTTP: config.json from before, or an automatic run not whole, runs as the connect's own run, the decision model unasked"
       ],
       "missing_assertions": [
-        "Slack-connect message-level explicit model override bypassing automatic tier decision"
+        "chat_logprobs provider path; Slack TIER_DECISION_MS deadline; decideMany multi-question (defaultVisibility auto); CMFT frames sent together, again, naming a model while held, and a workspace-usable decision model (model-tiers.test.ts:366-631)"
       ]
     },
     {
       "ts_file": "station/test/move-reads-bounded.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-move-reads-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
+        "blackbox HTTP: GET /moved keeps a chat handed before workspaces were written to the home workspace",
         "blackbox HTTP: GET /moved, GET /move & POST /move{,/stop,/back} enforce RBAC, validation & workspace isolation"
       ],
-      "missing_assertions": [
-        "sessionsOfConnect bounded read and SQL EXPLAIN QUERY PLAN assertions"
+      "node_internal": [
+        {
+          "assertion": "prepared-statement scans counted, sessionsOfWs merge paging across pages, and liveProfileOf's primary-key seek",
+          "why": "statement counts and query plans of the store's own SQL",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/move_reads_parity_test.pion::move-reads-bounded parity: chat_page limit<=2 across seeded tables and strict EXPLAIN QUERY PLAN on production SQL",
+            "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion::parity(move-reads-bounded): chat_sessions_page_of_ws merges NULL, home, and handed:home across page boundaries without scans",
+            "pion/station-host/host_sessions/src/domain_move_drive_replica_part1_test.pion::parity(move-reads-bounded): moved_rows skips 500 other workspaces rows and paginates with complete flag"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/multi-workspace.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-multi-workspace.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: multi-workspace /status, /overview, /sessions & /mode enforce workspace scoping and roles"
+        "blackbox HTTP: multi-workspace /status, /overview, /sessions & /mode enforce workspace scoping and roles",
+        "blackbox HTTP: multi-workspace direct session/thread/job routes deny other workspaces, /workspaces by role, revocations bind their own workspace",
+        "blackbox CLI: the installers' enroll --stay joins on a station in a workspace, and enrolls one in none or removed from its own"
       ],
-      "missing_assertions": [
-        "cross-workspace session/thread/job direct route denial matrix beyond /status, /overview, /sessions, and /mode"
-      ]
+      "node_cases": {
+        "blackbox HTTP: multi-workspace direct session/thread/job routes deny other workspaces, /workspaces by role, revocations bind their own workspace": [
+          "joining one more workspace keeps the home one, and the state frames say both",
+          "each workspace's members are admitted with that workspace's revocations, and only its own",
+          "the workspaces it is in, and joining more, are the say of the managers of any of them",
+          "a control plane from before several workspaces is not asked to move the station"
+        ],
+        "blackbox CLI: the installers' enroll --stay joins on a station in a workspace, and enrolls one in none or removed from its own": [
+          "the installers' enroll (--stay) joins on a station in a workspace, and enrolls one in none or removed from its own"
+        ]
+      }
     },
     {
       "ts_file": "station/test/overview-decisions-dedup.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-overview-decisions-dedup.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
         "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change"
       ],
-      "missing_assertions": [
-        "in-process overview coalescing dedup counter under concurrent identical calls"
+      "node_cases": {
+        "blackbox HTTP: concurrent GET /overview isolates roles & workspaces and invalidates on decision/settings change": [
+          "members are kept apart from managers, workspaces from each other and the home workspace from a joined one",
+          "an overview after the decisions changed does not take the making started before"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "managers asking at once share one in-flight reading of the policy's checks (counted on a mocked hub.policyChecks), each given its own copy of the object (overview-decisions-dedup.test.ts:60-83)",
+          "why": "how many readings an in-process overview starts, and object identity, are Node's implementation: the binary's answers are bytes",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
+          ]
+        },
+        {
+          "assertion": "a reading that fails (a rejected mocked promise) fails those waiting on it and the next overview reads again (:115-130)",
+          "why": "the failure is injected into Node's in-process hub; no request to the binary can make its policy reading fail",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change"
+          ]
+        },
+        {
+          "assertion": "a making that must start again does not wait on itself (:151-203) and overviews at once measure processes' memory once (:205-234), counted on mocks",
+          "why": "coalescing of in-process work counted through mocked readers and platform.memory",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): concurrent managers coalesce in-flight policy checks, isolate scopes/members, propagate errors, and invalidate on stamp change",
+            "pion/station-host/host_sessions/src/overview_decisions_dedup_parity_test.pion::parity(overview-decisions-dedup): 5s process groupMemory dedup coalesces concurrent measurements and refreshes after 5000ms"
+          ]
+        }
       ]
     },
     {
@@ -477,8 +755,7 @@
         "blackbox HTTP: POST /permissions/request enforces viewer 403, validates grant payload & handles platform availability"
       ],
       "missing_assertions": [
-        "HelperFiles event and TTL matrix, local-network settings and prompts for removable and network disks",
-        "macOS still.fail Helper IPC status/watch/permissions.show window dedup and folder-access probes"
+        "macOS still.fail Helper: every Node case drives a FakeHelper (status/watch/permissions.show dedup, folder-access probes, HelperFiles TTL, removable/network disks); the binary on Linux has no Helper (only the refusals are checked)"
       ]
     },
     {
@@ -494,21 +771,34 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-projects-classification.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification enforce RBAC, validation, idempotency & workspace isolation"
+        "blackbox HTTP: /projects/{info,rename,merge} & /threads/:id/classification enforce RBAC, validation, idempotency & workspace isolation",
+        "blackbox HTTP: a project proposal beside an options card: never a pending card, left pending by a person's message, resolved once (accept / dismiss with and without markCross) with entries append-only",
+        "blackbox HTTP: a viewer is refused proposal, classification and project writes (a member's cached Idempotency-Key too); keys are per workspace; PUT /projects/info refuses a whole map and wrong types; an accept with no note registers the project",
+        "blackbox HTTP: chat_configure refuses unknown projects, more than 3 tags and commas, classifies silently (tags trimmed and deduped), never with a model, and never over a member's lock; project_manage has no create",
+        "blackbox HTTP: need_human refuses about pointing to a proposal entry, by chat_state and chat_post, within a turn"
       ],
       "missing_assertions": [
-        "agent classification lock contention and proposal confirmation resolution"
+        "cross-station rename/merge; external channel rendering; handover columns; instructions/migrations FEATURES gating; reclassify per station; the reader's askingMessage excluding proposals"
       ]
     },
     {
       "ts_file": "station/test/reader-cancel.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-reader-cancel.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: POST /changed/sessions re-reads under same Idempotency-Key while writes stay idempotent"
+        "blackbox HTTP: POST /changed/sessions re-reads under same Idempotency-Key while writes stay idempotent",
+        "blackbox HTTP: a batch line by line is said to a client from before as the whole batch is; a write and its keyed answer finish though its device let go; a read's refusal keeps the reader's code"
       ],
-      "missing_assertions": [
-        "in-process ShellMux abort propagation and member-door budget release on abrupt disconnect"
+      "node_internal": [
+        {
+          "assertion": "reader calls counted on a fake reader worker: a cancelled batch not kept, abandoned pages stopped, a device's abandon cancelling its pending reader",
+          "why": "counts on Node's in-process Readers and fake workers; the binary's answers and re-reads are checked",
+          "pion_refs": [
+            "pion/station-host/host_mesh/src/member_ask_cancel_test.pion::parity(reader-cancel): AskStopped cancels in-flight GET and POST /batch reads while parent door stays open, and ignores writes",
+            "pion/station-host/host_mesh/src/member_ask_cancel_test.pion::parity(reader-cancel): live QUIC stream.reset(0) cancels in-flight GET and POST /batch via istream.stopped while connection stays open",
+            "pion/station-host/host_mesh/src/member_ask_cancel_test.pion::parity(reader-cancel): late stream_open after AskStopped or ask deadline emits MemberNote::Gone only once"
+          ]
+        }
       ]
     },
     {
@@ -568,11 +858,11 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-runtime-compat.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: runtime-compat filters /overview, /sessions, /batch (426), /changed/sessions & /threads/:id/entries by stillfail-runtimes"
+        "blackbox HTTP: runtime-compat filters /overview, /sessions, /batch (426), /changed/sessions & /threads/:id/entries by stillfail-runtimes",
+        "blackbox HTTP: runtime-compat on GET /events (session-removed under its id, multi-byte thread entries whole, overview and overview-patch as GET /overview says them) and on POST /changed/sessions digests"
       ],
       "missing_assertions": [
-        "lines 128-132: POST /changed/sessions digest refresh with runtime-filtered order",
-        "SSE overview-patch and live relayed frame runtime projection with split multibyte UTF-8 chunks"
+        "authorRuntime/agentIdentity stripped on a live thread event; idempotent write replay projection; /search and /changed/shared agentIdentity; profilesPatch; a same-ID runtime change"
       ]
     },
     {
@@ -583,8 +873,7 @@
         "blackbox HTTP: PUT /screen-service & GET /overview screenService enforce platform gating, RBAC & validation"
       ],
       "missing_assertions": [
-        "A native Windows installer process proceeding through UAC and being killed at ASK_MS",
-        "Windows UAC PowerShell install/uninstall execution, exit-4 decline, and ASK_MS timeout handling"
+        "Windows UAC PowerShell install/uninstall, exit-4 decline and ASK_MS timeout: need a Windows host"
       ]
     },
     {
@@ -601,25 +890,41 @@
     {
       "ts_file": "station/test/search-bounded.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-search-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /search enforces ?limit= pagination, ?kinds= filtering, 400 empty query & cross-workspace isolation"
+        "blackbox HTTP: GET /search pages bounded by ?limit=/?offset= with excerpts, title priority, time order, ties, workspace isolation, 400 empty query and indexed batches"
       ],
-      "missing_assertions": [
-        "station/test/search-bounded.test.ts:13-27,29-45: JS getter datesRead <= count+8 and body-only-read-while-scanning instrumentation (Pion Pages::add takes value struct Doc)",
-        "in-process pick/pickAsync generator cancellation and SQLite EXPLAIN QUERY PLAN covering index assertions"
+      "node_internal": [
+        {
+          "assertion": "a page compares and reads bodies a bounded number of times (getter read counts, scan-only reads), a cancelled search stopping between batches within 257 reads, and documents growing mid-search",
+          "why": "counts of in-process reads and an AbortController in Node's process",
+          "pion_refs": [
+            "pion/station/packages/builders_search/src/builders_search_test.pion::Pages bounds heap retention to offset + limit across 2,003 matching docs (search-bounded)",
+            "pion/station-host/host_sessions/src/store_bounded_guardrails_parity_test.pion::parity(search-bounded): builders_search Pages priority/ties/offset and SQLite covering index skipping other workspaces",
+            "pion/station-host/host_sessions/src/search_parity_match_test.pion::parity(search-bounded): top-k pagination preserves title priority, timestamps, input order ties, limit/offset, and more"
+          ]
+        }
       ]
     },
     {
       "ts_file": "station/test/search-scope-lifecycle.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-search-scope-lifecycle.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete & strict workspace scope"
+        "blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete & strict workspace scope",
+        "blackbox HTTP: chat search pages agree with the Node station's documents through scope changes and unusual identities"
       ],
-      "missing_assertions": [
-        "station/test/search-scope-lifecycle.test.ts:156-184: SharedArrayBuffer foreground-write priority pause/resume while background SearchScope waits",
-        "in-process SearchScopePreparation worker incremental batching and surrogate/NUL identity edge cases"
+      "node_internal": [
+        {
+          "assertion": "the search worker's scopePending signalling, the SharedArrayBuffer foreground-write pause, a failed old-membership batch rolling back with its cursor, and the scope index's EXPLAIN",
+          "why": "in-process worker signalling and SQL plans/rollbacks inside the store",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/search_bg_builder_parity_test.pion::parity(search-scope-lifecycle): scopePending signaling, handover gating, and dirty repair via ReadIndexBuilder",
+            "pion/station-host/host_sessions/src/search_parity_scope_test.pion::parity(search-scope-lifecycle): failed old-membership batch rolls cursor and candidates back together",
+            "pion/station-host/host_sessions/src/search_parity_scope_test.pion::parity(search-scope-index): 1200-row table near-end cursor stays O(limit) with SEARCH plan and strict VM-step bound",
+            "pion/station-host/host_sessions/src/mb_builders_parity_core_test.pion::mb-search-scope: builders_index::search_scope_step handles NUL/Unicode keys, mid-build ws moves, and orphans"
+          ]
+        }
       ]
     },
     {
@@ -639,6 +944,48 @@
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: POST /threads/:id/selection-intent parses plain JSON, fenced JSON & plain-text fallback over mock completions"
+      ]
+    },
+    {
+      "ts_file": "station/test/session-chat-index.test.ts",
+      "suite_file": "pion/station-host/tests/e2e/blackbox-http-session-chat-index.test.ts",
+      "status": "ported_new",
+      "test_names": [
+        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once"
+      ],
+      "node_cases": {
+        "blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once": [
+          "a prepared session chooses its latest chat across surfaces and follows changes",
+          "empty chats sort by creation and thread id across both surfaces",
+          "a synchronous title keeps its immediate answer while requesting preparation",
+          "the chat candidate seeks its ordered index"
+        ]
+      },
+      "node_internal": [
+        {
+          "assertion": "old sessions prepared in bounded batches behind a cursor, including members added behind it; copy destination tracking alone preparing nothing; copy rows of an older station kept; a recreated name scope rebuilt from surviving copy rows (session-chat-index.test.ts:68-192)",
+          "why": "how the index is prepared and kept, step by step, is the store's work behind every read: no request shows a batch or a cursor",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session",
+            "pion/station-host/host_sessions/src/connects_releases_test.pion::P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)"
+          ]
+        },
+        {
+          "assertion": "64-bit membership ids, the small-session check reading at most two memberships through their index, SQLite's tie breaking and old non-integer times, recursive-trigger replace/rollback and interleaved old writes keeping the order (:194-362)",
+          "why": "index-seek bounds and trigger behaviour under recursive_triggers are the SQL's implementation, exercised on Pion's store by fuzz against the same reference",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check"
+          ]
+        },
+        {
+          "assertion": "readiness and the chosen chat sharing one snapshot with another writer, a writer between readiness and a preparation transaction, an incompatible index version neither read nor prepared, a session removed before tracking not recreated, deleting a session releasing its scope (:364-525)",
+          "why": "snapshots, versions and the scope's own rows are seen only from inside the store",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-bounded & session-chat-index): zero-prep fast path, EXPLAIN plans, multi-surface ordering, 64-bit ids, fuzz, and version check",
+            "pion/station-host/host_sessions/src/session_parity_chat_home_test.pion::parity(session-chat-overview): single-chat zero-prep, batched prepare, concurrent move exclusion, and deleted home session",
+            "pion/station-host/host_sessions/src/connects_releases_test.pion::P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)"
+          ]
+        }
       ]
     },
     {
@@ -665,10 +1012,11 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-slack-apps.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /slack/{create-app-url,people,config-tokens,apps,verify} & /me/slack/:id enforce RBAC and validation"
+        "blackbox HTTP: /slack/{create-app-url,people,config-tokens,apps,verify} & /me/slack/:id enforce RBAC and validation",
+        "blackbox HTTP: a Slack app is reached with its person's token that owns it, one about to expire rotated first and kept; Slack's refusal said with its details; two at once rotate once"
       ],
       "missing_assertions": [
-        "Slack app manifest API token rotation and OAuth install callback"
+        "createApp through the routes (the manifest API making an app) and edits of one app made at once, both observable on the binary and not yet in its black-box case"
       ]
     },
     {
@@ -682,15 +1030,13 @@
     {
       "ts_file": "station/test/station-bundle-builders.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-station-bundle-builders.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: station-bundle-builders status command starts cleanly",
-        "blackbox HTTP: station-bundle-builders --pion-reader --version reports modes and target",
+        "blackbox HTTP: station-bundle-builders --pion-reader --version reports its target as built",
+        "blackbox HTTP: station-bundle-builders --pion-reader --version reports modes",
+        "blackbox HTTP: station-bundle-builders all 26 --builder modes process batch and populate SQLite",
         "blackbox HTTP: station-bundle-builders live-locator finds transcript",
-        "blackbox HTTP: station-bundle-builders all 26 --builder modes process batch and populate SQLite"
-      ],
-      "missing_assertions": [
-        "station/test/station-bundle-builders.test.ts:20-41: release STATION_BUNDLE directory main.js entry and build.sh-stamped target=<os>-<arch> (blackbox-http-station-bundle-builders.test.ts verifies status, --pion-reader --version modes, live-locator, and all 26 --builder modes on real stillfail-station-pion built via pionc build)"
+        "blackbox HTTP: station-bundle-builders status command starts cleanly"
       ]
     },
     {
@@ -724,12 +1070,21 @@
     {
       "ts_file": "station/test/usage-retire.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-usage-retire.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
-        "blackbox HTTP: GET /usage preserves historical totals across session archive & delete"
+        "blackbox HTTP: GET /usage preserves historical totals across session archive & delete",
+        "blackbox: an interrupted retirement resumes and reopening does not restore the old statistics"
       ],
-      "missing_assertions": [
-        "Node-only cleanup child subprocess SIGKILL test (lines 206-249; Pion runs usage_maintenance_loop in-process with CancelToken)"
+      "node_internal": [
+        {
+          "assertion": "retirement waiting on handover, yielding to a busy writer, ending its cleanup child, saying nothing on an empty station, and its primary-key batch's EXPLAIN",
+          "why": "Node's handover promise, busy lock, child process and query plan, made and read in its process",
+          "pion_refs": [
+            "pion/station-host/host_sessions/src/usage_parity_stats_ready_test.pion::usage-retire: bounded 256-row PK batch drop, busy writer-yield, and interrupt/resume across reopen",
+            "pion/station-host/host_sessions/src/usage_parity_stats_ready_test.pion::usage-retire: empty station silence, handover lock busy_timeout preservation, PK batch EXPLAIN, and cancel",
+            "pion/station-host/host_sessions/src/usage_retire_compact_parity_test.pion::parity(usage-retire): usage_ensure_maintenance_schema still drops retired triggers when install_compact_usage fails non-busy"
+          ]
+        }
       ]
     },
     {
@@ -767,11 +1122,14 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-elsewhere.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces"
+        "blackbox HTTP: /vault/plain isolates secrets strictly between w1 and w2 workspaces",
+        "blackbox: a grant asked for another station runs its commands there, in the chat's directory, the value hidden; nowhere else",
+        "blackbox: a secret to keep read on another station: its command runs there; the value comes back to be kept, never shown",
+        "blackbox: a timed grant on a station not reached says so, never that it needs an update, and runs once it is back",
+        "blackbox: the card of a use asked for another station says where its commands run"
       ],
       "missing_assertions": [
-        "actual remote-station command execution, cwd, output scrubbing, and unreachable-station error semantics",
-        "multi-station remote grant execution (station/test/vault-elsewhere.test.ts:71), unreachable vs protocol-incompatible error distinction (line 124), and remote secret value save (line 152)"
+        "a peer's forged vault.done, an older station's unknown method, and an idle renewal of a remote grant"
       ]
     },
     {
@@ -787,7 +1145,8 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-personal-lock.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /vault/plain CRUD, /plain/item, /plain/lasts, RBAC & cross-workspace isolation"
+        "blackbox HTTP: /vault/plain CRUD, /plain/item, /plain/lasts, RBAC & cross-workspace isolation",
+        "blackbox HTTP: a workspace not in security mode: GET /vault/boxes says its members' roles as they came, a later hello's role over an older one, each workspace its own"
       ],
       "missing_assertions": [
         "personal-lock device-key endpoint_proof enforcement and unlocked vs safe-mode transitions"
@@ -798,22 +1157,45 @@
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-save.test.ts",
       "status": "partial",
       "test_names": [
-        "blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & locked decision routes enforce RBAC, validation & lock gating"
+        "blackbox HTTP: /vault/plain/{saves,grants,denials,described,removed} & locked decision routes enforce RBAC, validation & lock gating",
+        "blackbox HTTP: a request withdrawn by the agent that asked: gone from its owner's waiting requests, refused again, nothing left to approve",
+        "blackbox HTTP: a secret is kept for the person the agent names who wrote in the chat, else its starter; decided by them alone, in their library alone",
+        "blackbox HTTP: a secret to keep without security mode: waits unsealed, kept in its owner's plain library once approved (its about too), the chat holding its grant; a restart forgets one still waiting"
       ],
       "missing_assertions": [
-        "in-process secret_save/describe/oauth/ssh lifecycle in unlocked security mode"
+        "everything under safe mode: sealed saves, reboxing, certificates, handover carry (~35 cases); re-asks; type-in/file/sign-in/Slack account kinds; vault rename/delete by members; Feishu cards"
       ]
     },
     {
       "ts_file": "station/test/vault-uses-title-bounded.test.ts",
       "suite_file": "pion/station-host/tests/e2e/blackbox-http-vault-uses-title-bounded.test.ts",
-      "status": "partial",
+      "status": "ported_new",
       "test_names": [
+        "blackbox HTTP: GET /vault/uses names each use by its session's latest chat, however many old chats it was in; its own chat's name; its title where the latest-chat index is not this one's; none for a session gone",
         "blackbox HTTP: GET /vault/uses returns workspace-scoped usage list with chatTitle for same owner & allows viewer"
       ],
-      "missing_assertions": [
-        "unprepared multi-thread session waiting for async prepareLatestThreads and re-checking vault membership before returning chatTitle",
-        "SQLite EXPLAIN QUERY PLAN bounded session-title join assertions for seeded vault uses"
+      "node_internal": [
+        {
+          "assertion": "reads counted through a slowReads Proxy and prepares/titles/reads counters bounded (vault-uses-title-bounded.test.ts)",
+          "why": "counts of in-process SQL statements, seen only from inside",
+          "pion_refs": [
+            "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion::parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly via home thread, latest_thread_rows, incompatible meta fallback, removed session, and per-page cache"
+          ]
+        },
+        {
+          "assertion": "an unprepared multi-thread session waiting on prepareLatestThreads and checking membership again before its chatTitle",
+          "why": "the wait and recheck interleave in Node's process; the binary's answer is checked",
+          "pion_refs": [
+            "pion/station-host/host_vault/src/vault_save_requests_parity_test.pion::parity(vault-uses-title-bounded): VaultActor::uses and GET /vault/uses recheck member_allowed before and after preparation"
+          ]
+        },
+        {
+          "assertion": "a membership revoked mid-preparation (a gate's timing) and the SQLite EXPLAIN QUERY PLAN of the session-title join",
+          "why": "timing gates and query plans are the store's implementation",
+          "pion_refs": [
+            "pion/station-host/host_vault/src/vault_parity_uses_pending_test.pion::parity(vault-uses-title-bounded): use_page resolves chatTitle boundedly via home thread, latest_thread_rows, incompatible meta fallback, removed session, and per-page cache"
+          ]
+        }
       ]
     },
     {

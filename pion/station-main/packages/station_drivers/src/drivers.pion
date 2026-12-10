@@ -507,7 +507,9 @@ pub fn build_codex_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     program: "codex",
     args: codex_host_args(opts.profile),
     env: env,
-    cwd: opts.cwd,
+    // (the profile's app-server, shared by its sessions, runs in the profile's home as Node's does, codex.ts `Host.start`:
+    // each thread's own directory goes in its `thread/start` and `thread/resume`)
+    cwd: opts.profile.home,
     bridge_script: None,
     mcp_config_json: Some(thread_cfg),
     settings_json: None,

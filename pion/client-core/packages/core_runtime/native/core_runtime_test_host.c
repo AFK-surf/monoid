@@ -106,6 +106,35 @@ int64_t pion_core_wall_now_ms(void) {
     return g_now_ms;
 }
 
+// The monotonic clock the core times its own work by: moved by the test (`pion_rt_test_set_mono_us`), else still.
+static int64_t g_mono_us = 0;
+
+int64_t pion_core_mono_us(void) {
+    return g_mono_us;
+}
+
+void pion_rt_test_set_mono_us(int64_t us) {
+    g_mono_us = us;
+}
+
+// The app's messages waiting on the core thread (`core_pion.c` `mb_core_queued`), as the test says; and how long the
+// one being handled waited (`mb_core_taken_wait_ms`).
+static int64_t g_queued = 0;
+static int64_t g_taken_wait_ms = 0;
+
+int64_t mb_core_queued(void) {
+    return g_queued;
+}
+
+int64_t mb_core_taken_wait_ms(void) {
+    return g_taken_wait_ms;
+}
+
+void pion_rt_test_set_queued(int64_t n, int64_t taken_wait_ms) {
+    g_queued = n;
+    g_taken_wait_ms = taken_wait_ms;
+}
+
 static int32_t g_dscp_supported = 1;
 
 int32_t pion_core_dscp_supported(void) {
@@ -608,6 +637,10 @@ int32_t pion_core_e2e_handover_auto(void) { return 0; }
 int32_t pion_core_e2e_handover_by_tests(void) { return 0; }
 int32_t pion_core_e2e_trace_requests(void) { return 0; }
 int32_t pion_core_e2e_use_mesh(void) { return 0; }
+int32_t pion_core_e2e_hub_timeout_ms(int32_t which) {
+    (void)which;
+    return 0;
+}
 void pion_core_e2e_emit_trace_line(const char *line, int64_t len) {
     (void)line;
     (void)len;

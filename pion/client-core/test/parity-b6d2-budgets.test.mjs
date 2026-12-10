@@ -1372,14 +1372,14 @@ test("a cold list rebuilds its rows when an older writer removed the table or it
 test("opening after legacy writes derives only their rows and keeps the next open read-only", async () => {
   const sql = nodeSql(path.join(dir, "old-writer.sqlite"));
   const open = () => pion.call(sql, "l5real.initPionDb", {});
-  const unmade = "made IS NULL OR made NOT IN (4, -4)";
+  const unmade = "made IS NULL OR made NOT IN (5, -5)";
   try {
     await open();
     const put = (id, archived, made, record) => sql.run(
       "INSERT INTO chat(station,id,archived,ord,last_active,mine,made,json) VALUES('ws/st',?,?,1,5,1,?,?)",
       [id, archived, made, JSON.stringify(record)]);
-    put("unaffected", 0, -4, { title: "Current" });
-    sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0 WHERE id='unaffected'");
+    put("unaffected", 0, -5, { title: "Current" });
+    sql.run("UPDATE chat SET title='Current',hidden=0,archived_mark=0,watched=0,waiting=0 WHERE id='unaffected'");
     put("new", 0, null, { title: "New", tags: ["current"], agents: [{ key: "agent", process: "running", watch: { names: ["CI"] } }] });
     put("hidden", 0, 1, { title: "Hidden", hidden: true });
     put("archived", 1, null, { title: "Old", archived: { at: 9, by: "manual" } });
@@ -1392,9 +1392,9 @@ test("opening after legacy writes derives only their rows and keeps the next ope
     } };
     await pion.call(observed, "l5real.initPionDb", {});
     assert.equal(repaired.length, 3);
-    assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched FROM chat ORDER BY id"), [
-      ["archived",4,"Old",0,1,null,0], ["hidden",4,"Hidden",1,0,null,0],
-      ["new",4,"New",0,0,"run",1], ["unaffected",-4,"Current",0,0,null,0],
+    assert.deepEqual(sql.all("SELECT id,made,title,hidden,archived_mark,state,watched,waiting FROM chat ORDER BY id"), [
+      ["archived",5,"Old",0,1,null,0,0], ["hidden",5,"Hidden",1,0,null,0,0],
+      ["new",5,"New",0,0,"run",1,0], ["unaffected",-5,"Current",0,0,null,0,0],
     ]);
     assert.deepEqual(sql.all("SELECT session,id FROM chat_agent"), [["agent","new"]]);
     assert.deepEqual(sql.all("SELECT tag,state,watched FROM chat_tag"), [["current","run",1]]);
@@ -2434,12 +2434,13 @@ test("station writes keep the rowid, derive state and watch, and alternate the c
       const write = async agents => {
         const result = await call("budget.snapshot", { chats: [{ ...r, agents }] });
         assert.ok(Object.hasOwn(result, "ok"));
-        return sql.all("SELECT rowid, made, state, watched FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
+        return sql.all("SELECT rowid, made, state, watched, waiting FROM chat WHERE station=? AND archived=? AND id=?", [station, +archived, r.id])[0];
       };
       const [id, ...first] = await write([{ key: r.id, process: "running", watch: { names: ["CI"] } }]);
-      assert.deepEqual(first, [4, "run", 1]);
-      assert.deepEqual(await write([]), [id, -4, null, 0]);
-      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, 4, "run", 0]);
+      assert.deepEqual(first, [5, "run", 1, 0]);
+      assert.deepEqual(await write([]), [id, -5, null, 0, 0]);
+      assert.deepEqual(await write([{ key: r.id, process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } }]), [id, 5, "run", 0, 1]);
+      assert.deepEqual(await write([{ key: r.id, process: "running" }]), [id, -5, "run", 0, 0]);
     }
   } finally { sql.close(); }
 });
@@ -2498,6 +2499,44 @@ test("a failed chat by a colleague counts in no project or tag group, nor throug
     const overlaid = await group();
     assert.equal(overlaid.items.find(item => item.id === failed.id).pinned, true);
     assert.deepEqual(counts(overlaid), [1, 0, 1]);
+  } finally {
+    sql.close();
+  }
+});
+
+test("projects and project detail derive waitingCount matching TS core on real SQLite", async () => {
+  const { sql, call, row } = await listFixture("project-waiting", ["maple"], 0, 30);
+  try {
+    const waitAgent = key => ({ key, runtime: "claude", process: "cold", lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" } });
+    const watchAgent = key => ({ key, runtime: "claude", process: "cold", watch: { names: ["ci"] }, lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "watch" } });
+    const runAgent = key => ({ key, runtime: "claude", process: "running" });
+    const queuedAgent = key => ({ key, runtime: "claude", process: "cold", pending: 1 });
+    const chats = [
+      { ...row(0), project: "wait-only", mine: true, agents: [waitAgent("w1")] },
+      { ...row(1), project: "mixed", mine: true, agents: [waitAgent("w2")] },
+      { ...row(2), project: "mixed", mine: true, agents: [runAgent("r1")] },
+      { ...row(3), project: "active", mine: true, agents: [queuedAgent("q1")] },
+      { ...row(4), project: "watching", mine: true, agents: [watchAgent("wa1")] },
+    ];
+    assert.equal((await call("budget.snapshot", { chats })).ok, 5);
+    let id = 940;
+    const subscribe = async sub => (await call("core.wire", { msg: { id: id++, subscribe: { scope: workspace, ...sub } } })).ok.value;
+    const projects = await subscribe({ topic: "projects" });
+    const byName = new Map(projects.items.map(item => [item.name, item]));
+    assert.equal(byName.get("wait-only").runningCount, 1);
+    assert.equal(byName.get("wait-only").waitingCount, 1);
+    assert.equal(byName.get("mixed").runningCount, 2);
+    assert.equal(byName.get("mixed").waitingCount, 1);
+    assert.equal(byName.get("active").runningCount, 1);
+    assert.equal(byName.get("active").waitingCount, undefined);
+    assert.equal(byName.get("watching").runningCount, 0);
+    assert.equal(byName.get("watching").waitingCount, undefined);
+    const detail = await subscribe({ topic: "project", name: "wait-only" });
+    assert.equal(detail.runningCount, 1);
+    assert.equal(detail.waitingCount, 1);
+    const activeDetail = await subscribe({ topic: "project", name: "active" });
+    assert.equal(activeDetail.runningCount, 1);
+    assert.equal(activeDetail.waitingCount, undefined);
   } finally {
     sql.close();
   }

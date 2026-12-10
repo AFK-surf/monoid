@@ -40,6 +40,9 @@ priv struct Log[S] {
   next_in : (S, Json) -> S raise LockError
   weight : (S, Json) -> Int
   removal : (S, Json) -> Bool
+  /// True where a valid entry globally dominates all non-dominating branches at any fork depth
+  /// (personal lock `chain.retire { by: "recovery" }`, signed by the immutable genesis recovery key).
+  dominates : (S, Json) -> Bool
 }
 
 ///|
@@ -78,6 +81,7 @@ fn places(xs : Array[String]) -> FixedArray[Int] {
 priv struct Node[S] {
   at : Int
   hash : String
+  seq : Int
   state : S
 }
 
@@ -124,7 +128,7 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
     xs.sort_by(fn(a, b) { sig_text(a).compare(sig_text(b)) })
   }
   // The first of `h`'s entries the rules take (`take`), the others again; none taken, each refused why.
-  let first = fn(h : String, take : (Json) -> S raise LockError) -> Node[S]? {
+  let first = fn(h : String, seq : Int, take : (Json) -> S raise LockError) -> Node[S]? {
     let mut got : Node[S]? = None
     for i in by_hash.get(h).unwrap() {
       if got is Some(_) {
@@ -132,14 +136,14 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
         continue
       }
       match (try Ok(take(entries[i])) catch { e => Err(e) }) {
-        Ok(s) => got = Some({ at: i, hash: h, state: s })
+        Ok(s) => got = Some({ at: i, hash: h, seq, state: s })
         Err(Refused(why)) | Err(Refusal(why)) => off[i] = NotValid(why)
       }
     }
     got
   }
   guard by_hash.contains(genesis) else { raise Refused("no lock") }
-  let root = match first(genesis, log.start) {
+  let root = match first(genesis, 0, log.start) {
     Some(r) => r
     None =>
       match off.get(by_hash.get(genesis).unwrap()[0]) {
@@ -149,6 +153,7 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
   }
   // Every entry that follows, parents first, with its children that follow.
   let nodes : Map[String, Node[S]] = Map([(genesis, root)])
+  let parent : Map[String, String] = Map([])
   let children : Map[String, Array[Node[S]]] = Map([])
   let todo = [root]
   while true {
@@ -161,34 +166,80 @@ fn[S] active(entries : Array[Json], genesis : String, log : Log[S], c : &Crypto)
     // each from the parent's state as it was.)
     let alone = hs.length() == 1 && by_hash.get(hs[0]).unwrap().length() == 1
     for h in hs {
-      if first(h, fn(e) { if alone { (log.next_in)(p.state, e) } else { (log.next)(p.state, e) } }) is Some(n) {
+      if first(h, p.seq + 1, fn(e) { if alone { (log.next_in)(p.state, e) } else { (log.next)(p.state, e) } }) is Some(n) {
         nodes[h] = n
+        parent[h] = p.hash
         ks.push(n)
         todo.push(n)
       }
     }
     children[p.hash] = ks
   }
-  // The chain, hop by hop; each child not chosen beaten by the one that was.
-  let chain = [root]
-  let beaten : Array[String] = []
-  while true {
-    let p = chain[chain.length() - 1]
-    guard children.get(p.hash) is Some(ks) && ks.length() > 0 else { break }
-    let ws = FixedArray::makei(ks.length(), fn(i) { (log.weight)(p.state, entries[ks[i].at]) })
-    let rs = FixedArray::makei(ks.length(), fn(i) { (log.removal)(p.state, entries[ks[i].at]) })
-    let ties = ks.map(fn(k) { tie_of(p.hash, sig_key(entries[k.at]), c) })
-    let ts = places(ties)
-    let hs = places(ks.map(fn(k) { k.hash }))
-    let b = @fork.best(ws, rs, ts, hs)
-    for i, k in ks {
-      if i != b {
-        let by = @fork.step(ws[b], rs[b], ts[b], hs[b], ws[i], rs[i], ts[i], hs[i]).unwrap_or(@fork.Step::Hash)
-        off[k.at] = Beaten(ks[b].hash, by)
-        beaten.push(k.hash)
+  // Global dominance (e.g. genesis-key `chain.retire { by: "recovery" }`): any valid dominating leaf in the DAG
+  // beats all non-dominating branches regardless of fork depth or arrival order; among multiple dominating leaves,
+  // pick the unique deterministic winner maximizing `seq` then minimizing `hash` so a head-attached recovery
+  // retirement beats any earlier-fork one.
+  let mut dom : Node[S]? = None
+  for _, n in nodes {
+    if (log.dominates)(n.state, entries[n.at]) {
+      match dom {
+        None => dom = Some(n)
+        Some(best) =>
+          if n.seq > best.seq || (n.seq == best.seq && n.hash < best.hash) {
+            dom = Some(n)
+          }
       }
     }
-    chain.push(ks[b])
+  }
+  let chain : Array[Node[S]] = []
+  let beaten : Array[String] = []
+  match dom {
+    Some(win) => {
+      let rev : Array[Node[S]] = []
+      let mut cur = win
+      while true {
+        rev.push(cur)
+        match parent.get(cur.hash) {
+          Some(ph) => cur = nodes.get(ph).unwrap()
+          None => break
+        }
+      }
+      for k = rev.length() - 1; k >= 0; k = k - 1 {
+        chain.push(rev[k])
+      }
+      for k in 0..<(chain.length() - 1) {
+        let p = chain[k]
+        let chosen = chain[k + 1]
+        for sib in children.get(p.hash).unwrap_or([]) {
+          if sib.hash != chosen.hash {
+            off[sib.at] = Beaten(chosen.hash, @fork.Step::Weight)
+            beaten.push(sib.hash)
+          }
+        }
+      }
+    }
+    None => {
+      // The chain, hop by hop; each child not chosen beaten by the one that was.
+      chain.push(root)
+      while true {
+        let p = chain[chain.length() - 1]
+        guard children.get(p.hash) is Some(ks) && ks.length() > 0 else { break }
+        let ws = FixedArray::makei(ks.length(), fn(i) { (log.weight)(p.state, entries[ks[i].at]) })
+        let rs = FixedArray::makei(ks.length(), fn(i) { (log.removal)(p.state, entries[ks[i].at]) })
+        let ties = ks.map(fn(k) { tie_of(p.hash, sig_key(entries[k.at]), c) })
+        let ts = places(ties)
+        let hs = places(ks.map(fn(k) { k.hash }))
+        let b = @fork.best(ws, rs, ts, hs)
+        for i, k in ks {
+          if i != b {
+            let by = @fork.step(ws[b], rs[b], ts[b], hs[b], ws[i], rs[i], ts[i], hs[i]).unwrap_or(@fork.Step::Hash)
+            off[k.at] = Beaten(ks[b].hash, by)
+            beaten.push(k.hash)
+          }
+        }
+        chain.push(ks[b])
+      }
+    }
   }
   // What hangs below a child not chosen.
   for top in beaten {
@@ -252,13 +303,15 @@ pub fn lock_chain(entries : Array[Json], root : String, votes : Votes, now : Dou
       text_of(field(v, "kind")) == Some("device.remove") &&
       (s.devices.get(text_of(field(v, "body") |> field("id")).unwrap_or("")) is Some(d) && d.sign_key is Some(_))
     },
+    dominates: fn(_, _) { false },
   }, c)
 }
 
 ///|
 /// A person log's active chain among `entries` (any order, branching) from its genesis of hash `root`: what follows
 /// by the person's rules (`fold_person`), chosen by the fork choice with one vote a device; a removal is a
-/// `device.remove`. Raises why there is none.
+/// `device.remove`. Any valid `chain.retire { by: "recovery" }` (signed by the immutable genesis recovery key)
+/// globally dominates all non-recovery branches regardless of fork depth or arrival order. Raises why there is none.
 pub fn person_chain(entries : Array[Json], root : String, c : &Crypto) -> Chain raise LockError {
   active(entries, root, {
     start: fn(e) {
@@ -267,7 +320,29 @@ pub fn person_chain(entries : Array[Json], root : String, c : &Crypto) -> Chain 
     },
     next: fn(p, e) { person_step(Some(p), e, p.sub, c) },
     next_in: fn(p, e) { person_step(Some(p), e, p.sub, c) },
-    weight: fn(_, _) { 1 },
-    removal: fn(_, e) { text_of(field(Some(e), "kind")) == Some("device.remove") },
+    weight: fn(_, e) {
+      let v = Some(e)
+      if text_of(field(v, "kind")) == Some("chain.retire") {
+        if text_of(field(v, "body") |> field("by")) == Some("recovery") {
+          2
+        } else {
+          0
+        }
+      } else {
+        1
+      }
+    },
+    removal: fn(_, e) {
+      let v = Some(e)
+      let kind = text_of(field(v, "kind"))
+      kind == Some("device.remove") ||
+      (kind == Some("chain.retire") &&
+      text_of(field(v, "body") |> field("by")) == Some("recovery"))
+    },
+    dominates: fn(_, e) {
+      let v = Some(e)
+      text_of(field(v, "kind")) == Some("chain.retire") &&
+      text_of(field(v, "body") |> field("by")) == Some("recovery")
+    },
   }, c)
 }

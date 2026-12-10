@@ -488,9 +488,9 @@ fn LocalOutbox::load_outbox_rows(self : LocalOutbox, rows : Array[store::OutboxR
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => continue
     }
+    // (a row not of the list the cores write is not read as messages to send: `outbox_kept.pion`)
     let items : Array[base_codec::Json] = match parsed {
       base_codec::Json::Arr(xs) => xs
-      base_codec::Json::Obj(_) => [parsed]
       _ => []
     }
     for j in 0..<items.length() {
@@ -822,43 +822,6 @@ fn encode_outbox_item(m : OutboxMessage) -> base_codec::Json {
     None => { obj = j_without_keys(obj, ["error", "errorCode"]) }
   }
   obj
-}
-
-fn encode_thread_outbox(msgs : Array[OutboxMessage], station : String, thread : Int) -> String {
-  let items : Array[base_codec::Json] = []
-  for i in 0..<msgs.length() {
-    let m = msgs[i]
-    if m.station == station && m.thread == thread {
-      items.push(encode_outbox_item(m))
-    }
-  }
-  base_codec::json_stringify(base_codec::json_arr(items))
-}
-
-fn LocalOutbox::write_thread_outbox_in_burst(
-  self : LocalOutbox,
-  b : sql::Burst,
-  station : String,
-  thread : Int,
-) -> sql::SqlResult[Unit] {
-  let mut count = 0
-  for i in 0..<self.queued_messages.length() {
-    if self.queued_messages[i].station == station && self.queued_messages[i].thread == thread {
-      count += 1
-    }
-  }
-  if count == 0 {
-    match b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  } else {
-    let raw = encode_thread_outbox(self.queued_messages, station, thread)
-    match b.run(sql_outbox_put(), params=[base_codec::json_str(station), base_codec::json_int(thread), base_codec::json_str(raw)]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  }
 }
 
 fn LocalOutbox::remove_queued_message_in_thread(

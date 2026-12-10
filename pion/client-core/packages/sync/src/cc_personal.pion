@@ -294,6 +294,11 @@ fn ClientCore::personal_pinned(self : ClientCore) -> Array[form::Json] {
   out
 }
 
+/// Whether a validated personal-lock chain is terminally retired (`chain.retire` is strictly terminal in `person_step`).
+fn personal_is_retired(entries : Array[form::Json]) -> Bool {
+  entries.length() > 0 && form_str(entries[entries.length() - 1], "kind") == Some("chain.retire")
+}
+
 /// What a chain says (`checkChain`): the person's devices by key, None where it does not hold. An empty chain is
 /// none's (no device).
 fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Option[form::OrderedMap[lock::PersonDevice]] {
@@ -303,6 +308,28 @@ fn personal_check(entries : Array[form::Json], sub : String, c : lock::Crypto = 
   match lock::fold_person(entries, sub, c) {
     Ok(p) => Some(p.devices)
     Err(_) => None
+  }
+}
+
+/// Like `personal_check`, returning None when the chain is terminally retired (`p.retired`).
+fn personal_check_active(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Option[form::OrderedMap[lock::PersonDevice]] {
+  if entries.length() == 0 {
+    return Some(form::OrderedMap::new())
+  }
+  match lock::fold_person(entries, sub, c) {
+    Ok(p) => if p.retired { None } else { Some(p.devices) }
+    Err(_) => None
+  }
+}
+
+/// Whether `entries` folds validly for `sub` AND is terminally retired.
+fn personal_valid_retired(entries : Array[form::Json], sub : String, c : lock::Crypto = native_person_crypto()) -> Bool {
+  if !personal_is_retired(entries) {
+    return false
+  }
+  match lock::fold_person(entries, sub, c) {
+    Ok(p) => p.retired
+    Err(_) => false
   }
 }
 
@@ -456,6 +483,9 @@ pub fn ClientCore::personal_standing(self : ClientCore) -> String {
     return "replaced"
   }
   if pinned.length() > 0 {
+    if pin.retired {
+      return "outside"
+    }
     match pin.devices {
       Some(devices) => {
         match self.personal_key() {

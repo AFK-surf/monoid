@@ -5,10 +5,11 @@ import "station_common"
 import "station_drivers"
 import "station_sessions"
 
-// What an ACP process kept warm (Antigravity CLI, Devin, Grok Build) carries from turn to turn and from station to
-// station: the models/families it offers and runs, the station's tools it was opened with, the request its turn under
-// way answers, and Devin's per-call usage state. Handed over in Node's snapshot (acp.ts `AcpSnapshot`, agy.ts/devin.ts
-// `kept`/`taken`), so either engine takes the process up as the other left it.
+// What an ACP process kept warm (Antigravity CLI, Devin, Grok Build, Hermes Agent, Kiro) carries from turn to turn and
+// from station to station: the models/families it offers and runs, the station's tools it was opened with, the request
+// its turn under way answers, Devin's per-call usage state and Kiro's config options. Handed over in Node's snapshot
+// (acp.ts `AcpSnapshot`, agy.ts/devin.ts/kiro.ts `kept`/`taken`), so either engine takes the process up as the other
+// left it.
 
 struct DevinTurnUsage {
   run : String
@@ -26,10 +27,12 @@ struct AcpWarmMeta {
   grok_windows : Map[String, Int]
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
+  // Kiro's config options as its session last said them (kiro.ts `configOptions`), Null where not said.
+  mut config_options : base_codec::Json
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, config_options: base_codec::json_null() }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -69,6 +72,9 @@ fn AcpProcess::opened_on(self : AcpProcess, res : base_codec::Json) -> Unit {
       }
     }
     _ => ()
+  }
+  if self.kept.runtime == "kiro" {
+    match prop(res, "configOptions") { Arr(_) => self.warm.config_options = prop(res, "configOptions"); _ => () }
   }
   if self.kept.runtime == "devin" {
     match station_drivers::kiro_option(prop(res, "configOptions"), "model") {
@@ -262,6 +268,31 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     let wins : Array[(String, base_codec::Json)] = []
     for k in self.warm.grok_windows.keys() { wins.push((k, base_codec::json_int(self.warm.grok_windows[k]))) }
     if wins.length() > 0 { fields.push(("windows", base_codec::json_obj(wins))) }
+  } else if rt == "kiro" {
+    // (kiro.ts `kept`: what it offers and runs, its config options as last said)
+    fields.push(("availableModels",base_codec::json_arr(offered)))
+    fields.push(("currentModelId",opt(field(self.models,"currentModelId"))))
+    fields.push(("configOptions",match self.warm.config_options { Arr(_) => self.warm.config_options; _ => base_codec::json_null() }))
+    // (each model's own level and the one it runs on's levels, as its config options say them: kiro.ts `absorb`)
+    let levels : Array[(String,base_codec::Json)] = []
+    let defaults : Array[(String,base_codec::Json)] = []
+    match station_drivers::kiro_option(self.warm.config_options,"model") {
+      Some(picker) => {
+        for m in station_drivers::kiro_choices(picker) {
+          match station_drivers::kiro_default_effort(self.warm.config_options,m) { Some(l) => defaults.push((m,base_codec::json_str(l))); None => () }
+        }
+        let current = field(picker,"currentValue")
+        if current != "" {
+          let said : Array[base_codec::Json] = []
+          match station_drivers::kiro_option(self.warm.config_options,"thought_level") { Some(t) => { for l in station_drivers::kiro_choices(t) { said.push(base_codec::json_str(l)) } }; None => () }
+          levels.push((current,base_codec::json_arr(said)))
+        }
+      }
+      None => ()
+    }
+    fields.push(("levels",base_codec::json_obj(levels)))
+    fields.push(("defaults",base_codec::json_obj(defaults)))
+    fields.push(("context",base_codec::json_obj([("used",base_codec::json_int(0)),("size",base_codec::json_int(0))])))
   } else if rt == "agy" {
     fields.push(("availableModels",base_codec::json_arr(offered)))
     fields.push(("currentModelId",opt(field(self.models,"currentModelId"))))
@@ -339,6 +370,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     }
     _ => ()
   }
+  match prop(snap, "configOptions") { Arr(_) => self.warm.config_options = prop(snap, "configOptions"); _ => () }
   match prop(snap, "families") {
     Arr(xs) => {
       let fams : Array[String] = []

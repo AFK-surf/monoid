@@ -319,7 +319,7 @@ fn seal_save_for_devices(
     }
     if !owns_dev { continue }
     let box_key = field(body, "box")
-    if !box_key.starts_with("x25519:") { continue }
+    if !station_vault::usable_box_key(box_key) { continue }
     let at_val = match base_codec::json_get(body, "at") {
       Some(Num(d, _)) => d.to_int64()
       _ => 0L
@@ -445,7 +445,7 @@ pub fn request_save_in_db(
   let run_save_tx = fn() -> Result[String, GrantError] {
     db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
       let session = authenticate(tx, caller, home)?
-      let starter = listing_owner(tx, session, if kind == "browser" { field(args,"person") } else { "" })?
+      let starter = listing_owner(tx, session, field(args,"person"))?
       if expected_owner != "" && starter != expected_owner { return Err(Refused(409,"the chat's owner changed")) }
       if starter == "" {
         return Err(Refused(403, "No one started this chat who could keep a credential."))

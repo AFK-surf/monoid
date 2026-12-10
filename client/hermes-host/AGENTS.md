@@ -12,8 +12,11 @@ answers the same header for `STILLFAIL_CORE=pion`.
   `pion/app/packages/stillfail_host_ts` in the same change.
 - `apple_core.mm` (macOS, iOS), `win_core.c`, `linux_core.c`, `android_core.c`: each platform's core host over the
   engine, with `apple_collate.h` / `win_collate.h` (the system's collation, the core's `collate`), `core_client.h`
-  and `listen_api.h`. `android_core.c` built `-DSTILLFAIL_CORE_DUAL` answers `core_api.h` as `hermes_mb_core_*` and
-  exports no JNI natives of its own (`hermes_android_*`), beside the Pion core in one library.
+  and `listen_api.h`. Each built `-DSTILLFAIL_CORE_DUAL` answers `core_api.h` as `hermes_mb_core_*` beside the Pion core
+  in one program (`pion/app/packages/stillfail_host_dual`): `android_core.c` by `MB_CORE_API` and with no JNI natives of
+  its own (`hermes_android_*`); `apple_core.mm` (iOS's silent push too), `linux_core.c` and `win_core.c` by naming them
+  before `core_api.h` is included, so their own calls (`stop_at_exit`'s) stop this core, never the Pion one. Apple's is
+  `core.sh engine-dual`'s `libmbui_core_dual.a`, beside `ts`'s `libmbui_core.a`.
 - `engine/`: Hermes and the core's loop (`engine.h`), prebuilt for every target by `scripts/native.ts` part `engine`
   (its inputs: this directory). Any edit here, a comment too, changes the engine's key: run `prebuild.yml` for the
   branch before CI can fetch it.

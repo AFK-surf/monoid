@@ -2085,6 +2085,11 @@ pub fn ActorsGen::warm_waited_on_k(
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                                               effect::Exit::Failed(err) => k(effect::Exit::Failed(err))
                                                               effect::Exit::Succeeded(_) => {
+                                                                // (a start tried again by itself has not failed its opener yet)
+                                                                if open_retried(e) {
+                                                                  k(effect::Exit::Succeeded(true))
+                                                                  return
+                                                                }
                                                                 self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
                                                                   match ex_to {
                                                                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2104,7 +2109,7 @@ pub fn ActorsGen::warm_waited_on_k(
                                                       Some(l) => {
                                                         if l == said {
                                                           post_if_not_dup(true)
-                                                        } else if l.starts_with(cannot_start) {
+                                                        } else if l.starts_with(cannot_start) && !open_given_up(e) {
                                                           self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                             match ex_ms {
                                                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -2402,7 +2407,7 @@ pub fn ActorsGen::start_turn_k(
             if kind != "model_retry" {
               a.model_unsupported_tried = []
             }
-            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 {
+            if kind != "stall_retry" && kind != "stall_resend" && a.overloads == 0 && a.net_failures == 0 {
               a.stall_retries = 0
               a.stall_reopens = 0
             }
@@ -2581,6 +2586,29 @@ pub fn ActorsGen::start_turn_k(
                       }
                       None => ()
                     }
+                    // (a startup that timed out, tried again by itself: a turn of its own, on no messages or notices,
+                    // is kept for that try as for a cap's)
+                    if open_retried(e) {
+                      let handed = match delivery {
+                        Some(d) => d.pending.length() > 0
+                        None => false
+                      }
+                      if kind != "input" && !handed && notices_taken == 0 && !is_some(a.queued_retry) {
+                        a.queued_retry = Some(QueuedRetry::{
+                          kind: kind,
+                          text: text,
+                          by: by,
+                          codex_retried: false,
+                          passive: passive,
+                          fresh: fresh,
+                        })
+                      }
+                    }
+                    // (a try at a model not reached that could not start still waits on it: woken as it is reached)
+                    if open_retried(e) && a.net_words != "" && text == a.net_words {
+                      a.net_waiting = true
+                    }
+                    self.after_open_timeout(a, e)
                     self.start_turn_handle_error_k(a, turn, e, finish)
                   }
                 }
@@ -2588,7 +2616,9 @@ pub fn ActorsGen::start_turn_k(
             )
           })
         }
-        if text == ov_words {
+        // (trying again a turn at capacity, or one whose model was not reached: about what that one was about)
+        let net_resume = a.net_words != "" && text == a.net_words
+        if text == ov_words || net_resume {
           self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
             match ex_lt {
               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -2689,6 +2719,11 @@ fn ActorsGen::start_turn_handle_error_k(
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                                                         effect::Exit::Failed(e2) => finish(effect::Exit::Failed(e2))
                                                         effect::Exit::Succeeded(_) => {
+                                                          // (a start tried again by itself has not failed its opener yet)
+                                                          if open_retried(e) {
+                                                            finish(effect::Exit::Failed(e))
+                                                            return
+                                                          }
                                                           self.tell_opener_failed_k(a, said, fn(ex_to : effect::Exit[Unit]) -> Unit {
                                                             match ex_to {
                                                               effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -2707,7 +2742,7 @@ fn ActorsGen::start_turn_handle_error_k(
                                                 Some(l) => {
                                                   if l == said {
                                                     post_if_not_dup(true)
-                                                  } else if !missing && l.starts_with(cannot_start) {
+                                                  } else if !missing && l.starts_with(cannot_start) && !open_given_up(e) {
                                                     self.missing_said_k(a, fn(ex_ms : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                                       match ex_ms {
                                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -3882,6 +3917,42 @@ pub fn ActorsGen::fire_wait_k(
                       })
                       return
                     }
+                    if !is_json_null(last) && net_retrying(last) {
+                      // (another session of its runtime tries its model now: this one waits on that, not beside it; or
+                      // this one is that try, taken before anything is asked)
+                      if self.net_probe_busy(a) {
+                        let again = retry_after(if a.net_failures > 0 { a.net_failures - 1 } else { 0 })
+                        self.log(a, "info", "another session tries the model service again now; waiting on it", [
+                          ("seconds", sessions_core::jnum(again)),
+                        ])
+                        self.wait_ms(a, seconds, again * 1000.0)
+                        finish(effect::Exit::Succeeded(()))
+                        return
+                      }
+                      self.log(a, "info", "trying again a turn whose model service could not be reached", [
+                        ("seconds", sessions_core::jnum(seconds)),
+                        ("tries", sessions_core::jint(a.net_failures)),
+                      ])
+                      self.net_probe_take(a)
+                      self.words_k(a, "GO_ON_AFTER_NETWORK", [], fn(ex_w : effect::Exit[String]) -> Unit {
+                        match ex_w {
+                          effect::Exit::Interrupted => {
+                            self.net_probe_let_go(a)
+                            finish(effect::Exit::Interrupted)
+                          }
+                          effect::Exit::Failed(e) => {
+                            self.net_probe_let_go(a)
+                            finish(effect::Exit::Failed(e))
+                          }
+                          effect::Exit::Succeeded(words) => {
+                            a.net_waiting = false
+                            a.net_words = words
+                            self.start_turn_k(a, "resume", words, turn_for_nobody(), None, true, 0, false, finish)
+                          }
+                        }
+                      })
+                      return
+                    }
                     let ask_again = fn() -> Unit {
                       self.log(a, "info", "the wait is over without word; asking again", [
                         ("seconds", sessions_core::jnum(seconds)),
@@ -4935,7 +5006,9 @@ fn ActorsGen::on_turn_ended_body_k(
   }
   let overloaded_init = init_kind == "failed" && reason == "overloaded" && !stop_requested
   let stalled_init = init_kind == "failed" && reason == "network" && is_opt_json_true(sessions_core::jget(outcome, "stalled")) && !stop_requested && turn_undeclared
-  if !stalled_init && !overloaded_init {
+  // (a model not reached, tried again by itself: as a model at capacity, it keeps a stall's count)
+  let net_init = init_kind == "failed" && reason == "network" && !stop_requested
+  if !stalled_init && !overloaded_init && !net_init {
     a.stall_retries = 0
     a.stall_reopens = 0
   }
@@ -5226,6 +5299,9 @@ fn ActorsGen::on_turn_ended_record_k(
         effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
         effect::Exit::Succeeded(_) => {
           let overloaded = is_some(turn) && kind == "failed" && reason == "overloaded" && !stop_requested
+          // (its model not reached: tried again by itself, actor_run_transient.pion)
+          let net_wait = self.net_retry_of(a, is_some(turn), kind, reason, outcome, stop_requested)
+          self.net_ended(a, kind, reason)
           let retry : Option[base_codec::Json] = if overloaded {
             let n = a.overloads
             a.overloads = a.overloads + 1
@@ -5236,13 +5312,22 @@ fn ActorsGen::on_turn_ended_record_k(
               ]),
             )
           } else {
-            None
+            match net_wait {
+              Some(secs) => {
+                self.log(a, "info", "its model service could not be reached; trying again after a while", [
+                  ("seconds", sessions_core::jnum(secs)),
+                  ("tries", sessions_core::jint(a.net_failures)),
+                ])
+                Some(base_codec::json_obj([("kind", sessions_core::jstr("waiting")), ("seconds", sessions_core::jnum(secs))]))
+              }
+              None => None
+            }
           }
           let stalled_end = kind == "failed" &&
           reason == "network" &&
           is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
           !stop_requested
-          if !overloaded && !stalled_end {
+          if !overloaded && !stalled_end && !is_some(net_wait) {
             a.overloads = 0
           }
           let ends = match retry {
@@ -5338,7 +5423,8 @@ fn ActorsGen::on_turn_ended_record_k(
                     effect::Exit::Failed(e) => after_end_turn(effect::Exit::Failed(e))
                     effect::Exit::Succeeded(_) => {
                       if is_some(retry) {
-                        self.t_k(a, "station.wait.overloaded", base_codec::json_null(), fn(
+                        let wait_key = if overloaded { "station.wait.overloaded" } else { "station.wait.network" }
+                        self.t_k(a, wait_key, base_codec::json_null(), fn(
                           ex_t : effect::Exit[String],
                         ) -> Unit {
                           match ex_t {
@@ -6662,7 +6748,10 @@ fn ActorsGen::on_turn_ended_notices_k(
       )
       return
     }
-    if overloaded {
+    // (waiting to try again, at capacity or with its model not reached: its chat told once for a run of them)
+    let net_wait = is_some(retry) && reason == "network"
+    if overloaded || net_wait {
+      let notice_key = if overloaded { "station.notice.overloaded" } else { "station.notice.networkRetrying" }
       a.nudges = 0
       self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
         match ex_lt {
@@ -6677,7 +6766,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                 effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
                 effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                 effect::Exit::Succeeded(latest) => {
-                  self.t_k(a, "station.notice.overloaded", base_codec::json_null(), fn(
+                  self.t_k(a, notice_key, base_codec::json_null(), fn(
                     ex_t : effect::Exit[String],
                   ) -> Unit {
                     match ex_t {
@@ -6695,7 +6784,7 @@ fn ActorsGen::on_turn_ended_notices_k(
                               base_codec::json_null(),
                               recorded,
                               true,
-                              notice_code("station.notice.overloaded", base_codec::json_null()),
+                              notice_code(notice_key, base_codec::json_null()),
                               fn(ex_n : effect::Exit[Unit]) -> Unit {
                                 match ex_n {
                                   effect::Exit::Interrupted => after_outcome_notice(effect::Exit::Interrupted)

@@ -178,7 +178,9 @@ fn today_live(heard : Array[String]) -> Array[String] {
 /// the one come to read the same topic, which is then held through the switch (`doing`, read by 连接 and Home: let go of
 /// and asked again, as two messages, while the one was let go before the other was made). Their order within a switch
 /// is no part of it: held as a set. (Home's bar's key of the stations' newer releases, `stationUpdates`, let go of and
-/// asked again with Home's own, 2026-11-14.)
+/// asked again with Home's own, 2026-11-14.) What the bar's places open on is no longer held while the bar is there
+/// (sfbase's places_ahead_node: told once, let go of, kept to show at once), so 连接's and 账号's own lists, and the
+/// stations' rows both show, are asked as their page comes and let go of as it goes.
 // moved to 00_init_order_test.pion: today_baseline
 
 ///|
@@ -200,7 +202,7 @@ fn today_held(name : String, told : Array[String]) -> Unit {
       let b = want.copy()
       collections::arr_sort_string(a)
       collections::arr_sort_string(b)
-      if !(a == b) { panic("assert_eq failed at bar_places_today_wbtest.mbt:235: \{name}: what the client told the core") }
+      if !(a == b) { panic("assert_eq failed at bar_places_today_wbtest.mbt:235: \{name}: what the client told the core: " + repr_array(collections::arr_map(told, fn(x) { utf16::debug_quote(x) }))) }
     }
     _ => {
       halt::saying("bar-today: no baseline for \{name}", loc="src/sfapp/bar_places_today_wbtest.mbt:222:5-222:55@stillfail")

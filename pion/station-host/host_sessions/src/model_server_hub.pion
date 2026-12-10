@@ -168,17 +168,6 @@ fn ModelServers::view(self : ModelServers, id : String, lang~ : String = "en") -
   Some(ServerView::{ state: st, error: err })
 }
 
-fn ModelServers::view_json(self : ModelServers, id : String, lang~ : String = "en") -> base_codec::Json {
-  match self.view(id, lang=lang) {
-    None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
-    Some(v) => {
-      let fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(v.state))]
-      match v.error { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
-      base_codec::json_obj(fields)
-    }
-  }
-}
-
 fn ModelServers::tell(self : ModelServers, e : ModelServerEntry) -> Unit {
   let st = self.view_state(e)
   let err_sig = if st == "failed" {

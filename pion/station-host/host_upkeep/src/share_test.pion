@@ -82,7 +82,7 @@ test "a share following the workspace's whitelist reaches only the stations that
   debug_assert(share_refused(explicit,r,auto,"c","w1").is_none(),"explicit list admits c")
   debug_assert(share_refused(explicit,r,auto,"b","w1") == Some(NOT_FOR_IT),"explicit list refuses b")
   // ShareState persists autoPeers across restart so an away station keeps its last known word.
-  let st = ShareState::{ hosted: Map::new(), borrowed: Map::new(), auto_peers: auto, unclean: Map::new(), rest: [] }
+  let st = ShareState::{ hosted: Map::new(), borrowed: Map::new(), auto_peers: auto, unclean: Map::new(), rest: [], written: "" }
   let serialized = st.to_json()
   let auto_out = jget(serialized, "autoPeers")
   debug_assert(jtrue(auto_out, "b") && !jtrue(auto_out, "c"), "autoPeers serialized cleanly in ShareState")
@@ -148,7 +148,7 @@ test "a copy serves only the workspaces its host names that both stations are in
 }
 
 fn empty_state() -> ShareState {
-  ShareState::{hosted:Map::new(),borrowed:Map::new(),auto_peers:Map::new(),unclean:Map::new(),rest:[]}
+  ShareState::{hosted:Map::new(),borrowed:Map::new(),auto_peers:Map::new(),unclean:Map::new(),rest:[],written:""}
 }
 
 test "a copy taken away goes only once its lent login is out of its home: refused till then, done when asked again" {
@@ -220,7 +220,7 @@ test "an account moved away stays here a copy borrowed from its new host, of the
   let state = empty_state()
   base_codec::json_obj_set(moved_of(state),"sh-0123456789",share_json("{\"to\":\"b\",\"tell\":[\"c\",\"d\"]}"))
   // (a station told is not told again; once all were, nothing is kept of it)
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:Mutex::new(Map::new()),statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()},borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0),skill_watch:None,watched:Map::new(),sel:ShareSelectors::new()}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:state,rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:Mutex::new(Map::new()),statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()},borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0),skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty()}
   fake.moved_told("sh-0123456789","c")
   debug_assert(base_codec::json_stringify(base_codec::json_obj(moved_of(state))) == "{\"sh-0123456789\":{\"to\":\"b\",\"tell\":[\"d\"]}}",base_codec::json_stringify(base_codec::json_obj(moved_of(state))))
   fake.moved_told("sh-0123456789","d")
@@ -247,7 +247,7 @@ test "the workspaces' stations the share actor heard are what a member is shown 
   let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
   let slot_freed = AtomicInt::new(0)
   let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new()}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty()}
   let h = ShareHandle::{input:Channel::new(1),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(1),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:seen,agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},copilot_exchanger:c_ex,local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None}
   debug_assert(h.seen().station == "" && !h.seen().shown("b",Some("w1")) && h.seen().shown("b",None), "none heard yet: none shown to a member, all to the station")
   fake.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"a\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"a\",\"b\"]},{\"workspace\":\"w2\",\"stations\":[\"a\",\"c\"]}]}"))
@@ -323,7 +323,7 @@ test "parity(share-allow-auto): legacy station refusing share.autoChats with 'th
   let slots_view : Mutex[Map[String,String]] = Mutex::new(Map::new())
   let slot_freed = AtomicInt::new(0)
   let c_ex = CopilotExchanger::{jobs:Channel::new(1),stopping:host_runtime::CancelToken::new()}
-  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new()}
+  let fake = Sharing::{data:"",plane:host_mesh::PlaneInbox::new(),answers:host_mesh::ReplyQueue::new(1),state:empty_state(),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:0L,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:AgyRenewer::{asks:Channel::new(1),stopping:host_runtime::CancelToken::new()},sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:c_ex,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:local_active,slots_view:slots_view,slot_freed:slot_freed,skill_watch:None,watched:Map::new(),sel:ShareSelectors::new(),pool:pool_empty()}
   fake.auto_untold.set("st-legacy", true)
   fake.auto_told_answered("st-legacy", Err("this station does not share that"))
   debug_assert(fake.auto_told.contains("st-legacy") && !fake.auto_untold.contains("st-legacy") && !fake.pending, "legacy refusal marks peer told without pending retry")

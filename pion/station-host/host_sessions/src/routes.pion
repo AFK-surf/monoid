@@ -183,6 +183,7 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   SharedOfRead(SharedOfDone)
+  SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)
@@ -544,12 +545,6 @@ pub fn ask_stop_session_jobs(box : host_runtime::Mailbox[Request], session : Str
 
 pub fn ask_stop_all_jobs(box : host_runtime::Mailbox[Request], why : String, done : host_http::Pending) -> Unit {
   dispatch_later(box, Command::StopAllJobs(why), done)
-}
-
-pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/parts/ask/upkeep",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobUpkeep, done) })
-  }))
 }
 
 fn reply(status : Int, body : String) -> host_http::Reply {

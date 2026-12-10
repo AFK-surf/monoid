@@ -47,6 +47,9 @@ const cases: [string, boolean, boolean][] = [
   ["pion/rules/packages/lock/src/lock.pion", true, true],
   ["pion/sched/packages/sched_core/src/decide.pion", true, true],
   ["pion/base/packages/base_codec/src/codec.pion", true, true],
+  // (the helpers the host's generated codecs call, linked into it; the generator itself is not)
+  ["pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion", true, true],
+  ["pion/tools/codecgen/pion.toml", true, true],
   ["station/native/runner/src/main.rs", true, true],
   ["station/native/mesh/src/lib.rs", true, true],
   ["client/shell/src/lib.rs", true, true],
@@ -60,6 +63,8 @@ const cases: [string, boolean, boolean][] = [
   ["pion/station/packages/js_json/src/js_json_test.pion", false, false],
   ["pion/station-main/AGENTS.md", false, false],
   ["pion/station-host/AGENTS.md", false, false],
+  ["pion/tools/codecgen/packages/codecgen_rt/AGENTS.md", false, false],
+  ["pion/tools/codecgen/packages/codecgen/src/emit.pion", false, false],
   ["pion/station-host/tests/e2e/comma-worker.test.ts", false, false],
   ["station/side/pion-station-e2e.test.ts", false, false],
   ["client/core-ts/src/core.ts", false, false],
@@ -78,6 +83,10 @@ test("G3 runs for a change to any file the binaries it runs are built from (scri
   const files = [...new Set(["station-pion", "pion-reader", "shell-station", "mesh", "runner"]
     .flatMap((part) => inputsByGit(inputsOf(part)).map(([file]) => file)))];
   assert.ok(files.length > 500, `${files.length} input files`);
+  assert.ok(files.includes("pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion"), "station-pion is built from codecgen_rt");
+  assert.ok(files.includes("pion/tools/codecgen/pion.toml"), "station-pion is built from the manifest pionc reads above codecgen_rt");
+  // (codecgen_rt names its dependencies by path, so the workspace above it decides none of them)
+  assert.doesNotMatch(readFileSync(join(root, "pion/tools/codecgen/packages/codecgen_rt/pion.toml"), "utf8"), /workspace\s*=\s*true/);
   const run = spawnSync("sh", ["-c", '{ grep -vE "$1"; } ; true', "_", g3Paths], { input: `${files.join("\n")}\n`, encoding: "utf8" });
   const missed = run.stdout.split("\n").filter(Boolean);
   const taken = spawnSync("sh", ["-c", 'grep -E "$1" || true', "_", g3But], { input: `${files.join("\n")}\n`, encoding: "utf8" })
@@ -151,6 +160,7 @@ test("every job that restores pionc's CAS saves its own slot after, bounded, and
 test("pion-cas scopes station-host git checkouts & sources separately, verifies subdir manifests, and drops bare repos/", () => {
   const action = readFileSync(join(root, ".github/actions/pion-cas/action.yml"), "utf8");
   assert.match(action, /HOST_SOURCES: \$\{\{ hashFiles\([^)]*'pion\/station-host\/\*\*'/);
+  assert.match(action, /HOST_SOURCES: \$\{\{ hashFiles\([^)]*'pion\/tools\/codecgen\/packages\/codecgen_rt\/\*\*', 'pion\/tools\/codecgen\/pion\.toml'/);
   assert.match(action, /HOST_GIT_LOCKS: \$\{\{ hashFiles\('pion\/station-host\/pion\.lock', 'pion\/station-host\/\*\*\/pion\.lock'\)/);
 
   const extractStepRun = (stepId: string) => {
@@ -224,7 +234,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_seed_prefix, "pion-station-git-v1-");
     assert.equal(out.git_key, `pion-station-git-host-v1-${"4".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
-    // Matches cache_prune.mbt's `k.has_prefix("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
+    // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
     assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v\d+-$/);
   }
 

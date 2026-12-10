@@ -37,8 +37,12 @@ import { base, started } from "./station-fixture.ts";
 import { applyKeyed } from "../src/collections.ts";
 import { setup } from "./views-rig.ts";
 import { ASKED, CAUSES, CHANGELOG_PAGE, LONG, causesOfAll, topicOf, held, firstOfAll } from "./real-size-asked.ts";
+import { REAL_SIZE_APP_NAME, checkRealSizeApp } from "./real-size-app.ts";
 
 holdLanguage();
+
+// The app's real-size values (real-size-app.ts), checked here on the same sweep of real-size-asked.ts.
+test(REAL_SIZE_APP_NAME, checkRealSizeApp);
 // deno-lint-ignore no-explicit-any
 type J = any;
 
@@ -123,6 +127,8 @@ const NOT_MEASURED: Record<string, string> = {
   hubNet: "the core's own sampling of the Hub link the `hub` view is made of (station/hub-shown.ts), 30 samples at most",
   plugins: "a page of a station's plugins, 64 rows of fixed fields at most, each word held to its bytes (plugins-view.ts PAGE_SIZE), measured below",
   plugin: "one plugin's fixed fields, 32 grants at most within an 8 KB budget of their parameters (plugins-view.ts), measured below",
+  profileDetail: "one account's page bounded at 8 KB by the Pion core that keeps it (cc_topics_profile_detail.pion PD_BYTES_MOST, held at ten times the workspace along four ways by pion/client-core/test/pc-scale-gate.test.mjs); this core makes it of `profile` and `station`, each weighed here",
+  profilePlaces: "a page of the workspace's stations, 200 at most (cc_topics_profile_detail.pion, store PC_PAGE_MOST), each the fixed fields of a `profile` page's station rows, weighed here with it",
   passwords: "third-party password manager state and pending requests for one workspace (betaOnly experimental; views/passwords.ts)",
 };
 
@@ -140,11 +146,15 @@ const OLDER = "on the chat's earlier pages, not its last (its six pages' hold it
 const LETTER = "what a letter, an agent's words to another chat, does not have";
 const ASKED_SO = "not made for the way the app asks it here";
 const NEVER = "the core never makes it, whatever the workspace";
+/// A Google Colab account's machines running now (present.ts presentMachine): no account of the fixture's is one, none
+/// a chat's agent runs on, nor a machine's own login.
+const COLAB = "a Google Colab account's machines, and the workspace of real size has no Colab account";
 const KIND = "another kind's: of a pull request (labels, its time), a text file (lines), a folder (entries)";
 /// A chat's paths EMPTY lists, as each way of asking it has them: the chat at its last page (`older`), compact.
 const chatEmpty = (older: boolean, compact: boolean): Record<string, string> => ({
   // (QuotaWindow's `time`: present.ts `times` makes a quota's windows anew, never into each; `refills` says `resetsAt`)
   "agents[].profile.quota.windows[].time": NEVER, "agents[].account.quota.windows[].time": NEVER,
+  "agents[].profile.quota.machines": COLAB, "agents[].account.quota.machines": COLAB,
   // (kept to a multi-account subset: the chat weighed runs unrestricted)
   "agents[].session.profiles": STATE,
   // (a Slack message given to the agent with files)
@@ -176,11 +186,13 @@ const EMPTY: Record<string, Record<string, string>> = {
     "overview.copies.offers": STATE, "overview.copies.formerly": NONE, "overview.copies.taking": STATE,
     "overview.copies.retire.steps": STATE,
     "overview.updates[].autoWhen": STATE,
+    "overview.profiles[].quota.machines": COLAB, "overview.machineLogins[].quota.machines": COLAB,
   },
   // (no module open: its items are the open one's alone, move.ts)
   "stationMove station": { "modules[].items": ASKED_SO },
   "stationMove": { "modules[].items": ASKED_SO },
-  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE },
+  "stationPart profiles": { "[].modelsSaving": SAVING, "[].quota.windows[].time": NEVER, "[].decisionModels": NONE, "[].workspaces": NONE, "[].quota.machines": COLAB },
+  "stationPart machineLogins": { "[].quota.machines": COLAB },
   // (a sign-in under way: Willow's)
   "stationPart logins": { "(whole)": STATE },
   "stationPart updates": { "[].autoWhen": STATE },
@@ -197,12 +209,12 @@ const EMPTY: Record<string, Record<string, string>> = {
     "decision.card.passwordAsk.matchedItem.noticeFields": STATE, "decision.card.passwordAsk.matchedItem.envFields": STATE,
   },
   // (profiles.ts gives its note no failing)
-  "profiles": { "wait.failing": NEVER },
+  "profiles": { "wait.failing": NEVER, "machineLogins[].logins[].quota.machines": COLAB },
   // (a ChatGPT account's allowance: a count of resets and when each ends, no kinds, as a station tells Codex's,
   // accounts/quota.ts withCodexCredits; the Claude one asked by its station holds them)
   // (the Claude one used by no chat; the ChatGPT one by three)
-  "profile": { "profile.usedBy": NONE },
-  "profile key": { "profile.quota.resets": NONE },
+  "profile": { "profile.usedBy": NONE, "profile.quota.machines": COLAB },
+  "profile key": { "profile.quota.resets": NONE, "profile.quota.machines": COLAB },
   "connects": { "wait.failing": ERROR, "items[].connect.bind.profiles": STATE },
   "connects mine": { "items[].connect.group.relays": "the viewer made no group connect (another member made the one there is)", "wait.failing": ERROR, "items[].connect.bind.profiles": STATE },
   // (asked for its last line alone, a job's row: no lines, jobs.ts log)
@@ -256,7 +268,9 @@ const EMPTY: Record<string, Record<string, string>> = {
   "driveBrowse columns": { "chosen.names": STATE, open: STATE, widths: STATE },
   // (this device being approved face to face)
   // (`upgrade`: a handover of safe mode under way on the owner's device, which none is while it is not done by itself)
-  "lock": { "me.pair.approvers": STATE, "upgrade.lines": STATE },
+  // (waitingPeople: newcomers waiting to be let in, of an owner's or admin's device, read of the cloud only as its
+  // `requests` event says or 设置 › 安全 shows: none waits in the fixture's workspace; 16 at most, views/lock-newcomers.ts)
+  "lock": { "me.pair.approvers": STATE, "upgrade.lines": STATE, waitingPeople: STATE },
   "vaults": { refused: ERROR, "vaults[].pendingDevices": STATE },
   // (a simulator's panels and case: none is up)
   "screens": { "screens[].panels": STATE, "screens[].chrome": STATE },
@@ -495,9 +509,6 @@ test("what each topic the app asks is sent whole fills what its shape declares",
   assert.deepEqual(faults, []);
 });
 
-/// What goes out to each of `ASKED` as each cause of `CAUSES` happens (real-size-asked.ts), made once for the tests here.
-let causesMade: ReturnType<typeof causesOfAll> | undefined;
-const causesSent = () => (causesMade ??= causesOfAll());
 
 /// What op `op` (a keyed message's) does, where, and what it weighs: as a line of the table.
 const opLine = (op: J) => `        ${(["put", "patch", "drop", "move", "set", "append", "remove"].find((k) => k in op) ?? "?").padEnd(6)} ${JSON.stringify(op.path).padEnd(42)} ${JSON.stringify(op.key ?? "").slice(0, 40).padEnd(40)} ${String(bytes(op)).padStart(9)} B`;
@@ -507,7 +518,7 @@ test("what each topic the app asks is sent as the workspace changes holds to its
   const rows: { name: string; bytes: number; bar: number; value?: unknown }[] = [];
   /// Of each message over the bar, its ops (or that it is a value whole), the heaviest first.
   const ops: string[] = [];
-  for (const { cause, sent } of await causesSent()) {
+  for (const { cause, sent } of await causesOfAll()) {
     for (const [name, messages] of sent) {
       const sizes = messages.map(bytes);
       const top = Math.max(...sizes);
@@ -560,7 +571,7 @@ const REACHED_ELSEWHERE: Record<string, string> = { live: "a working agent's str
 
 test("every way the app asks a topic has a change weighed, or says why it has none", async () => {
   const reached = new Map<string, string[]>();
-  for (const { cause, sent } of await causesSent()) for (const name of sent.keys()) reached.set(name, [...(reached.get(name) ?? []), cause]);
+  for (const { cause, sent } of await causesOfAll()) for (const name of sent.keys()) reached.set(name, [...(reached.get(name) ?? []), cause]);
   for (const [name, test] of Object.entries(REACHED_ELSEWHERE)) reached.set(name, [...(reached.get(name) ?? []), test]);
   const faults: string[] = [];
   for (const name of Object.keys(ASKED)) {

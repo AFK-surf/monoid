@@ -436,7 +436,7 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
   if !self.vault_ws_cap_ok(ws_cap, epoch) || self.device_id.length() == 0 {
     return false
   }
-  let my_box = match vault_core::box_public(priv_key) {
+  let my_box = match vault_core::box_public(priv_key, kem=self.vault_kem()) {
     Ok(p) => p
     Err(_) => return false
   }
@@ -456,7 +456,7 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
       if vj_field(cert, "device") != Some(self.device_id) || vj_field(cert, "box") != Some(my_box) {
         continue
       }
-      match vault_core::open_seal(priv_key, vj_text(key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
+      match vault_core::open_seal(priv_key, vj_text(key, "wrapped"), vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch")), kem=self.vault_kem()) {
         Ok(dek) => if self.vault_keep_key(ws, v, dek, cap0.vault(ws, f.0, sub=Some(sub))) { unlocked = true } else { vault_core::zero_bytes(dek) }
         Err(_) => ()
       }

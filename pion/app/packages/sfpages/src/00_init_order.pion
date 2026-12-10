@@ -84,8 +84,6 @@ let pf_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg, 
 
 // origin: accounts.mbt:3847:1:32:32
 let pf_muted : ui::TextStyle = ui::text_style(size=.Meta, leading=.L6, color=.Muted, w=ui::Len::Full)
-/// A short window this full puts its account last for new sessions (station sessions/pool.ts `CROWDED_PERCENT`).
-let ov_crowded_percent : Int = 80
 /// How long after the Hub answers a Feishu scan that is not done it is asked again (hub_connect_create's).
 let hub_scan_poll_ms : Double = 3000.0
 let hub_step_title : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, leading=.L5, w=ui::Len::Full, wrap=true)
@@ -826,6 +824,9 @@ let chat_held_tail : Int = 64
 // origin: chat_body_node.mbt:706:1:30:30
 let chat_tables_most : Int = 64
 
+// (message_agent_node.pion: how long a message's words revealed from a moment take to be all there)
+let agent_out_reveal_ms : Double = 500.0 + 120.0 + 50.0 / 2.0 + 220.0
+
 // origin: chat_body_node.mbt:2493:1:32:40
 let chat_body_none : sfbase::Message = sfbase::message_of(codec::Json::Object(collections::ordered_map_new()))
 
@@ -1019,6 +1020,10 @@ let chat_mark_ring : Double = 1.5
 // origin: sidebar_node.pion proj_mark_ring
 /// A collapsed project's head's ring (its 6 across mark, only unread in it): chat_mark_ring as much of its dot.
 let proj_mark_ring : Double = 1.25
+
+// origin: chat_mark_node.pion waiting_breath_low
+/// How faint a waiting ring (waiting_ring_node) breathes down to, each breath over sf::breath_ms: every waiting mark's.
+pub let waiting_breath_low : Double = 0.35
 
 // origin: chat_page_node.mbt:394:1:51:51
 let sample_messages : Array[(Bool, Array[Int])] = [(true, [14]), (false, [70, 36]), (true, [22]), (false, [110, 48, 24]), (true, [9]), (false, [56])]
@@ -1511,6 +1516,10 @@ let text_most : Double = 480.0
 
 // origin: composer.mbt:450:1:34:34
 let text_window_share : Double = 0.4
+
+let quotes_most : Double = 240.0
+
+let quotes_window_share : Double = 0.3
 
 // origin: composer.mbt:456:1:26:26
 let plus_icon : Double = 18.0
@@ -4055,7 +4064,7 @@ fn tool_result_card() -> ui::Style {
 
 // origin: history_steps_node.mbt:5220:1:36:36
 fn tool_result_head() -> ui::Style {
-  css_kept(378, "row w=Full px=S0_5 gap=S1_5 align=ACenter")
+  css_kept(378, "row w=Full pl=S0_5 gap=S1_5 align=ACenter")
 }
 
 // origin: history_steps_node.mbt:5224:1:46:46
@@ -4706,6 +4715,9 @@ let doc_at : sf::LiveMap[String, Int] = sf::LiveMap::new()
 // origin: memory_doc.mbt:15:1:42:61
 let memory_edit_on_open : signals::Ref[Option[String]] = signals::ref_new(Option::None)
 
+// origin: memory_doc.pion: a skill just made (新建 Skill), its page's key: waiting for the memory read again with it
+let memory_made_open : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+
 // origin: memory_doc.mbt:21:1:43:62
 let doc_edits : collections::OrderedMap[String, MemoryEdit] = collections::ordered_map_new()
 
@@ -5126,6 +5138,7 @@ let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
   lasts: "",
   hosts: [],
   save_plain: false,
+  mine: false,
 }
 
 // origin: message_decision_node.mbt:431:1:45:64
@@ -9142,6 +9155,9 @@ let mine_key : String = "mine/"
 // origin: security.mbt:828:1:27:27
 let member_key : String = "member/"
 
+///|
+let waiting_key : String = "newcomer/"
+
 // origin: security.mbt:831:1:28:28
 let station_key : String = "station/"
 
@@ -9285,6 +9301,8 @@ let intent_note_row : view::Lent[(view::View, () -> Int)] = view::Lent::new()
 
 // origin: selection_intent_node.mbt:368:1:77:77
 let intent_note_margin : view::Lent[(view::View, () -> (Double, Double))] = view::Lent::new()
+
+let intent_note_gutter : view::Lent[Bool] = view::Lent::new()
 
 // origin: selection_intent_node.mbt:535:1:39:39
 fn intent_notes_column() -> ui::Style {
@@ -18948,3 +18966,57 @@ let sc_arrow_side : Double = 16.0
 
 // origin: scheduling_page.pion
 let sc_shadow_bar_h : Double = 4.0
+
+// origin: memory_conflict.pion: a skill's copies kept beside it, on its card under its head: 16 under it (md_under_head's)
+fn mc_out() -> ui::Style {
+  css_kept(1625, "w=Full mb=S4")
+}
+
+// origin: memory_conflict.pion: the copies' head, its words and how many there are, 8 apart across its middle
+fn mc_head() -> ui::Style {
+  css_kept(1626, "row w=Full gap=S2 align=ACenter")
+}
+
+// origin: memory_conflict.pion: the copies' pills (memory_doc's md_chips without its foot)
+fn mc_chips() -> ui::Style {
+  css_kept(1627, "row w=Full")
+}
+
+// origin: memory_conflict.pion: a copy's whole text, opened
+fn mc_text() -> ui::Style {
+  css_kept(1628, "w=Full")
+}
+
+// origin: memory.pion: a row's badge of the copies kept beside its skill, after its title
+fn mm_conflict_badge() -> ui::Style {
+  css_kept(1629, "row align=ACenter")
+}
+
+// origin: memory_create.pion: the new skill's form, its fields 16 apart
+fn mm_form() -> ui::Style {
+  css_kept(1630, "w=Full gap=S4")
+}
+
+// origin: memory_conflict.pion: the copies' head
+let mc_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
+
+// origin: memory_conflict.pion: whose the copy in view is
+let mc_from : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, w=ui::Len::Full)
+
+// origin: memory_conflict.pion: its quiet actions (查看全文, 手动合并) in a row, 16 apart across their middle
+fn mc_quiet() -> ui::Style {
+  css_kept(1631, "row w=Full gap=S4 align=ACenter")
+}
+
+// origin: memory_conflict.pion: a badge of the copies kept beside a skill (its room: memory_badge_room)
+fn mm_badge() -> ui::Style {
+  css_kept(1632, "row align=ACenter radius=Base")
+}
+
+// origin: memory_conflict.pion: its words, one compact line in the warning's ink
+let mm_badge_words : ui::TextStyle = ui::text_style(size=.Caption, leading=.Font, weight=ui::Weight::Medium, color=.WarnInk, wrap=false)
+
+// origin: memory.pion: 展开全部改动 under a change cut softly, 8 under it
+fn mc_more() -> ui::Style {
+  css_kept(1633, "row w=Full pt=S2")
+}

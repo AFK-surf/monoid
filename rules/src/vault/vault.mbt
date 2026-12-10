@@ -170,9 +170,18 @@ fn hex32(s : String) -> Bool {
 }
 
 ///|
-/// `/^x25519:[0-9a-f]{64}$/`.
+/// `/^x25519:[0-9a-f]{64}$/` or `/^x25519-mlkem768:[A-Za-z0-9_-]{1621}[AQgw]$/` (1216B strict unpadded base64url).
 fn box_key(s : String) -> Bool {
-  s.has_prefix("x25519:") && hex32(s.view(start_offset=7).to_string())
+  if s.has_prefix("x25519:") {
+    return hex32(s.view(start_offset=7).to_string())
+  }
+  if s.has_prefix("x25519-mlkem768:") && s.length() == 1638 {
+    let payload = s.view(start_offset=16).to_string()
+    let last = payload.code_unit_at(1621).to_int()
+    return (last == 65 || last == 81 || last == 103 || last == 119) &&
+      all_units(payload, fn(c) { alnum(c) || c == 95 || c == 45 })
+  }
+  false
 }
 
 ///|
@@ -244,7 +253,7 @@ fn unique(xs : Array[Json]) -> Bool {
 ///|
 fn sig_shape(s : Json?) -> Bool {
   is_object(s) && text_of(field(s, "key")) is Some(_) && text_of(field(s, "sig")) is Some(_) &&
-  (text_of(field(s, "alg")) == Some("Ed25519") || text_of(field(s, "alg")) == Some("ES256"))
+  (text_of(field(s, "alg")) == Some("Ed25519") || text_of(field(s, "alg")) == Some("ES256") || text_of(field(s, "alg")) == Some("ML-DSA-87"))
 }
 
 ///|
@@ -384,7 +393,7 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
     Some(Array(xs)) if xs.length() <= 1024 => xs
     _ => return Some("keys is a list")
   }
-  if field(v, "recovery") is Some(_) && !b64(field(v, "recovery"), 200) {
+  if field(v, "recovery") is Some(_) && !b64(field(v, "recovery"), 2048) {
     return Some("recovery is a seal")
   }
   if field(v, "lasts") is Some(l) && !(l is String(s) && scopes.contains(s)) {
@@ -469,7 +478,7 @@ pub fn vault_ok(lock : LockView, prev : Json?, next : Json, copy : Bool, c : &Cr
   let seen : Map[String, Unit] = Map([])
   for k in keys {
     let k = Some(k)
-    if !is_object(k) || !b64(field(k, "wrapped"), 200) {
+    if !is_object(k) || !b64(field(k, "wrapped"), 2048) {
       return Some("a key is {cert, wrapped}")
     }
     let owners = match cert_owners_checked(lock, field(k, "cert"), true, c) {

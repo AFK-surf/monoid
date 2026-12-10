@@ -289,7 +289,7 @@ pub fn ClientCore::logins_moved(self : ClientCore, station : String) -> Unit {
 
 /// Overlay `profile_models.edits` onto `profiles` in an overview or projection without adding unrelated fields.
 fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
-  if self.profile_models.edits.length() == 0 {
+  if self.profile_models.edits.length() == 0 && !self.profile_puts_shown() {
     return overview
   }
   match overview {
@@ -316,7 +316,7 @@ fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, over
 /// `Data.shown`'s profiles and logins: each whose models are being saved shown as asked, and each in-flight new-profile
 /// sign-in step shown while the raw overview is still at `step.from`.
 fn ClientCore::overview_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
-  let mut cur = self.overview_profiles_shown(station, overview)
+  let mut cur = self.puts_overview_shown(station, self.overview_profiles_shown(station, overview))
   if self.profile_models.login_steps.length() > 0 && present::cj_is_obj(cur) {
     let prefix = station + "\n"
     for k in self.profile_models.login_steps.keys() {
@@ -358,6 +358,11 @@ fn ClientCore::overview_shown(self : ClientCore, station : String, overview : ba
 
 /// One profile of a station's overview as `shown` makes it while its models are saved.
 pub fn ClientCore::profile_shown(self : ClientCore, station : String, p : base_codec::Json) -> base_codec::Json {
+  self.profile_put_shown(station, self.profile_models_shown(station, p))
+}
+
+/// One profile as `shown` makes it while its models are saved, what else is put of it apart.
+fn ClientCore::profile_models_shown(self : ClientCore, station : String, p : base_codec::Json) -> base_codec::Json {
   let fs = match p {
     base_codec::Json::Obj(fs) => fs
     _ => return p

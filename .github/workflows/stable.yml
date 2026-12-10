@@ -310,7 +310,7 @@ jobs:
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
 
   # Sign, notarize, compute deltas and publish the stable Mac app on GitHub's macos-26 (fast AWS S3 notarytool + R2
-  # uploads, mirroring pipeline.yml's desktop and monoid-desktop below).
+  # uploads, mirroring pipeline.yml's desktop; monoid's stable Mac app is monoid-desktop's, below).
   desktop:
     needs: [plan, desktop-build]
     if: ${{ !cancelled() && needs.desktop-build.result == 'success' }}
@@ -530,6 +530,12 @@ jobs:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-store-m-
+      - name: Ensure unzip shim on Windows runner images without unzip.exe
+        if: env.STILLFAIL_UI == 'pion'
+        run: |
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
       # The pure-Pion UI's pionc, its checkouts and the CAS the beta's desktop-win keeps (.github/actions/pion-ui; its
       # CAS read alone: no save step here), and Visual Studio's own clang, whose MSVC STL alone it takes, for the UI's C and C++
       # and lld-link (win.sh's link), as pipeline.yml's desktop-win has them
@@ -737,6 +743,12 @@ jobs:
           path: .ci/mbc-store
           key: mbui-win-arm64-store-m-${{ needs.plan.outputs.sha }}
           restore-keys: mbui-win-arm64-store-m-
+      - name: Ensure unzip shim on Windows runner images without unzip.exe
+        if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
+        run: |
+          git cat-file -e "$GITHUB_SHA:.github/ensure-win-unzip.sh" 2>/dev/null || git fetch --depth=1 --filter=blob:none origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/ensure-win-unzip.sh" > "$RUNNER_TEMP/ensure-win-unzip.sh"
+          . "$RUNNER_TEMP/ensure-win-unzip.sh"
       - if: steps.made.outputs.made == '1' && env.STILLFAIL_UI == 'pion'
         uses: ./.github/actions/pion-ui
         with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }

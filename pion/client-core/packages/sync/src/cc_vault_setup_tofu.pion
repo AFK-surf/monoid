@@ -222,7 +222,7 @@ fn vault_words_open(ws : String, v : base_codec::Json, words : String) -> Bool {
   }
   let opened = match vault_core::recovery_pair(entropy) {
     Ok((_, priv)) => {
-      let r = match vault_core::open_seal(priv, sealed, vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) {
+      let r = match vault_core::open_seal(priv, sealed, vault_core::key_context(ws, vj_text(v, "id"), vj_num(v, "epoch"))) { // pq-vault-exempt: classical 24-word recovery_pair
         Ok(dek) => {
           let n = dek.length()
           vault_core::zero_bytes(dek)

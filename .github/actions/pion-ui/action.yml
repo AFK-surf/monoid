@@ -210,6 +210,12 @@ runs:
         "$PREFIX/bin/pionc$exe" --version
         echo "built=$built" >> "$GITHUB_OUTPUT"
         if [ "$RUNNER_OS" = Windows ]; then
+          # GitHub windows-2025/2022 images from 20261207+ dropped unzip.exe; pinned invar checkouts
+          # still run `unzip -q` in fetch-webview2.sh.
+          . .github/ensure-win-unzip.sh
+          if [ "$ENSURE_WIN_UNZIP_INSTALLED" = "1" ]; then
+            echo "unzip-shim=true" >> "$GITHUB_OUTPUT"
+          fi
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
             echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
@@ -224,6 +230,37 @@ runs:
         fi
         echo "pion-ui: pionc ${{ steps.pin.outputs.pion_sha }} ($([ "$built" = true ] && echo built || echo kept)) in $(( $(date +%s) - t0 )) s"
         : > "$RUNNER_TEMP/pion-ui-cas-start"
+    - name: Verify Windows unzip shim
+      if: inputs.mode == 'restore' && runner.os == 'Windows' && (github.ref != 'refs/heads/main' || steps.build.outputs.unzip-shim == 'true')
+      shell: bash
+      run: |
+        set -euo pipefail
+        d="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/unzip-shim-smoke.XXXXXX")"
+        trap 'rm -rf "$d"' EXIT
+        if [ "${{ steps.build.outputs.unzip-shim }}" = "true" ]; then
+          shim_bin="$(command -v unzip)"
+          echo "pion-ui: Windows unzip shim resolved via GITHUB_PATH to $shim_bin"
+          case "$shim_bin" in
+            */shim/unzip) ;;
+            *) echo "FAIL: expected GITHUB_PATH unzip shim, got $shim_bin" >&2; exit 1 ;;
+          esac
+        else
+          ENSURE_WIN_UNZIP_FORCE=1 ENSURE_WIN_UNZIP_DIR="$d/shim" ENSURE_WIN_UNZIP_NO_GITHUB_PATH=1 . .github/ensure-win-unzip.sh
+          shim_bin="$d/shim/unzip"
+          echo "pion-ui: forced isolated Windows unzip shim smoke at $shim_bin"
+        fi
+        mkdir -p "$d/src/build/native/include" "$d/sub/1.0" "$d/out2"
+        printf '/* ok */\n' > "$d/src/build/native/include/WebView2.h"
+        (cd "$d/src" && python -m zipfile -c "$d/t.nupkg" build)
+        (cd "$d/sub/1.0" && "$shim_bin" -q "$d/t.nupkg")
+        grep -q 'ok' "$d/sub/1.0/build/native/include/WebView2.h"
+        "$shim_bin" -qo "$d/t.nupkg" -d "$d/out2"
+        grep -q 'ok' "$d/out2/build/native/include/WebView2.h"
+        if "$shim_bin" -n "$d/t.nupkg" 2>/dev/null; then
+          echo "FAIL: -n should fail closed" >&2
+          exit 1
+        fi
+        echo "pion-ui: Windows unzip shim smoke ok"
     # (main only, and only a toolchain built here: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
     - if: inputs.mode == 'restore' && github.ref == 'refs/heads/main' && steps.build.outputs.built == 'true'
       uses: actions/cache/save@v4

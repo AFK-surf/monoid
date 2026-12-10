@@ -568,7 +568,7 @@ fn news_card_close() -> ui::Style {
 }
 
 // origin: check_node.mbt:97:1:27:27
-let check_side : Double = 18.0
+pub let check_side : Double = 18.0
 
 // origin: check_node.mbt:100:1:29:29
 let check_corner : Double = 6.0
@@ -580,10 +580,10 @@ let check_disabled_alpha : Double = 0.45
 let check_tick_in : motion::Spec = motion::tween(160.0, ease=.Out)
 
 // origin: check_node.mbt:138:1:51:51
-let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
+pub let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
 
 // origin: check_node.mbt:141:1:29:29
-let check_tick_w : Double = 2.0
+pub let check_tick_w : Double = 2.0
 
 // origin: chip_node.mbt:72:1:25:25
 let chip_off : Double = 0.35
@@ -948,6 +948,9 @@ let tile_h : Double = 36.0
 // origin: files.mbt:127:1:35:35
 let corner_remove_side : Double = 20.0
 
+// corner_remove_node.pion corner_remove_look: the dark ✕'s ground, the words' ink at 18% over the raised ground
+let corner_remove_dark_off : Double = 0.18
+
 // origin: files.mbt:131:1:33:33
 fn card_end_room() -> ui::Style {
   css_kept(57, "w=S6 h=S6 align=ACenter justify=JCenter")
@@ -1085,6 +1088,13 @@ fn quote_comment_composer() -> ui::Style {
 
 // origin: files.mbt:445:1:34:34
 let quote_said : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg)
+
+/// Comma's quote tile (comma_quote_tile_node): the room round its words, how wide it is at most, whose it is on a line
+/// of its own, and its words, three lines at most, both at the quote's size.
+let comma_quote_tile_pad : Double = 12.0
+let comma_quote_tile_most : Double = 320.0
+let comma_quote_tile_author : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=1, wrap=false)
+let comma_quote_tile_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=3)
 
 // origin: files.mbt:449:1:37:37
 let embedded_card_corner : Double = 12.0
@@ -1840,7 +1850,7 @@ let loupe_side : Double = 8.0
 let loupe_grow : Double = 1.0
 
 // origin: markdown.mbt:31:1:32:32
-let paragraph_after : Double = 8.0
+pub let paragraph_after : Double = 8.0
 
 // origin: markdown.mbt:36:5:69:108
 pub let markdown_read : signals::Ref[Option[(String, (Option[codec::Json]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
@@ -1904,13 +1914,13 @@ let image_row_most : Double = 200.0
 let image_row_gap : Double = 8.0
 
 // origin: markdown.mbt:478:1:28:28
-let md_marker_w : Double = 20.0
+pub let md_marker_w : Double = 20.0
 
 // origin: markdown.mbt:481:1:30:30
-let md_marker_gap : Double = 5.0
+pub let md_marker_gap : Double = 5.0
 
 // origin: markdown.mbt:485:1:26:26
-let task_room : Double = 25.0
+pub let task_room : Double = 25.0
 
 // origin: markdown.mbt:612:1:27:27
 let code_key_h : Double = 24.0
@@ -1919,7 +1929,7 @@ let code_key_h : Double = 24.0
 let code_tray_icon : Double = 14.0
 
 // origin: markdown.mbt:618:1:28:28
-let code_room_y : Double = 12.0
+pub let code_room_y : Double = 12.0
 
 // origin: markdown.mbt:623:1:31:31
 let code_line_wide : Double = 12.0 * 1.6
@@ -1928,10 +1938,10 @@ let code_line_wide : Double = 12.0 * 1.6
 let code_lang_wide : Double = 11.0
 
 // origin: markdown.mbt:694:1:29:29
-let table_cell_x : Double = 12.0
+pub let table_cell_x : Double = 12.0
 
 // origin: markdown.mbt:697:1:29:29
-let table_cell_y : Double = 7.0
+pub let table_cell_y : Double = 7.0
 
 // origin: markdown_node.mbt:23:5:48:48
 pub let md_typography_default : MdTypography = MdTypography::{
@@ -1957,16 +1967,16 @@ fn code_tray_key_look() -> ui::Style {
 let code_keys_gap : Double = 4.0
 
 // origin: markdown_node.mbt:1802:1:29:29
-let md_quote_bar : Double = 2.0
+pub let md_quote_bar : Double = 2.0
 
 // origin: markdown_node.mbt:1805:1:28:28
-let md_quote_in : Double = 10.0
+pub let md_quote_in : Double = 10.0
 
 // origin: markdown_node.mbt:1809:1:26:26
-let md_rule_h : Double = 1.0
+pub let md_rule_h : Double = 1.0
 
 // origin: markdown_node.mbt:1813:1:29:29
-let md_task_side : Double = 13.0
+pub let md_task_side : Double = 13.0
 
 // origin: markdown_node.mbt:1958:5:71:78
 pub let md_lits : view::Lent[() -> Array[(String, Int64, Option[String])]] = view::Lent::new()
@@ -3913,7 +3923,13 @@ fn update_dot_bad() -> ui::Style {
 
 // origin: parts.mbt:1356:1:36:36
 fn menu_row_capsule() -> ui::Style {
-  css_kept(236, "radius=Full")
+  style_kept(236, fn() {
+    if comma_look_set.untracked() {
+      ui::style(radius=.Exact(6.0))
+    } else {
+      ui::css("radius=Full")
+    }
+  })
 }
 
 // origin: pick_bar_node.mbt:290:1:40:40
@@ -4199,6 +4215,7 @@ let player_drop_subtitle : Int = 2
 
 // origin: player_parts.mbt:774:1:31:31
 let player_drop_speed : Int = 3
+let player_drop_volume : Int = 4
 
 // origin: player_parts.mbt:779:1:32:32
 let desk_cover_icon : Double = 72.0
@@ -5237,7 +5254,7 @@ fn select_ring_on() -> ui::Style {
 let select_ring_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
 
 // origin: send_button_node.mbt:93:1:25:25
-let send_off : Double = 0.18
+let send_off : Double = 0.34
 
 // origin: send_button_node.mbt:96:1:25:25
 let send_hot : Double = 0.82
@@ -6180,10 +6197,13 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
-let light_palette : Palette = Palette::{ ..web_light, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
+let light_palette : Palette = Palette::{ ..web_light, code_ground: 0xFFFFFFFFL, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30
-let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, canvas: 0x22252DFFL, raised: 0x282B34FFL, list: 0x1A1D24FFL, paper: 0x22252DFFL, card: 0x22252DFFL, card2: 0x282B34FFL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark), neutral_bg: 0xF3F5F818L, secondary_bg: 0xE8EBF21EL, line_strong: 0x464A56FFL, chip: 0x2B2E38FFL, sidebar: 0x101216FFL, selected: 0x2E323CFFL, hover: 0xF3F5F814L }
+/// The slate is the page's alone (bg, list, sidebar, the inks); what components stand on (canvas, raised, paper, card,
+/// card2, chip, selected, line_strong, hover, neutral_bg, secondary_bg) is neutral grey, as the glass of the sheets and
+/// panels they sit in is: a slate field or card on that glass read blue.
+let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1D24FFL, sidebar: 0x101216FFL, canvas: 0x26272BFFL, raised: 0x2A2C31FFL, paper: 0x26272BFFL, card: 0x26272BFFL, card2: 0x2C2D31FFL, chip: 0x313237FFL, selected: 0x323338FFL, line_strong: 0x44464BFFL, hover: 0xECECED14L, neutral_bg: 0xECECED1BL, secondary_bg: 0xF2F3F51BL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark) }
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
@@ -6797,7 +6817,7 @@ pub let viz_card_radius : ui::Radius = .Exact(20.0)
 pub let viz_paper : ui::Color = .Exact(0xF6F2EAFFL)
 
 // origin: tokens.mbt:2186:5:38:38
-pub let viz_paper_dark : ui::Color = .Exact(0x22252DFFL)
+pub let viz_paper_dark : ui::Color = .Exact(0x26272BFFL)
 
 // origin: tokens.mbt:2197:1:30:30
 let mark_bar_side : Double = 30.0

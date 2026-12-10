@@ -46,6 +46,7 @@ import { type Checked, checkLock, lockChain, signerIn } from "../vault/lock-chec
 import { AGAIN_MOST, againOf, hashOf, keep, links } from "../lock-keep.ts";
 import { preRegBox, levelVaults, levelVaultsOf, tookOut, tookOutMoved, vaultAsks, vaultCome, vaultReady } from "./vault.ts";
 import { laterSleep } from "../runtime.ts";
+import { askManagers, askText, askedIn, newcomerOf, readRequests, readyNewcomer, waitingPeople } from "./lock-newcomers.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
@@ -843,6 +844,7 @@ export function install(inner: Inner): void {
   };
   hooks.lockRefused = refused;
   hooks.lockWaiting = waiting;
+  hooks.lockRequests = newcomersRead;
   inner.cloudSync.carry = (ws) => carried(inner, ws);
   inner.cloudSync.carryPerson = (ws) => carriedPerson(inner, ws);
   handlers.lock = (core, call, _progress, _at, ctx) => run(core, call as Of, ctx);
@@ -3344,7 +3346,9 @@ function personRefusal(e: CoreError): CoreError {
 }
 
 /// `sub`'s own lock brought to station `at` (POST /lock/person): its `person_full` said with that station named, as
-/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer).
+/// the answers a call gathers are not in the stations' order (`answersOf` leaves out those that did not answer). What
+/// is brought is pinned only once the cloud's CAS took it, so it is always brought as another keeper's (`keep`): a
+/// station on a branch the rules put below it goes over to it in the same answer instead of refusing it at odds.
 function bringPerson(inner: Inner, sub: string, at: StationAddr, body: unknown): Effect.Effect<unknown, CoreError> {
   return Effect.mapError(inner.stations.requests.call(at, "POST", "/lock/person", body, { quiet: true }), (e) => {
     if (e.code !== "person_full") return e;
@@ -3455,10 +3459,10 @@ function bringStated(inner: Inner, sub: string, chain: Entry[], within: Asked | 
   const mine = new Set(ids);
   for (const other of personStations(inner, sub)) {
     if (other.workspace === stated.ws && mine.has(other.station)) continue;
-    inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
+    inner.runner.fork(Effect.ignore(inner.stations.requests.call(other, "POST", "/lock/person", { chain, keep: true }, { quiet: true }), { log: "Unhandled", message: "personal lock brought to a station of another workspace" }));
   }
   const hashes = new Set(stated.bodies.map((b) => bodyHash(b)));
-  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, bodies: stated.bodies })), tookOrRefused, at.map(String));
+  const answering = answersOf(inner, at.map((a) => bringPerson(inner, sub, a, { chain, keep: true, bodies: stated.bodies })), tookOrRefused, at.map(String));
   const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
     const took = answers.filter((r) => r._tag === "Success" && !arr(get(r.success, "refused")).some((x) => hashes.has(get(x, "hash") as string))).length;
     if (took > 0) {
@@ -3735,7 +3739,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const asked = personStations(inner, sub);
       const answering = answersOf(
         inner,
-        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain }), () => at.toString())),
+        asked.map((at) => Effect.map(bringPerson(inner, sub, at, { chain, keep: true }), () => at.toString())),
         tookOrRefused,
         asked.map(String),
       );
@@ -3757,7 +3761,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       if (stated !== undefined) return bringStated(inner, sub, chain, within, stated);
       const asked = personStations(inner, sub);
       // (done once one took it: the others are brought it all the same, and keep each other level)
-      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain })), tookOrRefused, asked.map(String));
+      const answering = answersOf(inner, asked.map((at) => bringPerson(inner, sub, at, { chain, keep: true })), tookOrRefused, asked.map(String));
       const decide = (answers: Result.Result<unknown, CoreError>[]): Effect.Effect<number | null, CoreError> => {
         const took = answers.filter((r) => r._tag === "Success").length;
         if (took > 0) {
@@ -3813,7 +3817,8 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         const has = last.get(at.toString());
         if (has === undefined || chain.every((e) => has.has(hashOf(e)))) continue;
         const canFork = part(inner, at.workspace).forks.has(at.station);
-        const linearAhead = has.size > 0 && has.has(genesis) && [...has].every((h) => chainHashes.has(h));
+        // (a station keeping none of it is brought it whole from its genesis: linear, no `keep` needed)
+        const linearAhead = has.size === 0 || (has.has(genesis) && [...has].every((h) => chainHashes.has(h)));
         if (!canFork && !linearAhead) continue;
         const what = `${sub}/${at.toString()}/${head}`;
         if (m.carried.has(what)) continue;
@@ -3883,7 +3888,34 @@ function readShown(inner: Inner, ws: string): void {
     inner.runner.fork(readStations(inner, ws));
     // (and the devices that came to them, each one's last use shown there: `readSeen`)
     inner.runner.fork(readSeen(inner, ws));
+    // (and, of an owner or admin, the newcomers waiting to be let in: views/lock-newcomers.ts)
+    newcomersRead(inner, ws);
   })));
+}
+
+/// A try to be let into `ws` that found no trusted device open (`none`, views/pair.ts `finishLooking`): where this
+/// device's person is a newcomer, their owners and admins are told they wait (views/lock-newcomers.ts), so they see it
+/// when they next open the app; nobody is told while one of them is open and shows the code.
+export function newcomerUnanswered(inner: Inner, ws: string): void {
+  const sub = inner.workspaces.owner(ws);
+  const base = part(inner, ws).base ?? bases.get(inner) ?? null;
+  if (sub === null || base === null || get(get(lockView(inner, ws), "me"), "newcomer") !== true) return;
+  askManagers(inner, ws, sub, base, () => touch(inner, ws));
+}
+
+/// The asks to be let into `ws` read of the cloud (views/lock-newcomers.ts): of an owner or admin (as the workspace's
+/// view says), every newcomer waiting; of a device that asked, its own (an owner's or admin's word that they are there);
+/// as the lock and 设置 › 安全 show and as the cloud says they changed (`hooks.lockRequests`); none of a workspace not in
+/// safe mode (`safeNow`).
+export function newcomersRead(inner: Inner, ws: string): void {
+  const sub = inner.workspaces.owner(ws);
+  const role = str(get(view(inner, ws), "role"));
+  // (none asked of a workspace not in safe mode: nobody waits there to be let in)
+  if (sub === null || !safeNow(inner, ws)) return;
+  // (a newcomer's device, asked or not this run: its own ask, an owner's or admin's word that they are there, read back
+  // after a restart too)
+  if (sub === null || (role !== "owner" && role !== "admin" && !askedIn(inner, ws) && get(get(lockView(inner, ws), "me"), "newcomer") !== true)) return;
+  inner.runner.fork(readRequests(inner, ws, sub, () => touch(inner, ws)));
 }
 
 /// Whether the `lock` topic subscribed reads nothing of `ws`: a workspace behind a Hub where nothing says there is a
@@ -4176,6 +4208,7 @@ export function lockView(inner: Inner, ws: string): J {
     };
   });
   const renew = members.flatMap((m) => (m.you ? m.groups.flatMap((g) => g.devices).filter((d) => d.renewSoon) : []));
+  const waitingNow = locked && !waits ? waitingPeople(inner, ws, manages, allFoldedDevices(f), people, deviceVerifyCode) : [];
   const dismissed = get(get(inner.data.shared({ topic: "prefs" }), "lockNotice"), ws) === true;
   // Let in here by its person's own lock (`onBoundPerson`): no approval in this one makes it sign (views/pair.ts
   // `waitingIn` asks it in no workspace of the kind), so it is offered none. Where that lock does not say the signer
@@ -4208,6 +4241,11 @@ export function lockView(inner: Inner, ws: string): J {
   const replaced = (own || (locked && !waits && !needsApp && !rebound && base !== null && inner.host.appKeys === true && sub !== null && mine !== undefined && !confirmSigner))
     && standing === "replaced";
   const replacedGenesis = replacedWorkspaceLock(inner, ws);
+  // Waiting, its person a newcomer of the lock (no app device of theirs in it, nor taken out, nor a lock of their own
+  // it waits on): only an owner or admin lets it in (views/lock-newcomers.ts).
+  const newcomer = locked && !waits && !needsApp && base !== null && mine === undefined && !own && out === null && !rebound && !replaced
+    && newcomerOf(allFoldedDevices(f), sub);
+  const askNow = newcomer ? askText(inner, ws, base, at) : "";
   const adoptingRoot = pairs.adoptingRoot(inner, ws);
   const pair = adoptingRoot
     ? pairs.mine(inner, ws)
@@ -4341,6 +4379,11 @@ export function lockView(inner: Inner, ws: string): J {
       confirmed: mine !== undefined, daysLeft: typeof mine?.exp === "number" ? daysLeft(mine.exp - at) : null,
       // Not in the lock: it waits to be confirmed, and asks by hand.
       waiting: locked && !waits && !needsApp && base !== null && mine === undefined,
+      // Waiting, its person a newcomer: the lock names no app device of theirs, so only an owner or admin lets it in
+      // (views/lock-newcomers.ts; the page names them, never "your trusted device").
+      ...(newcomer ? { newcomer: true } : {}),
+      // (and, its ask said, what came of it: an owner or admin there now, or nobody told)
+      ...(newcomer && askNow !== "" ? { askText: askNow } : {}),
       ...(unsigned ? { unsigned: true } : {}),
       // (its person's own lock is what it joins: the pair below is that one's)
       ...(!needsApp && !rebound && !replaced && ((own && (mine === undefined || unsigned)) || confirmedOffOwn) ? { ownLock: true } : {}),
@@ -4364,9 +4407,11 @@ export function lockView(inner: Inner, ws: string): J {
     members,
     stations,
     protected: stations.filter((s) => s.protected).length,
-    // What waits on the viewer: their own web devices running out.
+    // What waits on the viewer: their own web devices running out, and, of an owner or admin, the newcomers waiting to be
+    // let in (`waitingPeople`, views/lock-newcomers.ts).
     renew,
-    attention: renew.length,
+    ...(waitingNow.length > 0 ? { waitingPeople: waitingNow } : {}),
+    attention: renew.length + waitingNow.length,
     // What this device did that no station took yet: not in effect, and nothing above shows it as if it were.
     // (and of their own lock: to people there is one safe mode, and this is the page that says what is not in effect)
     ...pendingFields(pendingRows(inner, ws)),
@@ -4644,6 +4689,18 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         // approval lets it in until they are taken out, `reboundIn`; its page says whom to ask)
         if (reboundIn(inner, c.workspace)) return yield* Effect.fail(new CoreError("lock_rebound", t(get(view(inner, c.workspace), "role") === "owner" ? "core-misc.lock.reboundOwner" : "core-misc.lock.reboundMember")));
         return yield* pairs.run(inner, c.name, c.workspace, c.params, firstOnly);
+      // An owner or admin there now to let a newcomer in (`base`, one `waitingPeople` lists): the newcomer told.
+      case "readyNewcomer": {
+        const role = str(get(view(inner, c.workspace), "role"));
+        if (role !== "owner" && role !== "admin") return yield* Effect.fail(CoreError.invalid("only an owner or admin lets a newcomer in"));
+        if (!/^[0-9a-f]{64}$/.test(param("base"))) return yield* Effect.fail(CoreError.invalid("base"));
+        const said = yield* Effect.mapError(readyNewcomer(inner, c.workspace, sub, param("base")), (e) => (e instanceof CoreError ? e : CoreError.invalid(String(e))));
+        // (how many of their devices it reached: none within the minute since the last, `cooled`, or none to reach)
+        const sentSaid = get(said, "sent");
+        const sent = typeof sentSaid === "number" ? sentSaid : 0;
+        // (`off`: the workspace not in safe mode, nothing noted)
+        return { told: sent > 0, sent, ...(get(said, "cooled") === true ? { cooled: true } : {}), ...(get(said, "noted") === false ? { off: true } : {}) };
+      }
       case "pairCode":
       case "pairCancel":
         return yield* pairs.run(inner, c.name, c.workspace, c.params);

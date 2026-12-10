@@ -410,7 +410,7 @@ pub fn open_fixture_mode(mode : String) -> Unit {
     (sfbase::made().update_goes)("0.1.5283", "downloading", 40, true)
     sfbase::reporting_host.set(Some(sfbase::ReportingHost::{ get: fn() { true }, set: fn(_) { } }))
   }
-  // 实验性功能's 纯 Pion 核心 on an app carrying both cores (Android's dual), as its host says it: on and running
+  // 实验性功能's 纯 Pion 核心 on an app carrying both cores (STILLFAIL_CORE=dual), as its host says it: on and running
   // (-core), switched off this run (-saved: the next start's), this build fallen back to the classic core (-fallback)
   let core_bits = match mode {
     "settings-experimental-core" => 1 + 2 + 4
@@ -542,6 +542,14 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
         date_label: "2026.11.27",
       })
     }
+  }
+  // (a message of rich Markdown picked and shared: fixture_excerpt_md; md-pages-2 its series' second card)
+  if mode.starts_with("chat-share-excerpt-md") {
+    sf::set_words(sfbase::fill)
+    let of = if mode == "chat-share-excerpt-md-pages-2" { "chat-share-excerpt-md-pages" } else { mode }
+    let (m, raw, before, whole) = fixture_excerpt_md(of)
+    let share = sfpages::build_excerpt_share(sfpages::message_excerpt_blocks(m), raw, before, whole, "整理：卡片预览实验复盘与灰度发布清单", "2026.12.10")
+    sfpages::open_excerpt_share(share, mode=if of == "chat-share-excerpt-md-pages" { .Pages } else { .Excerpt }, page=if mode == "chat-share-excerpt-md-pages-2" { 1 } else { 0 })
   }
   if mode == "chat-station-files" {
     fixture_station_files(src)
@@ -1102,7 +1110,7 @@ pub fn fixture_corner_modes() -> Array[String] {
     "settings-new-connect-comma", "settings-connect-comma", "settings-connect-feishu", "settings-connect-auto", "settings-connect-auto-on", "settings-connect-comma-auto", "settings-connect-comma-auto-worker",
     // (Group offered and picked, a new group connect's server filled in, and a group connect's page)
     "settings-new-connect-platform-group", "settings-new-connect-group", "settings-connect-group",
-    "settings-slack-app", "settings-memory", "settings-memory-doc", "settings-usage", "settings-archive", "settings-kept",
+    "settings-slack-app", "settings-memory", "settings-memory-doc", "settings-memory-copies", "settings-memory-doc-copies", "settings-usage", "settings-archive", "settings-kept",
     "settings-kept-many", "settings-vault-off", "settings-vault-plain", "settings-vault-waits", "settings-vault-confirm", "settings-vault-syncing", "settings-vault-words", "settings-vault-add",
     "settings-vault-editor", "settings-vault-recover", "settings-lock-prompt", "settings-lock-prompt-role", "settings-add-people",
     "settings-workspace-mark", "settings-local-fonts", "settings-policy", "settings-policy-text",
@@ -1135,4 +1143,71 @@ fn open_web_fixture(mode : String) -> Unit {
   sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }))
   sfbase::web_session(at) |> ignore
   sfbase::app.nav.push(sfbase::Page::WebPage(at))
+}
+
+///|
+/// A message of rich Markdown, as the core's tree says it, and what of it is picked (its words a line a paragraph, the
+/// words before them in their first), for the selected-text share card's fixtures: `md` a reply like a person shared
+/// (bold, code, a list), `md-all` every kind of block, `md-pages` a long one over several cards.
+fn fixture_excerpt_md(mode : String) -> (sfbase::Message, String, String, Bool) {
+  let s = fn(x : String) { codec::Json::String(x) }
+  let obj = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let ela = fn(name : String, kids : Array[codec::Json], attrs : Array[(String, codec::Json)]) { codec::Json::Array([s(name), codec::Json::Array(kids), obj(attrs)]) }
+  let code = fn(c : String) { codec::Json::Array([s("code"), obj([("content", s(c))])]) }
+  let b = fn(x : String) { el("b", [s(x)]) }
+  let li = fn(kids : Array[codec::Json]) { ela("li", kids, []) }
+  let task = fn(done : Bool, x : String) { ela("li", [s(x)], [("checked", if done { codec::Json::True } else { codec::Json::False })]) }
+  let ul = fn(items : Array[codec::Json]) { ela("list", items, []) }
+  let ol = fn(items : Array[codec::Json]) { ela("list", items, [("ordered", codec::Json::True), ("start", codec::Json::Number(1.0, Option::None))]) }
+  // (a code block's ink as the core's highlight.ts writes it for its code)
+  let pre = fn(lang : String, c : String, ink : String) { ela("pre", [], [("code", s(c)), ("lang", s(lang)), ("ink", s(ink))]) }
+  let h = fn(depth : Int, x : String) { ela("h", [s(x)], [("depth", codec::Json::Number(depth.to_double(), Option::None))]) }
+  let cell = fn(name : String, kids : Array[codec::Json]) { el(name, kids) }
+  let (nodes, raw, before, whole) = if mode == "chat-share-excerpt-md" {
+    ([
+      el("p", [s("复盘一下 iOS 卡片预览的灰度实验。")]),
+      el("p", [b("结论："), s("开关 "), code("card_preview_v2"), s(" 在 iOS 上的转化率提升明显，建议保留。")]),
+      ul([
+        li([s("配置项 "), code("ios.card_preview_show_delay_ms"), s(" 从 "), code("3000"), s(" 调到 "), code("1500"), s("，"), b("展示率 +12.4%")]),
+        li([s("安装转化率持平，"), b("无负向"), s("；退出率下降 0.8 个百分点")]),
+        li([s("安卓端暂不跟进，等下周的分渠道数据")]),
+      ]),
+      el("p", [s("下一步我会把灰度比例从 5% 提到 20%，并补一张按机型拆分的看板。")]),
+    ], "在 iOS 上的转化率提升明显，建议保留。\n配置项 ios.card_preview_show_delay_ms 从 3000 调到 1500，展示率 +12.4%\n安装转化率持平，无负向；退出率下降 0.8 个百分点\n安卓端暂不跟进，等下周的分渠道数据", "结论：开关 card_preview_v2 ", false)
+  } else if mode == "chat-share-excerpt-md-all" {
+    ([
+      el("p", [s("按你说的整理成清单了：")]),
+      h(2, "灰度发布检查清单"),
+      el("p", [s("发布前按下面的顺序逐项确认，"), b("任何一项不通过就停"), s("。")]),
+      ol([
+        li([s("确认 "), code("release/2026.12"), s(" 分支 CI 全绿")]),
+        li([s("灰度比例按 "), b("5% → 20% → 100%"), s(" 三档推进"), ul([li([s("每档至少观察 "), code("30"), s(" 分钟")]), li([s("崩溃率超过 "), code("0.3%"), s(" 立即回滚")])])]),
+        li([s("通知 "), el("i", [s("客服与运营")]), s(" 同步话术")]),
+      ]),
+      ul([task(true, "数据看板已就绪"), task(false, "回滚预案已演练")]),
+      el("quote", [el("p", [b("注意："), s("周五晚上不发版，"), el("s", [s("节假日照常")]), s(" 遇到节假日顺延到下一个工作日。")])]),
+      pre("sh", "./scripts/release.sh --channel beta \\\n  --percent 5 \\\n  --notify \"#release\"", "i21k10d5a4k10f2a4k9ed8e"),
+      el("table", [
+        el("tr", [cell("th", [s("指标")]), cell("th", [s("阈值")]), cell("th", [s("动作")])]),
+        el("tr", [cell("td", [s("崩溃率")]), cell("td", [code("< 0.3%")]), cell("td", [s("继续")])]),
+        el("tr", [cell("td", [s("ANR")]), cell("td", [code("< 0.1%")]), cell("td", [b("回滚")])]),
+        el("tr", [cell("td", [s("启动耗时 P95")]), cell("td", [code("< 1.8s")]), cell("td", [s("观察，超过两天再议")])]),
+      ]),
+      el("hr", []),
+      el("p", [s("以上清单会同步到发布频道，有疑问在群里直接问。")]),
+    ], "灰度发布检查清单\n发布前按下面的顺序逐项确认，任何一项不通过就停。\n确认 release/2026.12 分支 CI 全绿\n灰度比例按 5% → 20% → 100% 三档推进\n每档至少观察 30 分钟\n崩溃率超过 0.3% 立即回滚\n通知 客服与运营 同步话术\n数据看板已就绪\n回滚预案已演练\n注意：周五晚上不发版，节假日照常 遇到节假日顺延到下一个工作日。\n./scripts/release.sh --channel beta \\\n  --percent 5 \\\n  --notify \"#release\"\n指标\t阈值\t动作\n崩溃率\t< 0.3%\t继续\nANR\t< 0.1%\t回滚\n启动耗时 P95\t< 1.8s\t观察，超过两天再议", "", false)
+  } else {
+    let nodes : Array[codec::Json] = []
+    let steps = ["准备构建环境", "生成签名证书", "上传测试包", "灰度放量", "全量发布"]
+    for i in 0..<steps.length() {
+      nodes.push(h(3, "第 " + (i + 1).to_string() + " 步：" + steps[i]))
+      nodes.push(el("p", [s("这一步的目标是"), b("把风险留在当前环节"), s("，执行前先确认 "), code("TOOLCHAIN"), s(" 与 "), code("pion.lock"), s(" 都是最新的，再按下面三项检查。")]))
+      nodes.push(ul([li([s("检查 "), code("check-hygiene.sh"), s(" 输出为空")]), li([b("确认"), s(" 依赖版本与主干一致")]), li([s("记录本步耗时，超过 "), code("5 分钟"), s(" 就在群里同步")])]))
+      nodes.push(pre("sh", "export PIONC=$HOME/.cache/pion-ui-toolchain/bin/pionc\nsh pion/app/scripts/check-hygiene.sh\n$PIONC test --release pion/app/packages/sfpages", "h7d6j5d36i3d34j7d5k10d25"))
+    }
+    (nodes, "x", "", true)
+  }
+  let m = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("ts", s("m-excerpt")), ("text", s("")), ("md", codec::Json::Array(nodes))])))
+  (m, raw, before, whole)
 }

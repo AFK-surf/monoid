@@ -268,9 +268,10 @@ fn select_profile_with_config(
   // runs its model, so the failure shows in the session": a new chat is made as Node makes it, its first turn saying
   // why it cannot run)
   failed_too~ : Bool = false,
-  // (a new chat's: those running the model asked are the pick's, whatever their health, as `pool.ts` `pickProfile`
-  // counts `serving` among every candidate before their health: one that does not run it is taken only where none of
-  // them does, never because the one that does is unwell)
+  // (a new chat's, picked strictly as lifecycle.ts `newSession` asks `pool.ts` `pickProfile`: those running the model
+  // asked (none asked: its own default) are the pick's, whatever their health, `serving` being counted among every
+  // candidate before their health; where none of them runs it the chat is refused, "no profile has <model> enabled",
+  // never begun on one that does not)
   serving_first~ : Bool = false,
 ) -> Result[station_drivers::Profile, String] {
   // (a runtime turned off on this station runs nothing: sessions/accounts.ts `runOn`)
@@ -300,7 +301,7 @@ fn select_profile_with_config(
     Some(prof_raw)
   }
   let mut serving_strict = false
-  if serving_first && !strict && (match model { Some(m) => m != ""; None => false }) {
+  if serving_first && !strict {
     for entry in raw {
       match eligible(entry) {
         Some(prof_raw) if station_drivers::profile_serves_model(live_catalog(db, prof_raw), model) => { serving_strict = true; break }
@@ -392,7 +393,8 @@ fn select_profile_with_config(
   }
   let loads = fn() -> Map[String, Int] { account_loads(db, cfg, owner.data, active, owner.borrow.slots_snapshot()) }
   let of = match ws { Some(id) => id; None => home.unwrap_or("") }
-  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
+  // (none running it, and asked strictly: the pick says so of those left)
+  pick_among(db, owner.data, cfg, of, raw, candidates, runtime, model, strict || serving_first, signals, down, accounts, loads, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), circuits~)
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -587,20 +589,6 @@ fn maybe_failover_before_turn_with_config(
     }
     _ => (rt, prof_id)
   }
-}
-
-fn any_profile_serves_model(w : Option[World], data : String, runtime : String, model : String) -> Bool {
-  let cfg = match failover_disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return true }
-  let raw = match prop(cfg, "profiles") { Arr(v) => v; _ => return true }
-  for entry in raw {
-    let id = field(entry, "id")
-    if id == "" { continue }
-    match failover_profile_config(w, cfg, data, id, runtime) {
-      Ok(p) => if station_drivers::profile_serves_model(p, Some(model)) { return true }
-      Err(_) => ()
-    }
-  }
-  false
 }
 
 fn select_cross_runtime_profile(
@@ -999,6 +987,8 @@ fn handle_turn_ended_failover_with(
       }
     }
     station_drivers::FailureReason::Auth => handle_auth_failure_ended(w_opt, group_opt, engine, db, owner, key, run, error_msg, now_ms, on_start, fail_kind)
+    // (its model not reached: tried again by itself as sessions_actors `transient_step` says, net_retry.pion)
+    station_drivers::FailureReason::Network => net_failed(w_opt, engine, db, owner, key, session_runtime_of(db, key), run, error_msg, now_ms, now_mono_ms)
     _ => false
   }
 }

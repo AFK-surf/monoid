@@ -31,7 +31,7 @@ pub fn sql_chat_set_unread() -> String {
 }
 
 pub fn sql_chat_set_unread_legacy_json() -> String {
-  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE WHEN made = 4 THEN -4 ELSE 4 END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
+  "UPDATE chat SET unread = 0, tone = CASE WHEN tone = 'done' THEN NULL ELSE tone END, made = CASE WHEN made = 5 THEN -5 ELSE 5 END, json = json_remove(json, '$.unread') WHERE station = ?2 AND archived = 0 AND thread = ?3 AND unread = 1 AND json_type(json, '$.unread') IS NOT NULL AND (json_extract(json, '$.last.seq') IS NULL OR json_extract(json, '$.last.seq') <= ?1)"
 }
 
 /// Clear projected unread on the live rows the confirmed cursor covers.
@@ -301,26 +301,77 @@ pub fn list_workspace_prefs(db : sql::Sql, workspace : String) -> sql::SqlResult
   }
 }
 
+fn is_vault_or_lock_pref_key(key : String) -> Bool {
+  key.starts_with("vault") || key.starts_with("lock") || key == "station_memberships"
+}
+
+fn vault_pref_cache_preserved(db : sql::Sql, before_gen : Int64) -> Unit {
+  if db.is_read_only() {
+    return
+  }
+  match db.row_caches.get("vault_pref_gen") {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set("vault_pref_gen", (db.table_generation("workspace_pref"), map))
+    }
+    _ => ()
+  }
+}
+
+/// Logical generation of vault/lock `workspace_pref` rows on `db`.
+/// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
+/// (jumps to `db.table_generation("workspace_pref")`) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
+pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
+  let cur_gen = db.table_generation("workspace_pref")
+  if db.is_read_only() {
+    return cur_gen
+  }
+  match db.row_caches.get("vault_pref_gen") {
+    Some((cached_gen, map)) if cached_gen == cur_gen => {
+      match map.get("v") {
+        Some((Some(logical_gen), _)) => return logical_gen
+        _ => ()
+      }
+    }
+    _ => ()
+  }
+  let map : Map[String, (Option[Int64], String)] = Map::new()
+  map.set("v", (Some(cur_gen), ""))
+  db.row_caches.set("vault_pref_gen", (cur_gen, map))
+  cur_gen
+}
+
 /// Persist one workspace preference key in `workspace_pref`.
 pub fn put_workspace_pref(db : sql::Sql, workspace : String, key : String, json : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("workspace_pref")
   match db.run(sql_pref_put(), params=[
     base_codec::json_str(workspace),
     base_codec::json_str(key),
     base_codec::json_str(json),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      if !is_vault_or_lock_pref_key(key) {
+        vault_pref_cache_preserved(db, before_gen)
+      }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 
 /// Delete one workspace preference key from `workspace_pref`.
 pub fn delete_workspace_pref(db : sql::Sql, workspace : String, key : String) -> sql::SqlResult[Unit] {
+  let before_gen = db.table_generation("workspace_pref")
   match db.run(sql_pref_delete(), params=[
     base_codec::json_str(workspace),
     base_codec::json_str(key),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    sql::SqlResult::Ok(_) => {
+      if !is_vault_or_lock_pref_key(key) {
+        vault_pref_cache_preserved(db, before_gen)
+      }
+      sql::SqlResult::Ok(())
+    }
   }
 }
 

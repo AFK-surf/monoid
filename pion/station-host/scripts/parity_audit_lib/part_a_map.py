@@ -28,6 +28,7 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_sessions/src/accounts_interactive_login.pion",
             "pion/station-host/host_sessions/src/accounts_kimi.pion",
             "pion/station-host/host_sessions/src/colab_service.pion",
+            "pion/station-host/host_sessions/src/colab_machines.pion",
             "pion/station-host/host_upkeep/src/accounts_of.pion",
             "pion/station-host/host_upkeep/src/machine_logins.pion",
         ],
@@ -419,9 +420,10 @@ SUBDIR_PION_MAP: dict[str, dict[str, Any]] = {
             "pion/station-host/host_upkeep/src/share_lend.pion",
             "pion/station-host/host_upkeep/src/share_move.pion",
             "pion/station-host/host_upkeep/src/share_take.pion",
+            "pion/station-host/host_upkeep/src/share_pool.pion",
             "pion/station-host/host_main/src/memory.pion",
         ],
-        "reason": "Profile sharing, lending, taking, and memory/skill sync implemented in host_upkeep & host_main.",
+        "reason": "Profile sharing, lending, taking, an account pool's leases across workspaces (its pool side; a consumer's said unsupported), and memory/skill sync implemented in host_upkeep & host_main.",
     },
     "slack": {
         "counterparts": [

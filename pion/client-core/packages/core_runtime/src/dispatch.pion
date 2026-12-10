@@ -28,7 +28,7 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "account.switch" || call_name == "auth.complete" {
     return Some("accounts")
   }
-  if call_name == "preset.copy" {
+  if call_name == "preset.copy" || call_name == "preset.add" || call_name == "preset.put" || call_name == "preset.delete" {
     return Some("presets")
   }
   if call_name == "files.tabs" {

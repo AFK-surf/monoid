@@ -212,6 +212,14 @@ function buildStationFixture(root: string): {
     "---\nname: custom-skill\ndescription: Custom test skill\n---\n# Custom\n",
     "utf8",
   );
+  // (a copy kept beside it by another station's edit made at the same time: GET /memory says it, `conflicts`)
+  writeFileSync(
+    join(dataDir, "memory", "skills", "custom-skill", "SKILL.conflict-laptop-studio.md"),
+    "---\nname: custom-skill\ndescription: Custom test skill\n---\n# Custom\n- theirs\n",
+    "utf8",
+  );
+  // (one naming no station: left out of `conflicts`, none could settle it)
+  writeFileSync(join(dataDir, "memory", "skills", "custom-skill", "SKILL.conflict-.md"), "nameless\n", "utf8");
   writeFileSync(
     join(dataDir, "config.json"),
     JSON.stringify({

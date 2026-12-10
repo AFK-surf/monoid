@@ -150,7 +150,19 @@ fn relay_picking(col : view::View, src : sfbase::Source, shown : () -> RelayShow
       })
       RelayList::Reading => sf::wait_line_node(p, fn() { sf::t("web-main.relay.reading") }, loc="src/sfpages/relay.pion@stillfail") |> ignore
       RelayList::Failed => sf::words_node(p, fn() { shown().error }, fn() { relay_failed }, loc="src/sfpages/relay.pion@stillfail") |> ignore
-      .NoConnects => relay_said(p, fn() { sf::t("web-main.relay.noConnects") }, relay_empty)
+      // (none of this station's: never a dead end, the way to add one a press away, the panel let go of for it)
+      .NoConnects => {
+        relay_said(p, fn() { sf::t("web-main.relay.noConnects") }, relay_empty)
+        p.box(fn(b) {
+          sf::style_node(b, fn() { relay_note_box() }, loc="src/sfpages/relay.pion@stillfail")
+          sf::button_node(b, fn() { sf::t("web-main.relay.addConnect") }, fn() {
+            (sfbase::shell.v.close_overlays)()
+            sfbase::go_place("connects") |> ignore
+          }, tone=.Primary, loc="src/sfpages/relay.pion@stillfail")
+          |> ignore
+        }, loc="src/sfpages/relay.pion@stillfail")
+        |> ignore
+      }
       .Places => relay_places(p, shown)
     }
   }, loc="src/sfpages/relay.pion@stillfail")

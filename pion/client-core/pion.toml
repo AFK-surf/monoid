@@ -12,6 +12,7 @@ members = [
   "packages/views",
   "packages/parity_cli",
   "packages/alloc_gate",
+  "packages/sqlite_shell",
 ]
 
 [workspace.dependencies]
@@ -27,15 +28,17 @@ http1 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "http1-v0
 json5 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "json5-v0.1.0", subdir = "packages/json5" }
 markdown = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "markdown-v0.3.0", subdir = "packages/markdown" }
 regex = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "regex-v0.1.0", subdir = "packages/regex" }
-mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.3.0", subdir = "packages/mermaid" }
+mermaid = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "mermaid-v0.4.3", subdir = "packages/mermaid" }
 qrcode = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "qrcode-v0.1.1", subdir = "packages/qrcode" }
-texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.2.1", subdir = "packages/texmath" }
+texmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "texmath-v0.3.1", subdir = "packages/texmath" }
 base_codec = { path = "../base/packages/base_codec" }
 wire = { path = "../base/packages/wire" }
 shell = { path = "../base/packages/shell" }
 sql = { path = "../base/packages/sql" }
 mesh = { path = "../base/packages/mesh" }
 prop = { path = "../base/packages/prop" }
+sqlite_ffi = { path = "../station/packages/sqlite_ffi" }
+sqlite_shell = { path = "packages/sqlite_shell" }
 form = { path = "../rules/packages/form" }
 fork = { path = "../rules/packages/fork" }
 history = { path = "../rules/packages/history" }

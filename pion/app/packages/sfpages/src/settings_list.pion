@@ -222,8 +222,8 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
   }
   let refused = settings::text(notify, "permission") == "denied"
   let device : Array[SettingsRow] = []
-  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and where a link opens)
-  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 general language drag drop swipe archive gesture browser link web external"))
+  // (通用 on every device: its language, whether a finger's swipe left archives a chat, and where it can, what a dropped file is sent as and clearing built-in browser data)
+  device.push(settings_row(.General, "general", "settings", sf::t("web-pages.settings.nav.general"), value=settings_language_said(prefs), words="通用 常规 语言 拖拽 左滑 滑动 归档 对话列表 手势 浏览器 内置浏览器 清除数据 general language drag drop swipe archive gesture browser"))
   device.push(settings_row(.Appearance, "appearance", "sliders", sf::t("android-settings.appearance.title"), value=theme, words=settings_words_appearance))
   device.push(settings_row(.Notifications, "notifications", "bell", sf::t("web-pages.settings.nav.notifications"), value=if refused {
     sf::t("web-pages.permissions.state.denied")
@@ -585,9 +585,6 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
         a.push(("drop", sf::t("web-pages.appearance.drop.title"), .General, "拖拽 拖放 发送文件 引用路径 drag drop file path"))
       }
       a.push(("swipeArchive", sf::t("web-pages.general.swipeArchive.title"), .General, "左滑 滑动 归档 对话列表 手势 swipe archive gesture"))
-      if sfbase::web_browser_here() {
-        a.push(("openLinks", sf::t("web-pages.general.openLinks.title"), .General, "浏览器 内置浏览器 系统浏览器 打开链接 网页 外部浏览器 browser link web external"))
-      }
       a
     }
     "appearance" => {
@@ -822,9 +819,7 @@ pub fn settings_side_rows_node(v : view::View, core : settings::Core, here : () 
   let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
   // (no bottom bar setting beside a sidebar, including iPhone Duo which uses the fixed default native tabs; what is
   // kept asked of the core as it is asked to be read again, as the page's list asks it)
-  let parts = signals::computed(fn(_) {
-    settings_found(settings_parts_of(core, here(), bars=false, kept=settings::kept_told()), core, here(), query(), true)
-  }, loc="src/sfpages/settings_list.pion@stillfail")
+  let parts = settings_parts_held(v, fn() { settings_found(settings_parts_of(core, here(), bars=false, kept=settings::kept_told()), core, here(), query(), true) })
   let searching = fn() { query() != "" }
   // (while the search finds: the one row lit, by its key (settings_side_rows_node's order of them); none at all with
   // no words, each row then lit by the page beside it as ever)
@@ -1048,6 +1043,21 @@ fn settings_side_row_node(parent : view::View, key : String, row_of : (String) -
 // moved to 00_init_order.pion: settings_side_said
 
 ///|
+/// The settings' list as `read` works it out (settings_parts_of over every topic its rows read: the stations', the
+/// accounts', the connects', the vaults', the workspace's, the lock's, the prefs'), held in node `v` past a watch of its
+/// own: what the rows read is told only where the list comes out otherwise. A topic's change marks all that reads what
+/// it is read into as it is told, whatever comes out (a computed's `same` stops the work, not the telling): read by
+/// every row's bindings, each station's meter, each account's quota told 269 readers at 2 stations, 305 at 20, more
+/// as the workspace grew (sfapp_realsize's scroll_scale_test). Now it tells this watch alone, which tells the rows
+/// only as their list changes.
+fn settings_parts_held(v : view::View, read : () -> Array[SettingsPart]) -> signals::Signal[Array[SettingsPart]] {
+  let worked = signals::computed(fn(_) { read() }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.pion@stillfail")
+  let held = signals::signal_by(signals::untracked(fn() { worked.get() }), same=fn(a, b) { a == b })
+  v.reacts(fn() { worked.get() }, fn(parts) { held.set(parts) })
+  held
+}
+
+///|
 /// The list as a page of its own made once as nodes (the gear's on a small screen) in node `v`: who
 /// is signed in and the workspace on cards of their own, each group on its card under its heading. The page's frame
 /// and how far it is scrolled kept whatever changes; its cards and their rows each a node of its own by its group's key
@@ -1063,9 +1073,7 @@ pub fn settings_home_node(v : view::View, core : settings::Core, here : () -> se
   let query = fn() { utf16::to_lower(utf16::trim(settings_search_field.text(), chars=" \t\n\r\u{3000}")) }
   // (worked out again as what it reads changes, what reads it told only where its rows come out otherwise: a change of
   // a topic it reads that its rows do not say wakes nothing under it)
-  let parts = signals::computed(fn(_) {
-    settings_found(settings_parts_of(core, here(), bars=bars(), kept=settings::kept_told()), core, here(), query(), false)
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/settings_list.pion@stillfail")
+  let parts = settings_parts_held(v, fn() { settings_found(settings_parts_of(core, here(), bars=bars(), kept=settings::kept_told()), core, here(), query(), false) })
   v.reacts(fn() { settings::kept_asked() }, fn(_) { settings::kept_ask(core) })
   // (its cards: each by its group's key (the account's and the workspace's by their rows'), its heading, its rows' keys; the account and the workspace each a card of
   // their own, as large as who and where they are)

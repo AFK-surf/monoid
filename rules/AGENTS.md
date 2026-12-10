@@ -106,9 +106,18 @@
   (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`, `a_reset_receipt_can_be_accepted`,
   `reset_receipt_is_stations`) against an untrusted cloud and cross-protocol station signatures (any new signature made
   with a station's `secret.key` must start with a fixed constant domain tag distinct from `stillfail-lock-reset-v1:`);
-  `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval,
-  and Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`)
-  under the untrusted-cloud coordinator model, with corresponding planted negative checks (including cross-root
-  `pdevice` replay and separate reset-receipt unsigned / ws / genesis / wrong-key / tag-confusion checks) in
-  `rules/protocol/check.sh` (Tamarin lemmas for the `recovery_pub` / `recovery_succeeds` personal-lock recovery
-  extensions are tracked as a follow-up).
+  `rules/protocol/person.spthy` also models first-time personal-vault TOFU pre-registration, batch genesis approval, and
+  Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`);
+  `rules/protocol/retire.spthy` models terminal signed personal-chain retirement (`chain.retire`: `by: "device"`
+  restricted to single-device chains with fork-choice weight 0 so concurrent device entries win; `by: "recovery"`
+  authorized exclusively by the immutable `recovery_pub: {pub, sig}` bound directly inside `genesis` (`seq == 0`,
+  `stillfail-person-recovery-genesis/1`), with global DAG dominance in `person_chain` — maximizing `seq` then
+  minimizing `hash` over all non-recovery branches regardless of fork depth, device-signed `ws` entries, or arrival
+  order — and exact 1:1 matching `preservesRevocations` (guaranteeing order-independent convergence across all keepers);
+  per-workspace `recovery_pub` on `seq >= 1` remains strictly immutable and cannot authorize `chain.retire` (pre-Phase-2
+  chains without genesis `recovery_pub` retire via single-device `by: "device"` or supersede per-workspace via
+  `recovery_succeeds`; pre-Phase-1 readers reject `recovery_pub` on `seq == 0`, so Phase 2 writers must gate both
+  `chain.retire` and genesis `recovery_pub` behind the `serves: "person-retire"` rolling floor);
+  `admit_person`/`linear`/`state4`/`roster` emit zero devices on retired chains while `linear.mbt` preserves historical
+  `by == "device"` rebinds and accepts `by == "recovery"` + `successor == root` rebinds) under the untrusted-cloud
+  coordinator model, with corresponding planted negative checks in `rules/protocol/check.sh`.

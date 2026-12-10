@@ -579,7 +579,7 @@ fn apply_rig_downgrade_in_actor(
     for name in disk_names {
       if name.ends_with(".json") {
         let id = name.slice(0, name.length() - 5)
-        if warm_kind_of_id(id).is_some() && !seen.contains(id) { seen.set(id, true); all_left.push(id) }
+        if runner_kind_of_id(id).is_some() && !seen.contains(id) { seen.set(id, true); all_left.push(id) }
       }
     }
     for id in all_left {

@@ -61,6 +61,26 @@ pub fn ClientCore::call_workspace(self : ClientCore, name : String, params : bas
       None => None
     }
   }
+  // (a chat's side-panel tabs: by the chat they are kept for (`<ws>/<station>:<session or thread>`), so the slot whose
+  // `chat` topic shows them writes them and says that chat again; the primary, holding no such topic for another
+  // account's workspace, would keep them where nothing reads them, and the panel would neither open nor close)
+  if name.starts_with("chat.tabs.") {
+    match ca_str(params, "chat") {
+      Some(key) if key.index_of("/") > 0 && (key.index_of(":") < 0 || key.index_of(":") > key.index_of("/")) => return Some(ca_of_address(key))
+      _ => ()
+    }
+  }
+  // (a copy or move between two stations, always of one workspace (`call_drive_transfer_start` refuses others): by
+  // its stations', whose owner asks them)
+  if name == "drive.transfer" {
+    match base_codec::json_get(params, "from") {
+      Some(from) => match ca_str(from, "station") {
+        Some(st) if st.contains("/") => return Some(ca_of_address(st))
+        _ => ()
+      }
+      None => ()
+    }
+  }
   // (a chat shared with another workspace: its own station's, whose owner writes to it; the workspace it is shared with
   // is only what it says)
   if name == "chat.xshareAdd" {

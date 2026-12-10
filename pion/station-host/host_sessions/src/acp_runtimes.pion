@@ -159,6 +159,8 @@ fn acp_prepare_launch(kind : station_drivers::RuntimeKind, profile : station_dri
     }
     Kiro => {
       if !station_sys::mkdir_p(home + "/kiro/sessions") || !station_sys::mkdir_p(home + "/kiro/data") { return Err("cannot create Kiro directories") }
+      // (a sign-in a station that ended mid-sign-in set aside, put back unless one is under way: kiro.ts `restoreSignIn`)
+      if profile.access_kind is station_drivers::AccessKind::Subscription { let _ = kiro_restore_if_idle(home) }
       station_drivers::prepare_kiro_mac_home_for_spec(kiro_mac_fs(),profile,spec,"/",station_sys::os_name(),station_sys::homedir())?
       materialize_rules_folder(station_drivers::plan_kiro_steering_folder(home,key,instructions,skills,"/"))
     }

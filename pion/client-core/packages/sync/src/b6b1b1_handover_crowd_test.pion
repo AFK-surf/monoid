@@ -777,6 +777,8 @@ fn hc_setup(
   }
 
   let db = mv_db(rt, name)
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new(LW_WS, LW_WS + "/" + st_a.id, rt, db, st_a.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub("u-alice")
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")

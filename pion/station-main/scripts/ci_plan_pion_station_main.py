@@ -12,7 +12,8 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
   host_e2e            station-host-e2e shards (faults-0, faults-1, moves-0, moves-1, blackbox-0, blackbox-1)
-  host_token          station-host-token (claude-token-e2e + 12 workspace member suites)
+  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + the real client core against
+                      the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   portable_targets    JSON array of targets for station-host-portable matrix
 
@@ -96,6 +97,10 @@ HOST_ONLY_SHARED_PREFIXES = (
     "pion/sched/packages/sched_plugin/",
 )
 
+CODECGEN_RT_PREFIX = "pion/tools/codecgen/packages/codecgen_rt/"
+# (pionc reads it as it resolves the host's path dependency on codecgen_rt)
+CODECGEN_WORKSPACE_MANIFEST = "pion/tools/codecgen/pion.toml"
+
 SHELL_NATIVE_PREFIXES = (
     "client/shell/",
     "libs/mesh-transport/",
@@ -170,6 +175,21 @@ HOST_TOKEN_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/machine-sessions.test.ts",
 })
 
+# The real client core against the host (tests/e2e/core-station.test.ts in station-host-token): the core's own sources,
+# natives and lockfile, the base packages it links beyond base_codec, and the header the core answers.
+CORE_E2E_EXACT = frozenset({
+    "pion/station-host/tests/e2e/core-station.test.ts",
+    "pion/station-host/tests/e2e/core-station-harness.ts",
+    "pion/client-core/pion.toml",
+    "pion/client-core/pion.lock",
+    "client/hermes-host/core_api.h",
+})
+
+CORE_E2E_PREFIXES = (
+    "pion/client-core/packages/",
+    "pion/base/packages/",
+)
+
 HOST_E2E_ONLY_EXACT = frozenset({
     "station/test/mb-fault-lock-and-mesh.test.ts",
     "station/test/mb-fault-net-and-backpressure.test.ts",
@@ -238,6 +258,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
         if is_doc_only(p):
             continue
 
+        if p in CORE_E2E_EXACT:
+            out["host_token"] = True
+            continue
+
+        if p.startswith(CORE_E2E_PREFIXES) and not p.startswith(SHARED_STATION_PREFIXES):
+            if not is_test_source(p):
+                out["host_token"] = True
+            continue
+
         if p == "shared/lock.ts":
             out["main_unit"] = True
             continue
@@ -267,6 +296,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             continue
 
         if p.startswith(HOST_ONLY_SHARED_PREFIXES):
+            if not is_test_source(p):
+                for k in HOST_RUNTIME_KEYS:
+                    out[k] = True
+            continue
+
+        if p.startswith(CODECGEN_RT_PREFIX) or p == CODECGEN_WORKSPACE_MANIFEST:
+            # The helpers every generated codec of the host calls: linked into the host like its own sources.
+            out["main_unit"] = True
+            out["host_unit"] = True
             if not is_test_source(p):
                 for k in HOST_RUNTIME_KEYS:
                     out[k] = True

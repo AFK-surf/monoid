@@ -253,13 +253,13 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   await pion.open(sql);
   assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
-  for (const c of ["state", "watched", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread"]) assert.ok(cols.includes(c), `chat.${c}`);
+  for (const c of ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread"]) assert.ok(cols.includes(c), `chat.${c}`);
   assert.equal(cols.filter((c) => c === "hidden").length, 1, "hidden kept, not added twice");
   const rows = sql.all("SELECT id, project, hidden, title, archived_mark, archived_at, made FROM chat ORDER BY id").map((r) => r.map(num));
   assert.deepEqual(rows, [
-    ["c1", "Alpha", 1, null, 0, null, 4],
-    ["c2", null, 0, null, 0, null, 4],
-    ["c3", null, 0, "T", 1, 9, 4],
+    ["c1", "Alpha", 1, null, 0, null, 5],
+    ["c2", null, 0, null, 0, null, 5],
+    ["c3", null, 0, "T", 1, 9, 5],
   ], "derived and marked current as schema.ts does");
   assert.deepEqual(tags(sql), [
     ["blue", "ws/st", "c1", "Alpha", 1],
@@ -303,7 +303,7 @@ test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as
   const before = madeOf(sql);
   ensureChatColumns(sql, derive);
   assert.deepEqual(madeOf(sql), before);
-  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 4]]);
+  assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 5]]);
   sql.close();
 });
 

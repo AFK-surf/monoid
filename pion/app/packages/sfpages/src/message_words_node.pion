@@ -1,7 +1,10 @@
 import "codec"
 import "collections"
+import "dmath"
 import "glass"
 import "motion"
+import "paint"
+import "pixels"
 import "sf"
 import "sfbase"
 import "signals"
@@ -39,8 +42,9 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
   let runs_now = signals::computed(fn(_) {
     let now = m()
     let p = sf::theme().p
-    let ref_ink = if on_primary && sf::comma_look() { p.on_primary } else { p.accent }
-    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), service_inline=service_inline), found())
+    let on_p = on_primary && sf::comma_look()
+    let ref_ink = if on_p { p.on_primary } else { p.accent }
+    sf::found_weight(sfbase::person_runs(now.text, now.words, ref_ink, chat_title=chat_title_of(now), service_inline=service_inline, on_primary=on_p), found())
   }, loc="src/sfpages/message_words_node.pion@stillfail")
   let runs = fn() { runs_now.get() }
   // (what a find marks of them: found_marks; and the passage lit where they have it: passage_marks)
@@ -100,6 +104,8 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
         ..view::runs_plain,
         link: if on_p { t.p.on_primary } else { t.p.blue },
         pressed: if on_p { sf::alpha(t.p.on_primary, 0.22) } else { view::runs_plain.pressed },
+        code_ink: if on_p { t.p.on_primary } else { view::runs_plain.code_ink },
+        code_ground: if on_p { 0x00000024L } else { view::runs_plain.code_ground },
         words: true,
       }
       (look, rlook, if on_p { t.p.on_primary } else { ui::style_ink(t.t.words) }, if on_p { sf::alpha(t.p.on_primary, 0.30) } else { 0L })
@@ -146,19 +152,16 @@ fn message_link_held_for(href : String, at : (Double, Double, Double, Double), t
   } else if to.chat {
     before.push(Some(sf::menu_item_of(sf::t("web-pages.rowMenu.openChat"), fn() { sfbase::open_link(href) }, icon="chat")))
   }
-  // (a page of the open web: in the app's browser, as a tap opens it, and the system's apart; one of the clouds' own
+  // (a page of the open web: in the system's browser by default and in the app's apart; one of the clouds' own
   // sites the system's alone; never a link web_link refuses)
   let inside = sfbase::web_browser_here() && sfbase::web_link(href) is sfbase::WebLink::Inside(_)
   let external_web = inside && !to.chat && to.card != "service"
-  let sys = external_web && sfbase::web_open_in_system_default()
-  if sys {
+  if external_web {
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInSystem"), fn() { sfbase::open_in_system(href) }, icon="external")))
     before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.openInApp"), fn() { sfbase::open_link_in_app(href) }, icon="web")))
-  } else if external_web {
-    before.push(Some(sf::menu_item_of(sf::t("web-pages.webPage.open"), fn() { sfbase::open_link(href) }, icon="web")))
   }
   let open_words = if inside { sf::t("web-pages.webPage.openInSystem") } else { "" }
-  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!sys && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() { sfbase::copy_out(href, said=sf::t("common.link.copied")) })
+  sf::link_menu_items(href, from=from, before=before, open_words=open_words, opens=!external_web && sfbase::web_link_is_page(href), fn() { sfbase::open_in_system(href) }, fn() { sfbase::copy_out(href, said=sf::t("common.link.copied")) })
 }
 
 ///|
@@ -179,6 +182,73 @@ fn mine_most_of(pane : Double) -> Double {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: bubble_embedded_words
+
+let comma_tail_w : Double = 16.0
+let comma_tail_h : Double = 10.0
+let comma_tail_inset : Double = 8.0
+let comma_tail_hang : Double = 7.0
+let comma_tail_vw : Double = 24.0
+let comma_tail_vh : Double = 14.0
+let comma_tail_d : String = "M21.8078 0C20.0078 1 19.7594 6.40089 23.4997 12.4998C24.2565 13.7338 23.6023 13.9471 21.4402 13.7338C13.9997 12.9998 9.00268 3.99981 0 3.99981C0.00810194 3.99979 13.0078 0.499757 13.0078 0.499757C15.5075 1.01693 21.8078 0 21.8078 0Z"
+
+///|
+/// Comma's outgoing chat bubble tail (`comma_ui::bubble_tail_node`, `chat_message_tail`): sits 8 pt in from the
+/// bubble's right edge and hangs 7 pt under its bottom corner, painted in the bubble's live fill colour.
+fn comma_bubble_tail_node(bubble : view::View, shown : () -> Bool, ground : () -> Int64) -> Unit {
+  bubble.box(fn(t) {
+    t
+    .over(.Is(true), edges=(Option::None, Option::None, Some(comma_tail_inset), Some(-comma_tail_hang)), loc="src/sfpages/message_words_node.pion@stillfail")
+    .width(.Is(Some(comma_tail_w)), loc="src/sfpages/message_words_node.pion@stillfail")
+    .height(.Is(Some(comma_tail_h)), loc="src/sfpages/message_words_node.pion@stillfail")
+    .points(.Is(false))
+    .shapes(.By(fn() {
+      if !shown() {
+        return []
+      }
+      let sx = comma_tail_w / comma_tail_vw
+      let sy = comma_tail_h / comma_tail_vh
+      let outlines : Array[(Array[Double], Bool)] = []
+      for sub in pixels::svg_path(comma_tail_d, sy * t.pixel_scale()) {
+        let (pts, closed) = sub
+        let out : Array[Double] = []
+        let mut j = 0
+        while j + 1 < pts.length() {
+          out.push(pts[j] * sx)
+          out.push(pts[j + 1] * sy)
+          j += 2
+        }
+        outlines.push((out, closed))
+      }
+      [paint::shape_of(outlines, fill=ground())]
+    }), loc="src/sfpages/message_words_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/message_words_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// Comma's `motionMessageSend.position` analytic damped harmonic oscillator (`response = 0.44 s`, `dampingRatio = 0.99`,
+/// `initialVelocity = 0`, `maxOvershootPx = 8.0`).
+fn comma_send_spring_at(t_ms : Double, far : Double) -> Double {
+  if t_ms <= 0.0 {
+    return 0.0
+  }
+  let s = t_ms / 1000.0
+  let omega = 2.0 * 3.141592653589793 / 0.44
+  let damping = 0.99
+  let a = damping * omega
+  let b = omega * (1.0 - damping * damping).sqrt()
+  let c = a / b
+  let decay = dmath::exp(-a * s)
+  let progress = 1.0 - decay * (dmath::cos(b * s) + c * dmath::sin(b * s))
+  if progress <= 1.0 {
+    progress
+  } else {
+    let limit = 8.0 / sf::dmax(1.0, far.abs())
+    let over = progress - 1.0
+    1.0 + (limit * over) / (limit + over)
+  }
+}
 
 ///|
 /// The viewer's words in their neutral opaque bubble in `v`: symmetric 18pt Apple G² smooth corners,
@@ -223,6 +293,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   v.box(fn(b) {
     let bubble_max_w = fn() { Some(mine_most_of((here.width)())) }
     let comma_bubble = sf::comma_look_now()
+    let comma_bubble_ground = fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }
     let comma_bubble_max_w = fn() { Some(sf::dmin(500.0, mine_most_of((here.width)()))) }
     if !embedded_at_start {
       if comma_bubble {
@@ -231,8 +302,9 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         .min_width(.Is(Some(50.0)), loc="src/sfpages/message_words_node.pion@stillfail")
         .max_width(.By(comma_bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
         .radius(.Is(20.0), loc="src/sfpages/message_words_node.pion@stillfail")
-        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(comma_bubble_ground), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
+        comma_bubble_tail_node(b, tail, comma_bubble_ground)
       } else {
         b.padding(.Is((bubble_side, bubble_top, bubble_side, bubble_top)), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
         glass::neutral_bubble_decorate(b, outgoing=true, tail, max_w=bubble_max_w) |> ignore
@@ -257,8 +329,9 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         b
         .max_width(.By(bubble_max_w), loc="src/sfpages/message_words_node.pion@stillfail")
         .radius(.Is(sf::comma_card_corner), loc="src/sfpages/message_words_node.pion@stillfail")
-        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(comma_bubble_ground), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
+        comma_bubble_tail_node(b, tail, comma_bubble_ground)
       } else if may_fly {
         glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength, max_w=bubble_max_w) |> ignore
       } else {
@@ -272,8 +345,9 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       if comma_bubble {
         b
         .radius(.Is(sf::comma_card_corner), loc="src/sfpages/message_words_node.pion@stillfail")
-        .ground(.By(fn() { if sf::comma_look() { sf::theme().p.primary } else { sf::theme().p.neutral_bg } }), loc="src/sfpages/message_words_node.pion@stillfail")
+        .ground(.By(comma_bubble_ground), loc="src/sfpages/message_words_node.pion@stillfail")
         |> ignore
+        comma_bubble_tail_node(b, tail, comma_bubble_ground)
       } else {
         glass::neutral_bubble_decorate(b, outgoing=true, tail, strength=fly_strength) |> ignore
       }
@@ -577,7 +651,8 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let has_uploads = fn() { collections::opt_map(out(), fn(o) { o.uploads.length() > 0 }).unwrap_or(false) }
       let embed_quote = fn() -> Option[sfbase::Quote] {
         let now = m()
-        if now.text != "" && now.quotes.length() == 1 {
+        // (none in Comma's look: its quote stands above the bubble, as Comma's own does)
+        if now.text != "" && now.quotes.length() == 1 && !sf::comma_look_now() {
           let q = now.quotes[0]
           if quote_file(q, now.attachments) is Option::None && !sf::is_quote_pin(q.author, q.role) && q.comment == "" {
             Some(q)
@@ -965,11 +1040,12 @@ fn sent_lead(words : Bool, parts : Array[String], quotes : Array[Bool]) -> Strin
 /// (View::flies_in), with the rest of the send: on its flight, as long as its place is far (sent_far), led by its lead,
 /// its rise `up_late` late (sent_up_late); `bare_from` as View::flies_in's.
 fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], up_late? : Double, bare_from? : Bool, in_list? : Bool, cut_from? : ((Double, Double, Double, Double)) -> Option[(Double, Double, Double, Double)], container? : Bool, particle? : Bool) -> Unit {
-  let up_late = match up_late { Some(x) => x, None => sent_up_late }
-  let bare_from = match bare_from { Some(x) => x, None => false }
+  let comma_on = sf::comma_look_now()
+  let up_late = if comma_on { 0.0 } else { match up_late { Some(x) => x, None => sent_up_late } }
+  let bare_from = if comma_on { false } else { match bare_from { Some(x) => x, None => false } }
   let in_list = match in_list { Some(x) => x, None => false }
   let container = match container { Some(x) => x, None => false }
-  let particle = match particle { Some(x) => x, None => false }
+  let particle = if comma_on { false } else { match particle { Some(x) => x, None => false } }
 
   let lead = part == self.lead
   let from_fn = if lead {
@@ -995,10 +1071,12 @@ fn SentFly::flies_in(self : SentFly, v : view::View, part : String, from : ((Dou
 /// box (mbui's View::shared, `container`: a quote's card from the composer's), with the rest of the send: on its flight,
 /// as long as its place is far (sent_far), led by its lead, its rise sent_up_late late.
 fn SentFly::shares(self : SentFly, v : view::View, part : String, id : String, particle? : Bool) -> Unit {
-  let particle = match particle { Some(x) => x, None => false }
+  let comma_on = sf::comma_look_now()
+  let particle = if comma_on { false } else { match particle { Some(x) => x, None => false } }
+  let up_late = if comma_on { 0.0 } else { sent_up_late }
 
   let lead = part == self.lead
-  v.shared(.Is(id), self.flight, container=true, up_late=sent_up_late, far_of=sent_far, lead=lead, particle=particle, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
+  v.shared(.Is(id), self.flight, container=true, up_late=up_late, far_of=sent_far, lead=lead, particle=particle, loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
   if lead {
     (self.led)(v)
   }
@@ -1025,10 +1103,29 @@ fn sent_far(from : (Double, Double, Double, Double), to : (Double, Double, Doubl
 /// sent_up_late late (flight_across, flight_up), setting out `delay` after it was sent; sf/motion.mbt kind 4.
 fn sent_flight(delay : Double) -> view::Flight {
   // det-ok(motion-length): words sent's own, the old page's flight by how far (sfbase's flight_way_ms), kind 4
-  if sf::comma_look_now() {
-    motion::flight_scaled(sent_far_ms, ease=.Out, delay=delay + 20.0)
-  } else {
-    motion::flight_scaled(sent_far_ms, ease=.Flight, delay=delay)
+  let default_flight = motion::flight_scaled(sent_far_ms, ease=.Flight, delay=delay)
+  view::Flight::{
+    way: fn(far) {
+      if sf::comma_look_now() {
+        if far <= 0.5 {
+          return (0.0, fn(_) { 1.0 })
+        }
+        let d = delay + 20.0
+        let spring_ms = 560.0
+        let total = d + spring_ms
+        (total, fn(t) {
+          if t <= d {
+            0.0
+          } else if t >= total {
+            1.0
+          } else {
+            comma_send_spring_at(t - d, far)
+          }
+        })
+      } else {
+        (default_flight.way)(far)
+      }
+    },
   }
 }
 
@@ -1043,8 +1140,6 @@ fn sent_flight(delay : Double) -> view::Flight {
 fn sent_far_ms(far : Double) -> Double {
   if far <= 0.5 {
     0.0
-  } else if sf::comma_look_now() {
-    440.0
   } else {
     sf::dmin(sfbase::flight_way_ms(true, far), sfbase::flight_desk_ms)
   }

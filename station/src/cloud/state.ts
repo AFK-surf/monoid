@@ -16,7 +16,7 @@ import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, body
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
-import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
+import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
@@ -236,13 +236,17 @@ export function personChainsOf(cloud: Cloud): PersonChains {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
     // (a Cloud made without its constructor, as tests make one, binds nobody)
     // (`ws` null or the home workspace: the home's lock)
-    c.boundIn = (ws, genesis, sub) => typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis;
+    c.boundIn = (ws, genesis, sub) => {
+      if (typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis) return true;
+      const rig = typeof cloud.rigIn === "function" ? cloud.rigIn(ws ?? cloud.home() ?? "") : null;
+      return rig !== null && rig.owner === sub && rig.person === genesis;
+    };
     // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
     // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
     if (cloud.watching?.() === true) void c.applyResets();
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
-      const sub = kept ? personSubOf(kept) : null;
+      const sub = kept && !isRetiredChain(kept) ? personSubOf(kept) : null;
       if (sub !== null) void deviceKeysOf(cloud).clearSub(sub).catch((error) => {
         log.warn("lock", "could not clear TOFU device keys after personal lock was recorded", { sub, error: String(error) });
       });
@@ -270,6 +274,7 @@ export function deviceKeysOf(cloud: Cloud): PreRegDeviceKeys {
     preRegKeys.set(cloud, (d = new PreRegDeviceKeys(cloud.data === undefined ? null : join(meshDir(cloud.data), "device-keys.json"))));
     const subs = new Set<string>();
     for (const [, chain] of personChainsOf(cloud).every()) {
+      if (isRetiredChain(chain)) continue;
       const sub = personSubOf(chain);
       if (sub !== null) subs.add(sub);
     }
@@ -827,14 +832,27 @@ export class Cloud {
   /// (a station added past its plan's cap, a fork). Not where its chain moved (its logs and bodies are only the
   /// stations' to keep level, for as long as moved workspaces are read), where the plane offered a moved chain this
   /// station has yet to pin (mesh/moved-pin.ts), where no chain is kept, nor on another control plane.
-  /// `off` false (the persons' logs and the bodies): only where the chain is pinned. A workspace whose lock was turned
-  /// off is one without safe mode again, where its people's own logs are the stations' to keep level as in any such
-  /// workspace (the plane brings only logs a station keeps already, or a pinned chain binds).
+  /// `off` false (the bodies): only where the chain is pinned. The persons' logs go by `personCloudLevel`.
   cloudLevel(ws: string | null, off = true): boolean {
     if (this.provider() !== "stillfail") return false;
     if (!this.isHome(ws) && this.movedOffered?.has(ws!) === true) return false;
     const kept = this.lockOf(ws) ?? (off ? this.lockOff(ws) : null);
     return kept !== null && kept.entries.length > 0 && !kept.entries.some((e) => e.kind === "moved");
+  }
+
+  /// Whether the persons' own logs heard in `ws` are kept level through the control plane alone, never between the
+  /// stations (`lock.person.*`, mesh/person-sync.ts, lock-sync.ts `answerLock`): on still.fail's own plane, whose CAS
+  /// orders every entry of a person's log (cloud/src/personal-lock.ts) and whose presence socket brings it
+  /// (cloud/person-sync.ts), in every workspace whose chain did not move, safe mode on, off or never turned on. A
+  /// station passing another a log the plane never ordered is how a fork of it was carried round for ever and brought
+  /// back to a station that had let it go. Not where the chain moved (its logs are only the stations' to keep level
+  /// for as long as moved workspaces are read), where the plane offered a moved chain this station has yet to pin, nor
+  /// on another control plane. The workspace lock itself and the bodies still go by `cloudLevel`.
+  personCloudLevel(ws: string | null): boolean {
+    if (this.provider() !== "stillfail") return false;
+    if (!this.isHome(ws) && this.movedOffered?.has(ws!) === true) return false;
+    const kept = this.lockOf(ws) ?? this.lockOff(ws);
+    return kept === null || !kept.entries.some((e) => e.kind === "moved");
   }
 
   /// The logs the pinned chains the control plane keeps level (`cloudLevel`) bind their members by, as the rules read

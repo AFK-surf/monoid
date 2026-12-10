@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
+import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_NETWORK, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
 import { retryable } from "../src/sessions/actor.ts";
 import { latest } from "../src/agents/migrations.ts";
 import { claudeProject, homesFirst, transcriptPaths } from "./reference/transcript-paths.ts";
@@ -4603,10 +4603,11 @@ test("a failed turn's notice tries it again (重试) only while that turn is sti
   const agent = r.claude.last();
   const key = agent.options.route;
   const thread = r.thread("C1", m.threadTs);
-  const lost = { kind: "failed" as const, reason: "network" as const, message: "fetch failed" };
+  // (a model service that failed, not one not reached: that one is tried again by itself)
+  const lost = { kind: "failed" as const, reason: "model" as const, message: "Internal server error" };
   agent.end(lost);
   await settle();
-  const notice = r.said(thread.id).find((entry) => entry.text.includes("与模型服务的连接中断"))!;
+  const notice = r.said(thread.id).find((entry) => entry.text.includes("模型服务出错"))!;
   assert.ok(notice);
   assert.deepEqual(r.store.lastTurn(key)!.about, { thread: thread.id, seq: notice.n, ts: notice.ts });
   // Another notice than the one it is about: nothing.
@@ -4774,6 +4775,60 @@ test("a model at capacity is no account's limit: said once, tried again after lo
   await r.accept(reply(m, "9999.4", "<@UBOT> 再来", { addressed: true }));
   await settle();
   again.end(full);
+  await settle();
+  assert.equal(r.store.lastTurn(key)!.waitSeconds, 30);
+  await r.close();
+});
+
+test("a model service not reached is tried again by itself, said once, its message never handed again; a session reaching it wakes the others", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  const lost = { kind: "failed" as const, reason: "network" as const, message: "API Error: Can't reach the API server (EAI_AGAIN)" };
+  const said = () => r.chat.texts().filter((t) => t.includes("恢复后自动继续"));
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  agent.end(lost);
+  await settle();
+  // Not left for a reply: told once that it goes on by itself, and it waits.
+  assert.ok(r.chat.texts().every((t) => !t.includes("回复即可重试")), r.chat.texts().join("\n"));
+  assert.equal(said().length, 1);
+  const last = r.store.lastTurn(key)!;
+  assert.deepEqual([last.declared, last.waitSeconds, last.waitFor], ["waiting", 30, "连接恢复"]);
+  assert.ok(last.detail?.startsWith("network:"), last.detail ?? "");
+  // Tried again after 30 s in the same process with GO_ON_AFTER_NETWORK, the message not handed again; then after 60 s.
+  await time.adjust(29_000);
+  await settle();
+  assert.equal(agent.prompts.length, 1);
+  await time.adjust(1_000);
+  await settle();
+  assert.deepEqual(agent.prompts.slice(1).map(untimed), [GO_ON_AFTER_NETWORK]);
+  assert.equal(r.claude.count(), 1);
+  agent.end(lost);
+  await settle();
+  assert.equal(r.store.lastTurn(key)!.waitSeconds, 60);
+  assert.equal(said().length, 1, r.chat.texts().join("\n---\n"));
+  // Another session of its runtime reaches its model: this one is woken at once rather than after its 60 s.
+  const other = message({ threadTs: "8888.000100", ts: "8888.000100", text: "<@UBOT> 另一件事" });
+  await r.accept(other);
+  await settle();
+  const second = r.claude.last();
+  assert.notEqual(second, agent);
+  await r.call(second.options.route, "chat_post", { to: `C1/${other.threadTs}`, text: "ok", kind: "final" });
+  second.complete();
+  await settle();
+  await time.adjust(2_000);
+  await settle();
+  assert.deepEqual(agent.prompts.slice(1).map(untimed), [GO_ON_AFTER_NETWORK, GO_ON_AFTER_NETWORK]);
+  // Through at last: it goes on as ever, and the count starts anew.
+  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "final" });
+  agent.complete();
+  await settle();
+  await r.accept(reply(m, "9999.4", "<@UBOT> 再来", { addressed: true }));
+  await settle();
+  agent.end(lost);
   await settle();
   assert.equal(r.store.lastTurn(key)!.waitSeconds, 30);
   await r.close();

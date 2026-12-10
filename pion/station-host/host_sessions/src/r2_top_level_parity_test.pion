@@ -39,7 +39,7 @@ fn r2_test_engine(data : String, admin : host_runtime::Mailbox[host_http::Public
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new() }
+  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owns_shell: false }
   debug_assert(app.gen().resources.db.is_some(), "r2_test_engine attached db")
   engine
 }

@@ -12,6 +12,8 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid share request")); return } }
   let method = jstr(request,"method")
   let id = jstr(request,"id")
+  // (a consumer of an account pool, another workspace's: share_pool.pion)
+  if req.outside && self.serve_pool(w,req,method,id,request) { return }
   if method == "share.copilotInvalidate" {
     match self.state.borrowed.get(id) {
       Some(h) if jstr(base_codec::json_obj(h),"host") == req.peer => self.borrowed_copilot.forget(id)
@@ -61,7 +63,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
   }
   // (a skill of this station's agents: share_skills.pion)
   match skill_of(shared_skills(w,self.data),id) { Some(sk) => { self.serve_skill(w,req,method,sk,request); return }; None => () }
-  let p = match self.lendable(w,id,req.peer,req.workspace) {
+  let p = match self.lendable(w,id,req.peer,req.workspace,as_ws=req_as(req)) {
     Ok(p) => p
     Err(e) if e == AUTO_UNKNOWN => {
       self.queue_auto_describe(req)
@@ -82,7 +84,7 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
       let ak = resolve_account_key(self.data,p)
       let cap = resolve_account_cap(self.data,p,self.slots)
       let other_active = self.host_other_active_for(ak,req.peer,sh_now(w))
-      self.slots.last_told.set(id + "\x00" + req.peer,slot_sig(other_active,cap))
+      self.slots.answered(id,req.peer,slot_sig(other_active,cap))
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let get_fields : Array[(String,base_codec::Json)] = [
         ("version",version),("profile",share_lent(p)),("email",match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
@@ -94,13 +96,14 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     }
     "share.slotClaim" => {
       match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
-      match self.handle_slot_claim(sh_now(w),req.peer,id,p,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+      match self.handle_slot_claim(sh_now(w),req.peer,id,p,request,as_ws=if req.outside { jstr(request,"as") } else { "" }) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     }
     "share.copilotLease" => self.serve_copilot_lease(w,req,id,p,jstr(request,"rejected"))
     // (the plane asked again first: nothing is lent on its word from before)
     "share.lend" => self.ask_fresh(Asked(req,id,jstr(request,"rejected")))
     // What the host knows of the account (its check and allowance), routed async to sessions actor (share_status.pion).
-    "share.status" => self.serve_status(p,req,jtrue(request,"recheck"),jstr(request,"restricted"))
+    // (an account pool's target never marks the pool's account for every target: index.ts `answerProfile`)
+    "share.status" => self.serve_status(p,req,jtrue(request,"recheck"),if req.outside { "" } else { jstr(request,"restricted") })
     "share.quotaReset" => match self.handle_quota_reset(w,id,p,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
     _ => req.answer(Err("unknown share request " + method))
   }
@@ -109,8 +112,14 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
 // The profile of share `id` as it is now, when `peer` may have it in workspace `ws`, the one its request was admitted
 // in (index.ts `handle`): who may use it is this station's own word (NOT_FOR_IT: its copy is taken away on it); where
 // a station is, the plane's list (refused apart, a copy kept on that). Asked again before anything is lent.
-fn Sharing::lendable(self : Sharing, w : Option[World], id : String, peer : String, ws : String) -> Result[base_codec::Json,String] {
+// `as_ws`: of an account pool's target, the workspace it asked as (`req_as`), whose lease alone lets it have it.
+fn Sharing::lendable(self : Sharing, w : Option[World], id : String, peer : String, ws : String, as_ws~ : String = "") -> Result[base_codec::Json,String] {
   let p = match self.shares(w).get(id) { Some(p) => p; None => return Err(NOT_SHARED) }
+  // (a station of another workspace: an account pool's target alone, share_pool.pion `serve_pool`, as the workspace
+  // it asked as, never another of its)
+  if self.rosters.known && !self.rosters.of.contains(peer) && peer != self.rosters.station && self.pool_lease(id).is_some() {
+    return if as_ws != "" && self.pool_allows(id,as_ws,peer) { Ok(p) } else { Err(NOT_FOR_IT) }
+  }
   match share_refused(p,self.rosters,self.state.auto_peers,peer,ws,said=self.sel.said) { Some(e) => Err(e); None => Ok(p) }
 }
 

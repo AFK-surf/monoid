@@ -712,18 +712,14 @@ test("a channel held whole is behind or not, and its next read said, as fill.ts 
   // (a fixed sequence of pseudo-random holdings: the same every run)
   let seed = 11;
   const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
-  const holes = { kind: { ...LOG, holes: true, whole: false } as Kind };
   for (let round = 0; round < 400; round++) {
     const w = world();
     const c = log(`r${round}`);
-    const h: Channel = { ...holes, station: ST, id: `h${round}` };
     const from = 1 + rand(12);
     const held = run(from, from + rand(15)).filter(() => rand(6) !== 0);
     const head = rand(3) === 0 ? 0 : rand(40);
-    for (const x of [c, h]) {
-      w.held.put(x, held.map((n) => [n, item(x.id, n)]), null);
-      if (head > 0) w.held.raise(x, head);
-    }
+    w.held.put(c, held.map((n) => [n, item(c.id, n)]), null);
+    if (head > 0) w.held.raise(c, head);
     let read = 0;
     const numbers = w.held.numbers;
     w.held.numbers = (x) => (read++, numbers(x));
@@ -732,11 +728,34 @@ test("a channel held whole is behind or not, and its next read said, as fill.ts 
     assert.deepEqual(w.channels.next(c), next(held, last, PAGE), `next, round ${round}`);
     const unbroken = held.length === 0 || held.length === held[held.length - 1]! - held[0]! + 1;
     if (unbroken) assert.equal(read, 0, `none of its numbers read, round ${round}`);
-    // (one kept whole from what is held, beside: the same, but what is before all it holds)
-    const ahead = next(held, w.held.head(h), PAGE);
-    const own = w.channels.next(h);
-    if (held.length === 0) assert.deepEqual(own, { latest: true });
-    else if (ahead !== null && !("to" in ahead && ahead.to < held[0]!)) assert.deepEqual(own, ahead, `holes, round ${round}`);
-    else assert.equal(own, null, `holes, round ${round}`);
   }
+});
+
+test("a transcript read whole is behind only on its latest page, and gone back in a page a bring, never a hole below its latest page in one go", async () => {
+  const w = world();
+  const c = tail("router");
+  const wholeOf = new Set<string>([c.id]);
+  w.held.whole = (x) => wholeOf.has(x.id);
+  // (held from before: 1 to 8, unbroken; it went on since to 200, as a stream or a read says)
+  w.held.put(c, run(1, 8).map((n) => [n, item(c.id, n)]), null);
+  const heads = new Map<string, number>([[c.id, 200]]);
+  w.held.head = (x) => heads.get(x.id) ?? 0;
+  // Its latest page, not what came after what is held: what is between is a hole below its latest page.
+  assert.equal(w.channels.behind(c), true);
+  assert.deepEqual(w.channels.next(c), { latest: true });
+  w.held.put(c, run(196, 200).map((n) => [n, item(c.id, n)]), null);
+  // Its latest page held: not behind, and the page before it once a bring goes back, not the hole's highest page.
+  assert.equal(w.channels.behind(c), false);
+  assert.deepEqual(w.channels.next(c), { before: 196 });
+  w.held.put(c, run(191, 195).map((n) => [n, item(c.id, n)]), null);
+  assert.equal(w.channels.behind(c), false, "a page gone back in is not behind: no loop down the hole");
+  assert.deepEqual(w.channels.next(c), { before: 191 });
+  // Not read whole: nothing before its latest page but as asked.
+  wholeOf.clear();
+  assert.equal(w.channels.next(c), null);
+  // A hole in its latest page is read.
+  w.held.put(c, [[201, item(c.id, 201)], [203, item(c.id, 203)]], null);
+  heads.set(c.id, 203);
+  assert.equal(w.channels.behind(c), true);
+  assert.deepEqual(w.channels.next(c), { from: 202, to: 202 });
 });

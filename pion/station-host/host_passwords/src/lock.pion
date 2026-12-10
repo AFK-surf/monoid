@@ -31,7 +31,7 @@ fn box_sig_key(j : base_codec::Json) -> String {
 /// Fails closed (`Err`) on any SQLite read error other than a missing table on a fresh DB.
 fn load_vault_summaries(db : sql_db::Db, ws : String) -> Result[(Array[station_cloud::VaultRecordSummary], Array[station_cloud::BoxCertSummary]), String] {
   let vaults : Array[station_cloud::VaultRecordSummary] = []
-  match db.all("SELECT body FROM vaults WHERE ws = ?1", [base_codec::json_str(ws)]) {
+  match db.all("SELECT body FROM vaults WHERE ws = ?1 ORDER BY id", [base_codec::json_str(ws)]) {
     Ok(rows) => {
       for row in rows {
         let raw = match sql_db::row_val(row, "body") { Str(s) => s; _ => continue }

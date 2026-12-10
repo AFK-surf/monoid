@@ -16,7 +16,8 @@ export interface ServiceProfileAdapter {
   shareRefusal(): string | null;
   identity(home: string): Promise<string | null>;
   check(profile: Profile, ctx: { env: Env; lang: Lang }): Promise<ProfileCheck>;
-  quota(profile: Profile, ctx: { env: Env; lang: Lang }): Promise<ProfileQuota>;
+  /// `data`: the station's data directory, where its own records of the account's use are (none: not read).
+  quota(profile: Profile, ctx: { env: Env; lang: Lang; data?: string }): Promise<ProfileQuota>;
   login?(
     profile: { id: string; home: string; email?: string | null },
     ctx: { env: Env; lang: Lang; logins: Pick<LoginManager, "startOAuthCode"> },

@@ -28,6 +28,30 @@
 //    it), read of the text: it reads no full semantics (a `match` arm's or a `for`'s bindings among what it leaves
 //    out), which a `pionc lint` rule on the compiler's tree is to take over.
 //
+// 5. A bounded view's source (`packages/sync/src/cc_topics_profile_detail.pion`, `cc_topics_profiles_window.pion`, and
+//    every `cc_topics_pc_*.pion`) reads what the core keeps of the workspace apart (`pc_*`) alone: it names none of the
+//    ways to every station's overview, the workspace's accounts whole or one account's members whole
+//    (`BOUNDED_VIEW_REFUSED`), so a read that grows with the workspace cannot be written there.
+//
+// 6. What a bounded read the scale gate holds is (`test/pc-scale-gate.test.mjs`: an account's page `profileDetail`, where
+//    it may be used `profilePlaces`, the accounts' list `profiles`) is what the app reads: each is asked in code of a
+//    production source of a package the app ships (`pion/app/packages/stillfail`'s `[dependencies]`, by path, and
+//    theirs: never a `*_test.pion` file, a fixture or a test driver), and the list's topic (`evaluate_profiles_topic`)
+//    reads it of what is kept, whole (`pw_profiles_whole`) or a window (`pw_profiles_window`), before it makes it as
+//    before: so no gate holds a read only its tests make while the app reads it otherwise.
+//
+// 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call this core answers by name
+//    (`packages/sync/src/cc_calls.pion` `handle_call`'s arms) is classed once in `write-classes.json` by how it is
+//    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
+//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
+//    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
+//    that carries one), `server` (shown only as its station or the cloud answers,
+//    each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
+//    `read` (asks, changes nothing), `local` (this device's alone) or `stream` (live input to an open view). An
+//    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
+//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
+//    without having been decided so.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -40,10 +64,32 @@ const MAX_LINES = 1500;
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
 const OVER = {};
 
+// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls,
+// and has fallen to none.
+const TODO_MOST = 0;
+const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
+
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
+/// The bounded views' sources (rule 5), by their path under `packages/`.
+const BOUNDED_VIEW = /^packages\/sync\/src\/(cc_topics_profile_detail|cc_topics_profiles_window|cc_topics_pc_[a-z0-9_]+)\.pion$/;
+/// What a bounded view may not name (rule 5): every station's overview, a station's whole, the workspace's accounts whole.
+const BOUNDED_VIEW_REFUSED = [
+  "profile_rows_cached", "profile_rows_listed", "profiles_stations", "profiles_overview_of", "profile_items", "workspace_profile_items",
+  "workspace_profiles", "choose_overview", "overview_raw_cached", "overview_held", "station_overview_read", "get_station_doc",
+  "station_view_part", "overview_part", "station_infos", "page_stations", "profile_station_parts",
+  // (an account's members whole, a share's whole list, a station's or a share's profiles whole)
+  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_share", "pc_profiles_hosted_by",
+];
+
+/// The bounded reads the scale gate holds (rule 6), each a topic the app must ask.
+const GATED_TOPICS = ["profileDetail", "profilePlaces", "profiles"];
+/// What the list's topic must read of what is kept before it makes the list as before (rule 6), by the source it is in.
+const LIST_TOPIC = { file: "packages/sync/src/cc_topics_workspace.pion", fn: "evaluate_profiles_topic", reads: ["pw_profiles_whole", "pw_profiles_window"], before: "profile_rows_cached" };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// The app's packages (rule 6): what it ships is read of them.
+const appRoot = path.resolve(root, "..", "app", "packages");
 // `pion/rules`, whose tests CI runs with `--release` alone (`pion-ui.yml`), so held to the same `debug_assert` rule.
 const rulesRoot = path.resolve(root, "..", "rules");
 
@@ -452,6 +498,164 @@ function checkAsserts(files, read) {
   return errors;
 }
 
+/// Rule 5: what a bounded view's source names that it may not.
+function checkBoundedViews(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    if (!BOUNDED_VIEW.test(rel)) continue;
+    const lines = read(rel).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const code = lines[i].replace(/\/\/.*$/, "");
+      for (const name of BOUNDED_VIEW_REFUSED) {
+        if (new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(code)) {
+          errors.push(`${rel}:${i + 1}: a bounded view names \`${name}\`, a read that grows with the workspace; read what is kept apart (pc_*)`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
+/// The packages the app ships (rule 6): `stillfail`'s `[dependencies]` of `appRoot`'s packages, by their `path`, and
+/// theirs, each named by its directory; `readToml` gives a package's `pion.toml` (none where it has none).
+function shippedPackages(readToml, top = "stillfail") {
+  const seen = new Set();
+  const go = (pkg) => {
+    if (seen.has(pkg)) return;
+    const toml = readToml(pkg);
+    if (toml === null) throw new Error(`rule 6: pion/app/packages/${pkg}/pion.toml is not here`);
+    seen.add(pkg);
+    let section = "";
+    for (const line of toml.split("\n")) {
+      const head = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+      if (head) {
+        section = head[1].trim();
+        continue;
+      }
+      if (section !== "dependencies") continue;
+      const dep = /^\s*[A-Za-z0-9_-]+\s*=\s*\{[^}]*\bpath\s*=\s*"\.\.\/([A-Za-z0-9_-]+)"/.exec(line);
+      if (dep) go(dep[1]);
+    }
+  };
+  go(top);
+  return [...seen].sort();
+}
+
+/// The production sources of the packages the app ships (rule 6), named `<package>/src/<path>`.
+function shippedSources(pkgs, base = appRoot) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.isDirectory()) walk(path.join(dir, e.name), `${rel}/${e.name}`);
+      else if (e.name.endsWith(".pion") && !e.name.endsWith("_test.pion")) out.push(`${rel}/${e.name}`);
+    }
+  };
+  for (const pkg of pkgs) {
+    const src = path.join(base, pkg, "src");
+    if (fs.existsSync(src)) walk(src, `${pkg}/src`);
+  }
+  return out;
+}
+
+/// Rule 6, of the app's shipped production sources (`files`, read by `read`): each gated topic asked in code there
+/// (`topic("<name>"`, `(core.topic)("<name>"`, or a page's list of what it asks, `[("<name>", …`), or what fails.
+function checkReached(files, read) {
+  const errors = [];
+  const found = new Map(GATED_TOPICS.map((t) => [t, null]));
+  for (const rel of files) {
+    // (every one found: nothing more to read)
+    if ([...found.values()].every((w) => w)) break;
+    const text = read(rel);
+    const code = codeOnly(text);
+    for (const t of GATED_TOPICS) {
+      if (found.get(t)) continue;
+      const re = new RegExp(`(?:\\btopic\\)?\\(|\\[\\()\\s*"${t}"`, "g");
+      for (let m; (m = re.exec(text)); ) {
+        // (the call's or the list's bracket in code: a comment or a string naming it is not a read)
+        if (code[m.index] === text[m.index] && code[m.index] !== " ") {
+          found.set(t, rel);
+          break;
+        }
+      }
+    }
+  }
+  for (const [t, where] of found) {
+    if (!where) errors.push(`rule 6: no production source the app ships (pion/app/packages, stillfail's [dependencies]) asks \`${t}\`: the scale gate would hold a read the app never makes`);
+  }
+  return errors;
+}
+
+/// Rule 6, of the list's topic (`text`, its source): its function reads what is kept, whole and a window, before it
+/// makes the list as before.
+function checkListTopic(text, spec = LIST_TOPIC) {
+  const code = codeOnly(text);
+  const at = code.indexOf(`fn ClientCore::${spec.fn}(`);
+  if (at < 0) return [`rule 6: ${spec.file} has no \`${spec.fn}\``];
+  const rest = code.slice(at + 1);
+  const next = rest.search(/\n(?:pub\s+)?fn\s/);
+  const body = code.slice(at, next < 0 ? code.length : at + 1 + next);
+  const errors = [];
+  const made = body.indexOf(spec.before);
+  for (const r of spec.reads) {
+    const i = body.search(new RegExp(`\\.${r}\\(`));
+    if (i < 0) errors.push(`rule 6: \`${spec.fn}\` never reads the list of what is kept by \`${r}\`: the app's list would be made whole of every station's overview`);
+    else if (made >= 0 && i > made) errors.push(`rule 6: \`${spec.fn}\` makes the list as before (\`${spec.before}\`) before it reads it of what is kept by \`${r}\``);
+  }
+  return errors;
+}
+
+/// Rule 7's names: `ops.ts`' `PARAMS` keys, and the names `handle_call` matches on in `cc_calls.pion`.
+function operationNames(opsText, callsText) {
+  const names = new Set();
+  const a = opsText.indexOf("export const PARAMS");
+  const b = a < 0 ? -1 : opsText.indexOf("\n};", a);
+  if (a >= 0 && b > a) for (const m of opsText.slice(a, b).matchAll(/^\s+"([^"]+)":/gm)) names.add(m[1]);
+  const h = callsText.indexOf("fn ClientCore::handle_call");
+  if (h >= 0) {
+    // (its body: up to the next function, `pub` or not)
+    const rest = callsText.slice(h + 1);
+    const e = rest.search(/\n(?:pub\s+)?fn\s/);
+    const body = callsText.slice(h, e < 0 ? callsText.length : h + 1 + e);
+    for (const m of body.matchAll(/^\s+((?:"[^"]+"\s*\|?\s*)+)(?:if [^=]*)?=>/gm)) for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1]);
+  }
+  return names;
+}
+
+/// Rule 7: what `classes` (write-classes.json) gets wrong of `names`, and of `putOps` (`PUT_OPS`).
+function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
+  const errors = [];
+  const at = new Map();
+  for (const [kind, v] of Object.entries(classes)) {
+    if (kind === "about") continue;
+    if (!WRITE_CLASSES.includes(kind)) {
+      errors.push(`write-classes.json: \`${kind}\` is no class (${WRITE_CLASSES.join(", ")})`);
+      continue;
+    }
+    const groups = kind === "server" ? Object.entries(v) : [["", v]];
+    for (const [why, list] of groups) {
+      if (kind === "server" && why.trim() === "") errors.push("write-classes.json: a `server` group says no reason why");
+      for (const n of list) {
+        if (at.has(n)) errors.push(`write-classes.json: \`${n}\` is in \`${at.get(n)}\` and \`${kind}\``);
+        else at.set(n, kind);
+      }
+    }
+  }
+  for (const n of names) if (!at.has(n)) errors.push(`write-classes.json: \`${n}\` is in no class: decide how it is shown`);
+  for (const n of at.keys()) if (!names.has(n)) errors.push(`write-classes.json: \`${n}\` names no operation or call`);
+  const todo = (classes.todo ?? []).length;
+  if (todo > todoMost) errors.push(`write-classes.json: ${todo} \`todo\`, more than TODO_MOST (${todoMost}): show it at once or decide it is the station's`);
+  if (todo < todoMost) errors.push(`write-classes.json: ${todo} \`todo\`, fewer than TODO_MOST (${todoMost}): take TODO_MOST down to it`);
+  const put = new Set(classes.put ?? []);
+  for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
+  for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
+  return errors;
+}
+
+function putOpsOf(text) {
+  const m = /let PUT_OPS : Array\[String\] = \[([^\]]*)\]/.exec(text);
+  return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -597,6 +801,57 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] = // again\n  fn() -> Unit { (step[0])() }") === "2", "a value on the line after an `=` and a comment found");
   assert(cells("let cell : Array[() -> Unit] = []\nlet go =\n  fn() -> Unit { (cell[0])() }\ncell.push(go)") === "4", "a local function given on the line after its `=` found");
   assert(checkSelfCells(["packages/a/src/a.pion"], () => "let mut f = fn() -> Unit { f() }").join() === "packages/a/src/a.pion:1: `let mut f` holds a local function; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own", "rule 4's message");
+  const view = "packages/sync/src/cc_topics_profile_detail.pion";
+  assert(checkBoundedViews([view], () => "let x = self.profile_rows_cached(memo, ws, infos, false)").length === 1, "a bounded view reading the accounts whole fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_pc_usage.pion"], () => "match store::get_station_doc(self.db, a) {").length === 1, "a later bounded view reading an overview fails");
+  assert(checkBoundedViews([view], () => "// (never profile_rows_cached: the accounts whole)\nlet a = store::pc_account_of(self.db, ws, k)").length === 0, "a comment naming it, a kept read: passes");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_profiles_window.pion"], () => "let members = match self.pc_all_members(ws, key) {").length === 1, "a window row reading its account's members whole fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_profiles_window.pion"], () => "let names = store::pc_allowed_of(self.db, a, p)").length === 1, "a window row reading a share's whole list fails");
+  assert(checkBoundedViews(["packages/sync/src/cc_topics_workspace.pion"], () => "self.profile_rows_cached(m, ws, i, false)").length === 0, "another source is not a bounded view");
+  // (rule 6: the packages the app ships, by path, their dependencies' too, never a dev-dependency)
+  const tomls = {
+    stillfail: '[package]\nname = "stillfail"\n\n[dependencies]\nsf = { workspace = true }\nsfapp = { path = "../sfapp" }\n\n[dev-dependencies]\nsffixture = { path = "../sffixture" }\n',
+    sfapp: '[dependencies]\nsettings = { path = "../settings" }\n[dev-dependencies]\nsfkept = { path = "../sfkept" }\n',
+    settings: "[package]\nname = \"settings\"\n",
+  };
+  assert(shippedPackages((p) => tomls[p] ?? null).join() === "settings,sfapp,stillfail", "rule 6: what the app ships, a dependency's dependency among it, no dev-dependency");
+  let missing = "";
+  try {
+    shippedPackages((p) => (p === "sfapp" ? null : tomls[p] ?? null));
+  } catch (e) {
+    missing = String(e.message);
+  }
+  assert(/sfapp\/pion\.toml is not here/.test(missing), "rule 6: a shipped package not here fails, never taken as none");
+  const asks = {
+    "settings/src/a.pion": 'fn a() { (core.topic)("profileDetail", p).get() }\nfn b() { (core.topic)("profilePlaces", p).get() }',
+    "sfapp/src/b.pion": 'let ts = src.topic("profiles", m).get()',
+  };
+  const readAsks = (over) => (rel) => ({ ...asks, ...over })[rel];
+  assert(checkReached(Object.keys(asks), readAsks({})).length === 0, "rule 6: every gated topic asked passes");
+  assert(checkReached(Object.keys(asks), readAsks({ "sfapp/src/b.pion": "let x = 1" })).join().includes("`profiles`"), "rule 6: the list's read taken away fails");
+  assert(checkReached(Object.keys(asks), readAsks({ "sfapp/src/b.pion": '// src.topic("profiles", m)' })).length === 1, "rule 6: a comment naming the read is no read");
+  assert(checkReached(Object.keys(asks), readAsks({ "sfapp/src/b.pion": 'let w = "src.topic(\\"profiles\\", m)"' })).length === 1, "rule 6: a string naming the read is no read");
+  assert(checkReached(["settings/src/a.pion"], readAsks({})).length === 1, "rule 6: a read only in a source the app does not ship fails");
+  assert(checkReached(["sfapp/src/b.pion", "settings/src/c.pion"], readAsks({ "settings/src/c.pion": '[("profileDetail", ({ m })), ("x", n)]\n(core.topic)("profilePlaces", p)' })).length === 0, "rule 6: a page's list of what it asks is a read");
+  const listTopic = "fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  match self.pw_profiles_window(id, t, ws) {}\n  match self.pw_profiles_whole(id, ws) {}\n  let kept = self.profile_rows_cached(m, ws, i, false)\n}\n\nfn other() -> Unit { self.pw_profiles_whole(id, ws) }\n";
+  assert(checkListTopic(listTopic).length === 0, "rule 6: the list's topic reading what is kept first passes");
+  assert(checkListTopic(listTopic.replace("  match self.pw_profiles_whole(id, ws) {}\n", "").replace("fn other()", "pub fn other()")).join().includes("pw_profiles_whole"), "rule 6: a `pub fn` after the list's topic is not read as its body");
+  assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
+  assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
+  assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");
+  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', 'fn ClientCore::handle_call(x) {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n  }\n}\npub fn other() {\n    "c.no" => 3\n}');
+  assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and handle_call's arms alone");
+  const good = { put: ["a.set"], read: ["a.get"], local: ["b.do"], server: { "the station's": ["b.go"] }, todo: [] };
+  assert(checkWriteClasses(good, names, new Set(["a.set"]), 0).length === 0, "every name classed once passes");
+  assert(checkWriteClasses({ ...good, local: [] }, names, new Set(["a.set"]), 0).length === 1, "a name in no class fails");
+  assert(checkWriteClasses({ ...good, read: ["a.get", "b.do"] }, names, new Set(["a.set"]), 0).length === 1, "a name in two classes fails");
+  assert(checkWriteClasses({ ...good, server: { " ": ["b.go"] } }, names, new Set(["a.set"]), 0).length === 1, "a reason left empty fails");
+  assert(checkWriteClasses({ ...good, todo: ["x.y"] }, names, new Set(["a.set"]), 1).length === 1, "a todo naming nothing fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: ["a.set"] }, names, new Set(), 0).length === 1, "a todo over TODO_MOST fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: ["a.set"] }, names, new Set(), 2).length === 1, "TODO_MOST above the todo fails");
+  assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
+  assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
   console.log("check-structure self-test: ok");
 }
 
@@ -607,11 +862,26 @@ if (process.argv.includes("--self-test")) {
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
   const every = assertSources();
   const cells = allSources();
-  const errors = [...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read)];
+  if (!fs.existsSync(appRoot)) {
+    console.error("check-structure: rule 6 reads the app's sources and pion/app/packages is not here (check it out)");
+    process.exit(1);
+  }
+  const shipped = shippedSources(shippedPackages((p) => {
+    const f = path.join(appRoot, p, "pion.toml");
+    return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
+  }));
+  const names = operationNames(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "ops.ts"), "utf8"), read("packages/sync/src/cc_calls.pion"));
+  const classes = JSON.parse(read("write-classes.json"));
+  const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
+  const errors = [
+    ...writes,
+    ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
+    ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+  ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo)`);
 }

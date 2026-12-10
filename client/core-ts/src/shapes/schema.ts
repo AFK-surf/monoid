@@ -96,6 +96,8 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   stationDiag: { opt: "StationDiag" },
   longJobs: "LongJobsView",
   profiles: "ProfilesView",
+  profileDetail: "ProfileDetail",
+  profilePlaces: "ProfilePlacesView",
   profilesOverview: "ProfilesOverviewView",
   modelCache: "ModelCacheView",
   profile: { opt: "WorkspaceProfile" },
