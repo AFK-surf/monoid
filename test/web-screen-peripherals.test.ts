@@ -101,6 +101,73 @@ test("the microphone's samples go as 20 ms packets of 48 kHz mono s16le, clipped
   assert.equal(resample(new Float32Array(441), 44_100).length, 480);
 });
 
+for (const failure of ["context", "fallback", null] as const) {
+  const title = failure === null
+    ? "a rejected microphone worklet releases its URL and uses the fallback"
+    : `the page releases the microphone when its ${failure} setup fails`;
+  test(title, async (t) => {
+    const stream = Promise.withResolvers<{ getTracks(): { stop(): void }[] }>();
+    let stopped = 0;
+    let closed = 0;
+    let connected = false;
+    let moduleUrl: string | undefined;
+    const revoked = t.mock.method(URL, "revokeObjectURL");
+    const globals = {
+      navigator: { mediaDevices: { getUserMedia: () => stream.promise } },
+      AudioContext: class {
+        constructor() {
+          if (failure === "context") throw new Error("AudioContext unavailable");
+        }
+        destination = {};
+        audioWorklet = {
+          async addModule(url: string) {
+            moduleUrl = url;
+            throw new Error("AudioWorklet module unavailable");
+          },
+        };
+        createMediaStreamSource() {
+          return { connect: (node: { connect(): void }) => node };
+        }
+        createScriptProcessor() {
+          if (failure === "fallback") throw new Error("ScriptProcessor unavailable");
+          return { connect: () => { connected = true; } };
+        }
+        async close() { closed++; }
+      },
+    };
+    for (const [name, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, name, previous);
+        else Reflect.deleteProperty(globalThis, name);
+      });
+    }
+    const page = new ScreenPeripherals({ post: () => undefined, canvas: () => null });
+    opened(page.views);
+    page.fromApp({ id: 8, call: "screen.micOn", params: { view: "mbui-1", on: true } });
+    page.fromCore({ id: 7, value: { state: { phase: "live", control: true, mic: mic(true) } } });
+    assert.equal(page.micView, "mbui-1");
+    stream.resolve({ getTracks: () => [{ stop: () => { stopped++; } }] });
+    await new Promise<void>((done) => setImmediate(done));
+
+    if (failure !== "context") {
+      assert.ok(moduleUrl);
+      assert.deepEqual(revoked.mock.calls.map((call) => call.arguments), [[moduleUrl]]);
+    }
+    if (failure === null) {
+      assert.equal(connected, true);
+      assert.equal(page.micView, "mbui-1");
+      assert.equal(stopped, 0);
+      assert.equal(closed, 0);
+      page.stop();
+    }
+    assert.equal(page.micView, null);
+    assert.equal(stopped, 1);
+    assert.equal(closed, failure === "context" ? 0 : 1);
+  });
+}
+
 test("a controller's state: its buttons' bits, its sticks past the dead zone, its triggers; sent as it changes, or held off rest", () => {
   const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: i === 0 || i === 16, value: i === 7 ? 0.75 : i === 0 ? 1 : 0 }));
   const input = padInput({ index: 1, connected: true, mapping: "standard", buttons, axes: [DEAD_ZONE / 2, -0.5, 1.5, 0] });

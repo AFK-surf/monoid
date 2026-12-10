@@ -62,7 +62,7 @@ test "share_status_events: serve share.status routes HostStatusAsk async, not_le
     slot_freed: AtomicInt::new(0),
     skill_watch: None,
     watched: Map::new(),
-    sel:ShareSelectors::new(),pool:pool_empty(),
+    sel:ShareSelectors::new(),pool:pool_empty(),pool_untold:Map::new(),pool_retry_ms:SHARE_RETRY_MS,pool_retry_at:0L,
   }
   let ev_q = ShareEventQueue::new()
   sharing.lending.events = Some(ev_q)

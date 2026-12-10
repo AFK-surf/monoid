@@ -460,15 +460,18 @@ test("nothing_is_recorded_when_off_and_a_dropped_span_is_cancelled", async () =>
   assert.deepEqual((exported(onBodies)[0].attributes as unknown[])[0], { key: "stillfail.cancelled", value: { boolValue: true } });
 });
 
-test("L4ES workspace operations send the token only in the binding body", () => {
-  const args = { account: "owner", workspace: "workspace", url: "https://sandbox.example.test", wakeToken: "sbx_wake_example" };
-  const set = request("workspace.setL4es", args);
-  assert.equal(set?.method, "PUT");
-  assert.equal(set?.path, "/v1/workspaces/workspace/l4es");
-  assert.deepEqual(set?.target, { cloud: "owner" });
-  assert.deepEqual(set?.body, { url: args.url, wake_token: args.wakeToken });
-  const del = request("workspace.deleteL4es", { account: args.account, workspace: args.workspace });
-  assert.equal(del?.method, "DELETE");
-  assert.equal(del?.path, set?.path);
-  assert.equal(del?.body, null);
+test("L4ES workspace operations go to the connect, binding and serverless station routes", () => {
+  const at = { account: "owner", workspace: "workspace" };
+  const connect = request("workspace.connectL4es", at);
+  assert.deepEqual([connect?.method, connect?.path, connect?.target, connect?.body], ["POST", "/v1/workspaces/workspace/l4es/connect", { cloud: "owner" }, {}]);
+  const finish = request("workspace.finishL4es", { ...at, code: "the-code", state: "the-state" });
+  assert.deepEqual([finish?.method, finish?.path, finish?.target, finish?.body], ["POST", "/v1/workspaces/workspace/l4es/finish", { cloud: "owner" }, { code: "the-code", state: "the-state" }]);
+  const del = request("workspace.deleteL4es", at);
+  assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/v1/workspaces/workspace/l4es", null]);
+  const add = request("workspace.addServerless", { ...at, size: "large" });
+  assert.deepEqual([add?.method, add?.path, add?.body], ["POST", "/v1/workspaces/workspace/serverless-stations", { size: "large" }]);
+  const gone = request("workspace.deleteServerless", { ...at, id: "0a1b2c3d4e" });
+  assert.deepEqual([gone?.method, gone?.path, gone?.body], ["DELETE", "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e", null]);
+  assert.equal(request("workspace.deleteServerless", { ...at, id: "0a1b2c3d4e", force: true })?.path, "/v1/workspaces/workspace/serverless-stations/0a1b2c3d4e?force=1");
+  assert.deepEqual(request("workspace.finishL4es", { ...at, code: "c", state: "s", iss: "https://l4es.example" })?.body, { code: "c", state: "s", iss: "https://l4es.example" });
 });

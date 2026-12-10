@@ -19,7 +19,8 @@ const SUITE_TIMEOUT_MS = 90_000;
 const FAILURE_TAP_MAX_LINES = 120;
 
 // Measured Linux x64 CI durations (ms, pion-station-main run 48477153962, both black-box shards at concurrency 8) for
-// heavy suites (>= 6s).
+// heavy suites (>= 6s). The three blackbox-http-vault-elsewhere*.test.ts files are that run's one file (46503 ms)
+// apportioned by its cases' durations, rounded down (45000 ms together); replace them once CI has timed the files.
 // Used by selectBlackboxShard() for deterministic LPT bin-packing across shards and descending
 // execution order inside each shard so heavy suites start first and never sit at the tail.
 export const BLACKBOX_DEFAULT_WEIGHT_MS = 3800;
@@ -27,7 +28,6 @@ export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
   "blackbox-http-preview-ops.test.ts": 55346,
   "blackbox-http-load.test.ts": 51436,
   "blackbox-http-conversation-archive.test.ts": 48650,
-  "blackbox-http-vault-elsewhere.test.ts": 46503,
   "blackbox-http-model-tiers.test.ts": 34162,
   "blackbox-http-card-outcomes-no-history.test.ts": 33702,
   "blackbox-http-core.test.ts": 28874,
@@ -38,6 +38,7 @@ export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
   "blackbox-http-selection-intent.test.ts": 23737,
   "blackbox-http-host-info.test.ts": 23694,
   "blackbox-http-lock-routes.test.ts": 21464,
+  "blackbox-http-vault-elsewhere.test.ts": 21000,
   "blackbox-http-projects-classification.test.ts": 20954,
   "blackbox-http-marks-drafts.test.ts": 20747,
   "blackbox-http-chat-create-opener.test.ts": 19308,
@@ -53,6 +54,7 @@ export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
   "blackbox-http-features.test.ts": 15731,
   "blackbox-http-accounts-routes.test.ts": 15398,
   "blackbox-http-vault-save.test.ts": 15017,
+  "blackbox-http-vault-elsewhere-back.test.ts": 15000,
   "blackbox-http-terminals.test.ts": 14878,
   "blackbox-http-machine-sessions.test.ts": 14413,
   "blackbox-http-memory-report-ws.test.ts": 14216,
@@ -87,6 +89,7 @@ export const BLACKBOX_HEAVY_WEIGHTS_MS = Object.freeze({
   "blackbox-http-resources-watch.test.ts": 9212,
   "blackbox-http-android-tv.test.ts": 9157,
   "blackbox-http-xshare.test.ts": 9077,
+  "blackbox-http-vault-elsewhere-isolation.test.ts": 9000,
   "blackbox-http-group-connect.test.ts": 8982,
   "blackbox-http-ways.test.ts": 8812,
   "blackbox-http-memory-lock.test.ts": 8578,

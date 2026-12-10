@@ -633,6 +633,13 @@ export class Cloud {
   reached = false;
   /// How many rosters the control plane said (presence.ts: one said since its socket ended keeps it current).
   rostersSaid = 0;
+  /// This station's membership token as its presence socket last gave it (cloud/src/grants.ts `membershipFrame`): which
+  /// workspaces the cloud lists it in, shown to an account pool of another workspace (share/index.ts `askHost`); kept
+  /// in memory alone, as each socket gives one as it opens. Null: none given.
+  membershipToken: { token: string; expiresAt: number } | null = null;
+  /// Told as each new membership token comes (share/index.ts: a consumer asks its account pools then, so they hear its
+  /// word before the one they hold ends).
+  onMembership: (() => void) | null = null;
   /// Runs a device tool request that came over the presence socket (mesh/tools.ts `presenceTools`), while the mesh
   /// is up; null before it.
   toolCalls: ((request: unknown) => Promise<unknown>) | null = null;

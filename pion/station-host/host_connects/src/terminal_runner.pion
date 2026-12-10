@@ -16,6 +16,8 @@ extern "C" fn hc_mkdir_p(path : Ptr) -> Int
 extern "C" fn hc_wall_ms() -> Int64
 
 let term_max_tx_q_items : Int = 64
+// How long a new terminal's runner has to say it is ready before its view is refused (503).
+pub let TERM_RUNNER_READY_MS : Int = 10000
 
 enum RunnerTx {
   Write(String)
@@ -381,7 +383,7 @@ fn spawn_term_runner(
   let mut socket_path = ""
   let mut runner_pid = 0
   let mut pty_pgid = 0
-  let deadline = clock_monotonic_us() + 10000000L
+  let deadline = clock_monotonic_us() + TERM_RUNNER_READY_MS.to_int64() * 1000L
   while clock_monotonic_us() < deadline && socket_path == "" {
     match proc::child_read_stdout_timeout(w, child, 8192, 100) {
       Ok(Data(bytes)) => {

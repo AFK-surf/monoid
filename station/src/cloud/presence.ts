@@ -733,6 +733,12 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown,
   } else if (body?.type === "relay_token") {
     // The station's relay token (mesh/relay-token.ts): kept, and given to every relay its endpoint is on (relays.ts).
     relayTokensOf(s).take(body);
+  } else if (body?.type === "membership" && typeof body.token === "string" && Number.isSafeInteger(body.expires_at) && s.provider() === "stillfail") {
+    // Which workspaces the cloud lists this station in, for an account pool of another workspace (share/pool.ts).
+    const had = s.membershipToken;
+    s.membershipToken = { token: body.token, expiresAt: body.expires_at };
+    // (told as each new one comes: its pools hear it before the one they hold ends, share/pool.ts `heard`)
+    if (had?.token !== body.token) s.onMembership?.();
   }
 }
 

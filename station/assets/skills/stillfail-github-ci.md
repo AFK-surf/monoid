@@ -12,9 +12,11 @@ signed in (else use the login tool) and `jq`.
 - A PR: `bash <this skill>/ci-wait.sh <PR> [owner/name]`. Give the repository when not running inside its clone.
   Exits 1 at the first failed or cancelled check, printing it, its link and what its failure annotations say; 0 once this commit's runs all completed
   with nothing pending, listing them; 3 when the PR got a new commit (run it again); 4 when a PR from a fork has no
-  run until it is approved.
+  run until it is approved; 2 when GitHub cannot be read at the first look or for about 10 minutes in a row
+  (`CI_WAIT_UNREAD` looks; it says so: see `gh auth status`).
 - Known runs (a release, a deploy after merging): `bash <this skill>/run-wait.sh <owner/name> <run id> ...`, exits 1
-  as soon as a job fails, 0 when every run succeeded.
+  as soon as a job fails, 0 when every run succeeded, 2 when a run cannot be read at the first look or for about 10
+  minutes in a row (`RUN_WAIT_UNREAD` looks).
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's
   sessions share is what the other `gh` commands need. Do not poll with `gh pr checks` or `gh run view` yourself.
 - Do not wait for workflows by name: the runs of one push are created together, and one that has not appeared was
