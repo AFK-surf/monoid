@@ -144,3 +144,37 @@ test "comma look: bar_pill_group buttons match Comma corners on hover instead of
   check_hover_r(true, comma_control_corner, comma_control_corner, 6.0)
   check_hover_r(false, dialog_corner_key_side / 2.0, pg_back_pill_h / 2.0, 17.0)
 }
+
+test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular, pill morph is symmetric and fast" {
+  set_comma_look(true)
+  comma_look_must(menu_item_corner() == 6.0, "menu_item_corner is 6pt in Comma look")
+  comma_look_must(menu_row_reach(theme().rows.pick) == 0.0, "menu_row_reach is 0 in Comma look")
+  comma_look_must(look_corner(r_menu) == comma_float_corner, "menu container is 12pt")
+  comma_look_must(comma_morph_open_ms == 160.0 && comma_morph_close_ms == 130.0, "Comma pill morph open/close durations")
+  comma_look_must(comma_morph_ease(0.0) == 0.0 && comma_morph_ease(1.0) == 1.0, "comma_morph_ease endpoints")
+  comma_look_must(comma_morph_ease(0.5) > 0.8, "comma_morph_ease is fast at midpoint")
+  // Verify send_button_node stays circular (side / 2) in Comma look
+  ui::set_glass_solid(Some(true))
+  let t = ui::Tester::new(fn(_c) { }, w=200.0, h=120.0, dark=false, platform=0, tree=fn(root) {
+    set_comma_look(true)
+    root.padding(.Is((16.0, 16.0, 16.0, 16.0)), loc="src/comma_look_test.pion@ui") |> ignore
+    send_button_node(root, fn() { "发送" }, fn() { true }, fn() { false }, fn() { }, loc="src/comma_look_test.pion@ui") |> ignore
+  }, loc="src/comma_look_test.pion@ui")
+  t.draw()
+  let want_r = theme().round.side / 2.0
+  let send_ink = theme().p.primary
+  let mut got_r : Option[Double] = Option::None
+  for rc in t.drawn_rect_corners() {
+    if rc.4 == send_ink {
+      let cs = rc.5
+      got_r = Some(cs.0)
+    }
+  }
+  match got_r {
+    Some(r) => comma_look_must((r - want_r).abs() < 0.01, "send_button_node circular in Comma look: expected \{want_r}, got \{r}")
+    Option::None => panic("comma look: send_button_node rect not found")
+  }
+  set_comma_look(false)
+  ui::set_glass_solid(Option::None)
+  comma_look_must(menu_item_corner() == small_panel_inner(r_menu), "menu_item_corner restored when off")
+}
