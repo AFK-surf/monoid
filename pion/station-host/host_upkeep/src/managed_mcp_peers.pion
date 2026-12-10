@@ -648,28 +648,6 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_
   }
 }
 
-fn ManagedMcp::spawn_sync_unsynced_ws(self : ManagedMcp, w : World, workers : Scope, ws : String) -> Unit {
-  if self.plane is None || self.running.load() == 0 || ws == "" { return }
-  let peers = match workspace_peers_opt(w, self.data, ws) { Some(ps) => ps; None => return }
-  let now = clock_now_ms(w)
-  for p in peers {
-    let (pid, pname) = p
-    let k = peer_sync_key(ws, pid)
-    let ps = self.peer_synced.lock()
-    let synced = ps.contains(k)
-    self.peer_synced.unlock()
-    if synced { continue }
-    let pa = self.peer_last_attempt.lock()
-    let recent = match pa.get(k) { Some(ts) => now - ts < RESYNC_COOLDOWN_MS; None => false }
-    if !recent { pa.set(k, now) }
-    self.peer_last_attempt.unlock()
-    if recent { continue }
-    let m = self
-    let w_id = ws
-    spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname) })
-  }
-}
-
 fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> Unit {
   if self.plane is None || self.running.load() == 0 { return }
   let workspaces = full_workspaces(w, self.data)
@@ -740,38 +718,38 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
     let digest_obj = match base_codec::json_get(self.shared_digest(ws=Some(ws), now_ms=now), "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
     let key = station_tools::canonical_json(digest_obj)
     let is_empty = key == "{}"
-    let lb = self.last_broadcast.lock()
-    let prev = lb.get(ws)
-    let skip = match prev {
-      None => is_empty
-      Some(p) => p == key
-    }
-    if skip {
-      if prev is None { lb.set(ws, key) }
-      self.last_broadcast.unlock()
-      continue
-    }
     let peers = workspace_peers(w, self.data, ws)
-    if peers.length() == 0 {
-      self.last_broadcast.unlock()
-      continue
-    }
-    lb.set(ws, key)
-    self.last_broadcast.unlock()
-    let msg_raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
+    if peers.length() == 0 { continue }
+    let targets : Array[String] = []
+    let lb = self.last_broadcast.lock()
     for p in peers {
+      let pk = peer_sync_key(ws, p.0)
+      let prev = lb.get(pk)
+      match prev {
+        None if is_empty => lb.set(pk, key)
+        Some(pv) if pv == key => ()
+        _ => {
+          lb.set(pk, key)
+          targets.push(p.0)
+        }
+      }
+    }
+    self.last_broadcast.unlock()
+    if targets.length() == 0 { continue }
+    let msg_raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
+    for pid in targets {
       let pl = plane
-      let pid = p.0
       let w_id = ws
       let raw = msg_raw
       let sent_key = key
+      let pk = peer_sync_key(ws, pid)
       let m = self
       spawn(workers, fn() -> Unit {
         match base_codec::json_parse(raw) {
           Ok(req) => {
             if ask_peer_bounded(pl, w_id, pid, req) is Err(_) {
               let lb2 = m.last_broadcast.lock()
-              if lb2.get(w_id) == Some(sent_key) { let _ = lb2.remove(w_id) }
+              if lb2.get(pk) == Some(sent_key) { lb2.set(pk, "__retry__") }
               m.last_broadcast.unlock()
             }
           }
@@ -783,11 +761,11 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
 }
 
 // `exposedFor`: reads purely from local slots + persisted/cached `peer_catalog` for `ws` (zero RPCs, zero waits),
-// and triggers a non-blocking background refresh for any peers in `ws` not yet synced (stale-while-revalidate).
+// and triggers a non-blocking background refresh for any peers in `ws` due for sync/revalidation (stale-while-revalidate).
 pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Array[station_tools::ToolDecl] {
   let mut has_roster = false
   let current_peers : Map[String, String] = Map::new()
-  let mut needs_resync = false
+  let due : Array[(String, String)] = []
   if self.data != "" && self.plane.is_some() && ws != "" {
     match workspace_peers_opt(w, self.data, ws) {
       Some(ps) => {
@@ -798,9 +776,12 @@ pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Arr
         for p in ps {
           current_peers.set(p.0, p.1)
           let k = peer_sync_key(ws, p.0)
-          if !synced_map.contains(k) {
-            let recent = match attempt_map.get(k) { Some(ts) => now - ts < RESYNC_COOLDOWN_MS; None => false }
-            if !recent { needs_resync = true }
+          let cooldown = if synced_map.contains(k) { SYNCED_REVALIDATE_MS } else { RESYNC_COOLDOWN_MS }
+          let recent = match attempt_map.get(k) { Some(ts) => now - ts < cooldown; None => false }
+          if !recent {
+            // Stamp attempt timestamp here on the sender side so bursts within the cooldown never re-enqueue.
+            attempt_map.set(k, now)
+            due.push(p)
           }
         }
         self.peer_last_attempt.unlock()
@@ -809,8 +790,10 @@ pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Arr
       None => ()
     }
   }
-  if needs_resync && self.running.load() != 0 {
-    let _ = self.input.send(McpTold::PeersSyncWs(ws))
+  if self.running.load() != 0 {
+    for p in due {
+      let _ = self.input.send(McpTold::PeersSyncPeer(ws, p.0, p.1))
+    }
   }
   self.exposed_for_with_peers(ws, has_roster, current_peers)
 }

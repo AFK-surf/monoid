@@ -19,6 +19,7 @@ let SHORT_CRASH_MS : Int64 = 10000L
 let PEER_LIST_MS : Int64 = 2000L
 let DYNAMIC_WARMUP_MS : Int64 = 15000L
 let RESYNC_COOLDOWN_MS : Int64 = 10000L
+let SYNCED_REVALIDATE_MS : Int64 = 60000L
 let MAX_CATALOG_TOOLS_PER_SERVER : Int = 256
 let MAX_CATALOG_BYTES : Int = 12582912
 let PEER_CALLS_MOST : Int = 16
@@ -115,7 +116,8 @@ fn sorted_names(m : Map[String, Slot]) -> Array[String] {
 // Its threads started; cached local and peer catalogs are loaded from `<data>/mcp-catalog.json` before serving.
 pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[host_mesh::PlaneInbox]) -> ManagedMcp {
   let m = ManagedMcp::{
-    data: data, input: Channel::new(64), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
+    // `Channel::new(0)` is unbounded/non-blocking in Pion so `exposed_for` / `Ready` / `Halt` sends never block.
+    data: data, input: Channel::new(0), slots: Mutex::new(Map::new()), dynamic: Mutex::new(Map::new()), running: AtomicInt::new(1), stop: host_runtime::CancelToken::new(),
     plane: plane, peers: host_mesh::PeerQueue::new(), roster_latch: host_mesh::RosterLatch::new(),
     started_at: clock_now_ms(w),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
@@ -211,8 +213,9 @@ fn ManagedMcp::run(self : ManagedMcp, w : World, workers : Scope) -> Unit {
         self.spawn_sync_all(w, workers)
         self.broadcast_changed(w, workers)
       }
-      Ok(Some(PeersSyncWs(ws))) => {
-        self.spawn_sync_unsynced_ws(w, workers, ws)
+      Ok(Some(PeersSyncPeer(ws, pid, pname))) => {
+        let m = self
+        spawn(workers, fn() -> Unit { m.sync_peer(ws, pid, pname) })
       }
       Ok(Some(Reload(name))) => {
         self.reconnect(w, workers, name)

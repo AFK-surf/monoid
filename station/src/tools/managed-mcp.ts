@@ -30,6 +30,7 @@ const SHORT_CRASH_MS = 10_000;
 const PEER_LIST_TIMEOUT_MS = 2_000;
 const DYNAMIC_WARMUP_MS = 15_000;
 const RESYNC_COOLDOWN_MS = 10_000;
+const SYNCED_REVALIDATE_MS = 60_000;
 const MAX_CATALOG_TOOLS_PER_SERVER = 256;
 const MAX_CATALOG_BYTES = 12 * 1024 * 1024;
 
@@ -712,10 +713,10 @@ export class ManagedMcp {
     const now = this.fibers.now();
     for (const peer of peers) {
       const k = `${ws}\0${peer.id}`;
-      if (this.peerSynced.has(k)) continue;
       if (this.peerSyncInFlight.has(`${ws}:${peer.id}`)) continue;
+      const cooldown = this.peerSynced.has(k) ? SYNCED_REVALIDATE_MS : RESYNC_COOLDOWN_MS;
       const last = this.peerLastAttemptAt.get(k);
-      if (last !== undefined && now - last < RESYNC_COOLDOWN_MS) continue;
+      if (last !== undefined && now - last < cooldown) continue;
       this.peerLastAttemptAt.set(k, now);
       this.fibers.spawn(async () => {
         await this.syncPeer(ws, peer);
@@ -785,20 +786,26 @@ export class ManagedMcp {
     for (const ws of this.deps.workspaces()) {
       const digest = this.sharedDigestFor(ws);
       const key = canonicalJson(digest);
-      const prev = this.lastBroadcastDigest.get(ws);
       const isEmpty = Object.keys(digest).length === 0;
-      if (prev === undefined && isEmpty) {
-        this.lastBroadcastDigest.set(ws, key);
-        continue;
-      }
-      if (prev === key) continue;
       const peers = this.deps.peers(ws);
       if (!peers || peers.length === 0) continue;
-      this.lastBroadcastDigest.set(ws, key);
+      const targets: ManagedMcpPeer[] = [];
+      for (const peer of peers) {
+        const pk = `${ws}\0${peer.id}`;
+        const prev = this.lastBroadcastDigest.get(pk);
+        if (prev === undefined && isEmpty) {
+          this.lastBroadcastDigest.set(pk, key);
+          continue;
+        }
+        if (prev === key) continue;
+        this.lastBroadcastDigest.set(pk, key);
+        targets.push(peer);
+      }
+      if (targets.length === 0) continue;
       this.fibers.spawn(async () => {
-        let anyFailed = false;
         await Promise.all(
-          peers.map(async (peer) => {
+          targets.map(async (peer) => {
+            const pk = `${ws}\0${peer.id}`;
             try {
               await wall.within(
                 PEER_LIST_TIMEOUT_MS,
@@ -806,14 +813,14 @@ export class ManagedMcp {
                 `mcp.changed timed out for ${peer.name}`,
               );
             } catch {
-              anyFailed = true;
+              // Mark with a non-empty retry sentinel so even an empty-digest removal retries on next trigger,
+              // isolated per peer so one offline station never forces re-broadcasts to healthy peers.
+              if (this.lastBroadcastDigest.get(pk) === key) {
+                this.lastBroadcastDigest.set(pk, "__retry__");
+              }
             }
           }),
         );
-        // Clear cached digest key on partial/full delivery failure so a subsequent trigger retries.
-        if (anyFailed && this.lastBroadcastDigest.get(ws) === key) {
-          this.lastBroadcastDigest.delete(ws);
-        }
       });
     }
   }
@@ -1109,13 +1116,13 @@ export class ManagedMcp {
 
   private async restartEntry(entry: ServerEntry): Promise<void> {
     await this.teardownEntry(entry, false);
-    if (this.running && !this.closed && entry.cfg.enabled !== false) {
+    if (this.running && !this.closed && entry.cfg.enabled !== false && this.servers.get(entry.name) === entry) {
       await this.connectEntry(entry);
     }
   }
 
   private async connectEntry(entry: ServerEntry): Promise<void> {
-    if (!this.running || this.closed || entry.cfg.enabled === false) return;
+    if (!this.running || this.closed || entry.cfg.enabled === false || this.servers.get(entry.name) !== entry) return;
     const gen = ++entry.generation;
     entry.cancelRetry?.();
     entry.cancelRetry = null;
