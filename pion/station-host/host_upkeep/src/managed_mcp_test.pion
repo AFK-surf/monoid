@@ -118,6 +118,7 @@ fn snap_manager(data : String) -> ManagedMcp {
     dynamic_snapshots: Mutex::new(Map::new()),
     peer_catalog: Mutex::new(Map::new()),
     peer_synced: Mutex::new(Map::new()),
+    peer_inflight: Mutex::new(Map::new()),
     peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
     persist_lock: Mutex::new(0),
