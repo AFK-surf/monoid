@@ -136,7 +136,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     Err(e) => return client_params_err(id, e)
   }
   let kind = param_str(p, "kind")
-  if kind != "bar_switch" && kind != "ui_hang_summary" && kind != "first_page" && kind != "first_page_ready" && kind != "chat_open" {
+  if kind != "bar_switch" && kind != "ui_hang_summary" && kind != "first_page" && kind != "first_page_ready" && kind != "first_page_fresh" && kind != "chat_open" {
     return client_params_err(id, invalid_params(i18n_params_invalid(self.lang, "invalid metric kind: " + kind)))
   }
   let ms = match p.get("duration_ms") {
@@ -178,7 +178,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     if flag("cut") || flag("failed") || ms >= 250.0 || n % 5 == 0 {
       self.client_span("bar.switch", with_attrs([("stillfail.duration_ms", rounded)]))
     }
-  } else if kind == "first_page" || kind == "first_page_ready" || kind == "chat_open" {
+  } else if kind == "first_page" || kind == "first_page_ready" || kind == "first_page_fresh" || kind == "chat_open" {
     // (from the core's own first step to now, `stillfail.since_core_ms`, after the page's own attributes; the first
     // page's, what it shows come after it was let in, a chat opened: `execute.ts` `clientMetric`)
     let attrs_now = with_attrs([("stillfail.duration_ms", rounded)])
@@ -186,7 +186,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       attrs_now.push(("stillfail.fresh_at_open", base_codec::json_bool(self.client_reports.fresh.are_active_stations_fresh())))
     }
     attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
-    let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else { "ui.chat_open" }
+    let name = if kind == "first_page" { "app.first_page" } else if kind == "first_page_ready" { "app.first_page_ready" } else if kind == "first_page_fresh" { "app.first_page_fresh" } else { "ui.chat_open" }
     self.client_span(name, attrs_now)
   } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
   count("present_jank") >= 3.0 || count("true_gpu_over_8") >= 5.0 || count("late_vsync") >= 3.0 ||

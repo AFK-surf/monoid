@@ -24,7 +24,7 @@ for (const [name, ps] of byParam) for (const p of ps) cases.push([name, p]);
 const globals = new Set(DEVICE_GLOBAL_TOPICS);
 const out = cases.map(([name, params]) => {
   const e = evaluateTopicPolicy(name, { topic: name, ...params });
-  return [{ name, params }, { known: isKnownTopic(name), dg: globals.has(name), s: e.sensitive, l: e.lasting, k: e.keep, kb: e.keepBeforeViews, sk: e.showKept }];
+  return [{ name, params }, { known: isKnownTopic(name), dg: globals.has(name), s: e.sensitive, l: e.lasting, k: e.keep, kb: e.keepBeforeViews, sk: e.showKept, b: e.boot }];
 });
 const lit = (s) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
 const pion = `// The TypeScript core's answers to the same topics (\`client/core-ts/src/topic-policy.ts\` \`evaluateTopicPolicy\`,
@@ -93,6 +93,7 @@ test "the app's topic policy says what topic-policy.ts says, on every topic" {
     tpp_must(topic_policy_keep(name, params, true) == tpp_int(want, "k"), v.0 + ": keep, where topic-policy.ts says " + v.1)
     tpp_must(topic_policy_keep(name, params, false) == tpp_int(want, "kb"), v.0 + ": keep before views, where topic-policy.ts says " + v.1)
     tpp_must(topic_policy_show_kept(name, params, true) == tpp_bool(want, "sk"), v.0 + ": show kept, where topic-policy.ts says " + v.1)
+    tpp_must(topic_policy_boot(name, params) == tpp_bool(want, "b"), v.0 + ": boot, where topic-policy.ts says " + v.1)
   }
 }
 `;

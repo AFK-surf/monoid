@@ -397,8 +397,9 @@ export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss
 export const LOCK_PROMPT_CALLS = ["deny", "hide", "state"];
 
 /// What `client.metric` reports: a switch of the bar's place, the UI's hangs, the app's first page shown (and, where it
-/// was shown before what it shows was there, when that came: `first_page_ready`), a chat opened till its words show.
-const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "chat_open"] as const;
+/// was shown before what it shows was there, when that came: `first_page_ready`; where it was shown as the core said it
+/// as it started, when the core answered all of that: `first_page_fresh`), a chat opened till its words show.
+const METRIC_KINDS = ["bar_switch", "ui_hang_summary", "first_page", "first_page_ready", "first_page_fresh", "chat_open"] as const;
 export type MetricKind = (typeof METRIC_KINDS)[number];
 
 /// Strict allowlist of flat attributes accepted by `client.metric` (never user text, paths, or session IDs).
@@ -467,6 +468,9 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "moved_core_bytes",
   "stations_bucket",
   "chats_bucket",
+  "boot",
+  "boot_entries",
+  "boot_changed",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {

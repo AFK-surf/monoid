@@ -24,6 +24,10 @@ export type TopicPolicyBase = {
   readonly lasting?: true;
   /// Subset of `lasting` that are Home's own lists (`MBUI_HOME_SAME` replay switch).
   readonly homeLasting?: true;
+  /// What the app's first page opens on, said to it as the core starts before the device's databases are read (the
+  /// core's boot pack, `{id: 0, boot}`): `workspaces`, `prefs` and the `lasting` lists, but those no first page shows.
+  /// Unset: as `lasting`. Never a `sensitive` topic, nor one typed for (`q` / `query`).
+  readonly boot?: boolean;
   /// Client keep capacity when `MBUI_SWR_VIEWS` is enabled (for `delta` or `showKept` topics).
   readonly keep?: number;
   /// Client keep capacity before `MBUI_SWR_VIEWS` (only differs for `chat`: 4 vs 8).
@@ -54,6 +58,7 @@ export type EvaluatedTopicPolicy = {
   readonly sensitive: boolean;
   readonly lasting: boolean;
   readonly homeLasting: boolean;
+  readonly boot: boolean;
   readonly keep: number;
   readonly keepBeforeViews: number;
   readonly showKept: boolean;
@@ -77,6 +82,8 @@ const LIVE: TopicPolicy = { retention: "live" };
 /// only: nothing typed for (`q`), nothing written in (forms/drafts), no chat. `station_marks`
 /// never takes a kept value (`core_signal_wbtest.mbt`).
 const LASTING: TopicPolicy = { retention: "swr", lasting: true };
+/// A `lasting` list no first page shows: not in the boot pack.
+const LASTING_LATER: TopicPolicy = { retention: "swr", lasting: true, boot: false };
 /// Home's own `lasting` lists (`chats`, `longJobs`, `changelog`, gated by `MBUI_HOME_SAME` in
 /// replays): on small screens Home rests on the stack shelf and drops its reads; when taken back
 /// without `last_said`, long jobs and chat rows vanished and rebuilt as slivers for 50–68 ms
@@ -96,7 +103,7 @@ const CHAT_DELTA: TopicPolicy = { retention: "delta", keep: 8, keepBeforeViews: 
 
 export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   accounts: SENSITIVE,
-  workspaces: LIVE,
+  workspaces: { retention: "live", boot: true },
   workspace: LASTING,
   link: LIVE,
   overview: LIVE,
@@ -183,7 +190,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   notify: { retention: "live", unseen: true },
   chatSearch: { retention: "live", askedByWords: true },
   archivedRows: LIVE,
-  archive: { ...LASTING, lazyWhenIdle: true },
+  archive: { ...LASTING_LATER, lazyWhenIdle: true },
   search: { retention: "live", askedByWords: true },
   stationSearch: { retention: "live", askedByWords: true },
   linkPreview: LIVE,
@@ -207,7 +214,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   stationUsage: LIVE,
   stationWorkload: LIVE,
   stationRates: LIVE,
-  usage: { ...LASTING, lazyWhenIdle: true },
+  usage: { ...LASTING_LATER, lazyWhenIdle: true },
   usageWorkload: { ...viewKeptPolicy(8), lazyWhenIdle: true },
   agentRates: { ...viewKept(4), lazyWhenIdle: true },
   fleet: { ...LIVE, lazyWhenIdle: true },
@@ -218,7 +225,7 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   job: LIVE,
   drive: LIVE,
   drivePlace: viewKept(24),
-  prefs: LIVE,
+  prefs: { retention: "live", boot: true },
   doing: LIVE,
   adbShare: LIVE,
   adbCard: LIVE,
@@ -239,8 +246,8 @@ export const TOPIC_POLICY: Record<TopicName, TopicPolicy> = {
   lock: SENSITIVE,
   joinable: SENSITIVE,
   memberships: SENSITIVE,
-  screens: LASTING,
-  terminals: LASTING,
+  screens: LASTING_LATER,
+  terminals: LASTING_LATER,
   screenCard: LIVE,
   terminalCard: LIVE,
   lockDraft: SENSITIVE,
@@ -303,6 +310,7 @@ const LIVE_EVALUATED: EvaluatedTopicPolicy = {
   sensitive: false,
   lasting: false,
   homeLasting: false,
+  boot: false,
   keep: 0,
   keepBeforeViews: 0,
   showKept: false,
@@ -341,6 +349,7 @@ export function evaluateTopicPolicy(
       sensitive: true,
       lasting: false,
       homeLasting: false,
+      boot: false,
       keep: 0,
       keepBeforeViews: 0,
       showKept: false,
@@ -355,6 +364,7 @@ export function evaluateTopicPolicy(
       sensitive: false,
       lasting: false,
       homeLasting: false,
+      boot: false,
       keep: 0,
       keepBeforeViews: 0,
       showKept: false,
@@ -366,6 +376,7 @@ export function evaluateTopicPolicy(
   const typed = hasSearchParam(params);
   const lasting = Boolean(effective.lasting) && !typed;
   const homeLasting = Boolean(effective.homeLasting);
+  const boot = !typed && (effective.boot ?? Boolean(effective.lasting));
   const showKept = Boolean(effective.showKept) && !typed;
   let keep = 0;
   let keepBeforeViews = 0;
@@ -385,6 +396,7 @@ export function evaluateTopicPolicy(
     sensitive: false,
     lasting,
     homeLasting,
+    boot,
     keep,
     keepBeforeViews,
     showKept,

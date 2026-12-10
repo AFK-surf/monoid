@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core"
 import "dmath"
 import "hostapi"
 import "motion"
@@ -643,6 +644,9 @@ fn app_is(src : sfbase::Source) -> AppIs {
   match (src.topic("accounts", collections::ordered_map_new()).get().value, (src.fatal)()) {
     (_, Some(_)) => AppIs::Failed
     (Some(Array(list)), _) if list.length() == 0 => (.SignedOut)
+    // (no accounts yet, the core starting: signed in where it said so, its first page shown as it said it, core's
+    // boot.pion; the accounts as they come decide)
+    (None, _) if core::client.boot_signed_in() => AppIs::SignedIn
     (Some(Array(_)), _) => .SignedIn
     _ => AppIs::Starting
   }

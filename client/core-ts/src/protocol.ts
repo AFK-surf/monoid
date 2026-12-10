@@ -65,6 +65,12 @@ export type ClientMessage =
 /// core → UI, as it goes on the wire. An answer's `bytes` go as a value's do (a file read: its JSON says what it is).
 export type CoreMessage =
   | { id: 0; auth: AuthBoundary }
+  /// What the core says of the first page as it starts, before it has read the device's databases: once a connection,
+  /// before its `auth`, the values of the topics (`topic-policy.ts` `boot`) as last sent, each with its topic as the
+  /// client asked it. The app shows them as kept until the core's first answer of each, which counts from them (a
+  /// subscription's `same`, or `delta` with `kept`); `drop` takes back those it said it should not have
+  /// (pion/app/packages/core/src/boot.pion).
+  | { id: 0; boot: { signedIn: true; entries: { topic: Topic; value: unknown }[] } | { drop: Topic[] } }
   | ({ id: RequestId; ok: unknown; bytes?: Uint8Array } & WireGen)
   | ({ id: RequestId; error: CoreError } & WireGen)
   /// `bytes`: a call's value may carry bytes beside its JSON (a screen view's frames): the web transfers them, the

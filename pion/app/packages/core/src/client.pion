@@ -408,6 +408,17 @@ pub struct Client {
   priv call_auth_ctx : collections::OrderedMap[Int, (Int64, String, String, String, Int, Int, Bool)]
   priv auth_listeners : Array[(Int, (AuthScope) -> Unit)]
   priv mut next_auth_listener : Int
+  // (what the core said as it started of the first page's topics, before it read the device's databases (`{id: 0,
+  // boot}`, Client::take_boot), by each topic's look: its topic as asked and its value, shown at once as kept until the
+  // core's first answer of that topic, used once)
+  priv booted : collections::OrderedMap[String, (codec::Json, codec::Json)]
+  // (the looks shown of what the core said as it started, not answered by it yet; how many of those answered were not
+  // the value shown (`same`): Client::boot_fresh)
+  priv boot_open : collections::OrderedMap[String, Bool]
+  priv mut boot_changed : Int
+  priv mut boot_entries : Int
+  priv boot_signed : signals::Signal[Bool]
+  priv mut boot_fresh_told : (Int, Int) -> Unit
 }
 
 ///|
@@ -478,6 +489,12 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     call_auth_ctx: collections::ordered_map_new(),
     auth_listeners: [],
     next_auth_listener: 1,
+    booted: collections::ordered_map_new(),
+    boot_open: collections::ordered_map_new(),
+    boot_changed: 0,
+    boot_entries: 0,
+    boot_signed: signals::signal(false),
+    boot_fresh_told: fn(_, _) { },
   }
 }
 
@@ -904,6 +921,7 @@ fn call_matches_scope(name : String, ws : String, vault : String, scope_ : AuthS
 
 ///|
 fn Client::invalidate_scope_inner(self : Client, scope_ : AuthScope, mask : Bool) -> Unit {
+  self.boot_forget(fn(t) { topic_matches_scope_with(t, scope_, self.device_global_policy) })
   let kept_drop : Array[String] = []
   { let it = collections::ordered_map_iter_lazy(self.kept); while true { match (it.next)() { Some((k, entry)) => {
     if topic_matches_scope_with(entry.3, scope_, self.device_global_policy) {
@@ -1179,6 +1197,9 @@ fn Client::subscribe_as(self : Client, topic : String, params : collections::Ord
 /// A subscription just made shown at once as what is kept of it (Client::show_kept): the value kept, else one of its
 /// let go of whose version the core has not said yet; nothing where neither is, or its topic is not shown so.
 fn Client::show_kept_of(self : Client, s : Sub) -> Unit {
+  if self.show_booted(s) {
+    return
+  }
   let name = topic_name(s.topic)
   guard s.from is Option::None && !(self.sensitive_policy)(name, s.topic) && (self.shows_kept_params)(name, s.topic) else { return }
   let cur_auth = self.current_auth_gen(s.topic)
@@ -2617,7 +2638,9 @@ fn Client::finish_first_handshake(self : Client) -> Unit {
       s.sub_auth_gen = self.current_auth_gen(s.topic)
       s.sub_vault_gen = self.current_vault_gen(s.topic)
       let name = topic_name(s.topic)
-      if !(self.device_global_policy)(name) && s.value is Some(_) && !(name == "draft" && s.version == -2) {
+      // (what the core said as it started is this core's, not the app's from before: kept, its answer to come)
+      let booted = s.version == -2 && collections::ordered_map_contains_mapkey(self.boot_open, s.look)
+      if !(self.device_global_policy)(name) && s.value is Some(_) && !(name == "draft" && s.version == -2) && !booted {
         s.value = Option::None
         s.held = Option::None
         s.told = Option::None
@@ -2755,8 +2778,18 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
     }
     _ => ()
   }
+  match collections::ordered_map_get_mapkey(m, "boot") {
+    Some(codec::Json::Object(boot)) => {
+      self.take_boot(boot)
+      return
+    }
+    _ => ()
+  }
   match collections::ordered_map_get_mapkey(m, "fatal") {
     Some(reason) => {
+      // (what the core said as it started is of that core: the next one says its own)
+      self.boot_forget(fn(_) { true })
+      self.boot_signed.set(false)
       self.fatal = Some(match reason {
         codec::Json::String(s) => s
         r => r.stringify()
@@ -2951,6 +2984,9 @@ fn Client::take(self : Client, msg : codec::Json) -> Unit {
       }
       // (shown as kept till now, version -2: its first answer is the core's first)
       let first = s.version <= 0
+      if first {
+        self.boot_answered(s.look, collections::ordered_map_get_mapkey(m, "same") is Some(codec::Json::True))
+      }
       s.version = if first { 1 } else { s.version + 1 }
       self.version += 1
       // (its first value an answer: @signals.first_told)

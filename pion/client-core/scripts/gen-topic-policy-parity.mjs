@@ -29,7 +29,7 @@ const out = cases.map(([name, params]) => {
   const e = evaluateTopicPolicy(name, topic);
   return [
     { name, params },
-    { known: isKnownTopic(name), r: e.retention, s: e.sensitive, l: e.lasting, k: e.keep, kb: e.keepBeforeViews, sk: e.showKept, scope: scopeWords(topicScopeOf(topic)) },
+    { known: isKnownTopic(name), r: e.retention, s: e.sensitive, l: e.lasting, k: e.keep, kb: e.keepBeforeViews, sk: e.showKept, b: e.boot, scope: scopeWords(topicScopeOf(topic)) },
   ];
 });
 const item = (id, extra = {}) => ({ id, name: `n${id}`, ...extra });
@@ -114,6 +114,7 @@ test "evaluate_topic_policy and topic_scope_of say what topic-policy.ts and auth
       ("k", base_codec::json_int(p.keep)),
       ("kb", base_codec::json_int(p.keep_before_views)),
       ("sk", base_codec::json_bool(p.show_kept)),
+      ("b", base_codec::json_bool(p.boot)),
       ("scope", base_codec::json_str(tpp_scope_words(topic_scope_of(t)))),
     ])
     tpp_must(json_equal(got, want), v.0 + ": " + base_codec::json_stringify(got) + " where topic-policy.ts says " + v.1)

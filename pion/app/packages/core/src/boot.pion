@@ -1,0 +1,159 @@
+import "codec"
+import "collections"
+import "signals"
+
+// What the core says of the first page's topics as it starts, before it has read the device's databases:
+// `{id: 0, boot: {signedIn, entries: [{topic, value}]}}`, once, before its `{id: 0, auth}` (client/core-ts
+// protocol.ts `CoreMessage`), and `{id: 0, boot: {drop: [topic]}}` for one it finds it should not have said. Each
+// value is shown at once as kept (version -2, TopicState's `kept`) by the subscription of that topic as asked, made
+// before or after, till the core's first answer of it, which is `same`, what changed from it (`{delta, kept}`), or its
+// value whole: what it holds (`held`) is what the core counts from (store.ts `#first`). Used once a look; never a
+// topic the app's policy says is sensitive; forgotten as an authorization boundary covers it, or the core fails.
+
+///|
+/// Takes what the core said as it started (`{id: 0, boot}`): its values (`entries`), that someone is signed in
+/// (`signedIn`), or which of what it said it takes back (`drop`).
+fn Client::take_boot(self : Client, boot : collections::OrderedMap[String, codec::Json]) -> Unit {
+  match collections::ordered_map_get_mapkey(boot, "drop") {
+    Some(codec::Json::Array(topics)) => {
+      let looks : Array[String] = []
+      for t in topics {
+        match boot_look(t) {
+          Some(look) => looks.push(look)
+          Option::None => ()
+        }
+      }
+      self.boot_forget_looks(looks)
+      return
+    }
+    _ => ()
+  }
+  if collections::ordered_map_get_mapkey(boot, "signedIn") is Some(codec::Json::True) {
+    self.boot_signed.set(true)
+  }
+  guard collections::ordered_map_get_mapkey(boot, "entries") is Some(codec::Json::Array(entries)) else { return }
+  for e in entries {
+    guard e is codec::Json::Object(o) else { continue }
+    guard collections::ordered_map_get_mapkey(o, "topic") is Some(t) else { continue }
+    guard collections::ordered_map_get_mapkey(o, "value") is Some(value) else { continue }
+    guard boot_look(t) is Some(look) else { continue }
+    let name = topic_name(t)
+    // (never one the app keeps nothing of, whatever the core says)
+    if (self.sensitive_policy)(name, t) {
+      continue
+    }
+    self.booted.set(look, (t, (self.kept_sanitizer)(name, value)))
+    self.boot_entries += 1
+  }
+  // (those asked already, the app asking before the core said it: shown now)
+  let subs = collections::ordered_map_values_iter(self.subs).to_array()
+  signals::start_batch()
+  for s in subs {
+    if !s.ending && s.value is Option::None && s.error is Option::None && s.version <= 0 && self.show_booted(s) {
+      self.version += 1
+      s.changed()
+    }
+  }
+  signals::end_batch()
+}
+
+///|
+/// Shows subscription `s` (just made, or with nothing yet) as what the core said of its topic as it started, if it
+/// said it: whether it did.
+fn Client::show_booted(self : Client, s : Sub) -> Bool {
+  guard s.from is Option::None else { return false }
+  guard collections::ordered_map_get_mapkey(self.booted, s.look) is Some((_, value)) else { return false }
+  if (self.sensitive_policy)(topic_name(s.topic), s.topic) {
+    return false
+  }
+  s.value = Some(value)
+  s.held = Some(value)
+  s.version = -2
+  self.boot_open.set(s.look, true)
+  true
+}
+
+///|
+/// The core's first answer of the topic of look `look` came (`same`: what was shown is its value): what it said as it
+/// started of it is used, and once every one shown is answered, how many and how many changed are told
+/// (Client::boot_fresh).
+fn Client::boot_answered(self : Client, look : String, same : Bool) -> Unit {
+  self.booted.remove(look)
+  guard collections::ordered_map_contains_mapkey(self.boot_open, look) else { return }
+  self.boot_open.remove(look)
+  if !same {
+    self.boot_changed += 1
+  }
+  if self.boot_open.is_empty() {
+    (self.boot_fresh_told)(self.boot_entries, self.boot_changed)
+  }
+}
+
+///|
+/// Forgets what the core said as it started of the topics `f` says yes to: not shown again; those still showing it
+/// are made to wait for the core's answer.
+fn Client::boot_forget(self : Client, f : (codec::Json) -> Bool) -> Unit {
+  let looks : Array[String] = []
+  { let it = collections::ordered_map_iter_lazy(self.booted); while true { match (it.next)() { Some((look, (t, _))) => {
+    if f(t) {
+      looks.push(look)
+    }
+  }, None => break } } }
+  { let it = collections::ordered_map_iter_lazy(self.boot_open); while true { match (it.next)() { Some((look, _)) => {
+    if !looks.contains(look) {
+      match collections::ordered_map_get_mapkey(self.by_key, look) {
+        Some(s) if f(s.topic) => looks.push(look)
+        _ => ()
+      }
+    }
+  }, None => break } } }
+  self.boot_forget_looks(looks)
+}
+
+///|
+fn Client::boot_forget_looks(self : Client, looks : Array[String]) -> Unit {
+  for look in looks {
+    self.booted.remove(look)
+    guard collections::ordered_map_contains_mapkey(self.boot_open, look) else { continue }
+    self.boot_open.remove(look)
+    match collections::ordered_map_get_mapkey(self.by_key, look) {
+      Some(s) if s.version == -2 => {
+        s.value = Option::None
+        s.held = Option::None
+        s.version = 0
+        self.version += 1
+        s.changed()
+      }
+      _ => ()
+    }
+  }
+}
+
+///|
+/// The look of a topic as the core says it back (`{topic, …params}` as it was asked): what the subscription of it is
+/// found by.
+fn boot_look(t : codec::Json) -> Option[String] {
+  guard t is codec::Json::Object(params) else { return Option::None }
+  guard collections::ordered_map_get_mapkey(params, "topic") is Some(codec::Json::String(name)) else { return Option::None }
+  Some(subscribe_key(name, params))
+}
+
+///|
+/// Whether the core said, as it started, that someone is signed in (`{id: 0, boot: {signedIn}}`): the app shows what
+/// it said till the accounts come.
+pub fn Client::boot_signed_in(self : Client) -> Bool {
+  self.boot_signed.get()
+}
+
+///|
+/// How many topics the core said as it started (`{id: 0, boot}`), 0 where it said none.
+pub fn Client::boot_count(self : Client) -> Int {
+  self.boot_entries
+}
+
+///|
+/// `f(entries, changed)` once every topic shown as the core said it as it started has its first answer: how many it
+/// said, how many answers were not what was shown. Said once, as the app starts.
+pub fn Client::boot_fresh(self : Client, f : (Int, Int) -> Unit) -> Unit {
+  self.boot_fresh_told = f
+}

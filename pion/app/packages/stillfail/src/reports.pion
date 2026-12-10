@@ -580,7 +580,29 @@ fn reports_start() -> Unit {
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
       }
+      // (shown as the core said it as it started, before it read the device's databases: its time to the core's
+      // first answers is told apart, app.first_page_fresh; since_core_ms is then the core's start, not this page's)
+      let booted = core::client.boot_count()
+      attrs.set("boot", if booted > 0 { codec::Json::True } else { codec::Json::False })
+      if booted > 0 {
+        attrs.set("boot_entries", codec::Json::Number(booted.to_double(), Option::None))
+      }
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page")), ("duration_ms", codec::Json::Number(dmath::round_half_up(shown_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
+    }
+  })
+  // (what the core said as it started, shown till it answered all of it: how long from here, how much it changed)
+  let boot_from = core::monotonic_ms()
+  core::client.boot_fresh(fn(entries, changed) {
+    if reporting_allowed() {
+      let attrs = collections::ordered_map_from_array([
+        ("boot_entries", codec::Json::Number(entries.to_double(), Option::None)),
+        ("boot_changed", codec::Json::Number(changed.to_double(), Option::None)),
+      ])
+      let kind = active_core_kind()
+      if kind != "" {
+        attrs.set("core_kind", codec::Json::String(kind))
+      }
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("first_page_fresh")), ("duration_ms", codec::Json::Number(dmath::round_half_up(core::monotonic_ms() - boot_from), Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
   // (a first page let in by first_page_ms before what it shows was there: how long till it was, beside app.first_page)

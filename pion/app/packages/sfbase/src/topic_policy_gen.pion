@@ -232,6 +232,19 @@ pub fn topic_policy_lasting(name : String, params : codec::Json) -> Bool {
 }
 
 ///|
+/// Whether `(name, params)` is what the core says of the first page as it starts (`boot`: `workspaces`, `prefs`, the
+/// `lasting` lists but those no first page shows), never a sensitive topic nor one typed for.
+pub fn topic_policy_boot(name : String, params : codec::Json) -> Bool {
+  if topic_policy_sensitive(name, params) || topic_policy_typed(params) {
+    return false
+  }
+  match name {
+    "workspaces" | "prefs" | "workspace" | "chats" | "stations" | "profiles" | "connects" | "stationNet" | "hub" | "longJobs" | "stationUpdates" | "changelog" => true
+    _ => false
+  }
+}
+
+///|
 /// Whether `(name, params)` is one of Home's own `lasting` lists (`MBUI_HOME_SAME`).
 pub fn topic_policy_home_lasting(name : String, params : codec::Json) -> Bool {
   if topic_policy_sensitive(name, params) {

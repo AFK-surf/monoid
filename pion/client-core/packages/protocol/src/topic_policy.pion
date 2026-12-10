@@ -19,6 +19,8 @@ pub struct TopicPolicy {
   pub retention : String
   pub sensitive : Bool
   pub lasting : Bool
+  /// Said to the app as the core starts, before the device's databases are read (`topic-policy.ts` `boot`).
+  pub boot : Bool
   pub keep : Int
   pub keep_before_views : Int
   pub show_kept : Bool
@@ -149,15 +151,16 @@ pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPoli
     _ => false
   }
   if !is_known_topic(t.name) || (!topic_policy && gated) {
-    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "live", sensitive: false, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
+    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "live", sensitive: false, lasting: false, boot: false, keep: 0, keep_before_views: 0, show_kept: false }
   }
   let eff = policy_by_param(t, policy_base_of(t.name))
   if eff.retention == "sensitive" {
-    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "sensitive", sensitive: true, lasting: false, keep: 0, keep_before_views: 0, show_kept: false }
+    return TopicPolicy::{ lazy_when_idle: lazy_when_idle, retention: "sensitive", sensitive: true, lasting: false, boot: false, keep: 0, keep_before_views: 0, show_kept: false }
   }
   let typed = has_search_param(t)
   let lasting = eff.lasting && !typed
   let show_kept = eff.show_kept && !typed
+  let boot = !typed && boot_of(t.name, eff.lasting)
   let mut keep = 0
   let mut keep_before_views = 0
   if eff.retention == "delta" {
@@ -176,9 +179,20 @@ pub fn evaluate_topic_policy(t : Topic, topic_policy : Bool = true) -> TopicPoli
     retention: retention,
     sensitive: false,
     lasting: lasting,
+    boot: boot,
     keep: keep,
     keep_before_views: keep_before_views,
     show_kept: show_kept,
+  }
+}
+
+/// `TOPIC_POLICY[name].boot`, unset as `lasting` (`lasting`: the topic's before its params are read): `workspaces`,
+/// `prefs`, and the `lasting` lists but those no first page shows (`LASTING_LATER`).
+fn boot_of(name : String, lasting : Bool) -> Bool {
+  match name {
+    "workspaces" | "prefs" => true
+    "archive" | "usage" | "screens" | "terminals" => false
+    _ => lasting
   }
 }
 

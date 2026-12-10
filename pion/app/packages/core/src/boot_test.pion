@@ -1,0 +1,95 @@
+import "codec"
+import "collections"
+
+// What the core says of the first page as it starts (`{id: 0, boot}`, boot.pion): shown at once, the core's first
+// answer counted from it, rows it did not change the same objects; forgotten as a boundary or the core's failure
+// covers it.
+
+///|
+fn boot_recorder() -> (Client, Array[codec::Json]) {
+  let sent : Array[codec::Json] = []
+  let c = Client::new(fn(s) { sent.push(match codec::parse_json(s) { Ok(v) => v, Err(_) => codec::Json::Null }) })
+  c.sensitive(fn(name, _) { name == "accounts" || name == "lock" })
+  (c, sent)
+}
+
+///|
+fn boot_ws() -> collections::OrderedMap[String, codec::Json] {
+  collections::ordered_map_from_array([("scope", codec::Json::String("ws")), ("mine", codec::Json::False)])
+}
+
+///|
+fn boot_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+///|
+fn boot_item(v : Option[codec::Json], at : Int) -> codec::Json {
+  match v {
+    Some(codec::Json::Array(xs)) => xs[at]
+    _ => panic("no list")
+  }
+}
+
+///|
+fn boot_said() -> String {
+  "{\"id\":0,\"boot\":{\"signedIn\":true,\"entries\":[" +
+  "{\"topic\":{\"topic\":\"chats\",\"scope\":\"ws\",\"mine\":false},\"value\":[{\"id\":\"a\",\"t\":\"A\"},{\"id\":\"b\",\"t\":\"B\"}]}," +
+  "{\"topic\":{\"topic\":\"prefs\"},\"value\":{\"workspace\":\"ws\"}}," +
+  "{\"topic\":{\"topic\":\"accounts\"},\"value\":[{\"sub\":\"x\"}]}]}}"
+}
+
+///|
+test "what the core said as it started shows at once; its first answer changes it by key, the rows it left the same objects" {
+  let (c, _) = boot_recorder()
+  let fresh : Array[(Int, Int)] = []
+  c.boot_fresh(fn(n, changed) { fresh.push((n, changed)) })
+  c.receive(boot_said()) |> ignore
+  boot_must(c.boot_signed_in(), "signed in said")
+  // (a sensitive topic's never taken, whatever the core says)
+  boot_must(c.boot_count() == 2, "two taken")
+  let chats = c.subscribe("chats", params=boot_ws())
+  let prefs = c.subscribe("prefs")
+  let accounts = c.subscribe("accounts")
+  boot_must(chats.version == -2 && chats.value is Some(_), "chats shown as kept")
+  boot_must(prefs.version == -2, "prefs shown as kept")
+  boot_must(accounts.value is Option::None, "accounts never shown from it")
+  let b = boot_item(chats.value, 1)
+  c.receive("{\"id\":0,\"auth\":{\"conn\":5,\"global\":1,\"scopes\":{},\"vaults\":{}}}") |> ignore
+  // (the first handshake keeps it)
+  boot_must(chats.version == -2 && chats.value is Some(_), "kept over the first handshake")
+  c.receive("{\"id\":\{chats.id},\"conn\":5,\"authGen\":1,\"kept\":true,\"delta\":[{\"path\":[],\"key\":[\"id\"],\"patch\":\"a\",\"ops\":[{\"path\":[\"t\"],\"set\":\"A2\"}]}]}") |> ignore
+  boot_must(chats.version == 1, "answered")
+  boot_must(boot_item(chats.value, 0).stringify() == "{\"id\":\"a\",\"t\":\"A2\"}", "changed row applied")
+  boot_must(physical_equal(boot_item(chats.value, 1), b), "the row it left is the same object")
+  let shown = prefs.value
+  c.receive("{\"id\":\{prefs.id},\"conn\":5,\"same\":true}") |> ignore
+  boot_must(prefs.version == 1 && physical_equal(collections::opt_unwrap(prefs.value), collections::opt_unwrap(shown)), "same keeps it")
+  boot_must(fresh.length() == 1 && fresh[0] == (2, 1), "fresh told once: 2 shown, 1 changed")
+  // (used once: a subscription made after its answer waits for the core)
+  c.unsubscribe(chats)
+  let again = c.subscribe("chats", params=boot_ws())
+  boot_must(again.value is Option::None && again.version == 0, "not shown again")
+}
+
+///|
+test "asked before the core said it, shown as it says it; taken back by drop, a boundary or a failure" {
+  let (c, _) = boot_recorder()
+  let chats = c.subscribe("chats", params=boot_ws())
+  let prefs = c.subscribe("prefs")
+  c.receive(boot_said()) |> ignore
+  boot_must(chats.version == -2 && prefs.version == -2, "shown as it comes")
+  c.receive("{\"id\":0,\"boot\":{\"drop\":[{\"topic\":\"prefs\"}]}}") |> ignore
+  boot_must(prefs.value is Option::None && prefs.version == 0, "dropped")
+  c.receive("{\"id\":0,\"auth\":{\"conn\":5,\"global\":1,\"scopes\":{\"ws\":1},\"vaults\":{}}}") |> ignore
+  boot_must(chats.version == -2, "first handshake keeps it")
+  c.receive("{\"id\":0,\"auth\":{\"conn\":5,\"workspace\":\"ws\",\"authGen\":2}}") |> ignore
+  boot_must(chats.value is Option::None && chats.version == 0, "a boundary of its workspace forgets it")
+  let (d, _) = boot_recorder()
+  d.receive(boot_said()) |> ignore
+  d.receive("{\"fatal\":\"x\"}") |> ignore
+  boot_must(!d.boot_signed_in(), "a failed core's word is gone")
+  boot_must(d.subscribe("chats", params=boot_ws()).value is Option::None, "nothing shown after a failure")
+}
