@@ -2332,10 +2332,9 @@ export interface PrefsView {
 	 */
 	previewSizes?: Record<string, string>;
 	/**
-	 * Each sidebar of the wide frame as it was left on this device, by its group
-	 * (`<chats|settings|files|profiles|stations|tabs>`): its width, the person's in every workspace, by `\n<group>`; folded, each
-	 * workspace's own, `closed` by `<workspace>\n<group>` (a width kept there before, `<width>` or `<width>,closed`, is read where
-	 * none is kept by the group alone).
+	 * The wide frame's sidebar as it was left on this device, one for every place and workspace: `\nside` (`\ntabs` beside
+	 * the system's tabs), `<width>` or `<width>,closed`. Kept before by its group (`<chats|settings|files|profiles|stations|tabs>`):
+	 * its width by `\n<group>`, folded by `<workspace>\n<group>`, the chats' read where none is kept.
 	 */
 	sidebars?: Record<string, string>;
 	/**

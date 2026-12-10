@@ -290,9 +290,6 @@ pub fn side_folded() -> Bool {
 // moved to 00_init_order.pion: side_own
 
 ///|
-// moved to 00_init_order.pion: side_stations
-
-///|
 // moved to 00_init_order.pion: side_min
 
 ///|
@@ -1099,22 +1096,21 @@ fn side_group(src : sfbase::Source, ws : String) -> String {
 }
 
 ///|
-/// A sidebar's own width where none was kept (the stations' a little wider: a line of meters on each row).
-fn side_default(group : String) -> Double {
-  if group == "stations" {
-    side_stations
+/// The prefs' key the sidebar is kept by (`sidebars`): one for every place and workspace, its width and whether it is
+/// folded, `<width>` or `<width>,closed` (the user, 2026-12-10: a sidebar of its own width and fold for each place made
+/// it jump as the place changed); beside the system's tabs its own.
+fn side_kept_key() -> String {
+  if sf::native_on() {
+    "\ntabs"
   } else {
-    side_own
+    "\nside"
   }
 }
 
 ///|
-/// The sidebar shown follows the place and the workspace as it was left on this device (prefs `sidebars`): its width
-/// the person's, the same in every workspace, by `\n<group>` (no workspace before the line); folded or not each
-/// workspace's own, by `<workspace>\n<group>` (`closed`; folded). A width kept before by a
-/// workspace (`<width>` or `<width>,closed` there) is read where none is kept across them. What changes of it is
-/// kept, once a drag of its edge is over. (The user, 2026-10-27: a sidebar's width is the person's, not the
-/// workspace's.)
+/// The sidebar shown keeps one width and fold, whatever the place and the workspace, as it was left on this device
+/// (prefs `sidebars`, side_kept_key). What changes of it is kept, once a drag of its edge is over. Where none is kept
+/// yet, the chats' as each place kept its own before (`\n<group>` its width, `<workspace>\n<group>` folded or not).
 fn side_follow(c : ui::Ctx, src : sfbase::Source, ws : String) -> Unit {
   if side_take(src, ws) {
     return
@@ -1123,19 +1119,14 @@ fn side_follow(c : ui::Ctx, src : sfbase::Source, ws : String) -> Unit {
   if prefs is Option::None {
     return
   }
-  let group = if sf::native_on() { "tabs" } else { side_group(src, ws) }
-  let key = ws + "\n" + group
-  let width_key = "\n" + group
   if wide.edge_held.get() || (wide.side_w.get() == wide.kept_w.get() && wide.folded.get() == wide.kept_folded.get()) {
     return
   }
   let (kept_w, kept_folded) = (wide.side_w.get(), wide.folded.get())
-  let w = if wide.side_w.get() == side_default(group) { "" } else { dmath::round_half_up(wide.side_w.get()).to_int().to_string() }
-  // (the workspace's says only whether it is folded from now on: a width it kept before is the one across them now)
-  let said = ({ let pairs = [
-    (width_key, if w == "" { codec::Json::Null } else { codec::Json::String(w) }),
-    (key, if wide.folded.get() { codec::Json::String("closed") } else { codec::Json::Null }),
-  ]; collections::ordered_map_from_array(pairs) })
+  // (the width always said, so the places' own from before are never read again)
+  let w = dmath::round_half_up(wide.side_w.get()).to_int().to_string()
+  let v = if wide.folded.get() { w + ",closed" } else { w }
+  let said = ({ let pairs = [(side_kept_key(), codec::Json::String(v))]; collections::ordered_map_from_array(pairs) })
   // (kept once the frame's builds are over, as the last saw it)
   c.after_build("side-kept", fn() {
     wide.kept_w.set(kept_w)
@@ -1145,32 +1136,36 @@ fn side_follow(c : ui::Ctx, src : sfbase::Source, ws : String) -> Unit {
 }
 
 ///|
-/// The sidebar of this place and workspace `ws` taken as it was left (side_follow), where it is another than the one
-/// shown: its width, whether it is folded; true then. As the place or the workspace changes (at that cause, on the
-/// tape: tape_view.mbt), or as the frame is built.
+/// The sidebar taken as it was left (side_follow), where it has not been yet: its width, whether it is folded; true
+/// then. As the frame is built, or as the prefs are first read.
 fn side_take(src : sfbase::Source, ws : String) -> Bool {
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   // (not read yet: as it is until it is)
   if prefs is Option::None {
     return false
   }
-  // (beside the system's tabs one width whatever the tab, so the cards stay where they are as one is chosen: the user,
-  // 2026-10-27, the sidebar jumping from tab to tab)
-  let group = if sf::native_on() { "tabs" } else { side_group(src, ws) }
-  let key = ws + "\n" + group
-  let width_key = "\n" + group
+  let key = side_kept_key()
   if wide.side_key != key {
     let kept = settings::field(prefs, "sidebars")
-    let parts = (collections::arr_map(settings::text(kept, key).split(","), fn(p) { p }))
-    let closed = parts.contains("closed")
-    let own = if parts.length() > 0 && parts[0] != "closed" { parts[0] } else { "" }
-    let width = match settings::text(kept, width_key) {
-      "" => own
-      w => w
+    let (width, closed) = match settings::text(kept, key) {
+      // (none kept yet: the chats' as they were left, or the system's tabs')
+      "" => {
+        let group = if sf::native_on() { "tabs" } else { "chats" }
+        let parts = (collections::arr_map(settings::text(kept, ws + "\n" + group).split(","), fn(p) { p }))
+        let own = if parts.length() > 0 && parts[0] != "closed" { parts[0] } else { "" }
+        (match settings::text(kept, "\n" + group) {
+          "" => own
+          w => w
+        }, parts.contains("closed"))
+      }
+      v => {
+        let parts = (collections::arr_map(v.split(","), fn(p) { p }))
+        (parts[0], parts.contains("closed"))
+      }
     }
     wide.side_w.set(match whole_of(width) {
       Some(n) if n > 0 => sf::dmax(side_min, sf::dmin(side_max, n.to_double()))
-      _ => side_default(group)
+      _ => side_own
     })
     wide.folded.set(closed)
     wide.side_key = key
