@@ -1516,3 +1516,32 @@ test "wide: dismissing the peeking glass drawer fades its glass over time, still
   if !(t.corner_faults() == []) { panic("assert_eq failed at wide_rail_wbtest.mbt:1605") }
   if !(t.contrast_faults() == []) { panic("assert_eq failed at wide_rail_wbtest.mbt:1606") }
 }
+
+///|
+test "wide: the settings' list is never folded nor shown a while over the page: ⌘\\ changes nothing there, a fold kept for them is not taken, and the pointer resting on the rail shows nothing floating" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  let (gx, gy, gw, gh) = collections::opt_unwrap(t.query(.Button, label=sf::t("web-pages.settings.title"))).rect
+  t.move_to(gx + gw / 2.0, gy + gh / 2.0)
+  t.tap(gx + gw / 2.0, gy + gh / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfdesk::lit_place() == "settings") { panic("assertion failed: in the settings") }
+  if !(t.find("返回会话") is Some(_)) { panic("assertion failed: the settings' list open") }
+  // ⌘\ there: nothing folds
+  t.key(ui::key_of_char('\\'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.folded.get() || sfdesk::side_folded() { panic("assertion failed: ⌘\\ folded the settings' list") }
+  if sidebar_kept(calls, "ws1\nsettings") == Some(codec::Json::String("closed")) { panic("assertion failed: a fold kept for the settings") }
+  // a fold kept for them from before: not taken, and resting on the rail shows nothing over the page
+  sfdesk::wide.folded.set(true)
+  t.run_for(sfdesk::peek_enter_ms + sfdesk::peek_leave_ms)
+  t.frame()
+  if sfdesk::side_folded() { panic("assertion failed: the settings' list folded") }
+  if sfdesk::wide.peeking.get() { panic("assertion failed: the settings' list shown floating") }
+  t.run_for(ui::move_most_ms)
+  if !(t.find("返回会话") is Some(_)) { panic("assertion failed: the settings' list still open") }
+  t.move_to(1000.0, 400.0)
+  t.run_for(sfdesk::peek_leave_ms + ui::move_most_ms)
+  t.frame()
+  if !(t.find("返回会话") is Some(_)) { panic("assertion failed: the settings' list still open with the pointer off it") }
+}
