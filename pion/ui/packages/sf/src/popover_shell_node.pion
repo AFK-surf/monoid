@@ -765,7 +765,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
 /// (or full 1:1 iOS 27.0 `LiquidMorphPhysics` when `menu_node` is anchored to `bar_pill_group_node`), and
 /// `ground_node` press boundary.
 /// - `holds_side`: keeps the chosen side while it still fits (default `true`; pass `false` for `menu_node`).
-/// - `concentric_inset`: when `>= 0.0`, registers `corner_card_node(p, fn() { r_menu }, inset=fn() { concentric_inset })`.
+/// - `concentric_inset`: when `>= 0.0`, registers `corner_card_node(p, fn() { look_corner(r_menu) }, inset=fn() { concentric_inset })`.
 pub fn anchored_popover_shell(p : view::View, anchor_id : view::NodeId, look : () -> ui::Look, side? : view::Side, along? : view::Along, offset? : Double, holds_side? : Bool, concentric_inset? : Double) -> view::View {
   let side = match side { Some(v) => v, None => .Bottom }
   let along = match along { Some(v) => v, None => view::Along::Start }
@@ -851,7 +851,7 @@ fn anchored_popover_shell_by(p : view::View, anchor_id : view::NodeId, look : ()
     |> ignore
   }
   if concentric_inset >= 0.0 {
-    corner_card_node(p, fn() { r_menu }, inset=fn() { concentric_inset })
+    corner_card_node(p, fn() { look_corner(r_menu) }, inset=fn() { concentric_inset })
   }
   ground_node(p)
 }

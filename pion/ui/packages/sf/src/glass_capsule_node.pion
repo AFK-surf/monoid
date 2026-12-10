@@ -28,6 +28,12 @@ pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? 
   let panel = match panel { Some(v) => v, None => false }
   let trigger = match trigger { Some(v) => v, None => false }
 
+  // (in Comma's look the corner it is drawn with lent to what it holds, made then or later, theirs concentric with it;
+  // still.fail's capsule follows its height, lending none as before)
+  match radius {
+    Some(r) if comma_made => corner_card_node(b, fn() { r })
+    _ => ()
+  }
   glass::liquid_capsule_decorate(b, tone=if dark { .ViewerDark } else if panel { glass::LiquidCapsuleTone::Panel } else { glass::LiquidCapsuleTone::Floating }, min_height=min_height, radius=radius, sharing=sharing, interactive=interactive, active?=active, solid=match solid {
     Some(f) => f
     Option::None => fn() { if dark { 0x161618FFL } else { panel_ground() } }

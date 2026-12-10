@@ -1,0 +1,138 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+// The groups of controls sf makes (the selection bars, a bar's group) in Comma's look, where they are boxes: nothing in
+// one rounder than the group's corner less how far in it stands (where the corner rule lets so square a corner be:
+// corner_fit's least, else that least), so no capsule's hover or press ground stands in a box. In still.fail's own look
+// the same groups and their buttons stay capsules, as they were. Each test says what failed only after it has put the
+// look back, so a failure never leaves the look on for the tests after it.
+
+///|
+/// The groups `make` makes in `parent` (each returned), drawn in Comma's look or not. The Tester and the groups.
+fn ccx_groups(comma : Bool, make : (view::View) -> Array[view::View]) -> (ui::Tester, Array[view::View]) {
+  set_comma_look(comma)
+  let made : signals::Ref[Array[view::View]] = signals::ref_new([])
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=400.0, dark=false, platform=0, loc="src/controls/comma_concentric_wbtest_test.pion:1@ui")
+  t.check_looks(false)
+  ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(comma)
+    root.box(fn(page) {
+      page.grow(.Is(1.0), loc="src/controls/comma_concentric_wbtest_test.pion@ui").padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/controls/comma_concentric_wbtest_test.pion@ui").gap(.Is(24.0), loc="src/controls/comma_concentric_wbtest_test.pion@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+      |> ignore
+      made.v = make(page)
+    }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+    |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.draw()
+  (t, made.v)
+}
+
+///|
+/// Every group sf makes for controls, as the app makes them.
+fn ccx_make(page : view::View) -> Array[view::View] {
+  let desk = pick_bar_desk_node(page, [pick_bar_action(fn() { "引用" }, icon="quote", fn(_) { }), pick_bar_action(fn() { "戳一下" }, icon="poke", fn(_) { })], loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+  let touch = pick_bar_node(page, [
+    PickBarItem::{ label: "复制", icon: "copy", mark: false, press: fn() { } },
+    PickBarItem::{ label: "引用", icon: "quote", mark: false, press: fn() { } },
+    PickBarItem::{ label: "更多", icon: "more", mark: true, press: fn() { } },
+  ], loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+  let bar = bar_pill_group_node(page, fn(g) {
+    icon_button_node(g, "search", fn() { "Search" }, fn() { }, size=34.0, loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
+    round_key_node(g, "bell", fn() { "Attention" }, fn() { }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+  }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+  [desk, touch, bar]
+}
+
+///|
+/// The node drawn for group `g` and every node drawn in it (its descendants), as the last frame laid them.
+fn ccx_laid(t : ui::Tester, g : view::View) -> (ui::Laid, Array[ui::Laid]) {
+  let (gx, gy, gw, gh) = g.placed_window_now()
+  let laid = t.boxes_held()
+  let near = fn(a : Double, b : Double) { (a - b).abs() < 0.5 }
+  let own = collections::arr_filter(laid, fn(b) { b.kind != "text" && b.radius > 0.0 && near(b.x, gx) && near(b.y, gy) && near(b.w, gw) && near(b.h, gh) })
+  guard own.length() > 0 else { panic("comma concentric: no node drawn at the group's \{gx},\{gy} \{gw}x\{gh}") }
+  let top = own[0]
+  let inside = collections::arr_filter(laid, fn(b) {
+    let mut p = b.parent
+    let mut found = false
+    while p >= 0 && !found {
+      if p == top.index {
+        found = true
+      } else {
+        // (the frame's nodes in their order, each at its own index)
+        p = if p < laid.length() && laid[p].index == p { laid[p].parent } else { -1 }
+      }
+    }
+    found && b.kind != "text" && b.w > 0.0 && b.h > 0.0
+  })
+  (top, inside)
+}
+
+///|
+/// How round node `b` is drawn (its corner, at most half its shorter side).
+fn ccx_round(b : ui::Laid) -> Double {
+  dmin(b.radius, dmin(b.w, b.h) / 2.0)
+}
+
+///|
+/// How far in from group `c`'s edges node `b` stands, at its nearest.
+fn ccx_in(c : ui::Laid, b : ui::Laid) -> Double {
+  dmin(dmin(b.x - c.x, c.x + c.w - (b.x + b.w)), dmin(b.y - c.y, c.y + c.h - (b.y + b.h)))
+}
+
+///|
+test "comma concentric: in Comma's look nothing in a group of controls is rounder than the group's corner less how far in it stands" {
+  let (t, groups) = ccx_groups(true, ccx_make)
+  let fails : Array[String] = []
+  let least = corner_fit.least
+  for gi, g in groups {
+    let (c, inside) = ccx_laid(t, g)
+    if (c.radius - comma_control_corner).abs() > 0.01 {
+      fails.push("group \{gi}: drawn \{c.radius} round, not Comma's \{comma_control_corner}")
+    }
+    let keys = collections::arr_filter(inside, fn(b) { b.radius > 0.0 })
+    if keys.length() == 0 {
+      fails.push("group \{gi}: no control found in it")
+    }
+    for b in inside {
+      let most = dmax(c.radius - ccx_in(c, b), least)
+      if ccx_round(b) > most + 0.5 {
+        fails.push("group \{gi}: \{b.label} \{b.w}x\{b.h} \{ccx_in(c, b)} in drawn \{ccx_round(b)} round, more than \{most}")
+      }
+    }
+  }
+  set_comma_look(false)
+  if fails.length() > 0 {
+    panic("comma concentric: " + fails.join("; "))
+  }
+}
+
+///|
+test "comma concentric: in still.fail's own look the groups and their buttons stay capsules" {
+  let (t, groups) = ccx_groups(false, ccx_make)
+  let fails : Array[String] = []
+  for gi, g in groups {
+    let (c, inside) = ccx_laid(t, g)
+    if (ccx_round(c) - c.h / 2.0).abs() > 0.01 {
+      fails.push("group \{gi}: drawn \{ccx_round(c)} round, no capsule \{c.h} high")
+    }
+    let keys = collections::arr_filter(inside, fn(b) { b.radius > 0.0 })
+    if keys.length() == 0 {
+      fails.push("group \{gi}: no control found in it")
+    }
+    for b in keys {
+      if (ccx_round(b) - dmin(b.w, b.h) / 2.0).abs() > 0.01 {
+        fails.push("group \{gi}: \{b.label} \{b.w}x\{b.h} drawn \{ccx_round(b)} round, no capsule")
+      }
+    }
+  }
+  set_comma_look(false)
+  if fails.length() > 0 {
+    panic("comma concentric: " + fails.join("; "))
+  }
+}
