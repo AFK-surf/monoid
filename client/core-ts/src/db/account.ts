@@ -238,7 +238,7 @@ export class AccountDb {
       // (after the tables they are kept beside, station_part's: ensureOverviewParts)
       this.kept.open(KEPT_ALL, snapshot);
       try {
-        this.chatColumnsMade = ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting?.({ agents }) ?? false }), snapshot);
+        this.chatColumnsMade = ensureChatColumns(sql, (agents) => ({ state: derive.state({ agents }), watched: derive.watched({ agents }), waiting: derive.waiting({ agents }) }), snapshot);
       } catch (e) {
         // (a chat's document SQLite cannot read as JSON: the database is not as written, made again: `data.ts` `#openFile`)
         if (e instanceof Error && /malformed JSON/.test(e.message)) throw e;
