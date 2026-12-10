@@ -209,6 +209,8 @@ test "大屏, a mouse picking across two messages is not offered 引用" {
   let picked = t.ctx().selected_text()
   if !(picked.starts_with("推送截图前要先登录") && picked.ends_with("好，表 14 保持现状")) { panic("assertion failed at pick_pill_kept_wbtest.mbt:212: " + picked) }
   if !(pill_over(t, by) is Option::None) { panic("assertion failed at pick_pill_kept_wbtest.mbt:213: 引用 over words from different messages") }
+  // (nor 侧边问, which asks aside one message's words alone)
+  if collections::arr_iter(t.words()).any(fn(w) { w.0 == "侧边问" }) { panic("侧边问 over words from different messages") }
   if !(named(calls, "composer.quote").length() == 0) { panic("assert_eq failed at pick_pill_kept_wbtest.mbt:214") }
 }
 

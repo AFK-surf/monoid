@@ -516,7 +516,7 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
         } else if web_tab(agent) is Some(_) {
           side_web_node(q, src, r, agent)
         } else if sfpages::side_tab(agent) {
-          side_chat_node(q, src, r, agent, tips, fn(c) { side_chat_became(r, c) })
+          side_chat_node(q, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
         } else if side_own_tab(agent) {
           side_own_node(q, src, r, agent, tips, sf::pane_foot_card)
         } else {

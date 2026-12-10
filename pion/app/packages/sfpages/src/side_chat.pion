@@ -6,13 +6,15 @@ import "signals"
 import "utf16"
 import "view"
 
-// A side chat (侧边对话): the workspace's new chat (new_chat_node, its draft `new:<workspace>` as /btw has filled it)
-// opened beside the chat it was asked from, its draft led by an `@[…]` mark to that chat (refs_make_mark, as /btw's),
-// with what was picked quoted as 引用 quotes it (侧边问). Where the window has room, a tab of the chat's side panel
-// (`side:new`, held in this run's memory alone with its pages of the open web: sfdesk's web_side_change), else a sheet
-// over it (sfapp's sheets.pion). Sent, it is an ordinary chat made as the new chat page makes one (newChat.create, its
-// first message sent), which the tab or sheet then shows in its place (`side:<station>\u{1}<session>`), told read as it
-// is read but never as the chat shown (side_quiet): that stays the chat beside it.
+// A side chat (侧边对话): the workspace's new chat (new_chat_node) opened beside the chat it was asked from, with a draft
+// of its own for that chat (side_draft_key, never the new chat page's `new:<workspace>`) led by an `@[…]` mark to it
+// (refs_make_mark, as /btw's), with what was picked quoted as 引用 quotes it (侧边问), and what it keeps while its chat
+// is made apart from the page's (side_fresh_of: never sfbase's `fresh` nor its choreography). Where the window has
+// room, a tab of the chat's side panel (`side:new`, held in this run's memory alone with its pages of the open web:
+// sfdesk's web_side_change), else a sheet over it (sfapp's sheets.pion). Sent, it is an ordinary chat made as the new
+// chat page makes one (newChat.create, its first message sent), which the tab or sheet then shows in its place
+// (`side:<station>\u{1}<session>`; the new chat again with its draft back where that chat was not made), told read as
+// it is read but never as the chat shown (side_quiet, that tab's or sheet's alone): that stays the chat beside it.
 
 ///|
 /// The tab of a side chat not sent yet: the workspace's new chat beside the chat.
@@ -58,10 +60,13 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     Some(cv) if cv.title != "" => cv.title
     _ => r.title
   }
-  let draft = new_chat_drafts + ws
-  sfbase::fresh_reset()
+  let draft = side_draft_key(r)
+  // (a side chat begun anew: its own, nothing of the new chat page's touched)
+  sfbase::fresh_chat_reset(side_fresh_of(draft))
+  // (quoted by whose words and what they say, of no message (`ts` ""): its message is the chat beside it's, which the
+  // new chat has nowhere to go to; the mark says which chat it is)
   match quote {
-    Some((text, m)) => chat_quote_text(src, draft, text, m)
+    Some((text, m)) => chat_quote_text(src, draft, text, sfbase::Message::{ ..m, ts: "" })
     Option::None => ()
   }
   composer_take_focus(drafts=new_chat_drafts)
@@ -99,10 +104,37 @@ fn sf_workspace_of(r : sfbase::ChatRef) -> String {
 }
 
 ///|
+/// The draft of chat `r`'s side chat not sent yet: one of its own for each chat it is asked from, never the new chat
+/// page's (`new:<workspace>`). Both cores take a new chat's draft of its workspace only as `new:<workspace>` or
+/// `new:<workspace>:board:<id>` (refs.ts draftAt, composer_alias.pion draft_at_key): it is the second, by an id no board
+/// draft has (`side-…`), so that what is written in it waits for the station its message goes to as a new chat's does.
+pub fn side_draft_key(r : sfbase::ChatRef) -> String {
+  "new:" + sf_workspace_of(r) + ":board:side-" + r.station + "-" + r.session
+}
+
+///|
+/// What side chat draft `draft`'s new chat keeps while its chat is made (NewChatStays' `fresh`), kept with its draft so
+/// that its tab made again (the new chat shown again as its chat was not made) goes on from it.
+fn side_fresh_of(draft : String) -> sfbase::FreshChat {
+  match collections::ordered_map_get_mapkey(side_fresh, draft) {
+    Some(f) => f
+    Option::None => {
+      let f = sfbase::fresh_chat_new()
+      side_fresh.set(draft, f)
+      f
+    }
+  }
+}
+
+///|
+let side_fresh : collections::OrderedMap[String, sfbase::FreshChat] = collections::ordered_map_new()
+
+///|
 /// The side chat not sent yet beside chat `r`, made as nodes in `v`: the workspace's new chat as its page makes it
 /// (new_chat_node), laid out as wide as `v` is, nothing over it or under it, staying where it is as it is sent (`stays`):
-/// the chat made given to `became`, which shows it in its place.
-pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit) -> Unit {
+/// the chat made given to `became`, which shows it in its place; that chat not made after all, or its words not
+/// taken, given to `failed`, which shows this again (its draft back). Its workspace not known here, what to do next.
+pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit) -> Unit {
   let ws = sf_workspace_of(r)
   let w = signals::untracked(fn() {
     let (shown, all, _, _) = sfbase::workspace_in_view(src)
@@ -111,7 +143,17 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       Option::None => shown
     }
   })
-  guard w is Some(w) else { return }
+  guard w is Some(w) else {
+    // (its workspace not among those known here: nothing to start it on, the stations' page to see why)
+    new_alone_node(v, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
+      sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
+    }, fn(a) {
+      sf::button_node(a, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/side_chat.pion@stillfail") |> ignore
+    })
+    return
+  }
+  let draft = side_draft_key(r)
+  let fresh = side_fresh_of(draft)
   v
   .grow(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
   .shrink(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
@@ -135,7 +177,7 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       over: fn(_, _) { },
       foot: fn() { 0.0 },
       in_place: false,
-      stays: true,
+      stays: Some(NewChatStays::{ draft, fresh, failed }),
       sent: became,
     }, tips)
   }, loc="src/sfpages/side_chat.pion@stillfail")
@@ -143,31 +185,21 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 }
 
 ///|
-/// Chat `r` drawn beside another in `v` (a side chat in its tab or sheet), while `v` lives: what its list reads is
-/// told the core as read (`chat.read`) but never as the chat shown (`client.focus`), which stays the chat beside it.
-pub fn side_quiet(v : view::View, r : sfbase::ChatRef) -> Unit {
-  let k = r.station + "\u{1}" + r.session
-  side_quiet_chats.set(k, collections::ordered_map_get_mapkey(side_quiet_chats, k).unwrap_or(0) + 1)
-  v.owns(fn() {
-    let n = collections::ordered_map_get_mapkey(side_quiet_chats, k).unwrap_or(0) - 1
-    if n <= 0 {
-      side_quiet_chats.remove(k)
-    } else {
-      side_quiet_chats.set(k, n)
-    }
-  })
-  |> ignore
+/// The chat drawn in `v` beside another (a side chat in its tab or sheet): what its list reads there is told the core
+/// as read (`chat.read`) but never as the chat shown (`client.focus`), which stays the chat beside it. Of what `v`
+/// holds alone: the same chat drawn elsewhere (the main pane, another window) tells it as ever.
+pub fn side_quiet(v : view::View) -> Unit {
+  v.lends(side_quiet_lent, true) |> ignore
 }
 
 ///|
-/// Whether the chat of key `k` (station + "\u{1}" + session) is drawn beside another alone (side_quiet).
-fn side_is_quiet(k : String) -> Bool {
-  collections::ordered_map_get_mapkey(side_quiet_chats, k) is Some(_)
+/// Whether what is made in `v` is a side chat's (side_quiet).
+fn side_is_quiet(v : view::View) -> Bool {
+  v.lent(side_quiet_lent) is Some(_)
 }
 
 ///|
-/// The chats drawn beside another alone (side_quiet), by key, how many places draw each so.
-let side_quiet_chats : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+let side_quiet_lent : view::Lent[Bool] = view::Lent::new()
 
 ///|
 /// The composers made in `v` drawn in a sheet themselves (a side chat's on a phone): never receding as the sheet rises

@@ -1603,7 +1603,7 @@ fn tape_side_node(pane : view::View, src : sfbase::Source) -> Unit {
       } else if web_tab(agent) is Some(_) {
         side_web_node(s, src, r, agent)
       } else if sfpages::side_tab(agent) {
-        side_chat_node(s, src, r, agent, tips, fn(c) { side_chat_became(r, c) })
+        side_chat_node(s, src, r, agent, tips, fn(c) { side_chat_became(r, c) }, fn(c) { side_chat_failed(r, c) })
       } else if side_own_tab(agent) {
         side_own_node(s, src, r, agent, tips, fn() {
           sf::pane_round.v = Some(beside_column(tape_pane_corners(TapePane::Panel, true), tape_room_now().under))

@@ -1775,7 +1775,7 @@ fn subchats_sheet_rows(subchats : Array[sfbase::OpenedChat], done_open : Bool, a
 ///|
 /// A side chat (侧边对话) of chat `r` in a sheet over it on a phone, drawn as its tab draws it on a wide window
 /// (sfdesk's side_chat_node): 侧边对话 over it, 关闭 at its head's end. Tab `tab` is the new chat not sent yet
-/// (`side:new`), the sheet the chat's as it is sent.
+/// (`side:new`), the sheet the chat's as it is sent, the new chat's again where that chat was not made after all.
 fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
   let shown : signals::Signal[String] = signals::signal(tab)
   let closing : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -1788,7 +1788,11 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
       // (as tall as the sheet lets it be: what it shows over its composer, both in sight, whatever is in it)
       p.height(.By(fn() { Some(p.window().1 * 0.79) }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
       sfpages::composer_in_sheet(p)
-      sfdesk::side_chat_node(p, src, r, t, tips, fn(c) { shown.set(sfpages::side_tab_of(c)) })
+      sfdesk::side_chat_node(p, src, r, t, tips, fn(c) { shown.set(sfpages::side_tab_of(c)) }, fn(c) {
+        if signals::untracked(fn() { shown.get() }) == sfpages::side_tab_of(c) {
+          shown.set(sfpages::side_new_tab())
+        }
+      })
     }, at_once=true, loc="src/sfapp/sheets.pion@stillfail")
   })
 }

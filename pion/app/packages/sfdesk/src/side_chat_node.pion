@@ -6,7 +6,8 @@ import "view"
 
 // A side chat (侧边对话) in its tab of the chat's side panel (sfpages' side_chat.pion), held in this run's memory as
 // its pages of the open web are (web_side_change): not sent yet (`side:new`), the workspace's new chat as its page
-// draws it (sfpages' side_new_node), the tab becoming the chat's in its place as it is sent (side_chat_became); sent,
+// draws it (sfpages' side_new_node), the tab becoming the chat's in its place as it is sent (side_chat_became), the
+// new chat's again where that chat was not made after all (side_chat_failed); sent,
 // that chat drawn as the chat's page draws a chat: its messages (sfpages' chat_page_body_node, under the panel's bar:
 // none of its own) and its composer in their list's foot, what it reads by a source of its own let go with it, its
 // list told read but never as the chat shown, which stays the chat it is beside (sfpages' side_quiet). A phone's sheet
@@ -14,8 +15,9 @@ import "view"
 
 ///|
 /// Tab `tab` of chat `r`'s side chats made as nodes in `q`, as large as what holds it: the side chat's, else the new
-/// chat not sent yet, which gives the chat made to `became` as it is sent.
-pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit) -> Unit {
+/// chat not sent yet, which gives the chat made to `became` as it is sent, and to `failed` where it was not made after
+/// all or its words not taken.
+pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, tab : String, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit) -> Unit {
   q.box(fn(p) {
     p
     .grow(.Is(1.0), loc="src/sfdesk/side_chat_node.pion@stillfail")
@@ -26,7 +28,7 @@ pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     |> ignore
     match sfpages::side_tab_chat(tab) {
       Some(c) => side_chat_nodes(p, src, c, tips)
-      Option::None => sfpages::side_new_node(p, src, r, tips, became)
+      Option::None => sfpages::side_new_node(p, src, r, tips, became, failed)
     }
   }, loc="src/sfdesk/side_chat_node.pion@stillfail")
   |> ignore
@@ -41,7 +43,7 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   own.lease_topic("chat", sfbase::chat_params(c)).bind_to(p)
   // (let go: where it was left told, not that it shows no more: it was never told as shown)
   p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false) |> ignore }) |> ignore
-  sfpages::side_quiet(p, c)
+  sfpages::side_quiet(p)
   let shows = fn() { true }
   p.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
@@ -70,6 +72,21 @@ pub fn side_chat_became(r : sfbase::ChatRef, c : sfbase::ChatRef) -> Unit {
     collections::arr_concat(now, [tab])
   }
   web_side_set(r, next, tab)
+}
+
+///|
+/// Chat `r`'s side chat sent as chat `c`, not made after all (or its words not taken): its tab, where it is still
+/// there, the new chat's again in its place (`side:new`, its draft back in it), in front.
+pub fn side_chat_failed(r : sfbase::ChatRef, c : sfbase::ChatRef) -> Unit {
+  let tab = sfpages::side_tab_of(c)
+  let now = web_side_tabs_of(r)
+  guard now.contains(tab) else { return }
+  let next = if now.contains(sfpages::side_new_tab()) {
+    collections::arr_filter(now, fn(t) { t != tab })
+  } else {
+    collections::arr_map(now, fn(t) { if t == tab { sfpages::side_new_tab() } else { t } })
+  }
+  web_side_set(r, next, sfpages::side_new_tab())
 }
 
 ///|

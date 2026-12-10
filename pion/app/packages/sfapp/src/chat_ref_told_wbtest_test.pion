@@ -313,10 +313,16 @@ fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, c
 }
 
 ///|
+/// The chat `/btw` is typed in.
+fn btw_parent() -> sfbase::ChatRef {
+  sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+}
+
+///|
 /// Whether the side NewChat is open beside the chat `/btw` was typed in: its tab in front of the chat's side panel on a
 /// wide window (`w`), its sheet (侧边对话) on a phone.
 fn btw_side_open(t : ui::Tester, src : sfbase::Source, w : Double) -> Bool {
-  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  let r = btw_parent()
   if sf::layout(w) is sf::Layout::Small {
     t.find("侧边对话") is Some(_)
   } else {
@@ -360,16 +366,16 @@ test "/btw in chat composer opens the side NewChat with current chat @ref and op
       if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:342: \{name} \{typed}: chat.send not called") }
       if !(named(calls, "chat.ref").length() == 1) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:343: \{name} \{typed}: chat.ref called once") }
       if !(sfbase::writing(src, "ws1/st1:s-c1").field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:344: \{name} \{typed}: chat draft cleared") }
-      if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == expected) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:345: \{name} \{typed}: new chat draft prefilled") }
+      if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == expected) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:345: \{name} \{typed}: new chat draft prefilled") }
     }
   }
 }
 
 ///|
-test "/btw preserves an existing NewChat draft on a following line" {
+test "/btw preserves an existing side chat draft on a following line" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
-  let new_draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
+  let new_draft = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")
   desk_field_tap(t)
@@ -379,7 +385,7 @@ test "/btw preserves an existing NewChat draft on a following line" {
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:366: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:367") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "@[整理发布清单] 顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:368") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == "@[整理发布清单] 顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:368") }
 }
 
 ///|
@@ -395,14 +401,14 @@ test "/btwx does not trigger /btw and sends normally through chat.send" {
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("assertion failed at chat_ref_told_wbtest.mbt:384: stays on chat") }
   if !(named(calls, "chat.ref").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:385: chat.ref not called") }
   if !(named(calls, "chat.send").length() == 1) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:386: chat.send called normally") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:387") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:387") }
 }
 
 ///|
-test "/btw keeps question text and existing NewChat draft when chat.ref fails" {
+test "/btw keeps question text and existing side chat draft when chat.ref fails" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("ref failed"))])))))
-  let new_draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
+  let new_draft = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")
   desk_field_tap(t)
@@ -412,15 +418,15 @@ test "/btw keeps question text and existing NewChat draft when chat.ref fails" {
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:402: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:403") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:404") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == "顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:404") }
   if !(t.find("ref failed") is Some(_)) { panic("assertion failed at chat_ref_told_wbtest.mbt:405: failure toast shown") }
 }
 
 ///|
-test "/btw keeps question text and existing NewChat draft when chat.ref returns empty mark" {
+test "/btw keeps question text and existing side chat draft when chat.ref returns empty mark" {
   let calls : Array[Made] = []
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0, chat_ref_answer=Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("mark", codec::Json::String(""))])))))
-  let new_draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
+  let new_draft = sfbase::writing(src, sfpages::side_draft_key(btw_parent()))
   sfbase::refs_put(new_draft.key, new_draft.field, "已有草稿")
   sfbase::writing_text(src, new_draft, "已有草稿")
   desk_field_tap(t)
@@ -430,5 +436,5 @@ test "/btw keeps question text and existing NewChat draft when chat.ref returns 
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:420: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:421") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "帮我查一下这个报错\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:422") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(btw_parent())).field.text() == "帮我查一下这个报错\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:422") }
 }

@@ -1,7 +1,9 @@
+import "codec"
 import "collections"
 import "settings"
 import "sfbase"
 import "sfdesk"
+import "sffixture"
 import "sfpages"
 import "signals"
 import "ui"
@@ -67,10 +69,13 @@ test "大屏: 侧边问 over picked words opens the side NewChat with the chat's
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("left the chat") }
   if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side NewChat's tab is not open in front") }
-  let draft = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
+  let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
   if !(draft.field.text() == "@[整理发布清单] ") { panic("the side NewChat's draft is \{draft.field.text()}") }
   let quotes = signals::untracked(fn() { draft.quotes.get() })
   if !(quotes.length() == 1 && settings::text(Some(quotes[0]), "text").contains("滚动位置记成")) { panic("the side NewChat's draft does not hold the picked words as its quote") }
+  // (whose words and what they say, of no message: its message is the chat beside it's, nowhere to go to from the new
+  // chat (a quote's card with a ts jumps within its own chat))
+  if !(settings::text(Some(quotes[0]), "author") != "" && settings::text(Some(quotes[0]), "ts") == "") { panic("the side quote: \{quotes[0].stringify()}") }
   if !(sfbase::writing(src, "ws1/st1:s-c1").quotes.untracked().is_empty()) { panic("the chat's own draft got the quote") }
   if !(named(calls, "chat.ref").length() == 1 && named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("made or sent something") }
   // (the NewChat page's own UI beside the chat: its composer at the window's right)
@@ -83,7 +88,7 @@ test "大屏: the side NewChat sent makes a chat as NewChat does, the panel then
   let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
   sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
   side_tap_send(t)
   t.run_for(ui::move_most_ms)
   t.run_for(ui::move_most_ms)
@@ -109,7 +114,7 @@ test "/btw opens the side NewChat with the mark and its question, nothing sent" 
   t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
   if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side NewChat's tab is not open") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
   if !(named(calls, "chat.send").length() == 0 && named(calls, "newChat.create").length() == 0) { panic("sent something") }
 }
 
@@ -125,5 +130,85 @@ test "小屏: the side NewChat opens in a sheet over the chat" {
   if !(sfbase::app.nav.top() is .Chat(_)) { panic("left the chat") }
   if !(t.find("侧边对话") is Some(_)) { panic("no side chat's sheet") }
   if !(side_tabs_now(src).0.is_empty()) { panic("a side panel's tab opened on a phone") }
-  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+}
+
+///|
+/// The app on chat s-c1 over the made-up core, every call it makes kept in `calls`; `newChat.create` left unanswered
+/// where `hold_create` (its answer then given by the test, through what `calls` kept).
+fn side_app_tester(calls : Array[Made], hold_create : Bool) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name, params, bytes: Option::None, done })
+    if hold_create && name == "newChat.create" {
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  sfbase::open_chat(side_parent())
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+test "大屏: 侧边问 and its send touch nothing of the workspace's NewChat: its draft, nor what it keeps of a chat being made" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  let main = sfbase::writing(src, sfpages::new_chat_drafts + "ws1")
+  sfbase::writing_text(src, main, "新对话页上写到一半")
+  sfbase::fresh.made.set("s-main-made")
+  sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not filled") }
+  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").text.untracked() == "新对话页上写到一半") { panic("the NewChat's draft changed by 侧边问") }
+  if !(sfbase::fresh.made.untracked() == "s-main-made") { panic("the NewChat's chat being made let go by 侧边问") }
+  side_tap_send(t)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(named(calls, "newChat.create").length() == 1) { panic("the side NewChat not sent") }
+  if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").text.untracked() == "新对话页上写到一半") { panic("the NewChat's draft changed by the side chat's send") }
+  if !(sfbase::fresh.made.untracked() == "s-main-made" && !sfbase::fresh.starting.untracked() && sfbase::fresh.became.untracked() is Option::None) { panic("the NewChat's own state touched by the side chat's send") }
+}
+
+///|
+test "大屏: the side NewChat's chat not made (newChat.create failing): its tab the side NewChat again, its draft back" {
+  let calls : Array[Made] = []
+  let (t, src) = side_app_tester(calls, true)
+  sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  side_tap_send(t)
+  t.run_for(ui::move_most_ms)
+  let made = named(calls, "newChat.create")
+  guard made.length() == 1 else { panic("newChat.create called \{made.length()} times") }
+  let key = settings::text(Some(made[0].params), "key")
+  let station = settings::text(Some(made[0].params), "station")
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  if !(side_tabs_now(src) == ([tab], tab)) { panic("the panel not the chat sent: " + side_tabs_now(src).0.join(",")) }
+  (made[0].done)(Err(codec::Json::Object(collections::ordered_map_from_array([("message", codec::Json::String("station 不在线"))]))))
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src) == ([sfpages::side_new_tab()], sfpages::side_new_tab())) { panic("the side tab not the side NewChat again: " + side_tabs_now(src).0.join(",")) }
+  if !(sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1") { panic("the chat beside it left") }
+  if !(sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text() == "@[整理发布清单] 截图放在哪个目录？") { panic("the side NewChat's draft not back: \{sfbase::writing(src, sfpages::side_draft_key(side_parent())).field.text()}") }
+  if !(collections::arr_iter(t.semantics()).any(fn(s) { !s.hidden && s.label == "发送" && s.rect.0 > 900.0 })) { panic("no NewChat composer in the side panel again") }
+}
+
+///|
+test "大屏: the same chat in the side panel and the main pane: the main pane still tells the core it is the chat shown" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  // (chat s-c1 put in a side chat's tab beside itself: drawn there as a side chat, told read alone there)
+  sfdesk::side_chat_became(side_parent(), side_parent())
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src).1 == sfpages::side_tab_of(side_parent())) { panic("the side chat's tab not in front") }
+  calls.clear()
+  // (the main pane's list scrolled away from its end and back: what it shows told anew, as the chat shown)
+  t.wheel(400.0, 400.0, -600.0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let focused = collections::arr_filter(named(calls, "client.focus"), fn(m) { m.params.stringify().contains("s-c1") && m.params.stringify().contains("\"chat\"") })
+  if !(focused.length() >= 1) { panic("the main pane told the core nothing of the chat it shows: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
 }

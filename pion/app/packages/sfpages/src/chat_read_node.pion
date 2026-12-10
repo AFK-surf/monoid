@@ -86,6 +86,8 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // (the window it is drawn in, taken as it is made: what it tells as shown is that window's being shown, sfbase's
   // in_front_of; a chat's window of its own shown while the first is not)
   let here_wid = ui::current_window_id()
+  // (drawn as a side chat (side_quiet): this page tells it read alone, never as the chat shown)
+  let quiet = side_is_quiet(v)
   // (the chat's while it is open: a page made again for it, as another comes over it and goes, goes on from it)
   let a : ChatRead = match collections::ordered_map_get_mapkey(chat_reads, k) {
     Some(was) => was
@@ -197,7 +199,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     // (its end seen: at its foot with all there drawn whole, not a message still on its way in; @view.Sight's; only
     // while the app is in front, what comes behind it not read)
     if sfbase::in_front_of(here_wid) {
-      chat_read_focus(src, r, cv, a, !cv.newer && s.foot_whole)
+      chat_read_focus(src, r, cv, a, !cv.newer && s.foot_whole, quiet)
     }
     // (where it is, the app in front or not: a glide that ends as it goes behind still leaves it there)
     if placing.v && !signals::untracked(fn() { scroll.in_hand() }) {
@@ -354,7 +356,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         (a.refresh)()
         let cv = signals::untracked(view)
         if sfbase::in_front_of(here_wid) {
-          chat_read_focus(src, r, cv, a, false)
+          chat_read_focus(src, r, cv, a, false, quiet)
         }
         chat_read_place(src, r, cv, a, exact=true)
       }
@@ -439,8 +441,8 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
 
 ///|
 /// The core told chat `r` (view `v`) shows, its end seen or not (with `endSeq` from the laid-out Sight), and the last
-/// message seen whole, as any changes.
-fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, end : Bool) -> Unit {
+/// message seen whole, as any changes; told read alone where its page is a side chat's (`quiet`).
+fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, a : ChatRead, end : Bool, quiet : Bool) -> Unit {
   let end_seq = if end {
     if a.sight_end_seq >= 0.0 {
       a.sight_end_seq
@@ -452,7 +454,7 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
   }
   // (a side chat drawn beside the chat shown: never told as shown, which stays the chat beside it (side_quiet); what
   // it has had seen whole told read alone, as a row's 标为已读 tells it (`chat.read`))
-  if side_is_quiet(r.station + "\u{1}" + r.session) {
+  if quiet {
     let read = "read \{dmath::format_double_shortest(a.whole)}"
     guard !src.read_only && a.whole >= 0.0 && a.told_focus != read && v.thread is Some(thread) else { return }
     a.told_focus = read
@@ -582,7 +584,7 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   find_goes.remove(k)
   match v {
     Some(view) if !src.read_only => {
-      if told_left && !side_is_quiet(k) {
+      if told_left {
         sfbase::focus_said_of(src, a.wid, collections::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))]))
       }
       chat_read_place(src, r, view, a, exact=true, leaving=true)

@@ -130,10 +130,14 @@ fn take_asked(what : String) -> Bool {
 /// chat's page mounts), the frame told (`sent`); what the core does, in order: the
 /// words taken, the chat made, what is written meanwhile on into its draft; then the message sent into it, once both
 /// are. The chat not made: the page the new chat again, its scene back (`back`), what was taken back in its composer,
-/// saying why; the message not taken in: back in the chat's composer.
-fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, stays? : Bool, back : () -> Unit) -> Unit {
-  let stays = match stays { Some(x) => x, None => false }
-  let fresh = sfbase::fresh
+/// saying why; the message not taken in: back in the chat's composer. A page that stays where it is (`stays`: a side
+/// chat's) keeps what it keeps of the chat apart from the page's (NewChatStays' `fresh`), and its frame shows the new
+/// chat again (its `failed`) where the chat was not made or its words not taken.
+fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, stays~ : Option[NewChatStays], back : () -> Unit) -> Unit {
+  let fresh = match stays {
+    Some(s) => s.fresh
+    Option::None => sfbase::fresh
+  }
   let draft = station + ":" + key
   let sig = sfbase::picked_sig(v)
   view::transition(fn() {
@@ -154,7 +158,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     fresh.scene.set(v)
     leaves()
     // (a page that stays where it is (a side chat's): none becomes the chat in its place)
-    if !stays {
+    if stays is Option::None {
       fresh.became.set(Some(r))
     }
   })
@@ -166,7 +170,12 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   let sending = signals::ref_new(true)
   let toasted = signals::ref_new(false)
   let navigated = signals::ref_new(false)
-  new_chat_state.send_seq += 1
+  // (staying where it is, the chat not made before its frame was to show it: never shown)
+  let gave_up = signals::ref_new(false)
+  // (the new chat page's sends counted alone: a side chat's sending never makes one of the page's not its own)
+  if stays is Option::None {
+    new_chat_state.send_seq += 1
+  }
   let send_seq = new_chat_state.send_seq
   let toast_once = fn(msg : String) {
     if !toasted.v && msg != "" {
@@ -176,7 +185,7 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   }
   // (this send still the page's: the new chat not begun anew since, nor this one sent again under its key; what the
   // core answers late of one that is not touches nothing of what the page is now)
-  let ours = fn() { fresh.made.get() == key && new_chat_state.send_seq == send_seq }
+  let ours = fn() { fresh.made.get() == key && (stays is Some(_) || new_chat_state.send_seq == send_seq) }
   // (not sent after all: its row gone from the list, its words back in the chat's composer, saying why, unless
   // something is written there by now: then said so, as send_in_chat's)
   let not_sent = fn(why : String) {
@@ -202,12 +211,28 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   let return_to_new_chat = fn(clear_made : Bool) {
     let had_cursor = ui::field_has_focus()
     let here = ours() && sfbase::app.nav.top() is sfbase::Page::Chat(top) && top == r
-    if ours() {
+    let mine = ours()
+    if mine {
       if clear_made {
         fresh.made.set("")
       }
       fresh.starting.set(false)
       fresh.became.set(Option::None)
+    }
+    // (staying where it is: its frame shows the new chat again in the chat's place, what was written back in its
+    // draft; nothing of the stack's)
+    match stays {
+      Some(s) => {
+        if mine {
+          if navigated.v {
+            (s.failed)(r)
+          } else {
+            gave_up.v = true
+          }
+        }
+        return
+      }
+      Option::None => ()
     }
     if here {
       // (the cursor in the chat's composer, as it was taken over from the new chat's (`became`): back with the
@@ -337,12 +362,13 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   sfbase::writing_carry(src, d.key, draft)
   navigated.v = true
   view::transition(fn() {
-    new_chat_reset()
-    // (staying where it is: begun anew for what is asked next, the chat shown where the frame shows it)
-    if stays {
-      sfbase::fresh_reset()
-      sent(r)
+    // (staying where it is: the chat shown where the frame shows it, nothing of the new chat page's begun anew)
+    if stays is Some(_) {
+      if !gave_up.v {
+        sent(r)
+      }
     } else {
+      new_chat_reset()
       sent(r)
       sfbase::app.nav.become(sfbase::Page::Chat(r))
     }
