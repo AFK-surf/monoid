@@ -3253,3 +3253,23 @@ test "hub writer W7: a response to an OPEN the shell has not acknowledged lets t
   hub_must(hub_writer_free(link) && !link.closed, "the stale word changes nothing")
   h.stop()
 }
+
+test "hub writer: a frame acknowledged as the stall comes due is not taken as stalled before the writer's next turn" {
+  let (h, link) = hub_out_warm()
+  h.hold_sends = true
+  let counts : Array[Int] = []
+  hub_out_counted(link, counts)
+  h.drain()
+  let due = link.out_since + HUB_OUT_STALL_MS.to_int64()
+  hub_must(link.out_busy && link.out_stalled(due), "a frame held the whole stall is stalled")
+  // (what the shell's word does before the writer yields its turn: the keepalive may wake in that same instant)
+  link.out_written()
+  hub_must(link.out_busy && !link.out_stalled(due) && counts == [1], "the written frame is no longer held while its turn waits")
+  let _ = h.rt.fork_quiet_named("hub-out-ack", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.out_turn_k(link.out_seq, done)
+  })
+  h.hold_sends = false
+  hub_out_ack_all(h)
+  hub_must(hub_writer_free(link) && !link.closed && counts == [1], "the writer goes on, the link kept")
+  h.stop()
+}

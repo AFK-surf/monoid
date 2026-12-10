@@ -19,8 +19,6 @@ struct HubStream {
   mut pending_win_wire : Int
   mut win_flushing : Bool
   mut send_wakeup : effect::Deferred[Unit]
-  stopped : effect::Deferred[effect::Exit[Unit]]
-  head_arrived : effect::Deferred[Unit]
   mut sent_open : Bool
   mut sent_rst : Bool
   mut opened_at : Int64
@@ -35,7 +33,6 @@ fn HubStream::stop(self : HubStream, why : effect::EffectError) -> Unit {
   }
   self.inbox.shutdown()
   let _ = self.send_wakeup.fail(why)
-  let _ = self.stopped.succeed(effect::Exit::Failed(why))
 }
 
 fn HubStream::eof(self : HubStream) -> Unit {
@@ -192,9 +189,10 @@ fn SharedHubLink::out_taken(self : SharedHubLink) -> Array[HubOut] {
   rest
 }
 
-/// Whether the shell has held one frame `HUB_OUT_STALL_MS` by `now`.
+/// Whether the shell has held one frame `HUB_OUT_STALL_MS` by `now`: one it said it wrote is no longer held, though
+/// the writer's next turn (`out_turn_k`) has yet to run.
 fn SharedHubLink::out_stalled(self : SharedHubLink, now : Int64) -> Bool {
-  self.out_busy && now - self.out_since >= HUB_OUT_STALL_MS.to_int64()
+  self.out_cur.is_some() && now - self.out_since >= HUB_OUT_STALL_MS.to_int64()
 }
 
 /// Every frame still queued or held told it failed, each once, as the link closes; a word the shell gives after for
@@ -304,7 +302,6 @@ fn SharedHubLink::dispatch_binary(self : SharedHubLink, data : Bytes) -> Bool {
   } else {
     if frame.kind == HUB_RES {
       st.received_head = true
-      let _ = st.head_arrived.succeed(())
       if self.probe_sent_at >= 0L && st.opened_at >= self.probe_sent_at {
         self.note_roundtrip(self.sh.rt.now())
       }
@@ -645,8 +642,6 @@ fn SharedHubLink::exchange_k(
     pending_win_wire: 0,
     win_flushing: false,
     send_wakeup: effect::Deferred::new(),
-    stopped: effect::Deferred::new(),
-    head_arrived: effect::Deferred::new(),
     sent_open: false,
     sent_rst: false,
     opened_at: -1L,
