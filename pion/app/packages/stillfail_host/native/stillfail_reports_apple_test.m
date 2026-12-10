@@ -1,4 +1,5 @@
-// Unit tests for Apple (macOS/iOS) MemoryRunaway Cloud Trace formatting and persistence state machine.
+// Unit tests for Apple (macOS/iOS) Cloud Trace details (MemoryRunaway's, a kept crash's and watchdog hang's), their
+// persistence state machines and `crash_pending`'s once-only scan of kept reports.
 // Run on macOS (and in pipeline.yml `check-mac`):
 //   clang -fobjc-arc -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined \
 //     -framework Foundation pion/app/packages/stillfail_host/native/stillfail_reports_apple_test.m -o /tmp/apple_reports_test
@@ -247,6 +248,215 @@ static void test_said_events(void) {
   check_eq(sf_said_event(@"core_pion"), nil, "a prefix: none");
 }
 
+
+// A MetricKit crash diagnostic as `sf_keep` keeps it: its metadata and the crashed thread's chain of `frames`
+// ({binaryName, offsetIntoBinaryTextSegment}), innermost first, on the thread MetricKit attributes it to.
+static NSDictionary *crash_kept(NSDictionary *meta, NSArray<NSArray *> *frames, double at) {
+  NSDictionary *chain = nil;
+  for (NSArray *f in frames.reverseObjectEnumerator) {
+    NSMutableDictionary *d = [@{@"binaryName" : f[0], @"offsetIntoBinaryTextSegment" : f[1], @"address" : @(0x100000000ULL),
+                                @"binaryUUID" : @"7E1A0D33-0000-0000-0000-000000000000"} mutableCopy];
+    if (chain) d[@"subFrames"] = @[ chain ];
+    chain = d;
+  }
+  NSMutableDictionary *diag = [NSMutableDictionary dictionary];
+  if (meta) diag[@"diagnosticMetaData"] = meta;
+  diag[@"callStackTree"] = @{
+    @"callStacks" : @[
+      @{@"threadAttributed" : @NO, @"callStackRootFrames" : @[ @{@"binaryName" : @"other", @"offsetIntoBinaryTextSegment" : @1} ]},
+      @{@"threadAttributed" : @YES, @"callStackRootFrames" : chain ? @[ chain ] : @[]},
+    ]
+  };
+  return @{@"kind" : @"crash", @"at" : @(at), @"diagnostic" : diag};
+}
+
+static void test_crash_detail(void) {
+  NSDictionary *meta = @{
+    @"exceptionType" : @1,
+    @"exceptionCode" : @1,
+    @"signal" : @11,
+    @"terminationReason" : @"Namespace SIGNAL, Code 0xb",
+    @"virtualMemoryRegionInfo" : @"0 is not in any region /Users/lin/secret",
+    @"appVersion" : @"0.1.163",
+  };
+  NSDictionary *k = crash_kept(meta, @[ @[ @"stillfail", @0x12ab0 ], @[ @"libsystem_c.dylib", @0x45f0 ] ], 1000);
+  check_eq(sf_crash_trace_detail(k),
+           @"exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV term=SIGNAL:0xb at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0",
+           "crash detail: exception, code, signal, termination, where and frames");
+
+  // An uncaught Objective-C exception: its name, never its message.
+  NSDictionary *objc = crash_kept(@{
+    @"exceptionType" : @10,
+    @"exceptionCode" : @0,
+    @"signal" : @6,
+    @"objectiveCexceptionReason" : @{@"exceptionName" : @"NSInvalidArgumentException", @"composedMessage" : @"lin@example.com is bad"},
+    @"terminationReason" : @"Namespace SPRINGBOARD, Code 0x8BADF00D, process-visibility: foreground lin's iPhone",
+  }, @[ @[ @"CoreFoundation", @0x10 ] ], 1000);
+  check_eq(sf_crash_trace_detail(objc),
+           @"exc=EXC_CRASH(0x0) sig=SIGABRT objc=NSInvalidArgumentException term=SPRINGBOARD:0x8badf00d at=CoreFoundation+0x10 frames=CoreFoundation+0x10",
+           "crash detail: Objective-C exception name, termination namespace and code alone");
+
+  // No frames: the head alone.
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @6}, @[], 0)), @"sig=SIGABRT", "crash detail without frames");
+  // Frames alone (no metadata): where, and the frames.
+  check_eq(sf_crash_trace_detail(crash_kept(nil, @[ @[ @"stillfail", @0x20 ] ], 0)), @"at=stillfail+0x20 frames=stillfail+0x20",
+           "crash detail without metadata");
+  // Nothing said: none (the app says detected_on_launch).
+  check_eq(sf_crash_trace_detail(crash_kept(@{}, @[], 0)), nil, "crash detail: none when MetricKit said nothing");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash"}), nil, "crash detail: none without a diagnostic");
+  check_eq(sf_crash_trace_detail(@{@"kind" : @"crash", @"diagnostic" : @"not a dictionary"}), nil, "crash detail: odd diagnostic");
+  // An unknown termination reason is left out whole (its text may say anything).
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"signal" : @9, @"terminationReason" : @"killed by /Users/lin/bin/x"}, @[], 0)),
+           @"sig=SIGKILL", "crash detail: free-text termination left out");
+
+  // Many frames: at most 6.
+  NSMutableArray *many = [NSMutableArray array];
+  for (int i = 0; i < 40; i++) [many addObject:@[ [NSString stringWithFormat:@"m%d", i], @(i) ]];
+  NSString *capped = sf_crash_trace_detail(crash_kept(@{@"signal" : @11}, many, 0));
+  check_eq(capped, @"sig=SIGSEGV at=m0+0x0 frames=m0+0x0,m1+0x1,m2+0x2,m3+0x3,m4+0x4,m5+0x5", "crash detail: 6 frames at most");
+
+  // Long module names, paths and odd bytes: base names of [A-Za-z0-9._+-], 48 bytes, 480 in all, whole frames only.
+  NSMutableArray *longer = [NSMutableArray array];
+  for (int i = 0; i < 6; i++) {
+    NSMutableString *name = [NSMutableString stringWithString:@"/Users/lin/Library/"];
+    for (int j = 0; j < 30; j++) [name appendString:@"模块😀"];
+    [name appendFormat:@"%d", i];
+    [longer addObject:@[ name, @(0xffffffffffffULL) ]];
+  }
+  NSString *wide = sf_crash_trace_detail(crash_kept(@{@"exceptionType" : @1, @"exceptionCode" : @(-1), @"signal" : @10}, longer, 0));
+  NSData *bytes = [wide dataUsingEncoding:NSUTF8StringEncoding];
+  check(bytes.length == wide.length && bytes.length <= 480, "crash detail: ASCII, at most 480 bytes");
+  check([wide rangeOfString:@"/"].location == NSNotFound && [wide rangeOfString:@"lin"].location == NSNotFound,
+        "crash detail: no path or user name");
+  check([wide hasSuffix:@"+0xffffffffffff"], "crash detail: ends on a whole frame");
+  check_contains(wide, @"exc=EXC_BAD_ACCESS(0xffffffffffffffff) sig=SIGBUS at=", "crash detail: odd code");
+  for (NSString *w in [wide componentsSeparatedByString:@" "]) {
+    NSRange eq = [w rangeOfString:@"="];
+    check(eq.location != NSNotFound && eq.location > 0, "crash detail: every word key=value");
+  }
+  check_eq(sf_detail_module(@"???"), @"unknown", "module: unknown");
+  check_eq(sf_detail_module(@""), @"unknown", "module: empty");
+  check_eq(sf_detail_module(@"/private/var/containers/Bundle/Application/X/still.fail.app/still fail"), @"still_fail",
+           "module: base name, odd bytes as _");
+  check_eq(sf_detail_module(@42), @"42", "module: a number");
+  check_eq(sf_detail_module(@[]), @"unknown", "module: not a string");
+
+  // Odd types where numbers or strings are expected: no crash, those fields left out.
+  NSDictionary *odd = @{
+    @"kind" : @"crash",
+    @"diagnostic" : @{
+      @"diagnosticMetaData" : @{@"exceptionType" : @"EXC_BAD_ACCESS", @"signal" : @[], @"terminationReason" : @{}, @"objectiveCexceptionReason" : @"x"},
+      @"callStackTree" : @{@"callStacks" : @[ @"x", @{@"threadAttributed" : @YES, @"callStackRootFrames" : @[ @{@"binaryName" : @[], @"offsetIntoBinaryTextSegment" : @"12"} ]} ]},
+    },
+  };
+  check_eq(sf_crash_trace_detail(odd), @"at=unknown+0x0 frames=unknown+0x0", "crash detail: odd types");
+  // An unknown exception type and signal: their numbers.
+  check_eq(sf_crash_trace_detail(crash_kept(@{@"exceptionType" : @99, @"signal" : @30}, @[], 0)), @"exc=EXCEPTION_99 sig=SIGNAL_30",
+           "crash detail: unknown exception and signal");
+}
+
+static void test_watchdog_detail(void) {
+  NSDictionary *k = @{
+    @"kind" : @"watchdog_hang",
+    @"hang_ms" : @5200,
+    @"frames" : @[
+      @{@"binary" : @"stillfail", @"offset" : @0x12ab0, @"symbol" : @"secret_fn", @"symbol_offset" : @4, @"address" : @1},
+      @{@"binary" : @"CoreFoundation", @"offset" : @0x1f00},
+    ],
+  };
+  check_eq(sf_watchdog_trace_detail(k), @"hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00",
+           "watchdog detail: length and frames, never symbols");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @2100.7}), @"hang_ms=2100", "watchdog detail: no frames");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang"}), nil, "watchdog detail: none without a length");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @"5200"}), nil, "watchdog detail: length not a number");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @1e300}), nil, "watchdog detail: length out of range");
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @(-5)}), nil, "watchdog detail: negative length");
+  NSMutableArray *many = [NSMutableArray array];
+  for (int i = 0; i < 70; i++) [many addObject:@{@"binary" : @"m", @"offset" : @(i)}];
+  check_eq(sf_watchdog_trace_detail(@{@"kind" : @"watchdog_hang", @"hang_ms" : @3000, @"frames" : many}),
+           @"hang_ms=3000 frames=m+0x0,m+0x1,m+0x2,m+0x3,m+0x4,m+0x5", "watchdog detail: 6 frames at most");
+}
+
+static NSDictionary *wd_kept(double ms, double at) {
+  return @{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(ms), @"frames" : @[ @{@"binary" : @"stillfail", @"offset" : @(ms)} ]};
+}
+
+// `crash_pending` across starts, with reports.json's state kept between them as `sf_scan_crash_pending_mask` keeps it
+// (`sf_mirrored_add` of each start's `fresh`), and the kept files staying (PostHog not taking them).
+static void test_pending_scan_once(void) {
+  NSMutableDictionary *disk = [NSMutableDictionary dictionary];
+  NSMutableArray *files = [NSMutableArray arrayWithArray:@[
+    @{@"id" : @"c1", @"kept" : crash_kept(@{@"signal" : @11}, @[ @[ @"old", @1 ] ], 1000)},
+    @{@"id" : @"h1", @"kept" : @{@"kind" : @"hang", @"at" : @1500, @"hang_ms" : @3000, @"diagnostic" : @{}}},
+    @{@"id" : @"c2", @"kept" : crash_kept(@{@"signal" : @6}, @[ @[ @"new", @2 ] ], 2000)},
+    @{@"id" : @"w1", @"kept" : wd_kept(4000, 1200)},
+    @{@"id" : @"x", @"kept" : @{@"kind" : @"what"}},
+    @{@"id" : @"bad", @"kept" : @"not json object"},
+    @"not a report",
+  ]];
+  // Start 1: every kind told, the latest crash's detail (c2, kept after c1, though listed first).
+  [files exchangeObjectAtIndex:0 withObjectAtIndex:2];
+  SFPendingScan *s1 = sf_pending_scan(files, disk[@"mirrored"]);
+  check(s1->mask == (1 | 2 | 8), "start 1: crash, watchdog and MetricKit hang told");
+  check_eq(s1->crashDetail, @"sig=SIGABRT at=new+0x2 frames=new+0x2", "start 1: the latest crash's detail");
+  check_eq(s1->hangDetail, @"hang_ms=4000 frames=stillfail+0xfa0", "start 1: the watchdog hang's detail");
+  check(s1->fresh.count == 4, "start 1: four told (unknown kinds and odd entries left)");
+  sf_mirrored_add(disk, s1->fresh);
+
+  // Start 2: the same files (PostHog did not take them): nothing told again, no detail.
+  SFPendingScan *s2 = sf_pending_scan(files, disk[@"mirrored"]);
+  check(s2->mask == 0, "start 2: kept reports not told again");
+  check(s2->crashDetail == nil && s2->hangDetail == nil, "start 2: no detail again");
+  check(s2->fresh.count == 0, "start 2: nothing new");
+  sf_mirrored_add(disk, s2->fresh);
+
+  // Start 3: a new crash kept beside the old: it alone is told, with its own detail.
+  [files addObject:@{@"id" : @"c3", @"kept" : crash_kept(@{@"exceptionType" : @1, @"exceptionCode" : @2}, @[], 3000)}];
+  SFPendingScan *s3 = sf_pending_scan(files, disk[@"mirrored"]);
+  check(s3->mask == 1, "start 3: only the new crash told");
+  check_eq(s3->crashDetail, @"exc=EXC_BAD_ACCESS(0x2)", "start 3: the new crash's detail");
+  check(s3->hangDetail == nil, "start 3: no hang detail");
+  check(s3->fresh.count == 1 && [s3->fresh[0] isEqual:@"c3"], "start 3: c3 told");
+
+  // A start that ended before remembering (no `sf_mirrored_add`) tells it again at the next: at least once.
+  SFPendingScan *s4 = sf_pending_scan(files, disk[@"mirrored"]);
+  check(s4->mask == 1, "start ended early: told again");
+  sf_mirrored_add(disk, s4->fresh);
+  check(sf_pending_scan(files, disk[@"mirrored"])->mask == 0, "after remembering: not again");
+
+  // A new crash with nothing to say still counts (the app says detected_on_launch), and once.
+  [files addObject:@{@"id" : @"c4", @"kept" : crash_kept(@{}, @[], 4000)}];
+  SFPendingScan *s5 = sf_pending_scan(files, disk[@"mirrored"]);
+  check(s5->mask == 1 && s5->crashDetail == nil, "start 5: a crash without detail still told");
+  sf_mirrored_add(disk, s5->fresh);
+  check(sf_pending_scan(files, disk[@"mirrored"])->mask == 0, "start 6: not again");
+
+  // A corrupt `mirrored` (not a list) is read as none.
+  SFPendingScan *s6 = sf_pending_scan(files, @"corrupt");
+  check(s6->mask == (1 | 2 | 8), "corrupt mirrored: everything told");
+  NSMutableDictionary *corrupt = [@{@"mirrored" : @{}} mutableCopy];
+  sf_mirrored_add(corrupt, @[ @"a" ]);
+  check([corrupt[@"mirrored"] isEqual:@[ @"a" ]], "corrupt mirrored replaced by a list");
+  // Duplicate ids in one scan count once.
+  SFPendingScan *dup = sf_pending_scan(@[ @{@"id" : @"d", @"kept" : wd_kept(3000, 1)}, @{@"id" : @"d", @"kept" : wd_kept(3000, 1)} ], nil);
+  check(dup->fresh.count == 1, "duplicate ids told once");
+}
+
+static void test_mirrored_bounded(void) {
+  NSMutableDictionary *disk = [@{@"sent" : @[ @"s" ]} mutableCopy];
+  NSMutableArray *ids = [NSMutableArray array];
+  for (int i = 0; i < 250; i++) [ids addObject:[NSString stringWithFormat:@"r%03d", i]];
+  sf_mirrored_add(disk, [ids subarrayWithRange:NSMakeRange(0, 150)]);
+  sf_mirrored_add(disk, [ids subarrayWithRange:NSMakeRange(100, 150)]);
+  NSArray *told = disk[@"mirrored"];
+  check(told.count == 200, "mirrored holds at most 200 ids");
+  check([told.firstObject isEqual:@"r050"] && [told.lastObject isEqual:@"r249"], "mirrored keeps the newest, in order");
+  check([disk[@"sent"] isEqual:@[ @"s" ]], "mirrored leaves PostHog's sent alone");
+  // A report remembered is not told; one forgotten (200 newer since, its file long gone) would be.
+  check(sf_pending_scan(@[ @{@"id" : @"r249", @"kept" : wd_kept(3000, 1)} ], told)->mask == 0, "remembered id not told");
+  check(sf_pending_scan(@[ @{@"id" : @"r000", @"kept" : wd_kept(3000, 1)} ], told)->mask == 2, "forgotten id told");
+}
+
 int main(void) {
   @autoreleasepool {
     test_said_events();
@@ -256,6 +466,10 @@ int main(void) {
     test_state_machine_trigger_crash_and_single_shot();
     test_state_machine_live_and_deferred_clear();
     test_state_machine_late_signin_isolation();
+    test_crash_detail();
+    test_watchdog_detail();
+    test_pending_scan_once();
+    test_mirrored_bounded();
     if (!bad) printf("stillfail_reports_apple_test: ok\n");
     return bad ? 1 : 0;
   }
