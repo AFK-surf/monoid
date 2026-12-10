@@ -212,6 +212,11 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       sf::set_words(sfbase::fill)
       sfdesk::side_tab_open(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }))
     }
+    // (the same on a phone: in the sheet over it)
+    "chat-side-sheet-sent" => {
+      sf::set_words(sfbase::fill)
+      (sfbase::side_chat_open.v)(src, r, sfpages::side_tab_of(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "", station_name: "Willow" }), 390.0)
+    }
     "chat-subchats-pop" | "chat-subchats-many" | "chat-subchats-one" | "chat-subchats-one-note" | "chat-subchats-tall" | "chat-subchats-done-only" | "chat-subchats-done-many" | "chat-subchats-idle" =>
     open_subchats(src, r)
     "chat-job" => {

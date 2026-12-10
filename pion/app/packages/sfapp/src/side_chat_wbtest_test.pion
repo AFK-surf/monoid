@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "settings"
 import "sfbase"
 import "sfdesk"
@@ -211,4 +212,91 @@ test "大屏: the same chat in the side panel and the main pane: the main pane s
   t.run_for(ui::move_most_ms)
   let focused = collections::arr_filter(named(calls, "client.focus"), fn(m) { m.params.stringify().contains("s-c1") && m.params.stringify().contains("\"chat\"") })
   if !(focused.length() >= 1) { panic("the main pane told the core nothing of the chat it shows: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
+}
+
+///|
+fn side_n(x : Double) -> String {
+  dmath::format_double_shortest(x)
+}
+
+///|
+/// Words `label` drawn now right of `x0` (the side panel's, or anywhere at 0), seen (not see-through): their (x, y, w, h,
+/// alpha), the first.
+fn side_seen(t : ui::Tester, label : String, x0 : Double) -> Option[(Double, Double, Double, Double, Double)] {
+  match collections::arr_filter(t.words(), fn(w) { w.0 == label && w.1 >= x0 }) {
+    xs if xs.length() >= 1 => Some((xs[0].1, xs[0].2, xs[0].3, xs[0].4, xs[0].5))
+    _ => Option::None
+  }
+}
+
+///|
+/// The send button of the side chat's composer (right of `x0`): its rect.
+fn side_send_rect(t : ui::Tester, x0 : Double) -> (Double, Double, Double, Double) {
+  let at = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == "发送" && s.role is view::Role::Button && s.rect.0 >= x0 })
+  guard at.length() >= 1 else { panic("no send button of the side chat's") }
+  at[at.length() - 1].rect
+}
+
+///|
+test "大屏: the side NewChat asked after a chat was sent from the NewChat page: its choices and composer seen whole, none faded with that page" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  // (a chat sent from the NewChat page: its way into that chat begun and run to its end, as the page leaves)
+  sfbase::fresh_choreo_start(true, t.time())
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  for label in ["预设", "Willow"] {
+    guard side_seen(t, label, 900.0) is Some((_, _, _, _, a)) else { panic("「\{label}」 not drawn in the side NewChat") }
+    if a != 1.0 { panic("「\{label}」 drawn at alpha \{side_n(a)} in the side NewChat") }
+  }
+  let (_, sy, _, _) = side_send_rect(t, 900.0)
+  if sy < 600.0 { panic("the side NewChat's composer not at its foot: its send at y \{side_n(sy)}") }
+}
+
+///|
+test "大屏: the side NewChat is a pane: no picture nor heading, its choices whole in a line over its composer at the panel's foot, where the chat it becomes has its own" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  if side_seen(t, "想让 agent 做什么？", 900.0) is Some(_) { panic("the NewChat page's heading drawn in the side panel") }
+  guard side_seen(t, "预设", 900.0) is Some((_, py, _, ph, _)) else { panic("「预设」 left out of the side NewChat's choices") }
+  if !(t.lines_of("预设") == ["预设"]) { panic("「预设」 cut: \{t.lines_of("预设").join("|")}") }
+  let (dx, dy, dw, dh) = side_send_rect(t, 900.0)
+  if py + ph > dy { panic("the choices over the composer's send: 预设 foot \{side_n(py + ph)}, send top \{side_n(dy)}") }
+  if dy + dh < 800.0 - 64.0 { panic("the side NewChat's composer hangs over the panel's foot: its send's foot at \{side_n(dy + dh)}") }
+  if !(t.corner_faults() == []) { panic("corner faults: \{t.corner_faults().join("; ")}") }
+  // (sent: the chat it made in its place, its composer's send where the NewChat's was)
+  side_tap_send(t)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let (cx, cy, cw, ch) = side_send_rect(t, 900.0)
+  if (cx - dx).abs() > 0.5 || (cy - dy).abs() > 0.5 || (cw - dw).abs() > 0.5 || (ch - dh).abs() > 0.5 {
+    panic("the composer's send moved as the side NewChat became its chat: (\{side_n(dx)}, \{side_n(dy)}) to (\{side_n(cx)}, \{side_n(cy)})")
+  }
+}
+
+///|
+test "小屏: the side NewChat's sheet at 320 to 480: its choices whole over its composer at the sheet's foot, no picture, nothing cut nor faulted" {
+  for w in [320.0, 360.0, 390.0, 480.0] {
+    let calls : Array[Made] = []
+    let (t, src) = btw_app_tester(calls, w, 844.0, 2)
+    sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, w)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    if !(t.find("侧边对话") is Some(_)) { panic("\{side_n(w)}: no side chat's sheet") }
+    if side_seen(t, "想让 agent 做什么？", 0.0) is Some(_) { panic("\{side_n(w)}: the NewChat page's heading drawn in the sheet") }
+    guard side_seen(t, "预设", 0.0) is Some((px, py, pw, ph, pa)) else { panic("\{side_n(w)}: 「预设」 left out of the sheet's choices") }
+    if pa != 1.0 { panic("\{side_n(w)}: 「预设」 at alpha \{side_n(pa)}") }
+    if px < 0.0 || px + pw > w { panic("\{side_n(w)}: 「预设」 out of the window: \{side_n(px)}..\{side_n(px + pw)}") }
+    if !(t.lines_of("预设") == ["预设"]) { panic("\{side_n(w)}: 「预设」 cut: \{t.lines_of("预设").join("|")}") }
+    let (dx, dy, dw, dh) = side_send_rect(t, 0.0)
+    if py + ph > dy { panic("\{side_n(w)}: the choices over the composer's send: 预设 foot \{side_n(py + ph)}, send top \{side_n(dy)}") }
+    if dx + dw > w || dy + dh < 844.0 - 96.0 { panic("\{side_n(w)}: the composer not at the sheet's foot: its send at (\{side_n(dx)}, \{side_n(dy)}) \{side_n(dw)}×\{side_n(dh)}") }
+    if !(t.corner_faults() == []) { panic("\{side_n(w)}: corner faults: \{t.corner_faults().join("; ")}") }
+    let faults = t.audit()
+    if !(faults == []) { panic("\{side_n(w)}: audit: \{faults.join("; ")}") }
+  }
 }

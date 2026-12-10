@@ -653,8 +653,11 @@ fn composer_foot_scrim_node(foot : view::View, roomy : () -> Bool, made : Option
       Some(_) => scrim.laid_nowhere(.By(roomy), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
       Option::None => ()
     }
+    // (in a sheet itself (a side chat's: composer_in_sheet), none: the sheet's glass is its ground, which a page's
+    // ground cut off at the sheet's foot would stand out from as a band)
+    let in_sheet = scrim.lent(composer_in_sheet_lent) is Some(_)
     let fill_ground = fn() {
-      if made is Option::None && ui::system_tabletop() is Some(_) {
+      if (made is Option::None && ui::system_tabletop() is Some(_)) || in_sheet {
         0L
       } else {
         sf::theme().p.bg

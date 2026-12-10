@@ -45,7 +45,9 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false) |> ignore }) |> ignore
   sfpages::side_quiet(p)
   let shows = fn() { true }
-  p.ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
+  // (on a phone's sheet, the sheet's own ground, one with its head: sfpages' side_ground)
+  let in_sheet = sfpages::side_in_sheet(p)
+  p.ground(.By(fn() { sfpages::side_ground(in_sheet) }), loc="src/sfdesk/side_chat_node.pion@stillfail") |> ignore
   context_node(p)
   sfbase::feel_needed_node(p, own, c)
   sfpages::chat_page_body_node(p, own, c, tips=tips, stint=fn() { 0 }, shows=shows, cover=fn() { 0.0 }, composer=fn(n) {

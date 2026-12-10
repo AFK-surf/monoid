@@ -61,8 +61,12 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
     _ => r.title
   }
   let draft = side_draft_key(r)
-  // (a side chat begun anew: its own, nothing of the new chat page's touched)
-  sfbase::fresh_chat_reset(side_fresh_of(draft))
+  // (a side chat begun anew: its own, nothing of the new chat page's touched; never while what was sent from it is
+  // being made, which it would let go of halfway)
+  let fresh = side_fresh_of(draft)
+  if !signals::untracked(fn() { fresh.starting.get() }) {
+    sfbase::fresh_chat_reset(fresh)
+  }
   // (quoted by whose words and what they say, of no message (`ts` ""): its message is the chat beside it's, which the
   // new chat has nowhere to go to; the mark says which chat it is)
   match quote {
@@ -133,7 +137,9 @@ let side_fresh : collections::OrderedMap[String, sfbase::FreshChat] = collection
 /// The side chat not sent yet beside chat `r`, made as nodes in `v`: the workspace's new chat as its page makes it
 /// (new_chat_node), laid out as wide as `v` is, nothing over it or under it, staying where it is as it is sent (`stays`):
 /// the chat made given to `became`, which shows it in its place; that chat not made after all, or its words not
-/// taken, given to `failed`, which shows this again (its draft back). Its workspace not known here, what to do next.
+/// taken, given to `failed`, which shows this again (its draft back). Laid out as a pane beside the chat
+/// (NewChatNodeFrame's `beside`), as tall as what holds it, its composer at its foot where the chat it becomes has its
+/// own; on a phone's sheet on the sheet's own ground (side_in_sheet). Its workspace not known here, what to do next.
 pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, became : (sfbase::ChatRef) -> Unit, failed : (sfbase::ChatRef) -> Unit) -> Unit {
   let ws = sf_workspace_of(r)
   let w = signals::untracked(fn() {
@@ -160,6 +166,7 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   .basis(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   |> ignore
+  let in_sheet = side_in_sheet(v)
   v.by_room(fn(n, room) {
     n
     .grow(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
@@ -169,7 +176,7 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
     |> ignore
     new_chat_node(n, src, w, NewChatNodeFrame::{
       core: sfbase::settings_core(src, w),
-      ground: fn(_) { sf::theme().p.bg },
+      ground: fn(_) { side_ground(in_sheet) },
       width: fn() { room.width() },
       apart: fn() { false },
       pane: fn() { Option::None },
@@ -178,10 +185,30 @@ pub fn side_new_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       foot: fn() { 0.0 },
       in_place: false,
       stays: Some(NewChatStays::{ draft, fresh, failed }),
+      beside: true,
       sent: became,
     }, tips)
   }, loc="src/sfpages/side_chat.pion@stillfail")
+  // (the box by_room makes round what it holds as tall as its room too, else all of it stands at its top as tall as
+  // what it holds, its composer in mid air)
+  .grow(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
+  .shrink(.Is(1.0), loc="src/sfpages/side_chat.pion@stillfail")
+  .basis(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
+  .min_height(.Is(Some(0.0)), loc="src/sfpages/side_chat.pion@stillfail")
   |> ignore
+}
+
+///|
+/// The ground a side chat is drawn on (`in_sheet`: on a phone's sheet): the sheet's own there (none of its own, so
+/// that its head and what is under it are one ground), else the chat's page's.
+pub fn side_ground(in_sheet : Bool) -> Int64 {
+  if in_sheet { 0L } else { sf::theme().p.bg }
+}
+
+///|
+/// Whether what is made in `v` is a side chat in a phone's sheet (composer_in_sheet).
+pub fn side_in_sheet(v : view::View) -> Bool {
+  v.lent(composer_in_sheet_lent) is Some(_)
 }
 
 ///|
