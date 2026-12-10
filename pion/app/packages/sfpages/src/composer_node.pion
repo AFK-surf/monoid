@@ -453,7 +453,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       if at == set_off_at.v && foot.was_placed() && now != foot_was.v {
         let by = foot_shift.value_at(at) + now - foot_was.v
         foot_shift.put(by, loc="src/sfpages/composer_node.pion@stillfail")
-        foot_shift.go(foot, 0.0, motion::moved(over=set_off_over.v), loc="src/sfpages/composer_node.pion@stillfail")
+        foot_shift.go(foot, 0.0, sf::comma_move_px(over=set_off_over.v), loc="src/sfpages/composer_node.pion@stillfail")
       }
       foot_was.v = now
     })

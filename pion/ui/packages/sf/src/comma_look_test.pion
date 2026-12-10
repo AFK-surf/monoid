@@ -1,4 +1,5 @@
 import "glass"
+import "motion"
 import "ui"
 import "view"
 
@@ -178,4 +179,25 @@ test "comma look: menu items use 6pt corner matching 12pt menu container, send b
   set_comma_look(false)
   ui::set_glass_solid(Option::None)
   comma_look_must(menu_item_corner() == small_panel_inner(r_menu), "menu_item_corner restored when off")
+}
+
+test "comma look: restrained markdown inline code, Comma link blues, and fast spring ease-out specs" {
+  set_comma_look(true)
+  set_dark(Some(false))
+  let lp = theme().p
+  comma_look_must(lp.code_ink == lp.text, "light inline code uses primary text ink, not purple")
+  comma_look_must(lp.blue == 0x3B7CFFFFL, "light link blue matches Comma --color-markdown-text-link")
+  let lrl = table_runs_look()
+  comma_look_must(lrl.code_ground == 0xF1F1F2FFL && lrl.code_ink == lp.text, "light inline code uses neutral pill ground")
+  set_dark(Some(true))
+  let dp = theme().p
+  comma_look_must(dp.code_ink == dp.text, "dark inline code uses primary text ink, not purple")
+  comma_look_must(dp.blue == 0x619EFFFFL, "dark link blue matches Comma --color-markdown-text-link")
+  let drl = table_runs_look()
+  comma_look_must(drl.code_ground == 0x26282BFFL && drl.code_ink == dp.text, "dark inline code uses dark neutral pill ground")
+  comma_look_must(comma_move_unit(over=300.0) == comma_spring_unit(), "comma_move_unit uses fast spring")
+  comma_look_must(comma_move_px(over=300.0) == comma_spring_px(), "comma_move_px uses fast pixel spring")
+  set_dark(Option::None)
+  set_comma_look(false)
+  comma_look_must(comma_move_unit(over=300.0) == motion::moved(over=300.0), "comma_move_unit restores moved when off")
 }
