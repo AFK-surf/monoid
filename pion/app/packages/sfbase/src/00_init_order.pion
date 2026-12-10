@@ -4247,6 +4247,9 @@ let columns_set_off_said : signals::Signal[Int] = signals::signal(0)
 // origin: pages.mbt:554:5:74:81
 pub let chat_foot_dropped : signals::Signal[Option[(String, Double, Double)]] = signals::signal(Option::None)
 
+/// What marks a side chat's pane (pages.pion in_side_pane).
+pub let side_pane_lent : view::Lent[Bool] = view::Lent::new()
+
 // origin: pages.mbt:595:1:50:69
 let page_sources : collections::OrderedMap[Int, Array[PageSource]] = collections::ordered_map_new()
 

@@ -1166,7 +1166,7 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: station, session: key, title: sf::t("web-main.newChat.title"), station_name: name }
   // (its words, cards and files flying from where they stand in this page's composer: composer_sent_from_node, as a
   // chat's own)
-  let from = composer_sent_from_node(src, d)
+  let from = composer_sent_from_node(src, d, box_key=composer_node_key(on.page, d.key))
   let row = sfbase::sent_local(rk, Option::None, words, up, going=going, quotes=quotes, runs=runs, from=from, now=(src.now)())
   // (start unified choreography for actual layout width: wide morphs the roomy composer from middle to foot; narrow
   // hands off any multi-line/attachment extra height so frame 0 never collapses; a side chat's, staying where it is,

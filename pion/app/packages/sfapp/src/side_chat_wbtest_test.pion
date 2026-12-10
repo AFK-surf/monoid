@@ -490,3 +490,25 @@ test "大屏: asked aside again while its chat is being made: that send untouche
   if !(side_tabs_now(src).1 == sfpages::side_new_tab()) { panic("the ask not made as the chat was: " + side_tabs_now(src).0.join(",")) }
   if !(draft.field.text() == "@[整理发布清单] 第二个问题") { panic("the ask's words: \{draft.field.text()}") }
 }
+
+///|
+test "大屏: the same chat in the main pane and its side tab, sent from the side: the main pane's composer keeps what it is held by, and where its foot dropped is the side's own" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  sfdesk::side_chat_became(side_parent(), side_parent())
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  // (both composers of the chat kept apart: two held, never one taking the other's place)
+  if sfpages::composer_sent_holds_count() != 2 { panic("the chat's two composers held as \{sfpages::composer_sent_holds_count()}") }
+  // (three lines written in the side's composer, sent from it: its foot drops)
+  sfbase::writing_set_text(src, "ws1/st1:s-c1", "第一行\n第二行\n第三行")
+  t.run_for(ui::move_most_ms)
+  side_tap_send(t)
+  t.draw()
+  match signals::untracked(fn() { sfbase::chat_foot_dropped.get() }) {
+    Some((key, _, _)) if key == "ws1/st1:s-c1" => panic("the side's foot dropped told as the main pane's")
+    _ => ()
+  }
+  t.run_for(ui::move_most_ms)
+  if sfpages::composer_sent_holds_count() != 2 { panic("a composer's hold let go of by the other's send: \{sfpages::composer_sent_holds_count()}") }
+}

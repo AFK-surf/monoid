@@ -60,7 +60,8 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
   }
   let draft = side_draft_key(r)
   let fresh = side_fresh_of(draft)
-  if signals::untracked(fn() { fresh.starting.get() }) {
+  // (behind the asks put off already too, settled or not yet run: in the order they were asked)
+  if signals::untracked(fn() { fresh.starting.get() }) || collections::ordered_map_contains_mapkey(side_waiting, draft) {
     side_wait(draft, fresh, fn() { side_ask(src, r, v, question, quote, w) })
     return
   }
@@ -69,15 +70,18 @@ pub fn side_ask(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfbase::Ch
 
 ///|
 /// Side chat draft `draft`'s ask `then` put off till what was sent from it (`fresh`) is no longer being made: run then
-/// (a frame later, out of the change that settled it), after the ones put off before it, none dropped.
+/// (a frame later, out of the change that settled it), after the ones put off before it, none dropped. Each batch runs
+/// its own asks alone: one let go of meanwhile (side_chat_reset), and another begun in its place, never touched by it.
 fn side_wait(draft : String, fresh : sfbase::FreshChat, then : () -> Unit) -> Unit {
   match collections::ordered_map_get_mapkey(side_waiting, draft) {
     Some(xs) => {
       xs.push(then)
       return
     }
-    Option::None => side_waiting.set(draft, [then])
+    Option::None => ()
   }
+  let batch : Array[() -> Unit] = [then]
+  side_waiting.set(draft, batch)
   let done = signals::ref_new(false)
   let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   stop.v = signals::effect(fn() {
@@ -87,10 +91,11 @@ fn side_wait(draft : String, fresh : sfbase::FreshChat, then : () -> Unit) -> Un
       (stop.v)()
       // (the effect and the cell that holds its stop name each other: let go of, or neither is ever freed)
       stop.v = fn() { }
+      // (still this batch's: none let go of since; asks come meanwhile run after it, still in turn)
+      guard collections::ordered_map_get_mapkey(side_waiting, draft) is Some(now) && physical_equal(now, batch) else { return }
       side_waiting_stops.remove(draft)
-      let xs = collections::ordered_map_get_mapkey(side_waiting, draft).unwrap_or([])
       side_waiting.remove(draft)
-      for f in xs {
+      for f in batch {
         f()
       }
     })
@@ -316,17 +321,22 @@ let side_quiet_lent : view::Lent[Bool] = view::Lent::new()
 /// what the main pane's composers hand each other (composer_node_shown, the box a composer departed from or flies in
 /// from), nor in the room kept for it by its draft (composer_nodes: a side chat's under its draft's key and `side`).
 pub fn side_pane(v : view::View) -> Unit {
-  v.lends(side_pane_lent, true) |> ignore
+  v.lends(sfbase::side_pane_lent, true) |> ignore
 }
 
 ///|
 /// Whether what is made in `v` is a side chat's (side_pane).
 fn side_pane_is(v : view::View) -> Bool {
-  v.lent(side_pane_lent) is Some(_)
+  sfbase::in_side_pane(v)
 }
 
 ///|
-let side_pane_lent : view::Lent[Bool] = view::Lent::new()
+/// What a composer made in `v` of draft `draft` is kept by where composers are kept by their draft (composer_nodes,
+/// composer_sent_holds, composer_sent_parts, sfbase's chat_foot_dropped): a side chat's its own (`side` after it), the
+/// same chat drawn in the main pane never taking it.
+fn composer_node_key(v : view::View, draft : String) -> String {
+  if side_pane_is(v) { draft + "\u{1}side" } else { draft }
+}
 
 ///|
 /// The composers made in `v` drawn in a sheet themselves (a side chat's on a phone): never receding as the sheet rises

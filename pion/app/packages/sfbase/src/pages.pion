@@ -286,13 +286,26 @@ pub fn column_set_off_by(chat : String, n : view::View, f : () -> Unit) -> Unit 
 /// composer, the rail at its right) is laid out where its column is laid out, at the narrower end of its way, and drawn
 /// moved by as much more as it would stand further right at the width the column is drawn at: past `across`, the rest
 /// of how much wider it is drawn (`by`), so that it goes with the page's right edge as the words at its left go with
-/// its left, none of it stepping where the column is laid out anew (the panel opened, shut).
+/// its left, none of it stepping where the column is laid out anew (the panel opened, shut). A side chat's (`n` in a
+/// side pane: in_side_pane) is none of the main pane's column, the same chat shown there or not: none.
 pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
   match collections::ordered_map_get_mapkey(columns_laid, chat) {
-    Some(f) => f(n)
-    Option::None => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
+    Some(f) if !in_side_pane(n) => f(n)
+    _ => ColumnLaid::{ by: 0.0, across: 0.0, laid: 0.0, toward: 0.0, toward_by: 0.0 }
   }
 }
+
+///|
+/// Whether node `n` is made in a side chat's pane (its tab beside the chat or its sheet, sent or not: sfpages'
+/// side_pane): what is kept of a chat by its key for the main pane's page (its column's way, where its foot dropped)
+/// is never its.
+pub fn in_side_pane(n : view::View) -> Bool {
+  n.lent(side_pane_lent) is Some(_)
+}
+
+///|
+/// What marks a side chat's pane (in_side_pane).
+// moved to 00_init_order.pion: side_pane_lent
 
 ///|
 /// A chat's page made once in node `v` of a stack's (entry `serial`'s: nav_view's and nav_flat_view's `made`), and the
