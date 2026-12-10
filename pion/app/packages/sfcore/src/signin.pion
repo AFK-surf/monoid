@@ -174,7 +174,7 @@ fn tell_device() -> Unit {
     // (the browser: no kind of the core's for it yet)
     _ => return
   }
-  // (none said where a host does not: a replay's, a scripted run's, e2e/run.sh)
+  // (none said where a host does not: a replay's, a scripted run's, scripts/rerecord.sh)
   let machine = ui::env("MBUI_DEVICE_NAME")
   if machine != "" {
     facts.set("machine", codec::Json::String(machine))
