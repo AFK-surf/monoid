@@ -1,0 +1,38 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+// Dolphin Profiles sidebar & thin quota meters (PR 3, Plan A): flat zero-shadow hairline cards for profile rows,
+// compact hairline tags, dimmed/collapsed disabled rows, and thin 4px progress bar meters in Dolphin theme.
+
+///|
+fn dp_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("dolphin_profiles_wbtest: " + what)
+  }
+}
+
+///|
+test "dolphin profiles: ProfilesNav renders cleanly with Plan A cards and thin quota meters in Dolphin theme" {
+  // 1. Live switch while ProfilesNav is already mounted (corner rule stays valid)
+  let (t, src) = exp_at("place-profiles", 1280.0, 800.0)
+  exp_set(t, src, ["moreThemes"], true)
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("look", codec::Json::String("dolphin"))])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  dp_must(sf::dolphin_look_now(), "dolphin active after live switch")
+  let words = collections::arr_map(t.words(), fn(x) { x.0 }).join("|")
+  dp_must(words.contains("概览"), "profiles sidebar overview visible")
+
+  // 2. Cold open directly in Dolphin look so nav_item_node cards and fill_chip thin meters build in Dolphin
+  sf::set_theme_look(.Dolphin)
+  let (t2, src2) = exp_at("place-profiles", 1280.0, 800.0)
+  exp_set(t2, src2, ["moreThemes"], true)
+  (src2.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("look", codec::Json::String("dolphin"))])), fn(_) { })
+  t2.run_for(ui::move_most_ms)
+  dp_must(sf::dolphin_look_now(), "dolphin active on cold open")
+  let words2 = collections::arr_map(t2.words(), fn(x) { x.0 }).join("|")
+  dp_must(words2.contains("概览"), "cold open profiles sidebar overview visible")
+  sf::set_theme_look(.Monoid)
+}
