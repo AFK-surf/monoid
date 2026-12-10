@@ -192,3 +192,71 @@ test "fx (Pion): FX_HOME is absolute under a relative --data, as fx.ts fxHome re
     None => panic("no fx plan")
   }
 }
+
+test "fx (Pion): fx's notice kept bounded as it comes, a long message's last paragraph still read whole and classified" {
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("fx-live-long")
+  let long = StringBuilder()
+  for _ in 0..<2000 { long.write_string("notice line ") }
+  let (_, res, kind) = fx_live_turn(990308L, dir, [("FAKE_FX_FAIL", long.to_string() + "\n\nAI_GATEWAY_API_KEY authentication failed · HTTP 401")], "", "Use chat_post.", "hi")
+  match res {
+    Err(e) => if e != "AI_GATEWAY_API_KEY authentication failed · HTTP 401" || !(kind is TurnFailKind::Auth) { panic("not a sign-in's after a long notice: " + e) }
+    Ok(_) => panic("a key refused ended the turn")
+  }
+  rl_rm_tree(dir)
+}
+
+test "fx (Pion): its last message and that message's id go with a handover, a refusal after it classified by its notice as before" {
+  let dir = rl_temp_dir("fx-handover-said")
+  let stop = host_runtime::CancelToken::new()
+  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
+  let (in0, _, _) = rdl_make_input(dir, "k-fx", "t-1", "", "", "", "", false, stop)
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Fx, dir, None)
+  let chunk = fn(mid : String, text : String) -> base_codec::Json {
+    let up = base_codec::json_obj([("sessionUpdate", base_codec::json_str("agent_message_chunk")), ("messageId", base_codec::json_str(mid)), ("content", base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(text))]))])
+    base_codec::json_obj([("jsonrpc", base_codec::json_str("2.0")), ("method", base_codec::json_str("session/update")), ("params", base_codec::json_obj([("sessionId", base_codec::json_str("s1")), ("update", up)]))])
+  }
+  let p = AcpProcess::new(io, spec, in0, AgyState::unwatched())
+  p.session = "s1"
+  // (the model's text, then fx's own message: a notice, then why the turn failed)
+  acp_track_last_said(p, chunk("m1", "The 401 in auth.ts comes from its rate limit check."), "s1", 4)
+  acp_track_last_said(p, chunk("m2", "Retrying with another model.\n\nMonthly Google AI Ultra plan allowance used up; "), "s1", 4)
+  acp_track_last_said(p, chunk("m2", "resets in 1 d."), "s1", 4)
+  let want = "Retrying with another model.\n\nMonthly Google AI Ultra plan allowance used up; resets in 1 d."
+  let snap = match base_codec::json_parse(p.snapshot("r1")) { Ok(j) => j; Err(e) => panic(e) }
+  if field(snap, "saidLast") != want || field(snap, "saidMsg") != "m2" { panic(base_codec::json_stringify(snap)) }
+  let q = AcpProcess::new(io, spec, in0, AgyState::unwatched())
+  q.take(snap, "s1", "http://127.0.0.1:9/mcp", true)
+  if q.said_in_msg != want || q.said_msg != "m2" { panic("not taken: " + q.said_msg + " " + q.said_in_msg) }
+  match acp_fx_refusal(q) {
+    Some((kind, message)) => if !(kind is TurnFailKind::RateLimit) || message != "Monthly Google AI Ultra plan allowance used up; resets in 1 d." { panic("not its allowance: " + message) }
+    None => panic("nothing said after the handover")
+  }
+  // (and handed on again as taken, through parse_acp's state of it)
+  let again = match base_codec::json_parse(q.snapshot("r2")) { Ok(j) => j; Err(e) => panic(e) }
+  if field(again, "saidLast") != want || field(again, "saidMsg") != "m2" { panic(base_codec::json_stringify(again)) }
+  // (the same message going on after it, another starting anew)
+  acp_track_last_said(q, chunk("m2", " Use a Gemini API key."), "s1", 4)
+  if q.said_in_msg != want + " Use a Gemini API key." { panic(q.said_in_msg) }
+  acp_track_last_said(q, chunk("m3", "Blocked by the content filter."), "s1", 4)
+  match acp_fx_refusal(q) {
+    Some((kind, message)) => if !(kind is TurnFailKind::Model) || message != "Blocked by the content filter." { panic(message) }
+    None => panic("nothing said")
+  }
+  rl_rm_tree(dir)
+}
+
+test "fx (Pion): another runtime's handover snapshot says no message id, as before" {
+  let dir = rl_temp_dir("kiro-handover-said")
+  let stop = host_runtime::CancelToken::new()
+  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
+  let (in0, _, _) = rdl_make_input(dir, "k-kiro", "t-1", "", "", "", "", false, stop)
+  let spec = acp_live_spec(station_drivers::RuntimeKind::Kiro, dir, None)
+  let p = AcpProcess::new(io, spec, in0, AgyState::unwatched())
+  p.session = "s1"
+  p.last_said = "done"
+  p.said_msg = "m9"
+  let s = p.snapshot("r1")
+  if s.contains("saidMsg") || !s.contains("\"saidLast\":\"done\",\"children\":[]") { panic(s) }
+  rl_rm_tree(dir)
+}

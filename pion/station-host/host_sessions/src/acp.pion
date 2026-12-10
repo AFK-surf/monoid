@@ -1,6 +1,5 @@
 import "base_codec"
 import "host_shim"
-import "parse_acp"
 import "js_json"
 import "parse_acp"
 import "pieces"
@@ -575,20 +574,13 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           "cancelled" => return if asked_stop >= 0L { Ok(()) } else { Err("agent interrupted the ACP turn") }
           "refusal" => {
-            // (fx answers `refusal` only for a turn that failed, why said in its last message: classified by the one
-            // list of fx's words, parse_acp `classify`, as the Node station's reader does, the model's where they know
-            // none of it, in fx's own words)
-            // (its notices share that message, a paragraph each, why it failed the last)
-            let paras = p.said_in_msg.split("\n\n")
-            let said_fx = if paras.length() > 0 { paras[paras.length() - 1].trim() } else { "" }
-            if spec.runtime is Fx && said_fx != "" {
-              // (as a bridge runtime's failure is the actor's: bridge_common `bridge_outcome_to_typed`)
-              match bridge_outcome_to_typed(BridgeTurnOutcome::Failed(parse_acp::classify("fx", said_fx), said_fx), "fx", []) {
-                Err((kind, message)) => {
+            if spec.runtime is Fx {
+              match acp_fx_refusal(p) {
+                Some((kind, message)) => {
                   if fail_kind.length() > 0 { fail_kind[0] = kind }
                   return Err(message)
                 }
-                Ok(_) => return Err(said_fx)
+                None => ()
               }
             }
             return Err("the model refused")

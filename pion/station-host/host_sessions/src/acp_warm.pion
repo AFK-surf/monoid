@@ -257,7 +257,13 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   let steering_json = match prop(tr, "steering") { Arr(_) => prop(tr, "steering"); _ => base_codec::json_arr([]) }
   let calls_json = match prop(st, "calls") { Arr(_) => prop(st, "calls"); _ => base_codec::json_arr([]) }
   let children_json = match prop(st, "children") { Arr(_) => prop(st, "children"); _ => base_codec::json_arr([]) }
-  let said_last_json = match prop(st, "saidLast") { Str(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_str(self.last_said) }
+  // (fx: what it said last is its last message alone, `said_in_msg`, and that message's id: acp.ts `snapshot`'s
+  // `saidLast` and `saidMsg`, which parse_acp's state says first)
+  let said_last_json = match prop(st, "saidLast") {
+    Str(s) if s != "" => base_codec::json_str(s)
+    _ => base_codec::json_str(if rt == "fx" { self.said_in_msg } else { self.last_said })
+  }
+  let said_msg = match prop(st, "saidMsg") { Str(s) if s != "" => s; _ => self.said_msg }
   let fields : Array[(String,base_codec::Json)] = [
     ("runtime",base_codec::json_str(rt)),
     ("id",base_codec::json_str(self.session)),
@@ -271,8 +277,9 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
     ("said",prop(st, "said")),
     ("calls",calls_json),
     ("saidLast",said_last_json),
-    ("children",children_json),
   ]
+  if rt == "fx" && said_msg != "" { fields.push(("saidMsg",base_codec::json_str(said_msg))) }
+  fields.push(("children",children_json))
   if aborting && self.warm.asked_stop_wall_ms > 0L {
     fields.push(("abortingSince", base_codec::json_int64(self.warm.asked_stop_wall_ms)))
   }
@@ -393,6 +400,10 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     0
   }
   self.last_said = field(snap, "saidLast")
+  if self.kept.runtime == "fx" {
+    self.said_in_msg = field(snap, "saidLast")
+    self.said_msg = field(snap, "saidMsg")
+  }
   let (until, opened) = agy_adopted_lease(borrowed, snap)
   self.sign_in_until = until
   self.sign_in_opened_at = opened
@@ -481,6 +492,7 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
       ("said", prop(snap, "said")),
       ("calls", prop(snap, "calls")),
       ("saidLast", prop(snap, "saidLast")),
+      ("saidMsg", if self.kept.runtime == "fx" { prop(snap, "saidMsg") } else { base_codec::json_null() }),
       ("children", prop(snap, "children")),
       ("loading", base_codec::json_bool(false)),
       ("session", base_codec::json_str(self.session)),
@@ -489,6 +501,21 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     let s_jv = match js_json::parse(base_codec::json_stringify(s_obj)) { Ok(v) => Some(v); Err(_) => None }
     self.kept.session = parse_acp::Session::of_state(self.kept.runtime, true, t_jv, s_jv)
     self.kept.sid = if kept_sid_valid(self.session) { self.session } else { "" }
+  }
+}
+
+// Why fx failed a turn it answered `refusal` (fx answers it only for a turn that failed, why said in its last message,
+// its notices sharing that message a paragraph each, why it failed the last): classified by the one list of fx's
+// words, parse_acp `classify`, as the Node station's reader does, the model's where they know none of it, in fx's own
+// words, as a bridge runtime's failure is the actor's (bridge_common `bridge_outcome_to_typed`). None where it said
+// nothing.
+fn acp_fx_refusal(p : AcpProcess) -> Option[(TurnFailKind, String)] {
+  let paras = p.said_in_msg.split("\n\n")
+  let said_fx = if paras.length() > 0 { paras[paras.length() - 1].trim() } else { "" }
+  if said_fx == "" { return None }
+  match bridge_outcome_to_typed(BridgeTurnOutcome::Failed(parse_acp::classify("fx", said_fx), said_fx), "fx", []) {
+    Err((kind, message)) => Some((kind, message))
+    Ok(_) => Some((TurnFailKind::Model, said_fx))
   }
 }
 
@@ -516,6 +543,10 @@ fn acp_track_last_said(p : AcpProcess, frame : base_codec::Json, session_id : St
         p.said_msg = mid
       }
       p.said_in_msg = p.said_in_msg + chunk
+      // (bounded as `last_said` is: only its last paragraph is read, kept whole in the tail)
+      if p.said_in_msg.length() > 16384 {
+        p.said_in_msg = p.said_in_msg.slice(p.said_in_msg.length() - 8192, p.said_in_msg.length())
+      }
     }
     p.last_said = p.last_said + chunk
     if p.last_said.length() > 16384 {
