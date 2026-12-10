@@ -102,11 +102,16 @@ function cardInfoAt(s: Store, thread: unknown, n: unknown): { assignee: string |
   return { assignee, card };
 }
 
+const UNREAD_SAID_COVERING_SQL = `SELECT e.n, e.author_kind, e.author FROM thread_state t
+  JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL
+  WHERE t.thread = ?`;
+const UNREAD_SAID_LEGACY_SQL = `SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n
+  WHERE t.thread = ?`;
+
 /// Whether a chat's latest message (that is not a letter) is one its creator has not read: past where they read it
-/// to in the app, and not theirs. Each by its key (thread_state, the message, their read mark).
-function unreadBy(s: Store, thread: number, ref: string, email: string): boolean {
-  const said = s.db.prepare(`SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n
-    WHERE t.thread = ?`).get(thread) as { n: number; author_kind: string; author: string } | undefined;
+/// to in the app, and not theirs. Each by its key (thread_state, the covering entries_said index when present, their read mark).
+function unreadBy(s: Store, thread: number, ref: string, email: string, hasEntriesSaid: boolean): boolean {
+  const said = s.db.prepare(hasEntriesSaid ? UNREAD_SAID_COVERING_SQL : UNREAD_SAID_LEGACY_SQL).get(thread) as { n: number; author_kind: string; author: string } | undefined;
   if (said === undefined) return false;
   if (said.author_kind === "person" && (said.author === ref || said.author.toLowerCase() === email)) return false;
   const read = s.db.prepare("SELECT MAX(n) AS n FROM reads WHERE viewer IN (?1, lower(?1)) AND thread = ?2").get(email, thread) as { n: number | null };
@@ -166,6 +171,7 @@ function attentionOf(
   needInfo: { assignee: string | null; card: string | null } | null,
   creator: string | null,
   email: string | null,
+  hasEntriesSaid: boolean,
 ): Json | null {
   if (latest === null || thread.hiddenAt !== null) return null;
   const mine = email === null ? [] : [email.toLowerCase()];
@@ -181,7 +187,7 @@ function attentionOf(
   }
   if (said === "all_done") {
     if (email === null || creator === null || thread.surface !== store.STILLFAIL_SURFACE) return null;
-    return unreadBy(s, thread.id, creator, email.toLowerCase()) ? { kind: "done", waitsFor: mine, note: words(latest.need) } : null;
+    return unreadBy(s, thread.id, creator, email.toLowerCase(), hasEntriesSaid) ? { kind: "done", waitsFor: mine, note: words(latest.need) } : null;
   }
   if (latest.outcome === "failed" && latest.declared === null) {
     const detail = words(latest.detail);
@@ -343,6 +349,7 @@ export function outflowChats(s: Store, since: number, of: Of = HOME, page: Chats
   const resolvePerson = (ref: string) => (peopleCache.has(ref) ? peopleCache.get(ref) : peopleCache.set(ref, person(s, ref)).get(ref));
   const hasRouterConnects = s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comma_router_connects'").get() !== undefined;
   const hasTaskParticipants = s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comma_task_participants'").get() !== undefined;
+  const hasEntriesSaid = s.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'entries_said'").get() !== undefined;
   const chats: Json[] = [];
   for (const { thread, members, lastActiveAt, connect } of listed) {
     const turns = members.map((m) => turnsBySession.get(m.session) ?? null).filter((x): x is NonNullable<typeof x> => x !== null);
@@ -351,7 +358,7 @@ export function outflowChats(s: Store, since: number, of: Of = HOME, page: Chats
     const who = creator === null ? null : { ref: creator, ...resolvePerson(creator) };
     const creatorEmail = typeof who?.email === "string" && who.email !== "" ? who.email : null;
     const { state: resolvedState, needInfo } = resolveOutflowNeed(s, thread.id, latest);
-    const attention = attentionOf(s, thread, latest, resolvedState, needInfo, creator, creatorEmail);
+    const attention = attentionOf(s, thread, latest, resolvedState, needInfo, creator, creatorEmail, hasEntriesSaid);
     const participants = participantsOf(s, thread, connect, creatorEmail, resolvePerson);
     const isChat = thread.surface === store.STILLFAIL_SURFACE;
     const routerInfo = isChat ? routerConnectsOf(s, thread.id, hasRouterConnects) : { router: false, routerConnects: [] };
