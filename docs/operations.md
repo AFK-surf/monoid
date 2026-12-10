@@ -63,6 +63,19 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
   ```
 
   改完重启 `iroh-relay`。
+- 独立中继的公网地址发现（QAD）与单客户端限速：
+  - `iroh` 1.0+ 移除了 STUN，NAT 后的 station 依赖中继的 QUIC Address Discovery（QAD，默认监听 **UDP 7842**，复用现有 HTTPS TLS 证书）发现自己的公网 UDP `IP:port`。独立中继（自有机器 / 公网 VM）必须在 `/etc/iroh-relay/relay.toml` 开启 `enable_quic_addr_discovery = true` 并放行入站 **UDP 7842**，否则跨 NAT 站间 P2P 打洞无法拿到公网地址，全部流量都会退化到中继。
+  - 单客户端入站限速的表名是 **`[limits.client.rx]`**（不是 `[limits.client_rx]`；`iroh-relay` 会静默忽略未知表名）：
+
+    ```toml
+    enable_quic_addr_discovery = true
+
+    [limits.client.rx]
+    bytes_per_second = 4194304
+    max_burst_bytes = 8388608
+    ```
+
+  - Cloudflare Worker 中继（`cloud/relay-entrypoint.sh`）仅在容器内接收 Worker 转发的内部 HTTP，没有公网 TLS/UDP 入口，因此保持 `enable_quic_addr_discovery = false`，同时启用 `[limits.client.rx]`。
 - 节点 ID 不同的辅助 endpoint 带主 endpoint 转交的 token：`<token>~<签名>`，签名是主 endpoint 私钥对 `stillfail-relay-delegate/1:<辅助 endpoint ID 的 hex>:<token>` 的 Ed25519 签名（base64url，zzj3720/iroh `iroh_relay::delegate`）。中继先按原样验 token，再用 token 的 `sub` 验这个签名，签名里的 ID 必须是握手证明的 ID；转交的 token 随原 token 一起过期，也不能再转交。这样带 token 的有：站点的 keeper 和中继探测（`keep.rs`）、mesh scope 的 neighbor endpoint（`client/shell/src/mesh.rs`、`client/iroh-wasm/src/mesh.rs`）、core 按中继钉住的 endpoint（`client/core-ts/src/mesh.ts` `pinnedKey`、`pion/base` 的 `pinned_key`），以及 iroh 自己的入口探测。配对 endpoint 用的是设备主钥，直接带设备自己的 token。
 - `stillfail-rescue` 有自己的身份，不读站点私钥：站点每次收到 relay token（presence 每次连上都会收到，相同的也算）、启动时、以及每分钟检查到 `<data>/rescue/node_id` 变了时，都替 rescue 签一份转交 token，写入 `<data>/rescue/relay-token`（0600）。rescue 在每 15 秒一次的中继同步里读这个文件，带给它的自定义中继。
 - 切 `enforce` 之前：
