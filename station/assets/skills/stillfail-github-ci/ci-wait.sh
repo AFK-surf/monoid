@@ -36,11 +36,13 @@ query='query($owner: String!, $name: String!, $pr: Int!) {
         workflowRun { databaseId url workflow { name } }
         checkRuns(first: 100, filterBy: { checkType: LATEST }) { pageInfo { hasNextPage }
           nodes { id name status conclusion detailsUrl } } } } } } } } } }'
-shape='.data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
+# (an answer with errors is not taken whole, whatever data it has: a suite it left out is no run that passed)
+shape='select((.errors // []) == []) | .data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
   sha: $p.headRefOid, cross: $p.isCrossRepository,
   more: ($c.checkSuites.pageInfo.hasNextPage or ([$c.checkSuites.nodes[].checkRuns.pageInfo.hasNextPage] | any)),
   checks: ([$c.checkSuites.nodes[].checkRuns.nodes[] | {name, link: .detailsUrl, id, bucket: (
       if .status != "COMPLETED" then "pending"
+      elif .conclusion == null then null
       elif .conclusion == "SUCCESS" then "pass"
       elif .conclusion == "SKIPPED" or .conclusion == "NEUTRAL" then "skipping"
       elif .conclusion == "CANCELLED" then "cancel"
@@ -55,24 +57,27 @@ by_graphql() {
   gh api graphql -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" 2>/dev/null |
     jq -ce "$shape" 2>/dev/null
 }
+# (each call as it answered: a call that failed is no empty list nor a PR from no fork, only gh pr checks' status is
+# not read, being 8 with a check pending and 1 with one failed, its JSON said all the same)
 by_rest() {
   local sha cross c runs
   sha=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid 2>/dev/null) && [ -n "$sha" ] || return 1
-  cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>/dev/null)
-  c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>/dev/null) || c='[]'
-  [ -z "$c" ] && c='[]'
-  runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>/dev/null) || runs='[]'
-  [ -z "$runs" ] && runs='[]'
-  jq -cn --arg sha "$sha" --arg cross "$cross" --argjson c "$c" --argjson runs "$runs" \
-    '{sha: $sha, cross: ($cross == "true"), more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
+  cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>/dev/null) || return 1
+  case "$cross" in true|false) ;; *) return 1 ;; esac
+  c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>/dev/null)
+  runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>/dev/null) || return 1
+  jq -cn --arg sha "$sha" --argjson cross "$cross" --argjson c "$c" --argjson runs "$runs" \
+    'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
 }
 # A look read whole: exactly one JSON object with its commit, the checks and the runs as lists of objects, each check
-# with its bucket and each run with its status; else nothing, and a failed look. Nothing else is judged: a gh that said
-# nothing, no JSON, two documents or a partial answer (a REST call failing in a look) read as "a check failed" before.
+# with its bucket and each run with its status (and its conclusion once completed); else nothing, and a failed look.
+# Nothing else is judged: a gh that said nothing, no JSON, two documents or a partial answer (a REST call failing in a
+# look) read as "a check failed" before.
 whole='select(length == 1) | .[0] | select(type == "object" and (.sha | type) == "string" and .sha != ""
   and (.cross | type) == "boolean" and (.more | type) == "boolean"
   and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
-  and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"))'
+  and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"
+    and (.status != "completed" or ((.conclusion | type) == "string" and .conclusion != ""))))'
 look() {
   local l
   if l=$(by_graphql | jq -sce "$whole" 2>/dev/null) && [ "$(jq -r .more <<< "$l")" = false ]; then

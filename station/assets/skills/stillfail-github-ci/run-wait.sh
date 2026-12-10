@@ -37,18 +37,21 @@ by_graphql() {
   local sha=${shas[$2]:-}
   [ -n "$sha" ] || return 1
   gh api graphql -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -f sha="$sha" 2>/dev/null |
-    jq -ce --argjson id "$1" '[.data.repository.object.checkSuites.nodes[] | select(.workflowRun.databaseId == $id)]
+    jq -ce --argjson id "$1" 'select((.errors // []) == [])
+      | [.data.repository.object.checkSuites.nodes[] | select(.workflowRun.databaseId == $id)]
       | select(length == 1 and (.[0].checkRuns.pageInfo.hasNextPage | not)) | .[0]
       | {status: (.status | ascii_downcase), conclusion: ((.conclusion // "") | ascii_downcase),
          jobs: [.checkRuns.nodes[] | {id, name, url: .detailsUrl, status: (.status | ascii_downcase),
            conclusion: ((.conclusion // "") | ascii_downcase)}]}' 2>/dev/null
 }
-# A run read whole: exactly one JSON object with its status, its conclusion (null or "" until it completed) and its jobs
-# as a list of objects, each with its status; else nothing, and a failed read. Nothing else is judged: a gh that said
+# A run read whole: exactly one JSON object with its status, its conclusion (null or "" until it completed, said once it
+# did) and its jobs as a list of objects, each so too; else nothing, and a failed read. A GraphQL answer with errors is
+# none. Nothing else is judged: a gh that said
 # nothing, no JSON or two documents read as "a job failed" before.
-whole='select(length == 1) | .[0] | select(type == "object" and (.status | type) == "string"
-  and (.conclusion == null or (.conclusion | type) == "string")
-  and (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.status | type) == "string"))'
+whole='def said: (.status | type) == "string" and (.conclusion == null or (.conclusion | type) == "string")
+    and (.status != "completed" or (.conclusion // "") != "");
+  select(length == 1) | .[0] | select(type == "object" and said
+    and (.jobs | type) == "array" and all(.jobs[]; type == "object" and said))'
 read_run() {
   by_graphql "$1" "$2" | jq -sce "$whole" 2>/dev/null ||
     gh run view "$1" -R "$repo" --json status,conclusion,jobs | jq -sce "$whole" 2>/dev/null

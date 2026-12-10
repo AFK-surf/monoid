@@ -124,6 +124,38 @@ for how in "nothing read" "no JSON" "two documents" "a partial answer" "REST's c
   fresh; put 1 graphql "$PENDING"; unread "$how"; put 3 graphql "$RED"
   ci 1 "$how, then failed"; said "$how, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
 done
+# ci-wait.sh: by REST, a call that failed is a look not seen, never an empty list or a PR from no fork; gh pr checks
+# exits 8 with a check pending and 1 with one failed, and what it says then is read
+RUNNING='[{"name":"pipeline","status":"in_progress","conclusion":"","url":"u"}]'
+DONE='[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}]'
+rest() { # <look|all> <checks> <checks' exit code> [runs, else RUNNING]
+  put "$1" sha aaa; put "$1" cross false; put "$1" checks "$2" "$3"; put "$1" runs "${4:-$RUNNING}"
+}
+fresh; put all sha aaa; put all cross true; put all checks '[]'; put all runs '' 1
+ci 2 "a fork's runs unread"; not_said "a fork's runs unread" "comes from a fork"
+fresh; put all sha aaa; put all cross '' 1; put all checks '[]'; put all runs '[]'
+ci 2 "whether from a fork unread"
+fresh; put 1 graphql "$PENDING"; rest all '' 1
+ci 2 "gh pr checks failing, saying nothing"; said "gh pr checks failing, saying nothing" "could not be read for 3 looks"
+fresh; rest 1 '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pending","link":"l"}]' 8
+rest 2 '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pass","link":"l"}]' 0 "$DONE"
+ci 0 "gh pr checks exiting 8 with one pending"; said "gh pr checks exiting 8 with one pending" "All passed: pass 2"
+fresh; rest 1 '[{"name":"build","bucket":"fail","link":"https://github.test/b"},{"name":"test","bucket":"pending","link":"l"}]' 1
+ci 1 "gh pr checks exiting 1 with one failed"; said "gh pr checks exiting 1 with one failed" $'Failed:\nbuild\thttps://github.test/b'
+
+# ci-wait.sh: a GraphQL answer with errors is not taken, though what data it has passes; a run or check completed with
+# no conclusion yet is not read whole
+fresh; put 1 graphql "$PENDING"; put 2 graphql "$(jq -c '. + {errors: [{message: "timeout"}]}' <<< "$GREEN")" 1
+put 3 graphql "$RED"
+ci 1 "GraphQL's errors beside data that passes"; not_said "GraphQL's errors beside data that passes" "All passed"
+fresh; put 1 graphql "$PENDING"; rest 2 '[{"name":"build","bucket":"pass","link":"l"}]' 0 '[{"name":"pipeline","status":"completed","conclusion":null,"url":"u"}]'
+put 3 graphql "$GREEN"
+ci 0 "a run completed with no conclusion, then passed"; not_said "a run completed with no conclusion, then passed" "Runs failed"
+fresh; put 1 graphql "$PENDING"; put 2 graphql "$(pr aaa build:COMPLETED:SUCCESS test:COMPLETED:)"; put 3 graphql "$RED"
+ci 1 "a check completed with no conclusion, then failed"
+said "a check completed with no conclusion, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
+not_said "a check completed with no conclusion, then failed" $'test\thttps'
+
 # ci-wait.sh: 3 looks in a row unread end it (2, saying so); 2 do not, and a look read counts again from none
 fresh; put 1 graphql "$PENDING"
 ci 2 "3 looks unread"; said "3 looks unread" "GitHub could not be read for 3 looks in a row"
@@ -182,6 +214,22 @@ for how in "nothing read" "no JSON" "empty" "two documents" "a partial answer" "
   fresh; put all head aaa; put 1 graphql "$RPENDING"; runread "$how"; put 3 graphql "$RRED"
   rw 1 "$how, then failed"; said "$how, then failed" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
 done
+# run-wait.sh: a GraphQL answer with errors is not taken; a run or job completed with no conclusion is not read whole
+fresh; put all head aaa; put 1 graphql "$RPENDING"; put 2 graphql "$(jq -c '. + {errors: [{message: "timeout"}]}' <<< "$RGREEN")" 1
+put 3 graphql "$RRED"
+rw 1 "GraphQL's errors beside data that succeeded"; not_said "GraphQL's errors beside data that succeeded" "all runs succeeded"
+fresh; put all head aaa; put 1 graphql "$RPENDING"; put 2 view '{"status":"completed","conclusion":null,"jobs":[]}'
+put 3 graphql "$RGREEN"
+rw 0 "a run completed with no conclusion, then succeeded"; not_said "a run completed with no conclusion, then succeeded" "ended"
+fresh; put all head aaa; put 1 graphql "$RPENDING"
+put 2 graphql "$(jq -c '.data.repository.object.checkSuites.nodes[0].conclusion = null' <<< "$RGREEN")"; put 3 graphql "$RRED"
+rw 1 "a suite completed with no conclusion, then failed"; not_said "a suite completed with no conclusion, then failed" "ended"
+said "a suite completed with no conclusion, then failed" $'run 9 failed:\ndeploy'
+fresh; put all head aaa; put 1 graphql "$RPENDING"
+put 2 view '{"status":"completed","conclusion":"success","jobs":[{"name":"deploy","status":"completed","conclusion":null,"url":"u"}]}'
+put 3 graphql "$RRED"
+rw 1 "a job completed with no conclusion, then failed"; not_said "a job completed with no conclusion, then failed" "all runs succeeded"
+
 # run-wait.sh: 3 looks in a row unread end it (2, saying so); 2 do not, and a look read counts again from none
 fresh; put all head aaa; put 1 graphql "$RPENDING"
 rw 2 "3 looks unread"; said "3 looks unread" "cannot read run 9 for 3 looks in a row"
