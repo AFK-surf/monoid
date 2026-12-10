@@ -9,7 +9,7 @@ import "sfpages"
 import "signals"
 import "ui"
 
-// Waiting quotes in the composer (Plan A): capped at min(240pt, 30% of window height) with internal vertical
+// Waiting quotes in the composer: capped at min(240pt, 30% of window height) with internal vertical
 // scrolling, unclipped overhanging corner ✕ buttons, and auto-scroll on newly added / focused quotes.
 
 ///|
@@ -330,5 +330,84 @@ test "composer quotes overflow send: sending 8 overflowing quotes empties draft 
   let (_, _, _, h_after) = qs_composer_box(t)
   if !((h_after - base_h).abs() < 1.0) {
     panic("expected composer height \{dmath::format_double_shortest(h_after)} to return to base \{dmath::format_double_shortest(base_h)} after send")
+  }
+}
+
+///|
+test "composer quotes leave above: removing an off-screen top quote while scrolled to the bottom keeps every frame's sizes steady (sizes_steady)" {
+  let (t, src, _) = qs_open_chat(390.0, 844.0, platform=0)
+  t.set_frame_period(1000.0 / 60.0)
+  for i in 1..<10 {
+    qs_add_quote(src, i)
+  }
+  t.run_for(ui::move_most_ms)
+  if qs_quote_visible(t, "编号-1-") is Some(_) {
+    panic("expected quote 1 scrolled out of view above when 9 quotes overflow")
+  }
+  if !(qs_quote_visible(t, "编号-9-") is Some(_)) {
+    panic("expected quote 9 visible at the bottom when 9 quotes overflow")
+  }
+  let w = sfbase::writing(src, "ws1/st1:s-c1")
+  let first_id = settings::text(Some(w.quotes.get()[0]), "id")
+  sfbase::writing_unquote(src, w, first_id)
+  // (each frame drawn on to rest: a height jumping in one frame fails the Tester as it is drawn)
+  t.run_shown(sf::leave_ms + ui::move_most_ms)
+  if !(w.quotes.get().length() == 8) {
+    panic("expected 8 quotes left, got \{w.quotes.get().length()}")
+  }
+  if !(qs_quote_visible(t, "编号-9-") is Some(_)) {
+    panic("expected quote 9 still visible after removing quote 1 above")
+  }
+  if !(t.audit() == []) {
+    panic("audit failed after removing an off-screen top quote")
+  }
+}
+
+///|
+test "composer quotes grow: a focused quote's comment grown to 4 lines in an overflowing list keeps the caret's line in view" {
+  let (t, src, _) = qs_open_chat(390.0, 844.0, platform=0)
+  for i in 1..<10 {
+    qs_add_quote(src, i)
+  }
+  t.run_for(ui::move_most_ms)
+  if !(focused_field(t) == "添加说明（可选）") {
+    panic("expected quote 9 comment field focused, got \{focused_field(t)}")
+  }
+  let lines = ["一行说明", "二行说明", "三行说明", "四行说明"]
+  for i, s in lines {
+    if i > 0 {
+      t.key(ui::key_code_enter, mods=ui::mod_shift_key)
+    }
+    t.type_text(s)
+    t.run_for(ui::move_most_ms)
+  }
+  let comment = settings::text(Some(sfbase::writing(src, "ws1/st1:s-c1").quotes.get()[8]), "comment")
+  if !(comment == "一行说明\n二行说明\n三行说明\n四行说明") {
+    panic("expected 4-line comment in quote 9, got \{comment}")
+  }
+  // The field's last line (the caret's) has glyphs drawn inside the quotes viewport's clip.
+  let mut r = (0.0, 0.0, 0.0, 0.0)
+  for f in t.all(.TextField, label=sf::t("web-main.quote.commentPlaceholder")) {
+    if f.rect.3 > r.3 {
+      r = f.rect
+    }
+  }
+  let line_h = sf::theme().t.ui_line
+  let clip = match qs_quotes_clip(t, "编号-9-") {
+    Some(c) => c
+    Option::None => panic("quote 9 not drawn in composer")
+  }
+  let last_top = r.1 + r.3 - line_h
+  let last_bot = r.1 + r.3
+  let seen = collections::arr_filter(t.glyphs_seen(), fn(g) {
+    let cx = (g.0 + g.2) / 2.0
+    let cy = (g.1 + g.3) / 2.0
+    cx >= r.0 - 1.0 && cx <= r.0 + r.2 + 1.0 && cy >= last_top && cy <= last_bot && cy >= clip.1 && cy <= clip.3
+  })
+  if seen.is_empty() {
+    panic("caret's line 4 not visible: field y=\{dmath::format_double_shortest(r.1)} h=\{dmath::format_double_shortest(r.3)}, clip bottom=\{dmath::format_double_shortest(clip.3)}")
+  }
+  if !(t.audit() == []) {
+    panic("audit failed after growing a quote comment to 4 lines")
   }
 }

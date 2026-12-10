@@ -2581,7 +2581,12 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               // popped leaving card anchored at its pre-leave viewport y so it never lands on top of surviving quotes,
               // and adjust scroll via `grew_above` so `corrected` stays continuous with `moves_for`)
               let leave_scroll : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+              // (its comment's field, once made: what is brought into sight as it grows)
+              let comment_view : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
               row.on_leaving(fn() {
+                // (what the list holds changed by data: its bar's thumb takes the new length in this frame, as a page's
+                // list's does when its keys change, Scroll::keys_changed)
+                quotes_scroll.keys_changed()
                 let old_x = signals::untracked(fn() { quotes_scroll.at(row.tree) })
                 leave_scroll.v = Some(old_x)
                 if old_x > 0.0 && signals::untracked(fn() { w.quotes.get().length() }) > 0 {
@@ -2608,7 +2613,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
                     (p.text, p.subtle, p.accent)
                   }, edited=fn(now) { sfbase::writing_comment(src, w, id, now) }, submitted=fn(_) { w.field.focus() })
                   .grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail")
-                  |> ignore
+                  |> fn(fv : view::View) { comment_view.v = Some(fv) }
                 }, fn() {
                   if f.focused() {
                     w.field.focus()
@@ -2638,6 +2643,17 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               if !mounting.v {
                 show_quote_row(row)
               }
+              // (its comment written in grows it up to 4 lines (its field's max_lines): while it has the focus, the card
+              // brought into sight again as it is next laid out, then its field, so the line the caret is on stays in
+              // sight even where the cap is shorter than the whole card)
+              row.reacts(fn() { if f.focused() { Some(f.text()) } else { Option::None } }, fn(typed) {
+                guard typed is Some(_) else { return }
+                show_quote_row(row)
+                match comment_view.v {
+                  Some(fv) if fv.alive() => fv.tree.show_in_sight(fv.id())
+                  _ => ()
+                }
+              }, at_start=false)
               // (the one the core says asks for the focus: given it, told; none where it says none, a quote of its own with no id
               // among them)
               // (given once what it is made in is held from the window's root, and once a menu or a sheet its quote was asked
