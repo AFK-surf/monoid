@@ -4,12 +4,13 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 
 // A workspace in a window of its own (sfbase's window_workspace.pion, this package's window_workspace.pion): sent there
-// from the rail's menu, one live view of it (the first window goes on with the other workspace, its rail marking it,
-// its key, a switch, a link or a chat of it opened anywhere bringing that window to the front and doing it there),
+// from the rail's menu, one live view of it (the first window goes on with the other workspace, its list of workspaces marking it,
+// its row, a switch, a link or a chat of it opened anywhere bringing that window to the front and doing it there),
 // taken back by 移回主窗口 (the window's own buttons' on Windows, its row's on a Mac) or let go of by closing its window,
 // every workspace in one leaving the first window its card, kept in the prefs and opened again as the app starts; the
 // first window closed while one is open hidden, its loops handed to that one and back as it is shown again; and what a
@@ -116,9 +117,12 @@ test "大屏, at 60 and 120 frames a second: the workspace in view sent to a win
     if ws_seen(t, src, 0).1.contains(.Chat(sfbase::ChatRef::{ station: first + "/st1", session: "s-title", title: "整理发布清单", station_name: "" })) { panic("\{at}: its chat opened in the first") }
     // the prefs keep it
     if !wsw_kept(calls).contains("\"" + first + "\"") { panic("\{at}: not kept: \{wsw_kept(calls)}") }
-    // the first's rail marks it; its key pressed brings that window to the front, nothing switched in the first
+    // the first's list of workspaces (its rail's key pressed) marks it; its row pressed brings that window to the
+    // front, nothing switched in the first
     let marked = first_name + " · " + sf::t("web-pages.chatWindow.inWindow")
-    if !wsw_has(t, 0, marked) { panic("\{at}: the first's rail does not mark it") }
+    t.in_window(0, fn() { sfpages::open_workspaces(src, .Unanchored) })
+    t.run_for(ui::move_most_ms)
+    if !wsw_has(t, 0, marked) { panic("\{at}: the first's list does not mark it") }
     let fronted = t.window_ids_fronted().length()
     if !wsw_press(t, 0, marked) { panic("\{at}: its key not pressed") }
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)

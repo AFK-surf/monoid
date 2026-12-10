@@ -395,7 +395,7 @@ test "wide switch budget (dim 3): parked place is isolated from a11y, focus ring
   if !(prof_tabs.length() > 0) { panic("assertion failed at wide_switch_budget_test.mbt:429: active profiles must have Tab-reachable controls") }
   let prof_only_nodes : Array[(String, view::NodeId)] = []
   { let it = collections::ordered_map_iter_lazy(prof_nodes); while true { match (it.next)() { Some(e) => {
-    if e.0 == "添加账号" || e.0.contains("概览") || e.0.contains("zhao.min") {
+    if e.0 == "添加 Profile" || e.0.contains("概览") || e.0.contains("zhao.min") {
       prof_only_nodes.push((e.0, e.1))
     }
   }, None => break } } }
@@ -408,8 +408,8 @@ test "wide switch budget (dim 3): parked place is isolated from a11y, focus ring
   }
   let (sta_a11y, sta_tabs, _) = kept_reachable(t, 24)
   t.run_for(sfapptest::kept_switch_over_ms)
-  if sta_a11y.contains("添加账号\n") { panic("assertion failed at wide_switch_budget_test.mbt:445: parked profiles button must not leak into stations a11y_dump") }
-  if collections::arr_iter(sta_tabs).any(fn(l) { l == "添加账号" }) { panic("assertion failed at wide_switch_budget_test.mbt:446: parked profiles button must not appear in stations Tab ring: \{repr_array(collections::arr_map(sta_tabs, fn(x) { utf16::debug_quote(x) }))}") }
+  if sta_a11y.contains("\"添加 Profile\"") { panic("assertion failed at wide_switch_budget_test.mbt:445: parked profiles button must not leak into stations a11y_dump") }
+  if collections::arr_iter(sta_tabs).any(fn(l) { l == "添加 Profile" }) { panic("assertion failed at wide_switch_budget_test.mbt:446: parked profiles button must not appear in stations Tab ring: \{repr_array(collections::arr_map(sta_tabs, fn(x) { utf16::debug_quote(x) }))}") }
   // Clicking and typing over the main pane while on stations must not mutate the parked profiles route.
   let saved_route = sfbase::place_pick.get(sfbase::place_key(ws, "profiles"))
   t.tap(700.0, 300.0)
@@ -419,11 +419,11 @@ test "wide switch budget (dim 3): parked place is isolated from a11y, focus ring
   if !(sfbase::place_pick.get(sfbase::place_key(ws, "profiles")) == saved_route) { panic("assertion failed at wide_switch_budget_test.mbt:456: input on stations must not mutate parked profiles route") }
   // Hot return to profiles restores a11y; subsequent stations -> profiles return builds/drops 0 nodes.
   wide_go_place(t, "profiles", chat_ref) |> ignore
-  if !(t.a11y_dump().contains("添加账号")) { panic("assertion failed at wide_switch_budget_test.mbt:462: profiles a11y restored on hot return") }
+  if !(t.a11y_dump().contains("添加 Profile")) { panic("assertion failed at wide_switch_budget_test.mbt:462: profiles a11y restored on hot return") }
   wide_go_place(t, "stations", chat_ref) |> ignore
   let back = wide_go_place(t, "profiles", chat_ref)
   if !((back.0, back.1) == (0, 0)) { panic("assert_eq failed at wide_switch_budget_test.mbt:465: settled hot return to profiles must build/drop 0 nodes, got \{repr_tuple([(back.0).to_string(), (back.1).to_string(), (back.2).to_string(), (back.3).to_string(), (back.4).to_string()])}") }
-  if !(t.a11y_dump().contains("添加账号")) { panic("assertion failed at wide_switch_budget_test.mbt:466: profiles a11y restored on second hot return") }
+  if !(t.a11y_dump().contains("添加 Profile")) { panic("assertion failed at wide_switch_budget_test.mbt:466: profiles a11y restored on second hot return") }
   if !(t.unasked_faults() == []) { panic("assert_eq failed at wide_switch_budget_test.mbt:467: dim 3 unasked faults") }
 }
 

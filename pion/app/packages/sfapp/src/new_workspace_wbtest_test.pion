@@ -109,7 +109,7 @@ test "the workspaces' sheet: an invitation waiting, 加入 joins it, 忽略 igno
 }
 
 ///|
-test "a new workspace from each tier's way in, on either screen: Home's name laid out Small, the rail's ＋ else; named and made" {
+test "a new workspace from each tier's way in, on either screen: Home's name laid out Small, the rail's workspace else; named and made" {
   for case in [(390.0, 2, false), (720.0, 2, false), (1280.0, 2, true), (390.0, 0, false), (720.0, 0, false), (1280.0, 0, false)] {
     let (w, platform, regular) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -121,10 +121,11 @@ test "a new workspace from each tier's way in, on either screen: Home's name lai
     }
     t.draw()
     if sfdesk::is_wide(t.ctx()) {
-      // the rail's ＋, its menu's 新建 workspace
-      let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
+      // the rail's workspace, its list's 新建 workspace
+      let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
       t.tap(ax + aw / 2.0, ay + ah / 2.0)
       t.frame()
+      presented_rested(t)
     } else {
       // Home's name: the workspaces, their 新建 workspace
       t.tap_text("星火工作室")
