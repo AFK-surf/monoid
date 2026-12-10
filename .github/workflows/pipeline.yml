@@ -1462,7 +1462,8 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
-      STILLFAIL_CHECK_PART: station core
+      # (and the cloud's tests, not check-linux's: beside the root's tests there an `all` run passed its five minutes)
+      STILLFAIL_CHECK_PART: station core cloud-tests
       STILLFAIL_SKIP_RUST_TESTS: '1'
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
@@ -1479,6 +1480,16 @@ jobs:
       # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
       # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
       # create 0 MB caches that cache-prune must delete one REST call at a time)
+      # (main's markers first, under a prefix only main writes, then this branch's own over them: a marker says only
+      # that these inputs passed, wherever, so the union is safe; a branch that had saved once read only its own
+      # since, never main's newer ones, and ran the cloud's tests again on inputs main had passed, 2026-12-10)
+      - id: check-sc-main
+        if: runner.environment != 'self-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-check
+          key: check-sc-${{ runner.os }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check-sc-${{ runner.os }}-main-
       - if: runner.environment != 'self-hosted'
         uses: actions/cache/restore@v4
         with:
@@ -1531,7 +1542,7 @@ jobs:
           else
             digest=empty
           fi
-          if [ "$digest" != "empty" ] && [ "$digest" != "${{ steps.check-sc-cache-before.outputs.digest }}" ]; then
+          if [ "$digest" != "empty" ] && { [ "$digest" != "${{ steps.check-sc-cache-before.outputs.digest }}" ] || { [ "$GITHUB_REF" = refs/heads/main ] && [ -z "${{ steps.check-sc-main.outputs.cache-matched-key }}" ]; }; }; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -1540,7 +1551,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/stillfail-check
-          key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: check-sc-${{ runner.os }}-${{ github.ref == 'refs/heads/main' && 'main-' || '' }}${{ github.run_id }}-${{ github.run_attempt }}
 
   # Rust checks have their own runners so several cold Cargo builds cannot exhaust one job's five minutes.
   check-rust:
@@ -1693,6 +1704,13 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      # (main's markers, then this branch's own over them: check-base's)
+      - id: check-main
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/stillfail-check
+          key: check-${{ runner.os }}-main-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: check-${{ runner.os }}-main-
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/stillfail-check
@@ -1720,7 +1738,7 @@ jobs:
           else
             digest=empty
           fi
-          if [ "$digest" != "empty" ] && [ "$digest" != "${{ steps.check-cache-before.outputs.digest }}" ]; then
+          if [ "$digest" != "empty" ] && { [ "$digest" != "${{ steps.check-cache-before.outputs.digest }}" ] || { [ "$GITHUB_REF" = refs/heads/main ] && [ -z "${{ steps.check-main.outputs.cache-matched-key }}" ]; }; }; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -1729,7 +1747,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/stillfail-check
-          key: check-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: check-${{ runner.os }}-${{ github.ref == 'refs/heads/main' && 'main-' || '' }}${{ github.run_id }}-${{ github.run_attempt }}
 
   # The station's tests (station/test: scripts/check.sh's station-tests), a slice to a job, each on a Linux runner of
   # its own. They ran in `check` on macos-ci, whose four runners are one Mac: 2.3 to 4.1 minutes by what else ran
