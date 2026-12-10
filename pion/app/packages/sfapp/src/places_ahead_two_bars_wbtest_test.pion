@@ -35,9 +35,11 @@ fn two_bars(said : Array[String]) -> ui::Tester {
     }
   }
   let src = sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture("home"), place_core_soon_ms, heard=heard), reads_ahead: fn() { true } }
+  // (the second window a shell of its own, as a workspace's own window is: sfbase's window_shell)
+  sfbase::window_shell_begin(2)
   let t = ui::Tester::tree(fn(root) {
-    root.box(fn(a) { sfbase::places_ahead_node(a, src, fn() { Some("ws1") }) }, loc="src/sfapp/places_ahead_two_bars_wbtest.pion:41@stillfail") |> ignore
-    root.box(fn(b) { sfbase::places_ahead_node(b, src, fn() { Some("ws2") }) }, loc="src/sfapp/places_ahead_two_bars_wbtest.pion:42@stillfail") |> ignore
+    root.box(fn(a) { sfbase::in_shell(0, fn() { sfbase::places_ahead_node(a, src, fn() { Some("ws1") }) }) }, loc="src/sfapp/places_ahead_two_bars_wbtest.pion:41@stillfail") |> ignore
+    root.box(fn(b) { sfbase::in_shell(2, fn() { sfbase::places_ahead_node(b, src, fn() { Some("ws2") }) }) }, loc="src/sfapp/places_ahead_two_bars_wbtest.pion:42@stillfail") |> ignore
   }, w=390.0, h=844.0, loc="src/sfapp/places_ahead_two_bars_wbtest.pion:40:11@stillfail")
   t.draw()
   t.run_for(place_core_soon_ms * 8.0)

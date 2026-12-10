@@ -258,9 +258,9 @@ let bar_more_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a 
 // origin: bars.mbt:282:1:27:27
 let ahead_press : Ahead = Ahead::{ of: "", scope_: "" }
 
-// origin: bars.pion: ahead_bars_open
-/// How many windows' bars hold their places now (places_ahead_open).
-let ahead_bars_open : signals::Ref[Int] = signals::ref_new(0)
+// origin: bars.pion: ahead_bars
+/// Each window's bar's places read ahead, by its shell (places_ahead_node).
+let ahead_bars : collections::OrderedMap[Int, AheadBar] = collections::ordered_map_new()
 
 // origin: bars.pion: ahead_seeds
 /// How many times a bar's places were told once and let go of (places_ahead_seeded).

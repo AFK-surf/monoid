@@ -269,6 +269,15 @@ fn place_reads(src : Source, ws : String, scope_ : String, place : String, shown
 }
 
 ///|
+/// A window's bar's places read ahead (places_ahead_node): what it holds, its scope's name while held ("" none), and
+/// what it was told once for (the seed generation, its workspace and places: "" none).
+struct AheadBar {
+  ahead : Ahead
+  held_now : signals::Signal[String]
+  seeded : signals::Signal[String]
+}
+
+///|
 /// Places read ahead: which (their workspace and names: "" none), under what name they are held (`hold`'s scope, ""
 /// none).
 struct Ahead {
@@ -414,19 +423,18 @@ fn Ahead::release(self : Ahead, src : Source) -> Unit {
 /// is open. All at their causes' moments, whatever frames are drawn: the page a place opens on is first built before
 /// any lets go, so it takes over what is held.
 pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String]) -> Unit {
-  // (each window's bar its own: what it holds, whether that has told what it is, what it was told for; a second
-  // window's bar of another workspace never takes this one's or tells it seeded, or the two would ask each other's
-  // places round and round)
-  let mine = Ahead::{ of: "", scope_: "" }
-  let held_now : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-  let seeded : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
-  v.owns(fn() {
-    if mine.scope_ != "" {
-      ahead_bars_open.v -= 1
+  // (each window's bar its own, kept by its shell: what it holds, whether that has told what it is, what it was told
+  // for; a second window's bar of another workspace never takes this one's or tells it seeded, or the two would ask
+  // each other's places round and round. Kept across the node made again in the same window, as one bar)
+  let shell = current_shell()
+  let mine = match collections::ordered_map_get_mapkey(ahead_bars, shell) {
+    Some(b) => b
+    Option::None => {
+      let b = AheadBar::{ ahead: Ahead::{ of: "", scope_: "" }, held_now: signals::signal("", same=fn(a, b) { a == b }), seeded: signals::signal("", same=fn(a, b) { a == b }) }
+      ahead_bars.set(shell, b)
+      b
     }
-    mine.release(src)
-  })
-  |> ignore
+  }
   v.reacts(fn() {
     guard signals::untracked(fn() { (src.reads_ahead)() }) else { return None }
     match bar() {
@@ -435,7 +443,7 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
         let flat = bars_flat(bars_in(src, ws).0)
         let places = if flat.length() > bar_slots_most { collections::array_slice_clamp(flat, 0, bar_slots_most) } else { flat }
         // (each told once already since what was kept was last forgotten, its value kept: nothing held)
-        if (places_seed_enabled.v)() && seeded.get() == ahead_seed_gen.get().to_string() + " " + ws + " " + places.join(",") {
+        if (places_seed_enabled.v)() && mine.seeded.get() == ahead_seed_gen.get().to_string() + " " + ws + " " + places.join(",") {
           None
         } else {
           Some((ws, places))
@@ -446,26 +454,20 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
   }, fn(want) {
     match want {
       Some((ws, places)) => {
-        if mine.scope_ == "" {
-          ahead_bars_open.v += 1
-        }
-        mine.hold_places(src, ws, "ahead/" + ws, places, false)
-        held_now.set(mine.scope_)
+        mine.ahead.hold_places(src, ws, "ahead/" + ws, places, false)
+        mine.held_now.set(mine.ahead.scope_)
       }
       None => {
-        if mine.scope_ != "" {
-          ahead_bars_open.v -= 1
-        }
-        mine.release(src)
-        held_now.set("")
+        mine.ahead.release(src)
+        mine.held_now.set("")
       }
     }
   })
   // (the bar's places held till each told what it is: then they are seeded, and let go of above)
   v.reacts(fn() {
-    let scope_ = held_now.get()
+    let scope_ = mine.held_now.get()
     if scope_ != "" && (places_seed_enabled.v)() && held_told_all(scope_) {
-      Some(ahead_seed_gen.untracked().to_string() + " " + mine.of)
+      Some(ahead_seed_gen.untracked().to_string() + " " + mine.ahead.of)
     } else {
       None
     }
@@ -473,7 +475,7 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
     match told {
       Some(of) => {
         ahead_seeds.v += 1
-        seeded.set(of)
+        mine.seeded.set(of)
       }
       None => ()
     }
@@ -529,7 +531,7 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
 ///|
 /// Whether what the places open on is held ahead of them now (places_ahead_node).
 pub fn places_ahead_open() -> Bool {
-  ahead_bars_open.v > 0 || ahead_press.scope_ != "" || ahead_menu.scope_ != ""
+  collections::ordered_map_iter_lazy(ahead_bars).any(fn(e) { e.1.ahead.scope_ != "" }) || ahead_press.scope_ != "" || ahead_menu.scope_ != ""
 }
 
 ///|
@@ -552,7 +554,7 @@ fn ahead_reset() -> Unit {
     a.scope_ = ""
   }
   places_menu_now.set([])
-  ahead_bars_open.v = 0
+  ahead_bars.clear()
   ahead_seeds.v = 0
   ahead_seed_gen.set(0)
   bar_more_reset()
