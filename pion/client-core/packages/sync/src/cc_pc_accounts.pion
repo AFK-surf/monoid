@@ -233,12 +233,16 @@ fn pc_share_cut(p : base_codec::Json) -> base_codec::Json {
   present::cj_with(p, "share", out)
 }
 
-/// What a station's reading again touched: the shares its profiles named, before and now; and what was let go of.
+/// What the stations' reading again moved, and so what is placed again (`pc_regroup`): the profiles written (`rows`),
+/// the shares those and the ones let go of (`gone`) named, before and now; and the stations whose head moved or that
+/// are read no more, each with every profile it has (`addresses`) and every copy of a share it hosts (`hosts`). A
+/// station whose overview was written but says of all that as before is in none: nothing of it is placed again.
 struct PcTouched {
   addresses : Array[String]
   shares : Array[String]
   hosts : Array[String]
   gone : Array[(String, String)]
+  rows : Array[store::PcProfileRow]
 }
 
 fn pc_push_new(xs : Array[String], x : String) -> Unit {
@@ -248,18 +252,13 @@ fn pc_push_new(xs : Array[String], x : String) -> Unit {
 }
 
 /// Station `address` read again into what is kept, in `b`: its profiles, head and connects as its overview has them now
-/// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written.
+/// (none where it is not read, or not this device's to read, or not of the roster), what changed alone written, and
+/// what changed alone said touched (`t`): an overview written with its profiles and head as kept (its processes, its
+/// counts, its disk) touches nothing, so no account is placed or counted again for it.
 fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, address : String, t : PcTouched) -> sql::SqlResult[Unit] {
   let before = match store::pc_profiles_of_station(self.db, address) {
     sql::SqlResult::Ok(rows) => rows
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-  }
-  pc_push_new(t.addresses, address)
-  for r in before {
-    match r.share_id {
-      Some(s) => pc_push_new(t.shares, s)
-      None => ()
-    }
   }
   let rs = match roster.by_address.get(address) {
     Some(i) => Some(roster.list[i])
@@ -278,12 +277,18 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
     }
     None => base_codec::Json::Null
   }
-  match rs {
-    Some(x) => pc_push_new(t.hosts, x.id)
-    None => ()
-  }
   if !present::cj_is_obj(ov) {
+    // (read no more: all it had is let go of, and all that named it placed again)
+    pc_push_new(t.addresses, address)
+    match rs {
+      Some(x) => pc_push_new(t.hosts, x.id)
+      None => ()
+    }
     for r in before {
+      match r.share_id {
+        Some(s) => pc_push_new(t.shares, s)
+        None => ()
+      }
       t.gone.push((r.address, r.pid))
       match store::pc_drop_profile(b, r.address, r.pid) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -319,25 +324,32 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
     }
     now.set(pid, true)
     let share = present::cj_at(p, "share")
-    let whole = base_codec::json_stringify(p)
-    let row = store::PcProfileRow::{
-      address,
-      pid,
-      at: i,
-      raw: base_codec::json_stringify(pc_share_cut(pc_profile_fields(p))),
-      sum: crypto::sha256_hex(whole.to_bytes()),
-      share_id: if present::cj_is_obj(share) { present::cj_string(share, "id") } else { None },
-      share_host: if present::cj_is_obj(share) { present::cj_text(share, "host") } else { None },
-    }
-    match row.share_id {
-      Some(s) => pc_push_new(t.shares, s)
-      None => ()
-    }
+    let sum = crypto::sha256_hex(base_codec::json_stringify(p).to_bytes())
     let same = match was.get(pid) {
-      Some(w) => w.sum == row.sum && w.at == row.at
+      Some(w) => w.sum == sum && w.at == i
       None => false
     }
     if !same {
+      // (what is kept of it made only where it is written)
+      let row = store::PcProfileRow::{
+        address,
+        pid,
+        at: i,
+        raw: base_codec::json_stringify(pc_share_cut(pc_profile_fields(p))),
+        sum,
+        share_id: if present::cj_is_obj(share) { present::cj_string(share, "id") } else { None },
+        share_host: if present::cj_is_obj(share) { present::cj_text(share, "host") } else { None },
+      }
+      // (its share as it was and as it is: every profile of either is placed again with it)
+      match was.get(pid) {
+        Some(w) => match w.share_id { Some(s) => pc_push_new(t.shares, s); None => () }
+        None => ()
+      }
+      match row.share_id {
+        Some(s) => pc_push_new(t.shares, s)
+        None => ()
+      }
+      t.rows.push(row)
       match store::pc_put_profile(b, ws, row) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
@@ -357,6 +369,10 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
   }
   for r in before {
     if now.get(r.pid).is_none() {
+      match r.share_id {
+        Some(s) => pc_push_new(t.shares, s)
+        None => ()
+      }
       t.gone.push((r.address, r.pid))
       match store::pc_drop_profile(b, r.address, r.pid) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -368,10 +384,18 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
   match store::pc_head_of(self.db, address) {
     sql::SqlResult::Ok(Some(h)) if h == head => ()
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    _ =>
-    match store::pc_put_head(b, ws, address, head) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      _ => ()
+    _ => {
+      // (its head moved, or is kept for the first time: whether it is up and read, and what its accounts' items say
+      // of it, so every profile it has and every copy of a share it hosts is placed again)
+      pc_push_new(t.addresses, address)
+      match rs {
+        Some(x) => pc_push_new(t.hosts, x.id)
+        None => ()
+      }
+      match store::pc_put_head(b, ws, address, head) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
     }
   }
   match self.pc_put_offered(b, ws, address, rs, ov) {
@@ -493,7 +517,9 @@ fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, see
 }
 
 /// The accounts the stations read again touch made again, in `b`: each touched profile's account worked out of its
-/// share's listed profiles, and every account it was or is of counted, its representative and host named again.
+/// share's listed profiles, and every account it was or is of counted, its representative and host named again. What
+/// nothing touched (`PcTouched`) is neither read nor written, and a member is written only where it is not kept so
+/// already: what a turn's making costs grows with what moved, never with what the workspace has.
 fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, t : PcTouched) -> sql::SqlResult[Unit] {
   let rows : Map[String, store::PcProfileRow] = Map::new()
   let order : Array[String] = []
@@ -506,6 +532,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       }
     }
   }
+  take(t.rows)
   for a in t.addresses {
     match store::pc_profiles_of_station(self.db, a) {
       sql::SqlResult::Ok(rs) => take(rs)
@@ -616,9 +643,22 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
       Some((x, k)) => {
         pc_push_new(keys, k)
         let m = store::PcMember::{ address: r.address, pid: r.pid, ord: x.ord * 65536 + r.at, owns: present::account_owns(p), twin: 1 }
-        match store::pc_put_member(b, ws, k, m) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          _ => ()
+        // (kept of this account at this place already: not written again; how many of the account its station has is
+        // counted with the account, `pc_account_again`)
+        let kept = if was == Some(k) {
+          match store::pc_member_of(self.db, r.address, r.pid) {
+            sql::SqlResult::Ok(Some(h)) => h.ord == m.ord && h.owns == m.owns
+            sql::SqlResult::Ok(None) => false
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+        } else {
+          false
+        }
+        if !kept {
+          match store::pc_put_member(b, ws, k, m) {
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+            _ => ()
+          }
         }
       }
       None => if was.is_some() {
@@ -1035,7 +1075,7 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
       return
     }
   }
-  let t = PcTouched::{ addresses: [], shares: [], hosts: [], gone: [] }
+  let t = PcTouched::{ addresses: [], shares: [], hosts: [], gone: [], rows: [] }
   for a in dirty {
     let done = match self.pc_materialize(b, ws, roster, a, t) {
       sql::SqlResult::Ok(_) => store::pc_clear_dirty(b, a)
