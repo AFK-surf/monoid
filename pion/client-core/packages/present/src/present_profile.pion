@@ -6,6 +6,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
 let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
@@ -37,6 +38,7 @@ pub fn profile_group(p : base_codec::Json) -> String {
     Some("copilot") => "copilot"
     Some("kiro") => "kiro"
     Some("agy") => "agy"
+    _ if views::is_ultra(p) => "agy"
     _ => "claude"
   }
 }
@@ -575,7 +577,7 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
     Some(r) => r
     None => ""
   }
-  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" })
+  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
   o = cj_with(o, "signInProvider", base_codec::json_str(sign_provider))
   o = cj_with(o, "signInKind", base_codec::json_str(sign_kind))
   let detail_of = match cj_string(check, "detail") {

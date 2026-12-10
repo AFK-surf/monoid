@@ -3,10 +3,11 @@ import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
-// Kiro, Antigravity CLI (agy), and Devin interactive PTY/OAuth login state machines
+// Kiro, Antigravity CLI (agy), Devin and the Google AI Ultra plan's harnesses' interactive PTY/OAuth login state machines
 // (`station/src/accounts/login.ts`, `station/src/platform/unix.ts`).
 
 let PTY_LOGIN_COLS : Int = 1000
@@ -285,6 +286,7 @@ fn prepare_cli_login_spec(
   env : Array[String],
   words : host_upkeep::Words,
   os_name~ : String = station_sys::os_name(),
+  plan~ : String = "",
 ) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
   if runtime == "codex" { env.push("CODEX_HOME=" + home); return Ok(("codex", ["login", "--device-auth"], home, None, None)) }
   if runtime == "grok" {
@@ -305,6 +307,10 @@ fn prepare_cli_login_spec(
       Some((prog, args)) => Ok((prog, args, home, None, None))
       None => Err((400, words.tr("station.login.devinNoTerminal", [])))
     }
+  }
+  match station_drivers::ultra_plan_of(runtime, "subscription", plan) {
+    Some(h) => return ultra_login_spec(h, home, env, words)
+    None => ()
   }
   if runtime == "kiro" {
     let khome = home + "/kiro"; let xdg = home + "/kiro/data"; let kdata = kiro_data_dir(home)
@@ -475,6 +481,10 @@ let CLAUDE_CODE_REFUSED : String = "make sure the full code was copied"
 // Why a sign-in whose command exited unsigned failed (login.ts): its last lines since the code (all it said where no
 // code was given), else the words saying how it exited.
 fn profile_login_exit_error(p : ProfileLogin) -> String {
+  match login_ultra(p) {
+    Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
+    _ => ()
+  }
   let said = station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600)
   if said != "" { return said }
   p.words.tr("station.login.exited", [("code", match p.exit_code { Some(c) => c.to_string(); None => "signal" })])
@@ -492,6 +502,13 @@ fn profile_login_parse_output(p : ProfileLogin, raw_chunk : String) -> (Bool, Op
   }
   if p.state != "starting" { return (agy_changed, None) }
   let lower = station_common::ascii_lower(clean)
+  match login_ultra(p) {
+    Some(h) => {
+      match station_drivers::ultra_waiting_link(h, clean) { Some(u) => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; None => () }
+      return (agy_changed, None)
+    }
+    None => ()
+  }
   if p.runtime == "claude" {
     match find_claude_auth_url(clean) { Some(u) if lower.contains("paste code") => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; _ => () }
   } else if p.runtime == "devin" {

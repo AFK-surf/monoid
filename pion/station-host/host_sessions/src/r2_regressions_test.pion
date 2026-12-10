@@ -273,7 +273,7 @@ test "r2 p1-4 & p2-2: claude auth URL, claude_code_of, output cap, and 15m timeo
     screen: None,
     kiro: None,
     agy: None,
-    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",
   }
   pl.pending.set(p.id, p)
   debug_assert(pl.delay(1000L) == PROFILE_LOGIN_TIMEOUT_MS, "delay reports 15m remaining")

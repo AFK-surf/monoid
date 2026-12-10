@@ -12,6 +12,7 @@ import { delimiter, dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BRIDGE, PiDriver, piHome, piSetup, sessionFile } from "../src/agents/pi.ts";
+import { ULTRA, ultraEnv, ultraModel, ultraOf } from "../src/accounts/ultra.ts";
 import { piRoute, profileEnv, profileRuntimes } from "../src/agents/profiles.ts";
 import type { AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
 import { allLeft } from "../src/agents/runner.ts";
@@ -88,6 +89,18 @@ const kept = (path: string) =>
     .map((r) => [r.message.role, (r.message.content ?? []).flatMap((c: any) => (c.type === "text" ? [c.text] : c.type === "toolCall" ? [`call:${c.name}`] : []))]);
 
 describe("the Pi driver", { concurrency: true }, () => {
+  test("a Google AI Ultra plan's session runs Pi's own provider: no route, no provider of the station's, no key", async () => {
+    const d = driver();
+    const o = options({ model: undefined, effort: "high" }, { kind: "subscription" });
+    const session = await d.open(o, () => {});
+    const run = started(o.dump);
+    assert.deepEqual(run.argv.slice(run.argv.indexOf("--model")), ["--model", "google-ai-ultra/gemini-4-hydrogen", "--thinking", "high"], "the plan's first model where none is named");
+    assert.deepEqual(JSON.parse(run.env.STILLFAIL_PI_SETUP), { tools: { url: o.mcpUrl } });
+    assert.equal(run.env.STILLFAIL_PI_KEY, undefined);
+    assert.equal(run.env.PI_CODING_AGENT_DIR, piHome(o.profile.home), "where its sign-in is");
+    await session.dispose();
+  });
+
   test("a turn completes, from a process started with its arguments, environment, provider and the station's tools", async () => {
     const d = driver();
     const o = options({ effort: "high", skills: join(data, "skills-of-the-workspace") });
@@ -319,7 +332,7 @@ describe("what a profile runs Pi on", () => {
     assert.ok(profileRuntimes(profile({ kind: "opencode-go", key: "k" })).includes("pi"));
     assert.ok(profileRuntimes(profile({ kind: "anthropic-api", key: "k" })).includes("pi"));
     assert.deepEqual(profileRuntimes(profile({ kind: "env" })), ["pi"]);
-    assert.deepEqual(profileRuntimes(profile({ kind: "subscription" })), [], "no sign-in of Pi's here");
+    assert.deepEqual(profileRuntimes(profile({ kind: "subscription" })), ["pi"], "its Google AI Ultra plan sign-in");
     // DeepSeek's own API on its chat completions (dsh has a route of its own there).
     assert.deepEqual(piRoute(profile({ kind: "api-provider", provider: "deepseek", key: "k" })), { name: "DeepSeek", api: "openai-completions", baseURL: "https://api.deepseek.com" });
     assert.deepEqual(piRoute(profile({ kind: "anthropic-api", key: "k" })), { name: "Anthropic", api: "anthropic-messages", baseURL: "https://api.anthropic.com" });
@@ -335,6 +348,28 @@ describe("what a profile runs Pi on", () => {
     assert.equal(own.setup.provider, undefined);
     assert.deepEqual(own.args.slice(own.args.indexOf("--model"), own.args.indexOf("--model") + 2), ["--model", "anthropic/claude-opus-5-5"]);
     assert.ok(!piSetup(null, undefined, o, "/f.jsonl", null).args.includes("--model"), "none named: Pi's own default");
+  });
+
+  test("a Google AI Ultra plan runs Pi's provider for it, the session's model or the profile's, else the plan's first", () => {
+    assert.equal(piRoute(profile({ kind: "subscription" })), null);
+    assert.deepEqual(profileEnv(profile({ kind: "subscription" }), "pi"), {}, "no key: its sign-in is in Pi's directory");
+    const pi = ULTRA.pi!;
+    assert.equal(ultraModel(pi, undefined), "google-ai-ultra/gemini-4-hydrogen");
+    assert.equal(ultraModel(pi, "gemini-4-neon"), "google-ai-ultra/gemini-4-neon");
+    assert.equal(ultraOf("pi", { kind: "opencode-go", key: "k" }), undefined, "any other's model as named");
+    assert.equal(ultraOf("pi", { kind: "subscription" }), pi, "a subscription naming no plan is the plan's");
+    assert.equal(ultraOf("pi", { kind: "subscription", plan: "google-ai-ultra" }), pi);
+    assert.equal(ultraOf("pi", { kind: "subscription", plan: "chatgpt" }), undefined, "another plan is not");
+    assert.deepEqual(pi.models, ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"]);
+    const { args, setup } = piSetup(null, ultraModel(pi, "gemini-4-carbon"), options({ effort: "low" }), "/f.jsonl", null);
+    assert.equal(setup.provider, undefined, "nothing registered by the bridge");
+    assert.deepEqual(args.slice(args.indexOf("--model")), ["--model", "google-ai-ultra/gemini-4-carbon", "--thinking", "low"]);
+    assert.ok(args.includes("--offline") && args.includes("--no-extensions"));
+  });
+
+  test("Pi's sign-in commands run in the profile's Pi directory, with no other directory or key", () => {
+    const env = ultraEnv(ULTRA.pi!, "/h", { PATH: "/bin", PI_CODING_AGENT_DIR: "/mine", PI_CODING_AGENT_SESSION_DIR: "/s", GEMINI_API_KEY: "g", GOOGLE_API_KEY: "k" });
+    assert.deepEqual(env, { PATH: "/bin", PI_CODING_AGENT_DIR: piHome("/h"), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
   });
 
   test("the model it registers takes its window, output and images from the model catalog", () => {

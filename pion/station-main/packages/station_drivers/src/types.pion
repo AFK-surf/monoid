@@ -202,6 +202,8 @@ pub struct Profile {
   pub access_protocol : Option[String]
   pub access_service : Option[String]
   pub access_login : Bool
+  /// The plan a subscription is on (`access.plan`: the Google AI Ultra plan's, ultra.pion), none for its runtime's own.
+  pub access_plan : Option[String]
   pub env : Array[(String, String)]
   pub borrowed : Bool
   pub share_id : Option[String]
@@ -241,6 +243,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     access_protocol: None,
     access_service: None,
     access_login: false,
+    access_plan: None,
     env: [],
     borrowed: false,
     share_id: None,

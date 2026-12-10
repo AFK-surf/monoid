@@ -249,7 +249,7 @@ export const servedAt = <P extends Profile>(p: P, address: string): P => ({ ...p
 
 /// The runtimes an account runs: an OpenCode Go key Claude Code, Codex, DeepSeek Harness and Pi, an Anthropic key
 /// Claude Code, DeepSeek Harness and Pi, a provider's what it speaks; a subscription (and custom variables) the runtime
-/// it was made for.
+/// it was made for (Pi's: the Google AI Ultra plan).
 export function profileRuntimes(p: Profile): Runtime[] {
   const kind = accessKind(p);
   if (kind === "service") return [];
@@ -269,8 +269,9 @@ export function profileRuntimes(p: Profile): Runtime[] {
   if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
   if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
   const own = runtimeKind(p.runtime);
-  // DeepSeek Harness and Pi have no subscription to sign in to here: their own account is set up by variables.
-  if ((own === "dsh" || own === "pi") && kind === "subscription") return [];
+  // DeepSeek Harness has no subscription to sign in to here: its own account is set up by variables. (Pi's is the
+  // Google AI Ultra plan, its own sign-in: pi.ts.)
+  if (own === "dsh" && kind === "subscription") return [];
   return own ? [own] : [];
 }
 

@@ -151,6 +151,98 @@ test "forms parity: profile_google says what the TypeScript core says" {
   )
 }
 
+test "forms parity: profile_google_ultra says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra",
+    "{\"name\":\"profile_google_ultra\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"},{\"id\":\"google-vertex\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profileServices\":[\"colab\"],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"method\":\"plan\"},{\"back\":true},{\"method\":\"ultra-pi\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "11dfb5d6ace5b4b62bdbda50c4c1fca5c37a1444b0f2b0ce62c59155ffa9add5",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "950e38b93ed58ed35a09469e50e8302430d6bae222f979b4895f02a98819c5d6",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "5776468246d23cc03b70adfcc5f5a29e993eaf407aa70c0a6e73746f06f37f0d",
+      "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
+      "ae5b35958cc28cd2e1ba637cea80b9c3282fed43d179333f4803b7a849404c3d",
+      "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
+      "b938576af47b89cb4827023283f27c68e2fde9958f0bdf382cf32b2302aad85f",
+      "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
+      "9f945f6be5cfe02898939176cc75de5e809b526bf6b4f13d9b106050309b6a66",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "9f945f6be5cfe02898939176cc75de5e809b526bf6b4f13d9b106050309b6a66",
+      "a4675a56cdb763a07613f8d350da4e523bce61d978b4e003f3513c530d5b51fb",
+    ],
+  )
+}
+
+test "forms parity: profile_google_ultra_install says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra_install",
+    "{\"name\":\"profile_google_ultra_install\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"pi\",\"installed\":false,\"updatable\":true}],\"profiles\":[]},\"role\":\"member\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true},{\"provider\":\"google\"},{\"method\":\"key\"}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "32eb59690de40c9e73ac03a5892534ad87a9c5ed5fc135977a0a4d766fca86c8",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "56ade59c25c93fffe88b294859ef3ac336cee8630178e478d6a0260407b1e1c6",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "c7739330c7ca2f33ca39d94decbea44fc2257298e234b27aff015e4b6fb8d317",
+      "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
+      "20b63367ad342e0e524bc1ee7d9ccffec00b12dc46b13780416529fefa2c2160",
+      "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
+      "2bb2712544c730c729fff7ac109cb309642ae0f586adac7a69e66fcc4c960f9c",
+      "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
+      "82e1d5e83e1f192aa673099afbe41ea4497c26cc701524ba0fc35eb063db03d3",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "82e1d5e83e1f192aa673099afbe41ea4497c26cc701524ba0fc35eb063db03d3",
+      "019bed1523ddfb95ca159e3de905496855cb9b271ee29601a2ccae13e8a891a3",
+    ],
+  )
+}
+
+test "forms parity: profile_google_ultra_preset says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra_preset",
+    "{\"name\":\"profile_google_ultra_preset\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\",\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "20550a6a393cd5651dc8dc3c1e257b40e17cbdca5c1e389b34673e0d4add63d3",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "95a64c611b9b01f390b1e7c5825f931e0a3ca91713f46dae0ac5dbebed5a3e46",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "5939aab50a6ed252c05a934fd250e8f01d2215f91e10dc92b4aaf38d93401b28",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "5939aab50a6ed252c05a934fd250e8f01d2215f91e10dc92b4aaf38d93401b28",
+      "e31ed16fbc54f0075d782a9e025cf96be8adb48a76b89246e429c7828a1d508f",
+    ],
+  )
+}
+
+test "forms parity: profile_google_ultra_group says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra_group",
+    "{\"name\":\"profile_google_ultra_group\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "789895ac973a0ac675e6a02d61292b311b3c9f8af283813a71ed51b07c20c7f4",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "c016bb151e7f3eef361ebe60a888961628e0057c1514e5d4cfea249d930e8f58",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "54f7f37d7d07a502451a14b720642aff5f9cf016c332d2fc025d428951f32f8c",
+      "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
+      "5610720c5785c252d0af9cab1a6d9fcb1f0b94434fa07b8ee7163d1a7ee2506f",
+      "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
+      "f330ae44aa0717bb90dc26770057322539cf927e31fd7db8d8395855baedd02c",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "f330ae44aa0717bb90dc26770057322539cf927e31fd7db8d8395855baedd02c",
+      "fb3647779ccc75ce6220e8f58561f7a0ce3e08cbfcb4901660db1214a227690e",
+    ],
+  )
+}
+
 test "forms parity: profile_kiro says what the TypeScript core says" {
   fp_check(
     "profile_kiro",

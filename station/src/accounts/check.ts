@@ -4,6 +4,7 @@
 import { AGY_LEVELS } from "../agents/agy.ts";
 import { checkSandboxes } from "../agents/sandbox.ts";
 import { accessKinds, needsKey, runtimesFor } from "./profiles.ts";
+import { ultraOf } from "./ultra.ts";
 import { cleanEndpoint, endpoints, find } from "../agents/providers.ts";
 import { fallbackEfforts } from "../sessions/pool.ts";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
@@ -169,6 +170,8 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       throw new Error(`profile ${p.id}: ${kind} needs a runtime (claude, codex or dsh)`);
     }
     if (!runtimes.every((r) => accessKinds(r).includes(kind as any))) throw new Error(`profile ${p.id}: ${runtimes.join("/")} cannot use access ${kind}`);
+    // A plan names the Google AI Ultra plan's, on a runtime whose harness signs in to it (ultra.ts).
+    if (access?.plan !== undefined && !runtimes.every((r) => ultraOf(r, access) !== undefined)) throw new Error(`profile ${p.id}: ${runtimes.join("/")} cannot use plan ${JSON.stringify(access.plan)}`);
     const key = String(access?.key ?? "").trim();
     optional(access?.login, "boolean", "a boolean");
     // A Kimi Code sign-in has none: its token is in its home (accounts/kimi.ts).
