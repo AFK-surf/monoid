@@ -1462,7 +1462,8 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
-      STILLFAIL_CHECK_PART: station core
+      # (and the cloud's tests, not check-linux's: beside the root's tests there an `all` run passed its five minutes)
+      STILLFAIL_CHECK_PART: station core cloud-tests
       STILLFAIL_SKIP_RUST_TESTS: '1'
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
