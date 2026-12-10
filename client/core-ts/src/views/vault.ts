@@ -4979,7 +4979,7 @@ export function vaultsView(inner: Inner, ws: string): J {
     ...(r.browse !== undefined ? { browse: r.browse } : {}),
     ...(r.cross !== undefined ? { cross: r.cross } : {}),
     // The station offers sharing its grant with the owner's other chats there (`vault.approve` with `mine`).
-    ...(mineOffered(r) ? { mine: true } : {}),
+    ...(mineOffered(r) ? { mine: true, ...(r.mine !== true ? { mineAsk: true } : {}) } : {}),
   });
   const personal = t("core-misc.vault.personal");
   // Security mode on and its lock not checking out here: no plain library and nothing signed (a lock that does not
@@ -5600,11 +5600,11 @@ function listingOf(v: unknown): Listing | undefined {
   return { name: v.name, kind: v.kind as Listing["kind"], modes, hosts: arr(v.hosts).filter((x) => typeof x === "string"), ...(typeof v.env === "string" ? { env: v.env } : {}), ...(lasts ? { lasts } : {}), ...(about ? { about } : {}), ...(v.mine === true ? { mine: true as const } : {}) };
 }
 
-/// Whether the station offers sharing a request's grant with its owner's other chats (Request `mine`): a use of an
-/// item of an encrypted vault of this workspace, never the plain library's, another workspace's, or one to keep, rename,
-/// delete or browse.
+/// Whether the station offers sharing a request's grant with its owner's other chats (Request `mine`, or `mineAsk`: its
+/// item not shared so yet, `approve` sharing it first): a use of an item of an encrypted vault of this workspace, never
+/// the plain library's, another workspace's, or one to keep, rename, delete or browse.
 function mineOffered(r: Request): boolean {
-  return r.mine === true && r.vault !== PLAIN && r.cross === undefined && r.browse === undefined && !r.save && !r.describe && !r.remove && r.mode !== "browse";
+  return (r.mine === true || r.mineAsk === true) && r.vault !== PLAIN && r.cross === undefined && r.browse === undefined && !r.save && !r.describe && !r.remove && r.mode !== "browse";
 }
 
 /// What the person typed in for a secret an agent asked to keep (`typed: {secret, username?}`; a file picked, `{secret:
@@ -10000,8 +10000,10 @@ export class Vaults {
   /// device (the person asked each time, whether the vault is unlocked or not). One to keep a secret: kept, with what
   /// the person `typed` where it is theirs to type in.
   /// `mine`: the grant shared by the chats its owner starts on that station (Grant `mine`): only where the station
-  /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own, of an item
-  /// whose own listing (as this device verified it) says `mine`; refused otherwise, never dropped.
+  /// offers it (`mineOffered`), for the chat, with a timeout, of a personal vault of the approver's own; refused
+  /// otherwise, never dropped. An item whose own listing (as this device verified it) does not say `mine` yet is shared
+  /// first: written as its next version with `listing.mine` (as `putItem`, the same plaintext), taken by the station
+  /// before the grant is signed, so the station's check that its item is shared holds.
   approve(id: string, scope: Scope, typed?: unknown, timeoutValue?: unknown, targetVault?: string, selectedItems?: { workspace: string; vault: string; item: string }[], mine = false): Effect.Effect<unknown, CoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -10039,8 +10041,6 @@ export class Vaults {
       if (mine && (v.scope === "workspace" || v.owner !== who.sub || !mineOffered(r))) return yield* Effect.fail(CoreError.invalid("mine: a personal vault of the approver's own"));
       const found = items(inner, self.ws, v.id)[r.item];
       if (!found || found.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
-      // (shared only where the item's own listing, as this device verified it, says so: never on the station's word alone)
-      if (mine && found.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
       let item: Item = found;
       if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       // (this device's box key, as it was unsealed for it: a sign-in's newer cookies the request carries are opened with it)
@@ -10057,9 +10057,24 @@ export class Vaults {
       // (the item as it is signed now, carried on or not: what it lists is checked again on it, never only on the version
       // first read)
       if (item.deleted) return yield* fail("vault_unknown", t("core-misc.vault.unknownItem"));
-      if (mine && item.listing?.mine !== true) return yield* Effect.fail(CoreError.invalid("mine: only an item whose listing shares it"));
       if (!allows(item.listing?.lasts ?? v.lasts, scope)) return yield* fail("vault_scope", t("core-misc.vault.scopeTooLong"));
       let bytes = yield* self.#plain(as, v, item, key);
+      // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
+      // the station's word alone): one that does not yet is shared first, its next version written with `listing.mine`
+      // (the same plaintext; a personal vault of the approver's own, checked above) and taken by the station, and that
+      // version granted.
+      if (mine && item.listing?.mine !== true) {
+        if (item.listing === undefined || as !== lock) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+        yield* cap.assertValid();
+        const version = item.version + 1;
+        const nonce = new Uint8Array(12);
+        inner.host.randomBytes(nonce);
+        const ct = encryptWith(key, bytes, itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
+        const shared = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, listing: { ...item.listing, mine: true as const }, at: nowS(inner) }, TAG.item, signer);
+        yield* self.#putItem(shared, v, cap);
+        item = items(inner, self.ws, v.id)[r.item] ?? shared;
+        if (item.deleted || item.listing?.mine !== true) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+      }
       // A sign-in's newer cookies ( 登录态 写回): written as its next version, and granted (not into a vault waiting
       // to be keyed anew: the cookies it holds granted).
       const renewal = r.mode === "browser" && as === lock ? r.renewal?.sealed.find((x) => x.device === who.device) : undefined;

@@ -2810,10 +2810,14 @@ export interface VaultAsk {
 	/** With answer approve, a use: the longest it may be given for (once | hour | chat). */
 	lasts?: string;
 	/**
-	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`): one
-	 * more choice, `vault.approve` with scope `chat`, the card's timeout and `mine: true`. Absent otherwise.
+	 * The station offers sharing the grant with the chats its owner starts on that station (its card's `mine`, or
+	 * `mineAsk` where the item is not shared so yet): one more choice, `vault.approve` with scope `chat`, a timeout the person
+	 * chooses (idle or fixed, at most 30 days) and `mine: true`, which shares the item first where it is not yet (its listing
+	 * written with `mine`). Absent otherwise.
 	 */
 	mine?: boolean;
+	/** With `mine`: its item is not shared so yet (the card's `mineAsk`), so the choice starts off. Absent otherwise. */
+	mineAsk?: boolean;
 	/** With answer approve, a save when more than one keyed vault exists: personal vaults first, workspace vaults after. */
 	saveTargets?: VaultTarget[];
 	/** With a secret_save card: true when the request is against a legacy plaintext vault without typed user input (client cannot unseal it for an external password manager). */

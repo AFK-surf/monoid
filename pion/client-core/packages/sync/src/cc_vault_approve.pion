@@ -174,8 +174,9 @@ fn ClientCore::vault_post_k(self : ClientCore, ws : String, station : String, pa
 /// `vault.approve`: request `id` granted (`scope`, `timeout`), kept (`typed`, `vault`), described, removed, or its
 /// browse answered (`items`), as the request is. `mine`: the grant shared by the chats its owner starts on that
 /// station (Grant `mine`): only where the station offers it (`mine_offered`), for the chat, with a timeout, of a
-/// personal vault of the approver's own, of an item whose own listing says `mine` (`mine_listed`); refused otherwise,
-/// never dropped.
+/// personal vault of the approver's own; refused otherwise, never dropped. An item whose own listing does not say
+/// `mine` yet (`mine_listed`) is shared first: its next version written with `listing.mine` and taken by the station
+/// before the grant is signed.
 fn ClientCore::vault_approve_k(
   self : ClientCore,
   ws : String,
@@ -496,11 +497,6 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       return
     }
   }
-  // (shared only where the item's own listing, as this device verified it, says so: never on the station's word alone)
-  if mine && !vault_core::mine_listed(item) {
-    k(Err(vault_err("invalid_params", "mine: only an item whose listing shares it")))
-    return
-  }
   let lasts = match base_codec::json_get(item, "listing") {
     Some(l) => match vj_field(l, "lasts") { Some(x) => Some(x); None => vj_field(v, "lasts") }
     None => vj_field(v, "lasts")
@@ -532,11 +528,6 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         k(Err(unknown_item))
         return
       }
-      if mine && !vault_core::mine_listed(item) {
-        vault_core::zero_bytes(priv_key)
-        k(Err(vault_err("invalid_params", "mine: only an item whose listing shares it")))
-        return
-      }
       let signed_lasts = match base_codec::json_get(item, "listing") {
         Some(l) => match vj_field(l, "lasts") { Some(x) => Some(x); None => vj_field(v, "lasts") }
         None => vj_field(v, "lasts")
@@ -560,34 +551,84 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
           return
         }
       }
-      self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, fn(bytes : Bytes) -> Unit {
-        vault_core::zero_bytes(priv_key)
-        if !ok() {
-          vault_core::zero_bytes(bytes)
-          k(Err(self.vault_stale()))
-          return
-        }
-        let mode = if vj_text(r, "mode") == "browse" { "proxy" } else { vj_text(r, "mode") }
-        let hosts = match base_codec::json_get(r, "hosts") {
-          Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
-          None => match base_codec::json_get(item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
-        }
-        let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
-          self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
-        }
-        self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-          vault_core::zero_bytes(bytes)
-          match g {
-            Err(e) => k(Err(e))
-            Ok(grant) => {
-              if ok() {
-                self.vault_settled(ws, vj_text(r, "id"), vault_outcome_of("granted", Some(grant_scope), timeout))
+      // The item as granted: its renewal written (a sign-in's newer cookies), then the grant sealed and sent.
+      let renew_and_grant = fn(item : base_codec::Json) -> Unit {
+        self.vault_renewed_k(ws, r, v, item, key, priv_key, bytes, device, cap, current, fn(bytes : Bytes) -> Unit {
+          vault_core::zero_bytes(priv_key)
+          if !ok() {
+            vault_core::zero_bytes(bytes)
+            k(Err(self.vault_stale()))
+            return
+          }
+          let mode = if vj_text(r, "mode") == "browse" { "proxy" } else { vj_text(r, "mode") }
+          let hosts = match base_codec::json_get(r, "hosts") {
+            Some(_) => vj_strings(base_codec::json_get(r, "hosts"))
+            None => match base_codec::json_get(item, "listing") { Some(l) => vj_strings(base_codec::json_get(l, "hosts")); None => [] }
+          }
+          let make = fn(box_key : String) -> Result[base_codec::Json, protocol::CoreError] {
+            self.vault_grant(ws, r, vid, iid, mode, hosts, grant_scope, timeout, None, mine, bytes, box_key)
+          }
+          self.vault_send_grant_k(ws, r, station, make, ok, fn(g : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+            vault_core::zero_bytes(bytes)
+            match g {
+              Err(e) => k(Err(e))
+              Ok(grant) => {
+                if ok() {
+                  self.vault_settled(ws, vj_text(r, "id"), vault_outcome_of("granted", Some(grant_scope), timeout))
+                }
+                k(Ok(base_codec::json_obj([("request", base_codec::json_str(vj_text(r, "id"))), ("scope", base_codec::json_str(grant_scope)), ("exp", base_codec::json_int64(vj_num(grant, "exp")))])))
               }
-              k(Ok(base_codec::json_obj([("request", base_codec::json_str(vj_text(r, "id"))), ("scope", base_codec::json_str(grant_scope)), ("exp", base_codec::json_int64(vj_num(grant, "exp")))])))
+            }
+          })
+        })
+      }
+      // Shared with its owner's chats only where the item's own listing, as this device verified it, says so (never on
+      // the station's word alone): one that does not yet is shared first (`approve`'s `mine`), its next version written
+      // with `listing.mine` (the same plaintext; a personal vault of the approver's own, checked above) and taken by the
+      // station, and that version granted.
+      if !mine || vault_core::mine_listed(item) {
+        renew_and_grant(item)
+        return
+      }
+      let refused = fn() -> Unit {
+        vault_core::zero_bytes(priv_key)
+        vault_core::zero_bytes(bytes)
+        k(Err(vault_err("vault_mine_shared", i18n::tr(self.lang, "core-misc.vault.mineShared", []))))
+      }
+      guard current && base_codec::json_get(item, "listing") is Some(_) else {
+        refused()
+        return
+      }
+      let lf = vj_fields(base_codec::json_get(item, "listing")).copy()
+      base_codec::json_obj_set(lf, "mine", base_codec::json_bool(true))
+      match self.vault_item_signed(ws, vid, iid, vj_num(item, "version") + 1L, vj_num(v, "epoch"), key, bytes, Some(base_codec::json_obj(lf))) {
+        Err(e) => {
+          vault_core::zero_bytes(priv_key)
+          vault_core::zero_bytes(bytes)
+          k(Err(e))
+        }
+        Ok(next) =>
+        self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match p {
+            Err(e) => {
+              vault_core::zero_bytes(priv_key)
+              vault_core::zero_bytes(bytes)
+              k(Err(e))
+            }
+            Ok(_) => {
+              let shared = match self.vault_items(ws, vid) {
+                Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => next }
+                Err(_) => next
+              }
+              if vj_true(shared, "deleted") || !vault_core::mine_listed(shared) {
+                refused()
+                return
+              }
+              renew_and_grant(shared)
             }
           }
         })
-      })
+      }
     }
     if vj_num(item, "epoch") >= vj_num(v, "epoch") {
       grant_with(item)

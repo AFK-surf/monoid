@@ -123,7 +123,7 @@ fn cross_item(tx : sql_db::Db, ws : String, session : String, v : String, id : S
   })
 }
 
-pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None, mine : Bool = false) -> Result[String, GrantError] {
+pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None, mine : Bool = false, mine_ask : Bool = false) -> Result[String, GrantError] {
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[String, GrantError] {
     self.handover_frozen_err()?
     expire_held(entries, now)
@@ -148,7 +148,7 @@ pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : Str
           local
         }
       }
-      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross, run_on=run_on, mine=mine)
+      insert_request(tx, ws, session, v, item, q, pk, now, cross=cross, run_on=run_on, mine=mine, mine_ask=mine_ask)
     }, storage)?
     entries.set(held_key(caller.workspace, q.id), Held::Pending(private_key.to_string(), now + 86400L))
     Ok(pk)

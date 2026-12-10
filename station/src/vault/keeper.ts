@@ -243,11 +243,11 @@ export class Keeper {
       ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
       : by.find((s) => vault.members.includes(s.sub));
     if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
-    // For all its owner's chats on this station (`mine`): only as the station offered it, for the item its owner shares
-    // so, for the chat with a timeout, and approved by the vault's owner.
+    // For all its owner's chats on this station (`mine`): only as the station offered it (`mine`, or `mineAsk` once the
+    // app has shared the item), for the item its owner shares so now, for the chat with a timeout, and approved by the vault's owner.
     if (g.mine !== undefined) {
       if (g.mine !== true) return "mine is true or absent";
-      if (request.mine !== true) return "this request was not offered for all your chats; approve it for this chat";
+      if (request.mine !== true && request.mineAsk !== true) return "this request was not offered for all your chats; approve it for this chat";
       if (item.listing.mine !== true || vault.scope === "workspace") return "the item is not shared with its owner's chats";
       if (g.scope !== "chat" || g.timeout === undefined) return "an approval for all your chats is for the chat, with a timeout";
       if (matched.sub !== vault.owner) return "only the vault's owner approves for all their chats";
@@ -363,7 +363,7 @@ export class Keeper {
     // `mine_refused` with no vault owner), not taken and stripped later)
     if (g.mine !== undefined && g.mine !== true) return "mine is true or absent";
     if (g.mine === true) {
-      return request.mine !== true
+      return request.mine !== true && request.mineAsk !== true
         ? "this request was not offered for all your chats; approve it for this chat"
         : "only the vault's owner approves for all their chats";
     }

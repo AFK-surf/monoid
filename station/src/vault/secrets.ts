@@ -1595,7 +1595,9 @@ export class Secrets {
     }
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
-    const mine = cross === undefined && !plain && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+    const owned = cross === undefined && !plain && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+    // (shared already: reused or offered as `mine`; not yet: offered all the same, `mineAsk`, the app sharing it first)
+    const mine = owned !== null && found.listing.mine === true ? owned : null;
     if (mine !== null) {
       const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine, fits: (h) => this.#mineFits(h) });
       if (source !== null) {
@@ -1614,7 +1616,7 @@ export class Secrets {
       box: plain ? "" : this.keeper.open(id), at: Math.floor(now / 1000), status: "pending", ...(ownerEmail ? { owner: ownerEmail } : {}),
       ...(cross !== undefined ? { cross } : {}),
       ...(mode === "browser" && !plain && cross === undefined ? this.#renewalOf(ws, found.item) : {}),
-      ...(mine !== null ? { mine: true as const } : {}),
+      ...(mine !== null ? { mine: true as const } : owned !== null ? { mineAsk: true as const } : {}),
     };
     const kept: Kept = { request, thread: null, cardTs: null };
     if (thread !== null) {
@@ -1630,11 +1632,11 @@ export class Secrets {
   }
 
   /// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`mine`), else null:
-  /// its item shared so by its owner, in a personal vault of this workspace; the chat started by that owner (an email, not
+  /// its item in a personal vault of this workspace (shared so by its owner or not: the caller says); the chat started by that owner (an email, not
   /// a platform's name), who decides it, and no one else has written in it. (Not the plain library, another workspace's
   /// item, another station's commands or a sign-in: the caller says.)
   #mineOf(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null): string | null {
-    if (lock === null || found.listing.mine !== true) return null;
+    if (lock === null) return null;
     const vault = this.#d.vaults.vault(ws, found.vault);
     if (vault === null || vault.deleted || vault.scope === "workspace") return null;
     const starter = this.#starter(session);
@@ -1748,7 +1750,7 @@ export class Secrets {
       ],
       ...(owner ? { assignee: owner.toLowerCase() } : {}),
       // The request as the app draws it; its outcome added once decided (#settle).
-      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}), ...(r.mine ? { mine: true } : {}) },
+      vault: { request: r.id, name: l.name, reason: r.reason, ...(r.command ? { command: r.command } : {}), mode: r.mode, hosts: hosted(r.mode) ? (r.hosts ?? l.hosts) : [], ...(r.runOn ? { station: r.runOn.name } : {}), ...(r.timeout ? { timeout: r.timeout } : {}), ...(r.cross ? { cross: r.cross } : {}), ...(r.mine ? { mine: true } : {}), ...(r.mineAsk ? { mineAsk: true } : {}) },
     };
     return this.#postCard(session, thread, text, tr(stationLang(), "station.vault.card.hintApprove"), card, owner, requireEmpty, r, signal);
   }

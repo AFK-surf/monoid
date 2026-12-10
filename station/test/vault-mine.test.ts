@@ -168,16 +168,25 @@ test("offered only when every condition holds: the item shared so, a personal va
     const own = { starter: "alice@x.com", people: ["alice@x.com"] };
     const offered = await ask("ok", own);
     assert.equal(offered.request.mine, true);
+    assert.equal(offered.request.mineAsk, undefined, "shared already: `mine` alone");
     assert.equal(offered.card.vault.mine, true, "the card's payload offers it");
+    assert.equal(offered.card.vault.mineAsk, undefined);
     assert.equal(s.kept(offered.request.id).mine, true);
 
     // Each condition broken once.
     const notOffered = (r: { request: Request; card: any }, why: string) => {
       assert.equal(r.request.mine, undefined, why);
+      assert.equal(r.request.mineAsk, undefined, why);
       assert.equal(r.card.vault.mine, undefined, why);
+      assert.equal(r.card.vault.mineAsk, undefined, why);
     };
+    // The item not shared with its owner's chats yet: offered all the same as `mineAsk` (approving so shares it first),
+    // never as `mine`, which a core from before reads alone.
     s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
-    notOffered(await ask("off", own), "the item is not shared with its owner's chats");
+    const off = await ask("off", own);
+    assert.deepEqual([off.request.mine, off.request.mineAsk, off.card.vault.mine, off.card.vault.mineAsk, s.kept(off.request.id).mineAsk], [undefined, true, undefined, true, true]);
+    notOffered(await ask("off-two", { starter: "alice@x.com", people: ["alice@x.com", "bob@x.com"] }), "not shared yet, and someone else wrote in it");
+    notOffered(await ask("off-bobs", { starter: "bob@x.com", people: ["bob@x.com"] }), "not shared yet, started by a member who is not the vault's owner");
     s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
     notOffered(await ask("team", own, { item: "Team GitHub" }), "a shared workspace vault");
     notOffered(await ask("bobs", { starter: "bob@x.com", people: ["bob@x.com"] }), "started by a member who is not the vault's owner");
@@ -230,6 +239,46 @@ test("approved for all their chats only as offered, for the chat with a timeout,
     s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
     assert.match(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Asked for/);
   } finally { s.close(); }
+});
+
+test("offered as mineAsk: approved for all their chats only once the item is shared (the app writes it first), then reused; approved for this chat alone, nothing shared", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+    s.open("s1", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("s1", { item: "GitHub", reason: "rerun CI" }), /^Asked for/);
+    const r = s.pendingOf("s1");
+    assert.deepEqual([r.mine, r.mineAsk], [undefined, true]);
+    // The app has not shared the item yet: a grant for all their chats is refused, and the request still waits.
+    assert.match(s.secrets.grant(w.state, "alice", grantOf(w, r, w.alice))!, /not shared with its owner's chats/);
+    assert.match(s.secrets.grant(w.state, "bob", grantOf(w, r, w.bob))!, /not shared with its owner's chats|only the vault's owner/);
+    assert.equal(s.pendingOf("s1").id, r.id, "still waiting");
+    // The app shares it (its next version, listing.mine), then signs: taken, for all her chats.
+    s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+    assert.match(s.secrets.grant(w.state, "bob", grantOf(w, r, w.bob))!, /only the vault's owner/);
+    assert.equal(s.secrets.grant(w.state, "alice", grantOf(w, r, w.alice)), null);
+    const held = s.secrets.keeper.usable("s1", r.id);
+    assert.ok(typeof held !== "string" && held.grant.mine === true, String(held));
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("s2", { item: "GitHub", reason: "deploy" }), /^Granted at once, with no card/);
+  } finally { s.close(); }
+
+  // Approved as a core from before does (no `mine`): for this chat alone; the next chat asks, offered as mineAsk again.
+  const t = station(w);
+  try {
+    t.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, mine: undefined }, 1));
+    t.open("s1", { starter: "alice@x.com", people: ["alice@x.com"] });
+    await t.secrets.ask("s1", { item: "GitHub", reason: "x" });
+    const r = t.pendingOf("s1");
+    const { mine: _, ...plainGrant } = grantOf(w, r, w.alice);
+    assert.equal(t.secrets.grant(w.state, "alice", signed({ ...plainGrant, sig: undefined } as never, TAG.grant, w.alice.signer) as never), null);
+    const held = t.secrets.keeper.usable("s1", r.id);
+    assert.ok(typeof held !== "string" && held.grant.mine === undefined);
+    t.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await t.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Asked for/);
+    assert.equal(t.pendingOf("s2").mineAsk, true);
+  } finally { t.close(); }
 });
 
 test("another chat of the owner's uses it at once: no card, its request reused, audited, told, a line in the chat, secret_run's grant", async () => {

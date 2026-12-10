@@ -30,12 +30,12 @@ fn vault_scope_owner(tx : sql_db::Db, ws : String, v : String) -> Result[(String
 }
 
 // Why grant `g` of request `r` may not be one for all its owner's chats, or None (keeper.ts `prepareAccept`): only as the
-// station offered it, for the item its owner shares so, for the chat with a timeout, and approved by the vault's owner.
+// station offered it (`mine`, or `mineAsk` once the app has shared the item), for the item its owner shares so now, for the chat with a timeout, and approved by the vault's owner.
 fn mine_refused(g : base_codec::Json, r : base_codec::Json, item : Item, vault_scope : String, vault_owner : String, signer : String) -> Option[String] {
   match base_codec::json_get(g, "mine") {
     None => None
     Some(Bool(true)) => {
-      if !(base_codec::json_get(r, "mine") is Some(Bool(true))) {
+      if !(base_codec::json_get(r, "mine") is Some(Bool(true))) && !(base_codec::json_get(r, "mineAsk") is Some(Bool(true))) {
         return Some("this request was not offered for all your chats; approve it for this chat")
       }
       if !(base_codec::json_get(item.listing, "mine") is Some(Bool(true))) || vault_scope == "workspace" {
@@ -114,22 +114,23 @@ fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
   }
 }
 
-// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`#mineOf`), else "":
-// its item shared so, in a personal vault of this workspace (not the plain library or another workspace's item); the
-// chat started by that owner, who decides it (`owner`), and theirs alone (`own_chat`).
-fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing) -> Result[String, GrantError] {
-  if found.cross.is_some() || found.vault == "" || found.vault == "plain" || member_sub == "" { return Ok("") }
-  if !(base_codec::json_get(listing_of(db, ws, found.vault, found.item), "mine") is Some(Bool(true))) { return Ok("") }
+// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`#mineOf`), else "",
+// and whether its item is shared so already (`listing.mine`; not yet: offered all the same, `Request.mineAsk`, the app
+// sharing it first): its item in a personal vault of this workspace (not the plain library or another workspace's item);
+// the chat started by that owner, who decides it (`owner`), and theirs alone (`own_chat`).
+fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing) -> Result[(String, Bool), GrantError] {
+  if found.cross.is_some() || found.vault == "" || found.vault == "plain" || member_sub == "" { return Ok(("", false)) }
+  let shared = base_codec::json_get(listing_of(db, ws, found.vault, found.item), "mine") is Some(Bool(true))
   let vault = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(found.vault)]) {
     Ok(Some(r)) => from_row(r, "body")?
-    Ok(None) => return Ok("")
+    Ok(None) => return Ok(("", false))
     Err(_) => return Err(Storage)
   }
-  if base_codec::json_get(vault, "deleted") is Some(Bool(true)) || field(vault, "scope") == "workspace" { return Ok("") }
-  if field(vault, "owner") != member_sub || !arr(vault, "members").contains(member_sub) { return Ok("") }
+  if base_codec::json_get(vault, "deleted") is Some(Bool(true)) || field(vault, "scope") == "workspace" { return Ok(("", false)) }
+  if field(vault, "owner") != member_sub || !arr(vault, "members").contains(member_sub) { return Ok(("", false)) }
   let starter = listing_owner(db, session, "")?
-  if starter != owner { return Ok("") }
-  Ok(if own_chat(db, session, starter, []) { member_sub } else { "" })
+  if starter != owner { return Ok(("", false)) }
+  Ok(if own_chat(db, session, starter, []) { (member_sub, shared) } else { ("", false) })
 }
 
 // What a use granted at once by another chat's grant is: the request (`q`, `hosts` as asked) of `session` for `item` of
