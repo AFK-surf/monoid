@@ -415,7 +415,8 @@ fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option
         kind,
         fn(outer : view::View, page : () -> sfbase::Page, under : Option[sfbase::Page], stint : () -> Int, serial : Int) {
           outer.each(fn() { if sfbase::app.nav.shows(serial) { [serial] } else { [] } }, fn(k) { k }, fn(m, _) {
-            m.grow(view::Live::Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+            // (the whole of the page's room and no more, as the page is in it: what scrolls in it a window of it)
+            m.grow(view::Live::Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail").min_height(view::Live::Is(Some(0.0)), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
             f(m, page, under, stint, serial)
           }, at_once=true, keeps=fn() { [serial] }, loc="src/sfapp/narrow_shell.pion@stillfail")
         },
