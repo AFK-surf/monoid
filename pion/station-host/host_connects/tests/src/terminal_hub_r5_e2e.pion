@@ -628,7 +628,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   let mock_runner = bad_conn_dir + "/mock-runner.sh"
   let runner_pid_file = bad_conn_dir + "/runner.pid"
   let pty_pid_file = bad_conn_dir + "/pty.pid"
-  let mock_script = "#!/bin/sh\npython3 -c 'import os,subprocess,sys; p=subprocess.Popen([\"sleep\",\"30\"],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); open(sys.argv[1],\"w\").write(str(p.pid))' \"" + pty_pid_file + "\"\nsleep 30 </dev/null >/dev/null 2>&1 &\nrp=$!\necho \"$rp\" > \"" + runner_pid_file + "\"\npp=$(cat \"" + pty_pid_file + "\")\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d,\"pid\":%d,\"pgid\":%d}\\n' \"" + bad_conn_dir + "\" \"$rp\" \"$pp\" \"$pp\"\n"
+  // (its session leader started by perl, which starts in milliseconds: python3's cold start on a loaded machine could
+  // outlast the host's TERM_RUNNER_READY_MS, the host then refusing it as not ready, before it wrote its pids)
+  let mock_script = "#!/bin/sh\nperl -MPOSIX -e 'my $p = fork(); if ($p == 0) { POSIX::setsid(); open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); exec(\"sleep\", \"30\") } open(my $f, \">\", $ARGV[0]); print $f $p; close($f)' \"" + pty_pid_file + "\"\nsleep 30 </dev/null >/dev/null 2>&1 &\nrp=$!\necho \"$rp\" > \"" + runner_pid_file + "\"\npp=$(cat \"" + pty_pid_file + "\")\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d,\"pid\":%d,\"pgid\":%d}\\n' \"" + bad_conn_dir + "\" \"$rp\" \"$pp\" \"$pp\"\n"
   let _ = fs_write(w, mock_runner, mock_script)
   let _ = chmod(mock_runner.as_cstr(), 493)
   let prev_runner = env_get(w, "STILLFAIL_RUNNER").unwrap_or("")
@@ -657,7 +659,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       if ready.recv() == Some(true) {
         let req_bc = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
         match http_req_all(w, port, req_bc) {
-          Ok(resp) => if !resp.contains("503") {
+          Ok(resp) => if !resp.contains("503") || !resp.contains("cannot connect to stillfail-runner socket") {
             err_msg = Some("R10 P1-1: expected 503 on failed runner connect, got: " + resp)
           }
           Err(e) => { err_msg = Some("R10 P1-1: http_req_all failed: " + e) }

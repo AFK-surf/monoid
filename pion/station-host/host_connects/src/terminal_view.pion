@@ -390,7 +390,9 @@ pub fn ConnectsHandle::serve_terminal_view(
     let want_read = !pty_ended && !in_paused && in_buf.length() < TERM_MAX_FRAME_WIRE
     let _ = reactor.interest(w, client.fd, want_read, want_write)
     let _ = reactor.interest(w, out_box.fd, client_overflow.length() < TERM_MAX_PTY_TX && !pty_ended, false)
-    let wait_ms = if in_paused { 3 } else { 200 }
+    // (one the hub stopped giving to looks at its mailbox again at once while it has room: its wake may have been
+    // taken already)
+    let wait_ms = if in_paused { 3 } else if lag.load() == 1 && client_overflow.length() < TERM_MAX_PTY_TX && !pty_ended { 0 } else { 200 }
     let batch = match reactor.wait(w, wait_ms) {
       Ok(xs) => xs
       Err(_) => break
