@@ -165,12 +165,7 @@ pub fn serverless_delete_ask(core : settings::Core, here : settings::Here, m : c
         Ok(_) => (core.say)(sf::t("web-pages.settings.serverless.deleted"))
         // L4ES cannot be reached for it: what Monoid keeps of it removed alone, as its manager confirms, its sandbox
         // and volume theirs to delete at L4ES (cloud l4es.ts `force`).
-        Err(e) if settings::text(Some(e), "code") == "l4es_unreachable" => {
-          let only = sf::t("web-pages.settings.serverless.removeOnly")
-          settings::confirm(only, sf::t("web-pages.settings.serverless.removeOnlyConfirm"), only, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
-            settings::act(core, only, "workspace.deleteServerless", l4es_params(here, [("id", id), ("force", codec::Json::True)]), done=sf::t("web-pages.settings.serverless.removed"))
-          })
-        }
+        Err(e) if settings::text(Some(e), "code") == "l4es_unreachable" => serverless_remove_only_ask(core, here, m)
         Err(e) => (core.say)(sf::t("android-misc.act.failed", args=[("what", action), ("error", settings::error_text(e))]))
       }
     })
@@ -199,4 +194,14 @@ fn serverless_block_node(b : view::View, core : settings::Core, here : () -> set
       sf::link_row_node(r, fn() { sf::t("web-pages.settings.serverless.add") }, fn() { open_new_serverless(core, signals::untracked(here), .Node(r)) }, adds=true, loc="src/sfpages/workspace_l4es.pion@stillfail")
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
   }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+}
+
+///|
+/// L4ES cannot be reached for serverless station `m`: what Monoid keeps of it removed alone, as its manager confirms,
+/// its sandbox and volume theirs to delete at L4ES (cloud l4es.ts `force`).
+pub fn serverless_remove_only_ask(core : settings::Core, here : settings::Here, m : codec::Json) -> Unit {
+  let only = sf::t("web-pages.settings.serverless.removeOnly")
+  settings::confirm(only, sf::t("web-pages.settings.serverless.removeOnlyConfirm"), only, danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(Some(m), "name"))], fn() {
+    settings::act(core, only, "workspace.deleteServerless", l4es_params(here, [("id", settings::str(settings::text(Some(m), "id"))), ("force", codec::Json::True)]), done=sf::t("web-pages.settings.serverless.removed"))
+  })
 }
