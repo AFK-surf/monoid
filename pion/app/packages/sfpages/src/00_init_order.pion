@@ -18683,9 +18683,6 @@ let ws_count_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, wr
 // origin: workspace.mbt:652:1:37:37
 let new_ws_failed : ui::TextStyle = ui::text_style(size=.Meta, color=.Danger, w=ui::Len::Full)
 
-// origin: workspace.mbt:700:1:39:39
-let ws_menu : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
-
 // origin: workspace_git_identity_node.mbt:9:1:35:35
 fn st_ws_git_block() -> ui::Style {
   css_kept(1564, "w=Full")

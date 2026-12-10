@@ -42,7 +42,6 @@ struct NewWorkspace {
 fn workspace_reset() -> Unit {
   new_ws_cleared()
   new_ws.responding.set("")
-  ws_menu.set(false)
 }
 
 ///|
@@ -72,11 +71,12 @@ pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit)
 ///|
 /// The workspace sheet; compact headings may request a content-sized panel instead of the usual tall list. What it
 /// holds nodes of the window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core says now.
-pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along) -> Unit {
+/// `side`: where beside what opened it (the rail's switcher: at its right).
+pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along, side? : view::Side) -> Unit {
   let compact = match compact { Some(v) => v, None => false }
   let along = match along { Some(v) => v, None => .Start }
 
-  workspace_panel(src, from, compact, along, Option::None)
+  workspace_panel(src, from, compact, along, Option::None, side?=side)
 }
 
 ///|
@@ -141,8 +141,8 @@ pub fn workspace_pull_node(button : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag]) -> Unit {
-  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, popover=true)
+fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag], side? : view::Side) -> Unit {
+  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, popover=true)
 }
 
 ///|
@@ -383,7 +383,7 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
 // ── the invitations ────────────────────────────────────────────────────
 
 ///|
-/// The invitations waiting for any account signed in, each with the account it is for (the rail's ＋ shows them too).
+/// The invitations waiting for any account signed in, each with the account it is for (the rail's workspace marks them too).
 pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[codec::Json], codec::Json)] {
   let out : Array[(Option[codec::Json], codec::Json)] = []
   match src.topic("workspaces", collections::ordered_map_new()).get().value {
@@ -635,50 +635,4 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
       }
     }
   })
-}
-
-// ── on the rail ────────────────────────────────────────────────────────
-
-///|
-/// Whether the ＋'s menu is open (the frame holds the sidebar out while it is; the ＋ lit while it is).
-// kept across runs: put back by workspace_reset (reset)
-// moved to 00_init_order.pion: ws_menu
-
-///|
-pub fn workspace_menu_open() -> Bool {
-  ws_menu.get()
-}
-
-///|
-/// The ＋ over the workspaces at the rail's foot pressed (sfdesk's rail_node), `from` it: its menu (a menu of the
-/// presenters', beside it on every screen: @sf.menu): 新建 workspace, 添加另一个账号, then the invitations waiting, each
-/// joined or ignored. Modal as every menu is: a press on the ＋ while it is open is one outside it, which closes it.
-pub fn workspace_add_pressed(src : sfbase::Source, from~ : sf::Beside) -> Unit {
-  let chose = fn(go : () -> Unit) {
-    fn() {
-      ws_menu.set(false)
-      go()
-    }
-  }
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.workspace.create"), chose(fn() { open_new_workspace(src) }), icon="plus")), Some(sf::menu_item_of(sf::t("web-pages.workspace.addAccount"), chose(fn() { (src.sign_in)() }), icon="user-plus"))]
-  let pending = invitations_waiting(src)
-  if pending.length() > 0 {
-    items.push(Option::None)
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.invitations"), fn() { }, heading=true)))
-    for p in pending {
-      let iv = Some(p.1)
-      let id = settings::text(iv, "id")
-      let name = settings::text(iv, "name")
-      let inviter = match settings::text(iv, "inviter") {
-        "" => sf::t("web-pages.cloud.someone")
-        x => x
-      }
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.invitedYou", args=[("inviter", inviter), ("name", name)]), fn() { }, heading=true),))
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.cloud.join"), chose(fn() { answer_invitation(src, p.0, id, true, name, fn() { }) }))))
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.ignore"), chose(fn() { answer_invitation(src, p.0, id, false, name, fn() { }) })),))
-    }
-  }
-  ws_menu.set(true)
-  // (closed with nothing chosen: back, Escape, a press outside it, the ＋ too)
-  sf::menu(items, from=from, gone=fn() { ws_menu.set(false) })
 }

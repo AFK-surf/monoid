@@ -1637,9 +1637,6 @@ fn rail_invite_dot() -> ui::Style {
   style_kept(114, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=sf::mark_blue) })
 }
 
-// origin: rail_node.mbt:964:1:31:31
-let rail_plus_size : Double = 16.0
-
 // origin: rail_node.mbt:967:1:29:29
 let rail_ws_mark : Double = 18.0
 
@@ -1651,9 +1648,6 @@ fn rail_ws_list() -> ui::Style {
   css_kept(28, "gap=S1_5")
 }
 
-// origin: rail_node.mbt:982:1:30:30
-let rail_ws_pitch : Double = rail_sq_side + ui::Space::S1_5.px()
-
 // origin: rail_node.mbt:990:1:27:27
 let rail_bar_w : Double = 3.0
 
@@ -1661,12 +1655,6 @@ let rail_bar_w : Double = 3.0
 fn rail_bar() -> ui::Style {
   style_kept(115, fn() { ui::style(w=.Fixed(rail_bar_w), h=.S3_5, radius=.Sm, bg=.Fg) })
 }
-
-// origin: rail_node.mbt:993:1:29:29
-let rail_bar_out : Double = 6.0
-
-// origin: rail_node.mbt:996:1:30:30
-let rail_bar_down : Double = 8.0
 
 // origin: rail_overlays_node.mbt:35:1:60:60
 // origin-probes: mbt_len_probe=36:5,36:19
