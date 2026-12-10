@@ -92,3 +92,48 @@ test "chat_configure moves a chat to the runtime whose logins' checks run the mo
   lc_must(model_runtimes_at(None, db, dir, "ws1", "ws1", "claude-haiku-4-5").length() == 0, "Haiku: none runs it")
   db.close()
 }
+
+test "an API provider's bind is checked against the models its provider's check found" {
+  let (_dir, db, _cfg) = lcr_station("lcr-provider")
+  let entry = lc_json("{\"id\":\"ds\",\"name\":\"ds\",\"home\":\"homes/ds\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-ds\"}}")
+  let cfg = lc_json("{\"profiles\":[" + base_codec::json_stringify(entry) + "]}")
+  fo_set_status(db, "ds", "{\"state\":\"ok\",\"models\":[\"deepseek-v4\"],\"checkedAt\":100}", "{\"state\":\"unsupported\",\"windows\":[],\"checkedAt\":100}")
+  let checks = profile_checks_from_db(db)
+  let rts = resolved_profile_runtimes(entry)
+  lc_must(rts.length() > 0, "its provider names its runtime")
+  let rt = rts[0]
+  lc_must(profile_serves(entry, rt, Some("deepseek-v4"), checks), "the model its provider's check found: " + connect_profile(entry, rt, checks).models.join(","))
+  let bind = lc_json("{\"runtime\":\"" + rt + "\",\"model\":\"deepseek-v4\",\"profiles\":[\"ds\"]}")
+  match bind_of(cfg, en(), bind, base_codec::json_null(), None, checks) {
+    Ok((_, got)) => lc_must(got == rt, "taken on ds")
+    Err(r) => panic("refused: " + r.words)
+  }
+  db.close()
+}
+
+test "a peer's chat runs on a login whose check runs its model, as the pool reads it" {
+  let (dir, db, _cfg) = lcr_station("lcr-peer")
+  match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-5"), "") {
+    Ok(p) => lc_must(p.id == "n" && p.models == ["claude-opus-5-5"], "n, as its check runs it: " + p.id + " " + p.models.join(","))
+    Err(e) => panic(e.message)
+  }
+  lc_must(peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-opus-5-5"), "s").is_err(), "s runs no Opus now")
+  match peer_profile_at(None, db, dir, "ws1", "ws1", "claude", Some("claude-sonnet-4-6"), "s") {
+    Ok(p) => lc_must(p.models == ["claude-sonnet-4-6"] && p.model.is_none(), "s as it runs now: " + p.models.join(","))
+    Err(e) => panic(e.message)
+  }
+  db.close()
+}
+
+test "the title and intent helper reads a login as the pool does" {
+  let (dir, db, cfg) = lcr_station("lcr-infer")
+  let ok = fn(_id : String, _ws : Option[String], _h : Option[String]) -> Bool { true }
+  match infer_profile_in(db, dir, cfg, "s", Map::new(), None, ok) {
+    Some(ip) => {
+      lc_must(ip.p.models == ["claude-sonnet-4-6"], "s runs Sonnet now: " + ip.p.models.join(","))
+      lc_must(ip.spelling("claude-opus-5-5").is_none() && ip.spelling("claude-sonnet-4-6") == Some("claude-sonnet-4-6"), "spelled as it runs now")
+    }
+    None => panic("no s")
+  }
+  db.close()
+}

@@ -348,17 +348,24 @@ fn kind_entry(words : host_upkeep::Words, kind : String, given : base_codec::Jso
 
 // ── its run ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-// The profiles of config.json that may run `runtime` (`p.runtimes`).
+// The runtimes profile `p` of config.json may run (config.ts `profileRuntimes`: those it names, else those its access
+// says, an API provider's its provider's), Claude Code where it says none.
 fn profile_runtimes(p : base_codec::Json) -> Array[String] {
-  match prop(p,"runtimes") { Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs)); _ => { let r = field(p,"runtime"); if r == "" { ["claude"] } else { [r] } } }
+  match prop(p,"runtimes") {
+    Arr(rs) if rs.length() > 0 => string_items(base_codec::json_arr(rs))
+    _ => {
+      let derived = resolved_profile_runtimes(p)
+      if derived.length() > 0 { derived } else { let r = field(p,"runtime"); if r == "" { ["claude"] } else { [r] } }
+    }
+  }
 }
 
-// Profile `p` of config.json as the pool reads it (connects.ts' `hub.config()`: `live_catalog_of` over its last check):
-// the models it lists and its own, none disabled, a closed catalog's no longer run left out, what its check found added.
+// Profile `p` of config.json running `runtime` as the pool reads it (connects.ts' `hub.config()`: `live_catalog_of`
+// over its last check): its access whole (an API provider's catalog is its provider's), the models it lists and its
+// own, none disabled, a closed catalog's no longer run left out, what its check found added.
 fn connect_profile(p : base_codec::Json, runtime : String, checks : Map[String,base_codec::Json]) -> station_drivers::Profile {
-  let base = station_drivers::Profile::{..station_drivers::Profile::default(field(p,"id"),station_drivers::runtime_kind_from_str(runtime),""),disabled_models:string_items(prop(p,"disabledModels")),access_kind:station_drivers::access_kind_from_str(field(prop(p,"access"),"kind"))}
   let named = field(p,"model")
-  let prof = station_drivers::Profile::{..base,models:string_items(prop(p,"models")),model:if named == "" { None } else { Some(named) }}
+  let prof = station_drivers::Profile::{..driver_profile_of_json(p),runtime:station_drivers::runtime_kind_from_str(runtime),models:string_items(prop(p,"models")),disabled_models:string_items(prop(p,"disabledModels")),model:if named == "" { None } else { Some(named) }}
   live_catalog_of(prof,checks.get(field(p,"id")).unwrap_or(base_codec::json_null()))
 }
 

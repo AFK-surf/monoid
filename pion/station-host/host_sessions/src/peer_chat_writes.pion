@@ -16,8 +16,11 @@ fn peer_profile_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : S
     let id = field(raw,"id")
     if id == "" || (named != "" && id != named) || !profile_serves_ws(raw,Some(ws),optional(home)) { continue }
     match parse_profile_config(cfg,data,id,runtime) {
-      Ok(p) if !station_drivers::profile_refuses_model_for(live_catalog(db,p),runtime,model) => return Ok(p)
-      _ => ()
+      Ok(p) => {
+        let live = live_catalog(db,p)
+        if station_drivers::profile_serves_model(live,model) { return Ok(live) }
+      }
+      Err(_) => ()
     }
   }
   Err(reject("no "+runtime+" profile available in this workspace"))

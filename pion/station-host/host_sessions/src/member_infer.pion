@@ -243,7 +243,8 @@ fn infer_profile_in(db : sql_db::Db, data : String, cfg : base_codec::Json, id :
   if field(entry,"runtime") != "" { runtimes.push(field(entry,"runtime")) }
   for r in string_items(prop(entry,"runtimes")) { if !runtimes.contains(r) { runtimes.push(r) } }
   if runtimes.length() == 0 { return None }
-  let p = match parse_profile_config(cfg,data,id,runtimes[0]) { Ok(p) => p; Err(_) => return None }
+  // (as the pool reads it: `live_catalog`, its last check's models, accounts.ts `profile`)
+  let p = match parse_profile_config(cfg,data,id,runtimes[0]) { Ok(p) => live_catalog(db,p); Err(_) => return None }
   for k in station_drivers::profile_runtimes(p) { let r = station_drivers::runtime_kind_to_str(k); if !runtimes.contains(r) { runtimes.push(r) } }
   let ws = optional(text_column(row,"ws"))
   if !profile_allowed_in(entry,p,ws,home) || !borrowed_ok(id,ws,home) { return None }
