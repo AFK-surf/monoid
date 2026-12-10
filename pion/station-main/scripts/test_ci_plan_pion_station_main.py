@@ -460,7 +460,8 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertIn("station_host_sessions=true", out.splitlines(), f"main push plan.sh missed {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
-        # and pion-station-main.yml's station-host-sessions must cover schedule/workflow_dispatch runs.
+        # and pion-station-main.yml's station-host-sessions runs hub_rig and host_mesh/host_connects only: Linux
+        # host_sessions unit tests are pipeline.yml's gate-blocking station-host-sessions' alone.
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
@@ -487,10 +488,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", sched_block)
         self.assertIn("pionc test --json --package host_mesh --package host_connects pion/station-host", sched_block)
         self.assertIn("pion/station-host/tests/hub_rig", sched_block)
-        self.assertIn("github.event_name == 'schedule'", sched_block)
-        self.assertIn("github.event_name == 'workflow_dispatch'", sched_block)
-        self.assertIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
-        self.assertIn("pionc test --json --package host_sessions pion/station-host", sched_block)
+        self.assertNotIn("--package host_sessions", sched_block)
+        self.assertNotIn("github.event_name == 'schedule'", sched_block)
+        self.assertNotIn("needs.pion-main-unit.outputs.host_unit == 'true'", sched_block)
 
         pipe_text = (REPO_ROOT / ".github/workflows/pipeline.yml").read_text(encoding="utf-8")
         m_sess = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", pipe_text, re.M)

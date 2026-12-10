@@ -22,7 +22,7 @@ import { saveClaudeToken } from "../src/accounts/oauth.ts";
 import { chmodSync } from "node:fs";
 import { allowedIn } from "../src/sessions/config.ts";
 import { routes as accountRoutes } from "../src/api/routes/accounts.ts";
-import { testClock } from "./hub-fakes.ts";
+import { given, settle as settleFiles, testClock } from "./hub-fakes.ts";
 
 const A = "a".repeat(64); // the pool station, of workspace "pool-ws"
 const C = "c".repeat(64); // a customer station, of workspace "cust-ws", the lease's target
@@ -72,6 +72,7 @@ async function transport(from: string, to: string, workspace: string | null, req
     if (!OUTSIDE_SHARE_METHODS.has(String(request?.method))) throw new Refused("xshare: not a chat request");
     const crossed: (typeof wire)[number] = { from, to, request: structuredClone(request) };
     wire.push(crossed);
+    onCrossed(crossed.request);
     try {
       crossed.answer = structuredClone(await there.sharing.handleOutside(from, structuredClone(request), ws));
       await beforeAnswer(crossed);
@@ -91,6 +92,8 @@ async function transport(from: string, to: string, workspace: string | null, req
 let beforeAnswer: (crossed: { from: string; to: string; request: any; answer?: any }) => Promise<void> = async () => {};
 /// What crossed between workspaces (each request and its answer or refusal), whatever its direction.
 const wire: { from: string; to: string; request: any; answer?: any; refused?: string }[] = [];
+/// Told of each request as it crosses between workspaces, before it is answered.
+let onCrossed: (request: any) => void = () => {};
 
 function station(id: string, profiles: any[] = [], health?: (id: string) => { check: any; quota: any }, extra: Partial<SharingDeps> = {}): Station {
   const data = mkdtempSync(join(tmpdir(), "share-pool-"));
@@ -494,12 +497,14 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   const claudeAsks: string[] = [];
   let going = 0;
   let mostAtOnce = 0;
+  let renewStarted: () => void = () => {};
   const codexFile = (s: Station) => join(s.data, CODEX.home, "auth.json");
   const codexAuth = (lasts: number) => JSON.stringify({ tokens: { id_token: jwt(Date.now() + lasts), access_token: jwt(Date.now() + lasts), refresh_token: "rt-codex-made-up", account_id: "acct-made-up" } });
   const pool: Station = station(A, [SUB, CODEX, KEY, { ...CODEX, id: "codex-off", home: "homes/codex-off", enabled: false }], undefined, {
     // (the Codex running on it renews it: the one renewal there is, renewOnce)
     codexRenewRunning: async (id) => {
       renews.push(id);
+      renewStarted();
       mostAtOnce = Math.max(mostAtOnce, ++going);
       await gate;
       going--;
@@ -538,10 +543,14 @@ test("a pool machine keeps its own subscriptions signed in while none is lent, t
   gate = new Promise((r) => (release = r));
   const copy = borrowedCopy(cust);
   wire.length = 0;
+  // (waited for as each happens, not for a count of turns: the lend reads its copy off the disk first)
+  const renewing = new Promise<void>((r) => (renewStarted = r));
+  const lending = new Promise<void>((r) => (onCrossed = (request) => request?.method === "share.lend" && r()));
   const both = Promise.all([pool.sharing.keepPoolSignedIn(), cust.sharing.lendCodex(copy)]);
-  for (let i = 0; i < 1000 && (renews.length === 0 || !wire.some((w) => w.request.method === "share.lend")); i++) await new Promise((r) => setImmediate(r));
-  assert.ok(renews.length > 0 && wire.some((w) => w.request.method === "share.lend"), "the keep renews while the consumer asks");
-  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  await given(Promise.all([renewing, lending]), "the keep renews while the consumer asks");
+  onCrossed = () => {};
+  // (the pool reads the copy's file before the lend reaches the renewal under way)
+  await settleFiles();
   release();
   await both;
   assert.ok(renews.length >= 1 && renews.every((id) => id === CODEX.id));

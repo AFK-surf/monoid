@@ -1117,10 +1117,11 @@ pub fn project_chat(
   // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
   // `foldNotices`, `drawn`'s `notice.md`).
   // Where each card stands (`decisions.ts` `inMessages`): the one its row waits on still waiting unless answered from
-  // here (`local.ts` `answered`: something sent on its way, or sent here after it), the rest as answered or replaced.
+  // here (`local.ts` `answered`: something sent on its way, or sent here after it; never settling a system card), the
+  // rest as answered or replaced.
   let sending : Array[base_codec::Json] = []
   for o in outbox_out { if j_str(o, "state") != "failed" { sending.push(o) } }
-  let answered = fn(seq : Int) -> Bool {
+  let sent_after = fn(seq : Int) -> Bool {
     if sending.length() > 0 { return true }
     for m in messages {
       if j_opt_str(m, "outgoing").is_some() && j_opt_int(m, "seq").unwrap_or(0) > seq { return true }
@@ -1131,6 +1132,16 @@ pub fn project_chat(
     Some(row) => Some(if chat_row_ov.dismissed.length() > 0 { with_let_go(row, chat_row_ov.dismissed) } else { row })
     None => None
   }
+  // (words sent here settle no system card: its station keeps it waiting, and so does its page: `views.ts` `#chat`'s
+  // `open`, `decisions.ts` `system`)
+  let row_system = match row_now {
+    Some(row) => match card_of_row(row) {
+      Some(d) => is_system_card(base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null))
+      None => false
+    }
+    None => false
+  }
+  let answered = fn(seq : Int) -> Bool { !row_system && sent_after(seq) }
   let pending = match row_now {
     Some(row) => match card_of_row(row) {
       Some(d) => {
@@ -1141,7 +1152,7 @@ pub fn project_chat(
     }
     None => None
   }
-  cards_in_messages(messages, pending, sending, lang)
+  cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a

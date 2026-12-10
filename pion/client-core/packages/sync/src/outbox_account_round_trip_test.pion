@@ -112,7 +112,7 @@ fn rt_cmd_simpler(c : RtCmd) -> Array[RtCmd] {
 
 /// A run's steps drawn as the seeded runs drew them: a second message before the round trip half the time, up to two
 /// after it, then the held POSTs answered in a drawn order, a quarter of the answers lost, 50–350 ms apart.
-fn rt_cmds(rng : effect::Rng) -> Array[RtCmd] {
+fn rt_cmds(rng : prop::Rng) -> Array[RtCmd] {
   let out : Array[RtCmd] = [RtCmd::Seed(1 + rng.below(1000)), RtCmd::Early(rng.below(2) == 0), RtCmd::Late(rng.below(3))]
   for _ in 0..<16 {
     out.push(RtCmd::Answer(rng.below(8), rng.below(4) != 0, 50 + rng.below(300)))

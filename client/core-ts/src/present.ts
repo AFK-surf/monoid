@@ -21,7 +21,7 @@ import { arr as arrU, equal, get as getU, isObject, shaped, str, u64 } from "./u
 import { SHAPES, TOPIC_SHAPES } from "./shapes/schema.ts";
 import * as clock from "./clock.ts";
 import { untracked } from "./reactive.ts";
-import { GROUPS as PROFILE_GROUPS, group as profileGroup, groupTitle as profileGroupTitle } from "./views/profiles.ts";
+import { GROUPS as PROFILE_GROUPS, group as profileGroup, groupTitle as profileGroupTitle, ULTRA_PLAN, ULTRA_RUNTIMES } from "./views/profiles.ts";
 import { codexQuotaFailure } from "./codex-quota.ts";
 import { linkShown, peekShown } from "./peek-pictures.ts";
 import { isStationAuthor } from "./titles.ts";
@@ -1320,7 +1320,7 @@ export function profile(p: J): J {
   o.kindText = o.machine === true ? t("core-views.present.profile.machine") : (o.providerName ?? accessLabel(str(kind) ?? ""));
   // Who a sign-in goes to and the steps' words for it, as the add-profile pages say them (`signInOf`).
   const signInAccess = kind === "opencode-go" ? "opencode-go" : get(o.access, "provider") === "kimi-code" ? "kimi-code" : "";
-  const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "");
+  const signIn = signInOf(str(o.runtime) ?? "", signInAccess, serviceId ?? "", str(get(o.access, "plan")) ?? "");
   o.signInProvider = signIn.provider;
   o.signInKind = signIn.kind;
   // Its last check in a line (its detail, without the 可用 (Works) a working one starts with: its state says that, nor the
@@ -1403,10 +1403,13 @@ export const KIRO_SIGN_IN: Record<string, string> = { "kiro-google": "Google", "
 
 /// A sign-in, for a profile's page (`signInProvider`, `signInKind`) and the add-profile pages (`FlowSignIn`) alike: who
 /// it goes to as the steps name it, and its kind, which steps' words the app shows (claude, chatgpt, grok, cursor, devin,
-/// copilot, kiro, google, colab, opencode, kimi; both empty for a runtime with no subscription). `access`, `service` as
+/// copilot, kiro, google, google-ultra, colab, opencode, kimi; both empty for a runtime with no subscription). `access`, `service` as
 /// `login.new` takes them: OpenCode Go, Kimi Code and Colab sign in to their own; Kiro's ways each to whom its account is.
-export function signInOf(runtime: string, access = "", service = ""): { provider: string; kind: string } {
+export function signInOf(runtime: string, access = "", service = "", plan = ""): { provider: string; kind: string } {
   if (service === "colab") return { provider: "Google Colab", kind: "colab" };
+  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's, its
+  // steps' words its own: no code shown, the address the browser ends on pasted back)
+  if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google-ultra" };
   if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
   if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
   // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)

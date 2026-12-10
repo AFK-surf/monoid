@@ -220,6 +220,7 @@ type RowMade = {
   email: unknown;
   lang: Lang;
   asks: boolean;
+  system: boolean;
   seq: unknown;
   tone: string | null;
   failure: string | null;
@@ -250,6 +251,7 @@ function rowMade(station: string, row: J, me: J): RowMade {
     email,
     lang,
     asks: d !== null,
+    system: decisions.system(get(d, "card")),
     seq: get(d, "seq"),
     tone,
     failure: tone === "alert" ? failureOf(station, row) : null,
@@ -433,7 +435,8 @@ function computeStationMark(
     const made = rowMade(address, row, me);
     const thread = get(row, "thread");
     const threadNum = typeof thread === "number" ? thread : null;
-    const waits = made.asks && !(threadNum !== null && local.answered(address, threadNum, typeof made.seq === "number" ? made.seq : 0));
+    // (words sent here settle no system card: its station keeps it waiting, and so do the badge and pending list)
+    const waits = made.asks && (made.system || !(threadNum !== null && local.answered(address, threadNum, typeof made.seq === "number" ? made.seq : 0)));
     const unsent = threadNum !== null && failed.size > 0 ? failed.get(threadNum) : undefined;
     if (unsent !== undefined && unsentSaid !== null) unsentSaid.add(threadNum!);
     // A chat they silenced (`chat.mute`) wants them only for what asks them by name: a card or need of theirs, a

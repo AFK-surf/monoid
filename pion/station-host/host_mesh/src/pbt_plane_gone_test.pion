@@ -18,7 +18,6 @@ import "base_codec"
 import "host_runtime"
 import "mesh_door"
 import "prop"
-import "effect"
 
 /// Seeds the CI leg runs; a deep local hunt raises them.
 let PG_CASES : Int = 60
@@ -52,7 +51,7 @@ fn pg_show(c : PmCmd) -> String {
   }
 }
 
-fn pg_gen(rng : effect::Rng) -> Array[PmCmd] {
+fn pg_gen(rng : prop::Rng) -> Array[PmCmd] {
   let n = 4 + rng.below(60)
   let out : Array[PmCmd] = []
   for _ in 0..<n {

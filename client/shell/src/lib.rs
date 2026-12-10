@@ -203,6 +203,9 @@ pub(crate) struct Inner {
     pub(crate) demuxes: Mutex<HashMap<u64, Arc<Mutex<std::sync::Weak<screen_dgram::Demux>>>>>,
     /// What the app sends each tapped view straight (`sf_shell_screen_input`), by the view's call, in order.
     pub(crate) inputs: Mutex<HashMap<u64, Arc<istream::InputLine>>>,
+    /// Live routed-worker tables for `conn.hand`, keyed by the client's `streams` Unix socket path so
+    /// route updates (`conn.routes`) take effect immediately on already-open QUIC connections.
+    pub(crate) routed: Mutex<HashMap<String, Arc<istream::RoutedTable>>>,
 }
 
 pub struct Shell {
@@ -473,6 +476,7 @@ impl Inner {
             | "conn.close"
             | "conn.answers" => self.run_iroh(op, &a, bytes).await,
             "conn.hand"
+            | "conn.routes"
             | "istream.tap"
             | "istream.mediaDatagrams"
             | "istream.receiveMediaDatagrams"
@@ -504,6 +508,9 @@ impl Inner {
         // no such op (client/core-ts hosts/bridge.ts `mediaDatagrams`).
         if op == "istream.datagrams" {
             return Ok(json!(true));
+        }
+        if op == "conn.routes" {
+            return self.update_routes(a);
         }
         if op == "fetch.cancel" {
             let pending = self.fetches.lock().unwrap().remove(&id_of(a)?);
@@ -549,7 +556,7 @@ impl Shell {
         let http_follow = Mutex::new(http_client(&tls, true));
         let db = Arc::new(Mutex::new(DbHandle { path: dir.join("core.db"), conn: None }));
         let adb = adb::Adb::new(dir.clone());
-        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default() });
+        let inner = Arc::new(Inner { complete, ctx: Ctx(ctx), dir, disk: Mutex::new(jobs), db, tls, tls_h1, http, http_follow, entries: Mutex::default(), fetches: Mutex::default(), handles: Mutex::default(), next: AtomicU64::new(1), sqls: Mutex::default(), sqls_count: AtomicUsize::new(0), texts: Mutex::default(), open_wait, say: Mutex::default(), media: Mutex::default(), adb, demuxes: Mutex::default(), inputs: Mutex::default(), routed: Mutex::default() });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
     }

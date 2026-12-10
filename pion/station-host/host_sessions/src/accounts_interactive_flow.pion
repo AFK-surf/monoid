@@ -156,6 +156,7 @@ fn ProfileLogins::launch_interactive_login_with(
     kiro: None,
     agy: None,
     words: words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }),
+    plan: "",
   }
   let st = InteractiveLoginState::{
     kind,

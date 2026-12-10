@@ -1693,6 +1693,28 @@ async function allUp(t: ReturnType<typeof setup>, ids = ["a", "b", "c"]): Promis
   for (const id of ids) t.set(hostOf(`ws/${id}`), hostInfo(id));
 }
 
+test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_with_pi_where_its_station_runs_pi", async () => {
+  // (`profileDetail`'s station head says its one way, `ultra`: the tile whose ways it opens and its words)
+  const t = setup({ all: true });
+  const [mine, company, claude] = [ui(), ui(), ui()];
+  const agy = (id: string, access: J): J => profile(id, { runtime: "agy", runtimes: ["agy"], access, check: { state: "ok", detail: "可用", checkedAt: 1, plan: "ultra" } });
+  const runs = (id: string): J => ({ id, name: id, installed: true, updatable: false, newer: false, state: "idle" });
+  const profiles = [agy("g", { kind: "subscription", key: "" }), agy("e", { kind: "subscription", key: "", enterprise: true }), profile("c")];
+  await allUp(t, ["a"]);
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "g" });
+  t.subscribe(2, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "e" });
+  t.subscribe(3, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "c" });
+  await t.readAll([[mine, 1], [company, 2], [claude, 3]]);
+  assert.deepEqual(mine.value.station.overview.ultra, [{ id: "ultra", label: "用 Ultra 额度登录合作工具" }]);
+  assert.deepEqual(company.value.station.overview.ultra, [], "a company's Google account: none");
+  assert.deepEqual(claude.value.station.overview.ultra, [], "a Claude account: none");
+  // A station that does not run Pi: none.
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")] });
+  await t.read(mine, 1);
+  assert.deepEqual(mine.value.station.overview.ultra, []);
+});
+
 test("a_list_of_stations_is_rows_one_station_its_page_and_the_models_are_the_cores_own", async () => {
   // Each model with each account's quota was most of a phone's list (463 KB, 25-86 ms each time it came, 2026-11-10):
   // a list's item is what its row shows, a station's page asks that station.
@@ -3374,6 +3396,56 @@ test("a_chats_decisions_show_their_options_and_where_they_stand", async () => {
   t.set({ topic: "session", station: "ws/a", key: "k" }, { session: fullSession("k", { connect: "ember" }), turns: [{ ...turn("t1"), endedAt: null }], jobs: [], threads: [] });
   const busy = t.views.compute(chatTopic("ws/a", 7)) as J;
   assert.deepEqual(busy.ok.messages[3].decision, { resolved: false });
+});
+
+test("a_login_card_still_waits_after_words_sent_here_and_the_page_still_leads_to_it", async () => {
+  // A person's message never settles a system card (station/src/store/card-kinds.ts): neither an in-flight outbox
+  // message nor one already sent from here may mark it resolved or drop its bell/marks.
+  let loginEnds = 0;
+  const t = setup({ env: () => ({ loginOf: (st, id) => (st === "ws/st" && id === "l1" ? { name: "gh", ends: loginEnds } : null) }) });
+  const [u, marks] = [ui(), ui()];
+  t.subscribe(1, chatTopic("ws/st", 7));
+  t.subscribe(2, { topic: "workspaceMarks" });
+  await t.readAll([[u, 1], [marks, 2]]);
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }] }]);
+  t.set(workspace(), oneStation());
+  t.set(prefs(), {});
+  t.set(link("ws/st"), { state: "online" });
+  const now = t.host.nowMs();
+  loginEnds = now + 60_000;
+  t.set(threads("ws/st"), [thread(7, ["k"], now)]);
+  const login = { type: "login", login: "l1" };
+  const asks = { ...entry(2, "登录一下"), authorKind: "agent", author: "k", card: login };
+  t.set(pageOf("ws/st", 7), { first: 1, last: 2, entries: [entry(1, "做吧"), asks], thread: null });
+  const loginRow = { ...row("k", now), thread: 7, mine: true, creator: { email: "me@x.com" }, card: { seq: 2, card: login, message: { seq: 2, text: "登录一下" }, before: [] } };
+  const optRow = deciding("k2", 8, 2, now - 1000, false);
+  t.set(rows("ws/st"), [loginRow, optRow]);
+  await t.readAll([[u, 1], [marks, 2]]);
+  // While a message is still in outbox (sending): login card stays open on both chat page and workspaceMarks;
+  // a conversational card on thread 8 still clears optimistically.
+  const id = t.views.outboxAdd("ws/st", 7, { text: "稍等", attachments: [], quotes: [] });
+  t.views.outboxAdd("ws/st", 8, { text: "好", attachments: [], quotes: [] });
+  await t.readAll([[u, 1], [marks, 2]]);
+  assert.deepEqual(u.value.asks.map((a: J) => a.seq), [2]);
+  assert.deepEqual(u.value.messages[1].decision, { resolved: false });
+  assert.ok(u.value.decision !== undefined);
+  assert.deepEqual([marks.value.workspaces.ws.wait, marks.value.badge], [1, 1]);
+  assert.deepEqual(
+    marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq, i.login, i.loginEnds]),
+    [["wait", "k", 2, "l1", loginEnds]],
+  );
+  // Once sent from here and present on the station: still open on both chat page and workspaceMarks.
+  t.views.outboxSent("ws/st", 7, id, 3);
+  t.set(pageOf("ws/st", 7), { first: 1, last: 4, entries: [entry(1, "做吧"), asks, entry(3, "稍等"), { ...entry(4, "好"), authorKind: "agent", author: "k" }], thread: null });
+  await t.readAll([[u, 1], [marks, 2]]);
+  assert.deepEqual(u.value.asks.map((a: J) => a.seq), [2]);
+  assert.deepEqual(u.value.messages[1].decision, { resolved: false });
+  assert.ok(u.value.decision !== undefined);
+  assert.deepEqual([marks.value.workspaces.ws.wait, marks.value.badge], [1, 1]);
+  assert.deepEqual(
+    marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq, i.login, i.loginEnds]),
+    [["wait", "k", 2, "l1", loginEnds]],
+  );
 });
 
 test("an_agents_need_without_a_card_is_let_go_where_the_chats_end_says_it", async () => {

@@ -148,10 +148,11 @@ jobs:
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           p_pnpm=""
           trap 'kill ${p_pnpm:-} 2>/dev/null || true' EXIT
-          # Phase 1: fmt + codecgen checks + station pnpm install in parallel with workspace unit tests
-          # (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
+          # Phase 1: fmt + codecgen checks + station pnpm install + the host_main ELF build in parallel with workspace
+          # unit tests (Linux host_sessions unit tests run in pipeline.yml's gate-blocking station-host-sessions shard;
           # host_mesh/host_upkeep/host_connects unit tests and standalone pionc integration contract suites run in
-          # parallel in station-host-upkeep so both jobs stay comfortably below the 3m cap).
+          # parallel in station-host-upkeep so both jobs stay comfortably below the 3m cap). Phase 3 needs only the
+          # binary and pnpm install, so it starts as soon as they are done, beside the unit tests still running.
           env -u PION_TOKEN -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
             pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
           export CODECGEN="$RUNNER_TEMP/host-codecgen"
@@ -164,15 +165,8 @@ jobs:
           ) & p_codec=$!
           pionc fmt --check pion/station-host & p_fmt=$!
           pionc test --json --exclude host_sessions --exclude host_mesh --exclude host_upkeep --exclude host_connects pion/station-host & p_test=$!
-          rc=0
-          wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
-          wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
-          wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rc=1; }
-          at "phase 1 done"
-          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-          # Phase 2: slab RSS C test + host_main ELF build in parallel (reusing warmed CAS; pnpm install already ran
-          # during Phase 1). Phase 3 starts as soon as host_main and pnpm install finish.
           binary="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           (
             prefix="$(dirname "$(dirname "$compiler")")"
             cc -std=c11 -O2 -Wall -Wextra -Werror -I "$prefix/share/pion/runtime" \
@@ -180,7 +174,6 @@ jobs:
               -pthread -lm -o "$RUNNER_TEMP/station-slab-rss"
             "$RUNNER_TEMP/station-slab-rss"
           ) & p_rss=$!
-          pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           bin_ok=1
           wait "$p_bin" || { echo "FAILED: host_main build rc=$?"; rc=1; bin_ok=0; }
@@ -188,7 +181,7 @@ jobs:
           p_pnpm=""
           at "host_main built"
           # Phase 3: host_main ELF smoke tests, CLI/lifecycle tests, live-handover/r2-regressions, and rig_tunnel/peers
-          # in parallel with remaining Phase 2 suites. (The two-station fault/move/copy and blackbox E2E suites run in
+          # in parallel with the rest of Phase 1. (The two-station fault/move/copy and blackbox E2E suites run in
           # parallel in station-host-e2e's shards.)
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
@@ -267,6 +260,10 @@ jobs:
               STILLFAIL_MB_READER="$exporter" \
               node pion/station-host/tests/peers.mjs "$binary" > "$RUNNER_TEMP/peers.log" 2>&1 & p_peers=$!
           fi
+          wait "$p_codec" || { echo "FAILED: codecgen check rc=$?"; rc=1; }
+          wait "$p_fmt" || { echo "FAILED: pionc fmt --check rc=$?"; rc=1; }
+          wait "$p_test" || { echo "FAILED: pionc test rc=$?"; rc=1; }
+          at "phase 1 done"
           wait "$p_rss" || { echo "FAILED: station-slab-rss rc=$?"; rc=1; }
           if [ "$bin_ok" -eq 1 ]; then
             wait "$p_sm" || { echo "FAILED: smoke (lifecycle/events/cards/uploads/slack_cards/plugin_mcp) rc=$?"; rc=1; }
@@ -296,11 +293,12 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host took ${elapsed}s"; fi
 
-  # Linux hub_rig integration suites (on every host_upkeep run) and host_sessions unit tests (on
-  # schedule/workflow_dispatch; push runs execute host_sessions unit tests in pipeline.yml without duplication).
+  # Linux hub_rig integration suites and host_mesh/host_connects unit tests (on every host_upkeep run). Linux
+  # host_sessions unit tests run only in pipeline.yml's gate-blocking station-host-sessions (every main push and every
+  # branch touching them, on its own runner): beside hub_rig on these 4 vCPUs they cannot end within 3 minutes.
   station-host-sessions:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && (needs.pion-main-unit.outputs.host_upkeep == 'true' || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true')) && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() && needs.pion-main-unit.outputs.host_upkeep == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -313,11 +311,6 @@ jobs:
       - uses: actions/checkout@v5
       - name: Ensure libsqlite3-dev (minimal Linux runners)
         uses: ./.github/actions/ensure-sqlite-dev
-      - name: Ensure X11 screen test tools
-        uses: ./.github/actions/apt
-        with:
-          name: pion-host-x11
-          packages: ffmpeg xdotool xvfb
       - uses: ./.github/actions/node
       - id: pion-cas
         uses: ./.github/actions/pion-cas
@@ -350,11 +343,9 @@ jobs:
           echo "LIBRARY_PATH=$SHELL_DIR" >> "$GITHUB_ENV"
           echo "STILLFAIL_RUNNER=$RUNNER_DIR/stillfail-runner" >> "$GITHUB_ENV"
           echo "STILLFAIL_CLI=$(node scripts/native.ts file cli linux-x64)" >> "$GITHUB_ENV"
-      - name: Run hub_rig and host_sessions checks
+      - name: Run hub_rig, host_mesh and host_connects checks
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
-          RUN_HOST_SESSIONS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.pion-main-unit.outputs.host_unit == 'true' }}
-          RUN_HUB_RIG: ${{ needs.pion-main-unit.outputs.host_upkeep == 'true' }}
         run: |
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
@@ -369,42 +360,35 @@ jobs:
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           deadline="@$((JOB_END - 15))"
           rc=0
-          p_hs=""
-          p_hr=""
-          p_u2=""
-          if [ "$RUN_HOST_SESSIONS" = "true" ]; then
-            ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" pionc test --json --package host_sessions pion/station-host 2>&1 | sed -u 's/^/[host-sessions] /' ) & p_hs=$!
-          fi
-          if [ "$RUN_HUB_RIG" = "true" ]; then
-            shards=2
-            (
-              set -o pipefail
-              hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
-              rm -f "$hub_rig_bin"
-              rc_hr=0
-              if bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /'; then
-                at "hub_rig built"
-                pids=()
-                for ((i = 0; i < shards; i++)); do
-                  ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard "${i}/${shards}" 2>&1 | sed -u "s/^/[hub-rig-${i}] /" ) &
-                  pids+=("$!")
-                done
-                for pid in "${pids[@]}"; do
-                  wait "$pid" || rc_hr=1
-                done
-              else
-                rc_hr=1
-              fi
-              rm -f "$hub_rig_bin"
-              exit "$rc_hr"
-            ) & p_hr=$!
-            (
-              set -o pipefail
-              rc_u2=0
-              bash scripts/with-timeout.sh "$deadline" \
-                pionc test --json --package host_mesh --package host_connects pion/station-host \
-                > "$RUNNER_TEMP/sessions-unit.out" 2>&1 || rc_u2=$?
-              python3 - "$RUNNER_TEMP/sessions-unit.out" "$rc_u2" <<'PY'
+          shards=2
+          (
+            set -o pipefail
+            hub_rig_bin="$RUNNER_TEMP/hub-rig-linux-x64"
+            rm -f "$hub_rig_bin"
+            rc_hr=0
+            if bash scripts/with-timeout.sh "$deadline" pionc build pion/station-host/tests/hub_rig -o "$hub_rig_bin" 2>&1 | sed -u 's/^/[hub-rig] /'; then
+              at "hub_rig built"
+              pids=()
+              for ((i = 0; i < shards; i++)); do
+                ( set -o pipefail; bash scripts/with-timeout.sh "$deadline" "$hub_rig_bin" --shard "${i}/${shards}" 2>&1 | sed -u "s/^/[hub-rig-${i}] /" ) &
+                pids+=("$!")
+              done
+              for pid in "${pids[@]}"; do
+                wait "$pid" || rc_hr=1
+              done
+            else
+              rc_hr=1
+            fi
+            rm -f "$hub_rig_bin"
+            exit "$rc_hr"
+          ) & p_hr=$!
+          (
+            set -o pipefail
+            rc_u2=0
+            bash scripts/with-timeout.sh "$deadline" \
+              pionc test --json --package host_mesh --package host_connects pion/station-host \
+              > "$RUNNER_TEMP/sessions-unit.out" 2>&1 || rc_u2=$?
+            python3 - "$RUNNER_TEMP/sessions-unit.out" "$rc_u2" <<'PY'
           import json, sys
           path, rc = sys.argv[1], int(sys.argv[2])
           lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
@@ -426,13 +410,11 @@ jobs:
                   if not line.startswith('{"ok":'):
                       print(f"[unit-mesh-connects] {line}")
           PY
-              exit "$rc_u2"
-            ) & p_u2=$!
-          fi
-          if [ -n "$p_hs" ]; then wait "$p_hs" || rc=1; fi
-          if [ -n "$p_hr" ]; then wait "$p_hr" || rc=1; fi
-          if [ -n "$p_u2" ]; then wait "$p_u2" || rc=1; fi
-          at "hub_rig and host_sessions ended"
+            exit "$rc_u2"
+          ) & p_u2=$!
+          wait "$p_hr" || rc=1
+          wait "$p_u2" || rc=1
+          at "hub_rig, host_mesh and host_connects ended"
           exit "$rc"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas

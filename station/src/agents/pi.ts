@@ -12,6 +12,9 @@
 //   Harness's are (profiles.ts `piRoute`), its key read from STILLFAIL_PI_KEY; the station's tools its built-in MCP's,
 //   declared to the model as mcp__stillfail__<tool>. Pi's own files in its directory (models.json, mcp.json) are shared
 //   by every session of the profile, each of a model of its own;
+// - a profile signed in to the Google AI Ultra plan (Pi's own sign-in, accounts/ultra.ts, kept in its directory's
+//   auth.json, which Pi renews itself) has no route and no provider of the station's: the session runs the plan's
+//   model as Pi names it (`google-ai-ultra/<model>`, Pi 1.9.0);
 // - nothing of the person's Pi: its directory (PI_CODING_AGENT_DIR) is the profile home's pi/, no extension but the
 //   built-in MCP and the station's, no skill but the session's workspace's, no project-local Pi resource (`--no-approve`:
 //   a project's extension would run inside the process the station speaks to), no update check and no telemetry;
@@ -27,6 +30,7 @@ import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
 import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } from "./profiles.ts";
+import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -166,7 +170,11 @@ export class PiDriver extends OwnProcessDriver<PiSession> {
       instructions = join(own, `${createHash("sha256").update(options.key).digest("hex").slice(0, 16)}.md`);
       await writeFile(instructions, options.instructions, { mode: 0o600 });
     }
-    const { args, setup } = piSetup(piRoute(options.profile), options.model ?? profileModel(options.profile), options, file, instructions, this.bridge);
+    // (a Google AI Ultra plan's: Pi's own provider, its sign-in in Pi's directory, no key here)
+    const ultra = ultraOf(this.runtime(), options.profile.access);
+    const named = options.model ?? profileModel(options.profile);
+    const model = ultra !== undefined ? ultraModel(ultra, named) : named;
+    const { args, setup } = piSetup(piRoute(options.profile), model, options, file, instructions, this.bridge);
 
     const env: Record<string, string> = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "pi"), options.route) });
     env.PI_CODING_AGENT_DIR = dir;

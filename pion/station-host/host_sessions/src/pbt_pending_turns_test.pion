@@ -15,7 +15,6 @@
 //   current turn and wakes nothing.
 
 import "base_codec"
-import "effect"
 import "host_runtime"
 import "prop"
 import "sql_db"
@@ -55,7 +54,7 @@ fn pt_which(w : Int) -> String {
   if w == 0 { "current" } else if w == 1 { "previous" } else { "unknown" }
 }
 
-fn pt_gen(rng : effect::Rng) -> Array[PtCmd] {
+fn pt_gen(rng : prop::Rng) -> Array[PtCmd] {
   let n = 4 + rng.below(40)
   let out : Array[PtCmd] = []
   for _ in 0..<n {
