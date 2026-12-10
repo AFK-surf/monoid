@@ -9,3 +9,8 @@
   `Out`, never what it made of a half-read snapshot. Never arm a budget by hand (`sqlite_ffi::Db::budget_arm`).
 - Every statement is measured into `sqlite_ffi`'s meter by its fingerprint (literals and parameters made `?`): never
   put a value it was given in what the meter says.
+- Ask what `sqlite_master` holds through `Db::has_schema`/`sqlite_master_sql` (`schema.pion`): kept by the connection
+  across reads while `PRAGMA schema_version` stays, no other station package scanning it itself (the reads there were
+  only fall: `station/test/pion-static-guards.test.ts`). Nothing seen while the connection has a write of its own
+  open is kept: a rolled-back change's cookie is handed again to the next one. Outside a transaction what a read of
+  it brought is kept only if the cookie, read again after it, has not moved.

@@ -23,6 +23,16 @@ fn tb_half_dead_found_ms() -> Int {
   2 * HUB_PING_MS + HUB_PROBE_GRACE_MS
 }
 
+/// Most a half-dead socket whose downstream still bursts (`HUB_PROBE_BUSY_BYTES` a grace and more) stays in use: as
+/// `tb_half_dead_found_ms`, but the probe under suspicion is held while the burst comes, `HUB_PING_MS` at most. Past a
+/// read's `JSON_IDLE_MS`, and accepted so: every request asked of it meanwhile still gives up its head at
+/// `HUB_REQ_TIMEOUT_MS` and goes on the P2P link (`tb_half_dead_run`'s second invariant holds as with drips alone), so
+/// only a read whose head had come before its upstream died waits on its body that long; and a socket busy carrying a
+/// burst is far likelier a healthy one whose `pong` waits behind it (what this bound pays for) than a half-dead one.
+fn tb_half_dead_busy_found_ms() -> Int {
+  3 * HUB_PING_MS
+}
+
 test "timeout budget chain: every layer gives up before the one above it stops waiting, on the production timers" {
   // (a station read's head: the caller waits past the Hub's own head deadline, then a whole P2P dial more)
   for read in [("GET", "/files/peek?path=a", false), ("HEAD", "/files/raw?path=a", false), ("GET", "/threads/7/entries", true), ("PUT", "/threads/7/read", true)] {
@@ -101,6 +111,12 @@ fn tb_launch(cx : Cx, r : TbReq) -> Unit {
 /// The scripted Hub answering everything on its healthy sockets, and nothing that comes up a dead one, where it drips
 /// a station's life down every turn (what a socket whose sending half died still hears).
 fn tb_turn(cx : Cx, dead : Map[Int64, Bool]) -> Unit {
+  tb_turn_with(cx, dead, false)
+}
+
+/// `tb_turn`, a dead socket's downstream bursting (`busy`: a frame of 40 KB a turn beside the station's life, what keeps a
+/// probe held by `HUB_PROBE_BUSY_BYTES` on the steps of these runs) or only dripping.
+fn tb_turn_with(cx : Cx, dead : Map[Int64, Bool], busy : Bool) -> Unit {
   cx.pump()
   while cx.pending_opens.length() > 0 { cx.answer_open(true); cx.pump() }
   while cx.pending_sends.length() > 0 { cx.ack_send(true, false); cx.pump() }
@@ -114,6 +130,12 @@ fn tb_turn(cx : Cx, dead : Map[Int64, Bool]) -> Unit {
       let _ = cx.deliver(s)
       cx.pump()
       s.queue.clear()
+      if busy {
+        s.queue.push((base_codec::json_obj([("text", base_codec::json_str(tb_burst_frame()))]), None))
+        let _ = cx.deliver(s)
+        cx.pump()
+        s.queue.clear()
+      }
     } else {
       while s.opens.length() > 0 || s.partial.length() > 0 { cx.respond(s, false) }
       while cx.deliver(s) { cx.pump() }
@@ -121,7 +143,24 @@ fn tb_turn(cx : Cx, dead : Map[Int64, Bool]) -> Unit {
   }
 }
 
+/// A frame of a burst: 40 KB of replayed events no one reads.
+fn tb_burst_frame() -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"replayed\",\"pad\":\"")
+  for _ in 0..<40000 { sb.write_string("x") }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
 fn tb_half_dead_run(seed : Int) -> Option[String] {
+  tb_half_dead_run_with(seed, false)
+}
+
+fn tb_half_dead_busy_run(seed : Int) -> Option[String] {
+  tb_half_dead_run_with(seed, true)
+}
+
+fn tb_half_dead_run_with(seed : Int, busy : Bool) -> Option[String] {
   let cx = Cx::new(seed)
   let rng = cx.rt.rng
   // (healthy first: a socket up, a read served over it, a keepalive's probe answered)
@@ -163,7 +202,7 @@ fn tb_half_dead_run(seed : Int) -> Option[String] {
         tb_launch(cx, r)
       }
     }
-    tb_turn(cx, dead)
+    tb_turn_with(cx, dead, busy)
     if closed_at < 0L && bad.told_close { closed_at = cx.rt.now() }
     if cx.violations.length() > 0 { return Some("violations: " + cx.violations.join(" | ")) }
     let mut all_done = reqs.length() == kinds.length()
@@ -172,7 +211,7 @@ fn tb_half_dead_run(seed : Int) -> Option[String] {
     cx.rt.advance(rng.between(50, step_most))
   }
   // 1. The socket is found out within its bound from its upstream dying, the drips never standing in for an answer.
-  let bound = tb_half_dead_found_ms().to_int64() + step_most.to_int64()
+  let bound = (if busy { tb_half_dead_busy_found_ms() } else { tb_half_dead_found_ms() }).to_int64() + step_most.to_int64()
   if closed_at < 0L { return Some("the half-dead socket was never let go of: " + cx.dump()) }
   if closed_at - died > bound { return Some("the half-dead socket let go of " + (closed_at - died).to_string() + " ms after its upstream died, past " + bound.to_string()) }
   // 2. Every request settles, none held past the Hub's own head deadline (then its P2P link's answer, at once).
@@ -194,7 +233,7 @@ fn tb_half_dead_run(seed : Int) -> Option[String] {
   let after = TbReq::{ kind: "get", at: cx.rt.now(), took: -1L, result: "" }
   tb_launch(cx, after)
   for _ in 0..<40 {
-    tb_turn(cx, dead)
+    tb_turn_with(cx, dead, busy)
     if after.took >= 0L { break }
     cx.rt.advance(1000)
   }
@@ -211,6 +250,10 @@ fn tb_half_dead_run(seed : Int) -> Option[String] {
 
 test "timeout budget chain: a half-dead Hub socket on the production timers is let go of within its bound and every request asked meanwhile settles within the Hub's head deadline" {
   effect::for_seeds_with(24, BUDGET_SEED, tb_half_dead_run)
+}
+
+test "timeout budget chain: a half-dead Hub socket whose downstream still bursts is let go of within its own bound and every request asked meanwhile still settles within the Hub's head deadline" {
+  effect::for_seeds_with(24, BUDGET_SEED, tb_half_dead_busy_run)
 }
 
 // ── The first head a socket misses ──

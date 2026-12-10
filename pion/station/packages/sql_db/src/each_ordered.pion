@@ -21,7 +21,7 @@ pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], o
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  self.schema_note(sql, kept.reads_only)
   let ms0 = self.meter_start()
   let len_buf = sqlite_ffi::alloc_len_buf()
   let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
@@ -78,7 +78,7 @@ pub fn Db::each_ordered(
   if !kept.reads_only {
     self.changed = self.changed + 1
   }
-  self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
+  self.schema_note(sql, kept.reads_only)
   let ms0 = self.meter_start()
   let len_buf = sqlite_ffi::alloc_len_buf()
   let ncols = kept.names.length()

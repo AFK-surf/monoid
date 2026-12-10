@@ -109,10 +109,11 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     ]
     if !opts.no_local_tools {
       let seen : Array[String] = []
-      // (`<name>@<station>`: another station's server, its route pinned to that station for this process's life)
+      // (`[<display>=]<server>[@<station>]`: shown as `sf-<display>`; another station's server, its route pinned to
+      // that station for this process's life)
       for i in 0..<opts.mcp_servers.length() {
         let srv = opts.mcp_servers[i]
-        let name = srv.split("@")[0]
+        let name = srv.split("@")[0].split("=")[0]
         if name == "" || name == "stillfail" || seen.contains(name) {
           continue
         }

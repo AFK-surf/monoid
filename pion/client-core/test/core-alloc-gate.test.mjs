@@ -34,14 +34,16 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
-  json: { count: 1356156, bytes: 67623096, backing: 27384660, rc: 8072791 },
+  // (json +32 objects, shape +5 and present, share rc up with the corpus made again after #11551: the workspaceWays
+  // page's git identity is the one the rig keeps, one station outdated, not the empty one read of seeds from before it)
+  json: { count: 1356188, bytes: 67624376, backing: 27384660, rc: 8072978 },
   // (rc +2 with `WorkspaceWaysView.gitIdentity` declared: the one workspaceWays page puts its git identity through
   // `GitIdentityShown` too, which it had sent unshaped; nothing more made)
-  shape: { count: 278157, bytes: 11236992, backing: 813448, rc: 3363692 },
+  shape: { count: 278162, bytes: 11237192, backing: 813448, rc: 3363761 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6459982 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061278 },
+  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6460007 },
+  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061331 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

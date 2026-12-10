@@ -1984,11 +1984,10 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run on every push (90/93 must pass; 87-device-pages, 86-decisions and 84-connect are pinned
-          # to their exact panic signatures while settings-device-pages.trace (#10247) and settings-decisions.trace (#11061) are re-recorded).
+          # All 93/93 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
+          # pion/app/scripts/rerecord.sh, never pinned as known red).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard "1/1" \
-            --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
             --chunk-size 4 --jobs 4
           echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
 

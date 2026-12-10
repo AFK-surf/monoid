@@ -358,6 +358,40 @@ export function localToolNames(server: string, tools: readonly string[]): Map<st
   return mapToolNames(server, tools, "", budget);
 }
 
+/// The fewest characters a tool's own part of `mcp__sf-<display>__<tool>` is left: a longer display is shortened.
+export const MIN_LOCAL_TOOL_NAME_LEN = 16;
+/// The longest display name `sf-<display>` carries (38): `mcp__sf-` + display + `__` + 16 = 64.
+export const MAX_MOUNT_DISPLAY_LEN = CLAUDE_MAX_FULL_TOOL_NAME_LEN - `mcp__${CLAUDE_MCP_SERVER_PREFIX}__`.length - MIN_LOCAL_TOOL_NAME_LEN;
+
+/// What Claude is shown as `sf-<display>` for a server shown as `name`: itself, or one too long for its tools' names
+/// shortened to `<head>_<hash6>` (sha256 of the whole name), the same bytes on the Pion station.
+export function mountDisplayName(name: string): string {
+  if (name.length <= MAX_MOUNT_DISPLAY_LEN) return name;
+  return `${name.slice(0, MAX_MOUNT_DISPLAY_LEN - 7)}_${createHash("sha256").update(name).digest("hex").slice(0, 6)}`;
+}
+
+/// A mount a Claude process is given (`/mcp/x/<mount>`, shown as `sf-<display>`): this station's `[<display>=]<server>`
+/// (`<display>=` only where it is shown otherwise), another station's always `<display>=<server>@<station>`, so only a
+/// pinned mount from before has no `=`. Read back by `parseMount`.
+export function mountOf(display: string, server: string, station?: string): string {
+  if (station !== undefined) return `${display}=${server}@${station}`;
+  return display === server ? server : `${display}=${server}`;
+}
+
+/// A mount's parts. `named` says the server was given by its real name after `<display>=`; without it a pinned
+/// `<name>@<station>` of a process from before may name the server with its station's tag (`<peerTag>_<server>`).
+export function parseMount(mount: string): { display: string; server: string; station?: string; named: boolean } {
+  // (split as Pion `parse_mount` splits: neither a name nor a station id holds `@` or `=`)
+  const at = mount.split("@");
+  const pinned = at.length === 2 && at[0] !== "";
+  const left = pinned ? at[0]! : mount;
+  const eq = left.split("=");
+  const named = eq.length === 2 && eq[0] !== "";
+  const display = named ? eq[0]! : left;
+  const server = named ? eq[1]! : left;
+  return pinned ? { display, server, station: at[1]!, named } : { display, server, named };
+}
+
 export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
   return mapToolNames(server, tools, `${server}__`, MAX_TOOL_NAME_LEN);
 }

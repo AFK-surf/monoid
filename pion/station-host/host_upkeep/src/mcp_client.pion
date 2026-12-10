@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "pieces"
 import "proc"
 import "station_common"
 import "station_tools"
@@ -160,7 +161,8 @@ struct Stdio {
   pid : Int
   mut next : Int
   pending : Map[Int, Waiting]
-  mut out : Bytes
+  // What came of the line under way (managed-mcp-client.ts `stdoutBuf`).
+  out : pieces::Pieces
   mut err : Bytes
   // Tools pages read so far, while a list is under way (`listTools`).
   listing : Array[McpTool]
@@ -553,7 +555,7 @@ pub fn run_stdio_server(
     Err(e) => { let _ = told.send(McpTold::Exited(name, gen, "failed to start " + cfg.command + ": " + e)); return }
   }
   let pid = proc::child_pid(child)
-  let s = Stdio::{ name: name, gen: gen, child: child, pid: pid, next: 1, pending: Map::new(), out: Bytes::new(0), err: Bytes::new(0), listing: [], listing_id: 0, pages: 0, ready: false, reaped: false, deadline: clock_now_ms(w) + MCP_HANDSHAKE_MS }
+  let s = Stdio::{ name: name, gen: gen, child: child, pid: pid, next: 1, pending: Map::new(), out: pieces::Pieces::new(), err: Bytes::new(0), listing: [], listing_id: 0, pages: 0, ready: false, reaped: false, deadline: clock_now_ms(w) + MCP_HANDSHAKE_MS }
   let why = if !s.request(w, "initialize", initialize_params(), Waiting::Inner("initialize")) { Some(s.write_failed(w, stop)) } else { s.serve(w, asks, told, stop) }
   let end_stdio = fn() -> Bool {
     match reap_on_end {
@@ -573,6 +575,13 @@ pub fn run_stdio_server(
       if !reaped { let _ = reap_until_stopped(w, s.child, stop) }
     }
   }
+}
+
+// The lines a stdout chunk ends, each chunk looked through once and each line put together once; None once what is held
+// with the chunk is past the frame limit, as Node fails the server when its buffer with the chunk is.
+fn stdout_lines(out : pieces::Pieces, chunk : Bytes) -> Option[Array[Bytes]] {
+  if out.size + chunk.length() > MCP_MAX_FRAME { return None }
+  Some(out.lines(chunk))
 }
 
 // None: closed as asked; else why the server ended.
@@ -602,19 +611,11 @@ fn Stdio::serve(self : Stdio, w : World, asks : Channel[StdioAsk], told : Channe
     }
     match proc::child_read_stdout_timeout(w, self.child, 65536, STDIO_TURN_MS) {
       Ok(Data(b)) => {
-        let joined = Bytes::new(self.out.length() + b.length())
-        for i in 0..<self.out.length() { joined[i] = self.out[i] }
-        for i in 0..<b.length() { joined[self.out.length() + i] = b[i] }
-        let mut start = 0
-        for i in 0..<joined.length() {
-          if joined[i].to_int() == 10 {
-            let line = joined.slice(start, i).to_string().trim()
-            start = i + 1
-            if line != "" { match self.heard(w, line, told, now, stop) { Some(e) => return Some(e); None => () } }
-          }
+        let lines = match stdout_lines(self.out, b) { Some(xs) => xs; None => return Some("stdio server " + self.name + ": stdout line exceeded 12 MiB limit") }
+        for raw in lines {
+          let line = raw.to_string().trim()
+          if line != "" { match self.heard(w, line, told, now, stop) { Some(e) => return Some(e); None => () } }
         }
-        self.out = joined.slice(start, joined.length())
-        if self.out.length() > MCP_MAX_FRAME { return Some("stdio server " + self.name + ": stdout line exceeded 12 MiB limit") }
       }
       Ok(Timeout) => ()
       Ok(Eof) | Err(_) => return Some(self.await_exit(w, stop, false, "exited"))
