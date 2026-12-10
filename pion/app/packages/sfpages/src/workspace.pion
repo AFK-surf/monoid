@@ -200,6 +200,10 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       Option::None => marks_now()
     }
   }
+  let accounts_many = fn() {
+    let xs = in_view().1
+    collections::arr_iter(xs).any(fn(x) { x.email != xs[0].email })
+  }
   let blocks = fn() -> Array[String] {
     let (now, all) = in_view()
     guard now is Some(_) else { return [] }
@@ -251,7 +255,10 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       }
     }
     let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
-    sfbase::workspace_row_node(b, name, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
+    // (the account it is of under its name only where the list holds more than one: one account's own name on every
+    // row says nothing, a row each taller for it)
+    let account = fn() { if accounts_many() { w().email } else { "" } }
+    sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
