@@ -5,7 +5,7 @@ name: monoid-station-image
 on:
   push:
     branches: [main]
-    paths: ["station/l4es/**", "scripts/l4es-image-put.ts", ".github/workflows/monoid-station-image.yml"]
+    paths: ["station/l4es/**", "scripts/l4es-image.sh", "scripts/l4es-image-put.ts", ".github/workflows/monoid-station-image.yml"]
   workflow_dispatch:
 concurrency: { group: monoid-station-image, cancel-in-progress: false }
 permissions: { contents: read }
