@@ -75,7 +75,7 @@ fn settings_row(route : settings::Route, key : String, icon : String, title : St
 /// The settings' list as it stands, in its order, as the core says it: the topics its rows read are those the pages
 /// they open read. `bars`: whether the window has the bottom bar; `kept`: what 本机缓存's row says (@settings.kept_said,
 /// or kept_told: as last read, nothing asked of the core for it, what reads it asking: kept_ask).
-fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool, overview_first~ : Bool = false) -> Array[SettingsPart] {
+fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool, kept~ : String, projects_on? : Bool) -> Array[SettingsPart] {
   let w = settings::workspace_view(core, here).value
   let stations = match settings::stations_of(core, here).value {
     Some(codec::Json::Array(a)) => Some(a)
@@ -171,9 +171,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
       sf::t("android-settings.home.failing", args=[("n", failing.to_string())])
     } else {
       sf::t("android-settings.count", args=[("n", settings::items(connects, "items").length().to_string())])
-      // (the gear's page on a small screen, a page at a time: to the pools' overview first, how much is left of what,
-      // the accounts' list a row on it; wide, the place opens on it already)
-    }, bad=failing > 0, words=settings_words_connects), settings_row(if overview_first { .ProfilesOverview } else { .Profiles("") }, "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
+    }, bad=failing > 0, words=settings_words_connects), settings_row(.Profiles(""), "profiles", "quota", sf::t("android-misc.bar.place.profiles"), value=if profiles is None {
       ""
     } else if short > 0 {
       sf::t("android-settings.home.short", args=[("n", short.to_string())])

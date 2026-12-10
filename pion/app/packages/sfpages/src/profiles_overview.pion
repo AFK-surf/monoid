@@ -13,8 +13,7 @@ import "view"
 // Workspace profiles overview (Profile 汇总页):
 // Minimal, graphic-first summary for staggered account reset schedules:
 // - Wide (`宽排法`): default view of `Place("profiles")`, listed first in the profiles sidebar (`概览`).
-// - Narrow (`窄排法`): the settings' list leads here first (settings_list.pion), the accounts' list (`Profiles`) a
-//   step back.
+// - Narrow (`窄排法`): `账号 | 概览` switch at the top of `Profiles` (defaults to the original `账号` list).
 // Two charts per model pool, both the core's (`profilesOverview`), hour by hour:
 // 1. `额度与恢复`: what the pool had left the last 48 hours as its accounts were read, and the week on as foreseen
 //    (refills stepping up, red where it goes without);
@@ -1459,7 +1458,7 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   }, loc="src/sfpages/profiles_overview.pion@stillfail")
   let alerts = v.keyed_by(fn() { alerts_list.get() }, fn(x) { x.0 }, same=ov_alert_same)
   // (its blocks, worked out once: what reads them is told only as one comes or goes)
-  // (a page of its own, the settings' list leading here first on a small screen: the accounts' list a row away, so
+  // (a page of its own (a small screen's, from 额度 or a search): the accounts' list a row away, so
   // adding or managing one is never a dead end; the profiles' place beside it on a wide one has its own list)
   let to_accounts = open_profile is Option::None
   let blocks_now = signals::computed(fn(_) {
