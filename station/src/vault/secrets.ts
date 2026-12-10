@@ -943,7 +943,7 @@ export class Secrets {
         if (signer !== null) held.push({ ...h, signer });
       }
     }
-    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held });
+    this.keeper.carry({ boxes: c.keeper?.boxes ?? [], held, pool: (c.keeper?.pool ?? []).filter((p) => p.request.vault !== PLAIN && hasValidSigner(p)) });
     this.recheck();
     for (const [id, fields, scopes] of c.unsaved ?? []) {
       if (this.#unsaved.has(id)) continue;

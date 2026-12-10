@@ -144,58 +144,24 @@ struct MineAsk {
   lock : Option[lock::LockState]
 }
 
-// Holds for `a` what a grant approved for all its owner's chats holds for another chat of theirs (keeper.ts `source`,
-// `reuse`; secrets.ts `#reuse`): of this workspace's `vault` and `item`, by `mode` to all of `hosts`, signed by `sub`'s
-// device still on the lock, still good (its chat not archived, not run out, its item as listed now); of several, the one that lasts
-// longest. The request is written granted (`reused`, no box, no card) with its audit; the grant keeps the source's
-// opened secret and signer, for the chat with its timeout: idle, its timeout from now; fixed, until the source's end;
-// never past 30 days. The source's request id, or None (then the card is asked for).
+// Holds for `a` what the station's shared grant holds for another chat of its owner's (keeper.ts `source`, `reuse`;
+// secrets.ts `#reuse`; mine_pool.pion): of this workspace's `vault` and `item`, by `mode` to all of `hosts`, signed by
+// `sub`'s device still on the lock, still good (not run out, its item shared so and as listed now). The request is
+// written granted (`reused`: the approval the shared grant comes from, no box, no card) with its audit; the grant keeps
+// its opened secret and signer, for the chat with its timeout: idle, its timeout from now; fixed, until the shared
+// grant's end; never past its approval's end (`mine_end`, carried). That request id, or None (then the card is asked for).
 fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int64) -> Option[String] {
   let res = with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Option[String], GrantError] {
     self.handover_frozen_err()?
     let ls = match a.lock { Some(l) => l; None => return Ok(None) }
     expire_held(entries, now)
-    let mut best : Option[(String, Lease, Int64)] = None
-    let gone : Array[(String, String)] = []
-    for key in entries.keys() {
-      let (kws, id) = split_held_key(key)
-      if kws != ws { continue }
-      match entries.get(key) {
-        Some(Granted(g, until, _)) => {
-          if !g.mine || g.scope_name != "chat" || (g.idle_sec <= 0L && g.fixed_sec <= 0L) || g.signer != a.sub { continue }
-          if g.vault != a.vault || g.item != a.item || g.mode != a.q.mode || g.run_on != "" || g.cross_ws != "" { continue }
-          let granted = g.hosts.to_array()
-          let mut within = true
-          for h in a.hosts {
-            if !granted.contains(h) && (h.starts_with("*.") || !station_vault::host_allowed(h, granted)) { within = false }
-          }
-          if !within || until <= now { continue }
-          // (signed by a device still on the lock, keeper.ts `current`: one revoked since is no source, and a card follows)
-          if !lock_device_active_for_lease(ls, g) { continue }
-          // (no source once its item stopped being shared after it was approved, however soon shared again)
-          if mine_revoked(db, ws, g) { continue }
-          // (an archived chat's grant is let go as the source is looked for, `active`)
-          match db.first("SELECT 1 AS live FROM sessions WHERE key=? AND archived_at IS NULL", [text(g.session)]) {
-            Ok(Some(_)) => ()
-            Ok(None) => { gone.push((key, g.session)); continue }
-            Err(_) => continue
-          }
-          if current_listing(db, ws, g).is_err() { continue }
-          match best {
-            Some((_, _, b)) if b >= until => ()
-            _ => best = Some((id, g, until))
-          }
-        }
-        _ => ()
-      }
-    }
-    for pair in gone {
-      let _ = entries.remove(pair.0)
-      self.unindex_held_grant(pair.0, pair.1)
-    }
-    let (source, s, s_until) = match best { Some(b) => b; None => return Ok(None) }
-    let end = if s.idle_sec > 0L { now + s.idle_sec } else { s_until }
-    let exp = if end < now + 2592000L { end } else { now + 2592000L }
+    let p = match self.pool_source(db, ws, a.vault, a.item, a.sub, a.q.mode, a.hosts, now, ls) { Some(p) => p; None => return Ok(None) }
+    let s = p.lease
+    if s.scope_name != "chat" || (s.idle_sec <= 0L && s.fixed_sec <= 0L) { return Ok(None) }
+    let source = p.id
+    let mine_end = mine_end_of(s)
+    let end = if s.idle_sec > 0L { now + s.idle_sec } else { p.until }
+    let exp = if end < mine_end { end } else { mine_end }
     if exp <= now { return Ok(None) }
     let timeout = if s.idle_sec > 0L { ("idle", s.idle_sec) } else { ("fixed", s.fixed_sec) }
     let timeout_j = base_codec::json_obj([("kind", text(timeout.0)), ("seconds", base_codec::json_int64(timeout.1))])
@@ -225,7 +191,7 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
     let lease = Lease::{
       ..s,
       session: a.session, hosts: a.hosts.to_imm(), scope_name: "chat", once: false, run_on: "", run_on_name: "",
-      at: now, exp: exp, mine: true, reused: source,
+      at: now, exp: exp, mine: true, reused: source, mine_end: mine_end,
     }
     self.store_held_grant(entries, held_key(ws, q.id), lease, exp, 0)
     Ok(Some(source))

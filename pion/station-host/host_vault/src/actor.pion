@@ -14,6 +14,8 @@ pub struct VaultHandover {
   previous_gone : AtomicInt
   previous_gone_ch : Channel[Bool]
   frozen : AtomicInt
+  // The station's shared grants (mine_pool.pion), one an item, owner and mode; taken only under `VaultActor.held`.
+  pool : Mutex[Map[String, Pooled]]
 }
 
 fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
@@ -28,6 +30,7 @@ fn VaultHandover::new(previous_gone : Bool = true) -> VaultHandover {
     previous_gone: AtomicInt::new(if previous_gone { 1 } else { 0 }),
     previous_gone_ch: ch,
     frozen: AtomicInt::new(0),
+    pool: Mutex::new(Map::new()),
   }
 }
 

@@ -31,11 +31,14 @@ pub struct Lease {
   exp : Int64
   // Approved for all the chats its owner starts here (`Grant.mine`); `reused`: the request whose grant this one reuses
   // (`Request.reused`, none for one approved itself); `fixed_sec`: such a grant's fixed timeout (0: idle); `mine_rev`:
-  // the last vault_mine_ended row there was as it was approved (schema.pion `mine_ended_schema`; -1: none or unread).
+  // the last vault_mine_ended row there was as it was approved (schema.pion `mine_ended_schema`; -1: none or unread);
+  // `mine_end`: of the station's shared grant and one reused from it (`Held.mineEnd`), when the approval it comes from
+  // ends at the latest (its `at` and 30 days): no use carries it past then (0: none, an approval's own grant).
   mine : Bool
   reused : String
   fixed_sec : Int64
   mine_rev : Int64
+  mine_end : Int64
 }
 pub enum Held {
   Pending(String, Int64)
@@ -325,9 +328,11 @@ pub fn VaultActor::approve_locked(self : VaultActor, ws : String, home : String,
     }, storage)?
     let lease = Lease::{signer:signer,device:device,sign_key:sign_key,
       vault: v, item: field(g, "item"), cross_ws: cross_ws, cross_owner: cross_owner, scope_name: field(g, "scope"), session: grant.session, mode: field(g, "mode"), hosts: grant.hosts.to_imm(), filename: grant.secret.fields.get("filename").unwrap_or(""), username: grant.secret.fields.get("username").unwrap_or(""), secret: grant.secret.value().unwrap_or(""), once: field(g, "scope") == "once", idle_sec: grant.idle_sec, run_on: run_on_id, run_on_name: run_on_name, at: integer(g, "at").unwrap_or(0L), exp: integer(g, "exp").unwrap_or(grant.expires_sec),
-      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g), mine_rev: mine_rev,
+      mine: base_codec::json_get(g, "mine") is Some(Bool(true)), reused: "", fixed_sec: mine_fixed_sec(g), mine_rev: mine_rev, mine_end: 0L,
     }
     self.store_held_grant(entries, key, lease, grant.expires_sec, 0)
+    // (approved for all its owner's chats: the station keeps its own shared one too, mine_pool.pion)
+    self.pool_share(db, ws, id, lease, grant.expires_sec, now, Some(device_on_view(lock)))
     Ok(())
   })
 }

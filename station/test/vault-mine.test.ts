@@ -281,21 +281,78 @@ test("no reuse for another member's chat, a chat someone else wrote in, another 
   } finally { s.close(); }
 });
 
-test("a reused grant is itself a source once the first chat is archived", async () => {
+test("the station keeps its shared grant when the chats that used it are archived, and its chats' own end with them", async () => {
   const w = world();
   const s = station(w);
   try {
     const source = await approved(w, s);
+    s.chats.get("s1")!.archived = true;
+    s.secrets.keeper.end("s1");
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/, "the approving chat's own grant ends with it");
     s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
     const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
-    s.chats.get("s1")!.archived = true;
+    assert.equal(s.kept(second).reused, source.id, "taken from the station's shared grant");
+    s.chats.get("s2")!.archived = true;
+    s.secrets.keeper.end("s2");
+    // Unarchived: nothing of its own comes back.
+    s.chats.get("s1")!.archived = false;
+    s.chats.get("s2")!.archived = false;
+    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/);
+    assert.match(s.secrets.keeper.usable("s2", second) as string, /no such grant/);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
     const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
-    assert.equal(s.kept(third).reused, second);
-    // (the archived chat's grant was let go as the source was looked for)
-    assert.match(s.secrets.keeper.usable("s1", source.id) as string, /no such grant/);
+    assert.equal(s.kept(third).reused, source.id);
     assert.equal(typeof s.secrets.keeper.usable("s3", third), "object");
+    // The pool holds one grant an item however many chats took theirs from it.
+    const carried = JSON.parse(JSON.stringify(s.secrets.carried())) as { keeper: { pool: unknown[] } };
+    assert.equal(carried.keeper.pool.length, 1);
   } finally { s.close(); }
+});
+
+test("approved for 7 days: idle, each use keeps it another timeout; never past 30 days from its approval; fixed ends at its end", async () => {
+  const w = world();
+  const week = 7 * 86400;
+  const s = station(w);
+  try {
+    const source = await approved(w, s, "s1", { exp: T0 + week, timeout: { kind: "idle", seconds: week } });
+    s.chats.get("s1")!.archived = true;
+    s.secrets.keeper.end("s1");
+    // Six days on, unused: still there.
+    s.advance(6 * 86400);
+    s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const second = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }))![1]!;
+    assert.equal(s.kept(second).reused, source.id);
+    // A use renews the shared grant too: two more days on, past the first week, a new chat still takes it.
+    s.secrets.keeper.renew("s2", second);
+    s.advance(2 * 86400);
+    s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    const third = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }))![1]!;
+    s.secrets.keeper.renew("s3", third);
+    // Used every few days, it still ends 30 days after its approval.
+    for (let n = 0; s.now() + 5 * 86400 < T0 + 30 * 86400; n++) {
+      s.advance(5 * 86400);
+      const k = `d${n}`;
+      s.open(k, { starter: "alice@x.com", people: ["alice@x.com"] });
+      const id = /grant (r_[0-9A-Z]+)/.exec(await s.secrets.ask(k, { item: "GitHub", reason: "x" }))![1]!;
+      s.secrets.keeper.renew(k, id);
+      const held = s.secrets.keeper.usable(k, id);
+      assert.ok(typeof held !== "string" && (held.until ?? held.grant.exp) <= T0 + 30 * 86400, "never past 30 days");
+    }
+    s.advance(T0 + 30 * 86400 - s.now());
+    s.open("late", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await s.secrets.ask("late", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { s.close(); }
+
+  const f = station(w);
+  try {
+    await approved(w, f, "s1", { exp: T0 + week, timeout: { kind: "fixed", seconds: week } });
+    f.advance(week - 1);
+    f.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await f.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Granted at once/);
+    f.advance(1);
+    f.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+    assert.match(await f.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/);
+  } finally { f.close(); }
 });
 
 test("the item no longer shared: reused grants end, none is reused, the approved one goes on for its own chat", async () => {
@@ -566,8 +623,9 @@ test("revocations that cannot be read, or an approval from before them: shared w
     s.db.exec("ALTER TABLE vault_mine_ended RENAME TO vault_mine_ended_gone");
     assert.match(s.secrets.keeper.usable("s2", second) as string, /ended or changed/, "not read: ended");
     s.db.exec("ALTER TABLE vault_mine_ended_gone RENAME TO vault_mine_ended");
-    // An approval carried with no `mineRev` (from before it).
+    // An approval carried with no `mineRev` (from before it): a process from before kept no shared grant of its own.
     for (const h of carried.keeper.held) delete h.mineRev;
+    delete carried.keeper.pool;
     const next = s.make();
     next.carry(carried);
     s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
