@@ -7,19 +7,17 @@ import "ui"
 import "utf16"
 import "view"
 
-// ＋ pressed on a touch system (still.fail's Android and iOS apps). On 小屏 a sheet with no glass and no scrim of its own
-// (floating_sheet_nodes), its parts floating over the chat as it is on their own glass: 文件 over Station 文件 in one card,
-// over the gallery's recent photos (recent.mbt), under them × where ＋ was and 拍照 | 照片和视频 in one capsule (添加 n 个 in its
-// place while photos are chosen in the strip), each coming out of ＋ as the sheet rises and going back into it as it
-// closes (attach_wave). Beside ＋ (中屏/大屏, an unfolded phone's) a small panel of the strip (the camera first), then 照片,
+// ＋ pressed on a touch system (still.fail's Android and iOS apps). On 小屏 a sheet (attach_sheet_node): 照片和视频 ›
+// over the strip of the camera and the gallery's recent photos (recent.mbt), then 文件 and Station 文件 under a line
+// (添加 n 个 over them while photos are chosen in the strip). Beside ＋ (中屏/大屏, an unfolded phone's) a small panel of the strip (the camera first), then 照片,
 // 文件 and Station 文件. A tile or capsule picked asks the system (held by the host where it is big: writing_add_held),
 // what it answers coming into the draft as the composer is next drawn (take_in); Station 文件 puts up the shell's sheet
 // of station files for the draft. On a computer ＋ is the system's picker at once (composer.mbt attach).
 
 ///|
-/// What the panel holds, in its body's node `v`: on 小屏 the floating parts (attach_floating_node, `risen` whether the
-/// sheet stands risen); beside ＋ the strip, then the three tiles (添加 n 个 in their place while photos are chosen in the
-/// strip); each pressed shutting it (`close`) for what it asks. `plus`: ＋, where × stands on 小屏.
+/// What the panel holds, in its body's node `v`: on 小屏 the sheet (attach_sheet_node); beside ＋ the strip, then the
+/// three tiles (添加 n 个 in their place while photos are chosen in the strip); each pressed shutting it (`close`) for
+/// what it asks.
 fn attach_body_node(v : view::View, src : sfbase::Source, key : String, close : () -> Unit) -> Unit {
   let small = sf::in_small_panel_node(v)
   let ask = fn(kind : hostapi::PickKind) {
