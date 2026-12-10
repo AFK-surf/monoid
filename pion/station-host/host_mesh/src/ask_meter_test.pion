@@ -69,3 +69,98 @@ test "an ask refused before any stream counts nothing; what came back is counted
   debug_assert(selected_path_kind(base_codec::json_null()) == "", "no paths")
   debug_assert(selected_path_kind(match base_codec::json_parse("{\"value\":[{\"selected\":true,\"ip\":\"1.2.3.4:5\"}]}") { Ok(j) => j; Err(e) => panic(e) }) == "direct", "the shell's")
 }
+
+test "an ask that goes only on the local network writes nothing where its connection goes by a relay, and goes where it is direct on the local network" {
+  let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let p = stream_test_plane(spool_scratch("ask-meter-lan"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("batch")), ("workspace", base_codec::json_str("w1"))])
+
+  let relayed = AskMeter::new(lan_only=true)
+  let q1 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q1, token: 1L, wake: 0L }, 1010L, secs, meter=Some(relayed))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "no head written before the path is known")
+  let relay = "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}"
+  meter_done(p, meter_call_of(p, peer, Step::Path), relay, "", 1040L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written through a relay")
+  match q1.recv_timeout(0L) { Ok(Some(_)) => panic("given up before its path could turn direct"); _ => () }
+  // (asked again a moment later, still on a relay once LAN_WAIT_MS is over: given up)
+  p.active_tick(1300L, secs)
+  let again = meter_call_of(p, peer, Step::Path)
+  debug_assert(again != 0L, "its path asked again")
+  meter_done(p, again, relay, "", 1040L + LAN_WAIT_MS + 100L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written through a relay")
+  match q1.recv_timeout(0L) {
+    Ok(Some(r)) => match r.result {
+      Err(why) => debug_assert(why == NOT_LAN_WHY && r.unreached, "told it is not on the local network, as not reached")
+      Ok(_) => panic("sent through a relay")
+    }
+    _ => panic("no answer")
+  }
+  debug_assert(relayed.sent() == 0L, "nothing counted as sent")
+
+  let direct = AskMeter::new(lan_only=true)
+  let q2 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q2, token: 2L, wake: 0L }, 1050L + LAN_WAIT_MS, secs, meter=Some(direct))
+  let connect = meter_call_of(p, peer, Step::Connect)
+  if connect != 0L { meter_done(p, connect, "{\"id\":22}", "", 1060L + LAN_WAIT_MS, secs) }
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":32}", "", 1070L + LAN_WAIT_MS, secs)
+  // (a relay first, then direct on the local network as it is asked again: its head goes)
+  meter_done(p, meter_call_of(p, peer, Step::Path), relay, "", 1080L + LAN_WAIT_MS, secs)
+  p.active_tick(1400L + LAN_WAIT_MS, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1410L + LAN_WAIT_MS, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) != 0L, "its head written on the local network")
+  debug_assert(direct.path() == "direct", "the path its connection said")
+}
+
+test "an ask waiting for its path to turn direct is held under an id of its own, and ended once when its deadline goes" {
+  let peer = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  let p = stream_test_plane(spool_scratch("ask-meter-lan-wait"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("batch")), ("workspace", base_codec::json_str("w1"))])
+  let q1 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q1, token: 1L, wake: 0L }, 1010L, secs, meter=Some(AskMeter::new(lan_only=true)))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"}]}", "", 1040L, secs)
+  let waiting = meter_call_of(p, peer, Step::Path)
+  debug_assert(waiting != 0L, "held among the exchanges while it waits")
+  debug_assert(!p.net.active.contains(0L), "never under id 0")
+  // (its deadline gone while it waits: ended once, and no longer held)
+  p.active_tick(1040L + 3600000L, secs)
+  match q1.recv_timeout(0L) { Ok(Some(r)) => debug_assert(r.result is Err(_), "ended"); _ => panic("not ended") }
+  debug_assert(!p.net.active.contains(waiting), "let go")
+  p.active_tick(1040L + 3600001L, secs)
+  match q1.recv_timeout(0L) { Ok(Some(_)) => panic("ended twice"); _ => () }
+}
+
+test "an ask whose connection names no path chosen by its wait's end fails as a connection does, never as off the local network" {
+  let peer = "abababababababababababababababababababababababababababababababab"
+  let p = stream_test_plane(spool_scratch("ask-meter-lan-none"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("batch")), ("workspace", base_codec::json_str("w1"))])
+  let q1 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q1, token: 1L, wake: 0L }, 1010L, secs, meter=Some(AskMeter::new(lan_only=true)))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  // (the shell's answer for a connection gone: no path at all, still so once LAN_WAIT_MS is over)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[]}", "", 1040L, secs)
+  p.active_tick(1300L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[]}", "", 1040L + LAN_WAIT_MS + 100L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written")
+  match q1.recv_timeout(0L) {
+    Ok(Some(r)) => match r.result {
+      Err(why) => debug_assert(why != NOT_LAN_WHY && r.unreached, "failed as unreached, not as off the local network: " + why)
+      Ok(_) => panic("sent with no path")
+    }
+    _ => panic("no answer")
+  }
+}
