@@ -18,6 +18,7 @@ import "station_store"
 
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_JOB_ENDED_TIME : String = "\u{0}job_ended_time"
+let KEY_JOB_WORKLOAD_ENDED : String = "\u{0}job_workload_ended"
 let KEY_WORKSPACE_ACTIVITY : String = "\u{0}workspace_activity"
 let KEY_AWAKE_WAITS : String = "\u{0}awake_waits"
 let KEY_ARCHIVE_POLICY : String = "\u{0}archive_policy"
@@ -245,7 +246,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION, KEY_CHAT_SHARE]
+  [KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_ARCHIVE_POLICY, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_DECISION_TIME, KEY_DECISION_SESSION, KEY_CHAT_SHARE]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -478,6 +479,7 @@ enum ReadIndexWork {
   ProcessJobs
   JobEnds
   JobEndedTime
+  JobWorkloadEnded
   WorkspaceActivity
   AwakeWaits
   ArchivePolicy
@@ -628,6 +630,8 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                               ReadIndexWork::JobEnds
                             } else if p.contains(KEY_JOB_ENDED_TIME) {
                               ReadIndexWork::JobEndedTime
+                            } else if p.contains(KEY_JOB_WORKLOAD_ENDED) {
+                              ReadIndexWork::JobWorkloadEnded
                             } else if p.contains(KEY_WORKSPACE_ACTIVITY) {
                               ReadIndexWork::WorkspaceActivity
                             } else if p.contains(KEY_AWAKE_WAITS) {
@@ -735,7 +739,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    JobEnds | JobEndedTime | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | ChatShare | SearchScope | SessionListAudit => true
+    JobEnds | JobEndedTime | JobWorkloadEnded | WorkspaceActivity | AwakeWaits | ArchivePolicy | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | DecisionTime | DecisionSession | ChatShare | SearchScope | SessionListAudit => true
     _ => false
   }
   if is_bg_lane {
@@ -782,6 +786,12 @@ fn ReadIndexBuilder::run_work_with(
     }
     JobEnds => builders_legacy::job_ends_step(db)
     JobEndedTime => builders_legacy::job_ended_time_step(db)
+    JobWorkloadEnded => {
+      match station_store::install_job_workload_ended(db) {
+        Ok(_) => builders_legacy::job_workload_ended_step(db)
+        Err(e) => Err(builders_core::StepError::Sql(e))
+      }
+    }
     WorkspaceActivity => {
       match station_store::install_workspace_activity(db) {
         Ok(_) => builders_legacy::activity_step(db, limit=64)
