@@ -297,10 +297,23 @@ case "$PLATFORM" in
           ;;
       esac
     fi
+    # The page's terminals: invar's host.js fetches ghostty-vt.wasm beside itself as a terminal first opens, and
+    # without it opens one that closes at once (scripts/native.ts's ghostty-vt wasm32; GHOSTTY_VT_WASM another one).
+    GVT_WASM="${GHOSTTY_VT_WASM:-}"
+    if [ -z "$GVT_WASM" ] && GVT_DIR="$(node "$REPO_ROOT/scripts/native.ts" fetch ghostty-vt wasm32)"; then
+      GVT_WASM="$GVT_DIR/bin/ghostty-vt.wasm"
+    fi
+    if [ -n "$GVT_WASM" ] && [ -f "$GVT_WASM" ]; then
+      cp -f "$GVT_WASM" "$OUT/ghostty-vt.wasm"
+      chmod u+w "$OUT/ghostty-vt.wasm"
+    else
+      echo "build-stillfail.sh: no ghostty-vt.wasm (scripts/native.ts fetch ghostty-vt wasm32, or GHOSTTY_VT_WASM): the page opens no terminal" >&2
+      case " $BUILD_MODE " in *" --release "*) exit 1 ;; esac
+    fi
     cp -f "$APP_DIR/web/index.html" "$OUT/index.html"
     JS_HOW="as is"
     [ -z "$ESBUILD_BIN" ] || JS_HOW="minified"
-    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + ghostty-vt.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/pdf_provider.mjs/pdf_worker.mjs/app.js/index.html; JS $JS_HOW)"
     ;;
 
   *)

@@ -717,6 +717,10 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+
+      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
+      - uses: ./.github/actions/node
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2044,6 +2048,10 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+
+      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
+      - uses: ./.github/actions/node
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2240,6 +2248,11 @@ jobs:
             -L"$RUNNER_TEMP" -lstillfail_shell
           sh pion/app/scripts/check-dual-symbols.sh "$RUNNER_TEMP/ui-dual-link/stillfail" nm
           echo "Phase STILLFAIL_CORE=dual Linux staticlib and link: $(( $(date +%s) - TD0 ))s"
+          # The app's terminals end to end: terminal_ghostty.c over libghostty-vt, reached through invar's compat
+          # bridges as Pion's calls reach it (the links above hold each program to its terminal_ghostty.c).
+          TG0="$(date +%s)"
+          sh pion/app/scripts/check-terminal.sh
+          echo "Phase terminals (libghostty-vt): $(( $(date +%s) - TG0 ))s"
           # The two Android gates started in parallel with the toolchain step.
           while [ ! -f "$RUNNER_TEMP/android-native.rc" ] || [ ! -f "$RUNNER_TEMP/android-java.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/android-native.log"
@@ -2342,6 +2355,10 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+
+      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
+      - uses: ./.github/actions/node
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)
@@ -3090,6 +3107,10 @@ jobs:
             pion/plugin_sdk/packages/plugin_proto
             pion/base
             pion/rules
+            scripts
+
+      # (Node at .node-version for scripts/native.ts: link-stillfail.sh fetches libghostty-vt with it, the web build ghostty-vt.wasm)
+      - uses: ./.github/actions/node
 
       # (the image's C: is filled lazily from remote storage, slow the first time a file is read: what the build will
       # read of it read ahead in the background, LLVM's programs now and the rest once the caches are restored)

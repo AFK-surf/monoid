@@ -262,15 +262,16 @@ jobs:
       # 9440b484, 40668393099)
       - name: The Linux natives' keys
         id: native-keys
-        run: echo "key=natives-linux-${{ matrix.arch }}-$(node scripts/native.ts key shell linux-${{ matrix.arch }})-$(node scripts/native.ts key engine linux-${{ matrix.arch }})" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-linux-${{ matrix.arch }}-$(node scripts/native.ts key shell linux-${{ matrix.arch }})-$(node scripts/native.ts key engine linux-${{ matrix.arch }})-$(node scripts/native.ts key ghostty-vt linux-${{ matrix.arch }})" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The Linux engine and shell, prebuilt
+      - name: The Linux engine, shell and ghostty-vt, prebuilt
         run: |
           node scripts/native.ts fetch engine linux-${{ matrix.arch }}
           node scripts/native.ts fetch shell linux-${{ matrix.arch }}
+          node scripts/native.ts fetch ghostty-vt linux-${{ matrix.arch }}
       # The pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; x64's main
       # falls back to pion-ui.yml's pion-app-host-build's), for linux.sh's link (link-stillfail-ts.sh linux)
       - id: pion-ui
@@ -743,17 +744,18 @@ jobs:
       # pipeline.yml's desktop-win: a download is not every run's to break off, 39431384793)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"
       - id: win-natives-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
       - id: win-natives-fetch
-        name: The Windows engine and shell, prebuilt (the prebuild workflow's, when asked)
+        name: The Windows engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked)
         run: |
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-x64
       # The host's checks (collate, sealed, hello: MSVC and the natives above alone, nothing of the app's build; hello's
       # WinRT UserConsentVerifier::CheckAvailabilityAsync alone took 41-72 s on cold windows-2025 runners, 44733105178)
       # started here, collected after the build
@@ -1033,16 +1035,17 @@ jobs:
       # bytecode here)
       - name: The Windows natives' keys
         id: native-keys
-        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-arm64)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The ARM64 engine and shell, prebuilt (the prebuild workflow's, when asked), and x64's hermesc
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked), and x64's hermesc
         run: |
           node scripts/native.ts fetch shell win32-arm64
           node scripts/native.ts fetch engine win32-arm64
           node scripts/native.ts fetch engine win32-x64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
       # As pipeline.yml's desktop-win-arm64: Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) beside
       # itself, which takes its target from that prefix (win.sh picks it up); main's CAS falls back to pion-ui.yml's
       # pion-app-ui-windows-arm64', the same library's

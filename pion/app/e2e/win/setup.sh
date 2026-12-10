@@ -1,7 +1,7 @@
 #!/bin/bash
 # The installer (pion/app/windows/setup.c, pion/app/scripts/win.sh setup) end to end on Windows (preview.yml's windows
 # and windows-arm64-setup jobs): put into a folder of this run's (/D=), as the desktop app's updater runs it (/S
-# --updated); its files there (no ghostty-vt.dll: the pure-Pion app links none), its uninstall entry, its start menu's
+# --updated); its files there (ghostty-vt.dll among them: the app's terminals), its uninstall entry, its start menu's
 # shortcut; then run again over what it put there (an update); then the uninstaller's copy
 # taking it all away (--uninstall-from, as the uninstaller in the folder starts it from the temporary folder). Says what
 # it checked in out/setup/result.txt; fails on the first that does not hold.
@@ -79,7 +79,7 @@ running() { powershell.exe -NoProfile -Command "@(Get-Process | Where-Object { \
 check "nothing opened (/S, no --force-run)" '[ "$(running)" = 0 ]'
 SLOT=$(ls -d "$INTO"/releases/[0-9]* 2>/dev/null | head -1)
 check "thin stub, updater, and verified immutable release slot in the folder" \
-  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
 check "its uninstaller beside them, the program alone" '[ -f "$INTO/Uninstall $NAME.exe" ] && [ $(wc -c < "$INTO/Uninstall $NAME.exe") -lt 2000000 ]'
 # (正在安装 as UTF-16 in the program: its source's UTF-8 read in another code page compiles to other words)
 zh_words=$'\x63\x6b\x28\x57\x89\x5b\xc5\x88'
