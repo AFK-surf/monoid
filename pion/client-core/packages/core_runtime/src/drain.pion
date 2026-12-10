@@ -225,6 +225,16 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     let (name, only) = told
     emit_topic_refresh(sess, name, only=only)
   }
+  // a workspace renamed from here, shown at once or let go of (`cc_ws_renames.pion`): its page, and every account's list
+  // of workspaces (the primary's, which puts the others' in: `wire_workspaces_merge`)
+  if sess.core.take_ws_renames_touched() {
+    emit_topic_refresh(sess, "workspace")
+    let dev = slot_dev(sess)
+    emit_topic_refresh(dev, "workspaces")
+    if !physical_equal(dev, sess) {
+      emit_topic_refresh(sess, "workspaces")
+    }
+  }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")
     // (a station's card says the lending the app's switch made, whichever account's slot holds it: every slot's)

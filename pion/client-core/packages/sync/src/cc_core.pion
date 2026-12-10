@@ -172,6 +172,7 @@ pub struct ClientCore {
   pc : PcState
   /// What a station write sets of its overview, shown while it is written (`cc_puts.pion`): the account's.
   puts : Puts
+  ws_renames : WsRenames
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
@@ -268,7 +269,6 @@ pub struct ClientCore {
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
   pub mut cloud_origin : String
-  pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
   other_presets_reads : Map[String, OtherPresetsRead]
   pub stars_held : Array[views::StarEntry]
@@ -584,6 +584,7 @@ pub fn ClientCore::new(
     profile_models: ProfileModels::new(),
     pc: PcState::new(),
     puts: Puts::new(),
+    ws_renames: WsRenames::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
@@ -652,7 +653,6 @@ pub fn ClientCore::new(
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
     cloud_origin: "https://app.still.fail",
-    presets_held: [],
     other_presets_held: [],
     other_presets_reads: Map::new(),
     stars_held: [],

@@ -42,9 +42,10 @@
 //
 // 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call this core answers by name
 //    (`packages/sync/src/cc_calls.pion` `handle_call`'s arms) is classed once in `write-classes.json` by how it is
-//    shown: `put` (shown at once over its station's overview, `cc_puts.pion`), `watermark` (a read mark shown at once),
-//    `outbox` (a message kept and sent behind), `overlay` (a chat's row changed at once and kept), `carried` (a
-//    person's record kept here and carried to the stations), `server` (shown only as its station or the cloud answers,
+//    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
+//    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
+//    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
+//    that carries one), `server` (shown only as its station or the cloud answers,
 //    each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
 //    `read` (asks, changes nothing), `local` (this device's alone) or `stream` (live input to an open view). An
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
@@ -63,8 +64,9 @@ const MAX_LINES = 1500;
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
 const OVER = {};
 
-// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
-const TODO_MOST = 27;
+// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls,
+// and has fallen to none.
+const TODO_MOST = 0;
 const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
