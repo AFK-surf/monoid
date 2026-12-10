@@ -11,7 +11,7 @@ import { request } from "../src/ops.ts";
 import { laterSleep, Runner } from "../src/runtime.ts";
 import { RELAY, Status, stationWhat, value } from "../src/status.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
-import { TRACES, route } from "../src/route.ts";
+import { TRACES, queryKeys, route } from "../src/route.ts";
 import { EXPORT_MS, Kind, RETRY_MAX_MS, Tracer } from "../src/trace.ts";
 import { ofAddress, Workspaces } from "../src/workspace.ts";
 import * as brand from "../src/brand.ts";
@@ -277,6 +277,18 @@ test("routes_hide_ids_and_queries", () => {
   assert.equal(route("/v1/workspaces/01J8ZK4Q3M5N6P7R8S9T0V1W2X/stations/9f3a"), "/v1/workspaces/:id/stations/:id");
   assert.equal(route("/v1/invitations/preview"), "/v1/invitations/preview");
   assert.equal(route("/admin/api/events"), "/admin/api/events");
+});
+
+test("query_keys_name_the_read_without_its_values", () => {
+  assert.equal(queryKeys("/admin/api/threads/42/entries?after=9&limit=50"), "after,limit");
+  assert.equal(queryKeys("/admin/api/threads/42/entries?from=7&to=7"), "from,to");
+  assert.equal(queryKeys("/admin/api/sessions/abc/files?name=报告.pdf&name=b#x"), "name");
+  assert.equal(queryKeys("/admin/api/threads/42/entries?limit=50&"), "limit");
+  assert.equal(queryKeys("/admin/api/events"), "");
+  assert.equal(queryKeys("/admin/api/events#a?b=1"), "");
+  // (a preview's query is the service's behind it: none of it named)
+  assert.equal(queryKeys("/admin/api/preview/5180/accounts/budget.pdf?access=demo"), "");
+  assert.equal(queryKeys("/preview/5180/x?sk_live_secret"), "");
 });
 
 function exported(bodies: unknown[]) {

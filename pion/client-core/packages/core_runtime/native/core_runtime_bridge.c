@@ -663,6 +663,16 @@ int64_t pion_core_wall_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
 }
 
+// A monotonic clock in microseconds, for what the core times of its own work (`sync` `timed_part`: a chat's opening
+// told by its parts, `stillfail.ms.*`); the wall clock above jumps and counts whole milliseconds.
+int64_t pion_core_mono_us(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        return 0;
+    }
+    return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
+}
+
 int32_t pion_core_dscp_supported(void) {
 #if defined(__linux__) || defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_OSX) && TARGET_OS_OSX)
     return 1;
