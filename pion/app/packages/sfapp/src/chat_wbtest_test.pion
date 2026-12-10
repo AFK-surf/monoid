@@ -292,6 +292,25 @@ test "what was sent from here draws the composer's marks as the references its m
 }
 
 ///|
+test "chat reference on primary Comma bubble uses 20% white chip and medium weight" {
+  let on_p = 0xFFFFFFFFL
+  let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"
+  let parts : Array[codec::Json] = [
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("首页")), ("link", codec::Json::String(page)), ("ref", codec::Json::True)])),
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("粗")), ("link", codec::Json::String(page)), ("ref", codec::Json::True), ("b", codec::Json::True)])),
+  ]
+  let runs = sfbase::words_runs(parts, on_p, on_primary=true)
+  let want_bg = sf::alpha(on_p, 0.20)
+  if !(runs.length() == 4) { panic("expected 4 runs for two chat refs") }
+  if !(runs[0].bg == want_bg && runs[1].bg == want_bg) { panic("expected 20% white chip bg on primary chat ref") }
+  if !(runs[0].color == on_p && runs[1].color == on_p) { panic("expected on_primary text ink on primary chat ref") }
+  if !(runs[0].weight == 500 && runs[1].weight == 500) { panic("expected medium weight 500 on primary chat ref") }
+  if !(runs[2].weight == 700 && runs[3].weight == 700) { panic("expected bold weight 700 preserved on primary chat ref") }
+  let plain = sfbase::words_runs(parts, sf::theme().p.accent, on_primary=false)
+  if !(plain[0].bg == 0L && plain[1].bg == 0L && plain[1].weight == 0) { panic("expected non-primary chat ref unchanged") }
+}
+
+///|
 test "a person's words are set as the core read their marks: bold, slanted, struck through, code, a block of code" {
   let accent = sf::theme().p.accent
   let page = "https://app.still.fail/w/ws1/s/st1/chats/s-c2"

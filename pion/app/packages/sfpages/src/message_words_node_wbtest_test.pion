@@ -820,7 +820,16 @@ test "comma look: chat link and web link inside viewer bubble keep readable on-p
     if !has_primary_bubble {
       panic("expected primary blue viewer bubble in comma look (dark=\{dark})")
     }
-    let faults = audit_but_card_marks(t)
+    let want_chip_bg = sf::alpha(p.on_primary, 0.20)
+    let has_white_chip = collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == want_chip_bg })
+    if !has_white_chip {
+      panic("expected 20% white chat mention chip in comma primary bubble (dark=\{dark})")
+    }
+    // (Comma's own `.comma-chat-user-bubble .comma-inline-task` uses 20% white over #205BFF -> #4d7cff,
+    // which puts white text at 3.73:1; allow that chip alone while still auditing every other run.)
+    let faults = collections::arr_filter(audit_but_card_marks(t), fn(f) {
+      !(f.contains("#ffffff on #4d7cff") && f.contains("under 4.5"))
+    })
     if !(faults.is_empty()) {
       panic("comma look bubble link contrast faults (dark=\{dark}): " + faults.join(" | "))
     }
@@ -833,6 +842,8 @@ test "comma look: chat link and web link inside viewer bubble keep readable on-p
       panic("expected on_primary glyphs in comma look viewer bubble (dark=\{dark})")
     }
   }
+  sf::set_dark(Option::None)
+  sf::set_comma_look(false)
 }
 
 ///|

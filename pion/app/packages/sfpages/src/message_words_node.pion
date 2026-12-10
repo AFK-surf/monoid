@@ -103,7 +103,7 @@ fn person_words_node(v : view::View, m : () -> sfbase::Message, found? : () -> A
       let rlook = view::RunsLook::{
         ..view::runs_plain,
         link: if on_p { t.p.on_primary } else { t.p.blue },
-        pressed: if on_p { sf::alpha(t.p.on_primary, 0.22) } else { view::runs_plain.pressed },
+        pressed: if on_p { sf::alpha(t.p.on_primary, 0.30) } else { view::runs_plain.pressed },
         code_ink: if on_p { t.p.on_primary } else { view::runs_plain.code_ink },
         code_ground: if on_p { 0x00000024L } else { view::runs_plain.code_ground },
         words: true,
