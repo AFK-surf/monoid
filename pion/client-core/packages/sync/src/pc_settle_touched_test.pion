@@ -244,3 +244,88 @@ test "a profile written places its own account again alone, and what is kept is 
   pcs_same_as_whole(core, rt, "down")
   core.stop()
 }
+
+/// A subscription lent to the workspace's stations by station 1 (`role` "host"), or a station's copy of it ("user").
+fn pcs_lent(role : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str("lend")), ("name", base_codec::json_str("Lent")), ("runtime", base_codec::json_str("claude")),
+    ("email", base_codec::json_str("lend@example.com")), ("enabled", base_codec::json_bool(true)), ("serves", base_codec::json_bool(true)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("share", base_codec::json_obj([("id", base_codec::json_str("s1")), ("role", base_codec::json_str(role)), ("host", base_codec::json_str("st1"))])),
+  ])
+}
+
+fn pcs_own(i : Int) -> base_codec::Json {
+  let n = i.to_string()
+  pcs_sub("p-" + n, "Claude " + n, n + "@example.com", true)
+}
+
+test "a share's host and copies, a station read no more and two of an account on one station are placed as a making whole places them" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pcs_open(rt, 4)
+  let lent = "SELECT count(*) FROM pc_account_member WHERE key = 'sub:claude:lend@example.com'"
+  let member_put = "INSERT OR REPLACE INTO pc_account_member"
+  let member_drop = "DELETE FROM pc_account_member"
+  let raw_read = "SELECT raw FROM pc_profile"
+  // (station 1 lends a subscription, stations 2 and 3 hold copies of it; station 4 has two profiles of one account)
+  pcs_write(core, 1, pcs_overview([pcs_own(1), pcs_lent("host")], 0))
+  pcs_turns(rt)
+  pcs_write(core, 2, pcs_overview([pcs_own(2), pcs_lent("user")], 0))
+  pcs_turns(rt)
+  pcs_write(core, 3, pcs_overview([pcs_own(3), pcs_lent("user")], 0))
+  pcs_turns(rt)
+  pcs_write(core, 4, pcs_overview([pcs_sub("t-a", "Twin A", "twin@example.com", true), pcs_sub("t-b", "Twin B", "twin@example.com", true)], 0))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, lent) == 3, "lent: its host and both copies one account, " + pcs_int(core, lent).to_string())
+  pcs_must(pcs_int(core, "SELECT min(twin) FROM pc_account_member WHERE key = 'sub:claude:twin@example.com'") == 2, "two of an account on one station: each told so")
+  pcs_same_as_whole(core, rt, "lent")
+  // (the host's overview, then a copy's, written with nothing of their accounts moved: nothing placed again)
+  for i in [1, 2] {
+    pcs_write(core, i, pcs_overview([pcs_own(i), pcs_lent(if i == 1 { "host" } else { "user" })], 9))
+    let from = s.ran.length()
+    pcs_turns(rt)
+    let to = s.ran.length()
+    pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0 && pcs_asked(s, from, to, raw_read) == 0, "a share's station written with nothing moved: nothing placed again")
+  }
+  pcs_same_as_whole(core, rt, "nothing moved")
+  // (the host lends it no more, its station up and read: its copies are left out)
+  pcs_write(core, 1, pcs_overview([pcs_own(1), pcs_sub("lend", "Lent", "lend@example.com", true)], 9))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, lent) == 1, "lent no more: its copies left out, " + pcs_int(core, lent).to_string())
+  pcs_same_as_whole(core, rt, "lent no more")
+  // (lent again: its copies members again)
+  pcs_write(core, 1, pcs_overview([pcs_own(1), pcs_lent("host")], 9))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, lent) == 3, "lent again: its copies members again, " + pcs_int(core, lent).to_string())
+  pcs_same_as_whole(core, rt, "lent again")
+  // (the host's station down, then up)
+  core.note_station_link(pcs_address(1), ConnectionState::Disconnected("lost"))
+  pcs_turns(rt)
+  pcs_same_as_whole(core, rt, "host down")
+  core.note_station_link(pcs_address(1), ConnectionState::Connected)
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, lent) == 3, "host up again: its copies members")
+  pcs_same_as_whole(core, rt, "host up again")
+  // (the host's overview kept no more: all it had let go of, its copies placed again without it)
+  match core.db.run("DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_address(1))]) {
+    sql::SqlResult::Err(e) => panic("pc settle touched: " + e.message)
+    _ => ()
+  }
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "its overview gone: its station marked")
+  core.pc_station_written(OPS_WS)
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_profile WHERE address = '" + pcs_address(1) + "'") == 0, "its overview gone: none of its profiles kept")
+  pcs_same_as_whole(core, rt, "read no more")
+  // (one of two of an account on a station named anew: no member written; the other gone: the one left told it is alone)
+  pcs_write(core, 4, pcs_overview([pcs_sub("t-a", "Twin Renamed", "twin@example.com", true), pcs_sub("t-b", "Twin B", "twin@example.com", true)], 0))
+  let from = s.ran.length()
+  pcs_turns(rt)
+  let to = s.ran.length()
+  pcs_must(pcs_asked(s, from, to, member_put) == 0 && pcs_asked(s, from, to, member_drop) == 0, "one of two named anew: no member written")
+  pcs_same_as_whole(core, rt, "one of two named anew")
+  pcs_write(core, 4, pcs_overview([pcs_sub("t-a", "Twin Renamed", "twin@example.com", true)], 0))
+  pcs_turns(rt)
+  pcs_must(pcs_int(core, "SELECT max(twin) FROM pc_account_member WHERE key = 'sub:claude:twin@example.com'") == 1, "the other gone: the one left alone on its station")
+  pcs_same_as_whole(core, rt, "the other gone")
+  core.stop()
+}
