@@ -1123,3 +1123,60 @@ test "a core started anew is told each window's attention and chat apart, none o
   c.restarted()
   if collections::arr_filter(sent, fn(m) { m.contains("client.focus") }).length() != 0 { panic("reset keeps none") }
 }
+
+///|
+test "topics their last readers let go of in one flush are let go of by the order they were asked in" {
+  let (c, sent) = recorder()
+  let a = signals::computed(fn(_) { c.follow_topic("first").version }, loc="src/core/client_test.pion:9001@stillfail")
+  let b = signals::computed(fn(_) { c.follow_topic("second").version }, loc="src/core/client_test.pion:9002@stillfail")
+  let _ = a.get()
+  let _ = b.get()
+  if !(sent.length() == 2) { panic("two subscriptions asked, not \{sent.length()}") }
+  // (their sources left, as a page's do: each kept by its graph readers alone)
+  c.leave_topic("first")
+  c.leave_topic("second")
+  if !(sent.length() == 2) { panic("let go of while still read: \{sent.length() - 2}") }
+  // (the later asked loses its reader first, in the same flush as the other: as a page's readers are let go of in an
+  // order its graph's last rebuild left)
+  signals::start_batch()
+  b.dispose()
+  a.dispose()
+  signals::end_batch()
+  if !(sent.length() == 4) { panic("both let go of, not \{sent.length() - 2}") }
+  let first = sent[2].stringify()
+  let second = sent[3].stringify()
+  if !(first.contains("\"id\":1,") && second.contains("\"id\":2,")) {
+    panic("let go of by the order they were asked in (1, then 2), not: " + first + " then " + second)
+  }
+}
+
+///|
+test "a reset between two topics let go of in one flush lets go of the new client's alone, and its watch holds" {
+  let (c, sent) = recorder()
+  let old = signals::computed(fn(_) { c.follow_topic("first").version }, loc="src/core/client_test.pion:9101@stillfail")
+  let _ = old.get()
+  c.leave_topic("first")
+  if !(sent.length() == 1) { panic("one subscription asked, not \{sent.length()}") }
+  signals::start_batch()
+  // (the old client's reader goes, then the client starts anew and a new topic is read and its reader goes, in one flush)
+  old.dispose()
+  c.reset()
+  let fresh = signals::computed(fn(_) { c.follow_topic("second").version }, loc="src/core/client_test.pion:9102@stillfail")
+  let _ = fresh.get()
+  c.leave_topic("second")
+  fresh.dispose()
+  signals::end_batch()
+  // (the new subscription, id 1 again, let go of; nothing sent for the old one)
+  if !(sent.length() == 3) { panic("asked again and let go of once, not: \{sent.length() - 1} more messages") }
+  if !(sent[1].stringify().contains("\"second\"") && sent[2].stringify() == "{\"id\":1,\"unsubscribe\":true}") {
+    panic("the new client's topic let go of: " + sent[1].stringify() + " then " + sent[2].stringify())
+  }
+  // (and a topic read after it still goes as its last reader leaves)
+  let later = signals::computed(fn(_) { c.follow_topic("third").version }, loc="src/core/client_test.pion:9103@stillfail")
+  let _ = later.get()
+  c.leave_topic("third")
+  later.dispose()
+  if !(sent.length() == 5 && sent[4].stringify() == "{\"id\":2,\"unsubscribe\":true}") {
+    panic("a later topic let go of as its last reader leaves: " + sent[sent.length() - 1].stringify())
+  }
+}
