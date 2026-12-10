@@ -40,7 +40,7 @@ export const CACHE_KEPT_PCT = 65;
 /// write one row at a turn's end (agents/agy.ts, kiro.ts `ending`), Grok Build one of its turn's model calls
 /// (grok.ts `modelCalls`); Hermes, Cursor and Copilot as Antigravity's ACP and own-process drivers do. Devin writes
 /// one a call (devin.ts) and Claude Code, Codex, DeepSeek Harness and Pi one a call: theirs are each call's own.
-export const CACHE_TURN_RUNTIMES = ["agy", "grok", "cursor", "hermes", "copilot", "kiro"] as const;
+export const CACHE_TURN_RUNTIMES = ["agy", "grok", "cursor", "hermes", "copilot", "kiro", "fx"] as const;
 export const CACHE_TURN_SLACK = 2_000;
 /// How long a cache written for five minutes or for an hour lives (ms).
 export const CACHE_TTL_SHORT_MS = 300_000;

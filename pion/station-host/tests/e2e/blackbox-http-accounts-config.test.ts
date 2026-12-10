@@ -99,11 +99,11 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
       assert.equal(persisted?.name, "Custom API Updated");
       assert.deepEqual(persisted?.models, ["model-alpha", "model-beta"]);
 
-      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again returns 404.
+      // 5. Delete profile via DELETE /profiles/:id -> removed from config.json; deleting again is refused 400 (accounts/index.ts `deleteProfile`: no such profile).
       const del = await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`);
       assert.equal(del.status, 200, del.text);
       assert.equal(readJson(join(a.data, "config.json"))?.profiles?.some((pr: any) => pr.id === createdId), false);
-      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 404);
+      assert.equal((await ask(owner, "DELETE", `/profiles/${encodeURIComponent(createdId)}`)).status, 400);
     } finally {
       mockProvider.closeAllConnections();
       await new Promise<void>((r) => mockProvider.close(() => r()));
@@ -116,7 +116,7 @@ test("blackbox HTTP: /profiles CRUD enforces validation, access-kind runtimes, c
 
 // Every runtime a client of now knows, and profile services: GET /overview then says each profile's runtimes whole
 // (runtime-compat.ts projects them for older clients).
-const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro", "stillfail-profile-services": "1" };
+const ALL_RUNTIMES = { "stillfail-runtimes": "claude,codex,dsh,grok,cursor,devin,hermes,agy,pi,copilot,kiro,fx", "stillfail-profile-services": "1" };
 
 test("blackbox HTTP: config.json is checked as accounts/check.ts checks it (refusals in words, what passes), never written when refused, read as hubConfig reads it, and its access given to Claude Code as accessEnv gives it", { skip, timeout: 90000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

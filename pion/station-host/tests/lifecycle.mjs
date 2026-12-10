@@ -22,6 +22,8 @@ const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
 const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
 let chrome;
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
+// The version its `--version` says (the release's BUILD, as Node's `appDir`: 0.1.<n>), which `status` says too.
+const releaseVersion = async () => (await run(binary, ["--version"], { timeout: 20000 })).stdout.trim().split(/\s+/)[1];
 
 async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
   const listeners = [];
@@ -102,7 +104,7 @@ try {
   });
   assert.equal(describe.status, 200);
   assert.deepEqual((await describe.json()).load.gpus.find(gpu => gpu.name === expectedGpu.name), expectedGpu);
-  assert.match(await cli("status"), /0\.1\.0/);
+  assert.ok((await cli("status")).includes(await releaseVersion()), "status says the release's version");
   const mcpSock = join(data, "run", "mcp.sock");
   const unixReq = (sockPath, path, method, body = "") => new Promise((resolve, reject) => {
     const req = http.request({ socketPath: sockPath, path, method, headers: { Host: "localhost", "Content-Type": "application/json" } }, (res) => {

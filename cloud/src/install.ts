@@ -175,8 +175,18 @@ const APP_FILES: [RegExp, string][] = [
  * own apps' builds alone (monoid's: RELEASES_UPSTREAM) reads these from still.fail's when it has none (releases.ts
  * upstreamRelease); never an app's feed or build, which would update its apps to another product's.
  */
+/**
+ * Monoid's L4ES system images, each build content-addressed by its file's sha256, which L4ES's nodes fetch from this
+ * cloud's `/releases/` (scripts/l4es-image-put.ts): the station's (station/l4es, `.github/workflows/monoid-station-image.yml`,
+ * with the manifest naming the one a new serverless station gets, l4es.ts `stationImage`), and the relay's and the TCP
+ * entry's (cloud/l4es, put by hand).
+ */
+export const L4ES_IMAGE = /^l4es\/monoid-(station|relay|entry)-[0-9a-f]{64}\.erofs\.zst$/;
+export const L4ES_IMAGE_MANIFEST = "l4es/monoid-station.json";
+
 export function sharedRelease(file: string): boolean {
   if (TUI_FEED.test(file) || TUI_ARCHIVE.test(file)) return true;
+  if (L4ES_IMAGE.test(file) || file === L4ES_IMAGE_MANIFEST) return true;
   return RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file) || STATION_ARCHIVE.test(file) || STATION_INCLUDED.test(file) || NODE_FILE.test(file) || /^(station(-beta)?|rescue)\.json$|^(fonts|natives|relay|rescue)\//.test(file);
 }
 
@@ -184,6 +194,8 @@ export function sharedRelease(file: string): boolean {
 export function releaseType(file: string): string | null {
   if (TUI_FEED.test(file)) return "application/json";
   if (TUI_ARCHIVE.test(file)) return "application/gzip";
+  if (L4ES_IMAGE.test(file)) return "application/zstd";
+  if (file === L4ES_IMAGE_MANIFEST) return "application/json";
   const archive = file.endsWith(".zip") ? "application/zip" : file.endsWith(".tar.xz") ? "application/x-xz" : "application/gzip";
   if (RELEASE_FILE.test(file) || BETA_RELEASE_FILE.test(file)) return archive;
   if (STATION_ARCHIVE.test(file)) return file.endsWith(".delta") ? "application/octet-stream" : archive;

@@ -81,7 +81,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
     items.push(base_codec::json_obj(fields))
   }
   // (then the personal secrets of other workspaces granted this chat: secrets.ts `listings`)
-  for c in cross_listed(db,caller.workspace,session) { items.push(c) }
+  for c in cross_listed(db,caller.workspace,session,owner=owner) { items.push(c) }
   let held : Array[base_codec::Json] = []
   let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g INDEXED BY vault_grants_session LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(caller.workspace),text(session)]) {
     Ok(rs) => rs; Err(_) => return Err(Storage)
@@ -117,6 +117,7 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
         match state.members.get(sub) { Some(m) if owner != "" && jscase::lower(m.email) == owner => { member = sub; break }; _ => () }
       }
       let shown : Array[base_codec::Json] = []
+      let memo = OwnMemo::{ own: None }
       if member != "" {
         let rows = match db.all("SELECT i.id,v.id AS vault,json_extract(i.body,'$.listing') AS listing,json_extract(v.body,'$.name') AS name,json_extract(v.body,'$.scope') AS scope FROM vault_items i JOIN vaults v ON v.ws=i.ws AND v.id=i.vault WHERE i.ws=?1 AND NOT COALESCE(json_extract(i.body,'$.deleted'),0) AND NOT COALESCE(json_extract(v.body,'$.deleted'),0) AND json_extract(i.body,'$.epoch')=json_extract(v.body,'$.epoch') AND EXISTS(SELECT 1 FROM json_each(v.body,'$.members') WHERE value=?2) ORDER BY v.id,i.id",[text(caller.workspace),text(member)]) {
           Ok(rs) => rs; Err(_) => return Err(Storage)
@@ -127,10 +128,11 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           f.push(("vault",text(row_text(r,"vault"))))
           f.push(("vaultName",text(row_text(r,"name"))))
           f.push(("scope",text(row_text(r,"scope"))))
+          if offers_mine(db,caller.workspace,session,owner,member,row_text(r,"vault"),row_text(r,"id"),l,memo) { f.push(("mine",base_codec::json_bool(true))) }
           shown.push(base_codec::json_obj(f))
         }
       }
-      for c in cross_listed(db,caller.workspace,session) { shown.push(c) }
+      for c in cross_listed(db,caller.workspace,session,owner=owner) { shown.push(c) }
       let held : Array[base_codec::Json] = []
       let prefix = caller.workspace + ":"
       // O(session_leases) lookup via per-session index (never traverses other sessions' grants).

@@ -663,7 +663,7 @@ test "workspace page shows per-workspace Git commit identity: edit, validation, 
   }
 }
 
-test "L4ES workspace settings open a binding panel and send the entered token" {
+test "L4ES workspace settings open a panel that begins connecting, with no token to type" {
   for case in page_cases {
     let (width, platform) = case
     let calls : Array[(String, codec::Json)] = []
@@ -671,14 +671,12 @@ test "L4ES workspace settings open a binding panel and send the entered token" {
     t.tap_text("L4ES 算力")
     t.run_for(ui::move_most_ms)
     if !sf::presenting() { panic("the workspace row must open a panel") }
-    ws_press(t, .TextField, "唤醒令牌")
-    t.type_text("sbx_wake_example")
+    if !(t.find("唤醒令牌") is Option::None) { panic("no token field") }
+    ws_press(t, .Button, "连接 L4ES")
     t.draw()
-    ws_press(t, .Button, "绑定")
-    t.draw()
-    let bound = collections::arr_filter(calls, fn(entry) { entry.0 == "workspace.setL4es" })
-    if bound.length() != 1 { panic("submit must call the core once") }
-    if settings::text(Some(bound[0].1), "wakeToken") != "sbx_wake_example" { panic("submit must pass the token") }
+    let begun = collections::arr_filter(calls, fn(entry) { entry.0 == "workspace.connectL4es" })
+    if begun.length() != 1 { panic("connecting must call the core once") }
+    if settings::text(Some(begun[0].1), "workspace") != "ws1" { panic("connecting names the workspace") }
     sf::presenters_reset()
   }
 }

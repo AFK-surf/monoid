@@ -5,6 +5,7 @@ import "host_runtime"
 import "station_common"
 
 extern "C" fn hn_http_bytes(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, status : Ptr, received : Ptr) -> Ptr
+extern "C" fn hn_http_bytes_via(method : Ptr, url : Ptr, headers : Ptr, body : Ptr, body_len : Int, wake : Int, timeout_ms : Int, most : Int, proxy_mode : Int, proxy : Ptr, status : Ptr, received : Ptr) -> Ptr
 
 // Borrowed GitHub Copilot subscription leases (station/src/share/copilot.ts, share/index.ts):
 // A subscription's GitHub credential stays at its host. Only the expiring Copilot API credential
@@ -251,7 +252,9 @@ fn exchange_copilot_token(w : World, stop : host_runtime::CancelToken, login : S
   if wake < 0 { return Err("cannot watch Copilot token exchange") }
   let out = ptr_alloc(8L)
   let empty = Bytes::new(0)
-  let raw = hn_http_bytes("GET".as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(empty), 0, wake, 15000, 1048576, out, ptr_offset(out, 4L))
+  // (through the proxy agentEnv names: copilot.ts `profileFetch`)
+  let (mode, proxy) = egress_now(AGENT_EGRESS, url)
+  let raw = hn_http_bytes_via("GET".as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(empty), 0, wake, 15000, 1048576, mode, proxy.as_cstr(), out, ptr_offset(out, 4L))
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
     ptr_free(out)

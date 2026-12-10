@@ -91,7 +91,7 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
 
 - **托管中继例外**：
   - Cloudflare Worker 中继（`cloud/relay-entrypoint.sh`）仅在容器内接收 Worker 转发的内部 HTTP，没有公网 TLS/UDP 入口，因此保持 `enable_quic_addr_discovery = false`，并启用 `[limits.client.rx]`。
-  - L4ES 托管中继没有 `/etc/iroh-relay/relay.toml`（每次启动由环境变量渲染），且目前 `expose` 仅转发 TCP、无法开启 QAD；其配置与运维见 `AFK-surf/l4h-sandbox` 的 `deployments/gke-l4es/stillfail-relay.md`。
+  - L4ES 托管中继没有 `/etc/iroh-relay/relay.toml`（每次启动由环境变量渲染），且目前 `expose` 仅转发 TCP、无法开启 QAD；其镜像、配置、内置上报与 `move_to` 自动换址运维见 `cloud/l4es/README.md`。
 
 ## 管理界面
 

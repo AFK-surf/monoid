@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { agyConversations } from "../agents/agy.ts";
+import { fxForget, fxSessionStore } from "../agents/fx.ts";
 import { withAgyMachineFiles } from "./agy-machine.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { DISK_LOW_BYTES } from "../ops/disk.ts";
@@ -398,7 +399,9 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// (picked here, among those that run the model), unless given with it. Given back to the station to pick again
 /// (`repick`), its account is picked now as a new session's would be. Whether it goes on afresh once its prompt cache is
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang()) {
+/// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
+/// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
@@ -443,19 +446,21 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   const modeChanged = tui !== (row.tui ?? false);
   if (modeChanged) hub.store.setSessionTui(key, tui);
   if (movedRuntime && speed !== null) hub.store.setSessionSpeed(key, speed);
+  // Another runtime, model, effort or speed: said in its chat, before and after.
+  const after = hub.store.getSession(key);
+  const named = (id: string) => {
+    const name = hub.accounts.profile(id)?.name;
+    return typeof name === "string" ? name : null;
+  };
+  const shown = after ? { was: runShown(row, named), now: runShown(after, named) } : null;
+  const ranAnew = shown !== null && runChanged(shown);
   // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
   // one takes it.
-  await hub.changed(key, movedRuntime || recapped || modeChanged);
-  // Another runtime, model, effort or speed: said in its chat, before and after.
-  const now = hub.store.getSession(key);
-  if (now) {
-    const named = (id: string) => {
-      const name = hub.accounts.profile(id)?.name;
-      return typeof name === "string" ? name : null;
-    };
-    const change = { was: runShown(row, named), now: runShown(now, named) };
-    if (runChanged(change)) await hub.actor(now).runChanged(change);
-  }
+  // (a turn stopped for the change is said changed first, before the turn that goes on after it can start)
+  const switching = now && ranAnew && hub.processState(key) === "running";
+  if (switching && after && shown) await hub.actor(after).runChanged(shown);
+  await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
+  if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
   log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:
@@ -1524,6 +1529,7 @@ export async function deleteSession(hub: Hub, key: string) {
   const realData = await realpath(dataDir).catch(() => null);
   const exclusiveFiles: string[] = [];
   const exclusiveDirs: string[] = [];
+  const fxStores: { home: string; id: string }[] = [];
   const exclusiveAgy = new Map<string, string[]>();
   const addAgyExclusive = (id: string, path: string) => {
     const list = exclusiveAgy.get(id);
@@ -1542,11 +1548,21 @@ export async function deleteSession(hub: Hub, key: string) {
           const logical = join(parent, basename(found));
           if (runtime === "agy") addAgyExclusive(source.id, logical);
           else exclusiveFiles.push(logical);
+          // (fx's note of the instructions its session was given goes with its transcript, by its id whether the
+          // transcript is packed or not: agents/fx.ts)
+          if (runtime === "fx") exclusiveFiles.push(join(parent, `${source.id}.instructions`));
           if (runtime === "claude") {
             const subDir = join(parent, basename(found, ".jsonl"));
             await jsonlFilesSoon(subDir, exclusiveFiles);
             exclusiveDirs.push(subDir);
           }
+        }
+      }
+      // (what fx keeps of the session itself, its whole conversation, goes too: agents/fx.ts `fxForget`)
+      if (runtime === "fx") {
+        for (const home of homesFirst(profiles, source.profile)) {
+          const store = await realpath(fxSessionStore(home, source.id)).catch(() => null);
+          if (store !== null && within(store, realData)) fxStores.push({ home, id: source.id });
         }
       }
       if (runtime === "agy" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(source.id)) {
@@ -1587,6 +1603,9 @@ export async function deleteSession(hub: Hub, key: string) {
           for (const logical of new Set(paths)) await removeExclusive(logical);
         }
       });
+    }
+    for (const { home, id } of fxStores) {
+      await fxForget(home, id).catch((error) => log.warn("hub", "fx's own session not removed", { session: key, error: (error as Error).message }));
     }
     for (const dir of new Set(exclusiveDirs)) {
       const st = await lstat(dir).catch(() => null);

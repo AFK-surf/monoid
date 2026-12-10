@@ -210,18 +210,11 @@ pub fn Db::with_timing_label[T](self : Db, label : String, f : () -> T) -> T {
   res
 }
 
-fn Db::timing_now(self : Db) -> Int64 {
-  match self.timing_clock {
-    Some(f) => f()
-    None => clock_monotonic_us() / 1000L
-  }
-}
-
 fn Db::timing_finish(self : Db, op : String, sql : String, t0 : Int64, rows : Int, failed : Option[String]) -> Unit {
   if !self.timing_global && self.timing.is_none() {
     return
   }
-  let elapsed = self.timing_now() - t0
+  let elapsed = self.timing_end() - t0
   let ms = if elapsed < 0L { 0L } else { elapsed }
   let who = if self.timing_label != "" { self.timing_label } else { op }
   if self.timing_global {

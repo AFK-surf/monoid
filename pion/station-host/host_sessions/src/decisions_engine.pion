@@ -508,6 +508,7 @@ fn capability_json(state : String, detail : String, reason : String, model : Opt
 }
 
 fn discover_decision_capability_core(
+  words : host_upkeep::Words,
   data : String,
   profile : base_codec::Json,
   check : base_codec::Json,
@@ -517,14 +518,14 @@ fn discover_decision_capability_core(
   let fp = decision_fingerprint_fs(data, profile)
   let check_state = field(check, "state")
   if check_state == "login" || check_state == "failed" {
-    return capability_json("unavailable", "Decision capability will be checked once signed in", "signed_out", None, None, [], fp)
+    return capability_json("unavailable", words.tr("station.decisions.capabilitySignedOut", []), "signed_out", None, None, [], fp)
   }
   let conn = match decision_connection_fs(data, profile) {
     Some(c) => c
-    None => return capability_json("unsupported", "Current login does not expose decision probabilities", "no_probabilities", None, None, [], fp)
+    None => return capability_json("unsupported", words.tr("station.decisions.capabilityNoProbabilities", []), "no_probabilities", None, None, [], fp)
   }
   match validate_decision_config(decision_transport(conn, "discovery")) {
-    Err(_) => return capability_json("unsupported", "Profile endpoint does not support decision checks", "address", None, None, [], fp)
+    Err(_) => return capability_json("unsupported", words.tr("station.decisions.capabilityAddress", []), "address", None, None, [], fp)
     Ok(_) => ()
   }
   let raw_models : Array[String] = []
@@ -564,15 +565,16 @@ fn discover_decision_capability_core(
     }
   }
   if verified.length() > 0 {
-    capability_json("ready", "Verified " + verified.length().to_string() + " decision model(s)", "found", Some(verified[0]), Some(conn.provider), verified, fp)
+    capability_json("ready", words.tr("station.decisions.capabilityFound", [("n", verified.length().to_string())]), "found", Some(verified[0]), Some(conn.provider), verified, fp)
   } else {
-    capability_json("unavailable", "No verified decision model available", "none_verified", None, None, [], fp)
+    capability_json("unavailable", words.tr("station.decisions.capabilityNoneVerified", []), "none_verified", None, None, [], fp)
   }
 }
 
 fn discover_decision_capability(w : World, stop : host_runtime::CancelToken, data : String, profile : base_codec::Json, check : base_codec::Json) -> base_codec::Json {
   let until = clock_now_ms(w) + 25000L
   discover_decision_capability_core(
+    host_upkeep::config_lang(w, data),
     data,
     profile,
     check,

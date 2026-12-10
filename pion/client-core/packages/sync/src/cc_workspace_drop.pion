@@ -111,7 +111,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   // (its lock's reads let go of: one joined again never takes up a read, a head or a carry of before)
   self.lock_writes.reads.remove(ws)
   self.lock_writes.said_read.remove(ws)
-  self.lock_writes.said_again.remove(ws)
+  self.limited_drop_workspace(ws)
   self.lock_writes.delivering.remove(ws)
   // (what is held open for the page on its stations let go of at once)
   self.open_calls_boundary()

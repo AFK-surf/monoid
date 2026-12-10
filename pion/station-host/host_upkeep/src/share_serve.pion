@@ -37,6 +37,11 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     answer_json(req,self.heard_slots(req.peer,id,request))
     return
   }
+  // (another station of a workspace says its records of the workspace's pool hosts: share_pool_zone.pion)
+  if method == "share.poolHosts" {
+    match self.pool_hosts_heard(w,req.peer,req.workspace,request) { Ok(v) => answer_json(req,v); Err(e) => req.answer(Err(e)) }
+    return
+  }
   if method == "share.slotRelease" {
     answer_json(req,self.handle_slot_release(sh_now(w),req.peer,id,request))
     return

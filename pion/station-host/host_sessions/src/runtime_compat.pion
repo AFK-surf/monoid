@@ -8,7 +8,7 @@ import "station_common"
 // `station/src/read/runtime-view.ts`).
 
 let KNOWN_RUNTIME_KINDS : Array[String] = [
-  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro",
+  "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx",
 ]
 
 let IDENTITY_NEEDLE : String = "\"agentIdentity\""
@@ -498,28 +498,18 @@ fn normalize_profiles_comparable(v : base_codec::Json, now~ : Option[Int64] = No
   }
 }
 
-/// Whether two overview JSON payloads are semantically identical after normalizing volatile `checkedAt` fields.
+/// Whether two overview JSON payloads are the same as compared (`overview_value_comparable`: volatile `checkedAt`
+/// fields, telemetry and disk drift within its bucket left out).
 fn overviews_comparable_equal(before_json : String, after_json : String, now~ : Option[Int64] = None) -> Bool {
   if before_json == after_json { return true }
   let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return false }
   let a = match base_codec::json_parse(after_json) { Ok(Obj(fs)) => fs; _ => return false }
   if b.length() != a.length() { return false }
-  let b_map : Map[String, String] = Map::new()
-  for kv in b {
-    if kv.0 == "profiles" {
-      b_map.set(kv.0, base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now)))
-    } else {
-      b_map.set(kv.0, base_codec::json_stringify(kv.1))
-    }
-  }
+  let b_raw : Map[String, base_codec::Json] = Map::new()
+  for kv in b { b_raw.set(kv.0, kv.1) }
   for kv in a {
-    let serialized = if kv.0 == "profiles" {
-      base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now))
-    } else {
-      base_codec::json_stringify(kv.1)
-    }
-    match b_map.get(kv.0) {
-      Some(prev) if prev == serialized => ()
+    match b_raw.get(kv.0) {
+      Some(prev) if overview_value_comparable(kv.0, prev, Some(prev), now=now) == overview_value_comparable(kv.0, kv.1, Some(prev), now=now) => ()
       _ => return false
     }
   }
@@ -612,8 +602,10 @@ fn compute_overview_patch(before_json : String, after_json : String, profile_pat
   let b = match base_codec::json_parse(before_json) { Ok(Obj(fs)) => fs; _ => return None }
   let a = match base_codec::json_parse(after_json) { Ok(Obj(fs)) => fs; _ => return None }
   let b_map : Map[String, String] = Map::new()
+  let b_raw : Map[String, base_codec::Json] = Map::new()
   let mut b_profiles : Option[base_codec::Json] = None
   for kv in b {
+    b_raw.set(kv.0, kv.1)
     if kv.0 == "profiles" {
       b_profiles = Some(kv.1)
       b_map.set(
@@ -621,7 +613,7 @@ fn compute_overview_patch(before_json : String, after_json : String, profile_pat
         if sync_raw_profiles { base_codec::json_stringify(kv.1) } else { base_codec::json_stringify(normalize_profiles_comparable(kv.1, now=now)) },
       )
     } else {
-      b_map.set(kv.0, base_codec::json_stringify(kv.1))
+      b_map.set(kv.0, overview_value_comparable(kv.0, kv.1, Some(kv.1), now=now))
     }
   }
   let a_keys : Map[String, Bool] = Map::new()
@@ -683,7 +675,7 @@ fn compute_overview_patch(before_json : String, after_json : String, profile_pat
       }
       continue
     }
-    let serialized = base_codec::json_stringify(kv.1)
+    let serialized = overview_value_comparable(kv.0, kv.1, b_raw.get(kv.0), now=now)
     match b_map.get(kv.0) {
       Some(prev) if prev == serialized => ()
       _ => set_fs.push(kv)

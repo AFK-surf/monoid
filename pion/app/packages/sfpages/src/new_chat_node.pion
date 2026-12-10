@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "paint"
 import "settings"
 import "sf"
@@ -143,19 +144,43 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
         .Blocked => new_blocked_node(p, src, w, frame, tips, view)
         .AutoEmpty => new_auto_empty_node(p, src, w, frame, view)
         NewKind::First =>
-        // (each with the one thing to do next, pressed here: the stations' page adds the first by who may, and says
-        // why each of those there is not reached)
+        // (each with the one thing to do next, pressed here: this machine added in one press where the app adds it
+        // and the viewer may (本机 Station's page showing how far), else the stations' page adds the first by who may,
+        // and says why each of those there is not reached)
         new_alone_node(p, "illus_no_station", fn() { sf::t("android-settings.station.first") }, fn() {
           sf::t("android-settings.station.firstNote")
-        }, fn(a) {
-          sf::button_node(a, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-        })
-        .NoneUp =>
-        new_alone_node(p, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
-          sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
-        }, fn(a) {
-          sf::button_node(a, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
-        })
+        }, fn(a) { first_station_acts_node(a, frame.core, w) })
+        .NoneUp => {
+          // (this machine's own station among them, stopped: started here, its name said; how it stands read again
+          // every few seconds while shown, as 本机 Station's page reads it, so 启动 stays busy till it runs)
+          let stopped = fn() { new_here_stopped(w) }
+          let starting = signals::signal(false, same=fn(a, b) { a == b })
+          if settings::local_station_managed() {
+            p.while_active_every(settings::local_read_ms, fn() { settings::local_station_heard(hostapi::app_said("local_station")) }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+          }
+          new_alone_node(p, "illus_station_offline", fn() { sf::t("android-chat.new.offline.title") }, fn() {
+            match stopped() {
+              Some(s) => sf::t("web-main.newChat.hereStopped", args=[("name", local_station_name(Some(s), settings::local_machine_pc()))])
+              Option::None => sf::t("android-chat.new.offline.text", args=[("app", sf::product())])
+            }
+          }, fn(a) {
+            a.pick(fn() { stopped() is Some(_) }, fn(b, here) {
+              if here {
+                b.box(fn(r) {
+                  sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+                  sf::button_node(r, fn() { sf::t("web-main.newChat.startHere") }, fn() {
+                    starting.set(true)
+                    local_start(frame.core, signals::untracked(stopped))
+                  }, tone=.Primary, icon="play", busy=fn() { (starting.get() && settings::text(stopped(), "failed") == "") || settings::text(stopped(), "doing") != "" }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                  sf::button_node(r, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+                }, loc="src/sfpages/new_chat_node.pion@stillfail")
+                |> ignore
+              } else {
+                sf::button_node(b, fn() { sf::t("web-main.newChat.seeStations") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+              }
+            }, loc="src/sfpages/new_chat_node.pion@stillfail")
+          })
+        }
       }
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -903,6 +928,53 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 }
 
 ///|
+/// Whether a station's own logins (its `machineLogins` part) offer one for a profile.
+fn new_machine_offered(logins : Option[codec::Json]) -> Bool {
+  match logins {
+    Some(codec::Json::Array(a)) => collections::arr_any(a, fn(l) { settings::flag(Some(l), "offered") })
+    _ => false
+  }
+}
+
+///|
+/// What a workspace with no station offers on a new chat, in node `a`: this machine added in one press where the app
+/// adds it here and the viewer manages the workspace (settings' add_here_offered: 本机 Station's page opened as its
+/// installer starts), 添加 station beside it; else 添加 station alone, the stations' page adding the first by who may.
+fn first_station_acts_node(a : view::View, core : settings::Core, w : sfbase::Workspace) -> Unit {
+  let here = fn() { settings::here_of(core, w.id, w.name) }
+  a.pick(fn() { settings::add_here_offered(core, here()) }, fn(b, offered) {
+    if offered {
+      b.box(fn(r) {
+        sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+        sf::button_node(r, fn() { settings::add_here_label() }, fn() {
+          settings::add_here_now(core, signals::untracked(here), fn() { sfbase::open_page(.Setting(settings::Route::LocalStation)) })
+        }, tone=.Primary, icon="plus", busy=fn() { settings::add_here_busy(core, here()) }, loc="src/sfpages/new_chat_node.pion@stillfail")
+        |> ignore
+        sf::button_node(r, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      |> ignore
+      // (joining it over the mesh refused: why, under its button)
+      b.show(fn() { settings::add_here_error() != "" }, fn(e) {
+        sf::words_node(e, fn() { settings::add_here_error() }, fn() { ls_warn }, loc="src/sfpages/new_chat_node.pion@stillfail").words_centered(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    } else {
+      sf::button_node(b, fn() { sf::t("web-pages.settings.stations.add") }, fn() { sfbase::open_page(.Place("stations")) }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+    }
+  }, loc="src/sfpages/new_chat_node.pion@stillfail")
+}
+
+///|
+/// The station here as its host says it, where it is one of workspace `w`'s and stopped but can be started from here
+/// (local_stopped's): what a new chat with none of its stations up offers to start.
+fn new_here_stopped(w : sfbase::Workspace) -> Option[codec::Json] {
+  let here = sfbase::this_machine()
+  if here == "" || settings::workspace_of(here) != w.id {
+    return Option::None
+  }
+  local_stopped_in(here, settings::local_station_said())
+}
+
+///|
 /// Nothing to run a chat with yet (new_blocked's): what to add, whom to ask, where to pick models; the station chosen
 /// anew among several.
 fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, frame : NewChatNodeFrame, tips : sf::TipLayer, view : () -> Option[codec::Json]) -> Unit {
@@ -922,6 +994,8 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
       }
     }, lead=fn() {
       match blocked() {
+        "profile" if new_machine_offered(settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), address(), "machineLogins")) =>
+        sf::t("web-main.newChat.machineLead", args=[("name", name())])
         "profile" =>
         sf::t("web-pages.profiles.lead", args=[("subscription", sf::t("web-pages.profiles.leadSubscription"))])
         "shared" | "disabled" => settings::text(view(), "problem")
@@ -932,13 +1006,52 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
         sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, new_scene_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, fn(acts) {
+      let station_control = fn(s : view::View) {
+        let on : NewOn = NewOn::{
+          page: v,
+          src: src,
+          w: w,
+          frame: frame,
+          tips: tips,
+          view: view,
+          held: fn() { false },
+          error: fn() { "" },
+          station: station,
+          going: fn() { false },
+        }
+        new_station_control_node(s, on, station, view, false)
+      }
       acts.pick(blocked, fn(b, k) {
         match k {
           "profile" =>
-          sf::button_node(b, fn() { sf::t("web-main.newChat.addProfile") }, fn() {
-            sfbase::open_page(.Setting(settings::Route::NewProfile(address())))
-          }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
-          |> ignore
+          // (this machine's own logins no profile uses yet, each used here in one press: the profile made, the page
+          // goes on to its composer as the core no longer says it is blocked, never to the profile's page; any other
+          // way, added on its page, coming back here)
+          // (made again for the station picked: another one's logins and profiles, never the one before's)
+          b.pick(address, fn(c, at) {
+            sf::style_node(c, fn() { new_offers_column() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+            let logins = fn() { settings::station_part(frame.core, settings::here_of(frame.core, w.id, w.name), at, "machineLogins") }
+            machine_offers_list_node(c, frame.core, at, fn() { sf::t("web-pages.profiles.machineSignedIn", args=[("station", name())]) }, logins, fn(_) { () }, fn(_) {
+              settings::profile_back_to_new_chat(at)
+              sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
+            }, Some(tips))
+            c.show(fn() { new_machine_offered(logins()) }, fn(n) {
+              sf::words_node(n, fn() { sf::t("web-pages.profiles.machineShareNote", args=[("name", name())]) }, fn() { sf::list_note }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+            }, loc="src/sfpages/new_chat_node.pion@stillfail")
+            c.box(fn(r) {
+              sf::style_node(r, fn() { new_first_acts() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+              // (the primary where no login of the machine's is offered; beside one, any other way)
+              r.pick(fn() { new_machine_offered(logins()) }, fn(y, offered) {
+                sf::button_node(y, fn() { sf::t("web-main.newChat.addProfile") }, fn() {
+                  settings::profile_back_to_new_chat(at)
+                  sfbase::open_page(.Setting(settings::Route::NewProfile(at)))
+                }, tone=if offered { .Plain } else { .Primary }, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
+                |> ignore
+              }, loc="src/sfpages/new_chat_node.pion@stillfail")
+              r.show(fn() { settings::items(view(), "stations").length() > 1 }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
+            }, loc="src/sfpages/new_chat_node.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/new_chat_node.pion@stillfail")
           // (its profiles are opened to this workspace on their page, by whoever may: there whichever way it is not
           // shared, so the page never ends in words alone)
           "shared" =>
@@ -953,21 +1066,8 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
           |> ignore
         }
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      acts.show(fn() { settings::items(view(), "stations").length() > 1 }, fn(s) {
-        let on : NewOn = NewOn::{
-          page: v,
-          src: src,
-          w: w,
-          frame: frame,
-          tips: tips,
-          view: view,
-          held: fn() { false },
-          error: fn() { "" },
-          station: station,
-          going: fn() { false },
-        }
-        new_station_control_node(s, on, station, view, false)
-      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      // (another station picked, among several: beside 添加 Profile where nothing runs for want of one)
+      acts.show(fn() { settings::items(view(), "stations").length() > 1 && blocked() != "profile" }, station_control, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
     o.show(fn() { settings::field(view(), "safeModeBlock") is Some(codec::Json::Object(_)) }, fn(b) {
       b.width_share(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S3), 0.0, 0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore

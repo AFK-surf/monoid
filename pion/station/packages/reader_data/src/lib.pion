@@ -463,7 +463,13 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
 /// Write an `Answer` to stdout using `sql_db::stringify_json` + `host_shim::write_stdout_frame_header_json`
 /// for text responses (`bytes` last, MB-aligned numeric `id` formatting, header U+2028/U+2029 escaped,
 /// raw UTF-8 body bytes untouched) and `client.say_line` for error responses (`main.mbt:106-116`).
-pub fn say_answer(client : builders_core::ShellClient, ans : Answer) -> Bool {
+/// A read that took this long says the statements of the most steps in it (`sql`, logged with it: station/src/read/pool.ts).
+let READ_SLOW_US : Int64 = 200000L
+
+pub fn say_answer(client : builders_core::ShellClient, ans : Answer, sql : String = "") -> Bool {
+  let with_sql = fn(fields : Array[(String, base_codec::Json)]) -> Unit {
+    if sql != "" { fields.push(("sql", base_codec::json_str(sql))) }
+  }
   match ans {
     Answer::OkText(id, text, prep_up, prep_ws, shared_etag) => {
       let body = text.to_bytes()
@@ -479,16 +485,15 @@ pub fn say_answer(client : builders_core::ShellClient, ans : Answer) -> Bool {
         Some(tag) => head.push(("etag", base_codec::json_str(tag)))
         None => ()
       }
+      with_sql(head)
       head.push(("bytes", base_codec::json_int(body.length())))
       let header_json = sql_db::stringify_json(base_codec::json_obj(head))
       host_shim::write_stdout_frame_header_json(header_json, body)
     }
     Answer::ErrStatus(id, status, err) => {
-      let obj = base_codec::json_obj([
-        ("id", id),
-        ("status", base_codec::json_int(status)),
-        ("error", base_codec::json_str(err)),
-      ])
+      let fields = [("id", id), ("status", base_codec::json_int(status)), ("error", base_codec::json_str(err))]
+      with_sql(fields)
+      let obj = base_codec::json_obj(fields)
       client.say_line(sql_db::stringify_json(obj))
     }
     // (Node passes the code on as `errorCode`: station/src/read/pool.ts)
@@ -499,6 +504,7 @@ pub fn say_answer(client : builders_core::ShellClient, ans : Answer) -> Bool {
         base_codec::Json::Obj(_) => fields.push(("errorCode", code))
         _ => ()
       }
+      with_sql(fields)
       let obj = base_codec::json_obj(fields)
       client.say_line(sql_db::stringify_json(obj))
     }
@@ -532,7 +538,23 @@ pub fn run_data(data : String, sep : String) -> Int {
       None => break
       Some(line) => {
         if line != "" {
-          if !say_answer(client, reader.answer(line)) {
+          let t0 = clock_monotonic_us()
+          let ans = reader.answer(line)
+          let took = clock_monotonic_us() - t0
+          // (the statements of the read's own connection, never another's)
+          let sql = if took >= READ_SLOW_US {
+            match reader.reading {
+              Some(db) => db.turn_line(took)
+              None =>
+              match reader.writer {
+                Some(db) => db.turn_line(took)
+                None => ""
+              }
+            }
+          } else {
+            ""
+          }
+          if !say_answer(client, ans, sql=sql) {
             write_failed = true
             break
           }

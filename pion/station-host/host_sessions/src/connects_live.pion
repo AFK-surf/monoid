@@ -1043,13 +1043,25 @@ fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_
   }
 }
 
-//   Some(None) -> dispatched asynchronously on `connect_pool` (will answer `done`).
+// What a post to a connect's thread takes of the actor, so another thread posts as a chat too (a rig request's notice).
+struct ConnectPoster {
+  data : String
+  box : host_runtime::Mailbox[Request]
+  comma_bridge : host_connects::CommaBridge
+  group_bridge : host_connects::GroupBridge
+}
+
+fn TurnOwner::poster(self : TurnOwner) -> ConnectPoster {
+  ConnectPoster::{ data: self.data, box: self.box, comma_bridge: self.comma_bridge.clone(), group_bridge: self.group_bridge.clone() }
+}
+
+//   Some(None) -> dispatched asynchronously on `connect_pool`, or made on this thread with none (will answer `done`).
 fn try_post_connect_async(
   w : World,
   stop : host_runtime::CancelToken,
-  connect_pool : WaitPool,
+  connect_pool : Option[WaitPool],
   db : sql_db::Db,
-  owner : TurnOwner,
+  owner : ConnectPoster,
   session : String,
   workspace : Option[String],
   id : base_codec::Json,
@@ -1202,8 +1214,10 @@ fn try_post_connect_async(
     rid: rid,
     done: done,
   }
-  if connect_pool.submit(Job::ConnectPost(job)) {
-    return Some(None)
+  match connect_pool {
+    None => { run_connect_post_job(w, job); return Some(None) }
+    Some(pool) if pool.submit(Job::ConnectPost(job)) => return Some(None)
+    _ => ()
   }
   Some(Some(text_result("connect outbound pool busy; retry shortly", true)))
 }

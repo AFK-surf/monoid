@@ -11,6 +11,13 @@ export class Refused extends Error {}
 /// not there now. A request that went and got no answer in time says nothing of it (it may be slow, or starting).
 export class NoLink extends Error {}
 
+/// A request that may go only on a path of the local network (`LAN_ONLY`) whose connection goes another way (a relay,
+/// or an address the internet routes): not sent, as one no link would carry (mesh/lan.ts).
+export class NotLan extends NoLink {}
+/// Set on a request that may go only direct on the local network (a backup's, replica/copies.ts): the transport asks
+/// its connection's chosen path as its stream opens, and sends nothing (`NotLan`) where that is not one.
+export const LAN_ONLY = Symbol("lan-only");
+
 /// Bytes that follow a request's or an answer's head on its stream (`stillfail/station/2`, mesh/peer.ts): a file as it
 /// is read, at the pace the other end takes it. A request or an answer carries them under this symbol, so they go
 /// along with it through every part that hands it on, and never into its JSON. A request's are read by the part that

@@ -369,7 +369,7 @@ def _apply_blackbox_manifest(
         return {"file": mf_name, "entries": 0, "upgraded": 0}
 
     entries = _extract_manifest_entries(data, mf_name, errors)
-    seen_manifest: set[str] = set()
+    seen_manifest: dict[str, dict[str, Any]] = {}  # a Node test file: its entries' suite files and their status
     upgraded = conflicts = 0
     runner_dir = repo / BLACKBOX_RUNNER_E2E_DIR
     runner_real = runner_dir.resolve()
@@ -384,11 +384,12 @@ def _apply_blackbox_manifest(
             continue
         ts_clean = ts_raw.strip()
         ts_path = ts_clean if ts_clean.startswith("station/test/") else f"station/test/{ts_clean}"
-        if ts_path in seen_manifest:
-            errors.append(f"{mf_name}: duplicate ts_file {ts_path} in blackbox manifest")
+        # (one Node test file may be cited by several entries, each its own suite file, all of one status)
+        sf_key, ts_seen = posixpath.normpath(str(e.get("suite_file") or "").strip()), seen_manifest.setdefault(ts_path, {})
+        if sf_key in ts_seen or any(x != e.get("status") for x in ts_seen.values()):
+            errors.append(f"{mf_name}: duplicate ts_file {ts_path} (same suite_file, or another status) in blackbox manifest")
             entry_ok = False
-        else:
-            seen_manifest.add(ts_path)
+        ts_seen.setdefault(sf_key, e.get("status"))
         if ts_path not in valid_node_tests:
             errors.append(f"{mf_name}: ts_file {ts_path} does not exist in station/test/*.test.ts")
             entry_ok = False

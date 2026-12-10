@@ -16,7 +16,7 @@ import { BATCH, GEN, HASH, type Head, STATION, VERSION, WORKSPACE, asHead, genMa
 import { loadLocalTranscriptFiles, loadTranscriptManifest, readStreamBounded } from "./manifest.ts";
 import { FolderPlace, type Held, type Known, type Levelled, type Place, handOver, holdsAllLogical, level } from "./places.ts";
 import { type Ask, COPIES, MOST, PeerPlace, REPLICA_ENCODINGS, REPLICA_HEADS, keepers, ranked, serve } from "./peers.ts";
-import { NoLink, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
+import { LAN_ONLY, NoLink, NotLan, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
 import { Pace, bytesPerSecond } from "./pace.ts";
 import { type SentPurpose, SentMinutes, countedAsk, sentKind } from "./sent.ts";
 import { readBytes } from "../mesh/files.ts";
@@ -54,6 +54,13 @@ export const TRANSCRIPT_GATHER_MS = 30_000;
 /// A place that could not be brought level is tried again after this, twice as long each time, up to RETRY_MOST_MS.
 export const RETRY_MS = 5_000;
 export const RETRY_MOST_MS = 10 * 60_000;
+/// How long a station found not reached directly on the local network is left out of the places for copies
+/// (`#targets`, `#handOver`) before it is tried again: NOT_LAN_FIRST_MS the first time, twice as long each time it is
+/// still found so, up to NOT_LAN_MS; once a copy's ask goes to it, it starts over. A connection's path turns direct
+/// a moment after it opens, or not at all within LAN_WAIT_MS while a station starts: one such ask is no reason to go
+/// without its copies for long. A try costs a dial and nothing of the copy.
+export const NOT_LAN_FIRST_MS = 10_000;
+export const NOT_LAN_MS = 10 * 60_000;
 /// Quiet period after the last incoming `replica.put`/`replica.drop` before handing over and removing a non-keeper copy.
 export const HANDOVER_QUIET_MS = 15_000;
 /// How often at most the station's settings are told the copies went further (a pass a second while agents work);
@@ -360,6 +367,11 @@ export class Copies {
   readonly #old = new Set<string>();
   /// Whether each peer accepts copies of other stations (from `replica.hello`; absent means true).
   readonly #peerAccepts = new Map<string, boolean>();
+  /// When each station was last found not reached directly on the local network (mesh/bus.ts `NotLan`): copies go
+  /// only on a direct path of the local network, never through a relay or across the internet.
+  readonly #notLan = new Map<string, { until: number; tries: number }>();
+  /// Each station's levels again once it is no longer left out (`#notLan`), by station.
+  readonly #notLanAgain = new Map<string, () => void>();
   /// Transient low-disk pause (`nextDiskLowPaused` hysteresis): refuses new incoming `replica.put` and announces
   /// `acceptCopies: false`, without ever handing over or dropping already-kept copies.
   #diskLowPaused = false;
@@ -399,14 +411,57 @@ export class Copies {
   readonly #sent: SentMinutes;
   /// `ask`, the bytes a request sends at that rate; a backup's (`purpose`) counted by what the transport says it carried
   /// (mesh/bus.ts `METER`), an answer's bytes as they come (sent.ts).
+  /// A copy's (`purpose` not null) goes only direct on the local network (`LAN_ONLY`): a station it would not go to so is
+  /// left out for NOT_LAN_MS (`#notLan`).
   #asker(purpose: SentPurpose | null): Ask {
     return async (station, request) => {
       const bytes = bytesOf(request);
       const paced = bytes === null ? request : withBytes({ ...request }, this.#pace.paced(bytes));
       const kind = purpose === null ? null : sentKind(request);
-      if (kind === null || purpose === null) return this.#d.ask(station, paced);
-      return countedAsk(this.#sent, station, kind, purpose, paced === request ? { ...request } : paced, (r) => this.#d.ask(station, r));
+      if (purpose === null) return this.#d.ask(station, paced);
+      const ask = (r: object) => this.#d.ask(station, Object.assign(r, { [LAN_ONLY]: true })).then(
+        (got) => {
+          // (gone on the local network: found off it again later, from NOT_LAN_FIRST_MS again)
+          this.#notLan.delete(station);
+          this.#notLanAgain.get(station)?.();
+          this.#notLanAgain.delete(station);
+          return got;
+        },
+        (e) => {
+          if (e instanceof NotLan) this.#foundNotLan(station);
+          throw e;
+        },
+      );
+      if (kind === null) return ask(paced === request ? { ...request } : paced);
+      return countedAsk(this.#sent, station, kind, purpose, paced === request ? { ...request } : paced, ask);
     };
+  }
+
+  #foundNotLan(station: string): void {
+    if (this.#notLanNow(station)) return; // (asks under way at once: one finding)
+    const tries = (this.#notLan.get(station)?.tries ?? -1) + 1;
+    const wait = Math.min(NOT_LAN_MS, NOT_LAN_FIRST_MS * 2 ** Math.min(tries, 20));
+    this.#notLan.set(station, { until: this.#d.fibers.now() + wait, tries });
+    log.info("copies", "a station not reached directly on the local network: no copies go to it for now", { place: station, secs: wait / 1000 });
+    this.#changed(0);
+    this.#notLanAgain.get(station)?.();
+    if (this.#closed) return;
+    this.#notLanAgain.set(station, this.#d.fibers.after(wait, () => { // timer: a retry after a failure (its places tried again once it is let back in)
+      this.#notLanAgain.delete(station);
+      if (this.#closed) return;
+      // (every workspace it is of: its place's record went as it left the places, `#level`, `#pruneNonTargets`)
+      for (const { workspace: ws } of this.#d.places().workspaces) {
+        if ((this.#d.roster(ws) ?? []).some((r) => r.id === station)) this.#levelAll(ws);
+      }
+      this.#handOverSoon();
+      this.#changed(0);
+    }));
+  }
+
+  /// Whether `station` is left out for now, found not reached directly on the local network (`#foundNotLan`).
+  #notLanNow(station: string): boolean {
+    const at = this.#notLan.get(station);
+    return at !== undefined && this.#d.fibers.now() < at.until;
   }
   readonly #ask: Ask = this.#asker("sync");
   readonly #handoverAsk: Ask = this.#asker("handover");
@@ -474,6 +529,8 @@ export class Copies {
     this.#retrying = null;
     this.#telling?.();
     for (const k of this.#keeping.values()) k.again?.();
+    for (const cancel of this.#notLanAgain.values()) cancel();
+    this.#notLanAgain.clear();
     this.#handAgain?.();
     // Close the export runner BEFORE awaiting `#passing` so ProgramRunner's closeGraceMs watchdog can force-kill a
     // hung child process and unblock `#passing`.
@@ -1052,12 +1109,12 @@ export class Copies {
     const cfg = this.#backup();
     const rosterIds = new Set(roster.map((r) => r.id));
     if (cfg.mode === "manual") {
-      return cfg.stations.filter((s) => s !== here && rosterIds.has(s));
+      return cfg.stations.filter((s) => s !== here && rosterIds.has(s) && !this.#notLanNow(s));
     }
     const out: string[] = [];
     let reached = 0;
     for (const s of ranked(ws, here, roster.map((r) => r.id))) {
-      if (this.#peerAccepts.get(s) === false) continue;
+      if (this.#peerAccepts.get(s) === false || this.#notLanNow(s)) continue;
       out.push(s);
       const k = this.#keeping.get(`${ws}\n${s}`);
       if (k === undefined || k.error === null || k.answers) reached++;
@@ -1264,7 +1321,7 @@ export class Copies {
         keeping.reason = reason;
         keeping.answers = answers;
         keeping.known = null;
-        if (wasError === null || reason !== prevReason) {
+        if ((wasError === null || reason !== prevReason) && !(e instanceof NotLan)) {
           this.#record(ws, {
             at: this.#d.fibers.now(),
             kind: "sync",
@@ -1291,7 +1348,8 @@ export class Copies {
         }
         // (one not reached or refusing copies: the next station after those this one's copies fall to holds them
         // meanwhile; one that answers is still among those that hold them)
-        if (((wasError === null && !answers) || (refusedCopies && wasAccepting)) && this.#backup().mode === "auto") this.#levelAll(ws);
+        // (one found off the local network is out of the places now, answering or not: the next holds the copy)
+        if (((wasError === null && !answers) || (refusedCopies && wasAccepting) || e instanceof NotLan) && this.#backup().mode === "auto") this.#levelAll(ws);
       } finally {
         keeping.busy = false;
         this.#changed(keeping.error === wasError ? TELL_MS : 0);
@@ -1480,6 +1538,13 @@ export class Copies {
     });
   }
 
+  /// The levels and hand-overs under way done, with no pass asked (tests: what a timer of its own brought).
+  async levelsSettled(): Promise<void> {
+    while ([...this.#keeping.values()].some((k) => k.busy) || this.#handing !== null) {
+      await Promise.all([...this.#levelling.values(), this.#handing]);
+    }
+  }
+
   /// The export brought to rest (no pass under way, nothing more waiting).
   async settleExport(): Promise<void> {
     do {
@@ -1536,8 +1601,8 @@ export class Copies {
     if (here === null || roster === null) return;
     const acceptOthers = this.#backup().acceptOthers;
     const eligible = acceptOthers
-      ? roster.map((s) => s.id)
-      : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false).map((s) => s.id);
+      ? roster.filter((s) => s.id === here || !this.#notLanNow(s.id)).map((s) => s.id)
+      : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)).map((s) => s.id);
     for (const k of [...this.#handBackoff.keys()]) {
       if (!k.startsWith(prefix)) continue;
       const origin = k.slice(prefix.length);
@@ -1607,8 +1672,8 @@ export class Copies {
         if (!STATION.test(origin) || origin === here || taking.has(origin)) continue;
         const acceptOthers = this.#backup().acceptOthers;
         const eligible = acceptOthers
-          ? roster.map((s) => s.id)
-          : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false).map((s) => s.id);
+          ? roster.filter((s) => s.id === here || !this.#notLanNow(s.id)).map((s) => s.id)
+          : roster.filter((s) => s.id !== here && this.#peerAccepts.get(s.id) !== false && !this.#notLanNow(s.id)).map((s) => s.id);
         const should = keepers(ws, origin, eligible);
         const key = `${ws}\n${origin}`;
         if (should.includes(here)) {

@@ -752,6 +752,12 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       }
       continue
     }
+    // timer: a deadline (a new connection's path turning direct, asked again till then: `Step::Path`)
+    if q.stage is Path && q.path_again_at > 0L && q.path_again_at <= now && q.deadline > now {
+      self.remove_active(q)
+      self.ask_path(q, now, secs)
+      continue
+    }
     if q.deadline > now { continue }
     if q.stage is Connect && q.connection < 0L {
       match q.answer {
@@ -769,7 +775,7 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
       let code = if q.stage is WriteBody { STREAM_FAILED } else { STREAM_STOPPED }
       let _ = self.issue(mesh_door::direct_istream_reset(q.stream, code))
     }
-    let pre_write = q.stage is Connect || q.stage is Open
+    let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.pooled && q.stage is Open && q.connection >= 0L {
       self.pool_evict_conn(q.connection, "no stream", now=now, secs=secs)
       q.connection = -1L

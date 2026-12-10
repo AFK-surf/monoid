@@ -980,7 +980,7 @@ test("live contract: the contract read from the cloud's and station's sources", 
     "KNOWN_RUNTIME_KINDS",
   );
   assert.deepEqual(stationPionRuntimes, STATION.runtimeKinds, "pion/station-host KNOWN_RUNTIME_KINDS matches station/src/agents/runtime.ts RUNTIME_KINDS");
-  for (const modern of ["hermes", "agy", "pi", "copilot", "kiro"]) {
+  for (const modern of ["hermes", "agy", "pi", "copilot", "kiro", "fx"]) {
     assert.ok(STATION.runtimeKinds.includes(modern) && !STATION.legacyRuntimes.includes(modern), `${modern} requires stillfail-runtimes`);
   }
 });

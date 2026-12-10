@@ -610,6 +610,14 @@ fn station_cold_custom(core : settings::Core, address : String, cost : Double) -
 /// away, station_retire_node.mbt): back to the list at once (the page of a station going has nothing to show), its answer said there.
 fn station_remove_ask(core : settings::Core, here : settings::Here, s : Option[codec::Json]) -> Unit {
   let address = settings::text(s, "station")
+  // (a serverless station is deleted, its L4ES sandbox with it: workspace_l4es.pion)
+  match managed_station(core, here, settings::text(s, "id")) {
+    Some(m) => {
+      serverless_delete_ask(core, here, m, then=fn() { sfbase::close_page(.Setting(settings::Route::Station(address))) |> ignore })
+      return
+    }
+    None => ()
+  }
   settings::confirm(sf::t("web-pages.settings.stations.removeConfirm"), sf::t("web-pages.settings.stations.removeConfirmBody", args=[("name", sf::product())]), sf::t("web-pages.settings.stations.removeAction"), danger=true, facts=[(sf::t("common.confirmFact.station"), settings::text(s, "name"))], // closed where its page (or its move page) was pushed on the stack; in the stations' place it stays on the place,
     // which moves on to the first left once the list drops it (places.mbt place_route)
     fn() {

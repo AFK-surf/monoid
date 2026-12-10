@@ -8,12 +8,14 @@ import "station_tools"
 // POSTs JSON-RPC 2.0 messages to that endpoint, and correlates responses arriving as SSE `message` events.
 // Shared by both station-managed MCP servers (`ManagedMcp`) and CMFT v2 session MCP (`CmftMcpConn`).
 
-extern "C" fn hn_http_stream_open(
+extern "C" fn hn_http_stream_open_via(
   method : Ptr,
   url : Ptr,
   headers : Ptr,
   wake : Int,
   timeout_ms : Int,
+  proxy_mode : Int,
+  proxy : Ptr,
   out_status : Ptr,
   out_err : Ptr,
   out_err_cap : Int,
@@ -197,9 +199,11 @@ pub struct SseMcp {
   pending : Mutex[Map[Int, Channel[(Bool, Bool, String)]]]
   closed : AtomicInt
   stop : host_runtime::CancelToken
+  // The proxy agentEnv names, as the station holds it now (HttpMcp's).
+  egress : Mutex[EgressProxy]
 }
 
-pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)], stop : host_runtime::CancelToken) -> SseMcp {
+pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)], stop : host_runtime::CancelToken, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none())) -> SseMcp {
   SseMcp::{
     name,
     url,
@@ -209,6 +213,7 @@ pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)
     pending: Mutex::new(Map::new()),
     closed: AtomicInt::new(0),
     stop,
+    egress,
   }
 }
 
@@ -545,7 +550,8 @@ pub fn SseMcp::open_stream(self : SseMcp, w : World, timeout_ms : Int64 = MCP_HA
   let err_ptr = ptr_alloc(SSE_ERR_CAP.to_int64())
   ptr_write_i32(status_ptr, 0L, 0)
   ptr_write_i32(err_ptr, 0L, 0)
-  let stream_id = hn_http_stream_open("GET".as_cstr(), self.url.as_cstr(), hdrs.as_cstr(), wake, timeout_ms.to_int(), status_ptr, err_ptr, SSE_ERR_CAP)
+  let (mode, proxy) = egress_now(self.egress, self.url)
+  let stream_id = hn_http_stream_open_via("GET".as_cstr(), self.url.as_cstr(), hdrs.as_cstr(), wake, timeout_ms.to_int(), mode, proxy.as_cstr(), status_ptr, err_ptr, SSE_ERR_CAP)
   let err_msg = sse_cstr(err_ptr, SSE_ERR_CAP)
   ptr_free(status_ptr)
   ptr_free(err_ptr)
@@ -602,7 +608,8 @@ fn SseMcp::post(self : SseMcp, w : World, url : String, body : String, timeout_m
   if wake < 0 { return Err("cannot watch MCP request cancellation") }
   let out = ptr_alloc(12L)
   let payload = body.to_bytes()
-  let raw = hn_http_full(
+  let (mode, proxy) = egress_now(self.egress, url)
+  let raw = hn_http_full_via(
     "POST".as_cstr(),
     url.as_cstr(),
     hdrs.as_cstr(),
@@ -611,6 +618,8 @@ fn SseMcp::post(self : SseMcp, w : World, url : String, body : String, timeout_m
     wake,
     timeout_ms.to_int(),
     MCP_MAX_FRAME,
+    mode,
+    proxy.as_cstr(),
     out,
     ptr_offset(out, 4L),
     ptr_offset(out, 8L),

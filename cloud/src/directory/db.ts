@@ -1,3 +1,4 @@
+import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
@@ -211,7 +212,8 @@ export interface DirectoryHost {
   changed(workspace: string, list: boolean, also?: Iterable<string>, only?: "lock" | "requests" | null, stations?: "all" | "full" | "none", membershipsChanged?: boolean): ChangedView | null;
   notifyStationPeers(workspace: string, skip?: Iterable<string>): void;
   view(sub: string, id: string, kept?: ChangedView | null, includeMemberships?: boolean): WorkspaceView;
-  removeWorkspace(id: string): void;
+  /** `force`: its serverless stations' records go with it (directory/l4es.ts `managedGuard`). */
+  removeWorkspace(id: string, force?: boolean): void;
   standard(sub: string): boolean;
   accountCaps(sub: string, admin: boolean): AccountCaps;
   activateReferral(invitee: string, station: string): string[];
@@ -234,6 +236,7 @@ export interface DirectoryHost {
   lockHead(workspace: string): LockHead | null;
   locked(workspace: string): boolean;
   moved(workspace: string): boolean;
+  lockAllowsStation(workspace: string, station: string): boolean;
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];
@@ -243,5 +246,10 @@ export interface DirectoryHost {
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
   flushDevices(force?: boolean): void;
   hubUrlFor(hubEnabled: unknown): string | undefined;
+  /** Turns Hub on for a workspace (hub.ts `setWorkspaceHub`), as a managed station needs it to be woken. */
+  enableHub(workspace: string): void;
+  /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */
+  managedEnrolled(enrollment: string, station: string): void;
+  managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
 }

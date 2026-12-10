@@ -9,7 +9,8 @@ import "view"
 // What a chat's page made as nodes tells the core of what is read and where the chat is, out of one fact: what its list
 // has in sight (@view.ListPlace::on_sight), as the old page's list told it (sfbase's chat_list.mbt): the chat shows
 // (`client.focus {chat}`) as that changes, where it is (`chat.place`) at rest alone. The chat shows: its end seen (at
-// its foot with all there drawn whole, a message on its way in not yet: Sight's `foot_whole`; the window not short of
+// its foot with all there drawn whole, a message on its way in not yet: Sight's `foot_whole`; or following its foot
+// held short of it, a tall answer shown from its top: `chat_read_held_following`; the window not short of
 // the chat's end) and the last message seen whole (drawn whole), which marks what is read and
 // places the unread line; where it is (`chat.place`): the message at the top and how far its top
 // is under the list's (in the screen's pixels), none at its end, told as the message at the top changes; as the page goes
@@ -194,10 +195,12 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     }
     deferred.v = false
     let cv = signals::untracked(view)
-    // (its end seen: at its foot with all there drawn whole, not a message still on its way in; @view.Sight's; only
-    // while the app is in front, what comes behind it not read)
+    // (its end seen: at its foot with all there drawn whole, not a message still on its way in, @view.Sight's; or
+    // following its foot held short of it, a tall answer come at its foot shown from its top (ListPlace::follow_from,
+    // chat_follows_foot): the reader is at the chat's end as its list has it, the end it tells the last laid out in
+    // sight. Only while the app is in front, what comes behind it not read)
     if sfbase::in_front_of(here_wid) {
-      chat_read_focus(src, r, cv, a, !cv.newer && s.foot_whole)
+      chat_read_focus(src, r, cv, a, !cv.newer && (s.foot_whole || chat_read_held_following(scroll)))
     }
     // (where it is, the app in front or not: a glide that ends as it goes behind still leaves it there)
     if placing.v && !signals::untracked(fn() { scroll.in_hand() }) {
@@ -435,6 +438,13 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
       out
     },
   }
+}
+
+///|
+/// Whether a chat's list follows its foot held short of it (ListPlace::follow_from: a tall answer come at its foot
+/// shown from its top, the next still followed), not at it nor on its glide back to it.
+fn chat_read_held_following(scroll : view::Scroll) -> Bool {
+  signals::untracked(fn() { scroll.follows_now() && !scroll.at_foot_now() && !scroll.glides_to_foot() })
 }
 
 ///|

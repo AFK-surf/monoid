@@ -3,11 +3,12 @@
 // the person.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { Effect } from "effect";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { chatFeedback, feedbackRevision } from "../src/feedback-replies.ts";
-import { FEEDBACK_LIMITED_MS } from "../src/sync/cloud.ts";
 import { holdLanguage } from "../src/i18n.ts";
+import { Priority } from "../src/sync/scheduler.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { account, answers, apply, call, nowS, subscribe, v } from "./helpers.ts";
 
@@ -179,7 +180,10 @@ test("startup and reconnect skip /feedback when /v1/me feedback_latest confirms 
   }
 });
 
-test("a 429 on /feedback halts remaining queued feedback reads for that account, allows forced self-reply, and retries once after FEEDBACK_LIMITED_MS", async () => {
+// The cloud's minute, as it says to wait to its end (`Retry-After`, cloud/src/account.ts `charge`).
+const FEEDBACK_LIMITED_MS = 60_000;
+
+test("a 429 on /feedback halts remaining queued feedback reads for that account, allows forced self-reply, and retries once as long after as the cloud said", async () => {
   const host = new FakeHost();
   host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
   const workspaces = Array.from({ length: 12 }, (_, i) => ({ id: `w${i + 1}`, name: `W${i + 1}` }));
@@ -191,7 +195,10 @@ test("a 429 on /feedback halts remaining queued feedback reads for that account,
     const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
     if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
     if (/^\/v1\/workspaces\/w\d+\/feedback$/.test(path) && req.method === "GET") {
-      if (rateLimit) return jsonResponse(429, { error: "rate_limited" });
+      if (rateLimit) {
+        const limited = jsonResponse(429, { error: "rate_limited" });
+        return { ...limited, headers: [...limited.headers, ["retry-after", String(FEEDBACK_LIMITED_MS / 1000)] as [string, string]] };
+      }
       return jsonResponse(200, { feedback: [report(12, "chat:c-1", [team("r1", "ok")])] });
     }
     if (path === "/v1/workspaces/w1/feedback/FB12/reply" && req.method === "POST") return jsonResponse(200, { id: "r2" });
@@ -328,6 +335,38 @@ test("unlinked workspace feedback event marks dirty and fetches on switch; stale
     await host.settle();
     apply(host, values);
     assert.equal(v(values, 1).reports[0].latestId, "r23");
+  } finally {
+    core.close();
+  }
+});
+
+test("a forced read of a workspace's replies (a person just answered one) goes though the account's gate is closed and a background read of it already waits", async () => {
+  const host = new FakeHost();
+  host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
+  host.onFetch((req) => {
+    const path = req.url.replace("https://stillfail.test", "");
+    if (path === "/v1/me") return jsonResponse(200, { user: { sub: "s1" }, workspaces: [{ id: "w1", name: "W" }], invitations: [], relay_url: "https://relay.test" });
+    if (path === "/v1/workspaces/w1") return jsonResponse(200, { id: "w1", stations: [{ id: "st", name: "一号", online: false }] });
+    if (path === "/v1/workspaces/w1/feedback" && req.method === "GET") return jsonResponse(200, { feedback: [] });
+    return jsonResponse(404, { error: "not_found" });
+  });
+  const core = await Core.create(host, { clock: host.time.clock, sample: 0 });
+  try {
+    await host.settle();
+    const inner = core.inner;
+    const reads = () => host.requests.filter((r) => r.url.endsWith("/v1/workspaces/w1/feedback")).length;
+    const before = reads();
+    // The account turned away (its gate closed); something shown under way, so the background waits its turn.
+    inner.cloudSync.limits.closeFor("s1", 60_000);
+    inner.scheduler.enqueue("cloud", "test/hold", Priority.shown, Effect.never);
+    inner.cloudSync.feedbackChanged("w1");
+    await host.settle();
+    assert.equal(reads(), before, "the background read waits");
+    // The person answered: the read asked again, forced, joins the one waiting and goes.
+    inner.cloudSync.feedbackChanged("w1", true);
+    await host.settle();
+    assert.equal(reads(), before + 1, "the forced read went");
+    inner.scheduler.cancel("cloud", "test/hold");
   } finally {
     core.close();
   }

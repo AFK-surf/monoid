@@ -387,6 +387,8 @@ pub fn transcript_dir(runtime : String) -> String {
     "copilot/sessions"
   } else if runtime == "kiro" {
     "kiro/sessions"
+  } else if runtime == "fx" {
+    "fx/sessions"
   } else {
     "dsh-sessions"
   }
@@ -404,7 +406,8 @@ pub fn runtime_kind(runtime : String) -> Bool {
   runtime == "agy" ||
   runtime == "pi" ||
   runtime == "copilot" ||
-  runtime == "kiro"
+  runtime == "kiro" ||
+  runtime == "fx"
 }
 
 /// `transcript.ts` `claudeProject`: each UTF-16 code unit other than ASCII letter/digit becomes `-`,
@@ -783,7 +786,7 @@ fn Finder::transcript_in(
   if runtime == "grok" {
     return self.grok(dir, id)
   }
-  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" {
+  if runtime == "cursor" || runtime == "devin" || runtime == "hermes" || runtime == "agy" || runtime == "pi" || runtime == "copilot" || runtime == "kiro" || runtime == "fx" {
     let path = self.join([dir, id + ".jsonl"])
     return if self.kept(path) { Some(path) } else { None }
   }

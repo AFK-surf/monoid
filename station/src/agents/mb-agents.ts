@@ -54,7 +54,7 @@ export type HostedOptions = {
   heard: (heard: Heard) => boolean | void | Promise<void>;
   /// How its lines are read (Claude Code's by default).
   kind?: HostedKind;
-  /// An ACP runtime's: which ("agy", "grok", "devin", "hermes", "kiro"), and whether the station keeps its transcript.
+  /// An ACP runtime's: which ("agy", "grok", "devin", "hermes", "kiro", "fx"), and whether the station keeps its transcript.
   flavor?: string;
   kept?: boolean;
   /// A Codex app-server's taken up while its sessions are: what comes for a thread not taken up yet is held for it.
