@@ -3,7 +3,6 @@ import "collections"
 import "settings"
 import "sfbase"
 import "sffixture"
-import "sfpages"
 import "ui"
 
 // A new chat by automatic assignment (new_chat_node.pion new_send_node, new_chat.pion new_send_go): the page becomes the
@@ -131,14 +130,19 @@ test "automatic assignment put on Maple: the page follows it there in one frame,
   let (params, done) = held[0]
   made_on_maple(params, done)
   // (frame by frame as it follows: its row once in every frame, where it was, nothing blank between)
+  let focus_seen : Array[String] = []
   for i in 0..<12 {
     t.frame(ms=16.0)
+    focus_seen.push(ui::field_has_focus().to_string())
     let now = placing_shown(t, words)
     if now.length() != 1 { panic("frame " + i.to_string() + ": its row once, never gone nor twice: " + now.length().to_string()) }
     if (now[0] - before[0]).abs() > 0.5 { panic("frame " + i.to_string() + ": its row where it was: " + before[0].to_string() + " -> " + now[0].to_string()) }
   }
   if !(sfbase::app.nav.top() is .Chat(r) && r.station == "ws1/st2" && r.station_name == "Maple") { panic("the page Maple's chat now") }
-  if ui::field_has_focus() != cursor { panic("the composer's cursor as it was") }
+  if ui::field_has_focus() != cursor {
+    t.run_for(ui::move_most_ms)
+    panic("the composer's cursor as it was: " + cursor.to_string() + " -> " + focus_seen.join(",") + " / later " + ui::field_has_focus().to_string())
+  }
   t.run_for(ui::move_most_ms)
   if !seen.contains("chat.send ws1/st2") || seen.contains("chat.send ws1/st1") { panic("its first words sent to Maple alone: " + seen.join(" | ")) }
 }
@@ -196,7 +200,9 @@ test "automatic assignment answered after the page was let go of: the page let g
   })
   placing_sent(t, "把发布说明写一下")
   if !(held.length() == 1) { panic("asked, not answered yet: " + seen.join(" | ")) }
-  sfpages::reset()
+  // (left for another page, as a person goes)
+  sfbase::app.nav.pop() |> ignore
+  t.run_for(ui::move_most_ms)
   let (params, done) = held[0]
   made_on_maple(params, done)
   t.run_for(ui::move_most_ms)

@@ -375,7 +375,12 @@ fn new_chat_moved(src : sfbase::Source, v : Option[codec::Json], key : String, t
   r_at.v = now
   new_chat_state.made_at = there
   new_chat_state.made_name = now.station_name
+  // (the cursor in the composer as it was: asked before the page is made again, as the chat a new chat became asks it,
+  // so its composer made there takes it as it is made)
   let had_cursor = ui::field_has_focus()
+  if had_cursor {
+    composer_take_focus()
+  }
   view::transition(fn() {
     sfbase::writing_carry(src, draft_was, draft_at.v)
     sfbase::sent_local_moved(rk_was, rk_at.v)
@@ -388,10 +393,6 @@ fn new_chat_moved(src : sfbase::Source, v : Option[codec::Json], key : String, t
       }
     }
   })
-  // (the cursor in the composer as it was: the page made again asks it there, as the chat a new chat became does)
-  if had_cursor {
-    composer_take_focus()
-  }
 }
 
 // ── the run picker ────────────────────────────────────────────────────────
