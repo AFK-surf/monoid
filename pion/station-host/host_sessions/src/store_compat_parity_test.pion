@@ -555,19 +555,23 @@ test "parity(store-compat): copied v12 station DB full reader/writer equivalence
     Ok(child) => {
       let mut out_text = ""
       let mut exited = false
+      let mut out_eof = false
+      let mut err_eof = false
       let mut code = -1
       let deadline = host_shim::now_ms() + 10000L
-      while host_shim::now_ms() < deadline {
+      // Its exit and its output come on threads of their own: read on to both pipes' ends, not only to the exit.
+      while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
         match host_shim::wait(25L) {
           Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
             match station_sys::decode_sys_event(payload) {
               Some(station_sys::SysEvent::ProcStdout(b)) => {
                 out_text = out_text + b.to_string()
               }
+              Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+              Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
               Some(station_sys::SysEvent::ProcExit(st)) => {
                 exited = true
                 code = st.code
-                break
               }
               _ => ()
             }
