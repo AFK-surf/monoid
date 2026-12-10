@@ -155,8 +155,10 @@ fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, alon
 /// each row is, the owner, 2026-11-21: 「workspace 会到处跑」), then signing in another account and a new one; each
 /// block made as the core lists it and let go as it lists it no more, what it says bound to what the core says of it
 /// now. As tall as what it holds up to a share of the window, the list scrolls in it (@sf.panel_list_node), its foot
-/// staying under it: more workspaces than the share holds are reached by scrolling, not cut off. Nothing while none is in view (the prefs not
-/// read yet).
+/// staying under it: more workspaces than the share holds are reached by scrolling, not cut off. Its rows put in another
+/// order by the hand (ListReorder: a mouse's drag, a finger's after a long press), kept per device
+/// (@sfbase.move_workspace_told, into the slot of the one there). Nothing while none is in view (the prefs not read
+/// yet).
 fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, compact~ : Bool, drag~ : Option[WorkspaceDrag]) -> Unit {
   if drag is Some(d) { v.continue_drag_from(d.opener) }
   // (what each workspace has waiting, as the one in use's marks say it)
@@ -269,13 +271,40 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       sf::style_node(room, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
       // (giving way to its foot where the panel's share has not the room for all its rows: it scrolls then)
       room.shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
-      sf::panel_list_node(room, blocks, fn(r, k) {
-        r.box(fn(b) {
-          sf::style_node(b, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
-          block(b, k)
+      // (put in another order by the hand, kept per device as the rail's were: a mouse's drag, a finger's after a long
+      // press; not while a finger pulled the list down to choose from it, nor once a switch is under way. A column of
+      // all its rows in what scrolls, not a list that makes its rows as they show (panel_list_node): one of those
+      // holds the row at the top of what shows where it is as the order changes, so a row put over it went out of
+      // sight above it)
+      let scroll = view::Scroll::new()
+      let may = fn() { drag is Option::None && held.untracked() is Option::None }
+      room.scrolls(scroll, fn(body) {
+        body.box(fn(col) {
+          sf::style_node(col, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
+          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, save=fn(id, to, done) {
+            guard collections::arr_get(signals::untracked(blocks), to) is Option::Some(onto) else { return done(false) }
+            sfbase::move_workspace_told(src, id, onto, done)
+          })
+          col.each(blocks, fn(k) { k }, fn(row, item) {
+            let k = item.untracked()
+            row.box(fn(b) {
+              sf::style_node(b, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
+              block(b, k)
+            }, loc="src/sfpages/workspace.pion@stillfail")
+            |> ignore
+            moved.row(k, row, row, row, may)
+            // (on the panel's ground while one is held or any row moves: what passes under it is not seen through)
+            row.radius(row.concentric_radius(fn() { sf::card_corner }), loc="src/sfpages/workspace.pion@stillfail").ground(.By(fn() { if moved.settling() { sf::panel_ground() } else { 0L } }), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+            // (a finger's long press lifting it: over all of the row while the hand is one, its press the row's own)
+            row.show(fn() { !sf::pointer_rests() && may() }, fn(c) {
+              c.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+              moved.cover(k, c)
+            }, loc="src/sfpages/workspace.pion@stillfail")
+          }, loc="src/sfpages/workspace.pion@stillfail")
+          moved.follow_order()
         }, loc="src/sfpages/workspace.pion@stillfail")
         |> ignore
-      }, est=ws_block_est, loc="src/sfpages/workspace.pion@stillfail")
+      })
       |> ignore
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore

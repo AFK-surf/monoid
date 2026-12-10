@@ -17,7 +17,7 @@ import "view"
 //   - its top row the window's title bar where the window's buttons are in the app's top row (dragging the window);
 //   - its places (rail_place_node), scrolling where the window is short: each a ground under its icon (the pointer's
 //     ground eased in as it comes on, the lit place's), what waits in it hung on its corner, its tip, pressed its place,
-//     right clicked the rail's menu, moved to another place in it by the hand (rail_reorder.mbt: a mouse's drag while the
+//     right clicked the rail's menu, moved to another place in it by the hand (sfpages' list_reorder.pion: a mouse's drag while the
 //     rail is changed or with ⌘ held, a finger's after a long press), outlined with its − while it is changed;
 //   - at its foot what comes and goes (rail_transfers_node), the workspace in view, pressed for the list of them all
 //     (rail_workspaces_node), and settings.
@@ -225,7 +225,7 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
           }
           // (another workspace's rail in its place: a place held set down, nothing kept in either)
           let scope_ = fn() { collections::opt_map(ws(), fn(w) { w.id }).unwrap_or("") }
-          let moved = RailReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, scope_=scope_, save=fn(place, to, done) {
+          let moved = sfpages::ListReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, scope_=scope_, lifted_by=rail_lifted, save=fn(place, to, done) {
             guard signals::untracked(ws) is Some(w) else { return done(false) }
             let next = collections::arr_filter(rail_own(rail_items(src, w.id)), fn(x) { x != place })
             collections::arr_insert(next, to, place)
@@ -338,7 +338,7 @@ struct RailKey {
 /// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips` (none while
 /// a key of the rail is lifted to be moved, nor after till the hand leaves it). Pressed, `press`. What it draws in its
 /// ground by `body`; where the native input is a finger, over all of it while the hand is one, what `cover` makes (a
-/// list's hold that lifts it: RailReorder::cover). Its ground on what `solid_under` gives, where it gives one (lifted over
+/// list's hold that lifts it: sfpages' ListReorder::cover). Its ground on what `solid_under` gives, where it gives one (lifted over
 /// the others, or gliding into its slot over them: what the rail stands on, rail_ground_under), so what it passes over
 /// is not seen through it. Its node.
 fn rail_key_node(parent : view::View, tips : sf::TipLayer, at : () -> RailAt, on : () -> Bool, label : () -> String, press : () -> Unit, body : (RailKey) -> Unit, tipped? : Bool, disabled? : () -> Bool, square? : Bool, rest? : () -> Bool, lit? : Bool, cover? : (view::View) -> Unit, cover_on? : () -> Bool, solid_under? : () -> Int64) -> view::View {
@@ -488,7 +488,7 @@ fn rail_dot_node(ring : view::View) -> Unit {
 /// pressed, a finger's after a long press); while the rail is changed, outlined, its − at its top left corner. Its tip,
 /// or 对话's and 用量's card as the pointer rests on it. `added`: the place in view added at the places' foot
 /// (rail_shown_entries), not moved.
-fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer, moved : RailReorder, place : String, added : Bool, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
+fn rail_place_node(item : view::View, src : sfbase::Source, tips : sf::TipLayer, moved : sfpages::ListReorder, place : String, added : Bool, at : () -> RailAt, under? : () -> Int64, glass? : () -> Double) -> Unit {
   let ws = fn() { sfbase::workspace_in_view(src).0 }
   let t = fn() { sf::theme() }
   // (as its key went down, whether ⌘ was held: said at that event)
@@ -833,6 +833,11 @@ fn rail_tone_rank(tone : String) -> Int {
     _ => 0
   }
 }
+
+///|
+/// The key of the rail lifted by the hand to be put elsewhere among its places ("" none), followed: what holds back the
+/// rail's tips and hover grounds meanwhile (sfpages' ListReorder's `lifted_by`).
+// moved to 00_init_order.pion: rail_lifted
 
 ///|
 /// The workspace switcher's key as it is made: what the list of workspaces opens beside (sfpages' open_workspaces).
