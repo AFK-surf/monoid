@@ -927,6 +927,10 @@ pub struct SafeModeMe {
   pub kind : String
   pub confirmed : Bool
   pub waiting : Bool
+  /// Waiting, its person a newcomer: the lock names no app device of theirs (`views/lock-newcomers.ts` `newcomerOf`).
+  pub newcomer : Bool
+  /// With `newcomer`: what came of its ask (`views/lock-newcomers.ts` `askText`), "" nothing more to say.
+  pub ask_text : String
   pub unsigned : Bool
   pub out_text : Option[String]
   pub needs_app_text : Option[String]
@@ -959,6 +963,8 @@ pub struct SafeModeView {
   pub members_json : Array[base_codec::Json]
   pub renew_json : Array[base_codec::Json]
   pub stations_json : Array[base_codec::Json]
+  /// Of an owner or admin, the newcomers waiting to be let in (`views/lock-newcomers.ts` `waitingPeople`).
+  pub waiting_people : Array[base_codec::Json]
 }
 
 pub struct SafeModeInput {
@@ -1082,6 +1088,9 @@ pub fn project_safe_mode(
   stations : Option[Array[LockStationOf]] = None,
   device_added : Map[String, Double] = Map::new(),
   people : Map[String, base_codec::Json] = Map::new(),
+  newcomer_requests : Array[base_codec::Json] = [],
+  code_of : (String) -> String = fn(_ : String) -> String { "" },
+  ask_text : String = "",
 ) -> SafeModeView {
   let is_app = inp.device_kind == "app"
   let is_owner = inp.viewer_role == "owner"
@@ -1102,6 +1111,8 @@ pub fn project_safe_mode(
         kind: inp.device_kind,
         confirmed: false,
         waiting: true,
+        newcomer: false,
+        ask_text: "",
         unsigned: false,
         out_text: None,
         needs_app_text: None,
@@ -1123,6 +1134,7 @@ pub fn project_safe_mode(
       members_json: [],
       renew_json: [],
       stations_json: [],
+      waiting_people: [],
     }
   }
 
@@ -1150,6 +1162,8 @@ pub fn project_safe_mode(
           kind: inp.device_kind,
           confirmed: !station_waiting,
           waiting: false,
+          newcomer: false,
+          ask_text: "",
           unsigned: false,
           out_text: None,
           needs_app_text: None,
@@ -1171,6 +1185,7 @@ pub fn project_safe_mode(
         members_json: [],
         renew_json: [],
         stations_json: lock_station_rows(inp, stations, fn(_ : String) -> Bool { false }, false, station_too_old).0,
+        waiting_people: [],
       }
     }
     Some(ef) => {
@@ -1374,6 +1389,9 @@ pub fn project_safe_mode(
       }
 
       let (members_json, renew_json) = lock_members_view(st, inp, signs, now_secs, lang, cloud_origin, metadata, people, device_added)
+      // (waiting, its person a newcomer: no app device of theirs in the lock, nor a lock of their own it waits on)
+      let newcomer = waiting && !viewer_has_app && inp.device_id.length() > 0 && replaced_title_text.is_none() && rebound_text.is_none() &&
+      out_text.is_none() && needs_app_text.is_none()
 
       SafeModeView::{
         available: inp.available,
@@ -1389,6 +1407,8 @@ pub fn project_safe_mode(
           kind: inp.device_kind,
           confirmed: confirmed,
           waiting: waiting,
+          newcomer: newcomer,
+          ask_text: if newcomer { ask_text } else { "" },
           unsigned: unsigned,
           out_text: out_text,
           needs_app_text: needs_app_text,
@@ -1410,6 +1430,7 @@ pub fn project_safe_mode(
         members_json: if waiting_for_settings { [] } else { members_json },
         renew_json: if waiting_for_settings { [] } else { renew_json },
         stations_json: if waiting_for_settings { [] } else { stations_json },
+        waiting_people: if locked && !waiting_for_settings { lock_waiting_people(is_manager, st, people, newcomer_requests, code_of, lang) } else { [] },
       }
     }
   }
@@ -1423,6 +1444,12 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
     ("waiting", base_codec::json_bool(self.me.waiting)),
   ]
   push_opt_str(me_fields, "device", self.me.device)
+  if self.me.newcomer {
+    me_fields.push(("newcomer", base_codec::json_bool(true)))
+    if self.me.ask_text.length() > 0 {
+      me_fields.push(("askText", base_codec::json_str(self.me.ask_text)))
+    }
+  }
   if self.me.unsigned {
     me_fields.push(("unsigned", base_codec::json_bool(true)))
   }
@@ -1452,9 +1479,12 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
     ("stations", base_codec::json_arr(self.stations_json)),
     ("protected", base_codec::json_int(self.protected_stations)),
     ("renew", base_codec::json_arr(self.renew_json)),
-    ("attention", base_codec::json_int(self.renew_json.length())),
+    ("attention", base_codec::json_int(self.renew_json.length() + self.waiting_people.length())),
     ("pending", base_codec::json_arr(self.pending_rows)),
   ]
+  if self.waiting_people.length() > 0 {
+    out.push(("waitingPeople", base_codec::json_arr(self.waiting_people)))
+  }
   push_opt_str(out, "pendingText", self.pending_text)
   push_opt_str(out, "rootText", self.root_text)
   push_opt_str(out, "onAgainText", self.on_again_text)

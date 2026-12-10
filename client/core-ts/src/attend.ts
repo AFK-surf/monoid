@@ -105,7 +105,7 @@ export function kindsOf(v: J, base: Kinds = ALL_KINDS): Kinds {
 
 /// A notice's body with `preview` off: what kind of thing happened, not what was said.
 function hidden(kind: unknown): string {
-  return t(kind === "wait" || kind === "block" ? "core-misc.notice.hidden.wait" : kind === "failed" ? "core-misc.notice.hidden.failed" : kind === "message" ? "core-misc.notice.hidden.message" : kind === "billed" ? "core-misc.notice.hidden.billed" : "core-misc.notice.hidden.done");
+  return t(kind === "wait" || kind === "block" || kind === "approve" ? "core-misc.notice.hidden.wait" : kind === "failed" ? "core-misc.notice.hidden.failed" : kind === "message" ? "core-misc.notice.hidden.message" : kind === "billed" ? "core-misc.notice.hidden.billed" : "core-misc.notice.hidden.done");
 }
 
 function is(c: ChatOf, station: string, thread: number | null, session: string | null): boolean {
@@ -304,7 +304,7 @@ export class Attend {
   /// then only with `done: always`).
   wants(kind: unknown, inFront: boolean): boolean {
     const k = this.#settings.kinds;
-    if (kind === "wait" || kind === "block") return k.wait;
+    if (kind === "wait" || kind === "block" || kind === "approve") return k.wait;
     if (kind === "failed") return k.failed;
     if (kind === "message") return k.message;
     if (kind === "billed") return k.billed;

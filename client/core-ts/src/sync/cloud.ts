@@ -2774,9 +2774,10 @@ export class CloudSync {
           return { ...rest, lock: head, ...(lock.locked === true ? { locked: true } : {}) };
         });
       } else if (event.requests === true) {
-        // Only its requests to be let in moved (the cloud's, which apps from before ask and drop): nothing this core
-        // shows of the workspace says them (its view's `lock_requests` is held as the cloud last gave it, read by none),
-        // so nothing is asked; every device of every member read the whole workspace for each.
+        // Only its requests to be let in moved (newcomers of safe mode asking, views/lock-newcomers.ts): read of an
+        // owner's or admin's device alone, those requests and nothing else (`hooks.lockRequests`); every device of every
+        // member read the whole workspace for each before.
+        if (core.workspaces.owner(event.id) === sub) hooks.lockRequests?.(core, event.id);
       } else if (!this.#changedIn(sub, event.id, event)) {
         if (event.rev === undefined || (Array.isArray(event.rev) && event.rev[0] === event.rev[1])) this.#pendingMembershipsHint.add(event.id);
         if (this.#linksWorkspace(event.id)) {

@@ -306,6 +306,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     let ws = if w.length() > 0 { w } else { self.workspace }
     if !self.lock_quiet(ws) {
       self.read_seen_k(ws, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+      // (and the asks to be let in, of an owner or admin, as `readShown` reads them: `cc_lock_newcomers.pion`)
+      self.newcomers_read(ws)
     }
   } else if topic.name == "job" {
     // (a job's card none of which is held: read now, `jobUnheld`)

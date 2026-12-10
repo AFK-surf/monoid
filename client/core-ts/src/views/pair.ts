@@ -52,10 +52,11 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { type AdoptTargetHead, Lock, approvedHere, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, boundHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { type AdoptTargetHead, Lock, approvedHere, newcomerUnanswered, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, boundHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import type { Folded } from "../lock-moved.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
+import { askedDone, letIn, requestedHere } from "./lock-newcomers.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -1097,6 +1098,8 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
       if (said._tag === "Success") {
         done.push(p.ws);
         unnote(inner, p.ws, p.sub, admit.email);
+        // (a newcomer let in where the chain moved: their ask off the list, as below)
+        if (requestedHere(inner, p.ws, a.device)) letIn(inner, p.ws, p.account, a.device);
       } else failed.push({ ws: p.ws, error: said.failure.message, code: said.failure.code });
       if (pending === null && said._tag === "Success" && isObject(said.success) && isObject(said.success.pending)) pending = said.success.pending;
     }
@@ -1115,6 +1118,8 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
       if (put._tag === "Success" && put.success !== null) pending ??= put.success.pending;
       const within = asked(inner);
       for (const p of moved) yield* within.wait(Effect.ignore(read(inner, p.ws), { log: "Unhandled", message: "pairing workspace read" }));
+    // (a newcomer let in by their people's logs: their ask off the list too, as below)
+    if (put._tag === "Success") for (const p of moved) if (requestedHere(inner, p.ws, a.device)) letIn(inner, p.ws, p.account, a.device);
     }
     const signedWs: string[] = [];
     for (const p of a.places) {
@@ -1130,6 +1135,8 @@ function approve(inner: Inner, a: Asking, me?: string): Effect.Effect<J> {
       if (signed._tag === "Success") {
         done.push(p.ws);
         signedWs.push(p.ws);
+        // (a newcomer let in: their ask to be let in off the list its owners and admins see, views/lock-newcomers.ts)
+        if (requestedHere(inner, p.ws, a.device)) letIn(inner, p.ws, p.account, a.device);
       } else failed.push({ ws: p.ws, error: signed.failure.message, code: signed.failure.code });
       if (pending === null && signed._tag === "Success" && isObject(signed.success) && isObject(signed.success.pending)) pending = signed.success.pending;
       yield* within.wait(Effect.ignore(read(inner, p.ws), { log: "Unhandled", message: "pairing workspace read" }));
@@ -1351,7 +1358,11 @@ function finishLooking(inner: Inner, y: Trying): void {
   else if (y.lastEnds) {
     y.state = "failed";
     y.error = endedText(y.lastEnds);
-  } else y.state = "none";
+  } else {
+    y.state = "none";
+    // (none open: a newcomer's owners and admins told they wait, views/lock.ts `newcomerUnanswered`)
+    for (const ws of y.workspaces) if (!isPerson(ws)) newcomerUnanswered(inner, ws);
+  }
   changed(inner, y);
 }
 
@@ -2149,6 +2160,8 @@ function prove(inner: Inner, typed: string): Effect.Effect<unknown, CoreError> {
       } else if (applied._tag === "Failure") {
         return yield* Effect.fail(applied.failure);
       }
+      // (taken in here: its ask to be let in, said to the cloud as a newcomer's, taken off; views/lock-newcomers.ts)
+      for (const w of approvedWs) askedDone(inner, w, inner.workspaces.owner(w));
     } else if (checked.some((m) => y.met.get(m.id) === m)) {
       y.state = "wrong";
       y.left = left;

@@ -1072,7 +1072,7 @@ pub fn AttendState::pushed(self : AttendState, workspace : Option[String], kind 
 }
 
 fn attend_hidden_body(kind : String, lang : String) -> String {
-  let key = if kind == "wait" || kind == "block" {
+  let key = if kind == "wait" || kind == "block" || kind == "approve" {
     "core-misc.notice.hidden.wait"
   } else if kind == "failed" {
     "core-misc.notice.hidden.failed"
