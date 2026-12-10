@@ -20,7 +20,7 @@ import { checkDeclaredReads } from "./declared-chat-reads.mjs";
 import { KEPT_ALL } from "../../../client/core-ts/src/db/kept.ts";
 import { CHAT_READS } from "../../../client/core-ts/src/db/chat-reads.ts";
 import { CLOSED_JOBS_KEPT, JobsStore } from "../../../client/core-ts/src/db/jobs.ts";
-import { PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { CHAT_REMAKE, PART_COLUMNS, PROFILE_PART_COLUMNS, ensureOverviewParts, LOG_NUMBERS, MIGRATIONS, ensureChatColumns, ensureChatLater, ensureLetters, ensureLogNumbers, ensureMdKept, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
 import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 // `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
@@ -250,7 +250,16 @@ test("an old Pion database migrates once: columns added, rows derived, chat_tag 
   putChat(sql, "c2", { tags: "red", project: 3 });
   putChat(sql, "c3", { title: "T", archived: { at: 9 }, agents: [{ key: "s-a" }, { key: "s-b" }, { key: 4 }, "s-c"] });
 
-  await pion.open(sql);
+  const opened = await pion.open(sql);
+  // (`chat` holding rows: its indexes, `chat_agent` and `chat_tag` made after the first views, marked till then, as
+  // schema.ts `ensureChatColumns` leaves them to `later`)
+  assert.equal(opened.some((q) => /CREATE INDEX IF NOT EXISTS chat_(listed|group|project)\b/.test(q)), false, "no index of chat made at the open (those of chat_tag, made empty now, are)");
+  assert.equal(opened.some((q) => /^\s*INSERT OR (IGNORE|REPLACE) INTO chat_(agent|tag)/.test(q)), false, "chat_agent and chat_tag not made again at the open");
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [["1"]], "marked in its transaction");
+  assert.deepEqual(agents(sql), []);
+  const later = await pion.call(sql, "l5real.runDeferredUpgrades", {});
+  assert.ok(later.chatSteps > 1, `the indexes and the remake made after: ${later.chatSteps}`);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [], "the mark deleted with the remake");
   assert.deepEqual(agents(sql), [["s-a", "c3"], ["s-b", "c3"]], "chat_agent of every agent's text key, once");
   const cols = columns(sql, "chat");
   for (const c of ["state", "watched", "waiting", "made", "hidden", "led", "title", "archived_mark", "archived_at", "project", "origin_thread"]) assert.ok(cols.includes(c), `chat.${c}`);
@@ -305,6 +314,45 @@ test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as
   assert.deepEqual(madeOf(sql), before);
   assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 5]]);
   sql.close();
+});
+
+test("a populated database of an older schema: both cores leave the same to after the first views and end with the same schema", async () => {
+  const made = (which) => {
+    const sql = nodeSql(path.join(dir, `later-${which}.db`));
+    migrate(sql);
+    ensureChatColumns(sql, derive);
+    putChat(sql, "c1", { tags: ["red"], project: "P", agents: [{ key: "s-1" }] });
+    putChat(sql, "c2", { tags: ["blue"], project: "Q" });
+    ensureChatColumns(sql, derive);
+    // (`chat_group` from before `waiting`, a trigger not either core's, `chat_tag` behind)
+    sql.exec(`DROP INDEX chat_group;
+      CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
+      DROP TRIGGER chat_tag_drop;
+      CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat BEGIN SELECT 1; END;
+      DELETE FROM chat_tag; DELETE FROM chat_agent;`);
+    return sql;
+  };
+  const state = (sql) => ({
+    group: sql.all("SELECT name FROM sqlite_master WHERE name = 'chat_group'").length,
+    mark: sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]),
+    tags: tags(sql),
+    agents: agents(sql),
+  });
+  const ts = made("ts");
+  const later = [];
+  ensureChatColumns(ts, derive, undefined, later);
+  const pn = made("pion");
+  await pion.open(pn);
+  assert.deepEqual(later, ["chat_group", CHAT_REMAKE]);
+  assert.deepEqual(state(pn), state(ts), "the same left to later");
+  assert.deepEqual(state(ts), { group: 0, mark: [["1"]], tags: [], agents: [] });
+  for (const name of later) ensureChatLater(ts, name);
+  await pion.call(pn, "l5real.runDeferredUpgrades", {});
+  assert.deepEqual(state(pn), state(ts), "the same made after");
+  assert.deepEqual(madeOf(pn), madeOf(ts), "and the same schema");
+  assert.equal(state(ts).tags.length, 2);
+  ts.close();
+  pn.close();
 });
 
 // The transcripts' room (`store`'s `transcript_room.pion` against `schema.ts` `ensureLogBytes` and `kept-cache.ts` /

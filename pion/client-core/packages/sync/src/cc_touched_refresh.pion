@@ -37,6 +37,12 @@ fn frame_thread_key(st : String, th : Int) -> String {
   st + "\u{01}" + th.to_string()
 }
 
+/// The topics that read `chat_agent` or `chat_tag` (a chat's tags, its agents' chats): the lists filtered by a tag, the
+/// tags and projects counted, the archive, an agent's card and a chat's control.
+pub fn chat_remade_topic_names() -> Array[String] {
+  ["chats", "tags", "projects", "project", "archive", "archivedRows", "agentCard", "pick", "chatSubchats", "shareIn"]
+}
+
 /// The topics a station's jobs moving reads again (`jobs.ts`: a chat's jobs, the long ones, a job's card, the fleet).
 pub fn job_topic_names() -> Array[String] {
   ["chatJobs", "longJobs", "job", "fleet"]
@@ -131,6 +137,13 @@ pub fn ClientCore::touched_refresh(self : ClientCore) -> Array[(String, (protoco
           None => false
         }
       }))
+    }
+  }
+  // `chat_agent` and `chat_tag` made again after the first views (`cc_jobs_kept.pion`): what reads them read again
+  // (`data.ts` tells every read as `db/account.ts` `ensureLogNumberStep` remakes them)
+  if self.take_chat_remade() {
+    for name in chat_remade_topic_names() {
+      out.push((name, fn(_topic : protocol::Topic) -> Bool { true }))
     }
   }
   // the team's replies on the chats' bug reports read or dismissed (`cc_chat_subchats.pion`)

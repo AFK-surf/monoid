@@ -664,6 +664,19 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Err(e) => return Some(err_resp("sql open failed: " + e.to_string()))
       sql::SqlResult::Ok(d) => d
     }
+    // (what the opens left to later of `chat`, found again on this handle, before the logs' numbers: `jobs_ensure_chat_later`)
+    let _ = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
+    let mut chat_steps = 0
+    let mut chat_pos = 0
+    while true {
+      match store::ensure_chat_later_step(db, chat_pos) {
+        Some((next, _)) => {
+          chat_steps += 1
+          chat_pos = next
+        }
+        None => break
+      }
+    }
     let mut idx_steps = 0
     let mut pos = 0
     while true {
@@ -683,6 +696,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       }
     }
     return Some(ok_resp(base_codec::json_obj([
+      ("chatSteps", base_codec::json_int(chat_steps)),
       ("indexSteps", base_codec::json_int(idx_steps)),
       ("backfillSteps", base_codec::json_int(backfill_steps)),
     ])))
