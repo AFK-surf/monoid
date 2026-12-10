@@ -80,6 +80,7 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
+import { ultraOf } from "../accounts/ultra.ts";
 
 type Json = any;
 
@@ -384,6 +385,8 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
     const adapter = s !== undefined ? services.get(s) : undefined;
     return adapter?.shareRefusal ? adapter.shareRefusal() : defaultServiceShareRefusal(s);
   }
+  // A Google AI Ultra plan sign-in is not lent yet (whichever harness's: accounts/ultra.ts).
+  if (ultraOf(p?.runtime, p?.access) !== undefined) return "a Google AI Ultra sign-in cannot be shared with other stations yet";
   // Grok Build's sign-in is not lent yet (only Claude Code's, Codex's and the Antigravity CLI's are: lendClaude,
   // lendCodex, lendAgy).
   if (p?.access?.kind === "subscription" && p.runtime === "grok") return "a SuperGrok subscription cannot be shared with other stations yet";
@@ -393,8 +396,6 @@ export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVIC
   if (p?.access?.kind === "subscription" && p.runtime === "devin") return "a Devin account cannot be shared with other stations yet";
   // Nor Kiro's.
   if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
-  // Nor Pi's Google AI Ultra plan sign-in.
-  if (p?.access?.kind === "subscription" && p.runtime === "pi") return "a Google AI Ultra sign-in cannot be shared with other stations yet";
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
   if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.

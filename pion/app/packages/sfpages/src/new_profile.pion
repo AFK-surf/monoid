@@ -106,7 +106,7 @@ fn new_profile_flow_node(v : view::View, core : settings::Core, src : sfbase::So
   v.reacts(planning, fn(on) {
     if on && !n.asked {
       let sv = signals::untracked(sign)
-      settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"))
+      settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
     } else if !on && n.asked {
       settings::drop_login(core, station, n)
     }
@@ -409,7 +409,7 @@ fn new_profile_plan_node(b : view::View, core : settings::Core, station : String
               // let go, then asked again at once
               settings::drop_login(core, station, n)
               let sv = settings::field(signals::untracked(d), "signIn")
-              settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"))
+              settings::start_login(core, station, n, settings::text(sv, "runtime"), settings::text(sv, "access"), service=settings::text(sv, "service"), plan=settings::text(sv, "plan"))
             }, loc="src/sfpages/new_profile.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/new_profile.pion@stillfail")

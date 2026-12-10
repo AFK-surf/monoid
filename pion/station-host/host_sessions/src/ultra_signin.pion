@@ -1,0 +1,57 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "station_drivers"
+import "station_sys"
+
+// The Google AI Ultra plan's sign-in and check for the harness that runs it (station/src/accounts/ultra.ts), as its
+// entry in station_drivers' ultra.pion says: the login job's command, what a version from before it says, and the
+// profile check's answer.
+
+// The sign-in's command for a profile at `home` (login.ts `start`): the harness's own, its variables added to `env`, in
+// a terminal of its own where it reads only from one.
+fn ultra_login_spec(
+  h : station_drivers::UltraHarness,
+  home : String,
+  env : Array[String],
+  words : host_upkeep::Words,
+) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
+  for kv in (h.home_env)(home) {
+    if !station_sys::mkdir_p(kv.1) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare " + kv.1)]))) }
+  }
+  for kv in station_drivers::ultra_env(h, home) { env.push(kv.0 + "=" + kv.1) }
+  if !h.terminal { return Ok((h.program, h.login_args, home, None, None)) }
+  match pty_wrap_command(h.program, h.login_args, PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
+    Some((prog, args)) => Ok((prog, args, home, None, None))
+    None => Err((400, words.tr("station.login.ultraNoTerminal", [("runtime", station_drivers::ultra_label(h))])))
+  }
+}
+
+// What a version of the harness from before the plan's sign-in is told: to update it.
+fn ultra_too_old(h : station_drivers::UltraHarness, words : host_upkeep::Words) -> String {
+  words.tr("station.login.ultraTooOld", [("runtime", station_drivers::ultra_label(h)), ("version", h.min_version)])
+}
+
+// The profile check (profiles.ts `checkInner`) of what the harness's check printed (`None`: it could not run): ready
+// lists the plan's models; not signed in, or no longer, is to sign in; a version from before says to update it.
+fn ultra_check_result_at(now : Int64, h : station_drivers::UltraHarness, stdout : Option[String], words : host_upkeep::Words) -> base_codec::Json {
+  let state = match stdout { Some(out) => (h.check_state)(out); None => "failed" }
+  match state {
+    "ok" => check_result_at(now, "ok", words.tr("station.profile.signedIn", []), Some(h.models.copy()), None)
+    "login" => check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None)
+    "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None)
+    _ => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", h.program + " " + h.check_args.join(" "))]), None, None)
+  }
+}
+
+// Runs the harness's check for a profile at `home`: its variables set, the ones its entry scrubs taken away.
+fn ultra_check(w : World, stop : host_runtime::CancelToken, h : station_drivers::UltraHarness, home : String, words : host_upkeep::Words) -> base_codec::Json {
+  let env_set : Map[String, String] = Map::new()
+  for kv in station_drivers::ultra_env(h, home) { env_set.set(kv.0, kv.1) }
+  let unset : Array[String] = []
+  for name in h.scrub { if !env_set.contains(name) { unset.push(name) } }
+  let argv = [h.program]
+  for a in h.check_args { argv.push(a) }
+  let stdout = match run_status_cmd(w, stop, argv, env_set, unset, home) { Some((_, out, _)) => Some(out); None => None }
+  ultra_check_result_at(clock_now_ms(w), h, stdout, words)
+}

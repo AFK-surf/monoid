@@ -15,6 +15,24 @@ let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode"
 /// ways to it). Every one of those decisions is of this list.
 pub let ULTRA_RUNTIMES : Array[String] = ["pi"]
 
+/// `profiles.ts` `ULTRA_PLAN`: the plan a profile signed in to Google AI Ultra carries (`access.plan`, `login.new` plan).
+pub let ULTRA_PLAN : String = "google-ai-ultra"
+
+/// `profiles.ts` `isUltra`: a profile signed in to the Google AI Ultra plan, as its `access.plan` says, or (a station's
+/// before it said the plan) a subscription that says none, of a runtime of `ULTRA_RUNTIMES`.
+pub fn is_ultra(p : base_codec::Json) -> Bool {
+  let access = cj_at(p, "access")
+  match cj_string(access, "plan") {
+    Some(plan) if plan != "" => plan == ULTRA_PLAN
+    _ =>
+    cj_string(access, "kind") == Some("subscription") &&
+    (match cj_string(p, "runtime") {
+      Some(r) => ch_has(ULTRA_RUNTIMES, r)
+      None => false
+    })
+  }
+}
+
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
   let access = cj_at(p, "access")
@@ -42,7 +60,7 @@ pub fn profile_group(p : base_codec::Json) -> String {
     Some("copilot") => "copilot"
     Some("kiro") => "kiro"
     Some("agy") => "agy"
-    Some(r) if ch_has(ULTRA_RUNTIMES, r) => "agy"
+    _ if is_ultra(p) => "agy"
     _ => "claude"
   }
 }
@@ -581,7 +599,7 @@ pub fn present_profile(p : base_codec::Json, lang : String) -> base_codec::Json 
     Some(r) => r
     None => ""
   }
-  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" })
+  let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
   o = cj_with(o, "signInProvider", base_codec::json_str(sign_provider))
   o = cj_with(o, "signInKind", base_codec::json_str(sign_kind))
   let detail_of = match cj_string(check, "detail") {

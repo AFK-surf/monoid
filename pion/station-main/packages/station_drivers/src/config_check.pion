@@ -250,11 +250,12 @@ fn cfg_connect_kinds() -> Array[String] {
 }
 
 fn cfg_runtime_access_allowed(rt : RuntimeKind, kind : String) -> Bool {
+  // (a runtime signing in to the Google AI Ultra plan: ultra.pion)
+  if kind == "subscription" && ultra_harness(runtime_kind_to_str(rt)) is Some(_) { return true }
   match rt {
     RuntimeKind::Claude => kind == "subscription" || kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
     RuntimeKind::Codex => kind == "subscription" || kind == "opencode-go" || kind == "env" || kind == "api-provider"
-    RuntimeKind::Dsh => kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
-    RuntimeKind::Pi => kind == "subscription" || kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
+    RuntimeKind::Dsh | RuntimeKind::Pi => kind == "opencode-go" || kind == "anthropic-api" || kind == "env" || kind == "api-provider"
     RuntimeKind::Grok | RuntimeKind::Agy => kind == "subscription" || kind == "env" || kind == "api-provider"
     RuntimeKind::Hermes => kind == "env"
     RuntimeKind::Cursor | RuntimeKind::Devin | RuntimeKind::Copilot | RuntimeKind::Kiro => kind == "subscription" || kind == "env"

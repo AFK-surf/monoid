@@ -31,6 +31,7 @@ import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
+import { ultraOf } from "./ultra.ts";
 
 type Json = any;
 
@@ -411,13 +412,13 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));
+    // Nor does Google of the Google AI Ultra plan's allowance for third-party agents (ultra.ts).
+    if (ultraOf(profile.runtime, profile.access) !== undefined) return quota("unsupported", [], tr(lang, "station.quota.ultraUnsupported"));
     if (kind === "subscription" && profile.runtime === "grok") return await grokQuota(profile, env, lang);
     // Cursor's API says no allowance of an account's plan to a key.
     if (kind === "subscription" && profile.runtime === "cursor") return quota("unsupported", [], tr(lang, "station.quota.cursorUnsupported"));
     // Nor does the Devin CLI say its account's quota to a program (only its own /usage shows it).
     if (kind === "subscription" && profile.runtime === "devin") return quota("unsupported", [], tr(lang, "station.quota.devinUnsupported"));
-    // Nor does Google of the Google AI Ultra plan's allowance for third-party agents (Pi's).
-    if (kind === "subscription" && profile.runtime === "pi") return quota("unsupported", [], tr(lang, "station.quota.piUnsupported"));
     if (kind === "subscription" && profile.runtime === "kiro") return await kiroQuota(profile, env, urls, lang);
     if (kind === "subscription" && profile.runtime === "agy") return await agyQuota(profile.home, { ...env, ...(isObject(profile.env) ? profile.env : {}) }, urls, lang, "agy", profile.directQuota === true);
     if (kind === "subscription" && profile.runtime === "copilot") return await copilotQuota(profile, lang);

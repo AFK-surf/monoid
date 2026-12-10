@@ -354,6 +354,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtime", opt("RuntimeKind"), { doc: "The runtime whose subscription is signed in to (`login.new` runtime)." }],
     ["service", opt("String"), { doc: "The service id when signing in to a `service` profile." }],
     ["access", opt("String"), { doc: "opencode-go: the OpenCode Console instead; kimi-code: Kimi; agy-enterprise: a company's Google account; kiro-google, kiro-github,\nkiro-builder-id: how a Kiro account is signed in to (`login.new` access)." }],
+    ["plan", opt("String"), { doc: "The plan signed in to where its runtime signs in to more than one (`login.new` plan): google-ai-ultra." }],
     ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin, GitHub (Copilot's),\nGoogle, Google Colab; for Kiro, who its account is signed in with (Google, GitHub, AWS Builder ID)." }],
     ["kind", "String", { default: true, doc: "As Profile's `signInKind`: which steps' words the app shows (Kiro's is kiro whoever its account is signed in\nwith)." }],
   ], { doc: "A sign-in the add-profile pages start." }),

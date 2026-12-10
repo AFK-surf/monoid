@@ -1,12 +1,15 @@
 // A Pi profile signed in to the Google AI Ultra plan (Pi 1.9.0's `google-ai-ultra` provider): the access it takes, the
 // command a person is shown, the sign-in in a terminal of its own (against a stand-in `pi` saying what Pi 1.9.0 says),
-// its check (`pi auth check`), its allowance, its sharing, and the failure that asks to sign in again.
+// its check (`pi auth check`), its allowance, its sharing, and the failure that asks to sign in again; and that all of
+// it follows the plan's table (accounts/ultra.ts), another harness's entry being all another needs.
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type LoginJob, LoginManager, parse, piTooOld } from "../src/accounts/login.ts";
-import { Accounts } from "../src/accounts/index.ts";
+import { type LoginJob, LoginManager, parse } from "../src/accounts/login.ts";
+import { checkConfig } from "../src/accounts/check.ts";
+import { ULTRA, ULTRA_PLAN, type UltraHarness, ultraModel } from "../src/accounts/ultra.ts";
+import { Accounts, isDefaultSubscriptionName } from "../src/accounts/index.ts";
 import { accessKinds, checkProfile, loginCommand, runtimesOf } from "../src/accounts/profiles.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
 import { piHome } from "../src/agents/pi.ts";
@@ -74,9 +77,10 @@ test("Pi's sign-in is read off what it says: its link once it asks for the final
   assert.deepEqual([j.state, j.url], ["needs_code", LINK]);
   const other = job();
   assert.equal(parse(other, SAID.replace("generative-language.peruserquota", "cloud-platform")), false, "another Google sign-in's link is not its");
-  assert.equal(piTooOld('Unknown provider "google-ai-ultra".\nProviders: anthropic, google'), true);
-  assert.equal(piTooOld("Provider google-ai-ultra not found"), true);
-  assert.equal(piTooOld("Failed to log in to Google AI Ultra: Sign-in state mismatch"), false);
+  const tooOld = ULTRA.pi!.login.tooOld;
+  assert.equal(tooOld('Unknown provider "google-ai-ultra".\nProviders: anthropic, google'), true);
+  assert.equal(tooOld("Provider google-ai-ultra not found"), true);
+  assert.equal(tooOld("Failed to log in to Google AI Ultra: Sign-in state mismatch"), false);
 });
 
 test("Pi's check says ready with the plan's models, signed out or invalid as a sign-in, an older Pi as one to update", async () => {
@@ -96,7 +100,7 @@ test("Pi's check says ready with the plan's models, signed out or invalid as a s
   assert.equal((await check()).state, "login");
   state("old");
   const old = await check();
-  assert.deepEqual([old.state, old.detail], ["failed", tr("en", "station.login.piTooOld")]);
+  assert.deepEqual([old.state, old.detail], ["failed", tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" })]);
   state("broken");
   const broken = await check();
   assert.equal(broken.state, "failed");
@@ -109,7 +113,7 @@ test("Pi's check says ready with the plan's models, signed out or invalid as a s
 test("its allowance has nothing to read; it is never shared; its plan's sign-in running out asks to sign in again", async () => {
   const profile = { id: "p", runtime: "pi", home: "/h", access: { kind: "subscription" } } as never;
   const q = await checkQuota(profile, {}, undefined, undefined, "en");
-  assert.deepEqual([q.state, q.detail], ["unsupported", tr("en", "station.quota.piUnsupported")]);
+  assert.deepEqual([q.state, q.detail], ["unsupported", tr("en", "station.quota.ultraUnsupported")]);
   assert.equal(shareRefusal({ id: "p", runtime: "pi", access: { kind: "subscription" } }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
   assert.equal(shareRefusal({ id: "p", runtime: "pi", access: { kind: "opencode-go", key: "k" } }), null, "a key's is as before");
   assert.equal(failureOf("Your Google AI Ultra plan sign-in is no longer valid. Run /login to sign in again."), "auth");
@@ -136,7 +140,7 @@ test("Pi's sign-in runs in a terminal of its own: the final URL pasted back is t
     assert.ok(runs.every((l) => l === `auth login google-ai-ultra|${piHome(home)}|0|1|unset|unset`), runs.join("\n"));
     env = { ...env, FAKE_PI: "old" };
     await logins.start({ id: "p", runtime: "pi", home }, "en");
-    assert.equal((await reached("failed")).error, tr("en", "station.login.piTooOld"));
+    assert.equal((await reached("failed")).error, tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" }));
   } finally {
     await logins.close();
   }
@@ -148,14 +152,14 @@ test("where there is no terminal for Pi's sign-in, it fails at once and says so"
   const logins = new LoginManager(temp("pi-no-terminal"), { claude: "claude", codex: "codex", pi: "pi" });
   try {
     const job = await logins.start({ id: "nt", runtime: "pi", home: join(temp("pi-no-terminal-home"), "h") }, "en");
-    assert.deepEqual([job.state, job.error], ["failed", tr("en", "station.login.piNoTerminal")]);
+    assert.deepEqual([job.state, job.error], ["failed", tr("en", "station.login.ultraNoTerminal", { runtime: "Pi" })]);
   } finally {
     platform.terminalSoon = terminal;
     await logins.close();
   }
 });
 
-test("a Pi account through the accounts: `login.new` with runtime pi makes a Google AI Ultra plan profile, named so", { skip: NO_TERMINAL }, async () => {
+test("a Pi account through the accounts: `login.new` with the plan makes a Google AI Ultra plan profile keeping it, named so; one naming no plan (a core from before) is the plan's too; another plan is refused", { skip: NO_TERMINAL }, async () => {
   const m = machine({ pi: FAKE_PI });
   const dir = temp("pi-accounts");
   const store = Store.open(":memory:", null);
@@ -173,16 +177,94 @@ test("a Pi account through the accounts: `login.new` with runtime pi makes a Goo
   const viewer = { email: "owner@example.com" } as never;
   accounts.start();
   try {
-    const { id } = await accounts.newLogin({ runtime: "pi" }, viewer, "en");
+    await assert.rejects(accounts.newLogin({ runtime: "pi", plan: "chatgpt" }, viewer, "en"), /unknown plan "?chatgpt"? for pi/);
+    await assert.rejects(accounts.newLogin({ runtime: "claude", plan: ULTRA_PLAN }, viewer, "en"), /unknown plan google-ai-ultra for claude/);
+    const { id } = await accounts.newLogin({ runtime: "pi", plan: ULTRA_PLAN }, viewer, "en");
     const asked = await upon((wake) => accounts.logins.changes(wake), () => (accounts.logins.get(id)?.state === "needs_code" ? accounts.logins.get(id)! : undefined), "its link");
     assert.equal(asked.url, LINK);
     const made = upon((wake) => config.listen(wake), () => (config.raw().profiles ?? [])[0], "the profile made");
     await accounts.logins.submitCode(id, "http://127.0.0.1:4567/oauth2callback?state=s1&code=c", "en");
     const profile = await made;
-    assert.deepEqual([profile.runtime, profile.access, profile.name], ["pi", { kind: "subscription" }, tr(stationLang(), "station.profile.piSubscription")]);
+    assert.deepEqual([profile.runtime, profile.access, profile.name], ["pi", { kind: "subscription", plan: ULTRA_PLAN }, tr(stationLang(), "station.profile.ultraSubscription", { runtime: "Pi" })]);
     assert.equal(readFileSync(join(piHome(join(dir, profile.home)), "state"), "utf8").trim(), "ready", "its sign-in moved with its home");
+    // A core from before `plan` names the runtime alone: the plan's still, and kept so.
+    const old = await accounts.newLogin({ runtime: "pi" }, viewer, "en");
+    await upon((wake) => accounts.logins.changes(wake), () => accounts.logins.get(old.id)?.state === "needs_code" || undefined, "its link");
+    const second = upon((wake) => config.listen(wake), () => (config.raw().profiles ?? [])[1], "the second profile made");
+    await accounts.logins.submitCode(old.id, "http://127.0.0.1:4567/oauth2callback?state=s1&code=c", "en");
+    assert.deepEqual((await second).access, { kind: "subscription", plan: ULTRA_PLAN });
   } finally {
     await accounts.close();
     store.close();
+  }
+});
+
+test("a Pi subscription naming no plan (one made before `plan`) is the plan's: checked, allowance, sharing and command as one naming it", async () => {
+  const m = machine({ pi: FAKE_PI });
+  const home = join(m.home, "profile");
+  mkdirSync(piHome(home), { recursive: true });
+  writeFileSync(join(piHome(home), "state"), "ready");
+  for (const access of [{ kind: "subscription" }, { kind: "subscription", plan: ULTRA_PLAN }]) {
+    const profile = { id: "p", runtime: "pi", home, access } as never;
+    const c = await checkProfile({ runtime: "pi", kind: "subscription", key: "", via: {}, profile, home, env: m.env, machine: false, lang: "en" });
+    assert.equal(c.state, "ok");
+    assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).state, "unsupported");
+    assert.equal(shareRefusal({ runtime: "pi", access }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
+    assert.equal(loginCommand("pi", "/h", false, undefined, (access as { plan?: string }).plan), `PI_CODING_AGENT_DIR=${piHome("/h")} pi auth login google-ai-ultra`);
+  }
+  // Another plan is no such sign-in, and config.json refuses it, as it refuses the plan on a runtime without one.
+  const profile = { id: "p", runtime: "pi", home, access: { kind: "subscription", plan: "chatgpt" } } as never;
+  assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).detail === tr("en", "station.quota.ultraUnsupported"), false);
+  assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "pi", access: { kind: "subscription", plan: "chatgpt" } }] }, "/x"), /pi cannot use plan "chatgpt"/);
+  assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "claude", access: { kind: "subscription", plan: ULTRA_PLAN } }] }, "/x"), /claude cannot use plan "google-ai-ultra"/);
+  checkConfig({ profiles: [{ id: "p", home: "h", runtime: "pi", access: { kind: "subscription", plan: ULTRA_PLAN } }, { id: "q", home: "h2", runtime: "pi", access: { kind: "subscription" } }] }, "/x");
+});
+
+test("the plan's table drives it all: another harness's entry gives its runtime the access, command, sign-in, check, name and session model", async () => {
+  // Hermes Agent as if it signed in to the plan, by a stand-in speaking as Pi does but without a terminal, its
+  // directory hermes-ultra/ (none of this is wired up for Hermes Agent: only the table says so here).
+  const m = machine({ pi: FAKE_PI });
+  const harness: UltraHarness = {
+    ...ULTRA.pi!,
+    planless: false,
+    minVersion: "9.9.9",
+    command: "pi",
+    dir: (home) => join(home, "hermes-ultra"),
+    login: { ...ULTRA.pi!.login, terminal: false },
+    sessionModel: (model) => `ultra:${model}`,
+  };
+  assert.equal(accessKinds("hermes").includes("subscription"), false);
+  ULTRA.hermes = harness;
+  try {
+    assert.deepEqual(accessKinds("hermes"), ["subscription", "env"]);
+    assert.deepEqual(runtimesOf("subscription", "hermes"), ["hermes"]);
+    assert.equal(loginCommand("hermes", "/h", false, undefined, ULTRA_PLAN), `PI_CODING_AGENT_DIR=${join("/h", "hermes-ultra")} pi auth login google-ai-ultra`);
+    assert.equal(loginCommand("hermes", "/h"), "", "Hermes Agent has other subscriptions to mean: none named is not the plan's");
+    assert.equal(ultraModel(harness, undefined), "ultra:gemini-4-hydrogen");
+    assert.equal(isDefaultSubscriptionName({ runtime: "hermes", name: tr("en", "station.profile.ultraSubscription", { runtime: "Hermes Agent" }), access: { kind: "subscription", plan: ULTRA_PLAN } }), true);
+    assert.equal(shareRefusal({ runtime: "hermes", access: { kind: "subscription", plan: ULTRA_PLAN } }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
+    checkConfig({ profiles: [{ id: "h", home: "h", runtime: "hermes", access: { kind: "subscription", plan: ULTRA_PLAN } }] }, "/x");
+    // Its sign-in, no terminal: its link, the final URL pasted (typed with a newline), its directory signed in.
+    const home = join(m.home, "hermes-profile");
+    const logins = new LoginManager(join(m.home, "data"), { claude: "claude", codex: "codex", hermes: exe(join(m.bin, "pi")) }, () => m.env);
+    const reached = (state: string) => upon((wake) => logins.changes(wake), () => (logins.get("h")?.state === state ? logins.get("h")! : undefined), state);
+    try {
+      await logins.start({ id: "h", runtime: "hermes", home, plan: ULTRA_PLAN }, "en");
+      assert.equal((await reached("needs_code")).url, LINK);
+      await logins.submitCode("h", "http://127.0.0.1:4567/oauth2callback?state=s1&code=c", "en");
+      await reached("done");
+    } finally {
+      await logins.close();
+    }
+    assert.equal(readFileSync(join(home, "hermes-ultra", "state"), "utf8").trim(), "ready");
+    const profile = { id: "h", runtime: "hermes", home, access: { kind: "subscription", plan: ULTRA_PLAN } } as never;
+    const c = await checkProfile({ runtime: "hermes", kind: "subscription", key: "", via: {}, profile, home, env: m.env, machine: false, lang: "en" });
+    assert.deepEqual([c.state, c.models], ["ok", [...harness.models]]);
+    writeFileSync(join(home, "hermes-ultra", "state"), "old");
+    const old = await checkProfile({ runtime: "hermes", kind: "subscription", key: "", via: {}, profile, home, env: m.env, machine: false, lang: "en" });
+    assert.equal(old.detail, tr("en", "station.login.ultraTooOld", { runtime: "Hermes Agent", version: "9.9.9" }));
+    assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).detail, tr("en", "station.quota.ultraUnsupported"));
+  } finally {
+    delete ULTRA.hermes;
   }
 });

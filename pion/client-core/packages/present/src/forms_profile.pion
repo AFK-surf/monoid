@@ -370,7 +370,7 @@ pub fn fm_profile_blank() -> base_codec::Json {
 }
 
 /// `signInFor`: the sign-in a connect step starts, its provider and kind as a profile's page says them.
-fn fm_sign_in_for(runtime : Option[String], access : Option[String] = None, service : Option[String] = None) -> base_codec::Json {
+fn fm_sign_in_for(runtime : Option[String], access : Option[String] = None, service : Option[String] = None, plan : Option[String] = None) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
   match runtime {
     Some(r) => fields.push(("runtime", base_codec::json_str(r)))
@@ -384,10 +384,15 @@ fn fm_sign_in_for(runtime : Option[String], access : Option[String] = None, serv
     Some(a) => fields.push(("access", base_codec::json_str(a)))
     None => ()
   }
+  match plan {
+    Some(p) => fields.push(("plan", base_codec::json_str(p)))
+    None => ()
+  }
   let (provider, kind) = fm_sign_in_of(
     match runtime { Some(r) => r; None => "" },
     match access { Some(a) => a; None => "" },
     match service { Some(s) => s; None => "" },
+    plan=match plan { Some(p) => p; None => "" },
   )
   fields.push(("provider", base_codec::json_str(provider)))
   fields.push(("kind", base_codec::json_str(kind)))
@@ -593,7 +598,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
         }
         None => ()
       }
-      set("signIn", fm_sign_in_for(Some(ultra)))
+      set("signIn", fm_sign_in_for(Some(ultra), plan=Some(ULTRA_PLAN)))
       return base_codec::json_obj(fields)
     }
     _ => ()

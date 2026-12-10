@@ -1156,6 +1156,8 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   let setup_entries : Array[(String, base_codec::Json)] = [
     ("tools", base_codec::json_obj([("url", base_codec::json_str(opts.mcp_url))])),
   ]
+  // The Google AI Ultra plan signed in to: Pi's own provider, which finds its sign-in in Pi's directory.
+  let ultra = if access_kind_eq(opts.profile.access_kind, AccessKind::Subscription) { ultra_harness("pi") } else { None }
   match pi_route(opts.profile) {
     Some(route) => {
       let m = match model {
@@ -1220,10 +1222,9 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       args.push("--model")
       args.push("stillfail/" + m)
     }
-    // The Google AI Ultra plan signed in to: Pi's own provider, which finds its sign-in in Pi's directory.
-    None if access_kind_eq(opts.profile.access_kind, AccessKind::Subscription) => {
+    None if ultra is Some(h) => {
       args.push("--model")
-      args.push(PI_ULTRA_PROVIDER + "/" + model.unwrap_or(PI_ULTRA_MODELS[0]))
+      args.push((h.session_model)(model.unwrap_or(h.models[0])))
     }
     None => match model {
       Some(m) => {

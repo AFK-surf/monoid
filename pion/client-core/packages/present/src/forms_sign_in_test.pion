@@ -55,6 +55,10 @@ test "signInFor: the sign-in a connect step starts carries its kind beside its p
   si_must(kiro == "{\"runtime\":\"kiro\",\"access\":\"kiro-builder-id\",\"provider\":\"AWS Builder ID\",\"kind\":\"kiro\"}", "kiro: " + kiro)
   let pi = base_codec::json_stringify(fm_sign_in_for(Some("pi")))
   si_must(pi == "{\"runtime\":\"pi\",\"provider\":\"Google\",\"kind\":\"google\"}", "pi: " + pi)
+  // (its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not)
+  let ultra = base_codec::json_stringify(fm_sign_in_for(Some("pi"), plan=Some(ULTRA_PLAN)))
+  si_must(ultra == "{\"runtime\":\"pi\",\"plan\":\"google-ai-ultra\",\"provider\":\"Google\",\"kind\":\"google\"}", "ultra: " + ultra)
+  si_must(fm_sign_in_of("pi", "", "", plan="chatgpt") == ("", ""), "another plan of Pi's")
   let colab = base_codec::json_stringify(fm_sign_in_for(None, service=Some("colab")))
   si_must(colab == "{\"service\":\"colab\",\"provider\":\"Google Colab\",\"kind\":\"colab\"}", "colab: " + colab)
 }

@@ -582,6 +582,11 @@ fn check_profile_into(
     )
   }
 
+  match station_drivers::ultra_plan_of(runtime, kind, field(access, "plan")) {
+    Some(h) => return ultra_check(w, stop, h, home, words)
+    None => ()
+  }
+
   if kind == "subscription" {
     match runtime {
       "claude" => {
@@ -673,21 +678,6 @@ fn check_profile_into(
             return check_result(w, "ok", detail, models, None)
           }
         }
-      }
-      "pi" => {
-        let env_set : Map[String, String] = Map::new()
-        env_set.set("PI_CODING_AGENT_DIR", home + "/pi")
-        env_set.set("PI_TELEMETRY", "0")
-        env_set.set("PI_SKIP_VERSION_CHECK", "1")
-        let unset = ["PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"]
-        let state = match run_status_cmd(w, stop, ["pi", "auth", "check", "--provider", station_drivers::PI_ULTRA_PROVIDER, "--json"], env_set, unset, home) {
-          Some((_, stdout, _)) => pi_ultra_check_state(stdout)
-          None => "failed"
-        }
-        if state == "too_old" { return check_result(w, "failed", words.tr("station.login.piTooOld", []), None, None) }
-        if state == "ok" { return check_result(w, "ok", words.tr("station.profile.signedIn", []), Some(station_drivers::PI_ULTRA_MODELS.copy()), None) }
-        if state == "login" { return check_result(w, "login", words.tr("station.profile.signedOut", []), None, None) }
-        return check_result(w, "failed", words.tr("station.profile.checkError", [("error", "pi auth check")]), None, None)
       }
       "agy" => {
         let tok_path = home + "/agy/.gemini/antigravity-cli/antigravity-oauth-token"

@@ -13,10 +13,6 @@ pub let OPENCODE_SMALL : String = "claude-haiku-5-5"
 pub let CODEX_KEY : String = "STILLFAIL_API_KEY"
 pub let DSH_KEY : String = "STILLFAIL_DSH_KEY"
 pub let PI_KEY : String = "STILLFAIL_PI_KEY"
-/// Pi's provider for the Google AI Ultra plan a Pi subscription profile signs in to (Pi's own sign-in, in its auth.json).
-pub let PI_ULTRA_PROVIDER : String = "google-ai-ultra"
-/// The plan's models as Pi's catalog has them (the plan lists none), the first its default.
-pub let PI_ULTRA_MODELS : Array[String] = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"]
 let NO_KEY : String = "none"
 
 pub struct Source {
@@ -500,7 +496,10 @@ pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
     _ => {
       match p.runtime {
         Some(r) => {
-          if access_kind_eq(p.access_kind, AccessKind::Subscription) && runtime_kind_eq(r, RuntimeKind::Dsh) {
+          // (a subscription of DeepSeek Harness's or Pi's is none but the Google AI Ultra plan's: ultra.pion)
+          if access_kind_eq(p.access_kind, AccessKind::Subscription) &&
+          (runtime_kind_eq(r, RuntimeKind::Dsh) || runtime_kind_eq(r, RuntimeKind::Pi)) &&
+          ultra_harness(runtime_kind_to_str(r)).is_none() {
             []
           } else {
             [r]

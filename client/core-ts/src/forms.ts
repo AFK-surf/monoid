@@ -15,7 +15,7 @@ import * as providers from "./shapes/providers.ts";
 import { qr } from "./qr.ts";
 import type { Store, Value, Watch } from "./store.ts";
 import { equal, get as getU, isObject } from "./util.ts";
-import { ULTRA_RUNTIMES } from "./views/profiles.ts";
+import { ULTRA_PLAN, ULTRA_RUNTIMES } from "./views/profiles.ts";
 import { ofAddress } from "./workspace.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1059,9 +1059,9 @@ const PLANS: Record<string, string> = {
 };
 const planOf = (runtime: string) => PLANS[runtime] ?? PLANS.claude!;
 /// The sign-in a connect step starts (`FlowSignIn`), its provider and kind as a profile's page says them.
-const signInFor = (runtime: string | undefined, access?: string, service?: string): J => {
-  const { provider, kind } = present.signInOf(runtime ?? "", access, service);
-  const given = { runtime, service, access };
+const signInFor = (runtime: string | undefined, access?: string, service?: string, plan?: string): J => {
+  const { provider, kind } = present.signInOf(runtime ?? "", access, service, plan);
+  const given = { runtime, service, access, plan };
   return { ...Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)), provider, kind };
 };
 /// Google's tile signs in a company's Google account too (Gemini Enterprise: `login.new` access agy-enterprise).
@@ -1256,7 +1256,7 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(ultra) });
     const install = present.installView(ultra, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
-    else out.signIn = signInFor(ultra);
+    else out.signIn = signInFor(ultra, undefined, undefined, ULTRA_PLAN);
     return out;
   }
   const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;

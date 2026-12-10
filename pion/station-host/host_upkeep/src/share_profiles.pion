@@ -123,7 +123,7 @@ pub fn share_refusal(p : base_codec::Json) -> Option[String] {
   if subscription(p) && runtime == "cursor" { return Some("a Cursor account cannot be shared with other stations yet") }
   if subscription(p) && runtime == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
   if subscription(p) && runtime == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
-  if subscription(p) && runtime == "pi" { return Some("a Google AI Ultra sign-in cannot be shared with other stations yet") }
+  if station_drivers::ultra_plan_of(runtime, jstr(access,"kind"), jstr(access,"plan")) is Some(_) { return Some("a Google AI Ultra sign-in cannot be shared with other stations yet") }
   if jstr(access,"provider") == "kimi-code" && jtrue(access,"login") { return Some("a Kimi Code sign-in cannot be shared with other stations yet") }
   if jstr(access,"kind") == "api-provider" {
     let prov = jstr(access,"provider")

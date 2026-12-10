@@ -12,9 +12,9 @@
 //   Harness's are (profiles.ts `piRoute`), its key read from STILLFAIL_PI_KEY; the station's tools its built-in MCP's,
 //   declared to the model as mcp__stillfail__<tool>. Pi's own files in its directory (models.json, mcp.json) are shared
 //   by every session of the profile, each of a model of its own;
-// - a profile signed in to the Google AI Ultra plan (`subscription`: Pi's own sign-in, accounts/login.ts, kept in its
-//   directory's auth.json, which Pi renews itself) has no route and no provider of the station's: the session runs
-//   `google-ai-ultra/<model>` as Pi has it (Pi 1.9.0);
+// - a profile signed in to the Google AI Ultra plan (Pi's own sign-in, accounts/ultra.ts, kept in its directory's
+//   auth.json, which Pi renews itself) has no route and no provider of the station's: the session runs the plan's
+//   model as Pi names it (`google-ai-ultra/<model>`, Pi 1.9.0);
 // - nothing of the person's Pi: its directory (PI_CODING_AGENT_DIR) is the profile home's pi/, no extension but the
 //   built-in MCP and the station's, no skill but the session's workspace's, no project-local Pi resource (`--no-approve`:
 //   a project's extension would run inside the process the station speaks to), no update check and no telemetry;
@@ -29,7 +29,8 @@ import { seesImages } from "../accounts/models.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { type Events, type Replayed, OwnProcessDriver, OwnProcessSession, type TurnState, parseLine } from "./own-process.ts";
-import { PI_KEY, accessKind, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } from "./profiles.ts";
+import { PI_KEY, expandRoute, piRoute, profileEnv, profileModel, type PiRoute } from "./profiles.ts";
+import { ultraModel, ultraOf } from "../accounts/ultra.ts";
 import type { RunnerInfo } from "./runner.ts";
 import { cleanEnv, uuid, type OpenOptions } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
@@ -46,23 +47,6 @@ const PROVIDER = "stillfail";
 export const piHome = (home: string) => join(home, "pi");
 /// Where in Pi's directory the station keeps its sessions (read/transcript.ts `transcriptDir`: pi/sessions of the home).
 export const SESSIONS = "sessions";
-/// Pi's provider for the Google AI Ultra plan (a `subscription` profile), and its models as Pi's catalog has them (the
-/// plan lists none to ask): the first is the one a session runs where none is named.
-export const PI_ULTRA = "google-ai-ultra";
-export const PI_ULTRA_MODELS = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"];
-/// What Pi's own commands for a profile's sign-in (`pi auth login`, `pi auth check`) run with: its directory the
-/// profile's, no telemetry or update check, none of the variables that would point it at another directory or a key.
-export function piAuthEnv<E extends Record<string, string | undefined>>(home: string, env: E): E {
-  const out: Record<string, string | undefined> = { ...env };
-  for (const name of ["PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"]) delete out[name];
-  Object.assign(out, { PI_CODING_AGENT_DIR: piHome(home), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
-  return out as E;
-}
-/// The model a session's Pi is given (`--model`): a Google AI Ultra plan's under Pi's provider for it, its first where
-/// neither the session nor the profile names one; any other's as it is named.
-export function piModel(subscription: boolean, model: string | undefined): string | undefined {
-  return subscription ? `${PI_ULTRA}/${model ?? PI_ULTRA_MODELS[0]}` : model;
-}
 /// A session's file: named by its id.
 export const sessionFile = (home: string, id: string) => join(piHome(home), SESSIONS, `${id}.jsonl`);
 /// The station's extension in Pi: beside this module (src/agents/ from source; the bundle's directory, where the build
@@ -187,7 +171,9 @@ export class PiDriver extends OwnProcessDriver<PiSession> {
       await writeFile(instructions, options.instructions, { mode: 0o600 });
     }
     // (a Google AI Ultra plan's: Pi's own provider, its sign-in in Pi's directory, no key here)
-    const model = piModel(accessKind(options.profile) === "subscription", options.model ?? profileModel(options.profile));
+    const ultra = ultraOf(this.runtime(), options.profile.access);
+    const named = options.model ?? profileModel(options.profile);
+    const model = ultra !== undefined ? ultraModel(ultra, named) : named;
     const { args, setup } = piSetup(piRoute(options.profile), model, options, file, instructions, this.bridge);
 
     const env: Record<string, string> = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "pi"), options.route) });

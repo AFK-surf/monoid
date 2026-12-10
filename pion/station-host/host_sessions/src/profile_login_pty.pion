@@ -7,7 +7,7 @@ import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
-// Kiro, Antigravity CLI (agy), Devin and Pi (its Google AI Ultra plan) interactive PTY/OAuth login state machines
+// Kiro, Antigravity CLI (agy), Devin and the Google AI Ultra plan's harnesses' interactive PTY/OAuth login state machines
 // (`station/src/accounts/login.ts`, `station/src/platform/unix.ts`).
 
 let PTY_LOGIN_COLS : Int = 1000
@@ -119,33 +119,6 @@ fn find_agy_auth_url(output : String) -> Option[String] {
     i = end + 1
   }
   None
-}
-
-// The Google sign-in page `pi auth login google-ai-ultra` prints (its plan's scope in it), as login.ts `parse` reads it.
-fn find_pi_auth_url(output : String) -> Option[String] {
-  let mut i = 0
-  while i < output.length() {
-    let rest = output.slice(i, output.length())
-    let at = rest.index_of("https://accounts.google.com/o/oauth2/")
-    if at < 0 { break }
-    let start = i + at
-    let mut end = start
-    while end < output.length() {
-      let c = output.code_unit_at(end)
-      if c <= 32 || c == 34 || c == 39 || c == 60 || c == 62 || c == 41 { break }
-      end += 1
-    }
-    let u = output.slice(start, end)
-    if u.contains("generative-language.peruserquota") { return Some(u) }
-    i = end + 1
-  }
-  None
-}
-
-// Whether what a Pi sign-in said is a Pi too old for the Google AI Ultra plan's (before 1.9.0: no such provider).
-fn pi_too_old_in(output : String) -> Bool {
-  let lower = station_common::ascii_lower(output)
-  lower.contains("unknown provider") || (lower.contains("google-ai-ultra") && lower.contains("not found"))
 }
 
 fn agy_callback_code(tab_url : Option[String], auth_url : Option[String]) -> Option[String] {
@@ -313,6 +286,7 @@ fn prepare_cli_login_spec(
   env : Array[String],
   words : host_upkeep::Words,
   os_name~ : String = station_sys::os_name(),
+  plan~ : String = "",
 ) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
   if runtime == "codex" { env.push("CODEX_HOME=" + home); return Ok(("codex", ["login", "--device-auth"], home, None, None)) }
   if runtime == "grok" {
@@ -334,14 +308,9 @@ fn prepare_cli_login_spec(
       None => Err((400, words.tr("station.login.devinNoTerminal", [])))
     }
   }
-  if runtime == "pi" {
-    let phome = home + "/pi"
-    if !station_sys::mkdir_p(phome) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare pi dir")]))) }
-    env.push("PI_CODING_AGENT_DIR=" + phome); env.push("PI_TELEMETRY=0"); env.push("PI_SKIP_VERSION_CHECK=1")
-    return match pty_wrap_command("pi", ["auth", "login", station_drivers::PI_ULTRA_PROVIDER], PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
-      Some((prog, args)) => Ok((prog, args, home, None, None))
-      None => Err((400, words.tr("station.login.piNoTerminal", [])))
-    }
+  match station_drivers::ultra_plan_of(runtime, "subscription", plan) {
+    Some(h) => return ultra_login_spec(h, home, env, words)
+    None => ()
   }
   if runtime == "kiro" {
     let khome = home + "/kiro"; let xdg = home + "/kiro/data"; let kdata = kiro_data_dir(home)
@@ -512,7 +481,10 @@ let CLAUDE_CODE_REFUSED : String = "make sure the full code was copied"
 // Why a sign-in whose command exited unsigned failed (login.ts): its last lines since the code (all it said where no
 // code was given), else the words saying how it exited.
 fn profile_login_exit_error(p : ProfileLogin) -> String {
-  if p.runtime == "pi" && pi_too_old_in(strip_ansi_full(p.raw_output)) { return p.words.tr("station.login.piTooOld", []) }
+  match station_drivers::ultra_harness(p.runtime) {
+    Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
+    _ => ()
+  }
   let said = station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600)
   if said != "" { return said }
   p.words.tr("station.login.exited", [("code", match p.exit_code { Some(c) => c.to_string(); None => "signal" })])
@@ -530,12 +502,17 @@ fn profile_login_parse_output(p : ProfileLogin, raw_chunk : String) -> (Bool, Op
   }
   if p.state != "starting" { return (agy_changed, None) }
   let lower = station_common::ascii_lower(clean)
+  match station_drivers::ultra_harness(p.runtime) {
+    Some(h) => {
+      match station_drivers::ultra_waiting_link(h, clean) { Some(u) => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; None => () }
+      return (agy_changed, None)
+    }
+    None => ()
+  }
   if p.runtime == "claude" {
     match find_claude_auth_url(clean) { Some(u) if lower.contains("paste code") => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; _ => () }
   } else if p.runtime == "devin" {
     match find_devin_auth_url(clean) { Some(u) if lower.contains("paste it") => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; _ => () }
-  } else if p.runtime == "pi" {
-    match find_pi_auth_url(clean) { Some(u) if lower.contains("paste the final url") => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; _ => () }
   } else if p.runtime == "agy" {
     match find_agy_auth_url(clean) { Some(u) if lower.contains("authorization code") => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; _ => () }
   } else if p.runtime == "kiro" {

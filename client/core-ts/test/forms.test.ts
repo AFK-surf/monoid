@@ -920,7 +920,7 @@ test("google_ai_ultra_in_pi_is_a_way_of_the_google_tile_where_the_station_runs_p
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
   assert.deepEqual([view.step, view.method, view.canSubmit, view.usesLine], ["connect", "ultra-pi", false, "添加后可用于：Pi"]);
-  assert.deepEqual(view.signIn, { runtime: "pi", provider: "Google", kind: "google" });
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google" });
   // Back goes to the ways, the plan's sign-in is still the Antigravity CLI's.
   flows.change(topic, 1, "edit", { back: true });
   assert.equal(flows.value(topic).step, "method");
@@ -940,6 +940,9 @@ test("google_ai_ultra_in_pi_is_a_way_of_the_google_tile_where_the_station_runs_p
   assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["plan", "enterprise", "key"]);
   // A profile signed in so names Google as whom it signs in to, as the Antigravity CLI's does.
   assert.deepEqual(signInOf("pi"), { provider: "Google", kind: "google" });
+  // Its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not.
+  assert.deepEqual(signInOf("pi", "", "", "google-ai-ultra"), { provider: "Google", kind: "google" });
+  assert.deepEqual(signInOf("pi", "", "", "chatgpt"), { provider: "", kind: "" });
 });
 
 test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_it_only_for_a_persons_own_google_account_where_pi_runs", () => {
@@ -957,7 +960,7 @@ test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_
   flows.change(topic, 1, "edit", { provider: "google", method: "ultra-pi" });
   const view = flows.value(topic);
   assert.deepEqual([view.step, view.method], ["connect", "ultra-pi"]);
-  assert.deepEqual(view.signIn, { runtime: "pi", provider: "Google", kind: "google" });
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google" });
 });
 
 test("a_connect_opened_with_its_platform_chosen_begins_on_that_platforms_first_step_and_closes_back_to_where_it_was_chosen", () => {

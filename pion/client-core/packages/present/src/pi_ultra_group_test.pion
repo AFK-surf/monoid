@@ -23,6 +23,12 @@ test "a Pi profile signed in to Google AI Ultra is a Google account, but none of
   pu_must(profile_group_title("agy", "zh") == "Google", "title: " + profile_group_title("agy", "zh"))
   let key = pu_json("{\"id\":\"k\",\"runtime\":\"pi\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\"}}")
   pu_must(profile_group(key) == "key", "a key of Pi's: " + profile_group(key))
+  // (its plan says it, whichever runtime; one that says none, of a runtime of `ULTRA_RUNTIMES`, is read as it)
+  let planned = pu_json("{\"id\":\"p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
+  pu_must(profile_group(planned) == "agy" && is_ultra(planned) && is_ultra(pi), "its plan google-ai-ultra")
+  let other = pu_json("{\"id\":\"p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"}}")
+  pu_must(!is_ultra(other), "another plan of Pi's is not Ultra")
+  pu_must(!is_ultra(pu_json("{\"id\":\"c\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")), "a Claude subscription")
   // (now: half past hour 500000; the Antigravity account's week back in 50 hours)
   let now = 1800001800000L
   let agy = pu_json(
@@ -31,7 +37,11 @@ test "a Pi profile signed in to Google AI Ultra is a Google account, but none of
   let ultra = pu_json(
     "{\"key\":\"p\",\"group\":\"agy\",\"usable\":true,\"look\":false,\"state\":null,\"profile\":{\"id\":\"p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"},\"planText\":\"\",\"checkTone\":\"green\",\"quota\":{\"state\":\"unsupported\",\"windows\":[]}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"p\"}]}",
   )
-  let pools = cj_arr(profiles_overview([agy, ultra], fn(_s : String) -> base_codec::Json { base_codec::Json::Null }, now, 480), "pools")
+  // (one whose plan says it, whatever runtime it names)
+  let planned_item = pu_json(
+    "{\"key\":\"q\",\"group\":\"agy\",\"usable\":true,\"look\":false,\"state\":null,\"profile\":{\"id\":\"q\",\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"planText\":\"\",\"checkTone\":\"green\",\"quota\":{\"state\":\"unsupported\",\"windows\":[]}},\"members\":[{\"station\":\"ws/st\",\"profileId\":\"q\"}]}",
+  )
+  let pools = cj_arr(profiles_overview([agy, ultra, planned_item], fn(_s : String) -> base_codec::Json { base_codec::Json::Null }, now, 480), "pools")
   let said : Array[base_codec::Json] = []
   for p in pools {
     said.push(base_codec::json_arr([cj_at(p, "title"), cj_at(p, "ready"), cj_at(p, "total")]))

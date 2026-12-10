@@ -436,15 +436,18 @@ fn fm_sign_in_runtime(runtime : String) -> (String, String) {
     "copilot" => ("GitHub", "copilot")
     "kiro" => ("Kiro", "kiro")
     "agy" => ("Google", "google")
-    r if ch_has(ULTRA_RUNTIMES, r) => ("Google", "google")
     _ => ("", "")
   }
 }
 
 /// `signInOf`: a sign-in's provider as the steps name it, and its kind.
-fn fm_sign_in_of(runtime : String, access : String, service : String) -> (String, String) {
+fn fm_sign_in_of(runtime : String, access : String, service : String, plan : String = "") -> (String, String) {
   if service == "colab" {
     return ("Google Colab", "colab")
+  }
+  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's)
+  if plan == ULTRA_PLAN || (plan == "" && ch_has(ULTRA_RUNTIMES, runtime)) {
+    return ("Google", "google")
   }
   if access == "opencode-go" {
     return ("OpenCode", "opencode")
