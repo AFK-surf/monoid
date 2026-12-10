@@ -230,6 +230,7 @@ enum {
     WAKE_STOP_SELF = 9,
     WAKE_STORM_SLOW = 10,
     WAKE_SEND_TIMER = 11,
+    WAKE_BURST = 12,
 };
 
 typedef struct wake_state {
@@ -246,6 +247,7 @@ typedef struct wake_state {
     int zero_run_most;
     int zero_sends_seen;
     int zero_done_calls;
+    int burst_wakes_queued;
     _Atomic int zero_issued;
     int64_t send_timer_asked_ns;
     int64_t flood_armed_ns;
@@ -313,7 +315,7 @@ static void ws_on_send(const char *json, size_t len, const uint8_t *bytes, size_
         ws->send_timer_asked_ns = now_ns();
     }
     int stop_self = ws->mode == WAKE_STOP_SELF;
-    if (ws->mode == WAKE_ZERO) {
+    if (ws->mode == WAKE_ZERO || ws->mode == WAKE_BURST) {
         // Most `on_wake` calls made while a message was queued, between two messages.
         if (ws->zero_run > ws->zero_run_most) {
             ws->zero_run_most = ws->zero_run;
@@ -412,6 +414,29 @@ static int64_t ws_on_wake(void *u) {
         // whose `mb_core_send` returned, so more of them than handled means one is queued now.
         pthread_mutex_lock(&ws->mu);
         if (atomic_load(&ws->zero_issued) > ws->zero_sends_seen) {
+            ws->zero_run += 1;
+        }
+        int done = ws->zero_sends_seen >= 20;
+        if (done) {
+            ws->zero_done_calls += 1;
+            pthread_cond_broadcast(&ws->cv);
+        }
+        pthread_mutex_unlock(&ws->mu);
+        return done ? -1 : 0;
+    }
+    case WAKE_BURST: {
+        // Background work that always asks to run again (returns 0). The first call holds the core until all
+        // 20 messages are queued, so they wait behind a due wake whatever the threads' timing.
+        if (calls == 1) {
+            int64_t give_up = now_ns() + 3000000000LL;
+            while (atomic_load(&ws->zero_issued) < 20 && now_ns() < give_up) {
+                sched_yield();
+            }
+            return 0;
+        }
+        pthread_mutex_lock(&ws->mu);
+        if (atomic_load(&ws->zero_issued) > ws->zero_sends_seen) {
+            ws->burst_wakes_queued += 1;
             ws->zero_run += 1;
         }
         int done = ws->zero_sends_seen >= 20;
@@ -524,6 +549,7 @@ static void ws_begin(int mode) {
     g_ws.zero_run_most = 0;
     g_ws.zero_sends_seen = 0;
     g_ws.zero_done_calls = 0;
+    g_ws.burst_wakes_queued = 0;
     atomic_store(&g_ws.zero_issued, 0);
     g_ws.send_timer_asked_ns = 0;
     g_ws.flood_armed_ns = 0;
@@ -959,6 +985,27 @@ static void run_wake_tests(void) {
     int zero_done = g_ws.zero_done_calls;
     pthread_mutex_unlock(&g_ws.mu);
     assert(zero_between <= 1 && zero_done == 1);
+    ws_end_sent(20);
+
+    // Case 16: the app's queued messages go first: 20 queued behind `on_wake` asking to run again at once
+    // (a background burst) all run before it, but one `on_wake` every `CORE_MSG_FIRST_CAP` (8) of them, so a
+    // timer still keeps its turn; never one `on_wake` a message.
+    ws_begin(WAKE_BURST);
+    static const char bmsg[] = "{\"id\":5,\"call\":\"ui\"}";
+    for (int i = 0; i < 20; i++) {
+        mb_core_send(bmsg, sizeof(bmsg) - 1, NULL, 0);
+        atomic_fetch_add(&g_ws.zero_issued, 1);
+    }
+    pthread_mutex_lock(&g_ws.mu);
+    assert(ws_wait_at_least(&g_ws, &g_ws.zero_sends_seen, 20, 3000));
+    assert(ws_wait_at_least(&g_ws, &g_ws.zero_done_calls, 1, 1000));
+    int burst_wakes = g_ws.burst_wakes_queued;
+    int burst_between = g_ws.zero_run_most;
+    pthread_mutex_unlock(&g_ws.mu);
+    if (!(burst_wakes >= 1 && burst_wakes <= 2 && burst_between <= 1)) {
+        fprintf(stderr, "burst: %d on_wake with messages queued, <=%d between two\n", burst_wakes, burst_between);
+    }
+    assert(burst_wakes >= 1 && burst_wakes <= 2 && burst_between <= 1);
     ws_end_sent(20);
 
     // Case 14: `mb_core_stop()` from the core worker (inside `on_send`) aborts instead of joining
