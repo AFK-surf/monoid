@@ -377,6 +377,10 @@ pub fn open_fixture_mode(mode : String) -> Unit {
   open_mode(mode)
   // a station's screen (screen_fixture.mbt)
   sfpages::open_screen_fixture(mode)
+  // (AirDrop as a Mac's host would say it, its section on 网络与同步; an ask, or a send's devices, over it)
+  if mode.starts_with("settings-network-airdrop") {
+    sfbase::airdrop_fixture(mode)
+  }
   if mode.starts_with("settings") {
     let page = settings::fixture_page(mode)
     sfbase::open_setting(page)

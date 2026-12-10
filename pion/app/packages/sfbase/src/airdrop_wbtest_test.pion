@@ -27,6 +27,7 @@ fn ad_rig(said : String) -> ui::Tester {
   sf::set_words(fn(key, _) { key })
   let t = ui::Tester::tree(fn(root : view::View) -> Unit {
     let _ = root.words(view::Live::By(fn() { "toast=" + toast_words() }), look=view::words_plain)
+    airdrop_node(root)
   }, loc="src/sfbase/airdrop_wbtest_test.pion:28")
   t.set_app_said("airdrop", said)
   t
@@ -82,6 +83,7 @@ test "airdrop: what the host says read; the switch and the name told it" {
   ad_must(settings::text(told[1], "act") == "name" && settings::text(told[1], "name") == "Desk", "renamed")
   t.set_app_said("airdrop", utf16::replace_first(ad_said(""), old="\"state\":\"on\"", new="\"state\":\"failed\",\"error\":\"port in use\""))
   airdrop_heard()
+  t.frame()
   ad_must(airdrop_state_words() == "desktop.airdrop.failed", "failed: said why")
   ad_done()
 }
@@ -90,8 +92,10 @@ test "airdrop: what the host says read; the switch and the name told it" {
 test "airdrop: an ask shown once and answered once; let go of as the host no longer has it" {
   let t = ad_rig(ad_said(ad_ask))
   airdrop_heard()
+  t.frame()
   ad_must(collections::ordered_map_contains_mapkey(airdrop_shown, "abc-1"), "the ask shown")
   airdrop_heard()
+  t.frame()
   ad_must(ad_count(airdrop_shown) == 1, "shown once")
   airdrop_answer("abc-1", true, "Zanwei's iPhone")
   airdrop_answer("abc-1", false, "Zanwei's iPhone")
@@ -101,13 +105,16 @@ test "airdrop: an ask shown once and answered once; let go of as the host no lon
   ad_must(toast_words() == "desktop.airdrop.receiving", "receiving said")
   // (the host still says it a moment: not shown again)
   airdrop_heard()
+  t.frame()
   ad_must(ad_count(airdrop_shown) == 0, "answered: not shown again")
   // answered on the host's panel: the app's let go of
   t.set_app_said("airdrop", ad_said(utf16::replace_first(ad_ask, old="abc-1", new="abc-2")))
   airdrop_heard()
+  t.frame()
   ad_must(collections::ordered_map_contains_mapkey(airdrop_shown, "abc-2"), "the next ask shown")
   t.set_app_said("airdrop", ad_said(""))
   airdrop_heard()
+  t.frame()
   ad_must(ad_count(airdrop_shown) == 0, "the host no longer asks: let go of")
   ad_must(collections::arr_filter(ad_told(t), fn(j) { settings::text(j, "id") == "abc-2" }).is_empty(), "nothing answered for it here")
   ad_done()
@@ -184,6 +191,7 @@ test "airdrop: the host's panel given its words once a language; a send's end sa
   let sent = utf16::replace_first(ad_said(""), old="\"state\":\"idle\",\"files\":[],\"peers\":[]", new="\"state\":\"sent\",\"files\":[],\"peers\":[{\"id\":\"p1\",\"name\":\"iPhone\",\"model\":\"\"}],\"to\":\"p1\"")
   t.set_app_said("airdrop", sent)
   airdrop_heard()
+  t.frame()
   ad_must(toast_words() == "desktop.airdrop.sent", "sent said")
   ad_done()
 }

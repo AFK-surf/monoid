@@ -1116,6 +1116,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       select_all: sf::t("desktop.contextMenu.selectAll"),
     }
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
+  // AirDrop's asks and its send's devices on a Mac, presented as its host says them (sfbase's airdrop.pion)
+  sfbase::airdrop_node(root)
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
   sfbase::toasts_node(root, fn() { toast_bottom_now(root) }) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not

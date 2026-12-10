@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "signals"
 import "ui"
+import "view"
 
 // AirDrop on macOS, as this Mac's host has it (its native calls `airdrop` and `airdrop_act`, and what it says on
 // "native:airdrop", "native:airdrop.file" and "native:airdrop.done": pion/app/packages/stillfail_host/native/
@@ -51,6 +52,10 @@ let airdrop_send_was : signals::Ref[String] = signals::ref_new("")
 
 ///|
 let airdrop_peers_shown : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// How many times the host has said AirDrop changed: what airdrop_node shows its asks and its send on.
+let airdrop_told : signals::Signal[Int] = signals::signal(0)
 
 ///|
 /// The language the host's panel was last given words in.
@@ -159,8 +164,19 @@ pub fn airdrop_send_bytes(name : String, bytes : Bytes) -> Unit {
 /// The host said AirDrop changed ("native:airdrop"): read again, its asks shown or let go of, its send followed.
 pub fn airdrop_heard() -> Unit {
   airdrop_signal().set(hostapi::app_said("airdrop"))
-  airdrop_asks_sync()
-  airdrop_send_sync()
+  airdrop_told.set(signals::untracked(fn() { airdrop_told.get() }) + 1)
+}
+
+///|
+/// What shows AirDrop's asks and its send's devices, in the window's tree over all of it (sfapp's app_tree): each
+/// panel presented as a node's reaction, as the host says it changed.
+pub fn airdrop_node(parent : view::View) -> Unit {
+  parent.reacts(fn() { airdrop_told.get() }, fn(n) {
+    if n > 0 {
+      airdrop_asks_sync()
+      airdrop_send_sync()
+    }
+  })
 }
 
 ///|
@@ -473,6 +489,32 @@ pub fn airdrop_sync_words() -> Unit {
 }
 
 ///|
+/// MBUI_FIXTURE=settings-network-airdrop[-ask|-peers] (sfapp's fixture_open, MBUI_FILM_PLATFORM=0): AirDrop on, as a
+/// Mac's host would say it; `-ask` an iPhone's request asked (two photos and a link), `-peers` a send of two files
+/// looking for devices, two found so far.
+pub fn airdrop_fixture(mode : String) -> Unit {
+  let ask = if mode.ends_with("-ask") {
+    "{\"id\":\"0F8FAD5B-D9CB-469F-A165-70867728950E\",\"sender\":\"Zanwei's iPhone\",\"files\":[{\"name\":\"IMG_0412.HEIC\",\"size\":2483112,\"dir\":false},{\"name\":\"IMG_0413.HEIC\",\"size\":2310455,\"dir\":false}],\"links\":[\"https://still.fail/changelog\"]}"
+  } else {
+    ""
+  }
+  let send = if mode.ends_with("-peers") {
+    "{\"state\":\"finding\",\"files\":[\"发布清单.pdf\",\"截图 2026-12-10.png\"],\"peers\":[{\"id\":\"p1\",\"name\":\"Zanwei's iPhone\",\"model\":\"iPhone\"},{\"id\":\"p2\",\"name\":\"Studio iPad\",\"model\":\"iPad\"}],\"done\":0,\"total\":-1}"
+  } else {
+    "{\"state\":\"idle\",\"files\":[],\"peers\":[],\"done\":0,\"total\":-1}"
+  }
+  airdrop_signal().set(
+    "{\"supported\":true,\"on\":true,\"name\":\"Zanwei's MacBook Pro\",\"defaultName\":\"Zanwei's MacBook Pro\",\"state\":\"on\",\"asks\":[" +
+    ask +
+    "],\"receiving\":[],\"send\":" +
+    send +
+    "}",
+  )
+  // (its panels presented as the tree's airdrop_node is first made)
+  airdrop_told.set(signals::untracked(fn() { airdrop_told.get() }) + 1)
+}
+
+///|
 /// As at the start (sfbase's reset): nothing heard, shown, come or kept for the sheet.
 fn airdrop_reset() -> Unit {
   airdrop_kept.v = Option::None
@@ -483,4 +525,5 @@ fn airdrop_reset() -> Unit {
   airdrop_send_was.v = ""
   airdrop_peers_shown.v = 0
   airdrop_words_lang.v = ""
+  airdrop_told.set(0)
 }
