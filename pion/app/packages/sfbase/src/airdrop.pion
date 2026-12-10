@@ -1,0 +1,529 @@
+import "codec"
+import "collections"
+import "hostapi"
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// AirDrop on macOS, as this Mac's host has it (its native calls `airdrop` and `airdrop_act`, and what it says on
+// "native:airdrop", "native:airdrop.file" and "native:airdrop.done": pion/app/packages/stillfail_host/native/
+// stillfail_airdrop_mac.m, on the OpenDropKit the app carries). Nothing of it anywhere else, nor on a Mac whose app
+// carries none (`airdrop` says "").
+//
+// In: a nearby device asks (approval_requested) and the app asks too, a panel of its own (拒绝 / 接收; closed unsaid,
+// declined), beside the host's own panel at the top of the screen while the app is not in front: the first answer is
+// the one, the other let go of. Accepted, what came is handed over a file at a time with its bytes, then said done:
+// into the draft of the chat open now (sfbase's draft_give, as files shared into the app are: `Shared`; links after
+// what is written, `Followed`), else the share sheet raised with them to choose the chat (sfapp's share_in_frame takes
+// `airdrop_sheet_take`). A folder, or a file too big to hand over, the host keeps in Downloads, said so.
+//
+// Out: files of this Mac picked (send_pick) or bytes the app has (airdrop_send_bytes) staged by the host, which looks
+// for devices nearby: a panel lists them as they are found (重新查找, 取消), one pressed is sent to, how it went said.
+//
+// 在 AirDrop 中显示 and the name nearby devices see are the host's to keep (this Mac's alone): 网络与同步's AirDrop
+// section (sfpages network.pion) sets them.
+
+///|
+/// What the host said of AirDrop, as a signal: read of the host as it is first asked, again each time it says it
+/// changed (airdrop_heard).
+let airdrop_kept : signals::Ref[Option[signals::Signal[String]]] = signals::ref_new(Option::None)
+
+///|
+/// The asks shown here (each one's panel, by its request's id), and those answered here the host may not have let go
+/// of yet.
+let airdrop_shown : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
+///|
+let airdrop_answered : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
+/// What came of each request accepted, a file at a time, until it is said done.
+let airdrop_came : collections::OrderedMap[String, Array[hostapi::Picked]] = collections::ordered_map_new()
+
+///|
+/// What came with no chat open, for the share sheet: its words (links), its title, its files.
+let airdrop_sheet : signals::Ref[Option[(String, String, Array[hostapi::Picked])]] = signals::ref_new(Option::None)
+
+///|
+/// The send as last heard (its state), and the panel of devices nearby shown for it (0 none).
+let airdrop_send_was : signals::Ref[String] = signals::ref_new("")
+
+///|
+let airdrop_peers_shown : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// How many times the host has said AirDrop changed: what airdrop_node shows its asks and its send on.
+let airdrop_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// The language the host's panel was last given words in.
+let airdrop_words_lang : signals::Ref[String] = signals::ref_new("")
+
+///|
+let airdrop_line : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, w=ui::Len::Full)
+
+///|
+let airdrop_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, w=ui::Len::Full)
+
+///|
+fn airdrop_signal() -> signals::Signal[String] {
+  match airdrop_kept.v {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(hostapi::app_said("airdrop"), same=fn(a, b) { a == b })
+      airdrop_kept.v = Some(s)
+      s
+    }
+  }
+}
+
+///|
+/// What the host says of AirDrop now ({supported, on, name, defaultName, state, error, asks, receiving, send}), read
+/// where it is read and told as it changes; None where this is no Mac or its app carries no OpenDropKit.
+pub fn airdrop_now() -> Option[codec::Json] {
+  if ui::platform() != 0 {
+    return Option::None
+  }
+  match codec::parse_json(airdrop_signal().get()) {
+    Ok(codec::Json::Object(m)) => Some(codec::Json::Object(m))
+    _ => Option::None
+  }
+}
+
+///|
+/// Whether this Mac has AirDrop to show (网络与同步's section).
+pub fn airdrop_here() -> Bool {
+  settings::flag(airdrop_now(), "supported")
+}
+
+///|
+/// Whether this Mac is shown in AirDrop now (its switch).
+pub fn airdrop_on() -> Bool {
+  settings::flag(airdrop_now(), "on")
+}
+
+///|
+/// The name nearby devices see, and this Mac's own it is when none is given.
+pub fn airdrop_name() -> String {
+  settings::text(airdrop_now(), "name")
+}
+
+///|
+pub fn airdrop_default_name() -> String {
+  settings::text(airdrop_now(), "defaultName")
+}
+
+///|
+/// What its switch says under it: what it does, or that it is coming up, or why it did not and what then.
+pub fn airdrop_state_words() -> String {
+  let s = airdrop_now()
+  if !settings::flag(s, "on") {
+    return sf::t("desktop.airdrop.showNote")
+  }
+  match settings::text(s, "state") {
+    "starting" => sf::t("desktop.airdrop.starting")
+    "failed" => sf::t("desktop.airdrop.failed", args=[("error", settings::text(s, "error"))])
+    _ => sf::t("desktop.airdrop.showNote")
+  }
+}
+
+///|
+fn airdrop_tell(act : String, pairs : Array[(String, codec::Json)]) -> Unit {
+  let all : Array[(String, codec::Json)] = [("act", codec::Json::String(act))]
+  all.extend(pairs)
+  hostapi::app_tell("airdrop_act", settings::obj(all).stringify())
+}
+
+///|
+/// 在 AirDrop 中显示 turned on or off.
+pub fn airdrop_set(on : Bool) -> Unit {
+  airdrop_tell("set", [("on", if on { codec::Json::True } else { codec::Json::False })])
+}
+
+///|
+/// The name nearby devices see ("": this Mac's own).
+pub fn airdrop_rename(name : String) -> Unit {
+  airdrop_tell("name", [("name", codec::Json::String(name))])
+}
+
+///|
+/// Files of this Mac to send: the system's picker, then the devices nearby looked for.
+pub fn airdrop_send_pick() -> Unit {
+  airdrop_tell("send_pick", [])
+}
+
+///|
+/// `bytes` the app has (a chat's file, a drive's) sent as `name`: then the devices nearby looked for.
+pub fn airdrop_send_bytes(name : String, bytes : Bytes) -> Unit {
+  airdrop_tell("send_bytes", [("name", codec::Json::String(name)), ("data", codec::Json::String(codec::base64(bytes)))])
+}
+
+///|
+/// The host said AirDrop changed ("native:airdrop"): read again, its asks shown or let go of, its send followed.
+pub fn airdrop_heard() -> Unit {
+  airdrop_signal().set(hostapi::app_said("airdrop"))
+  airdrop_told.set(signals::untracked(fn() { airdrop_told.get() }) + 1)
+}
+
+///|
+/// What shows AirDrop's asks and its send's devices, in the window's tree over all of it (sfapp's app_tree): each
+/// panel presented as a node's reaction, as the host says it changed.
+pub fn airdrop_node(parent : view::View) -> Unit {
+  parent.reacts(fn() { airdrop_told.get() }, fn(n) {
+    if n > 0 {
+      airdrop_asks_sync()
+      airdrop_send_sync()
+    }
+  })
+}
+
+///|
+/// The draft of the chat open now, where what came goes ("" none: a page that is no chat's on top).
+fn airdrop_draft_now() -> String {
+  match signals::untracked(fn() { app.nav.top() }) {
+    Page::Chat(r) => r.station + ":" + r.session
+    _ => ""
+  }
+}
+
+///|
+/// An ask's lines: its files' names (four, then how many more), its links.
+pub fn airdrop_ask_lines(ask : codec::Json) -> Array[String] {
+  let names : Array[String] = []
+  for f in settings::items(Some(ask), "files") {
+    names.push(settings::text(Some(f), "name"))
+  }
+  for l in settings::strings(Some(ask), "links") {
+    names.push(l)
+  }
+  if names.length() <= 5 {
+    return names
+  }
+  let out : Array[String] = []
+  for i in 0..<4 {
+    out.push(names[i])
+  }
+  out.push(sf::t("desktop.airdrop.ask.more", args=[("n", (names.length() - 4).to_string())]))
+  out
+}
+
+///|
+fn airdrop_sender(v : Option[codec::Json]) -> String {
+  match settings::text(v, "sender") {
+    "" => sf::t("desktop.airdrop.ask.someone")
+    s => s
+  }
+}
+
+///|
+/// Each ask the host has shown here once; one it no longer has (answered on its panel, gone with its device) let go
+/// of.
+fn airdrop_asks_sync() -> Unit {
+  let asks = settings::items(signals::untracked(airdrop_now), "asks")
+  let ids = collections::arr_map(asks, fn(a) { settings::text(Some(a), "id") })
+  let gone = collections::ordered_map_keys_iter(airdrop_shown).filter(fn(k) { !ids.contains(k) }).collect()
+  for k in gone {
+    match collections::ordered_map_get_mapkey(airdrop_shown, k) {
+      Some(serial) => {
+        airdrop_shown.remove(k)
+        if sf::presented_open_of(serial) {
+          sf::close_presented_of(serial)
+        }
+      }
+      Option::None => ()
+    }
+  }
+  let answered = collections::ordered_map_keys_iter(airdrop_answered).filter(fn(k) { !ids.contains(k) }).collect()
+  for k in answered {
+    airdrop_answered.remove(k)
+  }
+  for a in asks {
+    let id = settings::text(Some(a), "id")
+    if id != "" && !collections::ordered_map_contains_mapkey(airdrop_shown, id) && !collections::ordered_map_contains_mapkey(airdrop_answered, id) {
+      airdrop_ask_open(a)
+    }
+  }
+}
+
+///|
+/// Request `id` answered here: told to the host once, its panel let go of.
+pub fn airdrop_answer(id : String, accept : Bool, sender : String) -> Unit {
+  if collections::ordered_map_contains_mapkey(airdrop_answered, id) {
+    return
+  }
+  airdrop_answered.set(id, true)
+  airdrop_shown.remove(id)
+  airdrop_tell("answer", [("id", codec::Json::String(id)), ("accept", if accept { codec::Json::True } else { codec::Json::False })])
+  if accept {
+    toast_later(sf::t("desktop.airdrop.receiving", args=[("name", sender)]))
+  }
+}
+
+///|
+/// An ask's panel: who asks, what it is, where it goes once accepted; 拒绝 and 接收 (closed unsaid: declined).
+fn airdrop_ask_open(ask : codec::Json) -> Unit {
+  let id = settings::text(Some(ask), "id")
+  let sender = airdrop_sender(Some(ask))
+  let lines = airdrop_ask_lines(ask)
+  let into = if airdrop_draft_now() != "" { "desktop.airdrop.ask.intoChat" } else { "desktop.airdrop.ask.intoPick" }
+  sf::panel_nodes(sf::t("desktop.airdrop.ask.title", args=[("name", sender)]), fn(b, _) {
+    for l in lines {
+      sf::words_node(b, fn() { l }, fn() { airdrop_line }, loc="src/sfbase/airdrop.pion@stillfail") |> ignore
+    }
+    sf::words_node(b, fn() { sf::t(into) }, fn() { airdrop_note }, loc="src/sfbase/airdrop.pion@stillfail") |> ignore
+  }, from=.Unanchored, foot=fn(f, close) {
+    sf::button_node(f, fn() { sf::t("desktop.airdrop.decline") }, fn() {
+      airdrop_answer(id, false, sender)
+      close()
+    }, tone=.Ghost, loc="src/sfbase/airdrop.pion@stillfail")
+    |> ignore
+    sf::button_node(f, fn() { sf::t("desktop.airdrop.accept") }, fn() {
+      airdrop_answer(id, true, sender)
+      close()
+    }, tone=.Primary, loc="src/sfbase/airdrop.pion@stillfail")
+    |> ignore
+  }, gone=fn() {
+    // (closed by hand, unanswered: declined; let go of because the host no longer asks it: nothing)
+    if collections::ordered_map_contains_mapkey(airdrop_shown, id) {
+      airdrop_answer(id, false, sender)
+    }
+  })
+  airdrop_shown.set(id, sf::last_presented())
+}
+
+///|
+/// A file of request `id` the host handed over ("native:airdrop.file": {id, name, size, index, count} and its bytes),
+/// kept until the request is said done.
+pub fn airdrop_file_said(json : String, bytes : Bytes) -> Unit {
+  let v = match codec::parse_json(json) { Ok(x) => Some(x), Err(_) => return }
+  let id = settings::text(v, "id")
+  let name = settings::text(v, "name")
+  guard id != "" && name != "" else { return }
+  let f : hostapi::Picked = hostapi::Picked::{ name: name, bytes: bytes, held: 0, size: bytes.length().to_double(), src: "" }
+  match collections::ordered_map_get_mapkey(airdrop_came, id) {
+    Some(list) => list.push(f)
+    Option::None => airdrop_came.set(id, [f])
+  }
+}
+
+///|
+/// Request `id` done ("native:airdrop.done": {id, sender, count, links, kept, failed, error}): what came of it put
+/// where it goes (airdrop_put), what was kept in Downloads or did not come said.
+pub fn airdrop_done_said(json : String) -> Unit {
+  let v = match codec::parse_json(json) { Ok(x) => Some(x), Err(_) => return }
+  let id = settings::text(v, "id")
+  let files = collections::ordered_map_get_mapkey(airdrop_came, id).unwrap_or([])
+  airdrop_came.remove(id)
+  let error = settings::text(v, "error")
+  if error != "" {
+    toast_later(sf::t("desktop.airdrop.receiveFailed", args=[("error", error)]))
+    return
+  }
+  airdrop_put(airdrop_sender(v), files, settings::strings(v, "links"), settings::strings(v, "kept"), settings::strings(v, "failed"))
+}
+
+///|
+/// What came from `sender` (its files, its links) put into the draft of the chat open now, else kept for the share
+/// sheet to choose the chat; what was kept in Downloads (`kept`) or did not come (`missed`) said with it.
+pub fn airdrop_put(sender : String, files : Array[hostapi::Picked], links : Array[String], kept : Array[String], missed : Array[String]) -> Unit {
+  let words = links.join("\n")
+  let more : Array[String] = []
+  if !kept.is_empty() {
+    more.push(sf::t("desktop.airdrop.kept", args=[("names", kept.join(", "))]))
+  }
+  if !missed.is_empty() {
+    more.push(sf::t("desktop.airdrop.missed", args=[("names", missed.join(", "))]))
+  }
+  if files.is_empty() && words == "" {
+    if !more.is_empty() {
+      toast_later(more.join(" "))
+    }
+    return
+  }
+  let key = airdrop_draft_now()
+  if key == "" {
+    airdrop_sheet.v = Some((words, sf::t("desktop.airdrop.sheetTitle", args=[("name", sender)]), files))
+    if !more.is_empty() {
+      toast_later(more.join(" "))
+    }
+    return
+  }
+  if !files.is_empty() {
+    draft_give(key, Given::Shared(files))
+  }
+  if words != "" {
+    draft_give(key, Given::Followed(words))
+  }
+  let said = [sf::t("desktop.airdrop.received", args=[("n", (files.length() + links.length()).to_string())])]
+  said.extend(more)
+  toast_later(said.join(" "))
+}
+
+///|
+/// What came with no chat open, taken once by the share sheet (sfapp's share_in_frame): its words, its title, its files.
+pub fn airdrop_sheet_take() -> Option[(String, String, Array[hostapi::Picked])] {
+  let got = airdrop_sheet.v
+  airdrop_sheet.v = Option::None
+  got
+}
+
+///|
+fn airdrop_peer_name(send : Option[codec::Json], id : String) -> String {
+  for p in settings::items(send, "peers") {
+    if settings::text(Some(p), "id") == id {
+      return settings::text(Some(p), "name")
+    }
+  }
+  id
+}
+
+///|
+/// The send followed as the host says it: the devices nearby shown as they are looked for, how it went said.
+fn airdrop_send_sync() -> Unit {
+  let send = settings::field(signals::untracked(airdrop_now), "send")
+  let state = settings::text(send, "state")
+  if state == airdrop_send_was.v {
+    return
+  }
+  airdrop_send_was.v = state
+  let to = airdrop_peer_name(send, settings::text(send, "to"))
+  match state {
+    "finding" =>
+    if airdrop_peers_shown.v == 0 || !sf::presented_open_of(airdrop_peers_shown.v) {
+      airdrop_peers_open()
+    }
+    "sending" => toast_later(sf::t("desktop.airdrop.sending", args=[("name", to)]))
+    "sent" => toast_later(sf::t("desktop.airdrop.sent", args=[("name", to)]))
+    "failed" => toast_later(sf::t("desktop.airdrop.sendFailed", args=[("error", settings::text(send, "error"))]))
+    _ => ()
+  }
+}
+
+///|
+/// The devices nearby to send to, as they are found: one pressed is sent to; 重新查找 looks again, 取消 (or closed
+/// unsaid) lets the files go.
+fn airdrop_peers_open() -> Unit {
+  let send = fn() { settings::field(airdrop_now(), "send") }
+  let peers = fn() { collections::arr_map(settings::items(send(), "peers"), fn(p) { settings::text(Some(p), "id") }) }
+  let chose = signals::ref_new(false)
+  sf::panel_nodes(sf::t("desktop.airdrop.peers.title"), fn(b, close) {
+    sf::words_node(b, fn() { sf::t("desktop.airdrop.peers.files", args=[("names", settings::strings(send(), "files").join(", "))]) }, fn() { airdrop_note }, loc="src/sfbase/airdrop.pion@stillfail") |> ignore
+    sf::group_node(b, fn(g) {
+      g.each(peers, fn(k) { k }, fn(row, k) {
+        let id = k.untracked()
+        sf::row_box_node(row, fn() { airdrop_peer_name(send(), id) }, press=fn() {
+          chose.v = true
+          airdrop_tell("send_to", [("peer", codec::Json::String(id))])
+          close()
+        }, fn(r) {
+          r.note(fn() {
+            for p in settings::items(send(), "peers") {
+              if settings::text(Some(p), "id") == id {
+                return settings::text(Some(p), "model")
+              }
+            }
+            ""
+          })
+          r.chevron()
+        }, loc="src/sfbase/airdrop.pion@stillfail")
+      }, loc="src/sfbase/airdrop.pion@stillfail")
+    }, loc="src/sfbase/airdrop.pion@stillfail")
+    b.show(fn() { peers().is_empty() }, fn(n) {
+      sf::words_node(n, fn() {
+        if settings::text(send(), "state") == "finding" {
+          sf::t("desktop.airdrop.peers.finding")
+        } else {
+          sf::t("desktop.airdrop.peers.none")
+        }
+      }, fn() { airdrop_note }, loc="src/sfbase/airdrop.pion@stillfail")
+      |> ignore
+    }, loc="src/sfbase/airdrop.pion@stillfail")
+  }, from=.Unanchored, foot=fn(f, close) {
+    sf::button_node(f, fn() { sf::t("common.cancel") }, fn() {
+      chose.v = true
+      airdrop_tell("send_cancel", [])
+      close()
+    }, tone=.Ghost, loc="src/sfbase/airdrop.pion@stillfail")
+    |> ignore
+    sf::button_node(f, fn() { sf::t("desktop.airdrop.peers.again") }, fn() { airdrop_tell("send_find", []) }, tone=.Plain, busy=fn() { settings::text(send(), "state") == "finding" }, loc="src/sfbase/airdrop.pion@stillfail")
+    |> ignore
+  }, gone=fn() {
+    airdrop_peers_shown.v = 0
+    if !chose.v {
+      airdrop_tell("send_cancel", [])
+    }
+  })
+  airdrop_peers_shown.v = sf::last_presented()
+}
+
+///|
+/// The host's panel's words in the app's language, given again as the language changes (after `sf::set_words`).
+pub fn airdrop_sync_words() -> Unit {
+  if ui::platform() != 0 {
+    return
+  }
+  let lang = sf::language()
+  if airdrop_words_lang.v == lang || !signals::untracked(airdrop_here) {
+    return
+  }
+  airdrop_words_lang.v = lang
+  let w = fn(key : String, args : Array[(String, String)]) { codec::Json::String(sf::t(key, args=args)) }
+  airdrop_tell("words", [
+    (
+      "words",
+      settings::obj([
+        ("ask", w("desktop.airdrop.ask.title", [("name", "{name}")])),
+        ("someone", w("desktop.airdrop.ask.someone", [])),
+        ("items", w("desktop.airdrop.ask.items", [("n", "{n}")])),
+        ("accept", w("desktop.airdrop.accept", [])),
+        ("decline", w("desktop.airdrop.decline", [])),
+        ("received", w("desktop.airdrop.receivedFrom", [("name", "{name}")])),
+        ("inDraft", w("desktop.airdrop.inDraft", [("n", "{n}")])),
+        ("preview", w("desktop.airdrop.preview", [])),
+        ("open", w("desktop.airdrop.open", [])),
+      ]),
+    ),
+  ])
+}
+
+///|
+/// MBUI_FIXTURE=settings-network-airdrop[-ask|-peers] (sfapp's fixture_open, MBUI_FILM_PLATFORM=0): AirDrop on, as a
+/// Mac's host would say it; `-ask` an iPhone's request asked (two photos and a link), `-peers` a send of two files
+/// looking for devices, two found so far.
+pub fn airdrop_fixture(mode : String) -> Unit {
+  let ask = if mode.ends_with("-ask") {
+    "{\"id\":\"0F8FAD5B-D9CB-469F-A165-70867728950E\",\"sender\":\"Zanwei's iPhone\",\"files\":[{\"name\":\"IMG_0412.HEIC\",\"size\":2483112,\"dir\":false},{\"name\":\"IMG_0413.HEIC\",\"size\":2310455,\"dir\":false}],\"links\":[\"https://still.fail/changelog\"]}"
+  } else {
+    ""
+  }
+  let send = if mode.ends_with("-peers") {
+    "{\"state\":\"finding\",\"files\":[\"发布清单.pdf\",\"截图 2026-12-10.png\"],\"peers\":[{\"id\":\"p1\",\"name\":\"Zanwei's iPhone\",\"model\":\"iPhone\"},{\"id\":\"p2\",\"name\":\"Studio iPad\",\"model\":\"iPad\"}],\"done\":0,\"total\":-1}"
+  } else {
+    "{\"state\":\"idle\",\"files\":[],\"peers\":[],\"done\":0,\"total\":-1}"
+  }
+  airdrop_signal().set(
+    "{\"supported\":true,\"on\":true,\"name\":\"Zanwei's MacBook Pro\",\"defaultName\":\"Zanwei's MacBook Pro\",\"state\":\"on\",\"asks\":[" +
+    ask +
+    "],\"receiving\":[],\"send\":" +
+    send +
+    "}",
+  )
+  // (its panels presented as the tree's airdrop_node is first made)
+  airdrop_told.set(signals::untracked(fn() { airdrop_told.get() }) + 1)
+}
+
+///|
+/// As at the start (sfbase's reset): nothing heard, shown, come or kept for the sheet.
+fn airdrop_reset() -> Unit {
+  airdrop_kept.v = Option::None
+  airdrop_shown.clear()
+  airdrop_answered.clear()
+  airdrop_came.clear()
+  airdrop_sheet.v = Option::None
+  airdrop_send_was.v = ""
+  airdrop_peers_shown.v = 0
+  airdrop_words_lang.v = ""
+  airdrop_told.set(0)
+}

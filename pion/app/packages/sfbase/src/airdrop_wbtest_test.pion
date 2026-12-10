@@ -1,0 +1,197 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "ui"
+import "utf16"
+import "view"
+
+// AirDrop as the Mac's host says it (airdrop.pion): nothing where the host has none or this is no Mac; an ask shown
+// once, answered once (the host told its id and the answer), let go of as the host no longer has it; what came put in
+// the draft of the chat open, else kept for the share sheet; a request that failed said; the host's panel given its
+// words once a language; the switch and the name told the host as they are set.
+
+///|
+fn ad_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+/// A Tester on a Mac whose host says `said` of AirDrop, words said as their keys.
+fn ad_rig(said : String) -> ui::Tester {
+  ui::set_platform(Some(0))
+  reset()
+  writings_reset()
+  sf::set_words(fn(key, _) { key })
+  let t = ui::Tester::tree(fn(root : view::View) -> Unit {
+    let _ = root.words(view::Live::By(fn() { "toast=" + toast_words() }), look=view::words_plain)
+    airdrop_node(root)
+  }, loc="src/sfbase/airdrop_wbtest_test.pion:28")
+  t.set_app_said("airdrop", said)
+  t
+}
+
+///|
+fn ad_said(asks : String) -> String {
+  "{\"supported\":true,\"on\":true,\"name\":\"Studio\",\"defaultName\":\"Zanwei's MacBook\",\"state\":\"on\",\"asks\":[" + asks + "],\"receiving\":[],\"send\":{\"state\":\"idle\",\"files\":[],\"peers\":[]}}"
+}
+
+///|
+let ad_ask : String = "{\"id\":\"abc-1\",\"sender\":\"Zanwei's iPhone\",\"files\":[{\"name\":\"IMG_0001.HEIC\",\"size\":123,\"dir\":false}],\"links\":[]}"
+
+///|
+fn ad_told(t : ui::Tester) -> Array[Option[codec::Json]] {
+  collections::arr_map(t.app_told("airdrop_act"), fn(a) { match codec::parse_json(a) { Ok(v) => Some(v), Err(_) => Option::None } })
+}
+
+///|
+fn ad_count[V](m : collections::OrderedMap[String, V]) -> Int {
+  collections::ordered_map_keys_iter(m).collect().length()
+}
+
+///|
+fn ad_done() -> Unit {
+  ui::set_platform(Option::None)
+  reset()
+  writings_reset()
+}
+
+///|
+test "airdrop: none where the host has none, nor on another platform than a Mac" {
+  let _ = ad_rig("")
+  ad_must(!airdrop_here(), "a host with no OpenDropKit: no AirDrop")
+  ad_must(airdrop_now() is Option::None, "nothing said")
+  ui::set_platform(Some(5))
+  reset()
+  ad_must(!airdrop_here(), "Linux: no AirDrop")
+  ad_done()
+}
+
+///|
+test "airdrop: what the host says read; the switch and the name told it" {
+  let t = ad_rig(ad_said(""))
+  ad_must(airdrop_here() && airdrop_on(), "here and on")
+  ad_must(airdrop_name() == "Studio" && airdrop_default_name() == "Zanwei's MacBook", "its names")
+  ad_must(airdrop_state_words() == "desktop.airdrop.showNote", "on: what it does")
+  airdrop_set(false)
+  airdrop_rename("Desk")
+  let told = ad_told(t)
+  ad_must(told.length() == 2, "two acts told")
+  ad_must(settings::text(told[0], "act") == "set" && settings::field(told[0], "on") is Some(codec::Json::False), "set off")
+  ad_must(settings::text(told[1], "act") == "name" && settings::text(told[1], "name") == "Desk", "renamed")
+  t.set_app_said("airdrop", utf16::replace_first(ad_said(""), old="\"state\":\"on\"", new="\"state\":\"failed\",\"error\":\"port in use\""))
+  airdrop_heard()
+  t.frame()
+  ad_must(airdrop_state_words() == "desktop.airdrop.failed", "failed: said why")
+  ad_done()
+}
+
+///|
+test "airdrop: an ask shown once and answered once; let go of as the host no longer has it" {
+  let t = ad_rig(ad_said(ad_ask))
+  airdrop_heard()
+  t.frame()
+  ad_must(collections::ordered_map_contains_mapkey(airdrop_shown, "abc-1"), "the ask shown")
+  airdrop_heard()
+  t.frame()
+  ad_must(ad_count(airdrop_shown) == 1, "shown once")
+  airdrop_answer("abc-1", true, "Zanwei's iPhone")
+  airdrop_answer("abc-1", false, "Zanwei's iPhone")
+  let told = collections::arr_filter(ad_told(t), fn(j) { settings::text(j, "act") == "answer" })
+  ad_must(told.length() == 1, "answered once")
+  ad_must(settings::text(told[0], "id") == "abc-1" && settings::field(told[0], "accept") is Some(codec::Json::True), "its id, accepted")
+  ad_must(toast_words() == "desktop.airdrop.receiving", "receiving said")
+  // (the host still says it a moment: not shown again)
+  airdrop_heard()
+  t.frame()
+  ad_must(ad_count(airdrop_shown) == 0, "answered: not shown again")
+  // answered on the host's panel: the app's let go of
+  t.set_app_said("airdrop", ad_said(utf16::replace_first(ad_ask, old="abc-1", new="abc-2")))
+  airdrop_heard()
+  t.frame()
+  ad_must(collections::ordered_map_contains_mapkey(airdrop_shown, "abc-2"), "the next ask shown")
+  t.set_app_said("airdrop", ad_said(""))
+  airdrop_heard()
+  t.frame()
+  ad_must(ad_count(airdrop_shown) == 0, "the host no longer asks: let go of")
+  ad_must(collections::arr_filter(ad_told(t), fn(j) { settings::text(j, "id") == "abc-2" }).is_empty(), "nothing answered for it here")
+  ad_done()
+}
+
+///|
+test "airdrop: an ask's lines, four names then how many more" {
+  let files : Array[codec::Json] = []
+  for i in 0..<7 {
+    files.push(settings::obj([("name", settings::str("f\{i}.jpg"))]))
+  }
+  let ask = settings::obj([("files", codec::Json::Array(files)), ("links", codec::Json::Array([settings::str("https://x.y")]))])
+  let lines = airdrop_ask_lines(ask)
+  ad_must(lines.length() == 5 && lines[0] == "f0.jpg" && lines[3] == "f3.jpg", "four names first")
+  ad_must(lines[4] == "desktop.airdrop.ask.more", "then how many more")
+  let few = settings::obj([("files", codec::Json::Array([settings::obj([("name", settings::str("a.png"))])])), ("links", codec::Json::Array([settings::str("https://x.y")]))])
+  ad_must(airdrop_ask_lines(few) == ["a.png", "https://x.y"], "a few: each")
+}
+
+///|
+test "airdrop: what came put in the draft of the chat open, its links after what is written" {
+  let _ = ad_rig(ad_said(""))
+  let r = ChatRef::{ station: "ws1/st1", session: "s-1", title: "整理发布清单", station_name: "Willow" }
+  app.nav.replace(Page::Chat(r))
+  airdrop_file_said("{\"id\":\"abc-1\",\"name\":\"IMG_0001.HEIC\",\"size\":5,\"index\":0,\"count\":2}", "hello".to_bytes())
+  airdrop_file_said("{\"id\":\"abc-1\",\"name\":\"b.txt\",\"size\":1,\"index\":1,\"count\":2}", "x".to_bytes())
+  airdrop_file_said("{\"id\":\"\",\"name\":\"lost\"}", "x".to_bytes())
+  airdrop_done_said("{\"id\":\"abc-1\",\"sender\":\"Zanwei's iPhone\",\"count\":2,\"links\":[\"https://example.com/a\"],\"kept\":[],\"failed\":[]}")
+  let waiting = draft_waiting("ws1/st1:s-1")
+  ad_must(waiting.length() == 2, "the files and the link given to the draft")
+  match waiting[0] {
+    Given::Shared(list) => {
+      ad_must(list.length() == 2 && list[0].name == "IMG_0001.HEIC" && list[0].size == 5.0 && list[0].held == 0, "the files with their bytes")
+      ad_must(list[1].bytes.length() == 1 && list[1].bytes[0] == b'x', "its bytes")
+    }
+    _ => panic("files given as shared in")
+  }
+  ad_must(waiting[1] is Given::Followed("https://example.com/a"), "the link after what is written")
+  ad_must(toast_words() == "desktop.airdrop.received", "said put in the draft")
+  ad_must(airdrop_sheet_take() is Option::None, "nothing for the sheet")
+  ad_must(ad_count(airdrop_came) == 0, "nothing kept")
+  ad_done()
+}
+
+///|
+test "airdrop: with no chat open, kept for the share sheet once; kept in Downloads and failed said" {
+  let _ = ad_rig(ad_said(""))
+  airdrop_file_said("{\"id\":\"abc-1\",\"name\":\"a.png\",\"size\":2,\"index\":0,\"count\":1}", "ab".to_bytes())
+  airdrop_done_said("{\"id\":\"abc-1\",\"sender\":\"\",\"count\":1,\"links\":[],\"kept\":[\"movie.mov\"],\"failed\":[]}")
+  ad_must(draft_waiting("ws1/st1:s-1").is_empty(), "no draft given")
+  match airdrop_sheet_take() {
+    Some((words, title, files)) => {
+      ad_must(words == "" && title == "desktop.airdrop.sheetTitle", "no words, its title")
+      ad_must(files.length() == 1 && files[0].name == "a.png", "its file")
+    }
+    Option::None => panic("kept for the share sheet")
+  }
+  ad_must(airdrop_sheet_take() is Option::None, "taken once")
+  ad_must(toast_words() == "desktop.airdrop.kept", "kept in Downloads said")
+  airdrop_done_said("{\"id\":\"abc-9\",\"sender\":\"x\",\"count\":0,\"links\":[],\"kept\":[],\"failed\":[],\"error\":\"cancelled\"}")
+  ad_must(toast_words() == "desktop.airdrop.receiveFailed", "a request failed said")
+  ad_must(airdrop_sheet_take() is Option::None, "nothing come of it")
+  ad_done()
+}
+
+///|
+test "airdrop: the host's panel given its words once a language; a send's end said" {
+  let t = ad_rig(ad_said(""))
+  airdrop_sync_words()
+  airdrop_sync_words()
+  let words = collections::arr_filter(ad_told(t), fn(j) { settings::text(j, "act") == "words" })
+  ad_must(words.length() == 1, "words given once")
+  ad_must(settings::text(settings::field(words[0], "words"), "accept") == "desktop.airdrop.accept", "its words")
+  let sent = utf16::replace_first(ad_said(""), old="\"state\":\"idle\",\"files\":[],\"peers\":[]", new="\"state\":\"sent\",\"files\":[],\"peers\":[{\"id\":\"p1\",\"name\":\"iPhone\",\"model\":\"\"}],\"to\":\"p1\"")
+  t.set_app_said("airdrop", sent)
+  airdrop_heard()
+  t.frame()
+  ad_must(toast_words() == "desktop.airdrop.sent", "sent said")
+  ad_done()
+}

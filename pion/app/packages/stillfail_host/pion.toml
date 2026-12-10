@@ -21,6 +21,7 @@ c_sources = [
   "native/stillfail_reports_apple.m",
   "native/stillfail_station_apple.m",
   "native/stillfail_move_applications_mac.m",
+  "native/stillfail_airdrop_mac.m",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
@@ -37,6 +38,9 @@ cc_flags = [
 frameworks = [
   "Foundation",
   "AppKit",
+  "Quartz",
+  "QuickLookThumbnailing",
+  "UniformTypeIdentifiers",
   "AuthenticationServices",
   "MetricKit",
   "SystemConfiguration",

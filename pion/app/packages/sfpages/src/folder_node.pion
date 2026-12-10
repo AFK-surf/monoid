@@ -125,6 +125,10 @@ fn row_items(src : sfbase::Source, f : FolderOf, b : Browse, in_ : sfbase::Drive
     if ui::platform() != 3 && ui::platform() != 5 {
       item(sf::t("android-misc.drive.share"), "external", fn() { share_entry(src, in_, e) })
     }
+    // (a Mac whose app carries AirDrop: sent to a device nearby, sfbase's airdrop.pion)
+    if sfbase::airdrop_here() {
+      item(sf::t("desktop.airdrop.airdropIt"), "external", fn() { airdrop_entry(src, in_, e) })
+    }
   } else if rights.zip {
     item(sf::t("web-pages.drive.downloadZip"), "download", fn() { save_entry(src, in_, e) })
   }
