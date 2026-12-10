@@ -325,6 +325,7 @@ export class McpEndpoint {
   private traces?: () => Traces | null;
   private runtimeOf?: (session: string) => string | undefined;
   private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+  private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
 
   constructor(
@@ -336,6 +337,7 @@ export class McpEndpoint {
       traces?: () => Traces | null;
       runtimeOf?: (session: string) => string | undefined;
       dynamicTools?: (session: string) => Promise<readonly Tool[]>;
+      resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
       sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
     },
   ) {
@@ -346,6 +348,7 @@ export class McpEndpoint {
     this.traces = options?.traces;
     this.runtimeOf = options?.runtimeOf;
     this.dynamicTools = options?.dynamicTools;
+    this.resolveDynamicTool = options?.resolveDynamicTool;
     this.sessionTools = options?.sessionTools;
   }
 
@@ -512,9 +515,21 @@ export class McpEndpoint {
         let reached: Tool | undefined;
         let tool: Tool | undefined;
         if (scope.kind === "server") {
-          const serverTools = await this.toolsForServer(session, scope.server, scoped);
           const full = `${scope.server}__${name}`;
-          tool = serverTools.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+          if (scoped.shadowedServers?.has(scope.server)) {
+            const sessServerTools = scoped.tools.filter((t) => t.mcpServer === scope.server);
+            tool = sessServerTools.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+          } else {
+            const direct = [...scoped.tools, ...this.tools()].filter((t) => t.mcpServer === scope.server);
+            tool = direct.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+            if (!tool && this.resolveDynamicTool) {
+              tool = await Promise.resolve(this.resolveDynamicTool(session, name, scope.server)).catch(() => undefined);
+            }
+            if (!tool && !this.resolveDynamicTool && this.dynamicTools) {
+              const serverTools = await this.toolsForServer(session, scope.server, scoped);
+              tool = serverTools.find((t) => serverLocalName(t, scope.server) === name || t.name === full || t.name === name);
+            }
+          }
           if (tool) name = tool.name;
         } else if (scope.kind === "core") {
           const extra = this.dynamicTools ? (await this.dynamicTools(session).catch(() => [])).filter((t) => !t.mcpServer) : [];
@@ -546,7 +561,17 @@ export class McpEndpoint {
               const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
               return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
             }
-            const named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;
+            let named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;
+            if (
+              !named &&
+              typeof given.name === "string" &&
+              this.resolveDynamicTool &&
+              given.name.includes("__") &&
+              !this.isShadowedGlobal(given.name, scoped.shadowedServers) &&
+              scoped.withheld?.has(given.name) !== true
+            ) {
+              named = await Promise.resolve(this.resolveDynamicTool(session, given.name)).catch(() => undefined);
+            }
             if (!named) return reply({ result: { content: [{ type: "text", text: `No station tool ${JSON.stringify(given.name)}: call station_tool with no name to list them.` }], isError: true } });
             const args = given.arguments;
             if (args === undefined || args === null) return reply({ result: { content: [{ type: "text", text: JSON.stringify(declared(named)) }] } });
@@ -559,9 +584,13 @@ export class McpEndpoint {
             reached ??
             scoped.tools.find((t) => t.name === name) ??
             (this.isShadowedGlobal(name, scoped.shadowedServers) || scoped.withheld?.has(name) === true ? undefined : this.tools().find((t) => t.name === name));
-          if (!tool && this.dynamicTools && name.includes("__") && !this.isShadowedGlobal(name, scoped.shadowedServers) && scoped.withheld?.has(name) !== true) {
-            const extra = await this.dynamicTools(session).catch(() => []);
-            tool = extra.find((t) => t.name === name);
+          if (!tool && name.includes("__") && !this.isShadowedGlobal(name, scoped.shadowedServers) && scoped.withheld?.has(name) !== true) {
+            if (this.resolveDynamicTool) {
+              tool = await Promise.resolve(this.resolveDynamicTool(session, name)).catch(() => undefined);
+            } else if (this.dynamicTools) {
+              const extra = await this.dynamicTools(session).catch(() => []);
+              tool = extra.find((t) => t.name === name);
+            }
           }
         }
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });

@@ -12,6 +12,8 @@ pub let MOST_ENTRIES : Int = 32
 pub let MOST_ARGS : Int = 64
 pub let MOST_TOOLS_PER_SERVER : Int = 128
 pub let MAX_TOOL_NAME_LEN : Int = 48
+pub let CLAUDE_MAX_FULL_TOOL_NAME_LEN : Int = 64
+pub let CLAUDE_MCP_SERVER_PREFIX : String = "sf-"
 pub let MAX_RESULT_BYTES : Int = 262144
 pub let MAX_IMAGE_RESULT_BYTES : Int = 8388608
 pub let MOST_VALUE : Int = 4096
@@ -1019,14 +1021,12 @@ fn sanitize_tool_segment(tool : String) -> String {
   }
 }
 
-/// Deterministic, order-independent exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
-/// Matches `managed-mcp-config.ts:319-341` using SHA-256 over `server + "\0" + tool`.
-/// Computes deterministic per-server bare tool names for `/mcp/x/<server>` (`localToolNames`).
-pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {
+fn map_tool_names(server : String, tools : Array[String], prefix : String, max_len : Int) -> Array[(String, String)] {
+  let cap = if max_len < 1 { 1 } else { max_len }
   let raw_by_tool : Array[String] = []
   let counts : Map[String, Int] = Map::new()
   for i in 0..<tools.length() {
-    let candidate = sanitize_tool_segment(tools[i])
+    let candidate = prefix + sanitize_tool_segment(tools[i])
     raw_by_tool.push(candidate)
     let prev = counts.get(candidate).unwrap_or(0)
     counts.set(candidate, prev + 1)
@@ -1036,7 +1036,7 @@ pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String
     let tool = tools[i]
     let candidate = raw_by_tool[i]
     let cnt = counts.get(candidate).unwrap_or(0)
-    if candidate.length() <= MAX_TOOL_NAME_LEN && cnt == 1 {
+    if candidate.length() <= cap && cnt == 1 {
       out.push((tool, candidate))
     } else {
       let hash_input = StringBuilder::new()
@@ -1044,52 +1044,39 @@ pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String
       hash_input.write_byte(0 as Byte)
       hash_input.write_string(tool)
       let digest = crypto::sha256_hex(hash_input.to_string().to_bytes())
-      let suffix = "_" + digest.slice(0, 8)
-      let prefix_max = MAX_TOOL_NAME_LEN - suffix.length()
-      let prefix = if candidate.length() > prefix_max {
-        candidate.slice(0, prefix_max)
+      let hash = digest.slice(0, 8)
+      let suffix = "_" + hash
+      if cap <= suffix.length() {
+        out.push((tool, if cap < hash.length() { hash.slice(0, cap) } else { hash }))
       } else {
-        candidate
+        let prefix_max = cap - suffix.length()
+        let head = if candidate.length() > prefix_max {
+          candidate.slice(0, prefix_max)
+        } else {
+          candidate
+        }
+        out.push((tool, head + suffix))
       }
-      out.push((tool, prefix + suffix))
     }
   }
   out
 }
 
+/// Deterministic, order-independent bare tool names for `/mcp/x/<server>` (`localToolNames`),
+/// keeping the full Claude name `mcp__sf-<server>__<tool>` within `CLAUDE_MAX_FULL_TOOL_NAME_LEN` (64 chars)
+/// and `<= MAX_TOOL_NAME_LEN`. Matches `managed-mcp-config.ts`.
+pub fn local_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {
+  let runtime_prefix_len = ("mcp__" + CLAUDE_MCP_SERVER_PREFIX + server + "__").length()
+  let rem = CLAUDE_MAX_FULL_TOOL_NAME_LEN - runtime_prefix_len
+  let capped = if rem < MAX_TOOL_NAME_LEN { rem } else { MAX_TOOL_NAME_LEN }
+  let budget = if capped < 1 { 1 } else { capped }
+  map_tool_names(server, tools, "", budget)
+}
+
+/// Deterministic, order-independent exported tool names (`^[a-zA-Z0-9_-]{1,48}$`) for one server.
+/// Matches `managed-mcp-config.ts` using SHA-256 over `server + "\0" + tool`.
 pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(String, String)] {
-  let raw_by_tool : Array[String] = []
-  let counts : Map[String, Int] = Map::new()
-  for i in 0..<tools.length() {
-    let candidate = server + "__" + sanitize_tool_segment(tools[i])
-    raw_by_tool.push(candidate)
-    let prev = counts.get(candidate).unwrap_or(0)
-    counts.set(candidate, prev + 1)
-  }
-  let out : Array[(String, String)] = []
-  for i in 0..<tools.length() {
-    let tool = tools[i]
-    let candidate = raw_by_tool[i]
-    let cnt = counts.get(candidate).unwrap_or(0)
-    if candidate.length() <= MAX_TOOL_NAME_LEN && cnt == 1 {
-      out.push((tool, candidate))
-    } else {
-      let hash_input = StringBuilder::new()
-      hash_input.write_string(server)
-      hash_input.write_byte(0 as Byte)
-      hash_input.write_string(tool)
-      let digest = crypto::sha256_hex(hash_input.to_string().to_bytes())
-      let suffix = "_" + digest.slice(0, 8)
-      let prefix_max = MAX_TOOL_NAME_LEN - suffix.length()
-      let prefix = if candidate.length() > prefix_max {
-        candidate.slice(0, prefix_max)
-      } else {
-        candidate
-      }
-      out.push((tool, prefix + suffix))
-    }
-  }
-  out
+  map_tool_names(server, tools, server + "__", MAX_TOOL_NAME_LEN)
 }
 
 /// Truncate UTF-8 string to at most `max_bytes` without splitting a multi-byte character.

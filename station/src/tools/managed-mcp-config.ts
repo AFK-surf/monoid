@@ -14,6 +14,8 @@ export const MOST_ARGS = 64;
 export const MOST_TOOLS_PER_SERVER = 128;
 /// Maximum length of an exported tool name (leaves room for runtime prefixes like `mcp__stillfail__`, 16 chars, under Claude's 64-char limit).
 export const MAX_TOOL_NAME_LEN = 48;
+/// Claude Code / Anthropic API hard limit on full tool name length (`mcp__<server>__<tool>`).
+export const CLAUDE_MAX_FULL_TOOL_NAME_LEN = 64;
 /// Maximum serialized bytes of a single tool call result before truncation.
 export const MAX_RESULT_BYTES = 256 * 1024;
 export const MAX_IMAGE_RESULT_BYTES = 8 * 1024 * 1024;
@@ -319,52 +321,45 @@ export function canonicalJson(value: unknown): string {
 /// a hash suffix derived solely from `(server, originalToolName)`, so reordering upstream tools never swaps names.
 export const CLAUDE_MCP_SERVER_PREFIX = "sf-";
 
-/// Computes deterministic per-server bare tool names for `/mcp/x/<server>` (sanitized, deduplicated, <= MAX_TOOL_NAME_LEN).
-export function localToolNames(server: string, tools: readonly string[]): Map<string, string> {
+function mapToolNames(server: string, tools: readonly string[], prefix: string, maxLen: number): Map<string, string> {
+  const cap = Math.max(1, maxLen);
   const rawByTool = new Map<string, string>();
   const counts = new Map<string, number>();
   for (const tool of tools) {
     const sanitized = tool.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "tool";
-    rawByTool.set(tool, sanitized);
-    counts.set(sanitized, (counts.get(sanitized) ?? 0) + 1);
-  }
-  const out = new Map<string, string>();
-  for (const tool of tools) {
-    const candidate = rawByTool.get(tool)!;
-    if (candidate.length <= MAX_TOOL_NAME_LEN && (counts.get(candidate) ?? 0) === 1) {
-      out.set(tool, candidate);
-    } else {
-      const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
-      const suffix = `_${hash}`;
-      const prefixMax = MAX_TOOL_NAME_LEN - suffix.length;
-      out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
-    }
-  }
-  return out;
-}
-
-export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
-  const rawByTool = new Map<string, string>();
-  const counts = new Map<string, number>();
-  for (const tool of tools) {
-    const sanitized = tool.replace(/[^a-zA-Z0-9_-]/g, "_").replace(/^_+|_+$/g, "") || "tool";
-    const candidate = `${server}__${sanitized}`;
+    const candidate = `${prefix}${sanitized}`;
     rawByTool.set(tool, candidate);
     counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
   }
   const out = new Map<string, string>();
   for (const tool of tools) {
     const candidate = rawByTool.get(tool)!;
-    if (candidate.length <= MAX_TOOL_NAME_LEN && (counts.get(candidate) ?? 0) === 1) {
+    if (candidate.length <= cap && (counts.get(candidate) ?? 0) === 1) {
       out.set(tool, candidate);
     } else {
       const hash = createHash("sha256").update(`${server}\0${tool}`).digest("hex").slice(0, 8);
       const suffix = `_${hash}`;
-      const prefixMax = MAX_TOOL_NAME_LEN - suffix.length;
-      out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
+      if (cap <= suffix.length) {
+        out.set(tool, hash.slice(0, cap));
+      } else {
+        const prefixMax = cap - suffix.length;
+        out.set(tool, `${candidate.slice(0, prefixMax)}${suffix}`);
+      }
     }
   }
   return out;
+}
+
+/// Computes deterministic per-server bare tool names for `/mcp/x/<server>`, keeping the full Claude name
+/// `mcp__sf-<server>__<tool>` within `CLAUDE_MAX_FULL_TOOL_NAME_LEN` (64 chars) and `<= MAX_TOOL_NAME_LEN`.
+export function localToolNames(server: string, tools: readonly string[]): Map<string, string> {
+  const runtimePrefixLen = `mcp__${CLAUDE_MCP_SERVER_PREFIX}${server}__`.length;
+  const budget = Math.max(1, Math.min(MAX_TOOL_NAME_LEN, CLAUDE_MAX_FULL_TOOL_NAME_LEN - runtimePrefixLen));
+  return mapToolNames(server, tools, "", budget);
+}
+
+export function exportedToolNames(server: string, tools: readonly string[]): Map<string, string> {
+  return mapToolNames(server, tools, `${server}__`, MAX_TOOL_NAME_LEN);
 }
 
 function truncateUtf8(str: string, maxBytes: number): string {

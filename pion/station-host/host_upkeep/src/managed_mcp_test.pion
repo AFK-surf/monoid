@@ -122,7 +122,6 @@ fn snap_manager(data : String) -> ManagedMcp {
     peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()),
     persist_lock: Mutex::new(0),
-    remote: Mutex::new(Map::new()),
     calls: AtomicInt::new(0),
   }
 }
@@ -278,10 +277,57 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let bare = m2.exposed_server_tools_with_peers("ws-1", "winnow", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
   debug_assert(bare.length() == 1 && bare[0].name == "ping", "bare local tool name on /mcp/x/winnow")
 
+  // P1-1: Call routing resolves against the full catalog (never broken by online-peer-first listing renames or 15m eviction).
+  match m2.resolve_remote_call_with_peers("ws-1", "bbbb22_winnow__ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "bbbb2222" && srv == "winnow" && orig == "ping", "old tagged merged call routes to B")
+    None => panic("old tagged merged call bbbb22_winnow__ping must still route to healthy B")
+  }
+  match m2.resolve_remote_server_call_with_peers("ws-1", "bbbb22_winnow", "ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "bbbb2222" && srv == "winnow" && orig == "ping", "old tagged scoped call routes to B")
+    None => panic("old tagged scoped call /mcp/x/bbbb22_winnow must still route to healthy B")
+  }
+  match m2.resolve_remote_call_with_peers("ws-1", "aaaa11_winnow__ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "aaaa1111" && srv == "winnow" && orig == "ping", "expired peer tagged merged call still routes to A")
+    None => panic("expired peer tagged call aaaa11_winnow__ping must still route to A")
+  }
+  match m2.resolve_remote_server_call_with_peers("ws-1", "aaaa11_winnow", "ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "aaaa1111" && srv == "winnow" && orig == "ping", "expired peer tagged scoped call still routes to A")
+    None => panic("expired peer tagged scoped call /mcp/x/aaaa11_winnow must still route to A")
+  }
+  match m2.resolve_remote_server_call_with_peers("ws-1", "winnow", "ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "bbbb2222" && srv == "winnow" && orig == "ping", "bare call routes to unique online peer B")
+    None => panic("bare call /mcp/x/winnow must route to unique online peer B")
+  }
+
+  // Sole-holder expired peer still routes by bare name so running sessions get unreachable errors instead of unknown tool.
+  m2.upsert_peer_server("ws-1", "aaaa1111", "Host-A", "sole", tools_catalog_hash([tool_a]), [tool_a])
+  m2.mark_peer_unreachable("ws-1", "aaaa1111", 1000000L)
+  match m2.resolve_remote_call_with_peers("ws-1", "sole__ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "aaaa1111" && srv == "sole" && orig == "ping", "expired sole-holder bare merged call routes to A")
+    None => panic("expired sole-holder sole__ping must still route to A")
+  }
+  match m2.resolve_remote_server_call_with_peers("ws-1", "sole", "ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "aaaa1111" && srv == "sole" && orig == "ping", "expired sole-holder bare scoped call routes to A")
+    None => panic("expired sole-holder /mcp/x/sole must still route to A")
+  }
+
+  // Non-transport PeerReply failures (peer replied error, stopping handover, busy, local cancel) must not count as unreached.
+  let active_stop = host_runtime::CancelToken::new()
+  let cancelled_stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(cancelled_stop)
+  let r_unreached = host_mesh::PeerReply::{ token: 0L, result: Err("dial failed"), unreached: true, stopped: false, stopping: false, no_bytes: false }
+  let r_replied = host_mesh::PeerReply::{ token: 0L, result: Err("peer request timed out"), unreached: false, stopped: false, stopping: false, no_bytes: false }
+  let r_stopping = host_mesh::PeerReply::{ token: 0L, result: Err("peer stopping"), unreached: true, stopped: true, stopping: true, no_bytes: false }
+  debug_assert(is_peer_reply_unreached(r_unreached, active_stop, "dial failed"), "transport failure marks unreached")
+  debug_assert(!is_peer_reply_unreached(r_replied, active_stop, "peer request timed out"), "non-unreached reply does not mark")
+  debug_assert(!is_peer_reply_unreached(r_stopping, active_stop, "peer stopping"), "handover stopping does not mark")
+  debug_assert(!is_peer_reply_unreached(r_unreached, active_stop, host_mesh::PEER_TRANSPORT_BUSY), "busy does not mark")
+  debug_assert(!is_peer_reply_unreached(r_unreached, cancelled_stop, "dial failed"), "local shutdown does not mark")
+
   // Host-A recovers -> clears unreachableSince and both appear again.
   m2.mark_peer_reachable("ws-1", "aaaa1111")
   let recovered = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(recovered.length() == 2 && recovered[0] == "aaaa11_winnow" && recovered[1] == "bbbb22_winnow", "recovery restores both")
+  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow" && recovered[1] == "bbbb22_winnow" && recovered[2] == "sole", "recovery restores both + sole")
 
   let _ = station_sys::unlink(tmp + "/mcp-catalog.json")
   let _ = station_sys::rmdir(tmp)
