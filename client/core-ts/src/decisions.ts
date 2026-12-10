@@ -467,7 +467,8 @@ export function ofRow(row: J): J | null {
 
 /// Whether a card is a system card (a login, a vault's secret, a phone, a rig, a sign-in, a password, a plugin install),
 /// as its station says it (station/src/store/card-kinds.ts `isSystemCard`): settled only where it is decided, never by
-/// a person's message.
+/// a person's message. Distinct from `systemCardKind`, which matches station-posted approval cards (`mcpServer`,
+/// `retire`, `move`) whose option labels are localized here and which are conversational cards.
 export function system(card: J): boolean {
   return kind(card) === "login" || ["vault", "adb", "rig", "signin", "password", "plugin"].some((f) => isObject(get(card, f)));
 }
@@ -627,9 +628,9 @@ export function inMessages(messages: J[], pendingOf: [number, boolean] | null | 
       isWaiting = false;
       isDismissed = false;
     } else {
-      // (an answer from here on its way settles it at once, as when the row is not known: its station's row says so
-      // only once it has it)
-      const sentHere = !replaced && sending.length > 0 && answer !== undefined;
+      // (an answer from here on its way settles a conversational card at once, as when the row is not known: its
+      // station's row says so only once it has it; a system card is never settled by words sent here)
+      const sentHere = !replaced && sending.length > 0 && answer !== undefined && !system(card);
       isWaiting = pendingOf[0] === seq && !sentHere;
       isDismissed = pendingOf[0] === seq && pendingOf[1] && !sentHere;
     }

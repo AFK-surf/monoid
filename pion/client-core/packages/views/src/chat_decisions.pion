@@ -29,14 +29,29 @@ fn live_ask(s : base_codec::Json) -> Option[String] {
 
 let LIVE_ASK_FIELDS : Array[String] = ["login", "station", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk"]
 
+/// Whether a shown card (`project_card`, `decisions.ts` `cardShown`) is a system card: never settled by a person's
+/// message (`decisions.ts` `system`, `is_system_card`).
+fn is_shown_system_card(s : base_codec::Json) -> Bool {
+  j_str(s, "type") == "login" ||
+  j_opt_str(s, "vault").is_some() ||
+  j_is_obj(base_codec::json_get(s, "vaultAsk")) ||
+  j_is_obj(base_codec::json_get(s, "passwordAsk")) ||
+  j_is_obj(base_codec::json_get(s, "signinAsk")) ||
+  j_is_obj(base_codec::json_get(s, "phoneAsk")) ||
+  j_is_obj(base_codec::json_get(s, "rigAsk")) ||
+  j_is_obj(base_codec::json_get(s, "pluginAsk"))
+}
+
 /// `inMessages`: each message's card (`card`, as shown) and how it stands (`decision`). `pending`: the card the chat's
 /// row waits on and whether it was let go, `None` where the row is not known, `Some(None)` where none waits. `sending`:
-/// what the viewer sent that has not come back as its entries yet (not failed): it answers the last card at once.
+/// what the viewer sent that has not come back as its entries yet (not failed): it answers the last conversational card
+/// at once, never a system card.
 fn cards_in_messages(
   messages : Array[base_codec::Json],
   pending : Option[Option[(Int, Bool)]],
   sending : Array[base_codec::Json],
   lang : String,
+  pending_system : Bool = false,
 ) -> Unit {
   let cards : Array[Int] = []
   for i in 0..<messages.length() {
@@ -80,8 +95,9 @@ fn cards_in_messages(
       None => (answer.is_none() && !replaced, false)
       Some(None) => (false, false)
       Some(Some((p, let_go))) => {
-        // (an answer from here on its way settles it at once, as when the row is not known)
-        let sent_here = !replaced && sending.length() > 0 && answer.is_some()
+        // (an answer from here on its way settles a conversational card at once, as when the row is not known; a
+        // system card is never settled by words sent here)
+        let sent_here = !replaced && sending.length() > 0 && answer.is_some() && !(pending_system && p == seq) && !is_shown_system_card(s)
         (p == seq && !sent_here, p == seq && let_go && !sent_here)
       }
     }

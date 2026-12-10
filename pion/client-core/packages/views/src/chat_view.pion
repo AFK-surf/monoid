@@ -1117,7 +1117,8 @@ pub fn project_chat(
   // still.fail's notices as the page shows them together (`views.ts` `#shown`'s `blockedUnder`, the turns' marks,
   // `foldNotices`, `drawn`'s `notice.md`).
   // Where each card stands (`decisions.ts` `inMessages`): the one its row waits on still waiting unless answered from
-  // here (`local.ts` `answered`: something sent on its way, or sent here after it), the rest as answered or replaced.
+  // here (`local.ts` `answered`: something sent on its way, or sent here after it; never settling a system card), the
+  // rest as answered or replaced.
   let sending : Array[base_codec::Json] = []
   for o in outbox_out { if j_str(o, "state") != "failed" { sending.push(o) } }
   let sent_after = fn(seq : Int) -> Bool {
@@ -1151,7 +1152,7 @@ pub fn project_chat(
     }
     None => None
   }
-  cards_in_messages(messages, pending, sending, lang)
+  cards_in_messages(messages, pending, sending, lang, pending_system=row_system)
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
   // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a

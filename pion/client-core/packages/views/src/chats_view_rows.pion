@@ -172,17 +172,17 @@ pub fn card_of_row(row : base_codec::Json) -> Option[base_codec::Json] {
 ///|
 /// Whether a card is a system card (a login, a vault's secret, a phone, a rig, a sign-in, a password, a plugin install),
 /// as its station says it (station/src/store/card-kinds.ts `isSystemCard`): settled only where it is decided, never by
-/// a person's message (`decisions.ts` `system`).
+/// a person's message (`decisions.ts` `system`). Distinct from `system_card_kind` (`chat_view.pion`), which matches
+/// station-posted approval cards (`mcpServer`, `retire`, `move`) whose option labels are localized here and which are
+/// conversational cards.
 fn is_system_card(card : base_codec::Json) -> Bool {
-  if j_str(card, "type") == "login" {
-    return true
-  }
-  for f in ["vault", "adb", "rig", "signin", "password", "plugin"] {
-    if j_is_obj(base_codec::json_get(card, f)) {
-      return true
-    }
-  }
-  false
+  j_str(card, "type") == "login" ||
+  j_is_obj(base_codec::json_get(card, "vault")) ||
+  j_is_obj(base_codec::json_get(card, "adb")) ||
+  j_is_obj(base_codec::json_get(card, "rig")) ||
+  j_is_obj(base_codec::json_get(card, "signin")) ||
+  j_is_obj(base_codec::json_get(card, "password")) ||
+  j_is_obj(base_codec::json_get(card, "plugin"))
 }
 
 fn is_dismissed_card(card : base_codec::Json) -> Bool {
