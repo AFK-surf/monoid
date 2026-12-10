@@ -233,7 +233,7 @@ fn pane_room_now(src : sfbase::Source, w : sfbase::Workspace, ww : Double) -> Pa
   let crowded = own &&
   (sf::native_input() is .Finger) &&
   ww - rail_left() - side_on_fold().unwrap_or(wide.side_w.get()) < page_beside_least
-  let folded = (wide.folded.get() && !wide.tape.get()) || crowded
+  let folded = (side_folds() && !wide.tape.get()) || crowded
   let on_fold = if folded { None } else { side_on_fold() }
   let bar = (own && folded) || bare
   let s = if gated { 0.0 } else { on_fold.unwrap_or(wide.side_w.get()) }
@@ -629,7 +629,7 @@ pub fn pane_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         let r = pane_room(src, w, v.window_w())
         let group = if sf::native_on() { "tabs" } else { side_group(src, w.id) }
         let cause : FoldIs = FoldIs::{
-          folded: wide.folded.get(),
+          folded: side_folds(),
           peeking: wide.peeking.get(),
           bare: r.gated || r.bare,
           side: w.id + "\n" + group,
@@ -1047,15 +1047,15 @@ fn pane_edge_stands(src : sfbase::Source, n : view::View) -> Bool {
 fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : sf::TipLayer) -> Unit {
   let held = signals::signal(false, same=fn(a, b) { a == b })
   let words = fn() {
-    if wide.folded.get() {
+    if side_folds() {
       sf::t("web-main.sidebar.open")
     } else {
       sf::t("web-pages.workspace.resizeSidebar") + " · " + sf::t("web-main.sidebar.close")
     }
   }
   // (its width dragged open and shown a while; folded, only pressed, any way it moves)
-  let sized = fn() { !wide.folded.get() || wide.peeking.get() }
-  let fold = fn() { wide.folded.set(!wide.folded.get()) }
+  let sized = fn() { !side_folds() || wide.peeking.get() }
+  let fold = fn() { if !side_stays() { wide.folded.set(!wide.folded.get()) } }
   n
   .width(.Is(Some(ui::Space::px(.S3))), loc="src/sfdesk/pane_view.pion@stillfail")
   .height(.By(fn() { Some(sf::dmax(0.0, n.window_h() - pane_top() - pane_foot())) }), loc="src/sfdesk/pane_view.pion@stillfail")
@@ -1152,13 +1152,13 @@ fn pane_edge(n : view::View, holder : view::View, src : sfbase::Source, tips : s
   sf::action_box_node(e, words, fn(_) { fold() }, in_node=true, fn(v) {
     v
     .focus_ring(.Is(Option::None), loc="src/sfdesk/pane_view.pion@stillfail")
-    .cursor(.By(fn() { if wide.folded.get() { Option::None } else { Some(.ResizeX) } }), loc="src/sfdesk/pane_view.pion@stillfail")
+    .cursor(.By(fn() { if side_folds() { Option::None } else { Some(.ResizeX) } }), loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
   e.box(fn(g) {
     g.over(.Is(true), loc="src/sfdesk/pane_view.pion@stillfail").padding(.Is((ui::Space::px(sf::edge_in), 0.0, 0.0, 0.0)), loc="src/sfdesk/pane_view.pion@stillfail") |> ignore
-    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !wide.folded.get() }, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
+    sf::edge_look_node(g, fn() { false }, fn() { e.pointed() || e.focus_shown() || held.get() }, fn() { held.get() }, line=fn() { !side_folds() }, pull=pull, loc="src/sfdesk/pane_view.pion@stillfail")
     |> ignore
   }, loc="src/sfdesk/pane_view.pion@stillfail")
   |> ignore
