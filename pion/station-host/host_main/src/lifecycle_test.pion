@@ -63,6 +63,17 @@ test "leave_run: what a station taking over wrote stays, the same words too" {
   debug_assert(pid_in(dir + "/hub.json") == 5353L, "hub.json is the next station's")
 }
 
+test "leave_run: a station handing over leaves health.json, its last heartbeat's pid in it too" {
+  let dir = run_test_dir("handed")
+  let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7)
+  // (the next one wrote its own; this one's heartbeat, before the handover came, put this pid back over it)
+  control.handover.store(1)
+  leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
+  debug_assert(run_test_has(dir, "health.json"), "health.json removed as this station handed over")
+  debug_assert(pid_in(dir + "/health.json") == 4242L, "health.json as it was")
+  for f in ["mcp.json", "hub.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+}
+
 test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {
   debug_assert(launcher_ports(Some("4761,4760")) == (4761, 4760), "both ports")
   for bad in ["", "4761", "4761,", ",4760", "0,4760", "4761,0", "4761,4760,1", "-1,4760", "a,4760", "65536,4760", "4761, 4760"] {

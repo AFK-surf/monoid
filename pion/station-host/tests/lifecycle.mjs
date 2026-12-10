@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { once } from "node:events";
-import { access, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rename, rm, stat, watch, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -22,6 +22,21 @@ const farviewRelease = process.env.STILLFAIL_TEST_FARVIEW_HANDOVER;
 const farviewFixture = farviewRelease ? (await import("./farview_handover_fixture.mjs")).farviewHandoverFixture(data, farviewRelease) : null;
 let chrome;
 const cli = async (...args) => (await run(binary, [...args, "--data", data], { timeout: 5000 })).stdout.trim();
+
+// Until the file at `path` says what `ok` takes, as its directory tells of each change (a rename over it, a write).
+async function untilFile(path, ok) {
+  const stop = new AbortController();
+  const changes = watch(dirname(path), { signal: stop.signal });
+  const said = async () => { try { return ok(await readFile(path, "utf8")); } catch { return false; } };
+  try {
+    if (await said()) return;
+    for await (const _ of changes) if (await said()) return;
+  } catch (e) {
+    if (e.name !== "AbortError") throw e;
+  } finally {
+    stop.abort();
+  }
+}
 
 async function start(env = {}, extraArgs = ["--launcher-carries"], dir = data) {
   const listeners = [];
@@ -158,14 +173,12 @@ try {
   b.send({ op: "drain" });
   assert.equal(await b.next("drained"), "idle");
   // A station taking over writes its own in run/ before this one has gone (a Node one's ports.json as it starts, its
-  // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up): this one leaves what is not its own as it stops.
-  // The one taking over is a process started after this one, as the next station is: its health.json this one no longer
-  // writes over at its heartbeat (every second, at any time before the handover).
+  // status.sock and mcp.sock renamed in, hub.json as it takes the sessions up, health.json before it says it is ready):
+  // this one leaves what is not its own as it stops, and health.json whole as it hands over.
   const runDir = join(data, "run");
-  const next = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
-  active.add({ child: next, ended: once(next, "exit") });
-  await once(next, "spawn");
-  const taker = { hub: `{"pid":${next.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, health: `{"pid":${next.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
+  const taker = { hub: `{"pid":${process.pid}}\n`, ports: `{"admin":${b.child.pid}}\n`, mcp: `{"port":${b.child.pid}}\n` };
+  await writeFile(join(runDir, "health.json.next"), `{"pid":${process.pid}}\n`);
+  await rename(join(runDir, "health.json.next"), join(runDir, "health.json"));
   for (const [name, text] of Object.entries(taker)) {
     await writeFile(join(runDir, `${name}.json.next`), text);
     await rename(join(runDir, `${name}.json.next`), join(runDir, `${name}.json`));
@@ -174,10 +187,14 @@ try {
   await rename(join(runDir, "status.sock.next"), join(runDir, "status.sock"));
   await writeFile(join(runDir, "mcp.sock.next"), "");
   await rename(join(runDir, "mcp.sock.next"), join(runDir, "mcp.sock"));
+  // (this one's heartbeat after the next one's health.json, before the handover: the order a handover to Node may take,
+  // waited for as the file changes, never by a clock)
+  await untilFile(join(runDir, "health.json"), (text) => JSON.parse(text).pid === b.child.pid);
   b.send({ op: "handover" });
   assert.deepEqual(await b.next("carry"), expectedCarry);
   assert.deepEqual(await b.ended, [0, null]);
   for (const [name, text] of Object.entries(taker)) assert.equal(await readFile(join(runDir, `${name}.json`), "utf8"), text, `the next station's ${name}.json left as it wrote it`);
+  assert.equal(JSON.parse(await readFile(join(runDir, "health.json"), "utf8")).pid, b.child.pid, "health.json left as it handed over (the next one says it again once this one is gone)");
   await access(join(runDir, "status.sock"));
   await access(join(runDir, "mcp.sock"));
 

@@ -29,7 +29,6 @@ import { recordNodeCrash, reportLauncherEvents, reportNodeCrash } from "./ops/la
 import { stationLog } from "./ops/log-export.ts";
 import { Forewarn, lookAt } from "./ops/forewarn.ts";
 import { pressureNow, pressureSince } from "./ops/pressure.ts";
-import { startedAfter } from "./ops/previous.ts";
 import { ConfigFile } from "./ops/config.ts";
 import { InvalidJsonFile } from "./ops/json-file.ts";
 import { ErrorReports, builtKey } from "./ops/telemetry.ts";
@@ -73,7 +72,7 @@ import {
   PEER_PROBE_MIN_INTERVAL_MS,
   PEER_PROBE_TIMEOUT_MS,
   computeMeshReachable,
-  healthPid,
+  healthSaying,
   loopLagFromHistogram,
   pickProbeTargets,
   writeHealth,
@@ -309,9 +308,9 @@ function run() {
   );
   // What the parts hold only in memory (the vault's grants), carried over to the next process at a handover.
   let carry = async () => {};
-  // Said of this process in <data>/run/health.json (ops/health.ts) until it stops or hands over: what the next one says
-  // from then on.
-  let healthSaid = true;
+  // Said of this process in <data>/run/health.json (ops/health.ts `healthSaying`) until it stops or hands over: what the
+  // next one says from then on.
+  const health = healthSaying((h) => writeHealth(data, h), (ms) => wall.sleep(ms), (e) => log.warn("station", "health.json not written", { error: e.message }));
   // The samples' timers (one says the heartbeat), stopped as the process stops.
   const timers: (() => void)[] = [];
   const running = Effect.gen(function* () {
@@ -336,15 +335,13 @@ function run() {
     let online = plane.state.reached;
     let lastFront = mesh.frontLink?.() ?? ("direct" as const);
     let lastFrontAttached = peers.isAttached() && lastFront !== "reconnecting";
-    let healthWritten: Promise<void> = Promise.resolve();
-    let healthYielded = false;
     const sayHealth = () => {
-      if (!healthSaid) return;
+      if (!health.saying) return;
       const front = mesh.frontLink?.() ?? ("direct" as const);
       const frontAttached = peers.isAttached() && front !== "reconnecting";
       const relayConflict = mesh.relayConflict?.() === true;
       const meshReachable = computeMeshReachable({ front, frontAttached, relayConflict, peerProbe: lastPeerProbe });
-      const health = {
+      const said = {
         pid: process.pid,
         updatedAt: wall.now(),
         heldMaxMs: Math.round(heldMs),
@@ -358,20 +355,10 @@ function run() {
         rssBytes: process.memoryUsage.rss(),
         ...(lastOpenFds !== null ? { openFds: lastOpenFds } : {}),
       };
-      // (not said while a station process started after this one, the next taking over, says it: left as that one
-      // wrote it; said again should that one be gone with this one still serving)
-      healthWritten = healthWritten
-        .then(async () => {
-          const said = await healthPid(data);
-          const later = said !== null && said !== process.pid && (await startedAfter(said));
-          if (later !== healthYielded) log.info("station", later ? "health.json said by the next station process" : "health.json said by this station process again", { pid: said });
-          healthYielded = later;
-          if (!later && healthSaid) await writeHealth(data, health);
-        })
-        .catch((e: Error) => log.warn("station", "health.json not written", { error: e.message }));
+      health.say(said);
     };
     const runPeerProbe = async (reason: "attach" | "front" | "online" | "heartbeat") => {
-      if (!healthSaid || probeInFlight || !peers.isAttached()) return;
+      if (!health.saying || probeInFlight || !peers.isAttached()) return;
       const front = mesh.frontLink?.() ?? ("direct" as const);
       if (front === "reconnecting") return;
       const now = wall.now();
@@ -458,7 +445,13 @@ function run() {
         void runPeerProbe("online");
       }
     });
+    // (ready once health.json says this process, or HEALTH_WAIT_MS on: the launcher hands over from the one before after
+    // it; and said again once that one is gone, whatever it wrote or removed meanwhile, as one from before this did.
+    // `gone` also ends at PREVIOUS_LIMIT_MS with that one still there: one still writing past it, stuck, is said over at
+    // this one's next sample after it ends)
+    yield* Effect.promise(() => health.settled());
     control.ready(version());
+    void (yield* Previous).gone.then(() => sayHealth());
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
     // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
     void reportLauncherEvents(data).catch(() => {});
@@ -605,7 +598,7 @@ function run() {
   function stop(why: string, exitCode = 0) {
     if (stopping) return;
     stopping = true;
-    healthSaid = false;
+    void health.stop();
     // No more heartbeats or samples while it stops: the launcher may have closed the channel already.
     timers.splice(0).forEach((stopTimer) => stopTimer());
     log.info("station", "stopping", { why });
@@ -615,7 +608,9 @@ function run() {
   control.on("stop", () => stop("asked to stop"));
   control.on("handover", () => {
     // (what the parts carry is given first: some is asked of the sessions' program, which answers at once)
-    void (stopping ? Promise.resolve() : carry().catch((error) => log.warn("station", "nothing carried over", { error: (error as Error).message }))).then(() => stop("handed over to the next station process"));
+    // (health.json is the next process's from here: no write of this one's starts, the one in flight waited for, at
+    // most HEALTH_WAIT_MS, before anything is carried)
+    void (stopping ? Promise.resolve() : health.stop().then(() => carry()).catch((error) => log.warn("station", "nothing carried over", { error: (error as Error).message }))).then(() => stop("handed over to the next station process"));
   });
   fiber.addObserver((exit) => {
     if (!stopping) {

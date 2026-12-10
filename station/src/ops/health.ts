@@ -4,7 +4,7 @@
 // nothing, and what it wrote last grows old (HEALTH_FRESH_MS), which is how a hung station is told from one that serves.
 // What presence.json says (the cloud's socket) is not enough: a station whose link to its front is gone, or whose main
 // thread is held, stays "online" there.
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { renameRetrying, type RenameRetry } from "./files.ts";
 
@@ -165,10 +165,39 @@ export function pickProbeTargets(
 
 export const healthPath = (data: string) => join(data, "run", "health.json");
 
-/// The pid health.json names now; null where it names none (none there, half written, not JSON).
-export async function healthPid(data: string): Promise<number | null> {
-  const said = await readFile(healthPath(data), "utf8").then((t) => (JSON.parse(t) as { pid?: unknown }).pid, () => null);
-  return typeof said === "number" && Number.isSafeInteger(said) && said > 0 ? said : null;
+/// How long a start or a handover waits for health.json's write in flight, at most: health.json says how a process is,
+/// for the launcher and `stillfail status`; a write that fails or does not return (a full disk, a file the system
+/// holds) never holds up the process's ready or its handover.
+export const HEALTH_WAIT_MS = 2_000;
+
+/// What this process says in run/health.json, a write at a time in order (`writeHealth`). Who says it in a handover
+/// goes by its events, never by the pid in the file (a look at it and a write after it leave a window for the other
+/// process between them):
+/// - the process handed over stops saying it as the handover begins (`stop`, before what it carries is given), what
+///   was in flight then waited for, and no write starts after it; it leaves the file as it stops;
+/// - the next one says it before it says it is ready (`settled`), and again once the one before is gone (main.ts,
+///   `Previous.gone`), whatever that one, or one from before this rule, wrote or removed meanwhile.
+/// The waits end at `HEALTH_WAIT_MS`, and a failed write is said in the log only (`warn`).
+export function healthSaying(write: (health: Health) => Promise<void>, sleep: (ms: number) => Promise<void>, warn: (error: Error) => void) {
+  let saying = true;
+  let last: Promise<void> = Promise.resolve();
+  const settled = () => Promise.race([last, sleep(HEALTH_WAIT_MS)]);
+  return {
+    get saying() {
+      return saying;
+    },
+    say(health: Health): void {
+      if (!saying) return;
+      last = last.then(() => (saying ? write(health) : undefined)).catch((e: Error) => warn(e));
+    },
+    /// What was asked written so far, written (or failed), or `HEALTH_WAIT_MS` gone.
+    settled,
+    /// Said no more: no write starts from now; the one in flight waited for as `settled`.
+    stop(): Promise<void> {
+      saying = false;
+      return settled();
+    },
+  };
 }
 
 /// Written whole: to a file of this process's own beside it, then renamed into place (a reader never sees half of it),

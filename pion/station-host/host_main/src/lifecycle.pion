@@ -220,18 +220,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
   control.ports_id = file_id(dir + "/ports.json")
   fs_write_atomic_bytes(dir + "/hub.json", station_ops::own_hub_mark(getpid()).to_bytes())?
-  // (not said while a station process started after this one, the next taking over, says it: left as that one wrote
-  // it, and this one's leave_run leaves it too; said again should that one be gone with this one still serving)
-  let me = station_ops::process_seen(getpid())
-  let health_yielded : Array[Bool] = [false]
   let write_health = fn(p : String, body : String, p_id : Int, seq : Int) -> Result[Unit, String] {
-    let said = pid_in(p)
-    let later = said > 0L && said != p_id.to_int64() && station_ops::started_after(station_ops::process_seen(said.to_int()), me)
-    if later != health_yielded[0] {
-      health_yielded[0] = later
-      io_eprintln(w, if later { "health.json said by the next station process (" + said.to_string() + ")" } else { "health.json said by this station process again" })
-    }
-    if later { return Ok(()) }
     host_upkeep::write_private_retrying(w, p, body, p_id, seq)
   }
   let log_health_err = fn(msg : String) -> Unit { io_eprintln(w, msg) }
@@ -743,11 +732,14 @@ fn pid_in(path : String) -> Int64 {
 // own before this one has gone (a Node one renames its status.sock in and writes ports.json as it starts, hub.json as
 // it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). hub.json
 // and health.json are this process's by the pid they name (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
+// health.json is left whole as it hands over (`control.handover`): from the handover on it is the next process's to say,
+// which a Node one began before this one stopped saying it (its first is written before it is ready, main.ts), and this
+// one's last heartbeat before the handover may have put this pid back over it.
 fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
-  gone("health.json", pid_in(dir + "/health.json") == pid)
+  gone("health.json", control.handover.load() == 0 && pid_in(dir + "/health.json") == pid)
   gone("mcp.json", control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
   gone("hub.json", pid_in(dir + "/hub.json") == pid)

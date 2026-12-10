@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { heldBy } from "../src/ops/held.ts";
-import { PREVIOUS_EXIT_LIMIT_MS, PREVIOUS_LIMIT_MS, judge, ownMark, previousExited, previousProcess, readMark, startedAfter, type Probe, type Seen } from "../src/ops/previous.ts";
+import { PREVIOUS_EXIT_LIMIT_MS, PREVIOUS_LIMIT_MS, judge, ownMark, previousExited, previousProcess, readMark, type Probe, type Seen } from "../src/ops/previous.ts";
 import { platform, type ProcessIdentity } from "../src/platform/index.ts";
 import { procIdentityOf } from "../src/platform/text.ts";
 
@@ -226,25 +226,4 @@ test("this machine: a live process of this user named with another start, or by 
   const before = (identity.startedAt ?? 0) / 1000 - 3600;
   utimesSync(join(run, "hub.json"), before, before);
   assert.equal(heldBy(data), null, "written an hour before it started");
-});
-
-test("a process started after this one, as health.json's saying goes to it (main.ts), Pion's started_after alike", async () => {
-  const OWN = 2000;
-  const id = (tgid: number, startTicks: number, bootId = BOOT, zombie = false): ProcessIdentity => ({ bootId, startTicks, startedAt: null, tgid, zombie });
-  const at = (them: ProcessIdentity | null, me: ProcessIdentity | null, signal: Seen["signal"] = "ours", startTimeOf: number | null = null): Probe => ({
-    signal: (pid) => (pid === PID ? signal : "ours"),
-    identity: () => null,
-    identitySoon: async (pid) => (pid === PID ? them : me),
-    startTimeOf: async (pid) => (pid === PID ? startTimeOf : null),
-  });
-  assert.equal(await startedAfter(PID, at(id(PID, 4300), id(OWN, 4242)), OWN, NOW), true, "Linux: later ticks");
-  assert.equal(await startedAfter(PID, at(id(PID, 4100), id(OWN, 4242)), OWN, NOW), false, "Linux: earlier ticks");
-  assert.equal(await startedAfter(PID, at(id(PID, 4242), id(OWN, 4242)), OWN, NOW), false, "the same start is not later");
-  assert.equal(await startedAfter(PID, at(id(PID, 4300, BOOT, true), id(OWN, 4242)), OWN, NOW), false, "a zombie");
-  assert.equal(await startedAfter(PID, at(null, null, "ours", NOW + 1000), OWN, NOW), true, "macOS/Windows: by the clock");
-  assert.equal(await startedAfter(PID, at(null, null, "ours", NOW - 1000), OWN, NOW), false, "started before");
-  assert.equal(await startedAfter(PID, at(null, null, "ours", null), OWN, NOW), false, "nothing told: not later");
-  assert.equal(await startedAfter(PID, at(null, null, "gone", NOW + 1000), OWN, NOW), false, "gone");
-  assert.equal(await startedAfter(PID, at(null, null, "foreign", NOW + 1000), OWN, NOW), false, "another user's");
-  assert.equal(await startedAfter(OWN, at(null, null, "ours", NOW + 1000), OWN, NOW), false, "this process");
 });
