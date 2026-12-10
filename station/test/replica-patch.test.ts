@@ -193,6 +193,23 @@ test("a head put onto a base goes only onto that head: another run's head is kep
   }
 });
 
+test("a place said to have rolled back since its base was confirmed: the levelling starts again from what it holds", async () => {
+  const root = dataDir("patch-hello-rollback");
+  const k = keeperOf(root);
+  let cap = false;
+  const first = await level(new PeerPlace(keeper, k.ask, { patch: true, onPatch: (v) => { cap = v; } }), HOME, ownOf(headOf(10)));
+  const known = (first as { known: Known }).known;
+  assert.ok(known.head !== undefined && cap);
+  const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
+  await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
+  await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+  // (a hello answered by it since says it takes no patches)
+  await assert.rejects(level(new PeerPlace(keeper, k.ask, { patch: false }), HOME, ownOf(headOf(12)), known), HeadMoved);
+  assert.ok(readFileSync(join(root, HOME, origin, gen, "head.json")).equals(Buffer.from(JSON.stringify(other))), "the other run's head stays");
+  const again = await level(new PeerPlace(keeper, k.ask, { patch: false }), HOME, ownOf(headOf(12)));
+  assert.equal(again.behind, true, "from held: another run there");
+});
+
 test("a place that took patches answering no digest stops the levelling: nothing moves on or goes", async () => {
   const root = dataDir("patch-no-digest");
   const k = keeperOf(root, { noDigest: true });

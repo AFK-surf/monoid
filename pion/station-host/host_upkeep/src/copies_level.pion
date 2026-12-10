@@ -405,15 +405,19 @@ fn put_head_known(
 ) -> Result[Unit, Failed] {
   let raw = station_replica::head_to_bytes(h)
   let most = station_replica::head_patch_most
+  let had_base = k.head_digest != ""
   let base_hash = if peer_patch { k.head_digest } else { "" }
   let base = if peer_patch { k.head } else { None }
   k.head_digest = ""
   k.head = None
+  let moved = fn(why : String) -> Failed { Failed::{why:"head moved: " + why,unreached:false} }
   if !peer_patch {
+    // (a base confirmed by a place that says now it takes no heads put onto another: rolled back since; only a
+    // levelling from what it holds may put a head there unconditionally)
+    if had_base { return Err(moved("the place no longer takes heads put onto another")) }
     put_head_with(ask, ws, h, peer_zstd=peer_zstd, on_zstd=on_zstd)?
     return Ok(())
   }
-  let moved = fn(why : String) -> Failed { Failed::{why:"head moved: " + why,unreached:false} }
   let put = fn(kind : String, more : Array[(String,base_codec::Json)], body : Bytes) -> Result[String, Failed] {
     let fields = [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str(kind)),("name",base_codec::json_str("head.json"))]
     for f in more { fields.push(f) }

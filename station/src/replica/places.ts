@@ -497,13 +497,13 @@ export class FolderPlace implements Place {
   async putWholeHead(ws: string, origin: string, gen: string, bytes: Buffer, base?: string): Promise<string> {
     check(ws, origin, gen);
     return this.#withLock(ws, origin, async () => {
-      if (base !== undefined) await this.#heldIs(ws, origin, gen, base);
+      if (base !== undefined) await this.#heldIs(ws, origin, gen, base, MOST_HEAD_READ);
       return this.#putHeadLocked(ws, origin, gen, bytes);
     });
   }
 
-  async #heldIs(ws: string, origin: string, gen: string, base: string): Promise<Buffer> {
-    const held = await this.#readBoundedPath(join(this.dir(ws, origin), gen, "head.json"), MOST_HEAD_READ).catch(() => null);
+  async #heldIs(ws: string, origin: string, gen: string, base: string, most: number): Promise<Buffer> {
+    const held = await this.#readBoundedPath(join(this.dir(ws, origin), gen, "head.json"), most).catch(() => null);
     if (held === null || createHash("sha256").update(held).digest("hex") !== base) throw new Error("head base mismatch");
     return held;
   }
@@ -513,7 +513,7 @@ export class FolderPlace implements Place {
   async putHeadPatch(ws: string, origin: string, gen: string, base: string, target: string, size: number, patch: Buffer): Promise<string> {
     check(ws, origin, gen);
     return this.#withLock(ws, origin, async () => {
-      const bytes = applyPatch(await this.#heldIs(ws, origin, gen, base), patch, size);
+      const bytes = applyPatch(await this.#heldIs(ws, origin, gen, base, HEAD_PATCH_MOST), patch, size);
       if (createHash("sha256").update(bytes).digest("hex") !== target) throw new Error("head patch does not apply: target");
       return this.#putHeadLocked(ws, origin, gen, bytes);
     });

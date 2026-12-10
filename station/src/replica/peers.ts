@@ -258,6 +258,9 @@ export class PeerPlace implements Place {
       if (negotiated) throw new HeadMoved("a place taking patches answered no digest");
       return undefined;
     };
+    // (a base confirmed by a place that says now it takes no heads put onto another: rolled back since; only a levelling
+    // from what it holds may put a head there unconditionally)
+    if (!negotiated && base !== undefined) throw new HeadMoved("the place no longer takes heads put onto another");
     if (!negotiated) return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
     const sendWhole = async (request: Json): Promise<string | undefined> => {
       if (this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES) {
