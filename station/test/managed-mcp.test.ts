@@ -17,9 +17,9 @@ import { SILENT_SUBAGENTS, SUBAGENT_HOOK } from "../src/agents/claude.ts";
 import { routes as mcpServersRoutes } from "../src/api/routes/mcp-servers.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { maskValue } from "../src/ops/agent-env.ts";
-import { ManagedMcp } from "../src/tools/managed-mcp.ts";
+import { ManagedMcp, toolsCatalogHash } from "../src/tools/managed-mcp.ts";
 import { ManagedMcpAsks, mcpServerTools } from "../src/tools/managed-mcp-tool.ts";
-import { given } from "./hub-fakes.ts";
+import { given, settle } from "./hub-fakes.ts";
 import { RemoteMcpClient, type McpClient, type McpClientEvents, type UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import {
   CLAUDE_MAX_FULL_TOOL_NAME_LEN,
@@ -1124,7 +1124,11 @@ test("review P1 regressions: declared-unknown empty digest preserves cache, dyna
 
     // 3. Seed peer with `open-loop` as if cached before host restart, then bring host2 online (still warming, open-loop not re-registered yet).
     const preDigest = (await host2.handlePeer("peer-1", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
-    assert.equal(preDigest.servers["open-loop"], "", "warming host advertises persisted shared dynamic server with empty hash");
+    assert.equal(
+      preDigest.servers["open-loop"],
+      toolsCatalogHash([{ name: "open-loop_op", description: "open-loop", inputSchema: { type: "object", properties: {} } }]),
+      "a host keeps declaring its persisted shared connect server until it is cleared",
+    );
 
     // Re-register dynamic server on host2 -> immediately seeded from disk snapshot even while connect is blocked!
     const dynPromise = host2.setDynamicServer("comma:c1", {
@@ -1248,11 +1252,10 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     aReachable = false;
     await Effect.runPromise(clock.setTime(1_010_000));
     await peer.syncWorkspace("ws-1");
-    const degraded = (await peer.exposedFor("ws-1")).map((t) => ({ name: t.name, srv: t.mcpServer })).sort((x, y) => x.name.localeCompare(y.name));
-    assert.deepEqual(degraded, [
-      { name: "aaaa11_winnow__ping", srv: "aaaa11_winnow" },
-      { name: "winnow__ping", srv: "winnow" },
-    ]);
+    assert.deepEqual(peer.mountsFor("ws-1"), ["aaaa11_winnow@aaaa1111", "winnow@bbbb2222"]);
+    // The merged `/mcp` view keeps its names: the online preference is for new processes' mounts alone.
+    const merged = ["aaaa11_winnow__ping", "bbbb22_winnow__ping"];
+    assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), merged);
 
     // Restarting peer preserves `unreachableSince` from disk.
     await peer.close();
@@ -1260,7 +1263,7 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     await peer2.start();
     // Still within 15m grace (at +14m) -> Host-A still listed as degraded.
     await Effect.runPromise(clock.setTime(1_010_000 + 14 * 60 * 1000));
-    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer).sort(), ["aaaa11_winnow", "winnow"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["aaaa11_winnow@aaaa1111", "winnow@bbbb2222"]);
 
     // Running-session call routing (P1-1): even after online-peer-first switched Host-B's listing name from
     // `bbbb22_winnow` to `winnow`, calls using old tagged names (`bbbb22_winnow`) on both `/mcp` and `/mcp/x/<server>`
@@ -1271,7 +1274,8 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
       undefined,
       undefined,
       {
-        dynamicTools: () => peer2.exposedFor("ws-1"),
+        dynamicTools: async (_s, srv) => (srv === undefined ? peer2.exposedFor("ws-1") : peer2.serverToolsFor("ws-1", srv)),
+        dynamicMounts: () => peer2.mountsFor("ws-1"),
         resolveDynamicTool: (_s, name, srv) => peer2.resolveToolFor("ws-1", name, srv),
       },
     );
@@ -1294,7 +1298,9 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
     // but running sessions calling `aaaa11_winnow` still reach `mcp.call` (getting unreachable error, not `unknown tool`),
     // and once Host-A is back, that call succeeds and clears `unreachableSince`!
     await Effect.runPromise(clock.setTime(1_010_000 + 16 * 60 * 1000));
-    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer), ["winnow"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow@bbbb2222"]);
+    assert.deepEqual(await endpoint.externalServersFor("s1"), ["winnow@bbbb2222"]);
+    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.name).sort(), merged, "the grace never thins merged /mcp");
 
     const expiredA = await endpoint.handle(
       "POST",
@@ -1316,7 +1322,24 @@ test("offline peer grace period (unreachableSince) persists, clears on recovery,
       JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "aaaa11_winnow__ping", arguments: {} } }),
     );
     assert.equal((recoveredCall.body as any).result?.content?.[0]?.text, "from-A");
-    assert.deepEqual((await peer2.exposedFor("ws-1")).map((t) => t.mcpServer).sort(), ["aaaa11_winnow", "bbbb22_winnow"]);
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["aaaa11_winnow@aaaa1111", "bbbb22_winnow@bbbb2222"]);
+
+    // A process launched while A was offline mounted B as `sf-winnow` -> `/mcp/x/winnow@bbbb2222`: with A back, that
+    // mount still lists and calls B alone.
+    const pinned = { kind: "server" as const, server: "winnow@bbbb2222" };
+    const pinnedList = await endpoint.handle("POST", "Bearer tok-1", JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list" }), undefined, pinned);
+    assert.deepEqual((pinnedList.body as any).result.tools.map((t: any) => [t.name, t.description]), [["ping", "[winnow @ Host-B] ping-B"]]);
+    for (const id of [6, 7]) {
+      const pinnedCall = await endpoint.handle("POST", "Bearer tok-1", JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "ping", arguments: {} } }), undefined, pinned);
+      assert.equal((pinnedCall.body as any).result?.content?.[0]?.text, "from-B");
+    }
+    // B gone past its grace: its pinned mount keeps listing B's tools (calls fail at call time).
+    bReachable = false;
+    await peer2.syncWorkspace("ws-1");
+    await Effect.runPromise(clock.setTime(1_010_000 + 40 * 60 * 1000));
+    assert.deepEqual(peer2.mountsFor("ws-1"), ["winnow@aaaa1111"]);
+    const pinnedGone = await endpoint.handle("POST", "Bearer tok-1", JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list" }), undefined, pinned);
+    assert.deepEqual((pinnedGone.body as any).result.tools.map((t: any) => t.name), ["ping"]);
 
     await peer2.close();
     await hostA.close();
@@ -1388,12 +1411,94 @@ test("localToolNames enforces Claude's 64-char full tool name limit and non-tran
       const res = await tool.content!("s1", {});
       assert.equal(res.isError, true);
       await Effect.runPromise(clock.setTime(2_000_000 + 60_000));
-      assert.deepEqual((await mgr.exposedFor("ws-1")).map((t) => t.mcpServer), ["winnow"], `non-transport error (${nonTransport.message}) must not evict peer`);
+      assert.deepEqual(mgr.mountsFor("ws-1"), ["winnow@aaaa1111"], `non-transport error (${nonTransport.message}) must not evict peer`);
     }
 
     await mgr.close();
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("absence from a digest is removal only: a host declares its servers until removed, tools or none, and a legacy or failed pull removes nothing", async () => {
+  const scope = Effect.runSync(Scope.make());
+  const clock = Effect.runSync(Scope.provide(TestClock.make(), scope));
+  await Effect.runPromise(clock.setTime(5_000_000));
+  const dirHost = mkdtempSync(join(tmpdir(), "sf-mcp-decl-h-"));
+  const dirPeer = mkdtempSync(join(tmpdir(), "sf-mcp-decl-p-"));
+  const tool = (name: string) => ({ name, description: name, inputSchema: { type: "object", properties: {} } });
+  try {
+    const cfgHost = new ConfigFile(dirHost);
+    cfgHost.update((raw) => {
+      raw.mcpServers = { slow: { command: "fake", shared: true } };
+    });
+    const never = Promise.withResolvers<UpstreamTool[]>();
+    const loop = { type: "http" as const, url: "https://loop.example.com/mcp", enabled: true, shared: true };
+    const answering = (): McpClient => ({ connect: async () => [tool("op")], listTools: async () => [tool("op")], callTool: async () => ({ content: [] }), close: async () => {} });
+    const host1 = new ManagedMcp({ config: new ConfigFile(dirPeer), dataDir: dirHost, clock, makeClient: answering });
+    await host1.start();
+    await host1.setDynamicServer("comma:c1", { name: "open-loop", workspace: "ws-1", cfg: loop });
+    await host1.close();
+
+    // Restarted, its connect not back and `slow` never answering: an hour on, both are still declared, `slow` with
+    // its status and no tools.
+    const host = new ManagedMcp({
+      config: cfgHost,
+      dataDir: dirHost,
+      clock,
+      makeClient: (name) => (name === "slow" ? { connect: () => never.promise, listTools: async () => [], callTool: async () => ({ content: [] }), close: async () => {} } : answering()),
+    });
+    void host.start();
+    await settle();
+    assert.equal(host.view()[0]?.status, "connecting");
+    await Effect.runPromise(clock.setTime(5_000_000 + 60 * 60 * 1000));
+    const digest = (await host.handlePeer("p", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+    assert.deepEqual(digest.servers, { "open-loop": toolsCatalogHash([tool("op")]), slow: "" });
+    const listed = (await host.handlePeer("p", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ name: string; status: string; tools: unknown[] }> };
+    assert.deepEqual(listed.servers.map((x) => [x.name, x.status, x.tools.length]), [["open-loop", "stopped", 1], ["slow", "connecting", 0]]);
+    // Cleared by its connect (registered again, then cleared): no longer declared.
+    await host.setDynamicServer("comma:c1", { name: "open-loop", workspace: "ws-1", cfg: loop });
+    await host.clearDynamicServer("comma:c1");
+    const after = (await host.handlePeer("p", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+    assert.deepEqual(after.servers, { slow: "" });
+    never.resolve([]);
+    await host.close();
+
+    // A receiver: a legacy peer (no digest) listing fewer servers keeps the rest; a per-server pull failing on the
+    // transport starts the grace like any first failure.
+    let mode: "legacy-both" | "legacy-one" | "digest-changed" = "legacy-both";
+    const peer = new ManagedMcp({
+      config: new ConfigFile(dirPeer),
+      clock,
+      peerGraceMs: 1000,
+      workspaces: () => ["ws-1"],
+      peers: () => [{ id: "aaaa1111", name: "Host-A" }],
+      ask: async (_st, req) => {
+        if (mode === "digest-changed") {
+          if (req.method === "mcp.digest") return { servers: { a: "changed0000000000", b: toolsCatalogHash([tool("b_op")]) } };
+          throw new Error("dial failed");
+        }
+        if (req.method === "mcp.digest") throw new Error("unknown mcp peer method: mcp.digest");
+        const all = [{ name: "a", tools: [tool("a_op")] }, { name: "b", tools: [tool("b_op")] }];
+        return { servers: mode === "legacy-both" ? all : all.slice(1) };
+      },
+    });
+    await peer.start();
+    await peer.syncWorkspace("ws-1");
+    mode = "legacy-one";
+    await peer.syncWorkspace("ws-1");
+    assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), ["a__a_op", "b__b_op"]);
+    mode = "digest-changed";
+    await peer.syncWorkspace("ws-1");
+    assert.deepEqual(peer.mountsFor("ws-1"), ["a@aaaa1111", "b@aaaa1111"], "within its grace");
+    await Effect.runPromise(clock.setTime(5_000_000 + 60 * 60 * 1000 + 2000));
+    assert.deepEqual(peer.mountsFor("ws-1"), [], "a failed per-server pull started the grace");
+    assert.deepEqual((await peer.exposedFor("ws-1")).map((t) => t.name).sort(), ["a__a_op", "b__b_op"], "and kept what was known");
+    await peer.close();
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    rmSync(dirHost, { recursive: true, force: true });
+    rmSync(dirPeer, { recursive: true, force: true });
   }
 });
