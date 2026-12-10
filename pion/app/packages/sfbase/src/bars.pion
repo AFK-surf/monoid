@@ -277,11 +277,7 @@ struct Ahead {
 }
 
 ///|
-/// Those of the bar in view, and the one a finger went down on.
-// kept across runs: put back as a run begins (ahead_reset)
-// moved to 00_init_order.pion: ahead_bar
-
-///|
+/// The one a finger went down on (each window's bar holds its own: places_ahead_node).
 // kept across runs: put back as a run begins (ahead_reset)
 // moved to 00_init_order.pion: ahead_press
 
@@ -418,6 +414,19 @@ fn Ahead::release(self : Ahead, src : Source) -> Unit {
 /// is open. All at their causes' moments, whatever frames are drawn: the page a place opens on is first built before
 /// any lets go, so it takes over what is held.
 pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String]) -> Unit {
+  // (each window's bar its own: what it holds, whether that has told what it is, what it was told for; a second
+  // window's bar of another workspace never takes this one's or tells it seeded, or the two would ask each other's
+  // places round and round)
+  let mine = Ahead::{ of: "", scope_: "" }
+  let held_now : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let seeded : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  v.owns(fn() {
+    if mine.scope_ != "" {
+      ahead_bars_open.v -= 1
+    }
+    mine.release(src)
+  })
+  |> ignore
   v.reacts(fn() {
     guard signals::untracked(fn() { (src.reads_ahead)() }) else { return None }
     match bar() {
@@ -425,8 +434,8 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
         // (the bar's slots: the first places kept, in their order; the rest are its menu's, sfapp's bar_menu.mbt)
         let flat = bars_flat(bars_in(src, ws).0)
         let places = if flat.length() > bar_slots_most { collections::array_slice_clamp(flat, 0, bar_slots_most) } else { flat }
-        // (each told once already, its value kept: nothing held)
-        if (places_seed_enabled.v)() && ahead_seeded.get() == ws + " " + places.join(",") {
+        // (each told once already since what was kept was last forgotten, its value kept: nothing held)
+        if (places_seed_enabled.v)() && seeded.get() == ahead_seed_gen.get().to_string() + " " + ws + " " + places.join(",") {
           None
         } else {
           Some((ws, places))
@@ -437,26 +446,35 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
   }, fn(want) {
     match want {
       Some((ws, places)) => {
-        ahead_bar.hold_places(src, ws, "ahead/" + ws, places, false)
-        ahead_bar_held.set(ahead_bar.scope_)
+        if mine.scope_ == "" {
+          ahead_bars_open.v += 1
+        }
+        mine.hold_places(src, ws, "ahead/" + ws, places, false)
+        held_now.set(mine.scope_)
       }
       None => {
-        ahead_bar.release(src)
-        ahead_bar_held.set("")
+        if mine.scope_ != "" {
+          ahead_bars_open.v -= 1
+        }
+        mine.release(src)
+        held_now.set("")
       }
     }
   })
   // (the bar's places held till each told what it is: then they are seeded, and let go of above)
   v.reacts(fn() {
-    let scope_ = ahead_bar_held.get()
+    let scope_ = held_now.get()
     if scope_ != "" && (places_seed_enabled.v)() && held_told_all(scope_) {
-      Some(ahead_bar.of)
+      Some(ahead_seed_gen.untracked().to_string() + " " + mine.of)
     } else {
       None
     }
   }, fn(told) {
     match told {
-      Some(of) => ahead_seeded.set(of)
+      Some(of) => {
+        ahead_seeds.v += 1
+        seeded.set(of)
+      }
       None => ()
     }
   })
@@ -511,24 +529,32 @@ pub fn places_ahead_node(v : view::View, src : Source, bar : () -> Option[String
 ///|
 /// Whether what the places open on is held ahead of them now (places_ahead_node).
 pub fn places_ahead_open() -> Bool {
-  ahead_bar.scope_ != "" || ahead_press.scope_ != "" || ahead_menu.scope_ != ""
+  ahead_bars_open.v > 0 || ahead_press.scope_ != "" || ahead_menu.scope_ != ""
 }
 
 ///|
 /// Whether what the bar's places open on was told once and let go of, what it said kept (places_ahead_node).
 pub fn places_ahead_seeded() -> Bool {
-  ahead_seeded.untracked() != ""
+  ahead_seeds.v > 0
+}
+
+///|
+/// What was kept of what the bar's places said is forgotten (an authorization's boundary): every window's bar asks them
+/// again, once.
+pub fn places_ahead_forgot() -> Unit {
+  ahead_seed_gen.set(ahead_seed_gen.untracked() + 1)
 }
 
 ///|
 fn ahead_reset() -> Unit {
-  for a in [ahead_bar, ahead_press, ahead_menu] {
+  for a in [ahead_press, ahead_menu] {
     a.of = ""
     a.scope_ = ""
   }
   places_menu_now.set([])
-  ahead_bar_held.set("")
-  ahead_seeded.set("")
+  ahead_bars_open.v = 0
+  ahead_seeds.v = 0
+  ahead_seed_gen.set(0)
   bar_more_reset()
   place_pressed_now.set("")
   place_press_ends.set(-1.0)

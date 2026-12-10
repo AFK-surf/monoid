@@ -367,17 +367,19 @@ fn decode_now_ms() -> Double {
 /// Parses inbound core wire JSON and records its monotonic parse time once (dropping single-parse sleep/clock-jump
 /// outliers > 60 s while preserving legitimate multi-minute cumulative totals).
 fn parse_wire_json(text : String) -> Option[codec::Json] {
-  parsed_count(text)
   let t0 = decode_now_ms()
   let res = codec::parse_json(text)
+  let fg = match decode_fg_check.v {
+    Some(check) => check()
+    Option::None => true
+  }
+  if fg {
+    parsed_count(text, t0)
+  }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
     if dt > 0.0 && dt <= decode_single_outlier_ms {
       decode_total_ms.v = decode_total_ms.v + dt
-      let fg = match decode_fg_check.v {
-        Some(check) => check()
-        Option::None => true
-      }
       if fg {
         decode_fg_ms.v = decode_fg_ms.v + dt
       }
@@ -409,23 +411,25 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
 }
 
 ///|
-/// A message of the core's parsed on the frame's thread (`text`), counted: how many and their length, and apart those
-/// parsed while a finger drags (set_wire_moving), since parsed_said last said them.
-fn parsed_count(text : String) -> Unit {
+/// A message of the core's parsed on the frame's thread while the app is in front (`text`, at `now` on decode_now_ms's
+/// clock), counted: how many and their length, and apart those parsed while a finger drags (set_wire_moving said so
+/// within wire_moving_ms), since parsed_said last said them.
+fn parsed_count(text : String, now : Double) -> Unit {
   let n = wire_byte_len(text)
   let (k, b) = parsed_in.v
   parsed_in.v = (k + 1, b + n)
-  if wire_moving.v {
+  if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
     let (mk, mb) = parsed_moved.v
     parsed_moved.v = (mk + 1, mb + n)
   }
 }
 
 ///|
-/// Whether a finger drags what the window shows now (the app's frames say it as each is built: stillfail's reports), so
-/// what the core says meanwhile is counted apart (parsed_said).
-pub fn set_wire_moving(on : Bool) -> Unit {
-  wire_moving.v = on
+/// A finger drags what a window shows now (the app's frames say it as each is built: stillfail's reports): what the
+/// core says within wire_moving_ms of it is counted apart (parsed_said). Said again each frame it goes on; a finger
+/// held still, lifted, or the app gone from the front says nothing more, so what comes after is not counted so.
+pub fn set_wire_moving() -> Unit {
+  wire_moving_at.v = decode_now_ms()
 }
 
 ///|

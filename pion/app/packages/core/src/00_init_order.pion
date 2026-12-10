@@ -85,8 +85,13 @@ let parsed_in : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 // origin: core.pion: parsed_moved
 let parsed_moved : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
 
-// origin: core.pion: wire_moving
-let wire_moving : signals::Ref[Bool] = signals::ref_new(false)
+// origin: core.pion: wire_moving_at
+/// When a finger was last said to drag (set_wire_moving), on decode_now_ms's clock; -1 never.
+let wire_moving_at : signals::Ref[Double] = signals::ref_new(-1.0)
+
+// origin: core.pion: wire_moving_ms
+/// How long after a finger was said to drag what the core says is counted as said while it dragged: two frames.
+let wire_moving_ms : Double = 100.0
 
 /// Optional clock override for deterministic unit tests of `parse_wire_json`.
 let decode_clock_override : signals::Ref[Option[() -> Double]] = signals::ref_new(Option::None)

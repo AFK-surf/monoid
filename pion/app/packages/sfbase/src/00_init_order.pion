@@ -255,17 +255,20 @@ let bar_more_kept : collections::OrderedMap[String, String] = collections::order
 // origin: bars.mbt:129:1:44:44
 let bar_more_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
-// origin: bars.mbt:278:1:25:25
-let ahead_bar : Ahead = Ahead::{ of: "", scope_: "" }
-
 // origin: bars.mbt:282:1:27:27
 let ahead_press : Ahead = Ahead::{ of: "", scope_: "" }
 
-// origin: bars.pion: ahead_bar_held
-let ahead_bar_held : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+// origin: bars.pion: ahead_bars_open
+/// How many windows' bars hold their places now (places_ahead_open).
+let ahead_bars_open : signals::Ref[Int] = signals::ref_new(0)
 
-// origin: bars.pion: ahead_seeded
-let ahead_seeded : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+// origin: bars.pion: ahead_seeds
+/// How many times a bar's places were told once and let go of (places_ahead_seeded).
+let ahead_seeds : signals::Ref[Int] = signals::ref_new(0)
+
+// origin: bars.pion: ahead_seed_gen
+/// Each forgetting of what the bar's places said (places_ahead_forgot), counted: a bar seeded before asks again.
+let ahead_seed_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: bars.mbt:287:1:26:26
 let ahead_menu : Ahead = Ahead::{ of: "", scope_: "" }

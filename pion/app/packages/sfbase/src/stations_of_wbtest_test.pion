@@ -32,3 +32,13 @@ test "stations_of: one station's row changed, the rows made as a whole read make
   }
   stations_made.v = Option::None
 }
+
+///|
+test "the workspace's size the chats' list said last is forgotten as the lists are begun again and at an authorization's boundary" {
+  chats_scale_seen.v = (20, 230)
+  chat_windows_reset()
+  if !(chats_scale_seen.v == (0, 0)) { panic("chat_windows_reset kept the size said") }
+  chats_scale_seen.v = (20, 230)
+  invalidate_auth_scope(made_source(), fn(_, _) { true })
+  if !(chats_scale_seen.v == (0, 0)) { panic("invalidate_auth_scope kept the size said") }
+}

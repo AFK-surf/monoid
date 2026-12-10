@@ -512,13 +512,22 @@ fn report_memory_runaway_live() -> Unit {
 ///|
 /// The host's reports set going, before the app's first frame.
 fn reports_start() -> Unit {
-  // (whether a finger drags what is shown, said to the core's wire count as each frame is built: what it parses before
-  // the next frame is counted as scrolled through, core::parsed_said's moved_*)
-  let dragged_at : signals::Ref[(Double, Double)] = signals::ref_new((-1.0, -1.0))
+  // (whether a finger drags what a window shows, said to the core's wire count as each of its frames is built: what the
+  // core says within two frames of it is counted as scrolled through, core::parsed_said's moved_*; each window's own
+  // finger, by its id, so one window's frame never says another's stopped)
+  let dragged_at : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
   ui::on_frame_built(fn(c) {
     let (x, y, down) = signals::untracked(fn() { c.pointer() })
-    core::set_wire_moving(down && dragged_at.v != (x, y) && dragged_at.v != (-1.0, -1.0))
-    dragged_at.v = if down { (x, y) } else { (-1.0, -1.0) }
+    let id = ui::current_window_id()
+    if down {
+      match collections::ordered_map_get_mapkey(dragged_at, id) {
+        Some(was) if was != (x, y) => core::set_wire_moving()
+        _ => ()
+      }
+      dragged_at.set(id, (x, y))
+    } else {
+      dragged_at.remove(id)
+    }
   })
   // what a call in flight as the core failed says (StillFailCore.restartedText)
   core::restarted_text.v = sfbase::tr("android-misc.core.restarted")

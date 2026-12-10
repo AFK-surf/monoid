@@ -551,7 +551,7 @@ fn scroll_cost_line(c : ScrollCost) -> String {
 }
 
 ///|
-/// The three screens' costs at scale `s`: Home's list, a chat, 账号's list.
+/// The five screens' costs at scale `s`: Home's list, a chat, 账号's list, 设置 and its 关于.
 fn scroll_costs(s : ScrollScale) -> Array[ScrollCost] {
   let out : Array[ScrollCost] = []
   let (t, w, wire) = scroll_phone(s)

@@ -97,3 +97,39 @@ test "deferred kept JSON materialization (Later::now) advances decode_ms_total, 
   decode_total_ms.v = prev_total
   decode_fg_ms.v = prev_fg_ms
 }
+
+///|
+test "parse_wire_json counts what the app parses in front, and apart what it parses within two frames of a finger dragging; hidden and once the drag is over, not so" {
+  let prev_clock = decode_clock_override.v
+  let prev_fg = decode_fg_check.v
+  let prev_moving = wire_moving_at.v
+  let now = signals::ref_new(1000.0)
+  decode_clock_override.v = Some(fn() { now.v })
+  let fg = signals::ref_new(true)
+  set_decode_foreground(fn() { fg.v })
+  wire_moving_at.v = -1.0
+  parsed_said() |> ignore
+  // (in front, no finger: counted whole, none of it as dragged)
+  let _ = parse_wire_json("{\"id\":1,\"value\":1}")
+  // (a finger drags: what comes within two frames counted as dragged too)
+  set_wire_moving()
+  now.v = now.v + 16.0
+  let _ = parse_wire_json("{\"id\":2,\"value\":22}")
+  // (the finger held still, no frame saying it drags: past the window, not counted as dragged)
+  now.v = now.v + 200.0
+  let _ = parse_wire_json("{\"id\":3,\"value\":3}")
+  // (hidden: counted neither way, though a finger was said to drag just now)
+  set_wire_moving()
+  fg.v = false
+  let _ = parse_wire_json("{\"id\":4,\"value\":4}")
+  fg.v = true
+  let (k, b, mk, mb) = parsed_said()
+  let n = fn(s : String) { wire_byte_len(s) }
+  if !(k == 3 && b == n("{\"id\":1,\"value\":1}") + n("{\"id\":2,\"value\":22}") + n("{\"id\":3,\"value\":3}")) { panic("parsed in front: \{k} \{b}") }
+  if !(mk == 1 && mb == n("{\"id\":2,\"value\":22}")) { panic("parsed while dragging: \{mk} \{mb}") }
+  // (said once, begun again)
+  if !(parsed_said() == (0, 0, 0, 0)) { panic("parsed_said not begun again") }
+  decode_clock_override.v = prev_clock
+  decode_fg_check.v = prev_fg
+  wire_moving_at.v = prev_moving
+}
