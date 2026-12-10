@@ -271,9 +271,9 @@ test "b6b1b1 r4 P1-3: cancelling lock.pair while personal_begin_quietly_k make_q
   core.set_cloud_lock_exec(fn(_sub : String, method : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
     if method == "POST" {
       cloud_posts.push(path)
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
     } else {
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
     }
   })
 
@@ -600,7 +600,7 @@ test "b6b1b1 r5 P1-1: personal_sign_genesis_k threads still() into transport may
     if method == "POST" {
       deferred_token.push((may, k_c))
     } else {
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
     }
   })
   core.set_pair_host(PairHost::new(
@@ -641,9 +641,9 @@ test "b6b1b1 r5 P1-1: personal_sign_genesis_k threads still() into transport may
         return
       }
       posts_429[0] += 1
-      k_c(Ok(CloudReply::{ status: 429, body: base_codec::json_obj([("error", base_codec::json_str("rate_limited")), ("message", base_codec::json_str("slow down"))]) }))
+      k_c(Ok(CloudReply::{ status: 429, body: base_codec::json_obj([("error", base_codec::json_str("rate_limited")), ("message", base_codec::json_str("slow down"))]), retry_after_ms: None }))
     } else {
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
     }
   })
   core2.set_pair_host(PairHost::new(
@@ -703,10 +703,10 @@ test "b6b1b1 r5 P1-2: cancelling while reusing an existing unconfirmed cloud_gen
       if mode[0] == 0 {
         k_c(Err(protocol::CoreError::{ code: "network", message: "connection reset after send" }))
       } else {
-        k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]) }))
+        k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([]), retry_after_ms: None }))
       }
     } else {
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
     }
   })
   let dialled : Array[String] = []
@@ -778,7 +778,7 @@ test "b6b1b1 r5 P2-1: personal_begin_with_extra_k checks still() after personal_
   core.personal_loaded_k(core.personal_fence(), fn() -> Unit { () })
   let _ = rt.run_ready()
   core.set_cloud_lock_exec(fn(_sub : String, _m : String, _p : String, _b : Option[base_codec::Json], _may : () -> Bool, k_c : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
-    k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+    k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
   })
   core.set_pair_host(PairHost::new(
     fn(ws : String, k_cred : (Result[String, PairCredError]) -> Unit) -> Unit { k_cred(Ok("cred-" + ws)) },
@@ -869,7 +869,7 @@ test "r5 review: never-sent genesis is removed when token wait expires after can
     if method == "POST" {
       deferred_token.push((may, k_c))
     } else {
-      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+      k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
     }
   })
   core.set_pair_host(PairHost::new(
