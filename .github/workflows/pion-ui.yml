@@ -193,8 +193,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -300,7 +313,7 @@ jobs:
           ) &
           PID_ACCESS=$!
           PID_BUILD=""
-          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ]; then
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}/bin/pionc" ]; then
             (
               set -eu
               PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
@@ -332,7 +345,7 @@ jobs:
           test "$RC_BUILD" -eq 0
 
       - name: Save pinned Pion toolchain (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -559,8 +572,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -735,8 +761,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -943,8 +982,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1098,8 +1150,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1300,8 +1365,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1445,8 +1523,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1587,8 +1678,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1743,8 +1847,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -1911,8 +2028,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -2071,8 +2201,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -2389,8 +2532,21 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
@@ -2534,7 +2690,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Save pinned Windows Pion toolchain (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true' && steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -2814,8 +2970,21 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
@@ -3141,8 +3310,21 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Windows Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
@@ -3461,8 +3643,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -3989,8 +4184,21 @@ jobs:
             echo "use_seed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}

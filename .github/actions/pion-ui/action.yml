@@ -107,8 +107,21 @@ runs:
           echo "cas_key=pion-ui-cas-${{ inputs.slot }}-$os-v2-$sha-$locks-$bucket"
           echo "seed_sha=$seed_sha"
         } >> "$GITHUB_OUTPUT"
-    - id: toolchain
+    # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+    # and the bootstrap below, a miss leaves them as they were)
+    - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+      id: tc-fetch
       if: inputs.mode == 'restore'
+      uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+      with:
+        mode: fetch
+        pion-rev: ${{ steps.pin.outputs.pion_sha }}
+        toolchain-dir: ~/.cache/${{ steps.pin.outputs.dir }}
+        self-test: version
+        add-to-path: "false"
+
+    - id: toolchain
+      if: inputs.mode == 'restore' && steps.tc-fetch.outputs.toolchain-hit != 'true'
       uses: actions/cache/restore@v4
       with:
         path: ~/.cache/${{ steps.pin.outputs.dir }}

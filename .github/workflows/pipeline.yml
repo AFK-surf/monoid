@@ -1897,7 +1897,20 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - id: toolchain
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -2462,7 +2475,20 @@ jobs:
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
+      # (the toolchain AFK-surf/pion's CI publishes for the pin (setup-pion's fetch), when there is one: a hit skips the cache
+      # and the bootstrap below, a miss leaves them as they were)
+      - name: Fetch the pinned Pion toolchain AFK-surf/pion publishes
+        id: tc-fetch
+        uses: AFK-surf/pion/.github/actions/setup-pion@267d18c8087d18c57ca59475226ebfca934d6ad8
+        with:
+          mode: fetch
+          pion-rev: ${{ steps.pin.outputs.pion_sha }}
+          toolchain-dir: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          self-test: version
+          add-to-path: "false"
+
       - id: toolchain
+        if: steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
@@ -2518,7 +2544,7 @@ jobs:
           "$PREFIX/bin/pionc" --version
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
       # (main only, and only what was missed: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
-      - if: github.ref == 'refs/heads/main' && steps.toolchain.outputs.cache-hit != 'true'
+      - if: github.ref == 'refs/heads/main' && steps.toolchain.outputs.cache-hit != 'true' && steps.tc-fetch.outputs.toolchain-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
