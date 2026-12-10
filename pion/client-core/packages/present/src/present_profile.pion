@@ -1,6 +1,6 @@
 // A station's profile as the clients show it, 1:1 with `client/core-ts/src/present.ts` `profile` (`profileTrouble`,
 // `uses`, `usesText`, `accessLabel`, `series`, `withoutPart`, `profilePlanText`, `signInOf` — #9773's
-// `signInProvider` / `signInKind`), `client/core-ts/src/views/profiles.ts` `group` / `groupTitle` and
+// `signInProvider` / `signInKind`, `apiCredits`), `client/core-ts/src/views/profiles.ts` `group` / `groupTitle` and
 // `client/core-ts/src/format.ts` `checkText`: its last check in words, its models' makers and series, what it can
 // do, and its trouble with a safe next step.
 
@@ -620,4 +620,61 @@ fn sorted_set_all(xs : Array[String]) -> Array[String] {
   }
   out.sort()
   out
+}
+
+/// `present.ts` `API_CREDITS`: the API credits a coding subscription includes, by its runtime and the plan its page names
+/// (lower case): its maker's API and how many US dollars.
+fn api_credits_of(runtime : String, plan : String) -> Option[(String, String)] {
+  match (runtime, plan) {
+    ("agy", "ultra 5x") => Some(("gemini", "40"))
+    ("agy", "ultra 20x") => Some(("gemini", "100"))
+    ("claude", "max") => Some(("claude", "100"))
+    ("claude", "ultra") => Some(("claude", "200"))
+    ("codex", "pro 100") => Some(("openai", "100"))
+    ("codex", "pro 200") => Some(("openai", "200"))
+    ("codex", "pro 500") => Some(("openai", "500"))
+    _ => None
+  }
+}
+
+/// `present.ts` `apiCredits`: the API credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`):
+/// its group's title, its row's, how much, where and how in words, and the page to claim them on; none for any other
+/// profile.
+pub fn api_credits(p : base_codec::Json, lang : String) -> Option[base_codec::Json] {
+  if cj_string(cj_at(p, "access"), "kind") != Some("subscription") {
+    return None
+  }
+  let runtime = cj_string(p, "runtime").unwrap_or("")
+  let plan = cj_string(p, "planText").unwrap_or("")
+  let (maker, n) = match api_credits_of(runtime, mn_lower(plan)) {
+    Some(x) => x
+    None => return None
+  }
+  let (title, claim, text, url) = match maker {
+    "gemini" => (
+      i18n::tr(lang, "core-views.present.apiCredits.gemini.title"),
+      i18n::tr(lang, "core-views.present.apiCredits.gemini.claim"),
+      i18n::tr(lang, "core-views.present.apiCredits.gemini.text"),
+      "https://aistudio.google.com/",
+    )
+    "claude" => (
+      i18n::tr(lang, "core-views.present.apiCredits.claude.title"),
+      i18n::tr(lang, "core-views.present.apiCredits.claude.claim"),
+      i18n::tr(lang, "core-views.present.apiCredits.claude.text"),
+      "https://claude.ai/settings/billing",
+    )
+    _ => (
+      i18n::tr(lang, "core-views.present.apiCredits.openai.title"),
+      i18n::tr(lang, "core-views.present.apiCredits.openai.claim"),
+      i18n::tr(lang, "core-views.present.apiCredits.openai.text"),
+      "https://chatgpt.com/settings/billing",
+    )
+  }
+  Some(base_codec::json_obj([
+    ("title", base_codec::json_str(title)),
+    ("claim", base_codec::json_str(claim)),
+    ("amount", base_codec::json_str(i18n::tr(lang, "core-views.present.apiCredits.amount", args=[("n", n)]))),
+    ("text", base_codec::json_str(text)),
+    ("url", base_codec::json_str(url)),
+  ]))
 }
