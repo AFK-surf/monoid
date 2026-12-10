@@ -2,7 +2,7 @@
 // the person (the page, a link, a video, the words selected) to one of their still.fail chats. Each opens the page's
 // /share in a small window of its own, signed in as the person's still.fail page is (the same browser); that page lists
 // the chats, and the one picked has it in its composer. The page then asks here to open that chat in the browser's
-// still.fail tab (the most recent one that accepts the chat, or a new tab), and the small window closes.
+// still.fail tab, and the small window closes.
 // Nothing of the page shared is read beyond its address and title and what was clicked (activeTab); the only pages it
 // reaches into are still.fail's own (its host permission), to go to the chat there.
 
@@ -99,9 +99,32 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 /** How long the small window stays once the chat's tab is going there: what it put in the chat kept on the device by then. */
 const STAYS_MS = 1200;
+const TAB_REPLY_MS = 500;
+const TAB_SEARCH_MS = 2000;
+
+/** Ask a live tab to open the chat. A script that starts after the deadline leaves the tab alone. */
+async function askTab(tabId, at, searchEnd) {
+  const deadline = Math.min(searchEnd, Date.now() + TAB_REPLY_MS);
+  let timer;
+  try {
+    return await Promise.race([
+      chrome.scripting.executeScript({
+        target: { tabId },
+        injectImmediately: true,
+        func: (to, expectedOrigin, until) => Date.now() < until && location.origin === expectedOrigin &&
+          !window.dispatchEvent(new CustomEvent("stillfail.share.open", { detail: to, cancelable: true })),
+        args: [at.pathname + at.search + at.hash, at.origin, deadline],
+      }).then(([frame]) => frame?.result === true, () => false),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(false), Math.max(0, deadline - Date.now())); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
- * Open the selected chat in the most recent tab that accepts it, or in a new tab. Then close the share window.
+ * Open the chat in the most recent tab that accepts it. If none accepts, use a discarded tab or open a new tab.
+ * Then close the share window.
  * Use only tabs of the origin configured in the extension.
  */
 async function openInApp(open, senderUrl, popup) {
@@ -110,23 +133,23 @@ async function openInApp(open, senderUrl, popup) {
   let from = null;
   try { from = typeof senderUrl === "string" ? new URL(senderUrl).origin : null; } catch {}
   if (from !== home || at.origin !== home) throw new Error(`not ${home}`);
-  const path = at.pathname + at.search + at.hash;
   const tabs = await chrome.tabs.query({ url: `${home}/*`, windowType: "normal" }).catch(() => []);
+  tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+  const discarded = tabs.find((tab) => tab.id !== undefined && tab.discarded);
+  const searchEnd = Date.now() + TAB_SEARCH_MS;
   let opened = false;
-  for (const tab of tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))) {
+  for (const tab of tabs) {
+    if (Date.now() >= searchEnd) break;
     if (tab.id === undefined || tab.discarded) continue;
-    const [frame] = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      injectImmediately: true,
-      func: (to, expectedOrigin) => location.origin === expectedOrigin &&
-        !window.dispatchEvent(new CustomEvent("stillfail.share.open", { detail: to, cancelable: true })),
-      args: [path, at.origin],
-    }).catch(() => []);
-    if (frame?.result !== true) continue;
+    if (!await askTab(tab.id, at, searchEnd)) continue;
     await chrome.tabs.update(tab.id, { active: true });
     await chrome.windows.update(tab.windowId, { focused: true });
     opened = true;
     break;
+  }
+  if (!opened && discarded) {
+    opened = await chrome.tabs.update(discarded.id, { active: true, url: at.href }).then(() => true, () => false);
+    if (opened) await chrome.windows.update(discarded.windowId, { focused: true });
   }
   if (!opened) {
     const front = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);

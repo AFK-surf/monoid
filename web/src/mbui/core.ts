@@ -9,7 +9,7 @@ import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
-import { stillfailWindowNavigateTarget } from "./navigate.ts";
+import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
@@ -393,7 +393,7 @@ window.addEventListener("message", (event: MessageEvent) => {
 });
 // Acknowledge only after the app can accept the chat. An unready page lets the extension try another tab.
 window.addEventListener("stillfail.share.open", (event) => {
-  if (firstFrameDrawn && handleStillfailNavigate((event as CustomEvent<unknown>).detail)) event.preventDefault();
+  acceptExtensionNavigation(event, firstFrameDrawn, handleStillfailNavigate);
 });
 
 /// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back
