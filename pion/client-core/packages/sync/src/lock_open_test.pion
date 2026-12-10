@@ -101,6 +101,8 @@ fn lo_core_on(rt : effect::Runtime, db : sql::Sql, k : LwKeys, st : LoStation, s
 }
 
 fn lo_core_with(rt : effect::Runtime, db : sql::Sql, k : LwKeys, sign : Option[Bytes], st : LoStation, stations : String) -> ClientCore {
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
   let _ = core.set_db_account_sub("u-alice")
   core.set_viewer("alice@example.com", sub="u-alice", role="owner")

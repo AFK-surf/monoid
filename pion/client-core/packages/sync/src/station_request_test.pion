@@ -621,6 +621,8 @@ test "station wire headers & /events query: runtime-compat agy/hermes/service pa
       on_chunk("id: e1\nevent: made\ndata: {}\n\n".to_bytes())
     },
   }
+  // (answers an earlier test left unread are none of this core's)
+  LW_NOW.clear()
   let core = ClientCore::new("ws-rc", "ws-rc/st-1", rt, db, tr, fn() {})
   core.set_viewer("lin@example.com", sub="u-lin", role="owner")
   core.events.start(rt)
