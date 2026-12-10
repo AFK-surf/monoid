@@ -1,0 +1,24 @@
+import "base_codec"
+import "host_runtime"
+
+fn switch_run_of(model : String) -> base_codec::Json {
+  base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("model", base_codec::json_str(model)), ("effort", base_codec::json_null()), ("speed", base_codec::json_null()), ("fast", base_codec::json_null()), ("context", base_codec::json_null())])
+}
+
+test "a person's change of a chat's run while a turn runs stops that turn, kept to go on on the new run" {
+  let owner = wt_test_owner(scratch("switch-now"))
+  let key = "chat:c1"
+  let before = switch_run_of("claude-opus-5-5")
+  let after = switch_run_of("claude-sonnet-5-5")
+  debug_assert(!switch_now(owner, key, before, after), "an idle chat has nothing to stop")
+  debug_assert(!owner.switching.contains(key), "nothing kept")
+  let stop_tok = host_runtime::CancelToken::new()
+  owner.active.set(key, waiting_run("t-1", stop_tok))
+  debug_assert(!switch_now(owner, key, before, before), "a change that leaves its run as it was stops nothing")
+  debug_assert(!host_runtime::cancelled(stop_tok) && !owner.switching.contains(key), "the turn goes on")
+  debug_assert(switch_now(owner, key, before, after), "another model: the turn is stopped")
+  debug_assert(host_runtime::cancelled(stop_tok), "as by the person's stop")
+  debug_assert(owner.stopping.get(key) == Some("t-1"), "its end is a stop")
+  debug_assert(owner.switching.get(key) == Some("t-1"), "kept to go on as that turn ends")
+  debug_assert(!switch_now(owner, key, before, after), "a turn already stopping is not stopped again")
+}

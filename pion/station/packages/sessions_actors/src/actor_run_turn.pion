@@ -2447,6 +2447,7 @@ pub fn ActorsGen::start_turn_k(
                     let turn = a.turn
                     a.turn = None
                     a.clear_after = None
+                    a.switch_after = None
                     if a.phase == "closed" {
                       finish(effect::Exit::Interrupted)
                       return
@@ -6323,11 +6324,26 @@ fn ActorsGen::on_turn_ended_notices_k(
   too_old : Bool,
   finish : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
+  // (a turn a person's change of its run stopped, `changed` with `now`: not said stopped, and taken up again on the new
+  // run once it is done with, unless something else (a message waiting, a notice) started the next turn)
+  let switching = match (a.switch_after, recorded) {
+    (Some(t), Some(id)) => t == id && stop_requested && kind == "aborted"
+    _ => false
+  }
   let after_outcome_notice = fn(ex_on : effect::Exit[Unit]) -> Unit {
     match ex_on {
       effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
       effect::Exit::Succeeded(_) => {
+        a.switch_after = None
+        let finished = fn(ex_f : effect::Exit[Unit]) -> Unit {
+          match ex_f {
+            effect::Exit::Succeeded(_) if switching && !is_some(a.turn) && !self.closed(a) => {
+              self.switched_go_on_k(a, finish)
+            }
+            _ => finish(ex_f)
+          }
+        }
         let go_on = fn() -> Unit {
           self.on_turn_ended_finalize_k(
             a,
@@ -6342,7 +6358,7 @@ fn ActorsGen::on_turn_ended_notices_k(
             recorded,
             lost_bool,
             unheard_tools,
-            finish,
+            finished,
           )
         }
         // (a clear asked while this turn waited, done now it ended stopped and was said so, before anything starts the
@@ -6889,6 +6905,7 @@ fn ActorsGen::on_turn_ended_notices_k(
           match ex_sb {
             effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(_) if switching => after_outcome_notice(effect::Exit::Succeeded(()))
             effect::Exit::Succeeded(_) => {
               self.t_k(a, "station.notice.stopped", base_codec::json_null(), fn(
                 ex_t : effect::Exit[String],
@@ -7115,6 +7132,33 @@ fn ActorsGen::on_turn_ended_notices_k(
     }
   }
   continue_after_model_unsupported()
+}
+
+/// A turn a person's change of its run stopped (`changed` with `now`), done with: its process on the old run ended
+/// (`stale`), the work goes on at once on the new one, as the person who started it would have it (GO_ON_AFTER_SWITCH).
+/// An archived session is left as it is.
+fn ActorsGen::switched_go_on_k(self : ActorsGen, a : Actor, finish : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.archived_k(a, fn(ex_ar : effect::Exit[Bool]) -> Unit {
+    match ex_ar {
+      effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+      effect::Exit::Succeeded(true) => finish(effect::Exit::Succeeded(()))
+      effect::Exit::Succeeded(false) => {
+        if is_some(a.turn) || self.closed(a) {
+          finish(effect::Exit::Succeeded(()))
+          return
+        }
+        self.log(a, "info", "its run changed while a turn ran; going on on the new one", [])
+        self.words_k(a, "GO_ON_AFTER_SWITCH", [], fn(ex_w : effect::Exit[String]) -> Unit {
+          match ex_w {
+            effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(words) => self.start_turn_k(a, "resume", words, turn_for_nobody(), None, false, 0, false, finish)
+          }
+        })
+      }
+    }
+  })
 }
 
 fn ActorsGen::on_turn_ended_finalize_k(

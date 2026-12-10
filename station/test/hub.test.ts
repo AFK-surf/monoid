@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_NETWORK, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
+import { GO_ON_AFTER_AUTH, GO_ON_AFTER_CONTINUE, GO_ON_AFTER_FAILED, GO_ON_AFTER_NETWORK, GO_ON_AFTER_OVERLOADED, GO_ON_AFTER_REFILL, GO_ON_AFTER_SPENT, GO_ON_AFTER_SWITCH, GO_ON_AFTER_UNANSWERED, NUDGE, TOOLS_LOST } from "../src/agents/instructions.ts";
 import { retryable } from "../src/sessions/actor.ts";
 import { latest } from "../src/agents/migrations.ts";
 import { claudeProject, homesFirst, transcriptPaths } from "./reference/transcript-paths.ts";
@@ -4948,6 +4948,49 @@ function changeMeanwhile(r: Rig, key: string, change: Parameters<typeof configur
   return { made, told: Promise.race([told.promise, made.then(() => {})]) };
 }
 const withModels = (...models: string[]) => (raw: any) => raw.profiles.filter((p: any) => p.id === "cc").forEach((p: any) => (p.models = [...(p.models ?? []), ...models]));
+
+test("a person's change of model while a turn runs stops it at once and goes on on the new model, not said stopped", async () => {
+  const r = new Rig();
+  r.edit(withModels("sonnet"));
+  const m = say("<@UBOT> fix the build");
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const old = r.claude.last();
+  assert.ok(old.busyNow);
+  await configure(r.hub, key, { model: "sonnet", effort: "low" }, undefined, true);
+  await settle();
+  assert.equal(old.aborts, 1, "the turn is stopped at once");
+  old.end({ kind: "aborted" });
+  await settle();
+  const thread = r.store.latestThread(key)!.thread.id;
+  const said = r.store.entriesAfter(thread, 0).filter((e) => e.authorKind === "station").map((e) => e.text);
+  assert.ok(!said.includes("已停止当前任务"), said.join(" | "));
+  assert.ok(said.some((t) => t?.startsWith("已切换")), said.join(" | "));
+  const next = r.claude.last();
+  assert.ok(next.busyNow, "a turn runs again");
+  assert.ok(untimed(next.prompts.at(-1)!).endsWith(GO_ON_AFTER_SWITCH), next.prompts.at(-1));
+  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "built", kind: "final" });
+  assert.deepEqual(postedAs(r, m, "built"), { runtime: "claude", model: "sonnet", effort: "low" }, "on the new model");
+  next.complete();
+  await settle();
+  // Changed again with no turn under way, or for its next turn alone (as an agent's chat_configure): nothing stopped.
+  const turns = r.claude.count();
+  await configure(r.hub, key, { effort: "high" }, undefined, true);
+  await settle();
+  assert.equal(r.claude.count(), turns, "an idle chat starts nothing");
+  assert.ok(!r.claude.last().busyNow);
+  await r.accept(reply(m, "9999.1", "<@UBOT> and the tests", { addressed: true }));
+  await settle();
+  const third = r.claude.last();
+  assert.ok(third.busyNow);
+  await configure(r.hub, key, { effort: "low" });
+  await settle();
+  assert.equal(third.aborts, 0, "a change for the next turn stops nothing");
+  third.complete();
+  await settle();
+  await r.close();
+});
 
 test("a message given while a turn runs on the model from before a change is not steered into it: it starts the next turn, on the new model", async () => {
   const r = new Rig();
