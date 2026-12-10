@@ -618,19 +618,37 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
   }
-  let off = sqlite_ffi::meter_off()
-  let began = if off { -1L } else { clock_monotonic_us() }
-  let t0 = self.timing_t0(began * 2L)
+  // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
+  let ms0 = self.meter_start()
+  let off = ms0 < 0L
+  let began = if off { -1L } else { ms0 / 2L }
+  let strict = !off && (ms0 & 1L) == 1L
+  let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
+  let mut over : Option[String] = None
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
-    let by = if self.armed { self.raw.budget_by() } else { 0 }
+    let steps = if self.armed || strict { self.raw.budget_steps() } else { 0L }
+    let by = if strict {
+      self.strict_armed = false
+      self.raw.budget_disarm()
+    } else if self.armed {
+      self.raw.budget_by()
+    } else {
+      0
+    }
     let failed_rc = match done { Ok(_) => 0; Err(e) => e.code }
     let ended = clock_monotonic_us()
     self.ended_us = ended
     let (p, entry) = self.print_for(sql)
-    let steps = if self.armed { self.raw.budget_steps() } else { 0L }
-    let out = failed_rc == sqlite_ffi::SQLITE_INTERRUPT && by != 0
+    let out = budget_stopped(failed_rc, by)
+    if out && self.armed {
+      // (a write interrupted rolled its transaction back whole: nothing after it goes on as if it stood)
+      self.sticky = true
+    }
+    if out && strict {
+      over = Some("over the test budget of " + sqlite_ffi::meter_strict().to_string() + " steps: " + p.fp + " " + p.text)
+    }
     if self.raw.meter_note_exec(entry, steps, ended - began, ended, out) == sqlite_ffi::METER_STALE {
       // (the meter taken since its entry was looked up: looked up again, for this one and those after)
       let again = self.raw.meter_entry(p)
@@ -644,7 +662,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
       Ok(())
     }
     Err(e) => {
-      let msg = self.errmsg()
+      let msg = match over { Some(m) => m; None => self.errmsg() }
       self.timing_finish("exec", sql, t0, -1, Some(msg))
       Err(SqlError::{ code: e.code, message: msg })
     }

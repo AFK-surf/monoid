@@ -111,7 +111,7 @@ fn Db::meter_done(self : Db, kept : KeptStmt, began : Int64, rc : Int) -> Int {
   // (its counters and the connection's misses in one call; the misses counted since the last statement's end)
   let ended = clock_monotonic_us()
   self.ended_us = ended
-  let out = rc == sqlite_ffi::SQLITE_INTERRUPT && by != 0
+  let out = budget_stopped(rc, by)
   if out && self.armed {
     self.sticky = true
   }
@@ -138,6 +138,25 @@ fn Db::stmt_error(self : Db, rc : Int) -> SqlError {
       SqlError::{ code: rc, message: m }
     }
     None => SqlError::{ code: rc, message: self.errmsg() }
+  }
+}
+
+/// Whether a statement that failed with `rc` was stopped by the armed budget (`by` why): interrupted, or given up
+/// waiting on another's lock (its time out, or the app's messages waiting).
+fn budget_stopped(rc : Int, by : Int) -> Bool {
+  by != 0 && (rc == sqlite_ffi::SQLITE_INTERRUPT || rc == sqlite_ffi::SQLITE_BUSY)
+}
+
+/// A step's `BEGIN` that failed: out of its budget where the budget stopped it, else the error; the budget let go of
+/// and nothing left open either way.
+fn Db::begin_failed[T](self : Db, e : SqlError, t0 : Int64) -> Within[T] {
+  let by = self.raw.budget_by()
+  let out = if budget_stopped(e.code, by) { Some(self.preempted_by(by, t0, "")) } else { None }
+  let _ = self.disarm()
+  let _ = self.rollback_if_in_tx()
+  match out {
+    Some(p) => Within::Out(p)
+    None => Within::Failed(e)
   }
 }
 
@@ -171,19 +190,17 @@ pub fn Db::tx_within[T](self : Db, b : Budget, f : (Db) -> Result[T, SqlError]) 
   self.arm(b)
   match self.exec("BEGIN IMMEDIATE") {
     Ok(_) => ()
-    Err(e) => {
-      let _ = self.disarm()
-      return Within::Failed(e)
-    }
+    Err(e) => return self.begin_failed(e, t0)
   }
   let body = f(self)
   let by = self.raw.budget_by()
   if by != 0 {
     let out = self.preempted_by(by, t0, "")
+    // (let go of before the step is ended, which the spent budget would stop again)
+    let _ = self.disarm()
     if !self.raw.autocommit() {
       let _ = self.exec("ROLLBACK")
     }
-    let _ = self.disarm()
     return Within::Out(out)
   }
   let _ = self.disarm()
@@ -228,7 +245,7 @@ pub fn Db::all_within(self : Db, b : Budget, sql : String, params : Array[base_c
   let by = self.disarm()
   match rows {
     Ok(r) => Within::Done(r)
-    Err(e) => if by != 0 && e.code == sqlite_ffi::SQLITE_INTERRUPT { Within::Out(self.preempted_by(by, t0, self.print_for(sql).0.fp)) } else { Within::Failed(e) }
+    Err(e) => if budget_stopped(e.code, by) { Within::Out(self.preempted_by(by, t0, self.print_for(sql).0.fp)) } else { Within::Failed(e) }
   }
 }
 
@@ -249,7 +266,7 @@ pub fn Db::run_within(self : Db, b : Budget, sql : String, params : Array[base_c
   let by = self.disarm()
   match n {
     Ok(v) => Within::Done(v)
-    Err(e) => if by != 0 && e.code == sqlite_ffi::SQLITE_INTERRUPT { Within::Out(self.preempted_by(by, t0, self.print_for(sql).0.fp)) } else { Within::Failed(e) }
+    Err(e) => if budget_stopped(e.code, by) { Within::Out(self.preempted_by(by, t0, self.print_for(sql).0.fp)) } else { Within::Failed(e) }
   }
 }
 
@@ -267,23 +284,21 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.arm(b)
   match self.exec("BEGIN") {
     Ok(_) => ()
-    Err(e) => {
-      let _ = self.disarm()
-      return Within::Failed(e)
-    }
+    Err(e) => return self.begin_failed(e, t0)
   }
   self.enter_schema_snapshot()
   let res = f()
   self.leave_schema_snapshot()
   let by = self.raw.budget_by()
+  let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
+  // (let go of before the snapshot is ended, which the spent budget would stop again)
+  let _ = self.disarm()
   match self.exec("COMMIT") {
     Ok(_) => ()
     Err(_) => {
       let _ = self.rollback_if_in_tx()
     }
   }
-  let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
-  let _ = self.disarm()
   match out {
     Some(p) => Within::Out(p)
     None => Within::Done(res)

@@ -314,21 +314,27 @@ impl Entry {
     }
 }
 
-/// One of the last statements run on a connection: when it ended, its entry, its steps and µs.
-#[derive(Clone, Copy)]
+/// One of the last statements run on a connection: when it ended, its entry (or, its table spilled since, its
+/// fingerprint and text of its own), its steps and µs.
+#[derive(Clone)]
 struct Recent {
     ended: Option<Instant>,
     entry: u32,
+    own: Option<(u64, Arc<str>)>,
     steps: u64,
     us: u64,
 }
+
+const NO_RECENT: Recent = Recent { ended: None, entry: 0, own: None, steps: 0, us: 0 };
 
 /// What a connection's statements cost, by fingerprint, since they were last taken, and its last statements: the
 /// connection's own, behind a lock of its own (never the lock its statements run under, never another connection's),
 /// so a statement takes nothing another connection's take, and a reader of the sums (`sql.meter`, `sql.turn`) waits
 /// on no statement. A statement names its entry by index (`entry`) and counts with no lookup; a take empties the table
 /// and the last statements and begins a generation, so the ENTRIES_MOST fingerprints bound each take, not the
-/// connection's life, and an index of a generation before is looked up again once (`count`).
+/// connection's life, and an index of a generation before is looked up again once (`count`). A table full where
+/// nobody takes it (`sql.turn` alone asked) spills (`spill`): a new fingerprint always has its entry, and the last
+/// statements always say theirs.
 pub(crate) struct ConnMeter {
     generation: u32,
     entries: Vec<Entry>,
@@ -340,7 +346,7 @@ pub(crate) struct ConnMeter {
 
 impl Default for ConnMeter {
     fn default() -> ConnMeter {
-        ConnMeter { generation: 0, entries: Vec::new(), by_hash: QuickMap::default(), other: Entry::default(), ring: vec![Recent { ended: None, entry: 0, steps: 0, us: 0 }; RECENT_MOST], next: 0 }
+        ConnMeter { generation: 0, entries: Vec::new(), by_hash: QuickMap::default(), other: Entry::default(), ring: vec![NO_RECENT; RECENT_MOST], next: 0 }
     }
 }
 
@@ -355,11 +361,13 @@ pub(crate) struct MeterSlot {
 const OTHER: u32 = u32::MAX;
 
 impl ConnMeter {
-    /// `print`'s entry, made where it is not: this generation's and its index (OTHER past ENTRIES_MOST).
+    /// `print`'s entry, made where it is not (a full table spilled first): this generation's and its index.
     pub(crate) fn entry(&mut self, print: &Print) -> MeterSlot {
+        if !self.by_hash.contains_key(&print.hash) && self.entries.len() >= ENTRIES_MOST {
+            self.spill();
+        }
         let index = match self.by_hash.get(&print.hash) {
             Some(&i) => i,
-            None if self.entries.len() >= ENTRIES_MOST => OTHER,
             None => {
                 let i = self.entries.len() as u32;
                 self.entries.push(Entry { hash: print.hash, text: Some(print.text.clone()), ..Entry::default() });
@@ -378,7 +386,7 @@ impl ConnMeter {
             Some(e) => e.add(cost, preempted),
             None => self.other.add(cost, preempted),
         }
-        self.ring[self.next] = Recent { ended: Some(ended), entry: slot.index, steps: cost.steps, us: cost.us };
+        self.ring[self.next] = Recent { ended: Some(ended), entry: slot.index, own: None, steps: cost.steps, us: cost.us };
         self.next = (self.next + 1) % RECENT_MOST;
         slot
     }
@@ -396,10 +404,29 @@ impl ConnMeter {
             self.entries.clear();
             self.by_hash.clear();
             self.other = Entry::default();
-            self.ring.fill(Recent { ended: None, entry: 0, steps: 0, us: 0 });
+            self.ring.fill(NO_RECENT);
             self.next = 0;
             self.generation = self.generation.wrapping_add(1);
         }
+    }
+
+    /// A full table spilled: its sums into `other`, each of its last statements given its fingerprint and text of its
+    /// own, the table emptied and a generation begun.
+    fn spill(&mut self) {
+        for e in &self.entries {
+            self.other.merge(e);
+        }
+        for r in &mut self.ring {
+            if r.ended.is_some()
+                && let Some(e) = self.entries.get(r.entry as usize)
+            {
+                r.own = Some((e.hash, e.text.clone().unwrap_or_else(|| Arc::from(""))));
+                r.entry = OTHER;
+            }
+        }
+        self.entries.clear();
+        self.by_hash.clear();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Its statements that ended at or after `since` into `into`, by fingerprint: (text, calls, steps, µs); whether
@@ -414,9 +441,10 @@ impl ConnMeter {
                 continue;
             }
             seen += 1;
-            let (hash, text) = match self.entries.get(r.entry as usize) {
-                Some(e) => (e.hash, e.text.clone().unwrap_or_else(|| Arc::from(""))),
-                None => (0, Arc::from("")),
+            let (hash, text) = match (&r.own, self.entries.get(r.entry as usize)) {
+                (Some((hash, text)), _) => (*hash, text.clone()),
+                (None, Some(e)) => (e.hash, e.text.clone().unwrap_or_else(|| Arc::from(""))),
+                (None, None) => (0, Arc::from("")),
             };
             let t = into.entry(hash).or_insert_with(|| (text, 0, 0, 0));
             t.1 += 1;

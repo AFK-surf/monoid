@@ -1,4 +1,6 @@
 import "base_codec"
+import "effect"
+import "shell"
 
 fn held_must(cond : Bool, what : String) -> Unit {
   if !cond {
@@ -28,4 +30,39 @@ test "what a held turn says of the meter is its fingerprints, texts and sums alo
     base_codec::json_stringify(out),
   )
   held_must(base_codec::json_stringify(held_entries(base_codec::json_null(), 3)) == "[]", "none")
+}
+
+test "a held turn asks the shell for its statements and says them, the window taken once a minute" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let top = base_codec::json_arr([
+    base_codec::json_obj([
+      ("fp", base_codec::json_str("0123456789abcdef")), ("text", base_codec::json_str("SELECT k FROM t WHERE k = ?")),
+      ("calls", base_codec::json_int(3)), ("steps", base_codec::json_int(90)), ("us", base_codec::json_int(120)),
+    ]),
+  ])
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      asked.push(op + " " + base_codec::json_stringify(args))
+      if op == "sql.turn" {
+        shell::AskResult::Ok(base_codec::json_obj([("top", top), ("lost", base_codec::json_bool(false))]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_obj([("entries", top), ("other", base_codec::json_obj([]))]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = HeldTurns::new()
+  let told = match held_count(h, sh, 150L, "call:cache.usage") { Some(a) => a; None => panic("held: not told") }
+  let said = base_codec::json_stringify(base_codec::json_obj(told))
+  let want = base_codec::json_stringify(top)
+  held_must(said.contains("\"stillfail.holder\":\"call:cache.usage\""), said)
+  held_must(said.contains("\"stillfail.sql.turn\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(said.contains("\"stillfail.sql.window\":" + base_codec::json_stringify(base_codec::json_str(want))), said)
+  held_must(asked.join(" | ") == "sql.turn {\"ms\":150} | sql.meter {\"take\":true}", asked.join(" | "))
+  // (the next within the minute counted, not told, the meter not taken)
+  held_must(held_count(h, sh, 200L, "wake").is_none(), "told twice in a minute")
+  held_must(asked.length() == 3, asked.join(" | "))
 }

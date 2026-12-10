@@ -160,3 +160,25 @@ test("a take begins the table again: past its 512 fingerprints, a new one has it
   assert.ok(after.entries.some((e) => e.text === "SELECT ? AS fresh") && after.entries.some((e) => e.text === "SELECT ? AS c_519"), JSON.stringify(after));
   assert.equal(after.other.calls, 0);
 });
+
+test("a step whose budget is spent before its BEGIN is out, nothing left open", () => {
+  const { sql } = fresh();
+  for (const budget of [{ steps: 0 }, { ms: 0 }]) {
+    assert.ok("preempted" in sql.step!(budget, () => 1));
+    assert.equal(count(sql), 0);
+    assert.deepEqual(sql.step!({ steps: 1_000_000 }, () => 2), { done: 2 });
+  }
+});
+
+test("a table full and never taken spills: a new fingerprint's turn says its own", () => {
+  const { sql, meter } = fresh();
+  for (let i = 0; i < 600; i++) sql.all(`SELECT 1 AS c_${i}`);
+  // (the last, a new fingerprint of more steps than any: first in the turn)
+  sql.all("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 2000) SELECT count(*) AS spilled FROM r");
+  const top = meter.turn(0).top;
+  assert.ok(top[0]!.text.endsWith("SELECT count(*) AS spilled FROM r"), JSON.stringify(top));
+  assert.ok(top.some((e) => e.text.startsWith("SELECT ? AS c_")), JSON.stringify(top));
+  const table = meter.table(true);
+  assert.ok(table.entries.some((e) => e.text.endsWith("AS spilled FROM r")));
+  assert.ok(table.other.calls >= 511, JSON.stringify(table.other));
+});

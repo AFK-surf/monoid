@@ -29,6 +29,8 @@ struct sqlite3 {
     int progress_every;
     int (*progress)(void *);
     void *progress_arg;
+    int (*busy)(void *, int);
+    void *busy_arg;
     int cache_misses;
 };
 
@@ -96,7 +98,16 @@ int sqlite3_close_v2(sqlite3 *db) {
 int sqlite3_busy_timeout(sqlite3 *db, int ms) {
     if (db != NULL) {
         db->busy_timeout = ms;
+        db->busy = NULL;
+        db->busy_arg = NULL;
     }
+    return 0;
+}
+
+int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg) {
+    db->busy = cb;
+    db->busy_arg = arg;
+    db->busy_timeout = -1;
     return 0;
 }
 
@@ -334,6 +345,22 @@ static void test_budgets(void) {
     REQUIRE(run_steps(conn, 5000) == -1);
     REQUIRE(stq_budget_disarm(db) == 0);
     stq_set_waiting(NULL);
+    // A budget of time bounds waiting on another's lock: given up at once past its deadline (by ms), the connection's
+    // own busy timeout put back as it is let go of; one of steps alone leaves the busy timeout as it is.
+    int64_t waits = stq_open("busy.db", 2 | 64 | 32768, 250);
+    sqlite3 *wconn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(waits > 0 && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_arm(waits, -1, 0, 0) == 0);
+    REQUIRE(wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 0);
+    REQUIRE(stq_budget_disarm(waits) == 2);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_arm(waits, -1, 60000, 0) == 0);
+    REQUIRE(wconn->busy(wconn->busy_arg, 0) == 1);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    REQUIRE(stq_budget_arm(waits, 100, -1, 0) == 0);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    REQUIRE(stq_close(waits) == 0);
     conn->cache_misses = 7;
     REQUIRE(stq_cache_misses(db) == 7);
     // The meter: a fingerprint's entry, statements counted to it (the connection's cache misses from its open: the
@@ -365,19 +392,20 @@ static void test_budgets(void) {
     int32_t e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
     REQUIRE(e2 != e1 && e2 >= 0);
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
-    // A table full: the fingerprint past it counted in `other` till the next take, which gives it an entry of its own.
+    // A table full and never taken: it spills (its sums to `other`, the last statements keeping their own
+    // fingerprints), and the fingerprint past it has an entry of its own at once.
     for (int64_t h = 0; h < 511; h++) {
         REQUIRE(stq_meter_entry(db, 0x5000 + h, (const uint8_t *)"f", 1) >= 0);
     }
     int32_t past = stq_meter_entry(db, 0x9999, (const uint8_t *)"new", 3);
-    REQUIRE(past % 1024 == 512);
-    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(past % 1024 == 0 && past / 1024 != e2 / 1024);
+    REQUIRE(stq_meter_note(st, db, e2, 5, 3100, 0) == -2);
+    REQUIRE(stq_meter_note(st, db, past, 7, 3200, 0) >= 0);
+    j = (char *)stq_meter_turn(db, 2900, 3, &len);
+    REQUIRE(strstr(j, "\"fp\":\"0000000000009999\"") && strstr(j, "\"text\":\"new\"") && strstr(j, "\"fp\":\"0000000000001234\"") && strstr(j, "\"text\":\"SELECT \\\"q\\\" ?\""));
     stq_free(j);
-    int32_t fresh = stq_meter_entry(db, 0x9999, (const uint8_t *)"new", 3);
-    REQUIRE(fresh % 1024 == 0 && fresh != e2);
-    REQUIRE(stq_meter_note(st, db, fresh, 5, 3000, 0) >= 0);
     j = (char *)stq_meter_take(1, &len);
-    REQUIRE(strstr(j, "\"fp\":\"0000000000009999\"") && strstr(j, "\"other\":{\"calls\":0"));
+    REQUIRE(strstr(j, "\"fp\":\"0000000000009999\"") && strstr(j, "\"other\":{\"calls\":1,"));
     stq_free(j);
     e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
     REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);

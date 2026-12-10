@@ -178,6 +178,51 @@ fn sql_with_no_budget_nothing_changes_but_the_meter() {
 }
 
 #[test]
+fn sql_a_step_whose_budget_is_spent_before_its_begin_is_out() {
+    let f = fixture();
+    for budget in [json!({ "steps": 0 }), json!({ "ms": 0 })] {
+        let out = f.ask("sql.begin", json!({ "budget": budget }));
+        assert!(out["preempted"]["by"].is_string(), "{out}");
+        // (nothing open: the connection goes on, a step begins again)
+        assert_eq!(f.count(), 0);
+        assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));
+        assert_eq!(f.ask("sql.end", json!({ "commit": true }))["value"]["steps"].is_u64(), true);
+    }
+}
+
+#[test]
+fn sql_a_statement_out_of_its_budget_is_counted_as_it_ran() {
+    let f = fixture();
+    f.ask("sql.exec", json!({ "sql": "BEGIN" }));
+    for i in 0..2_000 {
+        f.ask("sql.run", json!({ "sql": "INSERT INTO t VALUES (?, ?)", "params": [format!("k{i:05}"), i] }));
+    }
+    f.ask("sql.exec", json!({ "sql": "COMMIT" }));
+    f.ask("sql.meter", json!({ "take": true }));
+    // a full scan of t, ordered by a column no index has, its sort never reached: its full-scan steps still counted
+    let out = f.ask("sql.all", json!({ "sql": "SELECT k FROM t WHERE n + 0 >= 0 ORDER BY n DESC", "budget": { "steps": 3_000 } }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    let e = f.entry("SELECT k FROM t WHERE n + ? >= ? ORDER BY n DESC");
+    assert!(e["fullscan"].as_u64().unwrap() > 0 && e["steps"].as_u64().unwrap() >= 3_000, "{e}");
+}
+
+#[test]
+fn sql_a_table_full_and_never_taken_spills() {
+    let f = fixture();
+    for i in 0..600 {
+        f.ask("sql.all", json!({ "sql": format!("SELECT 1 AS c_{i}") }));
+    }
+    // (the last, a new fingerprint of more steps than any: first in the turn)
+    f.ask("sql.all", json!({ "sql": "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 2000) SELECT count(*) AS spilled FROM r" }));
+    let top = f.ask("sql.turn", json!({ "ms": 60_000 }))["value"].clone();
+    let texts: Vec<&str> = top["top"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap()).collect();
+    assert!(texts[0].ends_with("SELECT count(*) AS spilled FROM r"), "{top}");
+    assert!(texts.iter().any(|t| t.starts_with("SELECT ? AS c_")), "the last statements before the spill keep their texts: {top}");
+    let m = f.ask("sql.meter", json!({ "take": true }))["value"].clone();
+    assert!(m["other"]["calls"].as_u64().unwrap() >= 512 - 1, "the spilled sums in other: {}", m["other"]);
+}
+
+#[test]
 fn sql_a_take_begins_the_table_again() {
     let f = fixture();
     f.ask("sql.meter", json!({ "take": true }));
@@ -298,11 +343,19 @@ fn sql_close_waits_for_the_statement_running_on_it() {
 }
 
 /// The calling thread's CPU time (ns): a benchmark's measure, steadier than the wall's on a loaded machine.
+#[cfg(unix)]
 fn thread_cpu_ns() -> u128 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a valid out-pointer for the call.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
     ts.tv_sec as u128 * 1_000_000_000 + ts.tv_nsec as u128
+}
+
+/// Windows has no thread clock in `libc`: the wall's, from the first call (the benchmarks are run on Linux and macOS).
+#[cfg(not(unix))]
+fn thread_cpu_ns() -> u128 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_nanos()
 }
 
 /// The modes' order for the `k`th turn of a benchmark: forwards, then backwards.
@@ -316,7 +369,8 @@ fn turn_order(modes: usize, k: usize) -> Vec<usize> {
 /// as many), in the thread's CPU time, ns a statement. The requests are written before they are timed, and the modes
 /// take turns every `BATCH` statements (forwards, then backwards), so a machine's load drifting meanwhile and a place
 /// in the turn weigh on each alike; each mode's ns is the median of `ROUNDS` rounds. A tool to run by hand: `cargo test
-/// --release --lib sql_bench -- --ignored --nocapture`; no check asserts on it.
+/// --release --lib sql_bench -- --ignored --nocapture`; no check asserts on it. On Windows its clock is the wall's
+/// (`thread_cpu_ns`): its figures there count for nothing.
 #[test]
 #[ignore]
 fn sql_bench_meter_overhead() {
@@ -394,7 +448,8 @@ fn sql_bench_meter_overhead() {
 /// before, `open.json` the statements, their parameters and the database each read), replayed as the core asks them,
 /// unmetered and metered in turn every replay, `REPLAYS` replays a round, in the thread's CPU time, the median of
 /// `ROUNDS` rounds. A tool to run by hand: `SQL_OPEN_TRACE=<dir> cargo test --release --lib sql_bench_open -- --ignored
-/// --nocapture`; no check asserts on it.
+/// --nocapture`; no check asserts on it. On Windows its clock is the wall's (`thread_cpu_ns`): its figures there count
+/// for nothing.
 #[test]
 #[ignore]
 fn sql_bench_open_trace() {

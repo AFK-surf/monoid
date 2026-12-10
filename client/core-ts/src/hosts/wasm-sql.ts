@@ -386,13 +386,19 @@ export class WasmSql implements Sql {
     if (this.#capi === undefined) return { refused: "no_budgets" };
     if (this.#step !== null || this.#stepOut !== null) return { refused: "step_open" };
     if (!this.#capi.autocommit(this.#db.pointer!)) return { refused: "in_transaction" };
+    // (a budget with nothing left is out before its BEGIN: the handler looks only every EVERY steps, past a BEGIN)
+    if (budget.steps === 0 || budget.ms === 0) return { preempted: { by: budget.steps === 0 ? "steps" : "ms", steps: 0, ms: 0, fp: "" } };
     const armed = new Armed(budget);
-    armed.start(performance.now());
+    const t0 = performance.now();
+    armed.start(t0);
     this.#arm(armed);
     try {
       this.#db.exec("BEGIN IMMEDIATE");
     } catch (e) {
       this.#disarm();
+      this.#rollbackIfOpen();
+      // (its own budget stopping the BEGIN is the step out of it)
+      if (armed.by !== null) return { preempted: { by: armed.by, steps: armed.steps, ms: Math.floor(performance.now() - t0), fp: "" } };
       throw webSqlError(e);
     }
     this.#step = armed;

@@ -3,6 +3,7 @@
 // 1:1 with client/core-ts store.ts `heldTurn`.
 
 import "base_codec"
+import "shell"
 import "sql"
 
 /// A turn this long is held.
@@ -72,38 +73,48 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     return
   }
   let holder = if wake { "wake" } else { match raw { Some(r) => held_holder(r); None => "message" } }
-  let h = sess.held
+  match held_count(sess.held, sess.sh, ms, holder) {
+    Some(attrs) => sess.core.client_span("core.held", attrs)
+    None => ()
+  }
+}
+
+/// A turn of `ms` that held the core, `holder` its holder, counted in `h`: the statements of the most steps in it
+/// asked of `sh` (its `sql.turn`) where it is the worst yet, and, once a minute, what `core.held` says (the window of
+/// the shell's meter taken), the count begun again.
+fn held_count(h : HeldTurns, sh : shell::Shell, ms : Int64, holder : String) -> Option[Array[(String, base_codec::Json)]] {
   h.rounds += 1
   h.ms += ms
   if ms > h.worst_ms {
     h.worst_ms = ms
     h.worst_holder = holder
-    h.worst_top = match sql::turn_top(sess.sh, ms) {
+    h.worst_top = match sql::turn_top(sh, ms) {
       sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "top").unwrap_or(base_codec::json_arr([])), 3)
       sql::SqlResult::Err(_) => base_codec::json_arr([])
     }
   }
-  let now = sess.sh.rt.now()
+  let now = sh.rt.now()
   match h.sent_at {
-    Some(at) if now - at < HELD_TOLD_EVERY_MS => return
+    Some(at) if now - at < HELD_TOLD_EVERY_MS => return None
     _ => ()
   }
-  let window = match sql::meter(sess.sh, take=true) {
+  let window = match sql::meter(sh, take=true) {
     sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "entries").unwrap_or(base_codec::json_arr([])), HELD_WINDOW_MOST)
     sql::SqlResult::Err(_) => base_codec::json_arr([])
   }
-  sess.core.client_span("core.held", [
+  let attrs = [
     ("stillfail.rounds", base_codec::json_int(h.rounds)),
     ("stillfail.rounds_ms", base_codec::json_int64(h.ms)),
     ("stillfail.held_ms", base_codec::json_int64(h.worst_ms)),
     ("stillfail.holder", base_codec::json_str(h.worst_holder)),
     ("stillfail.sql.turn", base_codec::json_str(base_codec::json_stringify(h.worst_top))),
     ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
-  ])
+  ]
   h.rounds = 0
   h.ms = 0L
   h.worst_ms = 0L
   h.worst_holder = ""
   h.worst_top = base_codec::json_arr([])
   h.sent_at = Some(now)
+  Some(attrs)
 }

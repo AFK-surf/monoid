@@ -374,9 +374,20 @@ impl Inner {
             return Err(SqlFail::Refused("in_transaction"));
         }
         let gate = c.gate(&self.waiting);
-        gate.arm(&Budget::of(a).unwrap_or_default());
+        let started = Instant::now();
+        let budget = Budget::of(a).unwrap_or_default();
+        // (a budget with nothing left is out before its BEGIN: the handler looks only every EVERY steps, past a BEGIN)
+        if budget.steps == Some(0) || budget.deadline.is_some_and(|d| d <= Instant::now()) {
+            let by = if budget.steps == Some(0) { "steps" } else { "ms" };
+            return Err(SqlFail::Preempted(json!({ "by": by, "steps": 0, "ms": 0, "fp": "" })));
+        }
+        gate.arm(&budget);
         if let Err(e) = c.conn.as_ref().expect("open").execute_batch("BEGIN IMMEDIATE") {
             gate.disarm();
+            // (its own budget stopping the BEGIN is the step out of it)
+            if interrupted(&e) && gate.by() != 0 {
+                return Err(SqlFail::Preempted(json!({ "by": by_name(gate.by()), "steps": gate.steps(), "ms": started.elapsed().as_millis() as u64, "fp": "" })));
+            }
             return Err(e.into());
         }
         c.step = Step::Open;
@@ -487,16 +498,18 @@ impl Inner {
             return Self::unmetered(conn, op, sql, a);
         }
         let started = Instant::now();
-        let ran: Result<(Value, Cost), rusqlite::Error> = (|| match op {
+        // (its counters read as it ends, whether it ended well or not: a statement interrupted is counted too)
+        let mut cost = Cost::default();
+        let ran: Result<Value, rusqlite::Error> = (|| match op {
             "sql.exec" => {
                 conn.execute_batch(sql)?;
-                Ok((Value::Null, Cost::default()))
+                Ok(Value::Null)
             }
             "sql.run" => {
                 let mut statement = conn.prepare_cached(sql)?;
                 let n = statement.execute(rusqlite::params_from_iter(sql_params(a)));
-                let cost = costs_of(&statement);
-                Ok((json!(n?), cost))
+                cost = costs_of(&statement);
+                Ok(json!(n?))
             }
             _ => {
                 let mut statement = conn.prepare_cached(sql)?;
@@ -511,15 +524,12 @@ impl Inner {
                     }
                     Ok::<(), rusqlite::Error>(())
                 })();
-                let cost = costs_of(&statement);
+                cost = costs_of(&statement);
                 read?;
-                Ok((
-                    match names {
-                        Some(columns) => json!({ "columns": columns, "rows": out }),
-                        None => Value::Array(out),
-                    },
-                    cost,
-                ))
+                Ok(match names {
+                    Some(columns) => json!({ "columns": columns, "rows": out }),
+                    None => Value::Array(out),
+                })
             }
         })();
         let ended = Instant::now();
@@ -529,10 +539,6 @@ impl Inner {
         {
             g.disarm();
         }
-        let mut cost = match &ran {
-            Ok((_, cost)) => *cost,
-            Err(_) => Cost::default(),
-        };
         cost.us = us;
         if op == "sql.exec" || ran.is_err() {
             // execute_batch's statements are SQLite's own to finalize: their steps as the progress handler saw them
@@ -551,7 +557,7 @@ impl Inner {
             kept.1 = counted;
         }
         if by == 0 {
-            return ran.map(|(v, _)| v).map_err(Into::into);
+            return ran.map_err(Into::into);
         }
         let out = gate.expect("ran out of an armed gate");
         let conn = c.conn.as_ref().expect("open");

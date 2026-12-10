@@ -110,6 +110,26 @@ fn run_sql_kernel_selftest(file : String) -> Result[Unit, String] {
   let over = match db.all_rows(K_ENDLESS, []) { Ok(_) => "ran"; Err(e) => e.message }
   sqlite_ffi::set_meter_strict(0L)
   check_cond(over.starts_with("over the test budget of 10000 steps"), over)?
+  // (an `exec` too, as every host's)
+  sqlite_ffi::set_meter_strict(10000L)
+  let over_exec = match db.exec(K_ENDLESS) { Ok(_) => "ran"; Err(e) => e.message }
+  sqlite_ffi::set_meter_strict(0L)
+  check_cond(over_exec.starts_with("over the test budget of 10000 steps"), "exec: " + over_exec)?
+  check_cond(db.autocommit() && !db.preempted(), "nothing left of the ceiling")?
+  // 6b. a step whose `exec` write is interrupted: the step rolled back whole, every write after it refused
+  let before = k_count(db)
+  let ex : Array[String] = []
+  let we = db.tx_within(b, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match t.exec(K_ENDLESS_WRITE) { Ok(_) => ex.push("ran"); Err(_) => ex.push("out") }
+    match t.run("INSERT INTO t (k) VALUES ('after-exec')", []) { Ok(_) => ex.push("wrote after"); Err(e) => ex.push(e.message) }
+    Ok(())
+  })
+  check_cond(k_by(we) == "steps" && ex.length() == 2 && ex[0] == "out" && ex[1] == sql_db::preempted_error().message, "exec out: " + k_by(we) + " " + ex.join(" | "))?
+  check_cond(k_count(db) == before && db.autocommit(), "nothing of the step kept")?
+  // 6c. a step's or a snapshot's BEGIN stopped by its own budget is out, not an error
+  check_cond(k_by(db.tx_within(sql_db::budget(steps=0L), fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Ok(()) })) == "steps", "BEGIN IMMEDIATE out")?
+  check_cond(k_by(db.read_snapshot_within(sql_db::budget(steps=0L), fn() -> Int { 1 })) == "steps", "BEGIN out")?
+  check_cond(db.autocommit() && !db.preempted(), "nothing open after a BEGIN out")?
   // 7. the shared fingerprint vectors (client/shell/tests/sql_fingerprints.json)
   for v in [
     ("SELECT * FROM chat WHERE id = 'abc''d' AND n > 42 LIMIT 50", "SELECT * FROM chat WHERE id = ? AND n > ? LIMIT ?"),
@@ -148,6 +168,29 @@ fn run_sql_kernel_selftest(file : String) -> Result[Unit, String] {
   let first = sqlite_ffi::take_meter_json()
   r.close()
   check_cond(k_misses(first, "SELECT count(*), sum(length(v)) FROM big") > 0L, "the first read's misses: " + first)?
+  // 8b. a budget of time bounds waiting on another's write lock: out by ms at once, the connection's own busy timeout
+  // back after (a plain write then fails busy as before, not out)
+  let holder = match sql_db::Db::create(file, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => return Err("open " + file + ": " + e.message)
+  }
+  let waiter = match sql_db::Db::create(file, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => return Err("open " + file + ": " + e.message)
+  }
+  let waits : Array[String] = []
+  let _ = holder.tx(fn(_h : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = holder.run("INSERT INTO big VALUES (?, ?)", [base_codec::json_int(100000), base_codec::json_str("held")])
+    waits.push(k_by(waiter.tx_within(sql_db::budget(ms=0L), fn(_t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { Ok(()) })))
+    waits.push(match waiter.run("INSERT INTO big VALUES (?, ?)", [base_codec::json_int(100001), base_codec::json_str("w")]) {
+      Ok(_) => "wrote"
+      Err(e) => if e.code == sqlite_ffi::SQLITE_BUSY && e.message != sql_db::preempted_error().message { "busy" } else { e.message }
+    })
+    Ok(())
+  })
+  holder.close()
+  waiter.close()
+  check_cond(waits.join(",") == "ms,busy", "waiting on a lock: " + waits.join(","))?
   // 9. a take begins each connection's table again: past its 512 fingerprints, a new one has its own entry after, and
   // one prepared before (its entry of the table before) is counted to its own again
   let full = match sql_db::Db::create(":memory:", wait_ms=0) {
@@ -165,6 +208,19 @@ fn run_sql_kernel_selftest(file : String) -> Result[Unit, String] {
   let after = sqlite_ffi::take_meter_json()
   full.close()
   check_cond(k_misses(after, "SELECT ? AS fresh") >= 0L && k_misses(after, "SELECT ? AS c_519") >= 0L && after.contains("\"other\":{\"calls\":0,"), "after a take: " + after)?
+  // 10. a table full and never taken (a reader asks only for its last statements) spills: a new fingerprint's own
+  // entry at once, the last statements keeping their own fingerprints and texts
+  let never = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => return Err("create: " + e.message)
+  }
+  for i in 0..<600 {
+    let _ = never.all_rows("SELECT 1 AS c_" + i.to_string(), [])
+  }
+  let _ = never.all_rows("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 2000) SELECT count(*) AS spilled FROM r", [])
+  let spilled = never.turn_line(60000000L)
+  never.close()
+  check_cond(spilled.contains("SELECT count(*) AS spilled FROM r") && spilled.contains("SELECT ? AS c_"), "spilled: " + spilled)?
   Ok(())
 }
 

@@ -203,6 +203,21 @@ function add(e: Omit<SqlMeterEntry, "fp" | "text">, cost: SqlCost, preempted: bo
   e.hist[bucket]!++;
 }
 
+/// `e`'s sums added to `into`'s.
+function merge(into: Omit<SqlMeterEntry, "fp" | "text">, e: Omit<SqlMeterEntry, "fp" | "text">): void {
+  into.calls += e.calls;
+  into.steps += e.steps;
+  into.stepsMax = Math.max(into.stepsMax, e.stepsMax);
+  into.fullscan += e.fullscan;
+  into.sorts += e.sorts;
+  into.autoindex += e.autoindex;
+  into.misses += e.misses;
+  into.us += e.us;
+  into.usMax = Math.max(into.usMax, e.usMax);
+  into.preempted += e.preempted;
+  e.hist.forEach((n, b) => (into.hist[b]! += n));
+}
+
 /// The statements of a host summed by fingerprint since they were last taken, and the last ones run.
 export class SqlMeter {
   #entries = new Map<string, SqlMeterEntry>();
@@ -219,11 +234,17 @@ export class SqlMeter {
 
   add(print: Print, cost: SqlCost, preempted: boolean, endedMs: number): void {
     let e = this.#entries.get(print.fp);
-    if (e === undefined && this.#entries.size < ENTRIES_MOST) {
+    if (e === undefined) {
+      // (a table full where nobody takes it, `turn` alone asked: spilled into `other`, so a new fingerprint always
+      // has its entry; the last statements keep their own fingerprints and texts)
+      if (this.#entries.size >= ENTRIES_MOST) {
+        for (const kept of this.#entries.values()) merge(this.#other, kept);
+        this.#entries = new Map();
+      }
       e = { fp: print.fp, text: print.text, ...emptyEntry() };
       this.#entries.set(print.fp, e);
     }
-    add(e ?? this.#other, cost, preempted);
+    add(e, cost, preempted);
     const k = this.#next;
     this.#at[k] = endedMs;
     this.#fp[k] = print.fp;

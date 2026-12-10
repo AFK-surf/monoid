@@ -16,6 +16,7 @@ import { observe, signal } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { token, version } from "../src/digest.ts";
 import { work } from "../src/work.ts";
+import { Wakes, WakingHost } from "../src/wake.ts";
 import { topicDebug } from "../src/protocol.ts";
 
 holdLanguage();
@@ -1934,7 +1935,8 @@ test("a_turn_that_held_the_core_says_its_holder_and_the_statements_of_the_most_s
     sqlTurn: (ms: number) => (turns.push(ms), { top, lost: false }),
     sqlMeter: (take: boolean) => (meters.push(take), { entries: [{ ...top[0], stepsMax: 30, fullscan: 0, sorts: 0, autoindex: 0, misses: 0, usMax: 50, preempted: 0, hist: [] }], other: {} }),
   });
-  const store = new Store(host, new Runner(host.time.clock), tracer as never);
+  // (through the host the core runs on: what it asks of the host goes through `WakingHost`, core.ts `make`)
+  const store = new Store(new WakingHost(host, new Wakes()) as never, new Runner(host.time.clock), tracer as never);
   let named = 0;
   const holder = () => (named++, "call:cache.usage");
   // a turn shorter asks nothing of the host and names nothing

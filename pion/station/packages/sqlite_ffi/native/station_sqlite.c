@@ -52,6 +52,7 @@ extern int sqlite3_step(sqlite3_stmt *stmt);
 extern int sqlite3_stmt_readonly(sqlite3_stmt *stmt);
 extern int sqlite3_stmt_status(sqlite3_stmt *stmt, int op, int resetFlg);
 extern void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg);
+extern int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg);
 extern int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg);
 extern int sqlite3_bind_parameter_count(sqlite3_stmt *stmt);
 extern int sqlite3_bind_null(sqlite3_stmt *stmt, int i);
@@ -96,6 +97,11 @@ typedef struct stq_budget {
     int64_t every;
     int64_t looks;
     int32_t by;
+    // (a budget of time or giving way also bounds waiting on another's lock: its busy handler, the connection's own
+    // busy timeout put back as it is let go of)
+    int busy_held;
+    int32_t busy_ms;
+    int64_t busy_since_ns;
 } stq_budget_t;
 
 #define STQ_BY_STEPS 1
@@ -231,6 +237,36 @@ static int budget_look(void *arg) {
     return 1;
 }
 
+// Waiting on another's lock under a budget: given up (SQLITE_BUSY, `by` the budget's) once its time is out or the app
+// waits for a budget that gives way, else as the connection's own busy timeout would, a few ms at a time.
+static int budget_busy(void *arg, int count) {
+    stq_budget_t *b = (stq_budget_t *)arg;
+    int64_t now = now_ns();
+    if (count == 0) b->busy_since_ns = now;
+    if (b->deadline_ns >= 0 && now >= b->deadline_ns) {
+        b->by = STQ_BY_MS;
+        return 0;
+    }
+    if (b->give_way) {
+        const int64_t *w = g_waiting;
+        if (w != NULL && __atomic_load_n(w, __ATOMIC_ACQUIRE) > 0) {
+            b->by = STQ_BY_YIELD;
+            return 0;
+        }
+    }
+    int64_t left = (int64_t)b->busy_ms * 1000000 - (now - b->busy_since_ns);
+    if (left <= 0) return 0;
+    int64_t nap = left < 2000000 ? left : 2000000;
+    if (b->deadline_ns >= 0 && b->deadline_ns - now < nap) nap = b->deadline_ns - now;
+#ifdef _WIN32
+    Sleep((DWORD)(nap / 1000000 > 0 ? nap / 1000000 : 1));
+#else
+    struct timespec ts = {0, (long)nap};
+    nanosleep(&ts, NULL);
+#endif
+    return 1;
+}
+
 static stq_budget_t *budget_of(int64_t db_h, sqlite3 **out_db) {
     uint32_t slot = 0, gen = 0;
     if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
@@ -259,6 +295,13 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->looks = 0;
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
+    if (ms >= 0 || b->give_way) {
+        int32_t own = 0;
+        (void)lookup_db(db_h, &own);
+        b->busy_ms = own;
+        b->busy_held = 1;
+        sqlite3_busy_handler(db, budget_busy, b);
+    }
     return 0;
 }
 
@@ -270,6 +313,10 @@ int32_t stq_budget_disarm(int64_t db_h) {
     }
     if (b->armed) {
         sqlite3_progress_handler(db, 0, NULL, NULL);
+    }
+    if (b->busy_held) {
+        sqlite3_busy_timeout(db, (int)b->busy_ms);
+        b->busy_held = 0;
     }
     b->armed = 0;
     return b->by;
@@ -325,7 +372,9 @@ void stq_set_waiting(const int64_t *word) {
 // A statement names its entry by an id (`stq_meter_entry`): the table's generation and the entry's index. A take
 // (and a close) empties the table and its last statements and begins a generation, so STQ_ENTRIES_MOST fingerprints
 // bound a take, never a connection's life; a statement holding an id of a generation before is told so
-// (`STQ_METER_STALE`) and looks its entry up again.
+// (`STQ_METER_STALE`) and looks its entry up again. A table full where nobody takes it (a reader asks only for its last
+// statements) spills: its sums go to `other`, the last statements keep their fingerprints and texts of their own, and
+// a generation begins, so a new fingerprint always has its entry and the last statements always say theirs.
 // Fingerprints and their texts are the caller's (pion's `print_of`): a value given never comes here.
 
 #define STQ_ENTRIES_MOST 512
@@ -335,6 +384,7 @@ void stq_set_waiting(const int64_t *word) {
 #define STQ_GEN_UNIT 1024
 #define STQ_GEN_MOST (1 << 20)
 #define STQ_METER_STALE (-2)
+#define STQ_RING_DETACHED (-3)
 
 typedef struct stq_entry {
     uint64_t hash;
@@ -351,14 +401,16 @@ typedef struct stq_meter {
     stq_entry_t other; // past STQ_ENTRIES_MOST fingerprints
     int64_t misses_seen;
     int64_t r_ended[STQ_RECENT];
-    int32_t r_idx[STQ_RECENT];
+    int32_t r_idx[STQ_RECENT]; // an entry's index; STQ_RING_DETACHED: its fingerprint kept in r_hash/r_text
+    uint64_t r_hash[STQ_RECENT];
+    char *r_text[STQ_RECENT];
     int64_t r_steps[STQ_RECENT];
     int64_t r_us[STQ_RECENT];
     int32_t r_next;
 } stq_meter_t;
 
 static stq_meter_t *g_meters[STQ_MAX_DBS];
-static stq_meter_t g_closed;
+static stq_meter_t g_closed = {.lock = STQ_LOCK_INIT};
 static stq_lock_t g_closed_lock = STQ_LOCK_INIT;
 
 static void meter_lock_init(stq_lock_t *l) {
@@ -433,9 +485,10 @@ static void entry_merge(stq_entry_t *into, const stq_entry_t *e) {
     for (int b = 0; b < STQ_BUCKETS; b++) into->hist[b] += e->hist[b];
 }
 
+static void meter_spill(stq_meter_t *m);
+
 // The id of fingerprint `hash`'s entry (its text `text`, `len` bytes) in `db`'s table, made where it is not: what a
-// statement's `stq_meter_note` names it by (its index STQ_ENTRIES_MOST where the table is full: counted in `other`),
-// -1 for a stale handle.
+// statement's `stq_meter_note` names it by (a full table spilled first: `meter_spill`), -1 for a stale handle.
 int32_t stq_meter_entry(int64_t db_h, int64_t hash, const uint8_t *text, int32_t len) {
     int32_t slot = slot_of(db_h);
     if (slot < 0 || lookup_db(db_h, NULL) == NULL) {
@@ -452,17 +505,16 @@ int32_t stq_meter_entry(int64_t db_h, int64_t hash, const uint8_t *text, int32_t
     }
     if (at < 0) {
         if (m->n >= STQ_ENTRIES_MOST) {
-            at = STQ_ENTRIES_MOST;
-        } else {
-            at = m->n++;
-            stq_entry_t *e = &m->entries[at];
-            memset(e, 0, sizeof *e);
-            e->hash = (uint64_t)hash;
-            e->text = (char *)malloc((size_t)len + 1);
-            if (e->text == NULL) abort();
-            if (len > 0) memcpy(e->text, text, (size_t)len);
-            e->text[len] = 0;
+            meter_spill(m);
         }
+        at = m->n++;
+        stq_entry_t *e = &m->entries[at];
+        memset(e, 0, sizeof *e);
+        e->hash = (uint64_t)hash;
+        e->text = (char *)malloc((size_t)len + 1);
+        if (e->text == NULL) abort();
+        if (len > 0) memcpy(e->text, text, (size_t)len);
+        e->text[len] = 0;
     }
     int32_t id = m->gen * STQ_GEN_UNIT + at;
     stq_unlock(&m->lock);
@@ -479,8 +531,35 @@ static void meter_restart(stq_meter_t *m) {
     memset(&m->other, 0, sizeof m->other);
     for (int i = 0; i < STQ_RECENT; i++) {
         m->r_ended[i] = -1;
+        free(m->r_text[i]);
+        m->r_text[i] = NULL;
     }
     m->r_next = 0;
+    __atomic_store_n(&m->gen, (m->gen + 1) % STQ_GEN_MOST, __ATOMIC_RELEASE);
+}
+
+// A full table spilled (under its lock): its sums into `other`, each of its last statements given its fingerprint and
+// text of its own, the table emptied and a generation begun.
+static void meter_spill(stq_meter_t *m) {
+    for (int32_t i = 0; i < m->n; i++) {
+        entry_merge(&m->other, &m->entries[i]);
+    }
+    for (int k = 0; k < STQ_RECENT; k++) {
+        int32_t idx = m->r_idx[k];
+        if (m->r_ended[k] < 0 || idx < 0 || idx >= m->n) continue;
+        const char *text = m->entries[idx].text ? m->entries[idx].text : "";
+        size_t tl = strlen(text);
+        m->r_text[k] = (char *)malloc(tl + 1);
+        if (m->r_text[k] == NULL) abort();
+        memcpy(m->r_text[k], text, tl + 1);
+        m->r_hash[k] = m->entries[idx].hash;
+        m->r_idx[k] = STQ_RING_DETACHED;
+    }
+    for (int32_t i = 0; i < m->n; i++) {
+        free(m->entries[i].text);
+        m->entries[i].text = NULL;
+    }
+    m->n = 0;
     __atomic_store_n(&m->gen, (m->gen + 1) % STQ_GEN_MOST, __ATOMIC_RELEASE);
 }
 
@@ -494,6 +573,8 @@ static void meter_count(stq_meter_t *m, int32_t id, int64_t steps, int64_t fulls
     stq_entry_t *e = idx >= 0 && idx < m->n ? &m->entries[idx] : &m->other;
     entry_add(e, steps, fullscan, sorts, autoindex, misses, us, preempted);
     int32_t k = m->r_next;
+    free(m->r_text[k]);
+    m->r_text[k] = NULL;
     m->r_ended[k] = ended_us;
     m->r_idx[k] = idx;
     m->r_steps[k] = steps;
@@ -762,8 +843,8 @@ void *stq_meter_turn(int64_t db_h, int64_t since_us, int32_t most, int64_t *out_
             stq_entry_t e;
             memset(&e, 0, sizeof e);
             const stq_entry_t *src = idx >= 0 && idx < m->n ? &m->entries[idx] : NULL;
-            e.hash = src ? src->hash : 0;
-            e.text = src ? src->text : (char *)"";
+            e.hash = src ? src->hash : idx == STQ_RING_DETACHED ? m->r_hash[k] : 0;
+            e.text = src ? src->text : idx == STQ_RING_DETACHED && m->r_text[k] ? m->r_text[k] : (char *)"";
             e.calls = 1;
             e.steps = m->r_steps[k];
             e.us = m->r_us[k];
@@ -864,6 +945,9 @@ int32_t stq_close(int64_t db_h) {
     stq_lock(&g_table_lock);
     if (g_dbs[slot].ptr != NULL && g_dbs[slot].gen == gen) {
         db = g_dbs[slot].ptr;
+        // (its sums told while the slot is still this connection's: an open reusing the slot never meets them, nor
+        // has its own taken away; locks taken in this order alone: the table's, the closed sums', the slot's meter)
+        meter_close((int32_t)slot);
         g_dbs[slot].ptr = NULL;
         g_dbs[slot].gen = bump_gen(g_dbs[slot].gen);
         g_dbs[slot].busy_timeout_ms = 0;
@@ -873,7 +957,6 @@ int32_t stq_close(int64_t db_h) {
     if (db == NULL) {
         return STQ_SQLITE_MISUSE;
     }
-    meter_close((int32_t)slot);
     return (int32_t)sqlite3_close_v2(db);
 }
 

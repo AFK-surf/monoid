@@ -663,7 +663,8 @@ export class BridgeSql implements Sql {
     try {
       return this.#bridge.sync(op, json);
     } catch (e) {
-      if (e instanceof SqlRefused) throw e;
+      // (a statement out of its budget and one refused pass as they are: `within` and the step tell them apart)
+      if (e instanceof SqlOutOfBudget || e instanceof SqlRefused) throw e;
       throw sqlError(e);
     }
   }

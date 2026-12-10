@@ -224,3 +224,26 @@ test "a take begins the table again: past its 512 fingerprints, a new one has it
   must(m.contains("\"text\":\"SELECT ? AS fresh\"") && m.contains("\"other\":{\"calls\":0,"), m)
   s.dispose()
 }
+
+test "a step's BEGIN stopped by its own budget is the step out of it, nothing left open" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let w = db.within_step(sql::budget(steps=Some(0L)), fn(_d : sql::Sql) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) })
+  must(out_by(w) == "steps", "begin out: " + out_by(w))
+  must(count_t(db) == 0, "the connection goes on")
+  s.dispose()
+}
+
+test "a table full and never taken spills: a new fingerprint's turn says its own" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kernel_db(s)
+  let _ = sql::meter(s.sh, take=true)
+  for i in 0..<600 {
+    let _ = db.all("SELECT 1 AS c_" + i.to_string())
+  }
+  // (the last, a new fingerprint of more steps than any: first in the turn)
+  let _ = db.all("WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r WHERE x < 2000) SELECT count(*) AS spilled FROM r")
+  let top = match sql::turn_top(s.sh, 60000L) { sql::SqlResult::Ok(j) => base_codec::json_stringify(j); sql::SqlResult::Err(e) => panic(e.message) }
+  must(top.contains("SELECT count(*) AS spilled FROM r\"") && top.contains("\"text\":\"SELECT ? AS c_"), top)
+  s.dispose()
+}
