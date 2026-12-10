@@ -151,13 +151,14 @@ fn WpCtx::state_of(self : WpCtx, usable : Bool, host_name : String, p : base_cod
     return (wp_state(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral"), false)
   }
   if !usable {
-    return (wp_state(i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]), "red"), true)
+    let words = if host_name == "" { i18n::tr(lang, "core-views.profiles.awayHere") } else { i18n::tr(lang, "core-views.profiles.away", [("station", host_name)]) }
+    return (wp_state(words, "red"), true)
   }
   match on {
     Some((stations, q)) => {
       let (state, look) = self.state_of(true, host_name, q, None, true)
-      if cj_none(state) {
-        return (base_codec::Json::Null, look)
+      if cj_none(state) || stations.length() == 0 {
+        return (state, look)
       }
       let words = i18n::tr(lang, "core-views.profiles.troubleOn", [
         ("station", stations.join(i18n::tr(lang, "core-views.list_separator"))),
@@ -849,9 +850,16 @@ fn WpCtx::item_rest(
       }
     }
   }
+  // (the row names its station `s` before its state: where that is the one away, 离线 alone, not its name again)
+  let mut away_only = away.length() > 0 || host == s.id
+  for m in away {
+    if wp_str(cj_at(m, "stationId")) != s.id {
+      away_only = false
+    }
+  }
   let away_at = wp_stations_of(away)
-  let away_name = if away_at.length() > 0 { away_at.join(sep) } else { self.name(host) }
-  let on = if signed_in.length() > 1 { wp_trouble_on(list, members) } else { None }
+  let away_name = if away_only { "" } else if away_at.length() > 0 { away_at.join(sep) } else { self.name(host) }
+  let on = if signed_in.length() > 1 { wp_trouble_on(list, members, s.id) } else { None }
   let (state, look) = self.state_of(usable, away_name, p, on, any_serves)
   let email = cj_string(p, "email").unwrap_or("")
   let title = if (subscription || cj_string(cj_at(p, "access"), "kind") == Some("service")) && email != "" { email } else { wp_str(cj_at(p, "name")) }
@@ -979,9 +987,9 @@ fn WpCtx::item_rest(
   base_codec::json_obj(fs)
 }
 
-/// `troubleOn`: of an account's copies signed in on a station that is up and in trouble, their stations and the
-/// first's profile.
-fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Array[base_codec::Json]) -> Option[(Array[String], base_codec::Json)] {
+/// `troubleOn`: of an account's copies signed in on a station that is up and in trouble, their stations (none where that
+/// is the row's own station `row_id` alone, which the row names before its state already) and the first's profile.
+fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Array[base_codec::Json], row_id : String) -> Option[(Array[String], base_codec::Json)] {
   let found : Array[Int] = []
   for i in 0..<members.length() {
     let m = members[i]
@@ -993,7 +1001,16 @@ fn wp_trouble_on(list : Array[(ProfilesStation, base_codec::Json)], members : Ar
     return None
   }
   let names : Array[String] = []
+  let mut only_row = true
   for i in found {
+    if wp_str(cj_at(members[i], "stationId")) != row_id {
+      only_row = false
+    }
+  }
+  for i in found {
+    if only_row {
+      break
+    }
     let n = wp_str(cj_at(members[i], "stationName"))
     if !names.contains(n) {
       names.push(n)
