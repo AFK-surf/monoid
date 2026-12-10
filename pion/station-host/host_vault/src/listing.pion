@@ -63,7 +63,6 @@ fn listing_owner(db : sql_db::Db,session : String,named : String) -> Result[Stri
 fn listed(id : String,listing : base_codec::Json) -> Array[(String,base_codec::Json)] {
   let fields = [("item",text(id)),("name",text(field(listing,"name"))),("kind",text(field(listing,"kind"))),("modes",strings(arr(listing,"modes"))),("hosts",strings(arr(listing,"hosts")))]
   for k in ["about","env"] { if field(listing,k) != "" { fields.push((k,text(field(listing,k)))) } }
-  if base_codec::json_get(listing,"mine") is Some(Bool(true)) { fields.push(("mine",base_codec::json_bool(true))) }
   fields
 }
 
@@ -128,6 +127,7 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           f.push(("vault",text(row_text(r,"vault"))))
           f.push(("vaultName",text(row_text(r,"name"))))
           f.push(("scope",text(row_text(r,"scope"))))
+          if offers_mine(db,caller.workspace,session,owner,member,row_text(r,"vault"),row_text(r,"id"),l) { f.push(("mine",base_codec::json_bool(true))) }
           shown.push(base_codec::json_obj(f))
         }
       }

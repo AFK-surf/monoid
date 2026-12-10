@@ -1561,19 +1561,7 @@ export class Secrets {
     const runOn = a.station ? this.#peer(a.station) : null;
     const wanted = a.item.trim().toLowerCase();
     const found = this.#findListing(session, wanted, a.person);
-    // Named, the card is theirs to decide (a member of the vault it is in); else the chat starter if they are a member
-    // of that vault (e.g. a shared workspace vault), falling back to the vault's owner.
-    let decider: string | null;
-    if (a.person?.trim()) {
-      decider = this.#personFor(session, a.person);
-    } else {
-      const starter = this.#personFor(session, undefined);
-      const starterSub = starter !== null && lock !== null ? this.#memberOf(lock, starter) : null;
-      const vault = found !== undefined && found.vault !== PLAIN ? this.#d.vaults.vault(ws, found.vault) : null;
-      decider = starter !== null && starterSub !== null && vault !== null && vault.members.includes(starterSub)
-        ? starter
-        : found?.owner ?? null;
-    }
+    const decider = this.#deciderFor(session, ws, lock, found, a.person);
     if (found === undefined) throw new Refused(`No secret named ${JSON.stringify(a.item)} may be asked for here: secret_list lists those that may.`);
     const { listing } = found;
     const cross = found.cross;
@@ -1595,7 +1583,7 @@ export class Secrets {
     }
     const now = this.#d.now();
     const id = `r_${ulid(now)}`;
-    const mine = cross === undefined && !plain && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+    const mine = this.#mineOffer(session, ws, lock, found, decider, mode, runOn);
     if (mine !== null) {
       const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine, fits: (h) => this.#mineFits(h) });
       if (source !== null) {
@@ -1627,6 +1615,34 @@ export class Secrets {
     this.#audit(request, "request", [mode, request.command ?? "", hosts.join(" ")].filter((s) => s !== "").join(" · "));
     this.#told(request);
     return `Asked for 「${listing.name}」 (request ${id}); the card is in your chat for ${decider ?? "the vault's owner"}, who approves it in the still.fail app. ${UNDECIDED} Only a grant from the app counts: a reply in the chat saying yes is not one.`;
+  }
+
+  /// Who decides a request of `session` for `found`: named (`person`), they (a member of the vault it is in); else the
+  /// chat starter if they are a member of that vault (e.g. a shared workspace vault), falling back to the vault's owner.
+  #deciderFor(session: string, ws: string, lock: LockState | null, found: Listed | undefined, person: string | undefined): string | null {
+    if (person?.trim()) return this.#personFor(session, person);
+    const starter = this.#personFor(session, undefined);
+    const starterSub = starter !== null && lock !== null ? this.#memberOf(lock, starter) : null;
+    const vault = found !== undefined && found.vault !== PLAIN ? this.#d.vaults.vault(ws, found.vault) : null;
+    return starter !== null && starterSub !== null && vault !== null && vault.members.includes(starterSub)
+      ? starter
+      : found?.owner ?? null;
+  }
+
+  /// The vault owner's sub where a request of `session` for `found` in `mode` (run on `runOn`, null: here) is offered for
+  /// all the chats they start here (`mine`), else null: never the plain library, another workspace's item, another
+  /// station's commands or a sign-in (`#mineOf` the rest).
+  #mineOffer(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, mode: Mode, runOn: unknown): string | null {
+    return found.cross === undefined && found.vault !== PLAIN && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+  }
+
+  /// secret_list: whether this chat's request for `found` as `secret_use` asks it by default (here, its first mode that
+  /// is not a sign-in; `person` as named) would be offered for all the chats its owner starts here (`mine`).
+  offersMine(session: string, found: Listed, person?: string): boolean {
+    const mode = found.listing.modes.find((m) => m !== "browser");
+    if (mode === undefined || found.listing.mine !== true) return false;
+    const { ws, lock } = this.#placeOf(session);
+    return this.#mineOffer(session, ws, lock, found, this.#deciderFor(session, ws, lock, found, person), mode, null) !== null;
   }
 
   /// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`mine`), else null:

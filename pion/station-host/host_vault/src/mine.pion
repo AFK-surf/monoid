@@ -132,6 +132,17 @@ fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, membe
   Ok(if own_chat(db, session, starter, []) { member_sub } else { "" })
 }
 
+// secret_list: whether this chat's request for `item` of `vault` (listed as `listing`) as secret_use asks it by default
+// (here, its first mode that is not a sign-in) would be offered for all the chats its owner starts here (ask.pion `mine`,
+// secrets.ts `offersMine`).
+fn offers_mine(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, vault : String, item : String, listing : base_codec::Json) -> Bool {
+  let mut asked = false
+  for m in arr(listing, "modes") { if m != "browser" { asked = true; break } }
+  if !asked || !(base_codec::json_get(listing, "mine") is Some(Bool(true))) { return false }
+  let found = FoundListing::{ vault: vault, item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
+  match mine_of(db, ws, session, owner, member_sub, found) { Ok(sub) => sub != ""; Err(_) => false }
+}
+
 // What a use granted at once by another chat's grant is: the request (`q`, `hosts` as asked) of `session` for `item` of
 // `vault` by `mode`, for the chats `sub` starts, as the workspace's lock (`lock`, none: no reuse) has its devices now.
 struct MineAsk {

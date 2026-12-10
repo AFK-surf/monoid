@@ -108,10 +108,10 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           });
         }
         const person = personOf(args).person;
-        const items = secrets.listings(key, person).map(({ item, listing, vaultName, scope, cross }) => ({
+        const items = secrets.listings(key, person).map((listed) => [listed, secrets.offersMine(key, listed, person)] as const).map(([{ item, listing, vaultName, scope, cross }, mine]) => ({
           item, name: listing.name, ...(listing.about ? { about: listing.about } : {}), kind: listing.kind, modes: listing.modes, hosts: listing.hosts,
           ...(listing.env ? { env: listing.env } : {}), ...(vaultName !== undefined ? { vaultName } : {}), ...(scope !== undefined ? { scope } : {}),
-          ...(listing.mine === true ? { mine: true } : {}),
+          ...(mine ? { mine: true } : {}),
           ...(cross !== undefined ? { crossWorkspace: true, workspace: cross.workspace, workspaceName: cross.workspaceName } : {}),
         }));
         const held = secrets.held(key).map((h) => ({ grant: h.request.id, item: h.request.item, mode: h.grant.mode, hosts: h.grant.hosts, scope: h.grant.scope, until: new Date((h.until ?? h.grant.exp) * 1000).toISOString(), ...(h.grant.timeout ? { timeout: h.grant.timeout } : {}), ...(h.grant.mode === "proxy" ? { placeholder: placeholder(h.request.id) } : {}), ...(h.request.runOn ? { station: h.request.runOn.name } : {}), ...(accountOf(h.secret) !== null ? { username: accountOf(h.secret)! } : {}) }));
