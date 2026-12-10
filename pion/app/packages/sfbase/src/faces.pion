@@ -368,6 +368,10 @@ pub fn faces(src : Source, wide : Bool) -> Unit {
   let polish = win_text_polish(prefs)
   if ui::win_text_tuning() != polish {
     ui::set_win_text_tuning(polish)
+    // (turned on again: 思源黑体 tried again where it could not be had before, as a face picked again is: face_retry)
+    if polish {
+      face_retry(win_polish_cjk_face)
+    }
   }
   let shown = settings::field(prefs, "faces")
   let chosen = settings::field(prefs, "fonts")

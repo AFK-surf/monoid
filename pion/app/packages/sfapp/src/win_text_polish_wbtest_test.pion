@@ -3,6 +3,7 @@ import "collections"
 import "hostapi"
 import "settings"
 import "sfbase"
+import "sffixture"
 import "ui"
 
 // 实验性功能's Windows 文字渲染增强 (`winTextPolish`, settings' features.pion `experimental_here`, sfbase's faces.pion
@@ -107,6 +108,24 @@ test "winTextPolish on Windows: a CJK face chosen stands, and what people write 
   wtp_must(ui::face_given(hostapi::face_ui_cjk), "textCjk none: the interface's still 思源黑体")
   wtp_font(t, src, "textCjk", "lxgw-wenkai")
   wtp_must(ui::face_given(hostapi::face_text_cjk) && sfbase::face_here("lxgw-wenkai"), "textCjk its own: 霞鹜文楷")
+}
+
+///|
+test "winTextPolish on Windows: 思源黑体 not had as it was first turned on (the fetch failed), tried again as it is turned off and on" {
+  let (t, src) = exp_at("settings-home", 390.0, 844.0, platform=3)
+  let prefs = fn() { src.topic("prefs", collections::ordered_map_new()).get().value }
+  sffixture::fixture_fonts_refused.v = true
+  exp_pressed(t, "Windows 文字渲染增强")
+  wtp_must(ui::win_text_tuning(), "refused: tuning on all the same")
+  wtp_must(sfbase::ui_cjk_shown(prefs()) == "noto-sans-sc", "refused: 思源黑体 still the one wanted")
+  wtp_must(!sfbase::face_here("noto-sans-sc") && !ui::face_given(hostapi::face_ui_cjk), "refused: 思源黑体 not had")
+  // the network back; off and on again: fetched this time
+  sffixture::fixture_fonts_refused.v = false
+  exp_pressed(t, "Windows 文字渲染增强")
+  wtp_must(!ui::win_text_tuning(), "off: no tuning")
+  exp_pressed(t, "Windows 文字渲染增强")
+  wtp_must(ui::win_text_tuning(), "on again: tuning")
+  wtp_must(sfbase::face_here("noto-sans-sc") && ui::face_given(hostapi::face_ui_cjk), "on again: 思源黑体 fetched and given")
 }
 
 ///|
