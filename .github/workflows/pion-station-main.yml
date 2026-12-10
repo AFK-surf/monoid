@@ -727,7 +727,7 @@ jobs:
             # the tree's every suite and what it ran the runner's split's share of them. The matrix runs every shard
             # (selftest_evidence.py's golden), so the shards together are every suite, each once, with no job of its own.
             if ! python3 pion/station-host/scripts/parity_audit.py --gate --blackbox-results "$RUNNER_TEMP/blackbox-results.json" \
-              --binary "$host_bin" > "$RUNNER_TEMP/blackbox-gate.json"; then
+              --binary "$host_bin" --expected-shard "$BLACKBOX_SHARD" > "$RUNNER_TEMP/blackbox-gate.json"; then
               cat "$RUNNER_TEMP/blackbox-gate.json"
               git status --porcelain --untracked-files=normal | head -20
               rc=1

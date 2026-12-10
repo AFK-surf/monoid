@@ -70,6 +70,11 @@ def fixtures(failures: list[str]) -> int:
     _check(v(lying)["verified"] == [], "a case both passed and skipped is never verified", failures)
     failed = _run(results=[{"suite": SUITE, "ok": False, "passed": ["bb: one", "bb: two"], "failed": ["bb: three"], "skipped": 0, "cancelled": 0}])
     _check(v(failed)["verified"] == [], "a suite with a failed case verifies nothing", failures)
+    # One Node file over two suites, one failing in this shard and the other another shard's: the failure is what it says.
+    halves = [entries[0], {**entries[0], "suite_file": "pion/station-host/tests/e2e/blackbox-http-later.test.ts"}]
+    split_fail = evidence.verify_blackbox_results(failed, head="c0ffee", manifest_digest=H, binary_digest=B, entries=halves)
+    _check("failed" in split_fail["not_verified"].get("station/test/full.test.ts", ""),
+           f"a failed half's reason is not overwritten by its other half not run here: {split_fail}", failures)
     short = _run(results=[{"suite": SUITE, "ok": True, "passed": ["bb: one"], "failed": [], "skipped": 0, "cancelled": 0}])
     _check(v(short)["verified"] == [], "an entry whose every cited case did not pass is not verified", failures)
     # A Node test file cited by two suite files: verified once both ran and passed, never on one half.
@@ -149,7 +154,14 @@ def fixtures(failures: list[str]) -> int:
     _check(any("its share is" in w for w in evidence.check_shard_sets(short, tree, split2)), "a shard running less than its share fails", failures)
     _check(any("could not be asked" in w for w in evidence.check_shard_sets(good, tree, lambda t, i, n: None)),
            "a split that cannot be asked fails, never passes", failures)
-    n += 4
+    # The job's own shard (`--expected-shard`): a true run of another shard, or one naming none, proves nothing of it.
+    own = str(good[0]["shard"])
+    _check(evidence.check_shard_sets([good[0]], tree, split2, expected=own) == [], "a run of the job's own shard passes", failures)
+    wrong = evidence.check_shard_sets([good[0]], tree, split2, expected=str(good[1]["shard"]))
+    _check(any("this job's is" in w for w in wrong), f"a true run of another shard fails the job's: {wrong}", failures)
+    unnamed = evidence.check_shard_sets([{k: v for k, v in good[0].items() if k != "shard"}], tree, split2, expected=own)
+    _check(any("this job's is" in w for w in unnamed), f"a run naming no shard fails a job told one: {unnamed}", failures)
+    n += 7
     filtered = vr([_run(filter="demo")], all=True)
     _check(not filtered["gate"]["ok"] and any("--filter" in w for w in filtered["gate"]["why"]),
            f"--require-all-ported refuses a --filter run: {filtered}", failures)

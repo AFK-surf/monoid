@@ -18,6 +18,7 @@
   --gate       with --blackbox-results: only those runs against this tree (seconds), as JSON; exits 1 unless accepted
                and every ported_new entry whose suite ran is verified (and no node_cases error)
   --require-all-ported  with --gate: also every shard there and every ported_new entry verified
+  --expected-shard I/N  with --gate: the shard this job was told to run (CI passes $BLACKBOX_SHARD); any other refused
   --node-cases [<ts_file>]  only the black-box manifest's node_cases/node_internal errors (every runnable Node case of
                a ported_new entry named), for one Node test file or all; exits 1 on any
   --gaps       the gaps each part finds, one by one, as parity_audit_lib/gaps_baseline.json lists them (--self-test
@@ -78,6 +79,7 @@ def main() -> int:
     ap.add_argument("--gate", action="store_true", help="check only the --blackbox-results runs, as JSON; exit 1 if they fall short")
     ap.add_argument("--require-all-ported", action="store_true", help="with --gate: every shard given and every ported_new verified")
     ap.add_argument("--binary", help="the stillfail-station-pion the run must have run (its SHA-256)")
+    ap.add_argument("--expected-shard", metavar="I/N", help="with --gate: the shard this job was told to run; a run saying another or none is refused")
     ap.add_argument("--node-cases", nargs="?", const="", default=None, metavar="TS_FILE",
                     help="check the black-box manifest's node_cases/node_internal (alone), for one station/test file or all")
     ap.add_argument("--gaps", action="store_true", help="print each part's gaps, as the kept list names them")
@@ -87,7 +89,7 @@ def main() -> int:
     if args.gate or args.require_all_ported:
         if not args.blackbox_results:
             ap.error("--gate needs --blackbox-results")
-        rep = gate_report(repo, args.blackbox_results, args.binary, args.require_all_ported)
+        rep = gate_report(repo, args.blackbox_results, args.binary, args.require_all_ported, args.expected_shard)
         sys.stdout.write(json.dumps(rep, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
         return 0 if rep["gate"]["ok"] else 1
     if args.node_cases is not None:

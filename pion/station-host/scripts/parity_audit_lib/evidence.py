@@ -300,7 +300,8 @@ def verify_blackbox_runs(
             continue
         r = by_suite.get(sf)
         if r is None:
-            not_verified[ts] = f"{sf} was not in the run"
+            # (a Node file split over suites: another of its suites' failing here is the reason, never overwritten)
+            not_verified.setdefault(ts, f"{sf} was not in the run")
             continue
         if sf in twice:
             not_verified[ts] = f"{sf} ran in more than one run"
@@ -415,13 +416,19 @@ def shard_of(repo: Path, suites: list[str], index: int, total: int) -> list[str]
         return None
 
 
-def check_shard_sets(runs: list[Any], in_tree: list[str], shard_fn: Any) -> list[str]:
+def check_shard_sets(runs: list[Any], in_tree: list[str], shard_fn: Any, expected: str | None = None) -> list[str]:
     """Each shard's run is its share of every suite this tree has, no other: what it discovered is the tree's suites
     (an unlisted or left-out file fails every shard), what it ran is what the runner's split gives it. A partition run
-    shard by shard so is the whole, each suite once, without a job seeing all the shards."""
+    shard by shard so is the whole, each suite once, without a job seeing all the shards. `expected` is the shard the
+    job was told to run (`--expected-shard`): a run saying another, or none, proves nothing of that one, however true
+    of its own (three jobs all running 0/3 would otherwise pass, 1/3 and 2/3 unrun)."""
     why: list[str] = []
     tree = sorted(posixpath.normpath(x) for x in in_tree)
     for i, run in enumerate(runs):
+        if expected is not None and (not isinstance(run, dict) or str(run.get("shard")) != expected):
+            got = run.get("shard") if isinstance(run, dict) else None
+            why.append(f"run {i}: ran shard {got!r}, this job's is {expected!r}")
+            continue
         if not isinstance(run, dict) or run.get("shard") is None:
             continue
         found = sorted(posixpath.normpath(str(x)) for x in (run.get("discovered") or []))
@@ -442,7 +449,8 @@ def check_shard_sets(runs: list[Any], in_tree: list[str], shard_fn: Any) -> list
     return why
 
 
-def gate_report(repo: Path, results_paths: list[str], binary: str | None, require_all: bool) -> dict[str, Any]:
+def gate_report(repo: Path, results_paths: list[str], binary: str | None, require_all: bool,
+                expected_shard: str | None = None) -> dict[str, Any]:
     """`--gate`: the runs alone against this tree (no other part of the audit): seconds, for CI after each shard."""
     entries = manifest_entries(repo)
     runs, errors = read_runs(results_paths)
@@ -458,7 +466,9 @@ def gate_report(repo: Path, results_paths: list[str], binary: str | None, requir
         require_all=require_all,
     )
     v["count"] = len(v["verified"])
-    shard_why = check_shard_sets(runs, suites_in(repo), lambda t, i, n: shard_of(repo, t, i, n)) if v.get("accepted") else []
+    shard_why = check_shard_sets(runs, suites_in(repo), lambda t, i, n: shard_of(repo, t, i, n), expected_shard)
+    if not v.get("accepted"):
+        shard_why = [w for w in shard_why if "this job's is" in w]
     if shard_why:
         v["gate"]["ok"] = False
         v["gate"]["why"] += shard_why
