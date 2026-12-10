@@ -35,7 +35,7 @@ type Asked = { station: string; path: string; body: J };
 
 /// Workspace ws1 over `stations`, a station answering `POST /scheduling/place` as `answers` says, and a choose made by
 /// `make` (the core's own, installed with its calls, where a test asks them).
-type Extra = { profiles?: Record<string, J[]>; overview?: Record<string, J> };
+type Extra = { profiles?: Record<string, J[]>; overview?: Record<string, J>; link?: Record<string, J> };
 
 function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}) {
   const host = new FakeHost();
@@ -47,7 +47,7 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}
   let answer: () => Effect.Effect<unknown, CoreError> = () => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" });
   let during: () => void = () => {};
   const inner: J = {
-    store, data, host, router: { owners: [] }, scheduler: { enqueue: () => {} }, views: { agent: () => null }, presets: undefined,
+    store, data, host, runner, router: { owners: [] }, scheduler: { enqueue: () => {} }, views: { agent: () => null }, presets: undefined,
     stations: {
       link: () => undefined,
       requests: { call: (addr: J, method: string, path: string, body: J) => Effect.suspend(() => { asked.push({ station: addr.toString(), path: `${method} ${path}`, body }); during(); return answer(); }) },
@@ -64,6 +64,10 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}
     const part = { topic: "stationPart" as const, scope: "ws1", station: s.station, part: "profiles" };
     store.watch(part, () => {});
     store.set(part, { ok: profiles });
+    // (each station's stream up and caught up, unless the test says otherwise)
+    const link = { topic: "link" as const, station: s.station };
+    store.watch(link, () => {});
+    store.set(link, { ok: extra.link?.[s.id] ?? { state: "online" } });
   }
   const view = (): J => {
     const v = choose.compute({ topic: "newChat", scope: "ws1" });
@@ -71,7 +75,7 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}
     return v.ok;
   };
   return {
-    choose, inner, asked, view, store,
+    choose, inner, asked, view, store, runner,
     gen: () => store.authGen.workspaceAuthGen("ws1"),
     answers: (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; },
     meanwhile: (f: () => void) => { during = f; },
@@ -378,6 +382,56 @@ test("placeSettled: settled where none up says the policy is in force, or not au
   assert.equal(on.view().placeSettled, false, "placed, in force: asked again as it is sent");
   on.choose.pickNew("ws1", { station: "mm2" });
   assert.deepEqual([on.view().autoStation, on.view().placeSettled], [false, true], "picked by hand");
+});
+
+test("placeSettled: a station heard of only before (its stream down, opening again or catching up) is not settled, the scheduler asked first and its word taken", async () => {
+  for (const [name, link] of [["catching up", { state: "online", catching: -1 }], ["opening again", { state: "connecting" }], ["down", { state: "offline" }]] as [string, J][]) {
+    const shown = rig(ALL, undefined, { link: { mm1: link } });
+    shown.choose.pickNew("ws1", { autoStation: true });
+    assert.equal(shown.view().placeSettled, false, name);
+    const r = rig(ALL, (inner) => installChoose(inner), { link: { mm1: link } });
+    r.choose.pickNew("ws1", { autoStation: true });
+    assert.equal(r.choose.placeSettled("ws1"), false, name);
+    // (the policy turned on there meanwhile, its overview not told yet: what it answers is taken, never made here)
+    const made: string[] = [];
+    const was = handlers.chatCreate;
+    handlers.chatCreate = (_i, call) => Effect.sync(() => { made.push((call as J).station); return { key: (call as J).key }; });
+    try {
+      r.answers(enforce({ action: "admit_now", selected: { targetId: "office" } }));
+      const call = (n: string, params: J) => Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name: n, params }, (() => {}) as J, ["c", "r"] as J, null as J));
+      assert.match(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k1" })).message, /Office/, `${name}: refused, said where`);
+      assert.deepEqual(made, [], `${name}: nothing made on the station shown`);
+      r.answers(enforce({ action: "reject", selected: null, candidates: [], why: "capacity" }));
+      assert.match(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message, /capacity/, `${name}: a refusal taken`);
+    } finally {
+      handlers.chatCreate = was;
+    }
+  }
+  // (the stream standing again, a policy then said in force: asked first again at once)
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  assert.equal(r.view().placeSettled, true);
+  r.store.set({ topic: "overview", station: "ws1/mm2" }, { ok: { profiles: PROFILE, schedulingEnforced: true } });
+  assert.equal(r.view().placeSettled, false, "a policy said in force");
+});
+
+test("the scheduler asked behind a new chat is the core's: let go of as the core stops", async () => {
+  const r = rig(ALL, (inner) => installChoose(inner));
+  const was = handlers.chatCreate;
+  handlers.chatCreate = (_i, call) => Effect.sync(() => ({ key: (call as J).key }));
+  let interrupted = false;
+  try {
+    r.choose.pickNew("ws1", { autoStation: true });
+    r.answers(() => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { interrupted = true; }))));
+    assert.ok(Exit.isSuccess(await Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name: "newChat.create", params: { station: "ws1/mm1", key: "new:k1" } }, (() => {}) as J, ["c", "r"] as J, null as J))));
+    await new Promise((ok) => setImmediate(ok));
+    assert.equal(r.asked.length, 1, "asked once");
+    r.runner.shutdown();
+    await new Promise((ok) => setImmediate(ok));
+    assert.equal(interrupted, true, "let go of as the core stops");
+  } finally {
+    handlers.chatCreate = was;
+  }
 });
 
 test("none in force: newChat.create of a key never placed is made at once, the scheduler asked once behind it and its answer, held or failed, let go of", async () => {

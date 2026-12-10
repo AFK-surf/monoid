@@ -152,6 +152,11 @@ const linkUp = (v: Value | undefined): boolean => {
   return !(state === "offline" || (state === "connecting" && get(v.ok, "last") === "offline"));
 };
 
+/// Whether a station's overview says what is so now: its stream up this run and caught up on what it missed (`link`'s
+/// state `online`, no `catching`), so a scheduling policy turned on there would have been told.
+const linkSettled = (v: Value | undefined): boolean =>
+  v !== undefined && "ok" in v && get(v.ok, "state") === "online" && get(v.ok, "catching") === undefined;
+
 const linkOldOf = (v: Value | undefined): string | null =>
   v !== undefined && "ok" in v ? text(get(v.ok, "old")) : null;
 
@@ -1047,8 +1052,8 @@ export class Choose implements Owner {
     const binds = picked === undefined ? null : presetBinds(picked.p);
     const autoMode = this.#isAutoMode(scope, online, picked);
     view.autoStation = autoMode;
-    // (asked first only where its answer could put the chat elsewhere: a station up says the policy is in force)
-    view.placeSettled = !autoMode || this.upIn(scope, null, true) === undefined;
+    // (asked first unless its answer cannot put the chat elsewhere: `placeSettled`)
+    view.placeSettled = !autoMode || this.placeSettled(scope);
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
@@ -1723,6 +1728,20 @@ export class Choose implements Owner {
 
   /// Whether station `s` (a StationRow) says its workspace's scheduling policy is in force (its overview's
   /// `schedulingEnforced`).
+  /// Whether where a new chat of `scope` goes is settled with no scheduler asked: no station up says its workspace's
+  /// scheduling policy is in force, each saying so on a stream that stands (`linkSettled`). One heard of only before
+  /// (its stream down, opening again or catching up) may have turned one on since: not settled, the scheduler asked
+  /// first.
+  placeSettled(scope: string): boolean {
+    const found = this.#online(scope);
+    if (!Array.isArray(found)) return false;
+    for (const s of found[0]) {
+      if (typeof s?.station !== "string" || s.mode === "tasks") continue;
+      if (this.enforcing(s) || !this.#env.store.select({ topic: "link", station: s.station }, linkSettled)) return false;
+    }
+    return true;
+  }
+
   enforcing(s: J): boolean {
     return typeof s?.station === "string" && get(this.#modelOverview(s.station), "schedulingEnforced") === true;
   }

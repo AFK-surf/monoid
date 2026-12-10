@@ -52,12 +52,18 @@
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
 //    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
 //    without having been decided so.
+//    A function handed the name is read by its `match`es, `==`s and `!=`s of it, a `let` of it as it is (read as that
+//    one too) and the calls handing it on; one that says it otherwise fails unless `NAME_READ_OTHERWISE` says why
+//    no name it answers is left out, so a dispatch written another way is never passed over unseen.
 // 8. Every call the app's shipped production sources give a callback run on its answer (`waitSites`), but those of
 //    `read` operations alone, is said once in `pion/app/answer-waits.json`: `fails` (its page holds nothing for the
-//    answer) or `holds` (held, not gone on or not closed until it comes). The holds are counted by what they wait on
-//    (the station's answer; what could be shown at once but whose page its answer decides, saying `why`; the core's
-//    on the device; what could be shown at once), each count at most `HOLDS_MOST`,
-//    which only falls: a page is never made to wait on an answer without having been decided so.
+//    answer), `holds` (held, not gone on or not closed until it comes) or `none` (its callback reads nothing of it:
+//    `answer_unread`, one written empty, or one handed on whose own call says it; saying `why`). A callback is whatever
+//    is given in its place, `call_bytes`' too: one written there, one named, one handed on. Which of `fails` and
+//    `holds` a callback is is judged by hand as it is said, and not checked here (but `none` of one written there).
+//    The holds are counted by what they wait on (the station's answer; what could be shown at once but whose page its
+//    answer decides, saying `why`; the core's on the device; what could be shown at once), each count at most
+//    `HOLDS_MOST`, which only falls: a page is never made to wait on an answer without having been decided so.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -633,6 +639,20 @@ const DISPATCHERS = [
 // Not read: `call_station_op` answers `ops.ts`' operations (its `PARAMS`, read whole), and the functions below it only
 // class an operation's kind; the others only class a call's name for what it changes.
 const NOT_DISPATCHERS = new Set(["call_station_op", "is_credential_changing_op", "affected_topic_for_call"]);
+// Handed the name and read in a way rule 7 does not follow (a part of it, a pattern, words said with it): each read
+// by hand, and why no name it answers is left out of what the dispatchers' arms name whole. A function handed the
+// name that reads it otherwise, and is not here, fails.
+const NAME_READ_OTHERWISE = {
+  use_count_call: "counts a feature's use by the name as it is, answering nothing by it",
+  call_passwords: "reads what is after `password.`, reached only from `handle_call`'s arms naming each `password.*` whole",
+  call_download: "reads what is after `download.`, reached only from `handle_call`'s arms naming each `download.*` whole",
+  plugin_ask_of: "reads what is after `plugin.`, reached only from `handle_call`'s arm naming each `plugin.*` whole",
+  is_vault_call_here: "classes a `vault.*` name for where it is answered; each is named whole by `call_vault`'s arms",
+  invalid_params: "says the name in the words of a refusal",
+  vault_err: "says the name in the words of a refusal",
+  comma_unsupported: "says the name in the words of a refusal",
+  start: "keeps the name of a call being done for `doing`, answering nothing by it",
+};
 // Test drivers, answering no app (`pion/client-core/AGENTS.md`).
 const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
 const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
@@ -682,6 +702,10 @@ function pionFunctions(files, read) {
 /// `match <name> {` and each `<name> == "…"`. Each name with where it is answered.
 function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
   const names = new Map();
+  // (a function handed the name that neither matches it, compares it, lets it under another name nor hands it on:
+  // what it answers by that name is read nowhere here, so it is said, never passed over)
+  names.unread = [];
+  names.reached = new Set();
   const seen = new Set();
   const queue = seeds.map(([rel, fn]) => [fn, "call_name", rel]);
   while (queue.length > 0) {
@@ -690,10 +714,18 @@ function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
     seen.add(`${fn}/${v}/${only ?? ""}`);
     for (const d of fns.get(fn) ?? []) {
       if (only && d.rel !== only) continue;
+      names.reached.add(fn);
       const def = { rel: d.rel, ...d.of() };
       const where = `${def.rel} ${fn}`;
       const add = (n) => { if (CALL_NAME.test(n) && !names.has(n)) names.set(n, where); };
+      let read = false;
+      // (the name let again under another, as it is: \`let name = call_name\`, read as that one too)
+      for (const a of def.code.matchAll(new RegExp(`\\blet\\s+(\\w+)\\s*(?::\\s*String\\s*)?=\\s*${v}\\s*(?:\\n|;)`, "g"))) {
+        read = true;
+        queue.push([fn, a[1], d.rel]);
+      }
       for (const m of def.code.matchAll(new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g"))) {
+        read = true;
         const open = m.index + m[0].length - 1;
         let depth = 0, k = open;
         for (; k < def.code.length; k++) {
@@ -703,15 +735,22 @@ function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
         const block = def.body.slice(open + 1, k);
         for (const a of block.matchAll(/^\s*((?:\|?\s*"[^"\n]+"\s*)+)(?:if [^\n]*?)?=>/gm)) for (const n of a[1].matchAll(/"([^"]+)"/g)) add(n[1]);
       }
-      for (const a of def.body.matchAll(new RegExp(`(?<![.\\w])${v}\\s*==\\s*"([^"]+)"`, "g"))) add(a[1]);
+      for (const a of def.body.matchAll(new RegExp(`(?<![.\\w])${v}\\s*[!=]=\\s*"([^"]+)"`, "g"))) {
+        read = true;
+        add(a[1]);
+      }
       // (what it hands the name to, as which of that function's `String` parameters)
       for (const c of def.code.matchAll(new RegExp(`(?<![\\w])(\\w+)\\(`, "g"))) {
         if (!fns.has(c[1]) || c[1] === fn) continue;
         const args = callArgs(def.body, def.code, c.index + c[0].length - 1).map((a) => a.replace(/^\w+\s*=\s*/, ""));
         const at = args.indexOf(v);
         if (at < 0) continue;
+        read = true;
         for (const d of fns.get(c[1])) if (d.names[at]) queue.push([c[1], d.names[at], d.rel]);
       }
+      // (one handed it that never says it again reads nothing by it)
+      const said = new RegExp(`(?<![.\\w])${v}(?![\\w])`, "g");
+      if (!read && !NAME_READ_OTHERWISE[fn] && [...def.code.matchAll(said)].length > 1) names.unread.push(`${where} (as \`${v}\`)`);
     }
   }
   return names;
@@ -805,15 +844,21 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 128, excepted: 3, device: 41, unshown: 3 };
+const HOLDS_MOST = { server: 128, excepted: 3, device: 45, unshown: 5 };
 const WAITS_FILE = "answer-waits.json";
+// A callback that reads nothing of its answer.
+const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;
 // Sources that only carry a call for their callers (the callers' calls are the ones read).
-const WAIT_CARRIERS = [/^settings\/src\/core\.pion$/, /^sfbase\/src\/act\.pion$/, /^sfapp\/src\/core_wire\.pion$/, /^sfreplay\//, /^stillfail\/src\/00_init_order\.pion$/];
+const WAIT_CARRIERS = [
+  /^settings\/src\/core\.pion$/, /^sfbase\/src\/act\.pion$/, /^sfapp\/src\/core_wire\.pion$/, /^sfreplay\//, /^stillfail\/src\/00_init_order\.pion$/,
+  /^sfbase\/src\/settings_core\.pion$/, /^sfbase\/src\/window_shell\.pion$/, /^sfapp\/src\/fixture_open\.pion$/,
+];
 
 /// Rule 8's call sites in the app's shipped production sources (`files`, read by `read`): each call a callback is
 /// given that runs on its answer: `(x.call)("<name>", params, fn…)`, `core::call(…, on_done=…)`, `settings::act(…,
 /// then=…)` (`act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
-/// `at_once=true`. Each `{ key, rel, line, name }`, `name` the literal called or the expression naming it; `key` is
+/// `at_once=true`; a callback is whatever is given in its place (one written there, one named, one handed on). Each
+/// `{ key, rel, line, name, cb }`, `name` the literal called or the expression naming it, `cb` the callback's text; `key` is
 /// `<file> <function> <name>` (`#2`… for the same again in one function).
 function waitSites(files, read) {
   const sites = [];
@@ -822,25 +867,32 @@ function waitSites(files, read) {
     const text = read(rel);
     const code = codeOnly(text);
     const seen = new Map();
-    const re = /\(([a-z_]+(?:\.[a-z_]+)*)\.call\)\(|\b(core::call|settings::act|sfbase::act)\(|(?<![\w:.])act\(/g;
+    const re = /\(([a-z_]+(?:\.[a-z_]+)*)\.(call|call_bytes)\)\(|\b(core::call|settings::act|sfbase::act)\(|(?<![\w:.])act\(/g;
     for (let m; (m = re.exec(code)); ) {
       const open = m.index + m[0].length - 1;
       const args = callArgs(text, code, open);
       const named = (k) => args.some((a) => new RegExp(`^${k}\\s*=`).test(a));
       let name;
       let waits;
+      let cb = "";
+      // (a callback is whatever is given in its place: a function written there, one named, one handed on)
+      const given = (i) => args.length > i && args[i] !== "";
       if (m[1]) {
         name = args[0];
-        waits = args.length >= 3 && /^fn\b/.test(args[2]);
-      } else if (m[2] === "core::call") {
+        waits = m[2] === "call_bytes" ? given(3) : given(2);
+        cb = args[m[2] === "call_bytes" ? 3 : 2] ?? "";
+      } else if (m[3] === "core::call") {
         name = args[0];
         waits = named("on_done");
-      } else if (m[2] === "settings::act" || (!m[2] && rel.startsWith("settings/"))) {
+        cb = args.find((a) => /^on_done\s*=/.test(a)) ?? "";
+      } else if (m[3] === "settings::act" || (!m[3] && rel.startsWith("settings/"))) {
         name = args[2];
         waits = named("then");
-      } else if (m[2] === "sfbase::act" || (!m[2] && rel.startsWith("sfbase/"))) {
+        cb = args.find((a) => /^then\s*=/.test(a)) ?? "";
+      } else if (m[3] === "sfbase::act" || (!m[3] && rel.startsWith("sfbase/"))) {
         name = args[3];
         waits = named("ok") || ((named("done") || named("done_run")) && !args.some((a) => /^at_once\s*=\s*true$/.test(a)));
+        cb = args.find((a) => /^(ok|done|done_run)\s*=/.test(a)) ?? "";
       } else continue;
       if (!waits || name === undefined) continue;
       const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
@@ -849,7 +901,7 @@ function waitSites(files, read) {
       const base = `${rel} ${fn} ${said}`;
       const n = (seen.get(base) ?? 0) + 1;
       seen.set(base, n);
-      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args });
+      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args, cb: cb.replace(/^\w+\s*=\s*/, "").replace(/\s+/g, " ").trim() });
     }
   }
   return sites;
@@ -866,7 +918,7 @@ function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
     if (kind === "about") continue;
     for (const list of kind === "server" ? Object.values(v) : [v]) for (const n of list) classOf.set(n, kind);
   }
-  const counts = { server: 0, excepted: 0, device: 0, unshown: 0 };
+  const counts = { server: 0, excepted: 0, device: 0, unshown: 0, none: 0 };
   const unshown = [];
   const keys = new Set();
   for (const s of sites) {
@@ -882,20 +934,33 @@ function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
       if (w && (s.name !== null || w.wait !== undefined)) errors.push(`${WAITS_FILE}: \`${s.key}\` only reads: say nothing of it${s.name === null ? " but its names" : ""}`);
       continue;
     }
-    if (!w || (w.wait !== "fails" && w.wait !== "holds")) {
-      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) waits on an answer: say whether its page \`holds\` for it or it only \`fails\``);
+    if (!w || (w.wait !== "fails" && w.wait !== "holds" && w.wait !== "none")) {
+      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) waits on an answer: say whether its page \`holds\` for it or it only \`fails\` (\`none\`, saying \`why\`, where its callback reads nothing of it)`);
+      continue;
+    }
+    const why = typeof w.why === "string" && w.why.trim() !== "";
+    if (w.wait === "none") {
+      // (a callback that reads nothing: \`answer_unread\`, one written empty, or one handed on whose own call says it)
+      if (!why) errors.push(`${WAITS_FILE}: \`${s.key}\` is said to read nothing of its answer: say \`why\``);
+      else if (/^fn\b/.test(s.cb) && !UNREAD_CB.test(s.cb)) errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) is said to read nothing of its answer, but its callback is written there and does something: say whether it \`holds\` or \`fails\``);
+      counts.none++;
+      continue;
+    }
+    if (UNREAD_CB.test(s.cb)) {
+      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) reads nothing of its answer (\`${s.cb}\`): say it \`none\`, with \`why\``);
       continue;
     }
     if (w.wait !== "holds") continue;
     // (one whose page the station's answer decides, though its write is shown at once elsewhere, says why: counted
     // apart, as excepted)
-    const at = names.filter((n) => classOf.get(n) !== "read").map((n) => HOLDS_ON[classOf.get(n)] ?? (typeof w.why === "string" && w.why.trim() !== "" ? "excepted" : "unshown"));
+    const at = names.filter((n) => classOf.get(n) !== "read").map((n) => HOLDS_ON[classOf.get(n)] ?? (why ? "excepted" : "unshown"));
     const where = at.includes("unshown") ? "unshown" : at.includes("excepted") ? "excepted" : at.includes("server") ? "server" : "device";
     counts[where]++;
     if (where === "unshown") unshown.push(`${s.key} (${names.join(", ")})`);
   }
   for (const k of Object.keys(waits)) if (!keys.has(k)) errors.push(`${WAITS_FILE}: \`${k}\` is no call site the app waits on (moved, renamed or gone: say it again as it is)`);
   for (const [where, n] of Object.entries(counts)) {
+    if (where === "none") continue;
     if (n > most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${({ unshown: "what could be shown at once", excepted: "what could be shown at once but its station's answer decides there (`why`)", server: "the station's answer", device: "the core's answer on the device" })[where]}, more than HOLDS_MOST.${where} (${most[where]}): show it at once${where === "unshown" ? ` (${unshown.join("; ")})` : ""}`);
     if (n < most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${where}, fewer than HOLDS_MOST.${where} (${most[where]}): take it down to it`);
   }
@@ -1098,6 +1163,13 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert([...pion(calls).keys()].sort().join() === "a.set,b.do,b.go,p.one,p.two", "rule 7 reads the dispatchers' arms and what they hand the name to, never a comment, a function not reached or one only classing it");
   const ts = tsCallNames('import { parseAsk } from "../asks.ts";\nimport { CALLS as BROWSE } from "../browse.ts";\nexport const X_CALLS = ["state", "lock"];\nexport function parseCall(name: string, params: unknown): Call {\n  const flows = [["f.form.", ["open", "save"], "k", "t"]];\n  if (name === "t.one") return 1;\n  if (name.startsWith("x.") && X_CALLS.includes(name.slice(2))) return 2;\n  if (BROWSE.includes(name)) return 3;\n  const ask = parseAsk(name, params);\n  switch (name) {\n    case "t.two":\n      return 4;\n  }\n}\n', (imp) => ({ "../asks.ts": 'export function parseAsk(name: string, p: unknown): Ask | null {\n  switch (name) {\n    case "ask.dev": return 1;\n    case "bare": return 2;\n  }\n}\n', "../browse.ts": 'export const CALLS = ["drive.browse"];\n' })[imp]);
   assert([...ts.keys()].sort().join() === "ask.dev,drive.browse,f.form.open,f.form.save,t.one,t.two,x.lock,x.state", "rule 7 reads parseCall's names, flows, tables, lists and its parsers' dotted names: " + [...ts.keys()].sort().join());
+  assert(pion(calls).unread.length === 0, "rule 7: every function handed the name reads it: " + pion(calls).unread.join());
+  const aliased = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  let name = call_name\n  match name {\n    "al.one" => 1\n    _ => ()\n  }\n}\n' };
+  assert([...pion(aliased).keys()].join() === "al.one" && pion(aliased).unread.length === 0, "rule 7 reads a name let again under another (`let name = call_name`, then `match name`): " + [...pion(aliased).keys()].join());
+  const blind = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" => 1\n    _ => self.call_blind(id, call_name)\n  }\n}\nfn ClientCore::call_blind(self : ClientCore, id : Int, op : String) -> Unit {\n  let n = op.to_lower()\n  match n {\n    "bl.hid" => 1\n    _ => ()\n  }\n}\n' };
+  assert(pion(blind).unread.join().includes("call_blind") && !pion(blind).has("bl.hid"), "rule 7: a function handed the name that reads it in no way rule 7 follows is said: " + pion(blind).unread.join());
+  const unused = { "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" => self.call_do(id, call_name)\n    _ => ()\n  }\n  if call_name != "ne.one" { return }\n}\nfn ClientCore::call_do(self : ClientCore, id : Int, op : String) -> Unit {\n  ()\n}\n' };
+  assert(pion(unused).unread.length === 0 && pion(unused).has("ne.one"), "rule 7: a function handed the name and never saying it reads nothing by it, and a `!=` names one: " + pion(unused).unread.join());
   const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', pion({ "packages/a/src/calls.pion": calls["packages/a/src/calls.pion"].replace(/  if is_pick[^\n]*\n/, "") }));
   assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and what the cores answer by name");
   // (a name another dispatcher answers left out of write-classes.json fails)
@@ -1116,7 +1188,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
   // Rule 8.
   const app = {
-    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok")\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { })\n}\n',
+    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok")\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { shut() })\n}\n',
   };
   const wsites = waitSites(Object.keys(app), (rel) => app[rel]);
   assert(wsites.map((x) => x.key).join("|") === "p/src/a.pion go w.put|p/src/a.pion go w.put #2|p/src/a.pion go r.get|p/src/a.pion go name|p/src/a.pion go w.over|p/src/a.pion go s.do|p/src/a.pion go l.set", "rule 8 finds each call given a callback on its answer, never one said at once: " + wsites.map((x) => x.key).join("|"));
@@ -1132,6 +1204,23 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWaits(good8, wsites, wcls, { ...most8, device: 2 }).errors.length === 1, "rule 8: HOLDS_MOST above the holds fails");
   assert(checkWaits({ ...good8, "p/src/a.pion go name": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call named by an expression with no names fails");
   assert(checkWaits({ ...good8, "p/src/a.pion gone x.y": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call site that is gone fails");
+  const app2 = {
+    "p/src/b.pion": 'fn go(src : Source, done : (R) -> Unit) -> Unit {\n  (src.call)("w.put", p, done)\n  (src.call_bytes)("w.put", p, b, sfbase::answer_unread)\n  (src.call_bytes)("w.put", p, b)\n  (src.call)("l.set", p, fn(_) { })\n  (src.call)("l.set", p, fn(r) { kept.set(r) })\n}\n',
+  };
+  const wsites2 = waitSites(Object.keys(app2), (rel) => app2[rel]);
+  assert(wsites2.map((x) => x.key).join("|") === "p/src/b.pion go w.put|p/src/b.pion go w.put #2|p/src/b.pion go l.set|p/src/b.pion go l.set #2", "rule 8 takes a callback named or handed on, and `call_bytes`' fourth: " + wsites2.map((x) => x.key).join("|"));
+  const unread = "its answer is read by no one";
+  const good8b = { "p/src/b.pion go w.put": { wait: "holds" }, "p/src/b.pion go w.put #2": { wait: "none", why: unread }, "p/src/b.pion go l.set": { wait: "none", why: unread }, "p/src/b.pion go l.set #2": { wait: "fails" } };
+  const most8b = { server: 0, excepted: 0, device: 0, unshown: 1 };
+  assert(checkWaits(good8b, wsites2, wcls, most8b).errors.length === 0, "rule 8: a named callback and a `call_bytes` one, each said, pass: " + checkWaits(good8b, wsites2, wcls, most8b).errors.join());
+  assert(checkWaits(good8b, wsites2, wcls, most8b).counts.none === 2, "rule 8: the callbacks that read nothing are counted apart");
+  const { ["p/src/b.pion go w.put"]: _n, ...namedUnsaid } = good8b;
+  assert(checkWaits(namedUnsaid, wsites2, wcls, { ...most8b, unshown: 0 }).errors.length === 1, "rule 8: a named callback said nowhere fails");
+  const { ["p/src/b.pion go w.put #2"]: _b, ...bytesUnsaid } = good8b;
+  assert(checkWaits(bytesUnsaid, wsites2, wcls, most8b).errors.length === 1, "rule 8: a `call_bytes` callback said nowhere fails");
+  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set": { wait: "none" } }, wsites2, wcls, most8b).errors.join().includes("say `why`"), "rule 8: a callback said to read nothing, with no why, fails");
+  assert(checkWaits({ ...good8b, "p/src/b.pion go l.set #2": { wait: "none", why: unread } }, wsites2, wcls, most8b).errors.join().includes("does something"), "rule 8: a callback written there that does something, said to read nothing, fails");
+  assert(checkWaits({ ...good8b, "p/src/b.pion go w.put #2": { wait: "fails" } }, wsites2, wcls, most8b).errors.join().includes("reads nothing"), "rule 8: `answer_unread` said as anything but `none` fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -1152,13 +1241,16 @@ if (process.argv.includes("--self-test")) {
   }));
   const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
   const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
-  const names = operationNames(readTs("ops.ts"), pionCallNames(pionFunctions(files, read)), tsCallNames(readTs("core/calls.ts"), (imp) => readTs(path.join("core", imp))));
+  const pionNames = pionCallNames(pionFunctions(files, read));
+  const names = operationNames(readTs("ops.ts"), pionNames, tsCallNames(readTs("core/calls.ts"), (imp) => readTs(path.join("core", imp))));
   const classes = JSON.parse(read("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const waitsFile = path.resolve(appRoot, "..", WAITS_FILE);
   const waits = checkWaits(JSON.parse(fs.readFileSync(waitsFile, "utf8")).sites ?? {}, waitSites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), classes);
   const errors = [
     ...writes,
+    ...pionNames.unread.map((w) => `write-classes.json: ${w} is handed the name a call is answered by and reads it in no way rule 7 follows (a \`match\`, an \`==\`, a \`let\` of it as it is, or a call handing it on): read it so, or say in NAME_READ_OTHERWISE why no name it answers is left out`),
+    ...Object.keys(NAME_READ_OTHERWISE).filter((f) => !pionNames.reached.has(f)).map((f) => `check-structure.mjs: NAME_READ_OTHERWISE's \`${f}\` is handed no call's name: take it out`),
     ...waits.errors,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
@@ -1168,5 +1260,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), the app's waits on an answer each said (holds: ${waits.counts.server} on the station's answer, ${waits.counts.excepted} excepted, ${waits.counts.device} on the core's on the device, ${waits.counts.unshown} on what could be shown at once)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), the app's waits on an answer each said (holds: ${waits.counts.server} on the station's answer, ${waits.counts.excepted} excepted, ${waits.counts.device} on the core's on the device, ${waits.counts.unshown} on what could be shown at once; ${waits.counts.none} reading nothing of it)`);
 }

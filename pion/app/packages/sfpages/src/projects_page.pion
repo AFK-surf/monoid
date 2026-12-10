@@ -332,6 +332,25 @@ pub fn projects_page_node(v : view::View, src : sfbase::Source, core : settings:
 }
 
 ///|
+/// The list's filter by `tag`, in workspace `ws`, following it to `to` as its change is asked: what it was set to
+/// (none where the list was not filtered by it, and nothing set).
+fn tag_filter_follow(ws : String, tag : String, to : Option[String]) -> Option[Option[String]] {
+  guard signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag) else { return Option::None }
+  sfbase::set_tag_filter(ws, to)
+  Some(signals::untracked(fn() { sfbase::tag_filter_of(ws) }))
+}
+
+///|
+/// The list's filter put back on `tag` where its change changed nothing after all, only while it is still what
+/// tag_filter_follow set (`set`): one chosen meanwhile stands.
+fn tag_filter_back(ws : String, tag : String, set : Option[Option[String]]) -> Unit {
+  match set {
+    Some(to) if signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == to => sfbase::set_tag_filter(ws, Some(tag))
+    _ => ()
+  }
+}
+
+///|
 /// A tag's row pressed (`at`): its menu, beside it: 重命名 (to another tag's name: the two made one) and 删除 (taken off
 /// the `count` chats it is on, asked first), each the core's (sfbase's tag_retag), what it did said after.
 fn tag_menu(src : sfbase::Source, ws : String, tag : String, count : Int, at : view::View) -> Unit {
@@ -339,21 +358,17 @@ fn tag_menu(src : sfbase::Source, ws : String, tag : String, count : Int, at : v
   if tags_busy.untracked().contains(tag) {
     return
   }
-  // (the list's filter by it follows it as it is asked, as the core shows the chats retagged at once; put back where
-  // nothing was changed after all)
-  let followed : signals::Ref[Bool] = signals::ref_new(false)
+  // (the list's filter by it follows it as it is asked, as the core shows the chats retagged at once)
+  let set : signals::Ref[Option[Option[String]]] = signals::ref_new(Option::None)
   let begin = fn(to : Option[String]) {
     tags_busy.set(collections::arr_concat(tags_busy.untracked(), [tag]))
-    followed.v = signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag)
-    if followed.v {
-      sfbase::set_tag_filter(ws, to)
-    }
+    set.v = tag_filter_follow(ws, tag, to)
   }
   let done = fn(r : Result[(Int, Int), String]) {
     tags_busy.set(collections::arr_filter(tags_busy.untracked(), fn(t) { t != tag }))
     match r {
       Ok((n, _)) if n > 0 => ()
-      _ => if followed.v { sfbase::set_tag_filter(ws, Some(tag)) }
+      _ => tag_filter_back(ws, tag, set.v)
     }
     match r {
       Ok((n, 0)) => sfbase::toast_later(sf::t("web-pages.projects.tag_done", args=[("n", n.to_string())]))

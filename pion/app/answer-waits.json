@@ -1,5 +1,5 @@
 {
- "about": "Every call the app gives a callback that runs on its answer (pion/client-core/scripts/check-structure.mjs rule 8), by `<file> <function> <name called>` (`#2` for the same again there), but those of `read` operations alone (pion/client-core/write-classes.json): `fails` where its page holds nothing for the answer (what the answer brings is only said: words, a rollback), `holds` where the page is held for it (not gone on, not closed, not let go of). A `holds` stands on the station’s answer (`server`); on one of a class shown at once whose page its station’s answer decides there, saying `why` (excepted); on the core’s answer on the device (`local`, `outbox`, `carried`); or on what could be shown at once (any other class): each count at most the script’s HOLDS_MOST, which only falls. A call named by an expression lists the `names` it may call.",
+ "about": "Every call the app gives a callback that runs on its answer (pion/client-core/scripts/check-structure.mjs rule 8), by `<file> <function> <name called>` (`#2` for the same again there), but those of `read` operations alone (pion/client-core/write-classes.json): `fails` where its page holds nothing for the answer (what the answer brings is only said: words, a rollback), `holds` where the page is held for it (not gone on, not closed, not let go of), or `none` where its callback reads nothing of the answer (`answer_unread`, one written empty, or one handed on whose own call says it), saying `why`. A callback is whatever is given in its place: one written there, one named, one handed on, `call_bytes`' too. `fails` and `holds` are judged by hand as each is said; the script checks only that each site is said, and that `none` is not said of a callback written there that does something. A `holds` stands on the station’s answer (`server`); on one of a class shown at once whose page its station’s answer decides there, saying `why` (excepted); on the core’s answer on the device (`local`, `outbox`, `carried`); or on what could be shown at once (any other class): each count at most the script’s HOLDS_MOST, which only falls. A call named by an expression lists the `names` it may call.",
  "sites": {
   "settings/src/adb_node.pion personal_join_node adb.personalCode": {
    "wait": "fails"
@@ -23,16 +23,19 @@
    "wait": "holds"
   },
   "settings/src/devices.pion ask_paired_device_name device.pairCancel": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/devices.pion open_airplay_pin_panel device.pairCancel": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/devices.pion open_airplay_pin_panel device.pairFinish": {
    "wait": "holds"
   },
   "settings/src/devices.pion open_android_tv_pair_panel device.pairCancel": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/devices.pion open_android_tv_pair_panel device.pairFinish": {
    "wait": "holds"
@@ -46,17 +49,33 @@
   "settings/src/features.pion set_experimental prefs.set": {
    "wait": "fails"
   },
+  "settings/src/fonts.pion set_font prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "settings/src/fonts.pion set_fonts_preset prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "settings/src/fonts.pion set_typography prefs.set": {
    "wait": "fails"
   },
   "settings/src/home.pion use_notify notify.set": {
    "wait": "holds"
   },
+  "settings/src/kept_node.pion fill_group_node prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "settings/src/kept_node.pion kept_block cache.clear": {
    "wait": "holds"
   },
   "settings/src/kept_node.pion kept_block drive.kept.clear": {
    "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_block fill.stopAll": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/kept_node.pion kept_chat_node cache.clear": {
    "wait": "holds"
@@ -69,6 +88,10 @@
   },
   "settings/src/local_station.pion press_add_here station.join": {
    "wait": "holds"
+  },
+  "settings/src/lock_prompts.pion pair_sheet lockPrompt.hide": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/more_pages.pion kept_file_clear cache.file.clear": {
    "wait": "holds"
@@ -97,6 +120,14 @@
     "plugin.approveInstall",
     "plugin.rejectInstall"
    ]
+  },
+  "settings/src/profile_new.pion drop_login login.drop": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "settings/src/profile_new.pion new_profile_left profile.flow.drop": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "settings/src/profile_new.pion start_login login.new": {
    "wait": "holds"
@@ -167,6 +198,18 @@
     "vault.setup"
    ]
   },
+  "settings/src/vault_prompts.pion key_ask_sheet vault.hidePrompt": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfapp/src/app.pion window_shell_tree client.reports": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfapp/src/app.pion window_shell_tree client.shown": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfapp/src/context.pion open_context session.compact": {
    "wait": "holds"
   },
@@ -186,14 +229,51 @@
   "sfapp/src/sheets.pion stop_button_node session.stop": {
    "wait": "holds"
   },
+  "sfapp/src/viewer_host.pion reader_put prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/app_frame.pion attend client.focus": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/app_frame.pion attend client.network": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/app_frame.pion focus_said_of client.focus": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/app_frame.pion focus_window_closed client.focus": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfbase/src/app_frame.pion move_workspace_told prefs.set": {
    "wait": "holds"
   },
+  "sfbase/src/app_frame.pion system_said client.network": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfbase/src/app_frame.pion system_said client.wake": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/app_frame.pion system_said client.wake #2": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/bars.pion set_bars prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/board.pion board_drafts_put board.drafts": {
    "wait": "holds"
+  },
+  "sfbase/src/board.pion board_pick_forget pick.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/board.pion board_start chat.send": {
    "wait": "holds"
@@ -201,11 +281,81 @@
   "sfbase/src/board.pion board_start newChat.create": {
    "wait": "holds"
   },
+  "sfbase/src/board.pion set_board_chat_w prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/board.pion set_board_chat_w prefs.set #2": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/board.pion set_board_group prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/board.pion set_board_on prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/board.pion set_board_show_empty prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/browse.pion dv_arrange drive.arrange": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/compose.pion writing_act \"composer.\" + what": {
+   "wait": "fails",
+   "names": [
+    "composer.add"
+   ]
+  },
+  "sfbase/src/compose.pion writing_act \"composer.\" + what #2": {
+   "wait": "holds",
+   "names": [
+    "composer.add",
+    "composer.append",
+    "composer.carry",
+    "composer.comment",
+    "composer.error",
+    "composer.focused",
+    "composer.mode",
+    "composer.quote",
+    "composer.remove",
+    "composer.restore",
+    "composer.retry",
+    "composer.starting",
+    "composer.take",
+    "composer.text",
+    "composer.unquote"
+   ]
+  },
   "sfbase/src/compose.pion writing_take composer.restore": {
    "wait": "holds"
   },
   "sfbase/src/compose.pion writing_take composer.text": {
    "wait": "holds"
+  },
+  "sfbase/src/downloads.pion download_cancel download.cancel": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion download_retry download.retry": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion download_start download.start": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion download_start_drive download.start": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion download_start_zip download.start": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/downloads.pion drive_file_here download.saved": {
    "wait": "holds"
@@ -213,14 +363,41 @@
   "sfbase/src/downloads.pion file_here download.saved": {
    "wait": "holds"
   },
+  "sfbase/src/downloads.pion fill_want fill.want": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion keeping_start fill.start": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion keeping_stop fill.stop": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/downloads.pion save_download download.done": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfbase/src/downloads.pion take_ready download.take": {
    "wait": "fails"
   },
   "sfbase/src/drive.pion dv_beside_name drive.name": {
    "wait": "holds"
   },
+  "sfbase/src/drive_upload.pion dv_up_part drive.upload.part": {
+   "wait": "holds"
+  },
+  "sfbase/src/drive_upload.pion dv_up_part drive.upload.part #2": {
+   "wait": "holds"
+  },
   "sfbase/src/drive_upload.pion release_held_file drive.upload.release": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/faces.pion face_files fonts.keep": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/files_tabs.pion files_tabs_act files.tabs": {
    "wait": "holds"
@@ -233,6 +410,26 @@
   },
   "sfbase/src/notices.pion follow_notices notice.claim": {
    "wait": "holds"
+  },
+  "sfbase/src/notices.pion notices_frame notify.permission": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/notices.pion notices_said_node notify.permission": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/notices.pion notices_said_node notify.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/notices.pion push_sync push.register": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/notices.pion push_sync push.unregister": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/outside.pion outside_yes chat.outsideShare": {
    "wait": "holds",
@@ -260,7 +457,8 @@
    "wait": "holds"
   },
   "sfbase/src/projects.pion scope_choose prefs.set": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfbase/src/projects.pion set_list_group_by prefs.set": {
    "wait": "holds"
@@ -275,20 +473,58 @@
   "sfbase/src/relay.pion relay_go chat.relay": {
    "wait": "holds"
   },
+  "sfbase/src/remote_tabs.pion remote_tabs_save prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/rows.pion long_jobs_seen prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/rows.pion set_filter_of prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/screen_links.pion peek_took_now screen.ack": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/screen_links.pion peek_took_now screen.keyframe": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/screen_links_node.pion screen_peek_node screen.ack": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfbase/src/selection_intent.pion intent_note_run chat.selectionIntent": {
    "wait": "holds"
   },
   "sfbase/src/selection_intent.pion selection_intent_run chat.selectionIntent": {
    "wait": "holds"
   },
+  "sfbase/src/service_link.pion link_send preview.socket.send": {
+   "wait": "fails"
+  },
+  "sfbase/src/service_link.pion link_send preview.socket.send #2": {
+   "wait": "fails"
+  },
   "sfbase/src/updates.pion cloud_updates app.update": {
    "wait": "holds"
   },
   "sfbase/src/viz_file.pion viz_keep widget.setState": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfbase/src/viz_mermaid.pion mermaid_asked mermaid.load": {
    "wait": "fails"
   },
   "sfbase/src/web_page.pion web_name_written prefs.set": {
    "wait": "holds"
+  },
+  "sfbase/src/window_workspace.pion workspace_windows_said prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfcore/src/signin.pion by_hand auth.begin": {
    "wait": "holds"
@@ -314,11 +550,23 @@
   "sfcore/src/vault_oauth.pion vault_oauth vault.oauthComplete": {
    "wait": "holds"
   },
+  "sfdesk/src/attention.pion trouble_forget prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfdesk/src/attention.pion trouble_keep prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfdesk/src/chat_page.pion archive chat.archive": {
    "wait": "fails"
   },
   "sfdesk/src/chat_page.pion stop_agents session.stop": {
    "wait": "holds"
+  },
+  "sfdesk/src/frame.pion side_follow prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfdesk/src/history.pion history_head_node session.stop": {
    "wait": "holds"
@@ -329,14 +577,74 @@
   "sfdesk/src/lists.pion archive_delete session.delete": {
    "wait": "holds"
   },
+  "sfdesk/src/newchat.pion new_files_set call": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it",
+   "names": [
+    "chat.tabs.open",
+    "chat.tabs.close"
+   ]
+  },
+  "sfdesk/src/panel.pion side_ask \"chat.tabs.\" + action": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it",
+   "names": [
+    "chat.tabs.clear",
+    "chat.tabs.close",
+    "chat.tabs.closeOthers",
+    "chat.tabs.closeRight",
+    "chat.tabs.front",
+    "chat.tabs.move",
+    "chat.tabs.open",
+    "chat.tabs.reopen",
+    "chat.tabs.replace"
+   ]
+  },
+  "sfdesk/src/panel.pion side_move chat.tabs.move": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfdesk/src/panel.pion view_step chat.tabs.replace": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfdesk/src/places_side_node.pion profiles_side_node profiles.reorder": {
    "wait": "fails"
+  },
+  "sfdesk/src/rail.pion rail_go_told prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfdesk/src/rail.pion rail_keep_told prefs.set": {
+   "wait": "fails"
+  },
+  "sfdesk/src/rail.pion rail_reset prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfdesk/src/rate_overlay_node.pion ro_save_pref prefs.set": {
    "wait": "holds"
   },
   "sfdesk/src/rate_overlay_node.pion ro_turn_off prefs.set": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfdesk/src/transfers.pion transfer_row name": {
+   "wait": "fails",
+   "names": [
+    "drive.transfer.cancel",
+    "drive.transfer.retry"
+   ]
+  },
+  "sfpages/src/about.pion about_station_node name": {
+   "wait": "none",
+   "why": "it hands the callback of the call it guards on as it is: that callback is said where the call is made (`station_cards.pion software_call`)",
+   "names": [
+    "software.auto",
+    "software.check",
+    "software.update",
+    "software.updateAll"
+   ]
   },
   "sfpages/src/accounts.pion dispatch profile.put": {
    "wait": "fails"
@@ -364,6 +672,10 @@
   "sfpages/src/accounts.pion move_dialog profile.move": {
    "wait": "holds"
   },
+  "sfpages/src/accounts.pion profile_fusion_node pick.like": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/accounts.pion profile_menu profile.delete": {
    "wait": "holds"
   },
@@ -384,7 +696,15 @@
    ]
   },
   "sfpages/src/automatic_decisions.pion policy_dialog automaticDecisions.policy.edit": {
-   "wait": "holds"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/automatic_decisions.pion policy_dialog automaticDecisions.policy.edit #2": {
+   "wait": "fails"
+  },
+  "sfpages/src/changelog_node.pion changelog_node changelog.seen": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/chat_handoff.pion handoff_confirm copies.handoff": {
    "wait": "holds"
@@ -405,13 +725,26 @@
    "wait": "holds"
   },
   "sfpages/src/composer.pion outbox_edit composer.attach": {
-   "wait": "fails"
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/composer_node.pion composer_warm session.warm": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/composer_node.pion notice_restore chat.archive": {
    "wait": "fails"
   },
   "sfpages/src/composer_recall.pion recall_go_older composer.recall": {
    "wait": "holds"
+  },
+  "sfpages/src/composer_recall.pion recall_keep composer.recall": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/composer_ref.pion set_drops_as_files prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/composer_send.pion send_taken chat.send": {
    "wait": "holds"
@@ -431,6 +764,18 @@
   },
   "sfpages/src/drive_dialogs.pion picker_mkdir drive.mkdir": {
    "wait": "holds"
+  },
+  "sfpages/src/drive_pane_node.pion set_preview_shown prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/drive_views_node.pion column_edge_node prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/drive_views_node.pion set_drive_view prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/feedback_replies.pion feedback_foot workspace.feedbackReply": {
    "wait": "holds"
@@ -456,6 +801,19 @@
   "sfpages/src/files_drag.pion ndrag_send drive.remove": {
    "wait": "holds"
   },
+  "sfpages/src/files_drag.pion ndrag_send drive.rename": {
+   "wait": "fails"
+  },
+  "sfpages/src/files_drag.pion ndrag_send drive.transfer": {
+   "wait": "fails"
+  },
+  "sfpages/src/files_model.pion ask_remove drive.remove": {
+   "wait": "fails"
+  },
+  "sfpages/src/files_model.pion favorites_keep prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/files_model.pion remove_entries drive.remove": {
    "wait": "fails"
   },
@@ -463,6 +821,14 @@
    "names": [
     "chat.find"
    ]
+  },
+  "sfpages/src/font_setting.pion reset_all prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/font_setting.pion undo_reset prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/hub_connect.pion hub_action_dialog op": {
    "wait": "holds",
@@ -517,6 +883,14 @@
   "sfpages/src/memory_edit.pion save memory.put": {
    "wait": "holds"
   },
+  "sfpages/src/message_decision_node.pion chat_feedback_node feedback.dismiss": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/message_decision_node.pion chat_move_failed_node chat.dismissMoveFailed": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/message_notice_node.pion notice_report_node chat.report": {
    "wait": "holds"
   },
@@ -563,6 +937,10 @@
     "connect.flow.verify"
    ]
   },
+  "sfpages/src/new_connect.pion nc_drop connect.flow.drop": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/new_connect.pion nc_edit connect.flow.edit": {
    "wait": "fails"
   },
@@ -580,6 +958,14 @@
   },
   "sfpages/src/new_profile.pion new_profile_plan_node login.browser": {
    "wait": "holds"
+  },
+  "sfpages/src/news_node.pion changelog_news_node changelog.seen": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/news_node.pion monoid_hint_card_node prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/notifications.pion set_badge_kind prefs.set": {
    "wait": "fails"
@@ -602,8 +988,24 @@
     "password.unlock"
    ]
   },
+  "sfpages/src/presets.pion preset_capsules_node pick.save": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/presets.pion preset_capsules_node pick.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/presets.pion preset_capsules_node pick.set #2": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/presets.pion preset_clone_open preset.clone": {
    "wait": "holds"
+  },
+  "sfpages/src/presets.pion preset_clone_row preset.cloneDrop": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/presets.pion preset_copy_run preset.copy": {
    "wait": "holds"
@@ -627,6 +1029,13 @@
   "sfpages/src/progress.pion progress_node progress.set": {
    "wait": "holds"
   },
+  "sfpages/src/remote_node.pion remote_row_close screen.close": {
+   "wait": "fails"
+  },
+  "sfpages/src/remote_node.pion remote_row_close terminal.end": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
   "sfpages/src/resources.pion rs_end_now process.end": {
    "wait": "holds"
   },
@@ -636,11 +1045,63 @@
   "sfpages/src/safe_mode_hint.pion safe_mode_inline_hint_node software.update": {
    "wait": "holds"
   },
+  "sfpages/src/screen.pion browser_desktop_chosen prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/screen.pion choose_pad prefs.set": {
+   "wait": "fails"
+  },
   "sfpages/src/screen.pion input_with screen.input": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen.pion paste screen.clipboard": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen.pion paste_png screen.clipboard": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen.pion reveal screen.input": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen.pion screen_tell name": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it",
+   "names": [
+    "screen.ack",
+    "screen.bounds",
+    "screen.control",
+    "screen.input",
+    "screen.keyframe",
+    "screen.look",
+    "screen.micOn",
+    "screen.sound"
+   ]
+  },
+  "sfpages/src/screen_autofit.pion auto_fit_chosen prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/screen_browser.pion browser_act call": {
+   "wait": "fails",
+   "names": [
+    "screen.back",
+    "screen.forward",
+    "screen.reload"
+   ]
+  },
+  "sfpages/src/screen_browser.pion browser_tools_node screen.openUrl": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen_browser.pion close_tab screen.close": {
    "wait": "fails"
   },
   "sfpages/src/screen_case.pion case_ask_one screen.chrome": {
    "wait": "holds"
+  },
+  "sfpages/src/screen_center_node.pion center_node screen.endView": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/screen_debug.pion debug_act op": {
    "wait": "holds",
@@ -674,6 +1135,22 @@
   "sfpages/src/screen_drops.pion drop_install screen.install": {
    "wait": "holds"
   },
+  "sfpages/src/screen_drops.pion drop_part drive.upload.part": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen_panel.pion go_url_asked screen.openUrl": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen_panel.pion hold_menu_chosen prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/screen_panel.pion prefs_set prefs.set": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen_panel.pion reload_asked screen.reload": {
+   "wait": "fails"
+  },
   "sfpages/src/security.pion open_block_node lock.open": {
    "wait": "holds"
   },
@@ -682,6 +1159,14 @@
   },
   "sfpages/src/security.pion upgrade_update software.update": {
    "wait": "fails"
+  },
+  "sfpages/src/service_node.pion service_view_node prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/share_looks.pion share_look_item prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/share_pick.pion batch_each op": {
    "wait": "fails",
@@ -721,11 +1206,18 @@
     "slack.tokens.drop"
    ]
   },
+  "sfpages/src/slack_app.pion app_fields_node buddies": {
+   "wait": "holds"
+  },
   "sfpages/src/slack_app.pion config_token_form_node slack.addConfigToken": {
    "wait": "holds"
   },
   "sfpages/src/slack_app.pion sa_form_node connect.putSlackApp": {
    "wait": "holds"
+  },
+  "sfpages/src/station_cards.pion cpu_dial_turn prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/station_cards.pion software_call name": {
    "wait": "fails",
@@ -785,11 +1277,38 @@
     "move.back"
    ]
   },
+  "sfpages/src/station_node.pion station_head_node workspace.renameStation": {
+   "wait": "fails"
+  },
   "sfpages/src/station_node.pion station_permissions_node permissions.request": {
    "wait": "holds"
   },
   "sfpages/src/station_page.pion station_remove_ask workspace.removeStation": {
    "wait": "holds"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node terminal.end": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node terminal.input": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node terminal.resize": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node terminal.take": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
+  },
+  "sfpages/src/terminal_view_node.pion terminal_pane_node terminal.take #2": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/vault_dialogs.pion vault_recover_dialog vault.recover": {
    "wait": "holds"
@@ -809,6 +1328,13 @@
   },
   "sfpages/src/workspace_l4es.pion ws_l4es_panel workspace.setL4es": {
    "wait": "holds"
+  },
+  "sfpages/src/workspace_page.pion workspace_block_node workspace.rename": {
+   "wait": "fails"
+  },
+  "sfpages/src/workspace_page.pion ws_gone prefs.set": {
+   "wait": "none",
+   "why": "its answer is read by no one (`answer_unread`, or a callback with nothing in it): nothing waits on it, nothing is said of it"
   },
   "sfpages/src/xshare.pion xshare_done chat.xshare": {
    "wait": "holds",

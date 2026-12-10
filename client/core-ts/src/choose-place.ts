@@ -51,10 +51,11 @@ export function placeHere(inner: Inner, choose: Choose, station: string, key: st
   return Effect.suspend(() => {
     const scope = ofAddress(station);
     if (oName !== "new" || !choose.autoMode(scope)) return Effect.succeed(undefined);
-    // (no station up says the policy is in force: whatever it answers, the chat is made here, so it is asked once for
-    // the policy's shadow and its answer let go of, never waited on)
-    if (choose.upIn(scope, null, true) === undefined) {
-      Effect.runFork(Effect.ignore(decide(inner, choose, scope, station, key, oName)));
+    // (no station up says the policy is in force, each on a stream that stands: whatever it answers, the chat is made
+    // here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
+    if (choose.placeSettled(scope)) {
+      // (a fiber of the core's: let go of as the core stops)
+      inner.runner.fork(Effect.ignore(decide(inner, choose, scope, station, key, oName)));
       return Effect.succeed(undefined);
     }
     return Effect.flatMap(decide(inner, choose, scope, station, key, oName), (p): Effect.Effect<Placement | undefined, CoreError> =>

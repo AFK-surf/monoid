@@ -1496,3 +1496,44 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
   sfbase::reset()
   reset()
 }
+
+///|
+test "a tag's change the list's filter followed is put back where it changed nothing, only while the filter is still what it set" {
+  let ws = "ws-tag-follow"
+  let filter = fn() { signals::untracked(fn() { sfbase::tag_filter_of(ws) }) }
+  let must = fn(ok : Bool, what : String) { if !ok { panic(what) } }
+  // (a rename that changed nothing: the filter, followed to the new name, put back)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  must(filter() == Some("beta"), "the filter follows the rename as it is asked")
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Some("alpha"), "a rename that changed nothing puts the filter back")
+  // (another filter chosen while the rename went: it stands as its failure comes)
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::set_tag_filter(ws, Some("gamma"))
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Some("gamma"), "a filter chosen meanwhile stands as the rename fails")
+  // (the filter let go of meanwhile: it stays let go of)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  sfbase::set_tag_filter(ws, Option::None)
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Option::None, "a filter let go of meanwhile stays let go of")
+  // (a delete that changed nothing: from none back to it; but not over one chosen meanwhile)
+  sfbase::set_tag_filter(ws, Some("alpha"))
+  let set = tag_filter_follow(ws, "alpha", Option::None)
+  must(filter() == Option::None, "the filter follows the delete as it is asked")
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Some("alpha"), "a delete that changed nothing puts the filter back")
+  let set = tag_filter_follow(ws, "alpha", Option::None)
+  sfbase::set_tag_filter(ws, Some("delta"))
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Some("delta"), "a filter chosen meanwhile stands as the delete fails")
+  // (a list not filtered by the tag: nothing set, nothing put back)
+  sfbase::set_tag_filter(ws, Some("other"))
+  let set = tag_filter_follow(ws, "alpha", Some("beta"))
+  must(set == Option::None && filter() == Some("other"), "a list filtered by another tag is not moved")
+  tag_filter_back(ws, "alpha", set)
+  must(filter() == Some("other"), "nor put back")
+  sfbase::set_tag_filter(ws, Option::None)
+}

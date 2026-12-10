@@ -24,7 +24,15 @@ fn cp_core(rt : effect::Runtime, st1 : ChStation) -> (ClientCore, ChStation, ChS
   let oak = ChStation::new()
   core.attach_station_transport(ch_st("st2"), elm.transport(), workspace=CH_WS)
   core.attach_station_transport(ch_st("st3"), oak.transport(), workspace=CH_WS)
+  cp_streams_stand(core)
   (core, elm, oak)
+}
+
+/// Each station's stream up and caught up (`choose_station_settled`).
+fn cp_streams_stand(core : ClientCore) -> Unit {
+  for st in ["st1", "st2", "st3"] {
+    core.note_station_link(ch_st(st), ConnectionState::Connected)
+  }
 }
 
 /// `call` with `params`, its `/scheduling/place` answered by `st` as `status` `body` says: what it answered.
@@ -383,4 +391,25 @@ test "none in force: newChat.create of a key never placed is made at once, the s
     }
     ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/sessions") == 1, "nothing asked again, nothing made twice: " + status.to_string())
   }
+}
+
+test "placeSettled: a station up heard of only before (its stream opening again) is not settled, the scheduler asked first and its word taken" {
+  for state in [ConnectionState::Connecting] {
+    let rt = effect::Runtime::new()
+    let (core, _, oak) = cp_core(rt, ChStation::new())
+    core.note_station_link(ch_st("st3"), state)
+    ch_must(ch_s(ch_new_chat(core, 1), "placeSettled") == "false", "not settled")
+    // (the policy turned on there meanwhile, its overview not told yet: its word taken, nothing made on Oak)
+    let (_, words) = cp_refused(cp_create(rt, core, oak, 2, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}")))
+    ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_elsewhere", [("name", "Maple")]), "said where: " + words)
+    ch_must(oak.count("POST", "/sessions") == 0, "nothing made on Oak")
+    let (_, why) = cp_refused(cp_asked(rt, core, oak, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k2\"}", 200, cp_enforce("{\"action\":\"reject\",\"why\":\"capacity\"}")))
+    ch_must(why.contains("capacity"), "a refusal taken: " + why)
+  }
+  // (standing again: settled; then a policy said in force: not, at once)
+  let rt = effect::Runtime::new()
+  let (core, _, _) = cp_core(rt, ChStation::new())
+  ch_must(ch_s(ch_new_chat(core, 4), "placeSettled") == "true", "standing")
+  ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  ch_must(ch_s(ch_new_chat(core, 5), "placeSettled") == "false", "a policy said in force")
 }
