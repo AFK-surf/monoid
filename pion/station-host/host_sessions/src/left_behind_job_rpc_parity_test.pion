@@ -288,6 +288,125 @@ test "parity(remote-jobs-ends): Remoting start_jobs_ends offloads SQLite read to
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "parity(remote-jobs-ends): withNotices=true returns capped DB notices off-actor and overlays live JobManager state + latest notices" {
+  let dir = "/tmp/sf-rje-notices-" + station_sys::random_hex(6).unwrap_or("test")
+  let _ = station_sys::mkdir_p(dir)
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("create db: " + e.message)
+  }
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    t.exec(station_store::core_schema_ddl())?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-hist','t1','s1','exited','h','','',100,500,'')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-empty','t2','s1','exited','e','','',100,600,'')", [])?
+    let _ = t.run("INSERT INTO jobs(id,token,session_key,state,name,command,cwd,started_at,ended_at,log) VALUES('j-live','t3','s1','running','l','','',100,NULL,'')", [])?
+    Ok(())
+  })
+  for i in 0..<25 {
+    debug_assert(station_store::add_job_notice(db, "j-hist", 1000L + i.to_int64(), "h-" + i.to_string()).is_ok(), "hist notice")
+  }
+  debug_assert(station_store::add_job_notice(db, "j-live", 1000L, "started").is_ok(), "live notice 1")
+
+  let jobs = abp_jobs(dir)
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let waits = WaitPool::new(1, 4)
+  let desk = RemoteJobsEndsDesk::new()
+  desk.waits = Some(waits)
+
+  let ids_arg = base_codec::json_arr([base_codec::json_str("j-hist"), base_codec::json_str("j-empty"), base_codec::json_str("j-live")])
+  let mut replied : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
+  desk.start(dir, db, jobs, box, [ids_arg, base_codec::json_bool(false), base_codec::json_bool(true)], fn(res) { replied = Some(res) })
+  debug_assert(replied.is_none(), "queued off-actor")
+
+  // Execute WaitPool read BEFORE live state & late OOM notice arrive, then overlay live state + latest DB notices on finish.
+  let queued_job = match waits.queue.try_recv() {
+    Ok(Some(Job::RemoteJobsEnds(j))) => j
+    _ => panic("expected RemoteJobsEnds job queued")
+  }
+  queued_job.run()
+  debug_assert(station_store::add_job_notice(db, "j-live", 2000L, "oom killed").is_ok(), "late live notice")
+  jobs.jobs.set(
+    "j-live",
+    station_jobs::JobRecord::{
+      id: "j-live",
+      session: "s1",
+      name: "l",
+      command: "",
+      cwd: "",
+      port: None,
+      token: "t3",
+      state: station_jobs::JobState::Exited,
+      pgid: None,
+      start_time_ms: None,
+      exit_code: Some(137),
+      started_at: 100L,
+      ended_at: Some(999L),
+      restarts: 0,
+      log_path: "",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: None,
+      next_restart_at: None,
+      stop_deadline_at: None,
+      notices: [],
+    },
+  )
+  match box.receive() {
+    Some(Request::RemoteJobsEndsDone(req_id, res)) => desk.finish(jobs, req_id, res, db=Some(db))
+    _ => panic("expected RemoteJobsEndsDone")
+  }
+  match replied {
+    Some(Ok(v)) => {
+      let eh = base_codec::json_get(v, "j-hist").unwrap_or(base_codec::json_null())
+      match base_codec::json_get(eh, "notices") {
+        Some(base_codec::Json::Arr(ns)) => {
+          debug_assert(ns.length() == 20, "j-hist capped at 20 notices, got " + ns.length().to_string())
+          debug_assert(field(ns[0], "text") == "h-24" && field(ns[19], "text") == "h-5", "j-hist newest 20 in order")
+        }
+        _ => panic("expected j-hist notices")
+      }
+      let ee = base_codec::json_get(v, "j-empty").unwrap_or(base_codec::json_null())
+      match base_codec::json_get(ee, "notices") {
+        Some(base_codec::Json::Arr(ns)) => debug_assert(ns.length() == 0, "j-empty has [] notices")
+        _ => panic("expected j-empty notices")
+      }
+      let el = base_codec::json_get(v, "j-live").unwrap_or(base_codec::json_null())
+      debug_assert(field(el, "state") == "exited", "j-live overlaid state")
+      match base_codec::json_get(el, "notices") {
+        Some(base_codec::Json::Arr(ns)) => {
+          debug_assert(ns.length() == 2 && field(ns[0], "text") == "oom killed" && field(ns[1], "text") == "started", "j-live overlaid latest DB notices")
+        }
+        _ => panic("expected j-live notices")
+      }
+    }
+    Some(Err(e)) => panic("unexpected error: " + e.message)
+    None => panic("expected reply")
+  }
+
+  // Synchronous fallback (waits = None) must return the exact same shape when args[2] == true.
+  desk.waits = None
+  let mut sync_replied : Option[Result[base_codec::Json, station_sessions_host::RpcError]] = None
+  desk.start(dir, db, jobs, box, [ids_arg, base_codec::json_bool(false), base_codec::json_bool(true)], fn(res) { sync_replied = Some(res) })
+  match sync_replied {
+    Some(Ok(v)) => {
+      let el = base_codec::json_get(v, "j-live").unwrap_or(base_codec::json_null())
+      match base_codec::json_get(el, "notices") {
+        Some(base_codec::Json::Arr(ns)) => debug_assert(ns.length() == 2 && field(ns[0], "text") == "oom killed", "sync fallback returns overlaid notices")
+        _ => panic("expected sync fallback notices")
+      }
+    }
+    _ => panic("expected sync fallback ok")
+  }
+
+  desk.close()
+  let _ = db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "parity(remote-jobs-ends): rig_remoting attach_rig_jobs_ends + drain_rig_requests handles JobNotify while jobsEnds is pending and replies once on completion" {
   let dir = "/tmp/sf-rje-rig-" + station_sys::random_hex(6).unwrap_or("test")
   let _ = station_sys::mkdir_p(dir)

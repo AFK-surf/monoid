@@ -480,7 +480,7 @@ export const AgentsLive = (control: Control) =>
         data,
         store,
         jobs,
-        jobsEnds: (ids, interactive) => readers.jobsEnds(ids, undefined, { background: interactive !== true }),
+        jobsEnds: (ids, interactive, withNotices) => readers.jobsEnds(ids, undefined, { background: interactive !== true, withNotices }),
         notify: (session, text) => hub.notify(session, text),
         places: hub.places,
         bus: meshBus,
