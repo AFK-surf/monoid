@@ -70,7 +70,16 @@ def fixtures(failures: list[str]) -> int:
     _check(v(failed)["verified"] == [], "a suite with a failed case verifies nothing", failures)
     short = _run(results=[{"suite": SUITE, "ok": True, "passed": ["bb: one"], "failed": [], "skipped": 0, "cancelled": 0}])
     _check(v(short)["verified"] == [], "an entry whose every cited case did not pass is not verified", failures)
-    n = 16
+    # A Node test file cited by two suite files: verified once both ran and passed, never on one half.
+    TWO = "pion/station-host/tests/e2e/blackbox-http-demo-two.test.ts"
+    entries.append({"ts_file": "station/test/full.test.ts", "suite_file": TWO, "status": "ported_new", "test_names": ["bb: three"]})
+    halves = _run(results=[*_run()["results"], {"suite": TWO, "ok": True, "passed": ["bb: three"], "failed": [], "skipped": 0, "cancelled": 0}])
+    _check(v(halves)["verified"] == ["station/test/full.test.ts"] and v(halves)["cases_verified"] == 3,
+           f"a Node test file split over two suites is verified once both pass: {v(halves)}", failures)
+    _check(v(_run())["verified"] == [] and "not in the run" in v(_run())["not_verified"]["station/test/full.test.ts"],
+           f"one half of a split Node test file verifies nothing: {v(_run())}", failures)
+    entries.pop()
+    n = 18
 
     # Layers: a ledger's ported_new the manifest calls partial is counted, listed and partial.
     rep_b = {"tests": [
@@ -160,8 +169,8 @@ def goldens(repo: Path, report: dict[str, Any], failures: list[str]) -> int:
     ev = report["part_b_station_tests"]["evidence"]
     entries = evidence.manifest_entries(repo)
     rows = {r["path"]: r for r in report["part_b_station_tests"]["tests"]}
-    want = sorted(evidence._ts_path(e) for e in entries if e.get("status") == "partial"
-                  and (rows.get(evidence._ts_path(e), {}).get("ledger_layers") or {}).get("base_status") == "ported_new")
+    want = sorted({evidence._ts_path(e) for e in entries if e.get("status") == "partial"
+                  and (rows.get(evidence._ts_path(e), {}).get("ledger_layers") or {}).get("base_status") == "ported_new"})
     _check(ev["manifest_partial_vs_ledger_ported_new"]["tests"] == want,
            f"every manifest partial over a ledger's ported_new is counted: {ev['manifest_partial_vs_ledger_ported_new']} vs {want}", failures)
     _check(all(rows[t]["burndown_bucket"] == "partial" for t in want if t in rows), "conflicted tests are partial in the burndown", failures)

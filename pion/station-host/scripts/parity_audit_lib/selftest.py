@@ -593,6 +593,23 @@ fn profile(ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply
                and v_bad["entries_by_test"]["station/test/keep_partial.test.ts"]["status"] == "partial",
                f"failed manifest rows never upgrade status: {v_bad['entries_by_test']}", failures)
 
+        # 4b. A Node test file cited by two suite files (one status): each cites its own cases, both suites kept;
+        #     the same suite twice, or another status, is refused.
+        two_rel = "pion/station-host/tests/e2e/blackbox-http-demo-two.test.ts"
+        (tmp / two_rel).write_text('test("bb: second half", { skip }, async () => {});\n', encoding="utf-8")
+        half = lambda sf, names, st="partial": {"ts_file": "station/test/keep_partial.test.ts", "suite_file": sf, "test_names": names, "status": st, "missing_assertions": ["m"]}
+        mf_two = mf_dir / "blackbox-suites-two.json"
+        mf_two.write_text(json.dumps({"suites": [half(suite_rel, ["bb: still partial"]), half(two_rel, ["bb: second half"])]}), encoding="utf-8")
+        v_two = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_two)
+        kp = v_two["entries_by_test"]["station/test/keep_partial.test.ts"]
+        _check(v_two["errors"] == [] and kp["status"] == "partial" and kp.get("blackbox_suites") == [suite_rel, two_rel]
+               and kp.get("missing_assertions") == ["m"], f"a Node test file cited by two suite files: {v_two}", failures)
+        mf_two_bad = mf_dir / "blackbox-suites-two-bad.json"
+        mf_two_bad.write_text(json.dumps({"suites": [half(suite_rel, ["bb: still partial"]), half(suite_rel, ["bb: still partial"]),
+                                                      {**half(two_rel, ["bb: second half"], "ported_new"), "missing_assertions": []}]}), encoding="utf-8")
+        two_bad = part_b.validate_ledgers(tmp, valid_set, [base_led], blackbox_manifest=mf_two_bad)["errors"]
+        _check(sum("duplicate ts_file" in e for e in two_bad) == 2, f"the same suite twice or another status is refused: {two_bad}", failures)
+
         # 5. Invalid status, ported_new with non-empty missing_assertions, missing suite_name/test_names.
         mf_bad2 = mf_dir / "blackbox-suites-bad2.json"
         mf_bad2.write_text(json.dumps({"suites": [
