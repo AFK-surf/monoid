@@ -321,6 +321,7 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
   let lines = [title]
   if asked.command != "" { lines.push(words.tr("station.vault.card.command", [("command", asked.command.replace("`", "'"))])) }
   lines.push(words.tr("station.vault.card.how", [("how", how)]))
+  if asked.run_on != "" { lines.push(words.tr("station.vault.card.runOn", [("station", asked.run_on)])) }
   let options : Array[base_codec::Json] = []
   for i in 0..<asked.scopes.length() {
     let key = match asked.scopes[i] { "once" => "Once"; "hour" => "Hour"; _ => "Chat" }
@@ -336,6 +337,7 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
   let hs : Array[base_codec::Json] = []
   for h in asked.hosts { hs.push(base_codec::json_str(h)) }
   vault.push(("hosts", base_codec::json_arr(hs)))
+  if asked.run_on != "" { vault.push(("station", base_codec::json_str(asked.run_on))) }
   match asked.cross {
     Some((cws, cws_name, cvault_name)) => {
       vault.push(("cross", base_codec::json_obj([

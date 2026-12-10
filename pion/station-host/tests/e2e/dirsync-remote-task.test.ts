@@ -546,12 +546,14 @@ test("dirsync live QUIC mesh: pooled worktrees, CRLF handoff, slotGen upload gua
     const slots = [c1p.dir, c2p.dir, c3p.dir];
     assert.equal(new Set(slots).size, 3);
     assert.ok(slots.includes("pool-repo") && slots.includes("pool-repo-s2") && slots.includes("pool-repo-s3"));
-    for (const k of ["conc-1", "conc-2", "conc-3"]) await ctx.use("station_task", { key: k, action: "stop" });
-    // (what holds a slot, when one is still held: each task as the asker sees it, and B's and A's records of it)
+    const stopped: unknown[] = [];
+    for (const k of ["conc-1", "conc-2", "conc-3"]) stopped.push(await ctx.use("station_task", { key: k, action: "stop" }));
+    // (what holds a slot, when one is still held: what each stop answered, each task as the asker sees it, and B's and
+    // A's records of it)
     const held = async () => {
       const records = (dir: string) => existsSync(dir) ? readdirSync(dir).map((f) => JSON.stringify(readJson(join(dir, f, "task.json")) ?? readJson(join(dir, f)))).filter((r) => r.includes('"key":"conc-')).join("\n") : "none";
       const tasks = await Promise.all(["conc-1", "conc-2", "conc-3"].map(async (k) => `${k}: ${JSON.stringify(await ctx.use("station_task", { key: k, action: "get" }).catch((e) => String(e)))}`));
-      return `mirrors: ${JSON.stringify(await ctx.use("station_task", { action: "mirrors" }).catch((e) => String(e)))}\n${tasks.join("\n")}\nB incoming:\n${records(join(ctx.b.data, "remote", "incoming"))}\nA outgoing:\n${records(join(ctx.a.data, "remote", "outgoing"))}\n${ctx.detail()}`;
+      return `stops: ${JSON.stringify(stopped)}\nmirrors: ${JSON.stringify(await ctx.use("station_task", { action: "mirrors" }).catch((e) => String(e)))}\n${tasks.join("\n")}\nB incoming:\n${records(join(ctx.b.data, "remote", "incoming"))}\nA outgoing:\n${records(join(ctx.a.data, "remote", "outgoing"))}\n${ctx.detail()}`;
     };
     await given("all 3 pool slots idle", async () => {
       const ms = (await ctx.use("station_task", { action: "mirrors" })).mirrors ?? [];
