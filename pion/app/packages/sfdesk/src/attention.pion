@@ -151,7 +151,35 @@ pub fn bell_lit(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 }
 
 ///|
-/// A wanting chat by its station and chat, a failure by itself (keyOf: the same chat failing again is listed anew).
+/// The colour of the bell on a phone's Home: the most urgent of what 待处理 lists (alert, a chat gone wrong or the
+/// stations' trouble, red; wait, a card or need of theirs, amber; done, unread, or what is left up long, blue; "" none),
+/// let go here left out.
+pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
+  if bell_trouble(src, w) != "" {
+    return "alert"
+  }
+  let mut urgent = 3
+  for g in attention_groups(src, w, true) {
+    for i in g.2 {
+      let u = match settings::text(Some(i), "kind") {
+        "alert" => 0
+        "wait" => 1
+        _ => 2
+      }
+      if u < urgent {
+        urgent = u
+      }
+    }
+  }
+  if urgent == 3 && sfbase::long_jobs_lit(src, w) {
+    urgent = 2
+  }
+  ["alert", "wait", "done", ""][urgent]
+}
+
+///|
+/// A wanting chat by its station and chat (a card of it by its post too), a failure by itself (keyOf: the same chat
+/// failing again is listed anew).
 fn attention_key(i : codec::Json) -> String {
   let v = Some(i)
   if settings::text(v, "failure") != "" {
@@ -159,11 +187,12 @@ fn attention_key(i : codec::Json) -> String {
   }
   let session = settings::text(v, "session")
   let chat = settings::text(v, "station") + "/" + (if session != "" { session } else { settings::number(v, "thread").to_int64().to_string() })
-  // (read here: what is said in it after is listed anew)
-  if settings::text(v, "kind") == "done" {
-    chat + "@" + settings::number(v, "seq").to_int64().to_string()
-  } else {
-    chat
+  // (read here: what is said in it after is listed anew; a card answered or let go here: the chat's next card is
+  // another, listed at once)
+  match settings::text(v, "kind") {
+    "done" => chat + "@" + settings::number(v, "seq").to_int64().to_string()
+    "wait" if settings::field(v, "seq") is Some(codec::Json::Number(_, _)) => chat + "#" + settings::number(v, "seq").to_int64().to_string()
+    _ => chat
   }
 }
 
@@ -190,7 +219,7 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
 /// what was let go here) as that changes. As it opens, what it shows of the stations' trouble and of what is left up
 /// long is looked at, as the panel beside the bell's (kept: no longer lighting the bell), listed while it is open.
 pub fn open_attention_panel(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor) -> Unit {
-  attention_present(src, w, from, sf::t("web-main.attention.entry"), true, fn(close) { close }, tall=0.92, hugs=true, grows=true, gone=fn() { attention.trouble_seen = Option::None })
+  attention_present(src, w, from, sf::t("web-main.attention.entry"), true, fn(close) { close }, tall=0.92, hugs=true, grows=true, gone=fn() { attention.trouble_seen = Option::None }, reviews=true)
 }
 
 ///|
@@ -199,7 +228,8 @@ pub fn open_attention_panel(src : sfbase::Source, w : sfbase::Workspace, from : 
 /// stations' trouble and of what is left up long looked at (kept: no longer lighting the bell); its rows
 /// (attention_rows_node) and its foot (attention_foot_node) given what closes it, as `closes` makes that of the
 /// panel's own close. `w`, `side`, `along`, `offset`: beside what opened it (panel_nodes'); `gone` as it closes unsaid.
-fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor, title : String, railed : Bool, closes : (() -> Unit) -> () -> Unit, width? : Double, side? : view::Side, along? : view::Along, offset? : Double, tall? : Double, hugs? : Bool, grows? : Bool, foot_style? : ui::Style, gone? : () -> Unit) -> Unit {
+fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anchor, title : String, railed : Bool, closes : (() -> Unit) -> () -> Unit, width? : Double, side? : view::Side, along? : view::Along, offset? : Double, tall? : Double, hugs? : Bool, grows? : Bool, foot_style? : ui::Style, gone? : () -> Unit, reviews? : Bool) -> Unit {
+  let reviews = match reviews { Some(x) => x, None => false }
   let width = match width { Some(x) => x, None => sf::panel_w }
   let side = match side { Some(x) => x, None => .Bottom }
   let along = match along { Some(x) => x, None => .Start }
@@ -221,7 +251,7 @@ fn attention_present(src : sfbase::Source, w : sfbase::Workspace, from : sf::Anc
   }
   // its stations all reached again: a trouble later in the same words is new
   trouble_forget(src, w)
-  sf::panel_nodes(title, fn(v, close) { attention_rows_node(v, src, w, railed, closes(close)) }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
+  sf::panel_nodes(title, fn(v, close) { attention_rows_node(v, src, w, railed, closes(close), reviews=reviews) }, from=from, w=width, side=side, along=along, offset=offset, tall=tall, hugs=hugs, hugs_wide=true, grows=grows, foot=fn(v, close) {
     // (across the foot's row, its words at its start as the old foot's were)
     v.box(fn(b) {
       sf::style_node(b, fn() { att_sheet() }, in_row=true, loc="src/sfdesk/attention.pion@stillfail")
@@ -256,6 +286,33 @@ fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool) -
     _ => ()
   }
   groups
+}
+
+///|
+/// Workspace `ws`'s chats in 待处理 as it lists them now (those let go here left out).
+fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String) -> Array[codec::Json] {
+  for g in attention_groups(src, w, true) {
+    if g.0 == ws {
+      return g.2
+    }
+  }
+  []
+}
+
+///|
+/// Whether workspace `w`'s 待处理 still lists chat `r` as waiting on its person or gone wrong (not let go here): what a
+/// phone going through it skips, rather than goes on from (sfapp's review_bar_node).
+pub fn attention_waits(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef) -> Bool {
+  for i in attention_items_of(src, w, w.id) {
+    let kind = settings::text(Some(i), "kind")
+    if (kind == "wait" || kind == "alert") {
+      let c = attention_chat(i)
+      if c.station == r.station && c.session == r.session {
+        return true
+      }
+    }
+  }
+  false
 }
 
 ///|
@@ -318,6 +375,35 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
 }
 
 ///|
+/// The answers a row of 待处理 offers to answer its card in place (the core's `options`: a plain card's few short
+/// ones), where it waits on the viewer at a post of a chat with a thread; none otherwise.
+fn attention_quick(v : Option[codec::Json]) -> Array[String] {
+  guard settings::text(v, "kind") == "wait" && settings::number(v, "thread") > 0.0 && settings::field(v, "seq") is Some(codec::Json::Number(_, _)) else {
+    return []
+  }
+  let out : Array[String] = []
+  for o in settings::items(v, "options") {
+    match o {
+      codec::Json::String(label) if label != "" => out.push(label)
+      _ => ()
+    }
+  }
+  out
+}
+
+///|
+/// A row of 待处理 (`i`, the core's item) answered in place with `label` (`decision.answer`, as its chat's options
+/// answer it): gone at once, listed again if that could not be done.
+fn attention_answer(src : sfbase::Source, i : codec::Json, label : String) -> Unit {
+  let v = Some(i)
+  let key = attention_key(i)
+  guard settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) else { return }
+  attention.gone.put(key, true)
+  ui::haptic(.Confirm)
+  sfbase::act(src, sf::t("web-main.decisions.answerWhat", args=[("option", label)]), "", "decision.answer", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(settings::number(v, "thread"), Option::None)), ("seq", codec::Json::Number(seq, Option::None)), ("option", codec::Json::String(label))])), failed=fn() { attention.gone.remove(key, loc="src/sfdesk/attention.pion@stillfail") })
+}
+
+///|
 /// What 忽略's tip says of a row of 待处理 (the core's item `v`).
 fn attention_note(v : Option[codec::Json]) -> String {
   sf::t(if settings::text(v, "kind") == "alert" { "web-main.attention.dismissFailNote" } else { "web-main.attention.dismissNote" })
@@ -326,16 +412,12 @@ fn attention_note(v : Option[codec::Json]) -> String {
 ///|
 /// A row of 待处理 (`i`, the core's item, of workspace `ws`) pressed: its chat beside the board in view, or over Home
 /// in its workspace (switched to where it is not `w`); one waiting on them opened at what waits (its `seq`: go_to).
-fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json, close : () -> Unit) -> Unit {
+fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json, close : () -> Unit, stops? : Array[sfbase::ReviewStop], over? : Bool) -> Unit {
+  let stops = match stops { Some(x) => x, None => [] }
+  let over = match over { Some(x) => x, None => false }
   let v = Some(i)
-  let session = settings::text(v, "session")
   close()
-  let chat : sfbase::ChatRef = sfbase::ChatRef::{
-    station: settings::text(v, "station"),
-    session: if session != "" { session } else { "thread:" + settings::number(v, "thread").to_int64().to_string() },
-    title: settings::text(v, "title"),
-    station_name: settings::text(v, "stationName"),
-  }
+  let chat = attention_chat(i)
   // (what waits on them, gone to as the chat opens, wherever it opens: the card's post or what its agent needs, not
   // where the chat was left; go_tos is the process's, read by whichever window's chat page shows it)
   if settings::text(v, "kind") == "wait" && settings::field(v, "seq") is Some(codec::Json::Number(seq, _)) {
@@ -352,13 +434,63 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   }) {
     return
   }
-  sfbase::history_push()
-  if ws != w.id {
-    sfbase::window_workspace_to(ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
-    desk_home()
+  // (opened and gone through in one change: its page made knowing it is gone through, sfapp's review_bar_node)
+  signals::start_batch()
+  // (from 待处理's own page: over it, back to it as the chat is left)
+  if over && ws == w.id {
+    sfbase::open_page(.Chat(chat))
+  } else {
+    sfbase::history_push()
+    if ws != w.id {
+      sfbase::window_workspace_to(ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) |> ignore
+      desk_home()
+    }
+    sfbase::nav_over_home([.Chat(chat)])
+    sfbase::show_chosen()
   }
-  sfbase::nav_over_home([.Chat(chat)])
-  sfbase::show_chosen()
+  // (on a phone, the workspace's others gone through after it, from where it is in them: sfbase's review.pion)
+  if ws == w.id && stops.length() > 1 {
+    let mut at = -1
+    for k, st in stops {
+      if at < 0 && st.chat.station == chat.station && st.chat.session == chat.session {
+        at = k
+      }
+    }
+    sfbase::review_begin(stops, at)
+  }
+  signals::end_batch()
+}
+
+///|
+/// The chat of a row of 待处理 (`i`, the core's item).
+fn attention_chat(i : codec::Json) -> sfbase::ChatRef {
+  let v = Some(i)
+  let session = settings::text(v, "session")
+  sfbase::ChatRef::{
+    station: settings::text(v, "station"),
+    session: if session != "" { session } else { "thread:" + settings::number(v, "thread").to_int64().to_string() },
+    title: settings::text(v, "title"),
+    station_name: settings::text(v, "stationName"),
+  }
+}
+
+///|
+/// The chats of workspace `ws`'s 待处理 as it lists them now (`items`), each at what waits in it (a card's post), to be
+/// gone through one after another on a phone (sfbase's review.pion).
+fn attention_stops(items : Array[codec::Json]) -> Array[sfbase::ReviewStop] {
+  let out : Array[sfbase::ReviewStop] = []
+  for i in items {
+    let v = Some(i)
+    if settings::text(v, "station") == "" {
+      continue
+    }
+    let seq = match settings::field(v, "seq") {
+      Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)
+      _ => Option::None
+    }
+    out.push(sfbase::ReviewStop::{ chat: attention_chat(i), seq })
+  }
+  out
 }
 
 ///|
@@ -421,7 +553,8 @@ impl collections::MapKey for AttentionBlock {
 /// sidebar the sidebar's foot lists it); nothing waiting said where none of it is. A part with one before it 6 under
 /// it; each following what it lists as that changes. Virtualized via `@sf.panel_list_node` when non-empty so large
 /// workspaces only build visible items on cold open, while the empty state renders directly without list overhead.
-fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, railed : Bool, close : () -> Unit) -> Unit {
+fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, railed : Bool, close : () -> Unit, reviews? : Bool) -> Unit {
+  let reviews = match reviews { Some(x) => x, None => false }
   let plan = signals::computed(fn(_) {
     let gs = attention_groups(src, w, true)
     let tr = if railed { bell_trouble(src, w) } else { "" }
@@ -540,8 +673,9 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
                 Option::None => last_item.v
               }
             }, loc="src/sfdesk/attention.pion@stillfail")
-            attention_item_node(row, src, fn() { item_sig.get() }, top_gap=gap, fn() {
-              attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close)
+            attention_item_node(row, src, fn() { item_sig.get() }, top_gap=gap, quick=reviews, fn() {
+              let stops = if reviews { attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })) } else { [] }
+              attention_go(src, w, ws_id, signals::untracked(fn() { item_sig.get() }), close, stops=stops)
             })
           }
           AttOpenJobs =>
@@ -568,8 +702,9 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
 /// waiting on the viewer, red gone wrong, blue ring unread (chat_mark_node's), said as an image of its kind), its title (500) and its line; 忽略
 /// at its end where it can be let go, while the hand is on the row (always to a finger, which hovers over nothing),
 /// its note its tip. Pressed, `go`.
-fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], go : () -> Unit) -> Unit {
+fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::Json, top_gap? : () -> Option[ui::Space], quick? : Bool, go : () -> Unit) -> Unit {
   let top_gap = match top_gap { Some(v2) => v2, None => fn() { Option::None } }
+  let quick = match quick { Some(v2) => v2, None => false }
 
   let v = fn() { Some(i()) }
   // the time, said again as each minute of a login's time left goes (attention_left's)
@@ -653,6 +788,26 @@ fn attention_item_node(row : view::View, src : sfbase::Source, i : () -> codec::
       u.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
       sf::words_node(u, fn() { attention_line(v(), now()) }, fn() { att_line }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
     }, loc="src/sfdesk/attention.pion@stillfail")
+    // (on a phone, a plain card's answers under its line, from where its title starts: one pressed answers it here,
+    // the row gone as it is; any other is answered in its chat)
+    if quick {
+      r.show(at_once=true, fn() { attention_quick(v()).length() > 0 }, fn(q) {
+        q.padding(.Is((ui::Space::S4.px() + ui::Space::S2_5.px(), 0.0, 0.0, 0.0)), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+        q.pick(fn() { attention_quick(v()) }, fn(row, labels) {
+          sf::style_node(row, fn() { att_quick_row() }, loc="src/sfdesk/attention.pion@stillfail")
+          row.wraps(.Is(Some(ui::Space::S2.px())), loc="src/sfdesk/attention.pion@stillfail") |> ignore
+          for label in labels {
+            sf::action_box_node(row, fn() { label }, fn(_) {
+              view::transition(within=row.transitions_root(), fn() { attention_answer(src, signals::untracked(i), label) })
+            }, fn(x) {
+              sf::style_node(x, fn() { if sf::lit_node(x) { att_quick_on() } else { att_quick() } }, loc="src/sfdesk/attention.pion@stillfail")
+              sf::words_node(x, fn() { label }, fn() { att_quick_words }, loc="src/sfdesk/attention.pion@stillfail") |> ignore
+            }, loc="src/sfdesk/attention.pion@stillfail")
+            |> ignore
+          }
+        }, loc="src/sfdesk/attention.pion@stillfail")
+      }, loc="src/sfdesk/attention.pion@stillfail")
+    }
   }, loc="src/sfdesk/attention.pion@stillfail")
   |> ignore
 }
@@ -806,4 +961,104 @@ fn attention_left(v : Option[codec::Json], now : Double) -> String {
   } else {
     sf::t("web-main.attention.loginLeft", args=[("minutes", minutes.to_string())])
   }
+}
+
+///|
+/// 待处理 as a page of its own (a phone's bottom bar's place, Home's 等我处理): what the bell's panel lists, workspace
+/// `w`'s first, the whole page its list; each row pressed opens its chat over the page, the workspace's others gone
+/// through after it (sfbase's review.pion), a plain card answered in its row. As it is made, what it shows of the
+/// stations' trouble and what is left up long looked at, as the bell's panel opening does.
+pub fn attention_page_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer) -> Unit {
+  attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
+  let now = station_trouble_words(src, w)
+  if now != "" {
+    trouble_keep(src, w, "seen", codec::Json::String(now))
+  }
+  if sfbase::long_jobs_lit(src, w) {
+    sfbase::long_jobs_seen(src, w)
+  }
+  trouble_forget(src, w)
+  v.owns(fn() { attention.trouble_seen = Option::None }) |> ignore
+  let plan = signals::computed(fn(_) {
+    let gs = attention_groups(src, w, true)
+    let tr = bell_trouble(src, w)
+    let mut sev = gs.length() > 1
+    for g in gs {
+      if g.0 != w.id {
+        sev = true
+      }
+    }
+    let keys : Array[String] = []
+    let names : collections::OrderedMap[String, String] = collections::ordered_map_new()
+    let by_key : collections::OrderedMap[String, (String, codec::Json)] = collections::ordered_map_new()
+    if tr != "" {
+      keys.push("trouble")
+    }
+    for g in gs {
+      let (ws_id, ws_name, items) = g
+      names.set(ws_id, ws_name)
+      if sev {
+        keys.push("head/" + ws_id)
+      }
+      for it in items {
+        let k = "item/" + ws_id + "\u{1}" + attention_key(it)
+        keys.push(k)
+        by_key.set(k, (ws_id, it))
+      }
+    }
+    if open_jobs_any(src, w) {
+      keys.push("jobs")
+    }
+    if keys.length() == 0 {
+      keys.push("empty")
+    }
+    keys.push("foot")
+    (keys, names, by_key, tr)
+  }, loc="src/sfdesk/attention.pion@stillfail")
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.attention") }, fn() { plan.get().0 }, fn(b, key) {
+    match key {
+      "trouble" => {
+        let last_tr : signals::Ref[String] = signals::ref_new("")
+        let tr_now = fn() {
+          let s = plan.get().3
+          if s != "" {
+            last_tr.v = s
+          }
+          last_tr.v
+        }
+        attention_item_node(b, src, fn() { codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("alert")), ("title", codec::Json::String(tr_now()))])) }, fn() {
+          sfbase::go_place("stations", kept=true) |> ignore
+        })
+      }
+      "jobs" => open_jobs_node(b, src, w, fn() { })
+      "empty" => sf::page_said_node(b, fn() { sf::t("web-main.attention.empty") }, loc="src/sfdesk/attention.pion@stillfail")
+      "foot" => attention_foot_node(b, src, w, fn() { })
+      _ if key.starts_with("head/") => {
+        let ws_id = utf16::exact_view(key, start=5).to_string()
+        let last_name : signals::Ref[String] = signals::ref_new("")
+        sf::day_heading_node(b, fn() {
+          match collections::ordered_map_get_mapkey(plan.get().1, ws_id) {
+            Some(n) => last_name.v = n
+            Option::None => ()
+          }
+          last_name.v
+        }, loc="src/sfdesk/attention.pion@stillfail")
+      }
+      _ => {
+        // (a chat of it, as it is listed now, what it was last while its row goes)
+        let last : signals::Ref[(String, codec::Json)] = signals::ref_new(("", codec::Json::Object(collections::ordered_map_new())))
+        let item = signals::computed(fn(_) {
+          match collections::ordered_map_get_mapkey(plan.get().2, key) {
+            Some(it) => last.v = it
+            Option::None => ()
+          }
+          last.v
+        }, loc="src/sfdesk/attention.pion@stillfail")
+        attention_item_node(b, src, fn() { item.get().1 }, quick=true, fn() {
+          let (ws_id, it) = signals::untracked(fn() { item.get() })
+          attention_go(src, w, ws_id, it, fn() { }, stops=attention_stops(signals::untracked(fn() { attention_items_of(src, w, ws_id) })), over=true)
+        })
+      }
+    }
+  }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips)
 }
