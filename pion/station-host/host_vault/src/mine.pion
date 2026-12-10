@@ -155,7 +155,7 @@ fn VaultActor::reuse_mine(self : VaultActor, ws : String, a : MineAsk, now : Int
   let res = with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[Option[String], GrantError] {
     self.handover_frozen_err()?
     let ls = match a.lock { Some(l) => l; None => return Ok(None) }
-    expire_held(entries, now)
+    self.expire_held(entries, now)
     let p = match self.pool_source(db, ws, a.vault, a.item, a.sub, a.q.mode, a.hosts, now, ls) { Some(p) => p; None => return Ok(None) }
     let s = p.lease
     if s.scope_name != "chat" || (s.idle_sec <= 0L && s.fixed_sec <= 0L) { return Ok(None) }

@@ -31,8 +31,9 @@ export type Carried = { boxes: [string, string][]; held: Held[]; pool?: Held[] }
 
 /// What a keeper is told of: whether a session's chat is over (archived or gone), where its grants are kept
 /// across restarts (`save` each grant taken or used, `forget` each one gone), and when a held grant is actively
-/// revoked (failed `current` check or session ended on recheck, distinct from normal expiry).
-export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; kept?: {
+/// revoked (failed `current` check or session ended on recheck, distinct from normal expiry); whether the station's
+/// shared grant `h` is still given by its item as listed now (`fits`: its modes, hosts and lasts; not so, it ends for good).
+export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): void; mineRev?(): number | null; fits?(h: Held): boolean; kept?: {
   save(h: Held): void; forget(h: Held): void; spendOnce?(h: Held): boolean | null;
   spendAgain?(h: Held): boolean | null; renew?(h: Held, until: number): number | false | null;
   current?(h: Held): { uses: number; until?: number } | false | null;
@@ -309,25 +310,26 @@ export class Keeper {
     this.#poolTimers.set(key, stop);
   }
 
-  /// Whether the station's shared grant `p` is still good: not run out, its signer, vault and lock as they were, its
-  /// item still shared with its owner's chats (`kept.current`, which says it is no longer so by dropping `mine`); else
-  /// it is let go.
+  /// Whether the station's shared grant `p` is still good: not run out (nor its approval's 30 days, `mineEnd`), its
+  /// signer, vault and lock as they were, its item still shared with its owner's chats (`kept.current`, which says it is
+  /// no longer so by dropping `mine`) and listed so it gives it (`fits`); else it is let go, for good.
   #poolLive(key: string, p: Held): boolean {
-    const ok = (p.until ?? p.grant.exp) > this.#now() && this.#d.kept?.current?.(p) !== false && p.grant.mine === true;
+    const now = this.#now();
+    const ok = (p.until ?? p.grant.exp) > now && (p.mineEnd === undefined || now < p.mineEnd)
+      && this.#d.kept?.current?.(p) !== false && p.grant.mine === true && this.#d.fits?.(p) !== false;
     if (!ok) this.#poolForget(key);
     return ok;
   }
 
   /// The station's shared grant of `ws`'s `vault` and `item` its owner (`sub`) approved for all their chats, by `mode`,
   /// that another chat of theirs may take theirs from as it is now: given to all of `hosts`, still good (not revoked or
-  /// run out) and as its item is listed now (`fits`); else null.
-  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string; fits(h: Held): boolean }): Held | null {
+  /// run out, its item listed so it gives it: `#poolLive`); else null.
+  source(d: { ws: string; vault: string; item: string; mode: Mode; hosts: string[]; sub: string }): Held | null {
     const key = this.#poolKey(d.ws, d.vault, d.item, d.sub, d.mode);
     const p = this.#pool.get(key);
     if (p === undefined || p.signer?.sub !== d.sub || p.request.runOn !== undefined || p.request.cross !== undefined) return null;
     if (!d.hosts.every((x) => p.grant.hosts.includes(x) || (!x.startsWith("*.") && hostAllowed(x, p.grant.hosts)))) return null;
     if (!this.#poolLive(key, p)) return null;
-    if (!d.fits(p)) return null;
     return p;
   }
 

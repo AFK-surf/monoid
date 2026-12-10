@@ -59,11 +59,18 @@ fn with_held[T](actor : VaultActor, f : (sql_db::Db, Map[String, Held]) -> Resul
   result
 }
 
-fn expire_held(entries : Map[String, Held], now : Int64) -> Unit {
-  for key in entries.keys() {
+// Lets go of what has run out in `entries` (`self.held`, which the caller holds), a grant out of the `by_session` and
+// `held_order` indexes too: taken after `held`, as `store_held_grant` takes them, never the other way round.
+fn VaultActor::expire_held(self : VaultActor, entries : Map[String, Held], now : Int64) -> Unit {
+  let keys : Array[String] = []
+  for k in entries.keys() { keys.push(k) }
+  for key in keys {
     match entries.get(key) {
-      Some(Pending(_, until)) if until <= now => entries.remove(key)
-      Some(Granted(_, until, _)) if until <= now => entries.remove(key)
+      Some(Pending(_, until)) if until <= now => { let _ = entries.remove(key) }
+      Some(Granted(g, until, _)) if until <= now => {
+        let _ = entries.remove(key)
+        self.unindex_held_grant(key, g.session)
+      }
       _ => ()
     }
   }
@@ -126,7 +133,7 @@ fn cross_item(tx : sql_db::Db, ws : String, session : String, v : String, id : S
 pub fn VaultActor::request_locked(self : VaultActor, caller : Caller, home : String, v : String, q : UseRequest, now : Int64, listing_visible : (String, String, String) -> Bool, cross : Option[(String, String, String)] = None, cross_owner : String = "", run_on : Option[(String, String)] = None, mine : Bool = false, mine_ask : Bool = false) -> Result[String, GrantError] {
   with_held(self, fn(db : sql_db::Db, entries : Map[String, Held]) -> Result[String, GrantError] {
     self.handover_frozen_err()?
-    expire_held(entries, now)
+    self.expire_held(entries, now)
     let private_key = match entropy(32) {
       Ok(b) => b
       _ => return Err(Storage)

@@ -377,6 +377,8 @@ export class Secrets {
     };
     this.keeper = new Keeper(() => Math.floor(d.now() / 1000), {
       ended,
+      // The station's shared grant ends for good once its item no longer gives it so, however it is listed after.
+      fits: (h) => this.#mineFits(h),
       mineRev: () => {
         try {
           const n = Number((d.db.prepare(MINE_ENDED_LAST).get() as { n: number | bigint }).n);
@@ -1599,7 +1601,7 @@ export class Secrets {
     // (shared already: reused or offered as `mine`; not yet: offered all the same, `mineAsk`, the app sharing it first)
     const mine = owned !== null && found.listing.mine === true ? owned : null;
     if (mine !== null) {
-      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine, fits: (h) => this.#mineFits(h) });
+      const source = this.keeper.source({ ws, vault: found.vault, item: found.item, mode, hosts, sub: mine });
       if (source !== null) {
         const reused = await this.#reuse(session, thread, source, {
           id, ws, vault: found.vault, item: found.item, session, chat: thread === null ? "" : threadAddress(thread.thread.channel, thread.thread.threadTs), mode, reason: a.reason.trim(),

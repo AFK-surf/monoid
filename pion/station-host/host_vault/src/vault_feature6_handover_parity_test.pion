@@ -363,6 +363,8 @@ test "parity(vault-held-bounded): Secrets.carry preserves session order, prunes 
   ]), station_vault::TAG_VAULT)
   let _ = f6_ok(db.run("INSERT INTO vaults(ws,id,body) VALUES('w','v',?1)", [text(base_codec::json_stringify(vault_doc))]), "ins v")
   let lock_fn = fn(ws : String) -> Option[lock::LockState] { if ws == "w" { Some(lock_state) } else { None } }
+  // Their chats are live (a chat archived or gone takes its grants with it as they are carried).
+  let _ = f6_ok(db.run("INSERT INTO sessions(key,ws) VALUES('s','w'),('other','w')", []), "ins sessions")
 
   let before = f6_actor(db_path)
   let mk_lease = fn(sess : String, once : Bool) -> Lease {

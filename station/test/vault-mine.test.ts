@@ -713,3 +713,60 @@ test("a chat moved here from another station, or one leading a chat elsewhere or
     assert.match(s.secrets.keeper.usable("leads-own2", own) as string, /ended or changed/);
   } finally { s.close(); }
 });
+
+test("hosts tightened then loosened, sharing kept on: the station's shared grant ended for good, the next chat gets a card", async () => {
+  // Ended as it is rechecked (the store told of the write) or as it is looked at (a chat asks before that).
+  for (const byRecheck of [true, false]) {
+    const w = world();
+    const s = station(w);
+    try {
+      await approved(w, s);
+      s.vaults.putItem(w.itemOf(VAULT, ITEM, { ...w.listing, hosts: ["api.github.com"] }, 1));
+      if (byRecheck) await told();
+      else {
+        s.open("s2", { starter: "alice@x.com", people: ["alice@x.com"] });
+        assert.match(await s.secrets.ask("s2", { item: "GitHub", reason: "x" }), /^Asked for/, "tightened: a card");
+      }
+      assert.equal((JSON.parse(JSON.stringify(s.secrets.carried())) as { keeper: { pool: unknown[] } }).keeper.pool.length, 0, "let go");
+      s.vaults.putItem(w.itemOf(VAULT, ITEM, w.listing, 2));
+      await told();
+      s.open("s3", { starter: "alice@x.com", people: ["alice@x.com"] });
+      assert.match(await s.secrets.ask("s3", { item: "GitHub", reason: "x" }), /^Asked for/, `loosened again (${byRecheck ? "rechecked" : "looked at"}): still a card`);
+    } finally { s.close(); }
+  }
+});
+
+/// The station's shared grant `p` as the Pion station carries it (host_vault handover.pion `held_entry_json`, its
+/// `pool_json`): its fields alone, no signature, the request's reason and chat empty and its `at` 0.
+function pionPooled(p: any, mineEnd: number) {
+  return {
+    request: { ws: p.request.ws, id: p.request.id, vault: p.request.vault, item: p.request.item, session: p.request.session, chat: "", mode: p.request.mode, hosts: p.request.hosts ?? [], reason: "", at: 0, box: "", status: "granted", mine: true },
+    grant: { v: 1, ws: p.grant.ws, request: p.grant.request, vault: p.grant.vault, item: p.grant.item, mode: p.grant.mode, hosts: p.grant.hosts, scope: p.grant.scope, exp: p.grant.exp, secret: "", at: p.grant.at, timeout: { kind: p.grant.timeout.kind, seconds: p.grant.timeout.seconds }, mine: true },
+    secret: { kind: "token", name: p.request.item, fields: { value: p.secret.fields.value } },
+    uses: 0,
+    until: p.until ?? p.grant.exp,
+    mineRev: p.mineRev,
+    mineEnd,
+    signer: { sub: p.signer.sub, device: p.signer.device, signKey: p.signer.signKey },
+  };
+}
+
+test("a shared grant carried from the Pion station (keeper.pool as it writes it): a new chat reuses it until its approval's end (mineEnd)", async () => {
+  const w = world();
+  const s = station(w);
+  try {
+    const source = await approved(w, s);
+    const node = JSON.parse(JSON.stringify(s.secrets.carried())).keeper.pool[0];
+    for (const [mineEnd, after, want] of [[T0 + 30 * 86400, 0, /^Granted at once/], [T0 + 100, 100, /^Asked for/]] as [number, number, RegExp][]) {
+      const next = s.make();
+      next.carry({ keeper: { boxes: [], held: [], pool: [pionPooled(node, mineEnd)] }, unsaved: [] } as never);
+      s.advance(after);
+      const chat = `p${mineEnd}`;
+      s.open(chat, { starter: "alice@x.com", people: ["alice@x.com"] });
+      const said = await next.ask(chat, { item: "GitHub", reason: "x" });
+      assert.match(said, want, `mineEnd ${mineEnd}: ${said}`);
+      if (after === 0) assert.equal(s.kept(/grant (r_[0-9A-Z]+)/.exec(said)![1]!).reused, source.id, "taken from the carried one");
+      else assert.equal((JSON.parse(JSON.stringify(next.carried())) as { keeper: { pool: unknown[] } }).keeper.pool.length, 0, "let go at its approval's end, though its own end is later");
+    }
+  } finally { s.close(); }
+});

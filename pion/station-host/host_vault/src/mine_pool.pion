@@ -37,12 +37,16 @@ fn mine_end_of(g : Lease) -> Int64 {
   if g.mine_end > 0L && g.mine_end < cap { g.mine_end } else { cap }
 }
 
-// Whether shared grant `p` is still good: not run out, approved for all its owner's chats itself, its item still shared
+// Whether shared grant `p` has run out: past its end, or its approval's (`mine_end`).
+fn pooled_out(p : Pooled, now : Int64) -> Bool { p.until <= now || now >= mine_end_of(p.lease) }
+
+// Whether shared grant `p` is still good: not run out (`pooled_out`), approved for all its owner's chats itself, its item still shared
 // so and not since revoked (`mine_lapses`), its vault, its signer's membership and its listing as it allows
-// (`current_listing`); its signer's device still on the lock where `device_on` looks.
+// (`current_listing`: its modes, hosts and lasts); its signer's device still on the lock where `device_on` looks. One
+// not good is let go for good by every caller, however its item is listed after.
 fn pooled_live(db : sql_db::Db, p : Pooled, now : Int64, device_on : Option[(Lease) -> Bool]) -> Bool {
   let g = p.lease
-  if p.until <= now || !g.mine || g.reused != "" || g.signer == "" || g.cross_ws != "" || g.run_on != "" { return false }
+  if pooled_out(p, now) || !g.mine || g.reused != "" || g.signer == "" || g.cross_ws != "" || g.run_on != "" { return false }
   match device_on {
     Some(on) if !on(g) => return false
     _ => ()
@@ -55,7 +59,7 @@ fn pool_expire(pool : Map[String, Pooled], now : Int64) -> Unit {
   for k in pool.keys() { keys.push(k) }
   for k in keys {
     match pool.get(k) {
-      Some(p) if p.until <= now => { let _ = pool.remove(k) }
+      Some(p) if pooled_out(p, now) => { let _ = pool.remove(k) }
       _ => ()
     }
   }

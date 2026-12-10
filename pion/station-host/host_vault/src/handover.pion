@@ -590,7 +590,9 @@ fn VaultActor::recheck_locked(
           Some(w) if w != ws && w != g.cross_ws => continue
           _ => ()
         }
-        let mut keep = until > now
+        // A chat archived or gone takes its grants with it (keeper.ts `recheck`, `ended`): one carried from a snapshot
+        // made before it was archived never comes back as it is unarchived. The station's shared ones are no chat's.
+        let mut keep = until > now && !held_session_ended(db, g.session)
         if keep && g.vault != "plain" {
           match lock_for(ws) {
             Some(ls) if ls.ws == ws => {
@@ -631,6 +633,16 @@ fn VaultActor::recheck_locked(
     self.unindex_held_grant(pair.0, pair.1)
   }
   evicted.length()
+}
+
+// Whether chat `session` is archived or gone (secrets.ts `#ended`); a store with no chats' table ends none.
+fn held_session_ended(db : sql_db::Db, session : String) -> Bool {
+  if session == "" { return false }
+  match db.first("SELECT archived_at FROM sessions WHERE key = ?", [text(session)]) {
+    Ok(Some(r)) => match r.get("archived_at") { Some(Num(_, _)) => true; _ => false }
+    Ok(None) => true
+    Err(_) => false
+  }
 }
 
 // A carried held grant (keeper.ts `Held`, of `held` or `pool`) read as one held here, with no signer yet: its workspace,
