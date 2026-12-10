@@ -316,7 +316,7 @@ fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, over
 /// `Data.shown`'s profiles and logins: each whose models are being saved shown as asked, and each in-flight new-profile
 /// sign-in step shown while the raw overview is still at `step.from`.
 fn ClientCore::overview_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {
-  let mut cur = self.overview_profiles_shown(station, overview)
+  let mut cur = self.puts_overview_shown(station, self.overview_profiles_shown(station, overview))
   if self.profile_models.login_steps.length() > 0 && present::cj_is_obj(cur) {
     let prefix = station + "\n"
     for k in self.profile_models.login_steps.keys() {

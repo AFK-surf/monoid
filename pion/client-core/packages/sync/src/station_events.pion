@@ -741,7 +741,7 @@ pub struct StationEvents {
   // Changes to replay over the active GET /overview.
   mut overview_fetch : Option[OverviewRead]
   /// Whole reads of the overview begun, and the last of them answered (each numbered as it begins): a write answered
-  /// is known to be in what is kept once a read begun after its answer is answered (`cc_profile_put.pion`).
+  /// is known to be in what is kept once a read begun after its answer is answered (`cc_puts.pion`).
   mut overview_reads_begun : Int
   mut overview_read_done : Int
   mut on_overview_read : (String, Int) -> Unit
