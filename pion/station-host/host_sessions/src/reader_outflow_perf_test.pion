@@ -790,6 +790,9 @@ test "reader-outflow-perf: a keyed outflowChats reads as many statements and row
       ("threads", base_codec::json_arr([base_codec::json_int(3)])),
       ("sessions", base_codec::json_arr([base_codec::json_str("k-7")])),
     ]))])
+    // (a connection keeps sqlite_master's names once it has read them, sql_db `has_schema`: a read is measured as it
+    // costs on a connection that has read before, not with that one load)
+    let _ = match readops_usage::outflow_chats_json(db, client, base, "/", ask) { Ok(s) => s; Err(e) => panic(read_err(e)) }
     let mut statements = 0
     let mut rows = 0
     db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], r : Int, _vm : Int) -> Unit {

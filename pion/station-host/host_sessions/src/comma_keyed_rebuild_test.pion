@@ -142,3 +142,23 @@ test "comma-keyed: a station of two workspaces tells and builds nothing of one f
   debug_assert(kept.length() == 1 && kept.contains("st3"), "a station that moved nothing is not read")
   db.close()
 }
+
+test "comma-keyed: a telling a newer one takes over while in flight, or that failed, is said by the newer: its chats, or any chat" {
+  let mk = fn(ts : Array[Int], whole : Bool) -> ChatsMoved {
+    let m = ChatsMoved::new()
+    for t in ts { m.threads.set(t.to_string(), base_codec::json_int(t)) }
+    m.whole = whole
+    m
+  }
+  // (telling 2 begins while telling 1 is in flight: none took it yet, its tries not spent)
+  let a = notify_told_keys(mk([2], false), mk([1], false), 2, 0, -1)
+  debug_assert(a.threads.length() == 2 && a.threads.get("1") is Some(_) && !a.whole, "the newer says both tellings' chats")
+  let b = notify_told_keys(mk([2], false), mk([], true), 2, 0, -1)
+  debug_assert(b.whole, "the one before said any chat: so does the newer")
+  let c = notify_told_keys(mk([2], false), mk([1], false), 2, 1, -1)
+  debug_assert(c.threads.length() == 1 && !c.whole, "one every station took is not said again")
+  let d = notify_told_keys(mk([2], false), mk([1], false), 2, 0, 1)
+  debug_assert(d.whole, "one whose tries were spent: any chat")
+  let e = notify_told_keys(mk([2], false), mk([1], false), 1, 0, -1)
+  debug_assert(e.threads.length() == 1 && !e.whole, "the first telling says what moved alone")
+}

@@ -842,19 +842,25 @@ fn comma_told_keys(db : Option[sql_db::Db], ws : String, home : String, keys : C
 
 // A second after a chat here moved or was read: each workspace's other stations told (`peerChangeNotifier`), those that
 // did not take it told again with a backoff; a newer telling stops an older one.
+// What telling `gen` says: what moved since the last, and what that one said when not every station took it (still
+// in flight when this one took over, or failed); its tries spent, any chat (peer.ts `trying`, `scheduleRetry`).
+fn notify_told_keys(moved : ChatsMoved, last : ChatsMoved, gen : Int, took : Int, spent : Int) -> ChatsMoved {
+  if gen > 1 && took != gen - 1 {
+    let before : Map[String, ChatsMoved] = Map::new()
+    before.set("", last)
+    moved_merge_one(moved, before)
+    if spent == gen - 1 { moved.whole = true }
+  }
+  moved
+}
+
 fn IndexKeeper::notify_peers(self : IndexKeeper) -> Unit {
   let p = match self.plane { Some(p) => p; None => return }
   let gen = self.notify_gen.fetch_add(1) + 1
   // What moved since the last telling, and what that one said when not every station took it (its tries spent: any
   // chat, so those read this station whole).
-  let keys = self.notify_moved
+  let keys = notify_told_keys(self.notify_moved, self.notify_last, gen, self.notify_took.load(), self.notify_spent.load())
   self.notify_moved = ChatsMoved::new()
-  if gen > 1 && self.notify_took.load() != gen - 1 {
-    let last : Map[String, ChatsMoved] = Map::new()
-    last.set("", self.notify_last)
-    moved_merge_one(keys, last)
-    if self.notify_spent.load() == gen - 1 { keys.whole = true }
-  }
   self.notify_last = keys
   let tells : Array[(String, String)] = []
   let cloud = cloud_of(self.data)
