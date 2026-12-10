@@ -1,0 +1,173 @@
+#!/bin/bash
+# Offline: the stillfail-github-ci skill's ci-wait.sh and run-wait.sh, over a gh that stands in for GitHub, look after
+# look. Each says a failure (exit 1) only from one whole reading that has a failed check or job in it: a look that reads
+# nothing, no JSON, two documents or a partial answer is not seen, and the next look is made (the first one unread: 2).
+set -u
+D=$(cd "$(dirname "$0")/.." && pwd)/station/assets/skills/stillfail-github-ci
+fail() { echo "github-ci-wait-test: $*" >&2; exit 1; }
+T=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/github-ci-wait-test.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+mkdir "$T/bin"
+# What gh says is $S/<look>.<what> (else $S/all.<what>), exiting with $S/<look>.<what>.code (else 0); nothing there
+# fails as GitHub out of reach does. A look begins with its GraphQL query (one a look), the REST calls after it in the
+# same look; the failed checks' annotations (`--input -`) are no look.
+cat > "$T/bin/gh" <<'EOF'
+#!/bin/bash
+n=$(cat "$S/n" 2>/dev/null || echo 0)
+serve() {
+  local f=$S/$n.$1
+  [ -f "$f" ] || f=$S/all.$1
+  [ -f "$f" ] || { echo "gh: $1: unreachable" >&2; exit 1; }
+  cat "$f"
+  exit "$(cat "$f.code" 2>/dev/null || echo 0)"
+}
+case "$1 $2" in
+  "api graphql")
+    case " $* " in *" --input - "*) cat > /dev/null; serve notes ;; esac
+    n=$((n + 1)); echo "$n" > "$S/n"; serve graphql ;;
+  "api repos/"*) serve head ;;
+  "pr view") case " $* " in *headRefOid*) serve sha ;; *) serve cross ;; esac ;;
+  "pr checks") serve checks ;;
+  "run list") serve runs ;;
+  "run view") serve view ;;
+esac
+echo "gh: not stood in for: $*" >&2
+exit 1
+EOF
+chmod +x "$T/bin/gh"
+
+# put <look|all> <what> <stdout> [exit code]
+put() { printf '%s' "$3" > "$S/$1.$2"; [ -z "${4:-}" ] || echo "$4" > "$S/$1.$2.code"; }
+fresh() { S=$T/s$((++case_no)); mkdir "$S"; }
+case_no=0
+# A PR's GraphQL answer at commit $1 with its check runs given as name:STATUS:CONCLUSION.
+pr() {
+  local sha=$1 c runs=() n s k
+  shift
+  for c in "$@"; do
+    IFS=: read -r n s k <<< "$c"
+    runs+=("$(jq -cn --arg n "$n" --arg s "$s" --arg k "$k" '{id: "CR_\($n)", name: $n, status: $s,
+      conclusion: (if $k == "" then null else $k end), detailsUrl: "https://github.test/o/r/runs/\($n)"}')")
+  done
+  jq -cn --arg sha "$sha" --argjson runs "[$(IFS=,; echo "${runs[*]}")]" '{data: {repository: {pullRequest: {
+    isCrossRepository: false, headRefOid: $sha, commits: {nodes: [{commit: {oid: $sha, status: null, checkSuites: {
+      pageInfo: {hasNextPage: false}, nodes: [{
+        status: (if all($runs[]; .status == "COMPLETED") then "COMPLETED" else "IN_PROGRESS" end),
+        conclusion: (if any($runs[]; .status != "COMPLETED") then null
+          elif any($runs[]; .conclusion == "FAILURE") then "FAILURE" else "SUCCESS" end),
+        workflowRun: {databaseId: 7, url: "https://github.test/o/r/actions/runs/7", workflow: {name: "pipeline"}},
+        checkRuns: {pageInfo: {hasNextPage: false}, nodes: $runs}}]}}}]}}}}}'
+}
+GREEN=$(pr aaa build:COMPLETED:SUCCESS test:COMPLETED:SUCCESS)
+PENDING=$(pr aaa build:COMPLETED:SUCCESS test:IN_PROGRESS:)
+RED=$(pr aaa build:COMPLETED:FAILURE test:COMPLETED:SUCCESS)
+PARTIAL='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"SERVICE_UNAVAILABLE","message":"timeout"}]}'
+
+# Runs the script given with its arguments, CI_WAIT_EVERY and RUN_WAIT_EVERY 0 (no wait between looks), cut in 5 s
+# (142: perl's own status, its process group killed) where it would wait on.
+run() {
+  S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=0 RUN_WAIT_EVERY=0 perl -e '
+    my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
+    $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }; alarm 5;
+    waitpid $pid, 0; exit($? >> 8)' bash "$@" > "$T/out" 2>&1
+}
+# ends <exit code> <name of the case> <script and arguments...>
+ends() {
+  local want=$1 what=$2 code=0
+  shift 2
+  run "$@" || code=$?
+  [ "$code" = "$want" ] || { cat "$T/out" >&2; fail "$what: exit $code, not $want"; }
+  ! grep -q '^jq: ' "$T/out" || { cat "$T/out" >&2; fail "$what: jq complained"; }
+}
+said() { grep -qF -- "$2" "$T/out" || { cat "$T/out" >&2; fail "$1: did not say '$2'"; }; }
+not_said() { ! grep -qF -- "$2" "$T/out" || { cat "$T/out" >&2; fail "$1: said '$2'"; }; }
+ci() { ends "$1" "ci-wait: $2" "$D/ci-wait.sh" 5 o/r; }
+
+# ci-wait.sh: what a whole look says
+fresh; put all graphql "$GREEN"
+ci 0 "all passed"; said "all passed" $'All passed: pass 2; runs: pipeline'
+fresh; put all graphql "$RED"; put all notes '{"data":{"nodes":[{"id":"CR_build","annotations":{"nodes":[{"annotationLevel":"FAILURE","title":"t.test","message":"expected 1"}]}}]}}'
+ci 1 "a failed check"; said "a failed check" $'Failed:\nbuild\thttps://github.test/o/r/runs/build\n    t.test: expected 1'
+not_said "a failed check" $'test\thttps'
+fresh; put 1 graphql "$PENDING"; put 2 graphql "$(pr bbb build:COMPLETED:SUCCESS)"
+ci 3 "a new commit"; said "a new commit" "The PR got a new commit bbb (was aaa)"
+# (read by REST where GraphQL fails: gh pr checks' buckets, gh run list's runs)
+fresh; put all sha aaa; put all cross false
+put all checks '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pass","link":"l"}]'
+put all runs '[{"name":"pipeline","status":"completed","conclusion":"success","url":"u"}]'
+ci 0 "all passed, by REST"; said "all passed, by REST" "All passed: pass 2"
+
+# ci-wait.sh: the first look unread is 2, not a failure
+fresh
+ci 2 "nothing read at first"; not_said "nothing read at first" "Failed:"
+fresh; put all graphql 'Bad Gateway'
+ci 2 "no JSON at first"; not_said "no JSON at first" "Failed:"
+fresh; put all graphql "$PARTIAL" 1
+ci 2 "a partial answer at first"
+
+# ci-wait.sh: a look unread after the first is not seen; the next whole one is judged
+unread() { # <name> then sets look 2 as that name says
+  case "$1" in
+    "nothing read") ;;
+    "no JSON") put 2 graphql '<html>502 Bad Gateway</html>' ;;
+    "two documents") put 2 graphql "$PENDING$PENDING" ;;
+    "a partial answer") put 2 graphql "$PARTIAL" 1 ;;
+    "REST's checks no JSON") put 2 sha aaa; put 2 cross false; put 2 checks 'rate limited'; put 2 runs '[]' ;;
+    "REST's runs not a list") put 2 sha aaa; put 2 cross false; put 2 checks '[]'; put 2 runs '{"message":"Bad credentials"}' ;;
+  esac
+}
+for how in "nothing read" "no JSON" "two documents" "a partial answer" "REST's checks no JSON" "REST's runs not a list"; do
+  fresh; put 1 graphql "$PENDING"; unread "$how"; put 3 graphql "$PENDING"; put 4 graphql "$GREEN"
+  ci 0 "$how, then passed"; not_said "$how, then passed" "Failed:"; said "$how, then passed" "All passed: pass 2"
+  fresh; put 1 graphql "$PENDING"; unread "$how"; put 3 graphql "$RED"
+  ci 1 "$how, then failed"; said "$how, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
+done
+
+# run-wait.sh: <run id> on commit aaa, its suite through GraphQL, gh run view where GraphQL cannot say it
+suite() { # <run id> <job:STATUS:CONCLUSION...>
+  local id=$1 c jobs=() n s k
+  shift
+  for c in "$@"; do
+    IFS=: read -r n s k <<< "$c"
+    jobs+=("$(jq -cn --arg n "$n" --arg s "$s" --arg k "$k" '{id: "CR_\($n)", name: $n, status: $s,
+      conclusion: (if $k == "" then null else $k end), detailsUrl: "https://github.test/o/r/job/\($n)"}')")
+  done
+  jq -cn --argjson id "$id" --argjson jobs "[$(IFS=,; echo "${jobs[*]}")]" '{data: {repository: {object: {checkSuites: {
+    nodes: [{status: (if all($jobs[]; .status == "COMPLETED") then "COMPLETED" else "IN_PROGRESS" end),
+      conclusion: (if any($jobs[]; .status != "COMPLETED") then null
+        elif any($jobs[]; .conclusion == "FAILURE") then "FAILURE" else "SUCCESS" end),
+      workflowRun: {databaseId: $id, url: "https://github.test/o/r/actions/runs/\($id)"},
+      checkRuns: {pageInfo: {hasNextPage: false}, nodes: $jobs}}]}}}}}'
+}
+rw() { ends "$1" "run-wait: $2" "$D/run-wait.sh" o/r 9; }
+RGREEN=$(suite 9 deploy:COMPLETED:SUCCESS)
+RPENDING=$(suite 9 deploy:IN_PROGRESS:)
+RRED=$(suite 9 deploy:COMPLETED:FAILURE)
+
+fresh; put all head aaa; put all graphql "$RGREEN"
+rw 0 "succeeded"; said "succeeded" "all runs succeeded: 9"
+fresh; put all head aaa; put all graphql "$RRED"
+rw 1 "a failed job"; said "a failed job" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
+fresh; put all head aaa; put all view '{"status":"completed","conclusion":"success","jobs":[{"name":"deploy","status":"completed","conclusion":"success","url":"u"}]}'
+rw 0 "succeeded, by gh run view"
+fresh; put all head aaa
+rw 2 "nothing read at first"; said "nothing read at first" "cannot read run 9"
+fresh; put all head aaa; put all view ''
+rw 2 "gh run view saying nothing at first"; not_said "gh run view saying nothing at first" "failed"
+runread() {
+  case "$1" in
+    "nothing read") ;;
+    "no JSON") put 2 view 'Bad Gateway' ;;
+    "empty") put 2 view '' ;;
+    "two documents") put 2 graphql "$RPENDING$RPENDING" ;;
+    "a partial answer") put 2 graphql '{"data":{"repository":{"object":null}},"errors":[{"message":"timeout"}]}' 1 ;;
+    "jobs not a list") put 2 view '{"status":"in_progress","conclusion":"","jobs":null}' ;;
+  esac
+}
+for how in "nothing read" "no JSON" "empty" "two documents" "a partial answer" "jobs not a list"; do
+  fresh; put all head aaa; put 1 graphql "$RPENDING"; runread "$how"; put 3 graphql "$RGREEN"
+  rw 0 "$how, then succeeded"; not_said "$how, then succeeded" "failed"
+  fresh; put all head aaa; put 1 graphql "$RPENDING"; runread "$how"; put 3 graphql "$RRED"
+  rw 1 "$how, then failed"; said "$how, then failed" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
+done
+echo "github-ci-wait-test: ok"

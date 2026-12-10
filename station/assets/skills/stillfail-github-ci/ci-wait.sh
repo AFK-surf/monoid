@@ -64,11 +64,20 @@ by_rest() {
   jq -cn --arg sha "$sha" --arg cross "$cross" --argjson c "$c" --argjson runs "$runs" \
     '{sha: $sha, cross: ($cross == "true"), more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
 }
+# A look read whole: exactly one JSON object with its commit, the checks and the runs as lists of objects, each check
+# with its bucket and each run with its status; else nothing, and a failed look. Nothing else is judged: a gh that said
+# nothing, no JSON, two documents or a partial answer (a REST call failing in a look) read as "a check failed" before.
+whole='select(length == 1) | .[0] | select(type == "object" and (.sha | type) == "string" and .sha != ""
+  and (.cross | type) == "boolean" and (.more | type) == "boolean"
+  and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
+  and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"))'
 look() {
   local l
-  l=$(by_graphql)
-  if [ -n "$l" ] && [ "$(printf '%s' "$l" | jq -r .more)" = false ]; then printf '%s' "$l"; return 0; fi
-  by_rest
+  if l=$(by_graphql | jq -sce "$whole" 2>/dev/null) && [ "$(jq -r .more <<< "$l")" = false ]; then
+    printf '%s\n' "$l"
+    return 0
+  fi
+  by_rest 2>/dev/null | jq -sce "$whole" 2>/dev/null
 }
 # What the failed check runs said of their failure (their annotations at level failure), indented under each.
 notes() {
@@ -122,7 +131,7 @@ while :; do
     echo "All passed: $(jq -r '[.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' <<< "$l"); runs: $(jq -r '[.runs[].name] | join(" ")' <<< "$l")"
     exit 0
   fi
-  sleep "$every"
   # (a look that fails is tried again at the next, as before: only the first must succeed)
-  l=$(look) || l=$(jq -c '.checks = [.checks[] | .bucket = "pending"]' <<< "$l")
+  until sleep "$every"; next=$(look); do :; done
+  l=$next
 done

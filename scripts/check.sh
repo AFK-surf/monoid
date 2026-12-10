@@ -404,6 +404,11 @@ if part ts; then
   if touches '^scripts/with-timeout'; then
     step "a command's limit to the second" bash scripts/with-timeout-test.sh
   fi
+  # The stillfail-github-ci skill's waits say a failure only from a whole reading that has one (a gh that said nothing
+  # or no JSON is a look not seen).
+  if touches '^(station/assets/skills/stillfail-github-ci/|scripts/github-ci-wait-test\.sh$)'; then
+    step "CI waits: a failure only from a whole reading" bash scripts/github-ci-wait-test.sh
+  fi
   # An artifact a CI job downloads, unzipped whole by its digest or not there at all.
   if touches '^scripts/download-artifact'; then
     step "artifact download: whole by digest or nothing there" bash scripts/download-artifact-test.sh

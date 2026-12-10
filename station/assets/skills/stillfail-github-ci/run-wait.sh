@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Waits for given workflow runs (a release, a deploy): exit 1 as soon as a job fails, 0 when all succeeded, 2 when a
-# run cannot be read.
+# run cannot be read at the first look (a later look that cannot read one is made again at the next).
 # Usage: bash run-wait.sh <owner/name> <run id> [run id ...]
 #
 # Each run's commit is read once by REST; after that a look at a run is one GraphQL query of its commit's check suites
@@ -41,6 +41,16 @@ by_graphql() {
          jobs: [.checkRuns.nodes[] | {id, name, url: .detailsUrl, status: (.status | ascii_downcase),
            conclusion: ((.conclusion // "") | ascii_downcase)}]}' 2>/dev/null
 }
+# A run read whole: exactly one JSON object with its status, its conclusion (null or "" until it completed) and its jobs
+# as a list of objects, each with its status; else nothing, and a failed read. Nothing else is judged: a gh that said
+# nothing, no JSON or two documents read as "a job failed" before.
+whole='select(length == 1) | .[0] | select(type == "object" and (.status | type) == "string"
+  and (.conclusion == null or (.conclusion | type) == "string")
+  and (.jobs | type) == "array" and all(.jobs[]; type == "object" and (.status | type) == "string"))'
+read_run() {
+  by_graphql "$1" "$2" | jq -sce "$whole" 2>/dev/null ||
+    gh run view "$1" -R "$repo" --json status,conclusion,jobs | jq -sce "$whole" 2>/dev/null
+}
 # What the failed jobs said of their failure (their annotations at level failure: scripts/check.sh puts the failing
 # tests there), indented under each.
 notes() {
@@ -56,14 +66,19 @@ notes() {
       | "  \($name): \((if ($m | length) > 600 then $m[:600] + " …" else $m end) | gsub("\n"; "\n      "))"' 2>/dev/null || true
 }
 
+first=1
 while :; do
   pending=0
   k=0
   for id in "$@"; do
     k=$((k + 1))
-    if ! run=$(by_graphql "$id" $((k - 1))) && ! run=$(gh run view "$id" -R "$repo" --json status,conclusion,jobs); then
-      echo "cannot read run $id" >&2
-      exit 2
+    if ! run=$(read_run "$id" $((k - 1))); then
+      if [ "$first" = 1 ]; then
+        echo "cannot read run $id" >&2
+        exit 2
+      fi
+      pending=1
+      continue
     fi
     failed=$(printf '%s' "$run" | jq -c '[.jobs[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required"))]')
     if [ "$failed" != '[]' ]; then
@@ -86,5 +101,6 @@ while :; do
     printf 'all runs succeeded: %s\n' "$*"
     exit 0
   fi
+  first=0
   sleep "$every"
 done
