@@ -40,6 +40,17 @@
 //    reads it of what is kept, whole (`pw_profiles_whole`) or a window (`pw_profiles_window`), before it makes it as
 //    before: so no gate holds a read only its tests make while the app reads it otherwise.
 //
+// 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call this core answers by name
+//    (`packages/sync/src/cc_calls.pion` `handle_call`'s arms) is classed once in `write-classes.json` by how it is
+//    shown: `put` (shown at once over its station's overview, `cc_puts.pion`), `watermark` (a read mark shown at once),
+//    `outbox` (a message kept and sent behind), `overlay` (a chat's row changed at once and kept), `carried` (a
+//    person's record kept here and carried to the stations), `server` (shown only as its station or the cloud answers,
+//    each under the reason why), `todo` (could be shown at once and is not yet: at most `TODO_MOST`, which only falls),
+//    `read` (asks, changes nothing), `local` (this device's alone) or `stream` (live input to an open view). An
+//    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
+//    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
+//    without having been decided so.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -51,6 +62,10 @@ const MAX_LINES = 1500;
 
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
 const OVER = {};
+
+// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
+const TODO_MOST = 27;
+const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 const DEBUG_ASSERT_CALL = /(?<![A-Za-z0-9_])debug_assert\s*\(/g;
@@ -587,6 +602,56 @@ function checkListTopic(text, spec = LIST_TOPIC) {
   return errors;
 }
 
+/// Rule 7's names: `ops.ts`' `PARAMS` keys, and the names `handle_call` matches on in `cc_calls.pion`.
+function operationNames(opsText, callsText) {
+  const names = new Set();
+  const a = opsText.indexOf("export const PARAMS");
+  const b = a < 0 ? -1 : opsText.indexOf("\n};", a);
+  if (a >= 0 && b > a) for (const m of opsText.slice(a, b).matchAll(/^\s+"([^"]+)":/gm)) names.add(m[1]);
+  const h = callsText.indexOf("fn ClientCore::handle_call");
+  const e = h < 0 ? -1 : callsText.indexOf("\nfn ", h + 10);
+  if (h >= 0) {
+    const body = callsText.slice(h, e < 0 ? callsText.length : e);
+    for (const m of body.matchAll(/^\s+((?:"[^"]+"\s*\|?\s*)+)(?:if [^=]*)?=>/gm)) for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1]);
+  }
+  return names;
+}
+
+/// Rule 7: what `classes` (write-classes.json) gets wrong of `names`, and of `putOps` (`PUT_OPS`).
+function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
+  const errors = [];
+  const at = new Map();
+  for (const [kind, v] of Object.entries(classes)) {
+    if (kind === "about") continue;
+    if (!WRITE_CLASSES.includes(kind)) {
+      errors.push(`write-classes.json: \`${kind}\` is no class (${WRITE_CLASSES.join(", ")})`);
+      continue;
+    }
+    const groups = kind === "server" ? Object.entries(v) : [["", v]];
+    for (const [why, list] of groups) {
+      if (kind === "server" && why.trim() === "") errors.push("write-classes.json: a `server` group says no reason why");
+      for (const n of list) {
+        if (at.has(n)) errors.push(`write-classes.json: \`${n}\` is in \`${at.get(n)}\` and \`${kind}\``);
+        else at.set(n, kind);
+      }
+    }
+  }
+  for (const n of names) if (!at.has(n)) errors.push(`write-classes.json: \`${n}\` is in no class: decide how it is shown`);
+  for (const n of at.keys()) if (!names.has(n)) errors.push(`write-classes.json: \`${n}\` names no operation or call`);
+  const todo = (classes.todo ?? []).length;
+  if (todo > todoMost) errors.push(`write-classes.json: ${todo} \`todo\`, more than TODO_MOST (${todoMost}): show it at once or decide it is the station's`);
+  if (todo < todoMost) errors.push(`write-classes.json: ${todo} \`todo\`, fewer than TODO_MOST (${todoMost}): take TODO_MOST down to it`);
+  const put = new Set(classes.put ?? []);
+  for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
+  for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
+  return errors;
+}
+
+function putOpsOf(text) {
+  const m = /let PUT_OPS : Array\[String\] = \[([^\]]*)\]/.exec(text);
+  return new Set(m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : []);
+}
+
 function selfTest() {
   const assert = (cond, what) => {
     if (!cond) {
@@ -770,6 +835,19 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
   assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");
+  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', 'fn ClientCore::handle_call(x) {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n  }\n}\nfn other() {\n    "c.no" => 3\n}');
+  assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and handle_call's arms alone");
+  const good = { put: ["a.set"], read: ["a.get"], local: ["b.do"], server: { "the station's": ["b.go"] }, todo: [] };
+  assert(checkWriteClasses(good, names, new Set(["a.set"]), 0).length === 0, "every name classed once passes");
+  assert(checkWriteClasses({ ...good, local: [] }, names, new Set(["a.set"]), 0).length === 1, "a name in no class fails");
+  assert(checkWriteClasses({ ...good, read: ["a.get", "b.do"] }, names, new Set(["a.set"]), 0).length === 1, "a name in two classes fails");
+  assert(checkWriteClasses({ ...good, server: { " ": ["b.go"] } }, names, new Set(["a.set"]), 0).length === 1, "a reason left empty fails");
+  assert(checkWriteClasses({ ...good, todo: ["x.y"] }, names, new Set(["a.set"]), 1).length === 1, "a todo naming nothing fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: ["a.set"] }, names, new Set(), 0).length === 1, "a todo over TODO_MOST fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: ["a.set"] }, names, new Set(), 2).length === 1, "TODO_MOST above the todo fails");
+  assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
+  assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
+  assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
   console.log("check-structure self-test: ok");
 }
 
@@ -788,7 +866,11 @@ if (process.argv.includes("--self-test")) {
     const f = path.join(appRoot, p, "pion.toml");
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
   }));
+  const names = operationNames(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "ops.ts"), "utf8"), read("packages/sync/src/cc_calls.pion"));
+  const classes = JSON.parse(read("write-classes.json"));
+  const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
   const errors = [
+    ...writes,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
   ];
@@ -797,5 +879,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo)`);
 }

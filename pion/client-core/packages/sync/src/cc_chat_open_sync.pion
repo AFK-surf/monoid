@@ -528,6 +528,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 /// Retry any waiting or failed open-chat reads (and failed focused auto-reads) when `st`'s `/events` stream opens or resumes (`chat-reconnect.test.ts`).
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
+  self.send_parked_reads(st)
   let pref = st + "\u{01}"
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {

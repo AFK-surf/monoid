@@ -9,4 +9,6 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## What is shown at once
 
-- A `profile.put` of a name or `enabled` shows at once from memory under its authorization, let go of only by the station's word (its overview, or a read begun after the answer), never by counting events; one unanswered is never resent.
+- A station write that sets what its overview shows goes through one engine (`cc_puts.pion`), each declared a few lines in `cc_put_specs.pion` off its own params: shown at once from memory under its authorization, one write of a thing on its way at a time, let go of only by the station's word (its overview, or a read begun after the answer), never by counting events; one unanswered is never resent, one refused is said failed on `doing`. Never a secret, a removal or what only the station can say: those go as any operation.
+- Every operation and call is classed in `pion/client-core/write-classes.json` (`pion/client-core/scripts/check-structure.mjs` rule 7); a new one is decided there, and `todo` only falls.
+- A person's `chat.read` its station cannot take now is shown read in memory alone and sent as the station's stream opens, never written down or answered as done before then.

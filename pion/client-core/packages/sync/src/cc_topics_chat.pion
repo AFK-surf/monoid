@@ -531,7 +531,7 @@ fn ClientCore::overview_part(self : ClientCore, station : String, column : Strin
   if !self.can_read_station_key(station, "chats:" + station) { return None }
   match store::station_view_part(self.db, station, column) {
     base_codec::Json::Null => None
-    v => Some(v)
+    v => Some(self.puts_overview_shown(station, v))
   }
 }
 

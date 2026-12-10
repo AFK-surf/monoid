@@ -192,7 +192,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_cc.clear()
   self.profile_models.clear()
   self.pc.clear()
-  self.profile_puts.clear()
+  self.puts.clear()
   self.overview_cache.clear_entries()
   self.opened_kept.clear()
   self.sync.reset_admitted_cred_epoch()
