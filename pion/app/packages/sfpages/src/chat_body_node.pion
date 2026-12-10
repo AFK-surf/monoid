@@ -556,6 +556,19 @@ fn chat_body_settled(k : String, came : Option[Double], plan : Option[AgentOutPl
 }
 
 ///|
+/// The plan a slice after the first of a message coming out of its agent's picture comes out on, made at `now`: the
+/// one not yet taken (`plan`), else its first slice's (`taken`); none once its coming is over (agent_out_settled_at),
+/// so a slice made again for it then, or a block put by taken for it, draws it as one with no plan does, holding no
+/// reveal long over. Its first slice's stays taken all the same: what the list stages by it is not asked again.
+fn chat_body_slice_plan(plan : Option[AgentOutPlan], taken : Option[AgentOutPlan], now : Double) -> Option[AgentOutPlan] {
+  let p = match plan {
+    Some(p) => Some(p)
+    Option::None => taken
+  }
+  collections::opt_bind(p, fn(p) { if now < agent_out_settled_at(p) { Some(p) } else { Option::None } })
+}
+
+///|
 /// What kind of row an entry is drawn as (entry_row's and message_row's cases): what is made again only as a row of
 /// one key comes to be another kind (what was sent from here coming to be the core's message).
 
@@ -1571,10 +1584,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
         plan
       } else {
-        match collections::ordered_map_get_mapkey(out_plans, k) {
-          Some(p) => Some(p)
-          Option::None => collections::ordered_map_get_mapkey(out_taken, k)
-        }
+        chat_body_slice_plan(collections::ordered_map_get_mapkey(out_plans, k), collections::ordered_map_get_mapkey(out_taken, k), v.cause_at())
       }
     }, fn(e) { stage.extend_barrier(e) }, stick_top=stick_top, working_shows=fn(k) {
       stage.shows_at(k)

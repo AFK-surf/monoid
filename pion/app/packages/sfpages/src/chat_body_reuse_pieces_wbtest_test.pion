@@ -203,6 +203,15 @@ test "a row come by data, or coming out of its agent's picture, is put by and ta
     chat_body_settled("m:a", Some(1000.0), Option::None, Some(plan), settled - 1.0),
     chat_body_settled("m:a", Some(1000.0), Some(plan), Some(plan), settled),
   ]
+  // (a slice after its first made again, or a block taken for it, comes out on its plan only while that is not over)
+  let slice_plans = [
+    chat_body_slice_plan(Option::None, Some(plan), settled - 1.0) is Some(_),
+    chat_body_slice_plan(Some(plan), Option::None, settled - 1.0) is Some(_),
+    chat_body_slice_plan(Option::None, Some(plan), settled) is Some(_),
+    chat_body_slice_plan(Some(plan), Some(plan), settled + 1.0) is Some(_),
+    chat_body_slice_plan(Option::None, Option::None, 0.0) is Some(_),
+  ]
+  if !(slice_plans == [true, true, false, false, false]) { panic("assert_eq failed at chat_body_reuse_pieces_wbtest_test.pion: slice plans " + collections::arr_map(slice_plans, fn(b) { b.to_string() }).join(" ")) }
   if !(said == [true, false, true, false, false, true]) { panic("assert_eq failed at chat_body_reuse_pieces_wbtest_test.pion: " + collections::arr_map(said, fn(b) { b.to_string() }).join(" ")) }
 }
 
