@@ -748,11 +748,20 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
       idsOf.set(body, (idsOf.get(body) ?? new Set()).add(e.id!));
     }
     for (const ids of idsOf.values()) assert.equal(ids.size, 1, `one payload, one number: ${JSON.stringify([...ids])}`);
-    // Proved on two streams that hold the same payload, never passed for want of one: both read it whole, alike.
-    const wholes = (st: SseStream) => st.events.filter((e) => e.event === "overview").map((e) => [JSON.stringify(dataOf(e)), e.id!] as const);
-    const shared = () => { const b = new Map(wholes(sFull2)); return wholes(sFull).filter(([body]) => b.has(body)).map(([body, i]) => [i, b.get(body)!] as const); };
-    await sFull2.waitFor(() => (counts(sFull2.events.filter((e) => e.event === "overview").at(-1)!)?.sessions ?? 0) >= 1 && shared().length > 0, "an overview both full streams read whole", 25000);
-    for (const [a, b] of shared()) assert.equal(a, b, "one payload on two streams, one number");
+    // Proved on two streams that hold the same payload, never passed for want of one: of what each read whole counting
+    // the chat (none from before it), a payload both read, every number either told it under one.
+    const counted = (st: SseStream) => {
+      const ids = new Map<string, Set<string>>();
+      for (const e of st.events) {
+        if (e.event !== "overview" || (counts(e)?.sessions ?? 0) < 1) continue;
+        const body = JSON.stringify(dataOf(e));
+        ids.set(body, (ids.get(body) ?? new Set()).add(e.id!));
+      }
+      return ids;
+    };
+    const both = () => { const b = counted(sFull2); return [...counted(sFull)].filter(([body]) => b.has(body)).map(([body, ids]) => [...ids, ...b.get(body)!]); };
+    await sFull2.waitFor(() => both().length > 0, "an overview counting the chat both full streams read whole", 25000);
+    for (const ids of both()) assert.equal(new Set(ids).size, 1, `one payload on two streams, one number: ${JSON.stringify(ids)}`);
     assert.ok(!linIds.has(first.at(-1)!.id), "another payload, another number");
     assert.ok(first.every((e) => counts(e).sessions >= 1));
     const heard = first[0]!.id!;
