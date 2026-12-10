@@ -66,6 +66,8 @@ struct HubStream {
   mut out_bytes : Int
   mut screens : Int
   mut screen_max : Int
+  // why the last wait ended: "matched", "eof", "deadline", or the reactor's failure
+  mut last_end : String
 }
 
 fn HubStream::new(fd : Int) -> HubStream {
@@ -82,6 +84,7 @@ fn HubStream::new(fd : Int) -> HubStream {
     out_bytes: 0,
     screens: 0,
     screen_max: 0,
+    last_end: "",
   }
 }
 
@@ -130,7 +133,7 @@ fn HubStream::pump_frames(self : HubStream, keep_out : Int) -> Unit {
 
 fn HubStream::pump_until(self : HubStream, w : World, timeout_ms : Int, keep_out : Int, check : () -> Bool) -> Bool {
   self.pump_frames(0)
-  if check() { return true }
+  if check() { self.last_end = "matched"; return true }
   if keep_out > 0 && self.out_buf.length() > keep_out * 4 {
     let cut = self.out_buf.length() - keep_out
     self.out_buf = self.out_buf.slice(cut, self.out_buf.length())
@@ -139,11 +142,12 @@ fn HubStream::pump_until(self : HubStream, w : World, timeout_ms : Int, keep_out
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, tok)
   let r = match opened {
     Ok(x) => x
-    Err(_) => return false
+    Err(e) => { self.last_end = "reactor open failed: " + e; return false }
   }
-  if !r.add(w, self.fd, 1, net::EV_READ) { r.close(w); return false }
+  if !r.add(w, self.fd, 1, net::EV_READ) { r.close(w); self.last_end = "reactor add failed"; return false }
   let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
   let mut matched = false
+  let mut wait_failed = ""
   while !self.eof && !matched && clock_monotonic_us() < deadline {
     match r.wait(w, 100) {
       Ok(xs) => {
@@ -173,10 +177,11 @@ fn HubStream::pump_until(self : HubStream, w : World, timeout_ms : Int, keep_out
           }
         }
       }
-      Err(_) => break
+      Err(e) => { wait_failed = "reactor wait failed: " + e; break }
     }
   }
   r.close(w)
+  self.last_end = if matched { "matched" } else if wait_failed != "" { wait_failed } else if self.eof { "eof" } else { "deadline" }
   matched
 }
 
@@ -248,6 +253,7 @@ fn HubStream::diag(self : HubStream) -> String {
   " out_bytes=" + self.out_bytes.to_string() +
   " wire_rem=" + self.wire.length().to_string() +
   " screens=" + self.screens.to_string() +
+  " last_end=" + self.last_end +
   " screen_max=" + self.screen_max.to_string() +
   " tail=" + tail
 }
@@ -255,7 +261,7 @@ fn HubStream::diag(self : HubStream) -> String {
 fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
   let offered_flag = AtomicInt::new(0) // starts stable (0)
-  let _ = host_connects::with_connects(w, base + "/hub_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_3 = host_connects::with_connects(w, base + "/hub_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -449,5 +455,9 @@ fn test_terminal_hub_channel_gate_spectate_and_reconnect(w : World, base : Strin
     h.end_all_terminals()
     tcp_close(w, listener)
   })
+  match ran_connects_3 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }

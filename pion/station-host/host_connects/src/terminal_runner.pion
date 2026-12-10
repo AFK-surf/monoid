@@ -518,7 +518,7 @@ fn run_term_runner_io(
   let _ = reactor.add(w, sock_fd, 1, net::EV_READ)
   let _ = reactor.add(w, tx_box.fd, 2, net::EV_READ)
   let rlen_p = ptr_alloc(4L)
-  let mut line_buf = ""
+  let lines_in = RunnerLines::new()
   // Single ordered FIFO `tx_q` for all Hub -> runner commands (Write/Resize/Screen),
   // plus `out_q` of encoded wire records that return `pending_in` credit ONLY after
   // `hc_sock_write_nb` writes the full record to `sock_fd`.
@@ -684,14 +684,13 @@ fn run_term_runner_io(
             let n = ptr_read_i32(rlen_p, 0L)
             if !ptr_is_null(p) {
               if n > 0 {
-                line_buf = line_buf + bytes_from_ptr(p, n).to_string()
+                let (lines, dropped) = lines_in.take(bytes_from_ptr(p, n).to_string(), TERM_RUNNER_LINE_MAX)
                 ptr_free(p)
-                while true {
-                  let nl = line_buf.index_of("\n")
-                  if nl < 0 { break }
-                  let line = line_buf.slice(0, nl).trim()
-                  line_buf = line_buf.slice(nl + 1, line_buf.length())
-                  if line == "" { continue }
+                for _ in 0..<dropped {
+                  let _ = cmds.send(HubCmd::RunnerScreenErr(own_str(id), own_str("the runner's screen is too large to show")))
+                }
+                for line in lines {
+                  if saw_exit { break }
                   match base_codec::json_parse(line) {
                     Ok(v) => {
                       let op = station_common::json_str_field(v, "op").unwrap_or("")
@@ -738,10 +737,6 @@ fn run_term_runner_io(
                     }
                     Err(_) => ()
                   }
-                }
-                if line_buf.length() > 4194304 {
-                  eof = true
-                  break
                 }
               } else {
                 ptr_free(p)
