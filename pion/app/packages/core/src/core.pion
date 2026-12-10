@@ -369,14 +369,17 @@ fn decode_now_ms() -> Double {
 fn parse_wire_json(text : String) -> Option[codec::Json] {
   let t0 = decode_now_ms()
   let res = codec::parse_json(text)
+  let fg = match decode_fg_check.v {
+    Some(check) => check()
+    Option::None => true
+  }
+  if fg {
+    parsed_count(text, t0)
+  }
   if t0 >= 0.0 {
     let dt = decode_now_ms() - t0
     if dt > 0.0 && dt <= decode_single_outlier_ms {
       decode_total_ms.v = decode_total_ms.v + dt
-      let fg = match decode_fg_check.v {
-        Some(check) => check()
-        Option::None => true
-      }
       if fg {
         decode_fg_ms.v = decode_fg_ms.v + dt
       }
@@ -405,6 +408,40 @@ fn receive_taken(text : String, bytes : Option[Bytes], t0 : Double, name : signa
   if t0 >= 0.0 {
     perf_in(what, text, bytes, ffi_now() - t0)
   }
+}
+
+///|
+/// A message of the core's parsed on the frame's thread while the app is in front (`text`, at `now` on decode_now_ms's
+/// clock), counted: how many and their length, and apart those parsed while a finger drags (set_wire_moving said so
+/// within wire_moving_ms), since parsed_said last said them.
+fn parsed_count(text : String, now : Double) -> Unit {
+  let n = wire_byte_len(text)
+  let (k, b) = parsed_in.v
+  parsed_in.v = (k + 1, b + n)
+  if wire_moving_at.v >= 0.0 && now >= wire_moving_at.v && now - wire_moving_at.v <= wire_moving_ms {
+    let (mk, mb) = parsed_moved.v
+    parsed_moved.v = (mk + 1, mb + n)
+  }
+}
+
+///|
+/// A finger drags what a window shows now (the app's frames say it as each is built: stillfail's reports): what the
+/// core says within wire_moving_ms of it is counted apart (parsed_said). Said again each frame it goes on; a finger
+/// held still, lifted, or the app gone from the front says nothing more, so what comes after is not counted so.
+pub fn set_wire_moving() -> Unit {
+  wire_moving_at.v = decode_now_ms()
+}
+
+///|
+/// The core's messages parsed on the frame's thread since this was last asked (parse_wire_json's: never one let be
+/// unread for an id nothing holds): how many and their length in all, then those of them parsed while a finger dragged.
+/// Begun again. What a hang summary says of the traffic it was shown with and scrolled through.
+pub fn parsed_said() -> (Int, Int, Int, Int) {
+  let (k, b) = parsed_in.v
+  let (mk, mb) = parsed_moved.v
+  parsed_in.v = (0, 0)
+  parsed_moved.v = (0, 0)
+  (k, b, mk, mb)
 }
 
 ///|

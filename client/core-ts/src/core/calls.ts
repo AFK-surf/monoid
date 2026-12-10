@@ -461,6 +461,12 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "true_gpu_max_ms",
   "present_miss_max_ms",
   "top_hz",
+  "core_msgs",
+  "core_bytes",
+  "moved_core_msgs",
+  "moved_core_bytes",
+  "stations_bucket",
+  "chats_bucket",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {

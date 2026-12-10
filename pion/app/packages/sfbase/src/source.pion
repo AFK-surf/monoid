@@ -643,6 +643,11 @@ pub fn invalidate_auth_scope(src : Source, matches : (String, collections::Order
   last_said.v = collections::arr_filter(last_said.v, fn(l) {
     !(physical_equal(l.source, src) && matches(l.name, l.params))
   })
+  // (the workspace's size said by its list last read may be another account's now: stillfail's reports)
+  chats_scale_seen.v = (0, 0)
+  // (what the bar's places were told ahead may be what was just forgotten: asked ahead again, bars.pion's
+  // places_ahead_node)
+  places_ahead_forgot()
   let pending_bumps : Array[signals::Signal[Int]] = []
   followed_invalidate_matching(src, matches, pending_bumps)
   kept_forget_matching(src, fn(key) {

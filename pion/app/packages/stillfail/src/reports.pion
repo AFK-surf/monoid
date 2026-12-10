@@ -121,7 +121,42 @@ fn active_core_kind() -> String {
 }
 
 ///|
-fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None) -> codec::Json {
+/// The band a workspace of `n` stations is in, as a hang summary says it (never the count itself): "" none known.
+fn stations_band(n : Int) -> String {
+  if n <= 0 {
+    ""
+  } else if n == 1 {
+    "1"
+  } else if n <= 5 {
+    "2-5"
+  } else if n <= 15 {
+    "6-15"
+  } else {
+    "16+"
+  }
+}
+
+///|
+/// The band a workspace of `n` chats is in, as a hang summary says it (never the count itself).
+fn chats_band(n : Int) -> String {
+  if n <= 20 {
+    "0-20"
+  } else if n <= 100 {
+    "21-100"
+  } else if n <= 500 {
+    "101-500"
+  } else {
+    "500+"
+  }
+}
+
+///|
+/// What a hang summary `s` says to the core's `client.metric`: `peak_ms` its longest hang, `decode_ms` the core's
+/// messages' parsing meanwhile; `wire` those messages counted (core::parsed_said: how many and their bytes, then those
+/// of them parsed while a finger dragged, `moved_core_*`) beside the frames a finger moved in (`moved_frames`, below); `scale`
+/// the stations and chats the workspace in view has (sfbase's chats_scale_seen), said in bands alone. So a scroll that
+/// stalls can be set against what the core said as it scrolled and how large the workspace is.
+fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms : Option[Double] = Option::None, wire : (Int, Int, Int, Int) = (0, 0, 0, 0), scale : (Int, Int) = (0, 0)) -> codec::Json {
   let hangs = s.stalls + s.late + s.blocking
   let attrs : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
     ("shown_s", codec::Json::Number(dmath::round_half_up(s.shown_ms / 1000.0), Option::None)),
@@ -137,7 +172,16 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     ("gpu_over_16", codec::Json::Number(s.gpu.over_60.to_double(), Option::None)),
     ("gpu_over_24", codec::Json::Number(s.gpu.over_hang.to_double(), Option::None)),
     ("gpu_dropped", codec::Json::Number(s.gpu.dropped.to_double(), Option::None)),
+    ("core_msgs", codec::Json::Number(wire.0.to_double(), Option::None)),
+    ("core_bytes", codec::Json::Number(wire.1.to_double(), Option::None)),
+    ("moved_core_msgs", codec::Json::Number(wire.2.to_double(), Option::None)),
+    ("moved_core_bytes", codec::Json::Number(wire.3.to_double(), Option::None)),
   ])
+  let stations = stations_band(scale.0)
+  if stations != "" {
+    attrs.set("stations_bucket", codec::Json::String(stations))
+    attrs.set("chats_bucket", codec::Json::String(chats_band(scale.1)))
+  }
   if peak_ms >= 0.0 && peak_ms <= hang_outlier_ms {
     attrs.set("max_ms", codec::Json::Number(dmath::round_half_up(peak_ms), Option::None))
   }
@@ -468,6 +512,23 @@ fn report_memory_runaway_live() -> Unit {
 ///|
 /// The host's reports set going, before the app's first frame.
 fn reports_start() -> Unit {
+  // (whether a finger drags what a window shows, said to the core's wire count as each of its frames is built: what the
+  // core says within two frames of it is counted as scrolled through, core::parsed_said's moved_*; each window's own
+  // finger, by its id, so one window's frame never says another's stopped)
+  let dragged_at : collections::OrderedMap[Int, (Double, Double)] = collections::ordered_map_new()
+  ui::on_frame_built(fn(c) {
+    let (x, y, down) = signals::untracked(fn() { c.pointer() })
+    let id = ui::current_window_id()
+    if down {
+      match collections::ordered_map_get_mapkey(dragged_at, id) {
+        Some(was) if was != (x, y) => core::set_wire_moving()
+        _ => ()
+      }
+      dragged_at.set(id, (x, y))
+    } else {
+      dragged_at.remove(id)
+    }
+  })
   // what a call in flight as the core failed says (StillFailCore.restartedText)
   core::restarted_text.v = sfbase::tr("android-misc.core.restarted")
   let has_host = host_tell("hello", "", "", 0, 0) != 0
@@ -572,8 +633,10 @@ fn reports_start() -> Unit {
       let decode_now = core::decode_fg_ms_total()
       let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
       hang_decode_start_ms.v = decode_now
+      // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
+      let wire = core::parsed_said()
       if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)))
+        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v))
       }
     }))
     // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
@@ -632,6 +695,8 @@ fn reports_start() -> Unit {
     let decode_now = core::decode_fg_ms_total()
     let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
     hang_decode_start_ms.v = decode_now
+    // (taken whether sent or not: each summary says what came while it was shown, never what an earlier one did)
+    let wire = core::parsed_said()
     let (held, unsent, unsent_by) = hang_gate.flush()
     for h in held {
       host_tell("hang", h.json().stringify(), "", 0, 0) |> ignore
@@ -668,7 +733,7 @@ fn reports_start() -> Unit {
     }
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
     if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)))
+      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms), wire=wire, scale=sfbase::chats_scale_seen.v))
     }
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0

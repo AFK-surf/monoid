@@ -255,11 +255,20 @@ let bar_more_kept : collections::OrderedMap[String, String] = collections::order
 // origin: bars.mbt:129:1:44:44
 let bar_more_said : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
-// origin: bars.mbt:278:1:25:25
-let ahead_bar : Ahead = Ahead::{ of: "", scope_: "" }
-
 // origin: bars.mbt:282:1:27:27
 let ahead_press : Ahead = Ahead::{ of: "", scope_: "" }
+
+// origin: bars.pion: ahead_bars
+/// Each window's bar's places read ahead, by its shell (places_ahead_node).
+let ahead_bars : collections::OrderedMap[Int, AheadBar] = collections::ordered_map_new()
+
+// origin: bars.pion: ahead_seeds
+/// How many times a bar's places were told once and let go of (places_ahead_seeded).
+let ahead_seeds : signals::Ref[Int] = signals::ref_new(0)
+
+// origin: bars.pion: ahead_seed_gen
+/// Each forgetting of what the bar's places said (places_ahead_forgot), counted: a bar seeded before asks again.
+let ahead_seed_gen : signals::Signal[Int] = signals::signal(0, same=fn(a, b) { a == b })
 
 // origin: bars.mbt:287:1:26:26
 let ahead_menu : Ahead = Ahead::{ of: "", scope_: "" }
@@ -4927,6 +4936,11 @@ let windows_asked : collections::OrderedMap[String, Int] = collections::ordered_
 // origin: rows.mbt:458:1:54:81
 let chats_read_last : signals::Ref[Array[(codec::Json, ChatItem)]] = signals::ref_new([])
 
+// origin: rows.pion: chats_scale_seen
+/// How many stations and chats the chats' list read last said its workspace has (its rows and those past its window,
+/// `more`): what a hang summary says of the workspace's size, in bands (stillfail's reports).
+pub let chats_scale_seen : signals::Ref[(Int, Int)] = signals::ref_new((0, 0))
+
 // origin: rows.mbt:416:1:39:39
 // origin-probes: mbt_idx_probe=444:20;mbt_val_probe=434:31,444:24;mbt_val_set_probe=439:19,445:8
 let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
@@ -4950,6 +4964,7 @@ let chats_read : Derived[ChatsRead] = Derived::new_ref("chats", fn(v, was) {
     Option::None => chats_read_last.v
   }, chat_row_key, chat_item)
   chats_read_last.v = read
+  chats_scale_seen.v = (settings::items(Some(v), "stations").length(), jsons.length() + settings::number(Some(v), "more").to_int())
   // (each row's JSON to what was made of it, in the order the days hold them; as its station's state makes it)
   let stations = stations_said(v)
   let at = signals::ref_new(0)
@@ -5273,6 +5288,12 @@ pub let topic_policy_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() 
 
 // origin: source.mbt:399:5:52:64
 pub let usage_workload_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
+
+// origin: bars.pion: places_seed_enabled
+/// Whether what the bar's places open on is let go of once each has told what it is (places_ahead_node), not held while
+/// the bar is there. Production keeps it true; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_PLACES_SEED")` so a
+/// trace from before it asks as its run's app did.
+pub let places_seed_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 // origin: source.mbt:406:5:54:66
 pub let passwords_plugin_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
