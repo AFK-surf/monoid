@@ -1221,8 +1221,8 @@ fn side_peek(c : ui::Ctx, bar_x : Double, bar_y : Double, bar_r : Double, bar_b 
     return
   }
   let (px, py, _) = c.pointer()
-  // (something from it open: a row's menu, the filter's, a row renamed in place, the workspaces' ＋)
-  let held = sf::presenting() || sfpages::renaming() || sfpages::workspace_menu_open()
+  // (something from it open: a row's menu, the filter's, a row renamed in place, the workspaces' list)
+  let held = sf::presenting() || sfpages::renaming()
   // a finger, which rests on nothing: shown as it presses the bar (folded for the room: as its place is pressed,
   // rail.mbt), until a tap off the bar and the sidebar shown with nothing from it open
   if !sf::pointer_rests() {

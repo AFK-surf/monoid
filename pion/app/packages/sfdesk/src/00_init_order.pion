@@ -1466,9 +1466,6 @@ let rail_menu_clear : Double = 52.0
 // origin: rail.mbt:528:5:31:31
 pub let rail_pitch : Double = 44.0
 
-// origin: rail.mbt:531:1:26:26
-let rail_slop : Double = 4.0
-
 // origin: rail.mbt:580:1:29:29
 let rail_adder_w : Double = 248.0
 
@@ -1637,9 +1634,6 @@ fn rail_invite_dot() -> ui::Style {
   style_kept(114, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=sf::mark_blue) })
 }
 
-// origin: rail_node.mbt:964:1:31:31
-let rail_plus_size : Double = 16.0
-
 // origin: rail_node.mbt:967:1:29:29
 let rail_ws_mark : Double = 18.0
 
@@ -1651,9 +1645,6 @@ fn rail_ws_list() -> ui::Style {
   css_kept(28, "gap=S1_5")
 }
 
-// origin: rail_node.mbt:982:1:30:30
-let rail_ws_pitch : Double = rail_sq_side + ui::Space::S1_5.px()
-
 // origin: rail_node.mbt:990:1:27:27
 let rail_bar_w : Double = 3.0
 
@@ -1661,12 +1652,6 @@ let rail_bar_w : Double = 3.0
 fn rail_bar() -> ui::Style {
   style_kept(115, fn() { ui::style(w=.Fixed(rail_bar_w), h=.S3_5, radius=.Sm, bg=.Fg) })
 }
-
-// origin: rail_node.mbt:993:1:29:29
-let rail_bar_out : Double = 6.0
-
-// origin: rail_node.mbt:996:1:30:30
-let rail_bar_down : Double = 8.0
 
 // origin: rail_overlays_node.mbt:35:1:60:60
 // origin-probes: mbt_len_probe=36:5,36:19
@@ -1683,15 +1668,6 @@ let rail_menu_count : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: rail_overlays_node.mbt:219:1:61:73
 let rail_adder_at : signals::Ref[(Double, Double, Double, Double)] = signals::ref_new((0.0, 0.0, 0.0, 0.0))
-
-// origin: rail_reorder.mbt:31:1:32:32
-let rail_lift_scale : Double = 1.06
-
-// origin: rail_reorder.mbt:34:1:32:32
-let rail_edge_speed : Double = 0.5
-
-// origin: rail_reorder.mbt:39:1:31:31
-let rail_edge_past : Double = 0.5
 
 // origin: rail_reorder.mbt:644:5:49:49
 pub let rail_lifted : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
