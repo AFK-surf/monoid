@@ -1,16 +1,13 @@
 // Where the workspace's scheduler puts a new chat made by automatic assignment: `POST /scheduling/place` on a station
 // of the workspace that is up, never decided by the core itself (pion/sched is the station's alone:
-// pion/station-host scheduling_place.pion). The page becomes the chat the frame its first words are sent, on the
-// station shown, and `newChat.create` then asks where it goes before anything of it goes anywhere (choose-calls.ts):
-// the chat is made on the one station it answers, with what was picked on the station shown, and the page follows it
-// there (`station` of what it answers); its files wait on the device until its first words go to that station. A
-// station from before it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made.
-// Anything else but a policy's station that is up (a refusal, a station not up or task-only, an answer that is not
-// one, a station failing, the workspace's permissions changed meanwhile) places nothing: nothing is made, never the
-// policy got round, and the page goes back to the new chat with what was written. `newChat.place` asks the same of a
-// page that asks before it sends. Never asked ahead of a send: under a policy in force each placement holds a session
-// on the station it picks for 15 s, so a question asked and never sent takes others' room for one round trip of one's
-// own. pion/client-core cc_choose_place.pion is 1:1 with it.
+// pion/station-host scheduling_place.pion). The page asks `newChat.place` as its first words are sent, before anything
+// of them goes anywhere, and sends its files, the chat and its first words to the one station it answers; the chat
+// is made there with what was picked on the station shown. A station from before it (404, 405, 501) and a policy
+// `off` or `shadow` leave the chat where it was to be made. Anything else but a policy's station that is up (a
+// refusal, a station not up or task-only, an answer that is not one, a station failing, the workspace's permissions
+// changed meanwhile) places nothing: nothing is made, never the policy got round. `newChat.create` of a key never
+// placed asks once itself and makes the chat only where it was to be made (choose-calls.ts).
+// pion/client-core cc_choose_place.pion is 1:1 with it.
 import { Effect } from "effect";
 import type { Choose, Placement } from "./choose.ts";
 import type { Inner } from "./core.ts";
@@ -45,14 +42,16 @@ export function placeNew(inner: Inner, choose: Choose, scope: string, station: s
   });
 }
 
-/// `newChat.create` of a key `newChat.place` did not place (the page sent it at once, a direct call): asked now, its
-/// answer taken as `placeNew` takes it, the chat made where it says, on the station shown or another (undefined: not
-/// automatic assignment, nothing asked).
+/// `newChat.create` of a key `newChat.place` did not place (an older page, a direct call): asked once, made only where
+/// it was to be made, as placed there (undefined: not automatic assignment, nothing asked).
 export function placeHere(inner: Inner, choose: Choose, station: string, key: string, oName: string): Effect.Effect<Placement | undefined, CoreError> {
   return Effect.suspend(() => {
     const scope = ofAddress(station);
     if (oName !== "new" || !choose.autoMode(scope)) return Effect.succeed(undefined);
-    return decide(inner, choose, scope, station, key, oName);
+    return Effect.flatMap(decide(inner, choose, scope, station, key, oName), (p): Effect.Effect<Placement | undefined, CoreError> =>
+      p.station === station
+        ? Effect.succeed(p)
+        : Effect.fail(CoreError.invalid(t("core-logic.choose.error.place_elsewhere", { name: nameOf(choose, scope, p.station) ?? p.station }))));
   });
 }
 

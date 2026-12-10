@@ -1,6 +1,6 @@
-// Where a new chat made by automatic assignment goes (src/choose-place.ts, choose-calls.ts): `newChat.create` (or
-// `newChat.place` before it) asks the workspace's scheduler (`POST /scheduling/place`) before anything of the chat goes
-// anywhere, and makes it where that answered. Made-up stations and people.
+// Where a new chat made by automatic assignment goes (src/choose-place.ts, choose-calls.ts): `newChat.place` asks the
+// workspace's scheduler (`POST /scheduling/place`) before anything of the chat goes anywhere, and `newChat.create`
+// makes it where that answered. Made-up stations and people.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect, Exit } from "effect";
@@ -71,7 +71,7 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}
     return v.ok;
   };
   return {
-    choose, inner, asked, view, store, runner,
+    choose, inner, asked, view, store,
     gen: () => store.authGen.workspaceAuthGen("ws1"),
     answers: (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; },
     meanwhile: (f: () => void) => { during = f; },
@@ -193,7 +193,7 @@ test("a station picked by hand or a board draft's: placed where it is, nothing a
   assert.equal(r.asked.length, 0);
 });
 
-test("newChat.place then newChat.create: one send made on the policy's station; create of a key never placed asks and makes it where it answers", async () => {
+test("newChat.place then newChat.create: one send made on the policy's station; create of a key never placed asks and makes it only where shown", async () => {
   const made: string[] = [];
   const two = [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS] }, { id: "p2", runtimes: ["claude"], enabled: true, models: [OPUS] }];
   const r = rig(ALL, (inner) => installChoose(inner), { profiles: { mm1: two } });
@@ -213,15 +213,13 @@ test("newChat.place then newChat.create: one send made on the policy's station; 
     const before = r.asked.length;
     assert.match(refused(await call("newChat.create", { station: "ws1/office", key: "new:k0" })).message, /allowlist|白名单/);
     assert.equal(r.asked.length, before);
-    // (a key never placed, the policy putting it elsewhere: made there, as picked on MM1, and said where)
-    const elsewhere = await call("newChat.create", { station: "ws1/mm1", key: "new:k2" });
-    assert.ok(Exit.isSuccess(elsewhere));
-    assert.equal((elsewhere.value as J).station, "ws1/office");
-    assert.deepEqual(made, [`ws1/office ${OPUS} -`, `ws1/office ${OPUS} -`], "made on the office, never on MM1");
+    // (a key never placed, the policy putting it elsewhere: nothing made, said where)
+    assert.equal(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message.includes("Office"), true);
+    assert.equal(made.length, 1, "0 chatCreate");
     // (put where shown: made)
     r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
     assert.ok(Exit.isSuccess(await call("newChat.create", { station: "ws1/mm1", key: "new:k3" })));
-    assert.equal(made.length, 3);
+    assert.equal(made.length, 2);
     // (a key never placed, the policy putting it here on its other account: made with that account)
     r.answers(enforce({ action: "admit_now", selected: { targetId: "mm1", accountId: "p2" } }));
     r.choose.pickNew("ws1", { profile: "p1" });
@@ -362,66 +360,4 @@ test("cross-station placement carries Codex ultrafast without false ultrafast_un
   const ask2 = r.choose.create("ws1/office", "new", t2.carry);
   assert.equal(ask2.runtime, "claude");
   assert.equal(ask2.tui, true);
-});
-
-test("a new chat sent at once: newChat.create asks where it goes first and makes it only where that answers, every answer", async () => {
-  // (each answer of the scheduler, asked of MM1 (shown): where the chat is made, if anywhere, and what is said)
-  const cases: [string, () => Effect.Effect<unknown, CoreError>, string | RegExp | null][] = [
-    ["here", enforce({ action: "admit_now", selected: { targetId: "mm1" } }), "ws1/mm1"],
-    ["elsewhere", enforce({ action: "admit_now", selected: { targetId: "mm2" } }), "ws1/mm2"],
-    ["refused for capacity", enforce({ action: "reject", selected: null, candidates: [], why: "capacity" }), /capacity/],
-    ["refused by the policy", enforce({ action: "reject", selected: null, candidates: [], why: "no_target" }), /no_target/],
-    ["a station from before (404)", () => Effect.fail(new CoreError("station", "no route POST /scheduling/place", 404)), "ws1/mm1"],
-    ["busy (503)", () => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503)), /busy/],
-    ["off", () => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" }), "ws1/mm1"],
-    ["shadow elsewhere", () => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } }), "ws1/mm1"],
-    // (the scheduler's word over the phone's: MM1's overview says no policy in force (its update not here yet), the
-    // scheduler puts it on MM2: never made on MM1)
-    ["in force before the phone heard", enforce({ action: "admit_now", selected: { targetId: "mm2" } }), "ws1/mm2"],
-  ];
-  for (const [name, answer, want] of cases) {
-    const made: string[] = [];
-    const r = rig(ALL, (inner) => installChoose(inner));
-    const was = handlers.chatCreate;
-    handlers.chatCreate = (_i, call) => Effect.sync(() => { const c = call as J; made.push(c.station); return { key: c.key }; });
-    try {
-      r.choose.pickNew("ws1", { autoStation: true });
-      r.answers(answer);
-      const exit = await Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name: "newChat.create", params: { station: "ws1/mm1", key: "new:k1" } }, (() => {}) as J, ["c", "r"] as J, null as J));
-      assert.equal(r.asked.filter((a) => a.path === "POST /scheduling/place").length, 1, `${name}: asked once, first`);
-      assert.equal((r.asked[0].body as J).request.key, "new:k1");
-      if (typeof want === "string") {
-        assert.ok(Exit.isSuccess(exit), `${name}: made`);
-        assert.equal((exit.value as J).station, want, `${name}: said where`);
-        assert.deepEqual(made, [want], `${name}: made there alone`);
-      } else {
-        assert.match(refused(exit).message, want!, name);
-        assert.deepEqual(made, [], `${name}: made nowhere`);
-      }
-    } finally {
-      handlers.chatCreate = was;
-    }
-  }
-});
-
-test("a new chat sent at once, its place unanswered: nothing made anywhere while it is held, and let go of as the core stops", async () => {
-  const made: string[] = [];
-  const r = rig(ALL, (inner) => installChoose(inner));
-  const was = handlers.chatCreate;
-  handlers.chatCreate = (_i, call) => Effect.sync(() => { made.push((call as J).station); return { key: (call as J).key }; });
-  let interrupted = false;
-  try {
-    r.choose.pickNew("ws1", { autoStation: true });
-    r.answers(() => Effect.never.pipe(Effect.onInterrupt(() => Effect.sync(() => { interrupted = true; }))));
-    const fiber = r.runner.fork(handlers.choose!(r.inner, { kind: "choose", name: "newChat.create", params: { station: "ws1/mm1", key: "new:k1" } }, (() => {}) as J, ["c", "r"] as J, null as J));
-    await new Promise((ok) => setImmediate(ok));
-    assert.equal(r.asked.length, 1, "asked");
-    assert.deepEqual(made, [], "held: made nowhere, never on the station shown");
-    r.runner.shutdown();
-    await new Promise((ok) => setImmediate(ok));
-    assert.equal(interrupted, true, "let go of as the core stops");
-    void fiber;
-  } finally {
-    handlers.chatCreate = was;
-  }
 });

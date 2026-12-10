@@ -5831,7 +5831,7 @@ let triple_mark_room : Double = 14.0 + ui::Space::S1_5.px()
 pub let new_chat_drafts : String = "new:"
 
 // origin: new_chat.mbt:35:1:36:36
-let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, made_key: "", made_at: "", made_name: "" }
+let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, placing: false, place_seq: 0, made_key: "", made_at: "", made_name: "" }
 
 // origin: new_chat.mbt:47:1:49:49
 let new_chat_asked_seq : signals::Signal[Int] = signals::signal(0)

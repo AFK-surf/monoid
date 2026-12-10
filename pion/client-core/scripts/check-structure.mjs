@@ -906,7 +906,7 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
 // (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
 // round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
 const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
-const HOLDS_MOST = { server: 127, excepted: 3, device: 45, unshown: 5 };
+const HOLDS_MOST = { server: 128, excepted: 3, device: 45, unshown: 5 };
 const WAITS_FILE = "answer-waits.json";
 // A callback that reads nothing of its answer.
 const UNREAD_CB = /^(?:(?:sfbase::)?answer_unread|fn\s*\([^()]*\)\s*\{\s*\})$/;

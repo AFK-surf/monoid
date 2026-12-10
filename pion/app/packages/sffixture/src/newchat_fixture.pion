@@ -17,10 +17,6 @@ import "utf16"
 pub struct NewFix {
   pub mut station : String
   pub mut auto_station : Bool
-  /// Where the workspace's scheduler puts a new chat made by automatic assignment (`newChat.place`, `newChat.create`):
-  /// "" the station shown, else this station's id; refused with these words where `place_refused` is said.
-  pub mut place_to : String
-  pub mut place_refused : String
   pub mut model : String
   pub mut runtime : String
   pub mut effort : String
@@ -1371,8 +1367,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
       Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("said", codec::Json::String("已切到 Claude 备用订阅"))]))))
     }
     // (where the scheduler puts it: where it is shown, as with no policy kept)
-    "newChat.place" | "newChat.create" if n.auto_station && n.place_refused != "" => Some(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("invalid_params")), ("message", codec::Json::String(n.place_refused))]))))
-    "newChat.place" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", if n.place_to != "" { codec::Json::String("ws1/" + n.place_to) } else { settings::field(Some(params), "station").unwrap_or(codec::Json::String("")) }), ("name", if n.place_to != "" { codec::Json::String(settings::text(Some(fix_station(n.place_to)), "name")) } else { codec::Json::Null })]))))
+    "newChat.place" => Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("station", settings::field(Some(params), "station").unwrap_or(codec::Json::String(""))), ("name", codec::Json::Null)]))))
     "newChat.create" => {
       n.made += 1
       // (under the key the page had for it, `next`)
@@ -1385,9 +1380,7 @@ pub fn fixture_new_call(f : Fixture, name : String, params : codec::Json) -> Opt
         _ => "new:\{n.made}"
       }
       f.changed()
-      // (made by automatic assignment where the scheduler put it, said)
-      let at = if n.auto_station && n.place_to != "" { codec::Json::String("ws1/" + n.place_to) } else { settings::field(Some(params), "station").unwrap_or(codec::Json::String("")) }
-      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key)), ("station", at)]))))
+      Some(Ok(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(key))]))))
     }
     _ => Option::None
   }

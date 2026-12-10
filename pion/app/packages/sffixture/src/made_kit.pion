@@ -53,16 +53,6 @@ fn projects_mode(mode : String) -> Unit {
 /// providers', TUI, ultrafast and its speeds; models starred, many of them, the one far down picked; the stations, the
 /// others' presets none, a preset's model bound or missing, a preset bound, a model borrowed.
 fn new_fix_mode(mode : String) -> Unit {
-  // (a new chat by automatic assignment; the workspace's scheduler putting it on Maple, or refusing it)
-  if mode == "newchat-auto" || mode == "newchat-auto-elsewhere" || mode == "newchat-auto-refused" {
-    new_fix.auto_station = true
-  }
-  if mode == "newchat-auto-elsewhere" {
-    new_fix.place_to = "st2"
-  }
-  if mode == "newchat-auto-refused" {
-    new_fix.place_refused = "工作区的调度策略现在没有可以放这个新对话的 station（capacity）。请让工作区的所有者或管理员检查调度策略，或稍后再试。"
-  }
   // (a connect's page whose model is drafted another station's: 借用 at its panel's foot)
   if mode == "settings-connect-borrow" {
     new_fix.borrow = true

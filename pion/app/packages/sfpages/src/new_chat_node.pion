@@ -990,7 +990,7 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  if signals::untracked(fn() { fresh.starting.get() }) {
+  if signals::untracked(fn() { fresh.starting.get() }) || new_chat_state.placing {
     return
   }
   let v = signals::untracked(on.view)
@@ -1000,9 +1000,47 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     new_send_at(on, new_chat_state.made_at, if new_chat_state.made_name == "" { name } else { new_chat_state.made_name }, d)
     return
   }
-  // (by automatic assignment, a chat not made yet: the page becomes it at once on the station shown, and
-  // `newChat.create` asks the workspace's scheduler where it goes before anything of it goes anywhere, the page
-  // following it there: new_send_go)
+  // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
+  // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
+  // (`newChat.place`); its composer held meanwhile; refused, nothing went and the words stay where they are; answered
+  // after the page was let go of, nothing)
+  let key = settings::text(v, "next")
+  if settings::flag(v, "autoStation") && made == "" && key != "" {
+    new_chat_state.placing = true
+    new_chat_state.place_seq += 1
+    let seq = new_chat_state.place_seq
+    fresh.starting.set(true)
+    sfbase::writing_starting(src, d, true)
+    let let_go = fn() {
+      fresh.starting.set(false)
+      sfbase::writing_starting(src, d, false)
+    }
+    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
+      // (asked for a page let go of since: its composer's hold let go of, never what a newer send holds)
+      if new_chat_state.place_seq != seq {
+        sfbase::writing_starting(src, d, false)
+        return
+      }
+      new_chat_state.placing = false
+      let_go()
+      if !on.page.alive() || signals::untracked(fn() { (on.going)() }) {
+        return
+      }
+      match res {
+        Ok(at) => {
+          let there = settings::text(Some(at), "station")
+          let there_name = settings::text(Some(at), "name")
+          new_send_at(on, if there == "" { station } else { there }, if there == "" || there == station || there_name == "" { name } else { there_name }, d)
+        }
+        Err(e) => {
+          ui::haptic(.Reject)
+          sfbase::toast_later(sf::t("web-main.draft.notSent", args=[("error", settings::text(Some(e), "message"))]))
+        }
+      }
+    })
+    return
+  }
   new_send_at(on, station, name, d)
 }
 
