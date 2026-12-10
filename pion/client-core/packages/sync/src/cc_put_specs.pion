@@ -179,7 +179,15 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
           if present::cj_text(share, "role") != Some("host") || present::cj_true(share, "allowAuto") {
             return None
           }
-          Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(allow), how: PUT_SET }] })
+          // (each a station's id, each once: a list of anything else is the station's to read)
+          let names : Array[base_codec::Json] = []
+          for x in allow {
+            match x {
+              base_codec::Json::Str(n) if n.length() > 0 => if !put_names(names, n) { names.push(base_codec::json_str(n)) }
+              _ => return None
+            }
+          }
+          Some(PutPlan::{ at, sets: [PutSet::{ field: "share.allow", value: base_codec::json_arr(names), how: PUT_SET }] })
         }
         _ => None
       }

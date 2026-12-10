@@ -61,7 +61,9 @@ struct PutAsk {
 pub struct Puts {
   shown : Map[String, PutShown]
   waiting : Map[String, Array[PutAsk]]
-  busy : Map[String, Bool]
+  /// The write of each thing on its way, by its number: an answer to another (one let go of with its station, the
+  /// account gone) sends nothing after it.
+  busy : Map[String, Int]
   mut seq : Int
 }
 
@@ -69,25 +71,61 @@ pub fn Puts::new() -> Puts {
   Puts::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), seq: 0 }
 }
 
-fn Puts::clear(self : Puts) -> Unit {
+/// All let go of (the account gone): the calls of the writes waiting, never to be sent, answered by the caller.
+fn Puts::clear(self : Puts) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  for k in self.waiting.keys() {
+    match self.waiting.get(k) {
+      Some(q) => {
+        for a in q {
+          ids.push(a.id)
+        }
+      }
+      None => ()
+    }
+  }
   self.shown.clear()
   self.waiting.clear()
   self.busy.clear()
+  ids
 }
 
-/// What of station `owns` names is let go of: its things shown and their writes waiting.
-fn Puts::drop_stations(self : Puts, owns : (String) -> Bool) -> Unit {
-  for k in self.shown.keys() {
+/// What of station `owns` names is let go of: its things shown, their writes waiting (whose calls are given back, to be
+/// answered by the caller) and the one on its way (its answer then sends nothing after it).
+fn Puts::drop_stations(self : Puts, owns : (String) -> Bool) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  let of = fn(k : String) -> Bool {
     match k.index_of("\n") {
-      i if i >= 0 => if owns(k.slice(0, i)) { self.shown.remove(k) }
-      _ => ()
+      i if i >= 0 => owns(k.slice(0, i))
+      _ => false
     }
   }
+  for k in self.shown.keys() {
+    if of(k) { self.shown.remove(k) }
+  }
   for k in self.waiting.keys() {
-    match k.index_of("\n") {
-      i if i >= 0 => if owns(k.slice(0, i)) { self.waiting.remove(k) }
-      _ => ()
+    if of(k) {
+      match self.waiting.get(k) {
+        Some(q) => {
+          for a in q {
+            ids.push(a.id)
+          }
+        }
+        None => ()
+      }
+      self.waiting.remove(k)
     }
+  }
+  for k in self.busy.keys() {
+    if of(k) { self.busy.remove(k) }
+  }
+  ids
+}
+
+/// The calls of writes let go of before they were sent answered: what they were asked under is gone.
+fn ClientCore::puts_let_go(self : ClientCore, ids : Array[Int64]) -> Unit {
+  for id in ids {
+    self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: self.gate_err().message }))
   }
 }
 
@@ -130,7 +168,11 @@ fn put_at_path(v : base_codec::Json, path : Array[String], i : Int, value : base
     if gone {
       return present::cj_without(v, k)
     }
-    return if add || present::cj_get(v, k).is_some() { present::cj_with(v, k, value) } else { v }
+    if !add && present::cj_get(v, k).is_none() {
+      return v
+    }
+    // (a list cut short says how many more its station kept: the list shown whole as asked says none)
+    return present::cj_with(present::cj_without(v, k + "More"), k, value)
   }
   match present::cj_get(v, k) {
     Some(inner) if present::cj_is_obj(inner) => present::cj_with(v, k, put_at_path(inner, path, i + 1, value, gone, add))
@@ -162,13 +204,15 @@ fn put_path(field : String) -> Array[String] {
   out
 }
 
-/// Thing `v` (the object `at` names) with each field of `sh` as last asked. A profile's field is put where it has none
-/// (one with no `enabled` is on): each profile is shown whole.
-fn put_fields_over(sh : PutShown, v : base_codec::Json) -> base_codec::Json {
-  let add = match sh.at {
+/// Thing `v` (the object `at` names) with each field of `sh` as last asked. A field it has none of (a station leaves out
+/// a default: a profile with no `enabled` is on) is put where `v` is the thing whole; of a part of the overview that
+/// leaves it out (`whole` false), only a profile's, each profile being shown whole.
+fn put_fields_over(sh : PutShown, v : base_codec::Json, whole : Bool = true) -> base_codec::Json {
+  let profile = match sh.at {
     PutAt::Item(list, _) => list == "profiles"
     _ => false
   }
+  let add = whole || profile
   let mut out = v
   for f in sh.fields.keys() {
     match sh.fields.get(f) {
@@ -209,6 +253,31 @@ fn ClientCore::put_shown_now(self : ClientCore, key : String) -> Option[PutShown
   }
 }
 
+/// Whether a list of strings names `name`.
+fn put_names(xs : Array[base_codec::Json], name : String) -> Bool {
+  for x in xs {
+    if present::cj_text_of(x) == Some(name) {
+      return true
+    }
+  }
+  false
+}
+
+/// Field `field` of the thing `at` of station `station` as last asked and shown now, where one is.
+fn ClientCore::put_field_shown(self : ClientCore, station : String, at : PutAt, field : String) -> Option[base_codec::Json] {
+  if self.puts.shown.length() == 0 {
+    return None
+  }
+  match self.put_shown_now(puts_key(station, at)) {
+    Some(sh) =>
+    match sh.fields.get(field) {
+      Some(xs) if xs.length() > 0 => Some(xs[xs.length() - 1].value)
+      _ => None
+    }
+    None => None
+  }
+}
+
 /// One item of list `list` of station `station` (`id` its own) as shown while what is put of it is on its way or not
 /// yet known.
 fn ClientCore::put_item_shown(self : ClientCore, station : String, list : String, p : base_codec::Json) -> base_codec::Json {
@@ -228,7 +297,7 @@ fn ClientCore::profile_put_shown(self : ClientCore, station : String, p : base_c
 
 /// Station `station`'s overview, or a part of it (an object of some of its fields), with what is put of it shown: each
 /// thing it has, but its profiles (each shown as it is read: `profile_shown`).
-fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base_codec::Json) -> base_codec::Json {
+fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base_codec::Json, whole : Bool = true) -> base_codec::Json {
   if self.puts.shown.length() == 0 || !present::cj_is_obj(o) {
     return o
   }
@@ -245,7 +314,7 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
     match sh.at {
       PutAt::Root(name) =>
       match present::cj_get(out, name) {
-        Some(v) if present::cj_is_obj(v) => out = present::cj_with(out, name, put_fields_over(sh, v))
+        Some(v) if present::cj_is_obj(v) => out = present::cj_with(out, name, put_fields_over(sh, v, whole~))
         _ => ()
       }
       PutAt::Item(list, id) =>
@@ -254,7 +323,7 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
           Some(base_codec::Json::Arr(xs)) => {
             let next : Array[base_codec::Json] = []
             for x in xs {
-              next.push(if present::cj_text(x, "id") == Some(id) { put_fields_over(sh, x) } else { x })
+              next.push(if present::cj_text(x, "id") == Some(id) { put_fields_over(sh, x, whole~) } else { x })
             }
             out = present::cj_with(out, list, base_codec::json_arr(next))
           }
@@ -285,7 +354,7 @@ fn ClientCore::puts_told(self : ClientCore, station : String) -> Unit {
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
-      "profileDetail" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
+      "profileDetail" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
       _ => false
     }
   })
@@ -301,7 +370,7 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
     return None
   }
   let station = match self.call_station_param(params) {
-    Ok(station) => station
+    Ok(station) => self.membership.canonicalize(station, fallback_ws=self.workspace)
     Err(_) => return None
   }
   let params = j_set_field(params, "station", base_codec::json_str(station))
@@ -394,7 +463,7 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
     self.put_next(station, key)
     return
   }
-  self.puts.busy.set(key, true)
+  self.puts.busy.set(key, ask.seq)
   let epoch = self.account_epoch
   self.choose_perform_k(ask.op, ask.params, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if self.account_epoch != epoch {
@@ -434,7 +503,10 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
         self.reply_later(protocol::CoreEvent::Err(ask.id, e))
       }
     }
-    self.put_next(station, key)
+    // (its thing let go of while it went, and asked again since: the write now its own goes on alone)
+    if self.puts.busy.get(key) == Some(ask.seq) {
+      self.put_next(station, key)
+    }
   })
 }
 
@@ -557,17 +629,22 @@ fn put_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
 fn put_same_strings(a : base_codec::Json, b : base_codec::Json) -> Bool {
   let xs = present::cj_arr_of(a)
   let ys = present::cj_arr_of(b)
-  if xs.length() != ys.length() {
-    return false
-  }
-  for x in xs {
-    let mut found = false
-    for y in ys {
-      if put_eq(x, y) {
-        found = true
+  let has = fn(zs : Array[base_codec::Json], z : base_codec::Json) -> Bool {
+    for w in zs {
+      if put_eq(w, z) {
+        return true
       }
     }
-    if !found {
+    false
+  }
+  // (the same set: each of one in the other, both ways, however often either says one)
+  for x in xs {
+    if !has(ys, x) {
+      return false
+    }
+  }
+  for y in ys {
+    if !has(xs, y) {
       return false
     }
   }

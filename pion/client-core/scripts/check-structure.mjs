@@ -609,9 +609,11 @@ function operationNames(opsText, callsText) {
   const b = a < 0 ? -1 : opsText.indexOf("\n};", a);
   if (a >= 0 && b > a) for (const m of opsText.slice(a, b).matchAll(/^\s+"([^"]+)":/gm)) names.add(m[1]);
   const h = callsText.indexOf("fn ClientCore::handle_call");
-  const e = h < 0 ? -1 : callsText.indexOf("\nfn ", h + 10);
   if (h >= 0) {
-    const body = callsText.slice(h, e < 0 ? callsText.length : e);
+    // (its body: up to the next function, `pub` or not)
+    const rest = callsText.slice(h + 1);
+    const e = rest.search(/\n(?:pub\s+)?fn\s/);
+    const body = callsText.slice(h, e < 0 ? callsText.length : h + 1 + e);
     for (const m of body.matchAll(/^\s+((?:"[^"]+"\s*\|?\s*)+)(?:if [^=]*)?=>/gm)) for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1]);
   }
   return names;
@@ -835,7 +837,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
   assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");
-  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', 'fn ClientCore::handle_call(x) {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n  }\n}\nfn other() {\n    "c.no" => 3\n}');
+  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', 'fn ClientCore::handle_call(x) {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n  }\n}\npub fn other() {\n    "c.no" => 3\n}');
   assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and handle_call's arms alone");
   const good = { put: ["a.set"], read: ["a.get"], local: ["b.do"], server: { "the station's": ["b.go"] }, todo: [] };
   assert(checkWriteClasses(good, names, new Set(["a.set"]), 0).length === 0, "every name classed once passes");

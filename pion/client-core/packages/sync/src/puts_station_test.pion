@@ -247,7 +247,7 @@ test "a station's setting: let go of as the workspace's authorization moves, the
 }
 
 /// Maple's core on real SQLite (`sqlite_shell`), its database made as the app makes it, its kept accounts made whole.
-fn pst_real_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st1 : ChStation) -> ClientCore {
+fn pst_real_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st1 : ChStation, ov : String = pst_ov(false, false, 30, true, [])) -> ClientCore {
   let h = match store::open_account_db(s.sh, "acct-puts") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("open: " + e.message)
@@ -259,13 +259,22 @@ fn pst_real_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, st1 : ChSt
     _ => ch_must(false, "me committed")
   }
   core.set_viewer("lin@example.com", sub="u-alice", role="owner")
-  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}"
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
   let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
   core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
   core.set_online(true)
-  ch_overview(core, "st1", pst_ov(false, false, 30, true, []))
+  ch_overview(core, "st1", ov)
   core.invalidate_overview_cache(ch_st("st1"))
   core
+}
+
+/// Its kept accounts made whole: the account's page first asked, the turns after run.
+fn pst_settle(core : ClientCore) -> Unit {
+  let _ = core.evaluate_view_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] })
+  for _ in 0..<8 {
+    core.rt.advance(10)
+    let _ = core.rt.run_ready()
+  }
 }
 
 fn pst_value(core : ClientCore, name : String, params : Array[(String, base_codec::Json)]) -> base_codec::Json {
@@ -335,4 +344,87 @@ test "the accounts' list, whole and a window of it, shows a profile's name and i
   ch_must(list(true).contains("\"Day\"") && !list(true).contains("\"Work\""), "its window at once: " + list(true))
   let _ = ch_call(core, 2, "profile.share", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"p1\",\"on\":false}")
   ch_must(!list(true).contains("\"shared\":true"), "no longer shared in its window at once: " + list(true))
+}
+
+test "R1 P1-1: where an account may be used follows a list chosen by hand as asked, every station before" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let shared = pst_ov(false, false, 30, true, []).replace("\"name\":\"Work\",", "\"name\":\"Work\",\"share\":{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\",\"allow\":null},")
+  let core = pst_real_core(rt, s, st1, ov=shared)
+  pst_settle(core)
+  let allowed = fn() -> String {
+    let v = match core.evaluate_profile_places_topic(0L, protocol::Topic::{ name: "profilePlaces", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("p1"))] }) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      _ => base_codec::Json::Null
+    }
+    let out = StringBuilder::new()
+    for it in present::cj_arr(v, "items") {
+      out.write_string(present::cj_text(it, "id").unwrap_or("?") + "=" + (if present::cj_true(it, "allowed") { "1" } else { "0" }) + ";")
+    }
+    out.to_string()
+  }
+  ch_must(allowed() == "st1=1;st2=1;", "every station before: " + allowed())
+  let _ = ch_call(core, 1, "profile.share", "{\"station\":\"" + ch_st("st1") + "\",\"id\":\"p1\",\"on\":true,\"allow\":[\"st1\",\"st1\"]}")
+  ch_must(allowed() == "st1=1;st2=0;", "the list as asked at once, not what is kept: " + allowed())
+  core.stop()
+  s.dispose()
+}
+
+test "R1 P1-2: a station let go of answers the writes waiting on it, and an answer to one gone sends nothing after it" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pst_core(rt, st1)
+  let _ = pst_call(core, 1, "search.setPersonal", "\"personal\":true")
+  let _ = pst_call(core, 2, "search.setPersonal", "\"personal\":false")
+  let _ = core.drop_station_memory([ch_st("st1")], fn(a : String) -> Bool { a == ch_st("st1") })
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_stringify(pst_answer(core, 2)).contains("auth_stale"), "the one waiting answered: " + base_codec::json_stringify(pst_answer(core, 2)))
+  // (asked again: its own lane, one on its way)
+  let _ = pst_call(core, 3, "search.setPersonal", "\"personal\":true")
+  let _ = pst_call(core, 4, "search.setPersonal", "\"personal\":false")
+  ch_must(st1.count("PUT", "/search/settings") == 2, "the new write on its way beside the old: " + st1.count("PUT", "/search/settings").to_string())
+  // (the old one answered: nothing more sent; the new one answered: the next)
+  st1.answer("PUT", "/search/settings", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/search/settings") == 2, "the old answer sends nothing after it")
+  st1.answer("PUT", "/search/settings", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("PUT", "/search/settings") == 3 && st1.body_of("PUT", "/search/settings") == "{\"personal\":false}", "the new one answered: the one after it sent")
+}
+
+test "R1 P1-3: a read parked is shown read no more as the core stops or its workspace's authorization goes; one its station may not take is let go of" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pst_core(rt, st1)
+  let mark = fn(st : String) -> Option[Int] { core.viewer_marks.reads.get(st + ":7") }
+  core.park_read(ch_st("st1"), CH_WS, 7, 5)
+  ch_must(mark(ch_st("st1")) == Some(5), "shown read at once")
+  core.rollback_unconfirmed_held_reads_on_stop()
+  ch_must(mark(ch_st("st1")).is_none(), "the core stopping: shown read no more")
+  core.park_read(ch_st("st1"), CH_WS, 7, 5)
+  core.drop_read_recovery_workspace(CH_WS)
+  ch_must(mark(ch_st("st1")).is_none() && core.read_recovery.parked.length() == 0, "its authorization gone: shown read no more")
+  // (a station with no transport mounted as its stream is said open: let go of, never left in flight)
+  core.park_read(ch_st("st2"), CH_WS, 7, 5)
+  core.send_parked_reads(ch_st("st2"))
+  ch_must(mark(ch_st("st2")).is_none() && core.read_recovery.queued_target.length() == 0 && core.read_recovery.in_flight.length() == 0, "let go of")
+  // (one it may take: held as any read on its way, sent once)
+  core.park_read(ch_st("st1"), CH_WS, 7, 5)
+  core.send_parked_reads(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(core.read_recovery.held_reads.get(ch_st("st1") + "\u{01}7") == Some(5) && st1.count("PUT", "/threads/7/read") == 1, "held and sent once")
+}
+
+test "R1 P1-4: a write naming its station bare is the same station's: shown, written, let go of by its word" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pst_core(rt, st1)
+  let _ = ch_call(core, 1, "search.setPersonal", "{\"station\":\"st1\",\"personal\":true}")
+  let _ = rt.run_ready()
+  ch_must(pst_personal(core), "shown on the station whole")
+  st1.answer("PUT", "/search/settings", 200, "{}")
+  let _ = rt.run_ready()
+  pst_event(core, pst_ov(true, false, 30, true, []))
+  ch_must(pst_personal(core) && !core.puts_shown(), "its word lets it go")
 }
