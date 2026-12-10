@@ -546,6 +546,8 @@ function checkReached(files, read) {
   const errors = [];
   const found = new Map(GATED_TOPICS.map((t) => [t, null]));
   for (const rel of files) {
+    // (every one found: nothing more to read)
+    if ([...found.values()].every((w) => w)) break;
     const text = read(rel);
     const code = codeOnly(text);
     for (const t of GATED_TOPICS) {
@@ -572,8 +574,9 @@ function checkListTopic(text, spec = LIST_TOPIC) {
   const code = codeOnly(text);
   const at = code.indexOf(`fn ClientCore::${spec.fn}(`);
   if (at < 0) return [`rule 6: ${spec.file} has no \`${spec.fn}\``];
-  const next = code.indexOf("\nfn ", at + 1);
-  const body = code.slice(at, next < 0 ? code.length : next);
+  const rest = code.slice(at + 1);
+  const next = rest.search(/\n(?:pub\s+)?fn\s/);
+  const body = code.slice(at, next < 0 ? code.length : at + 1 + next);
   const errors = [];
   const made = body.indexOf(spec.before);
   for (const r of spec.reads) {
@@ -763,6 +766,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkReached(["sfapp/src/b.pion", "settings/src/c.pion"], readAsks({ "settings/src/c.pion": '[("profileDetail", ({ m })), ("x", n)]\n(core.topic)("profilePlaces", p)' })).length === 0, "rule 6: a page's list of what it asks is a read");
   const listTopic = "fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  match self.pw_profiles_window(id, t, ws) {}\n  match self.pw_profiles_whole(id, ws) {}\n  let kept = self.profile_rows_cached(m, ws, i, false)\n}\n\nfn other() -> Unit { self.pw_profiles_whole(id, ws) }\n";
   assert(checkListTopic(listTopic).length === 0, "rule 6: the list's topic reading what is kept first passes");
+  assert(checkListTopic(listTopic.replace("  match self.pw_profiles_whole(id, ws) {}\n", "").replace("fn other()", "pub fn other()")).join().includes("pw_profiles_whole"), "rule 6: a `pub fn` after the list's topic is not read as its body");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
   assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");

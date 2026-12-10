@@ -568,7 +568,12 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   }
   fields.push(("attention", kept.attention))
   fields.push(("wait", kept.wait))
-  fields.push(("machineLogins", base_codec::json_arr(machine_logins)))
+  // (a window says the machines' own logins only at the list's end, where no window follows: as one of what is kept)
+  let at_end = match window {
+    Some(_) => upto >= all_items.length()
+    None => true
+  }
+  fields.push(("machineLogins", base_codec::json_arr(if at_end { machine_logins } else { [] })))
   fields.push(("manages", base_codec::json_bool(manages)))
   let out = base_codec::json_obj(fields)
   Some(protocol::CoreEvent::Value(id, out, None))

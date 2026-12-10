@@ -212,16 +212,13 @@ pub struct PwWhole {
   shaped : Map[String, (Array[String], base_codec::Json)]
 }
 
-/// The list whole of what is kept, made where it was not made of this making (or what is being put of an account is
-/// shown over it: made each time then, never kept).
+/// The list whole of what is kept, made where it was not made of this making (read only where nothing is being put of
+/// an account, `pw_kept_says`: what is kept alone).
 fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Option[PwWhole] {
   let stamp = self.pc.made.to_string() + "\u{1}" + roster.stamp + "\u{1}" + roster.sig + "\u{1}" + self.lang + "\u{1}" + self.cloud_origin
-  let keep = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
-  if keep {
-    match self.pc.whole.get(ws) {
-      Some(w) => if w.stamp == stamp { return Some(w) }
-      None => ()
-    }
+  match self.pc.whole.get(ws) {
+    Some(w) => if w.stamp == stamp { return Some(w) }
+    None => ()
   }
   let items : Array[(String, base_codec::Json)] = []
   let mut after : Option[store::PcOrder] = None
@@ -261,12 +258,10 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     None => return None
   }
   let w = PwWhole::{ stamp, items, waiting, offers, shaped: Map::new() }
-  if keep {
-    if self.pc.whole.length() >= 8 && self.pc.whole.get(ws).is_none() {
-      self.pc.whole.clear()
-    }
-    self.pc.whole.set(ws, w)
+  if self.pc.whole.length() >= 8 && self.pc.whole.get(ws).is_none() {
+    self.pc.whole.clear()
   }
+  self.pc.whole.set(ws, w)
   Some(w)
 }
 
@@ -282,6 +277,9 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return None
+  }
+  if !self.pw_kept_says(ws, roster) {
+    return None
   }
   if self.pc_standing(ws, roster) != "fresh" {
     return None
@@ -312,12 +310,23 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
   ]), None))
 }
 
+/// Whether the list may be said of what is kept now (`roster` its workspace's): every station of it confirmed past a
+/// downgrade's boundary (`pc_confirmed`: the list made as before checks each station as it reads it), and nothing is
+/// being put of an account nor its models edited, which change what its kept row was counted of (whether it is usable,
+/// where): the list made as before shows them at once.
+fn ClientCore::pw_kept_says(self : ClientCore, ws : String, roster : PcRoster) -> Bool {
+  self.profile_models.edits.length() == 0 && !self.profile_puts_shown() && self.pc_confirmed(ws, roster)
+}
+
 /// The `profiles` window of what is kept, where it was made whole once: none where it never was (the list made whole
-/// then, as before).
+/// then, as before), or where it may not be said of what is kept now (`pw_kept_says`).
 fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protocol::Topic, ws : String) -> Option[protocol::CoreEvent] {
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return None
+  }
+  if !self.pw_kept_says(ws, roster) {
+    return None
   }
   if self.pc_standing(ws, roster) == "notReady" {
     return None
