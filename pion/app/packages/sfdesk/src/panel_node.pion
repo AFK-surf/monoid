@@ -140,9 +140,9 @@ fn side_slides(n : view::View, src : sfbase::Source, key : String, chat : String
       panel_own.from_side.set(key, cur_side)
       if way.goes_at(at) {
         let v = sf::dclamp(cur_v, -4000.0, 4000.0)
-        way.go(target, motion::moved(over=(target - cur_w).abs()), velocity=v, at=at, loc="src/sfdesk/panel_node.pion@stillfail")
+        way.go(target, sf::comma_move_px(over=(target - cur_w).abs()), velocity=v, at=at, loc="src/sfdesk/panel_node.pion@stillfail")
       } else {
-        way.go(target, motion::moved(over=(target - cur_w).abs()), at=at, loc="src/sfdesk/panel_node.pion@stillfail")
+        way.go(target, sf::comma_move_px(over=(target - cur_w).abs()), at=at, loc="src/sfdesk/panel_node.pion@stillfail")
       }
       // (the chat's rows laid out anew at where it goes, on their list's way from this moment: side_narrower)
       sfbase::column_sets_off(chat, over=(target - cur_w).abs())

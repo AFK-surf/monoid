@@ -222,7 +222,7 @@ export const RigLive = (control: Control) =>
         mkdirSync(run, { recursive: true });
         // This process holds the rig now (ops/previous.ts): the one after it, a rig's or a station's, waits for it to be
         // gone before it reads the grants again.
-        writeFileSync(join(run, "hub.json"), JSON.stringify({ pid: process.pid }) + "\n"); // sync: once, as the rig takes over (as agents.ts does)
+        writeFileSync(join(run, "hub.json"), prior.mark); // sync: once, as the rig takes over (as agents.ts does)
         const mcp = new McpEndpoint(() => undefined, []);
         const notified = (authorization: string | undefined, body: Buffer) => notifyEndpoint(jobs, authorization, body);
         const screened = (authorization: string | undefined, body: Buffer) => screenEndpoint(jobs, authorization, body);
