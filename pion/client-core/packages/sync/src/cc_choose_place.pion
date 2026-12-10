@@ -123,7 +123,7 @@ fn ClientCore::choose_place_name(self : ClientCore, scope_ws : String, station :
 
 /// `placeNew` (`newChat.place`): where a new chat of `scope_ws` by key `key`, shown on `station` ("": none), goes:
 /// `k` told the station it is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
-fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[(String, Option[String]), protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[(String, Option[String]), protocol::CoreError]) -> Unit, words~ : String = "") -> Unit {
   if of_name != "new" || !self.choose_auto_mode(scope_ws) {
     if station.length() == 0 {
       k(Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.auto_empty"))))
@@ -132,7 +132,7 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
     }
     return
   }
-  self.choose_place_decide(scope_ws, station, key, of_name, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
+  self.choose_place_decide(scope_ws, station, key, of_name, words=words, fn(got : Result[ChoosePlacement, protocol::CoreError]) -> Unit {
     match got {
       Ok(p) => {
         self.choose.placements.set(key, p)
@@ -166,7 +166,7 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
 /// allowlist leaves the policy its say), and its answer read strictly.
-fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station : String, key : String, of_name : String, k : (Result[ChoosePlacement, protocol::CoreError]) -> Unit, words~ : String = "") -> Unit {
   let lang = self.lang
   // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
   // shown, else of any up; what is picked read as on the station shown)
@@ -203,6 +203,7 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   }
   match preset { Some(p) => fields.push(("presetId", base_codec::json_str(p))); None => () }
   match self.choose.auto_recent.get(scope_ws) { Some(s) => fields.push(("stickyStation", base_codec::json_str(s))); None => () }
+  match choose_repo_of(picked, words) { Some(r) => fields.push(("cacheRepo", base_codec::json_str(r))); None => () }
   let gen = self.auth.workspace_auth_gen(scope_ws)
   let failed = fn(error : String) -> protocol::CoreError { invalid_params(i18n::tr(lang, "core-logic.choose.error.place_failed", [("error", error)])) }
   let unread = fn() -> protocol::CoreError { failed(i18n::tr(lang, "core-logic.choose.error.place_unread")) }

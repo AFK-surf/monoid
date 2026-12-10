@@ -918,20 +918,6 @@ fn preset_others_open(src : sfbase::Source, w : sfbase::Workspace, v : Option[co
 }
 
 ///|
-/// 复制「X」为我的预设, in place of 编辑 for someone else's preset picked in `preset_fixed_menu`.
-fn preset_copy_item(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json]) -> sf::MenuItem {
-  let snap = signals::untracked(v)
-  let opened_id = settings::text(snap, "preset")
-  let opened_own = preset_picked_own(snap)
-  sf::menu_item_of(sf::t("web-main.preset.copyNamed", args=[("name", settings::text(snap, "presetName"))]), fn() {
-    let cur = signals::untracked(v)
-    let picked = settings::text(cur, "preset")
-    guard picked != "" && picked == opened_id && preset_picked_own(cur) == opened_own else { return }
-    preset_copy_run(src, w, address, picked, settings::items(cur, "stations"), fn() { })
-  }, icon="copy")
-}
-
-///|
 /// Preset `p` as the menu of `all` (the page's `presets`) names it: by its name alone, where it is kept no concern of
 /// who picks it (the user, 2026-11-14: 「用户大部分时候不需要知道这个」); its station's name after it only to tell it
 /// from another of the same name on another station.
@@ -950,36 +936,6 @@ fn preset_menu_label(all : Array[codec::Json], p : codec::Json) -> String {
   } else {
     name
   }
-}
-
-///|
-/// 编辑「X」 of the preset picked (`picked`, of the station the page says, `presetStation`): its dialog, browsing on
-/// the composer's station. On the composer's station where the preset's is not up (gone, as a station retired, or
-/// off): its model is picked of a station's own models, and one not up has none to offer, the panel empty.
-fn preset_edit_item(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json]) -> sf::MenuItem {
-  let snap = signals::untracked(v)
-  let opened_id = settings::text(snap, "preset")
-  let opened_own = preset_picked_own(snap)
-  sf::menu_item_of(sf::t("web-main.preset.editNamed", args=[("name", settings::text(snap, "presetName"))]), fn() {
-    let cur = signals::untracked(v)
-    let picked = settings::text(cur, "preset")
-    guard picked != "" && picked == opened_id && preset_picked_own(cur) == opened_own else { return }
-    let at = settings::text(cur, "presetStation")
-    let stations = settings::items(cur, "stations")
-    let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
-    preset_dialog(src, w, if up { at } else { address }, picked, stations, browse_station=address)
-  }, icon="edit")
-}
-
-///|
-/// What a control the picked preset holds fixed (its model, its station) opens as it is pressed: a menu saying so in
-/// its title (`title`), and the two ways to change it, 编辑 the preset (复制「X」为我的预设 for someone else's, never edited
-/// here) and 不用预设 (the user, 2026-11-14: a press that did nothing looked broken).
-fn preset_fixed_menu(src : sfbase::Source, w : sfbase::Workspace, address : String, v : () -> Option[codec::Json], title : String, from : sf::Beside) -> Unit {
-  let snap = signals::untracked(v)
-  sf::menu([Some(if preset_picked_own(snap) { preset_edit_item(src, w, address, v) } else { preset_copy_item(src, w, address, v) }), Some(sf::menu_item_of(sf::t("web-main.preset.none"), fn() {
-    sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]; collections::ordered_map_from_array(pairs) }))
-  }, icon="close"))], from=from, title=title, side=choice_side(from))
 }
 
 ///|
@@ -2539,7 +2495,7 @@ fn preset_station_open(src : sfbase::Source, _address : String, stations : Array
   }
   // (不限 and 自动分配 first, then each station: in a popover as rows, or past `station_table_from` in the new
   // chat's searchable table (不限 and 自动分配 beside its search), each row led by its check box)
-  let allowlisted_count = collections::arr_filter(stations, fn(s) { settings::flag(Some(s), "acceptAutoChats") }).length()
+  let allowlisted_count = collections::arr_filter(stations, fn(s) { settings::flag(Some(s), "autoPool") || settings::flag(Some(s), "acceptAutoChats") }).length()
   let auto_press = fn() {
     if all_checked() {
       apply_selected([])

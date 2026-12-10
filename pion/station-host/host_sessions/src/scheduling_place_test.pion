@@ -116,3 +116,29 @@ test "a workspace's policy in force is said to members' overviews; off, shadowed
   sched_must(!sched_in_force(broken, "w1"), "unreadable: not said")
   broken.close()
 }
+
+test "place: the repository a chat is about is its prefer.cacheRepo, beside its sticky station; an empty one says none" {
+  let member = viewer_of("w1", true, "member")
+  let both = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"stickyStation\":\"node-c\",\"cacheRepo\":\"github.com/example/shop\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(base_codec::json_stringify(both) == "{\"kind\":\"chat_placement\",\"requester\":\"alice@example.com\",\"runtime\":\"claude\",\"prefer\":{\"stickyStation\":\"node-c\",\"cacheRepo\":\"github.com/example/shop\"}}", "both: " + base_codec::json_stringify(both))
+  let repo = match sched_place_request(sched_j("{\"request\":{\"runtime\":\"claude\",\"cacheRepo\":\"github.com/example/shop\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(base_codec::json_stringify(prop(repo, "prefer")) == "{\"cacheRepo\":\"github.com/example/shop\"}", "the repository alone: " + base_codec::json_stringify(repo))
+  let empty = match sched_place_request(sched_j("{\"request\":{\"runtime\":\"claude\",\"cacheRepo\":\"\",\"stickyStation\":\"\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+  sched_must(prop(empty, "prefer") is Null, "none said: no prefer: " + base_codec::json_stringify(empty))
+}
+
+let SCHED_PLACE_T_ANY : String = "{\"version\":1,\"mode\":\"enforce\",\"pools\":[{\"name\":\"all\",\"expr\":\"target.kind == \\\"station\\\"\"}],\"rules\":[{\"id\":\"any-chat\",\"match\":{\"kind\":\"chat_placement\"},\"tiers\":[{\"name\":\"t\",\"pool\":\"all\"}]}]}"
+
+let SCHED_PLACE_T_CLONES : String = "{\"targets\":[{\"id\":\"node-a\",\"kind\":\"station\",\"wakeState\":\"hot\",\"cacheRepos\":[\"github.com/example/shop\"],\"usage\":{\"turns\":3,\"cores\":4}},{\"id\":\"node-b\",\"kind\":\"station\",\"wakeState\":\"hot\",\"usage\":{\"turns\":0,\"cores\":4}}],\"accounts\":[{\"id\":\"acct-a\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"node-a\",\"shareScope\":\"all\"},{\"id\":\"acct-b\",\"runtime\":\"claude\",\"billing\":\"prepaid\",\"hostStationId\":\"node-b\",\"shareScope\":\"all\"}]}"
+
+test "place: a station keeping a clone of the chat's repository takes it from a less busy one; another repository, not" {
+  let kept = sched_kept(SCHED_PLACE_T_ANY)
+  let member = viewer_of("w1", true, "member")
+  let target = fn(repo : String) -> String {
+    let request = match sched_place_request(sched_j("{\"request\":{\"kind\":\"chat\",\"runtime\":\"claude\",\"key\":\"new:k2\",\"cacheRepo\":\"" + repo + "\"}}"), member) { Ok(r) => r; Err(e) => panic(e) }
+    let out = sched_of(sched_place_answer(kept, sched_j(SCHED_PLACE_T_CLONES), request, SCHED_PLACE_T_NOW))
+    field(prop(prop(out, "decision"), "selected"), "targetId")
+  }
+  sched_must(target("github.com/example/shop") == "node-a", "the clone's station, 3 turns against none")
+  sched_must(target("github.com/example/other") == "node-b", "another repository: the idle one")
+}

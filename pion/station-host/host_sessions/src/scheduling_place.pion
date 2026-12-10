@@ -41,8 +41,9 @@ fn sched_place_kept(p : SchedPolicy, mode : String, more : Array[(String,base_co
   sched_reply(200,fields)
 }
 
-// `{request: {kind?, runtime?, model?, stickyStation?, …}}` as pion/sched's chat placement for `v`: `kind` "chat"
-// (or none) is `chat_placement`, the only kind a member places here; `stickyStation` is its `prefer.stickyStation`.
+// `{request: {kind?, runtime?, model?, stickyStation?, cacheRepo?, …}}` as pion/sched's chat placement for `v`: `kind`
+// "chat" (or none) is `chat_placement`, the only kind a member places here; `stickyStation` and `cacheRepo` (the
+// repository the chat is about, `host/owner/name`, scored where a station keeps a clone of it) are its `prefer`'s.
 fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result[base_codec::Json,String] {
   let asked = match prop(body,"request") { Obj(_) => prop(body,"request"); Null => base_codec::json_obj([]); _ => return Err("expected {request}") }
   match prop(asked,"kind") {
@@ -53,10 +54,16 @@ fn sched_place_request(body : base_codec::Json, v : host_mesh::Viewer) -> Result
   for f in SCHED_PLACE_FIELDS {
     match prop(asked,f) { Str(s) if s != "" => out.push((f,base_codec::json_str(s))); _ => () }
   }
+  let prefer : Array[(String,base_codec::Json)] = []
   match prop(asked,"stickyStation") {
-    Str(s) if s != "" => out.push(("prefer",base_codec::json_obj([("stickyStation",base_codec::json_str(s))])))
+    Str(s) if s != "" => prefer.push(("stickyStation",base_codec::json_str(s)))
     _ => ()
   }
+  match prop(asked,"cacheRepo") {
+    Str(s) if s != "" => prefer.push(("cacheRepo",base_codec::json_str(s)))
+    _ => ()
+  }
+  if prefer.length() > 0 { out.push(("prefer",base_codec::json_obj(prefer))) }
   Ok(base_codec::json_obj(out))
 }
 

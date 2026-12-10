@@ -198,6 +198,10 @@ pub fn station_page_view(input : StationPageIn, c : PresentClock, overview_clock
   if match overview { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
   }
+  // (in automatic assignment's pool though not opted in: said only where it is not `acceptAutoChats` already)
+  if match overview { Some(o) => auto_pool_of(cj_at(o, "autoChats")) && !cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
+    out.push(("autoPool", base_codec::json_bool(true)))
+  }
   match sp_legacy_origin(overview, s.joined) {
     Some(origin) => out.push(("legacyOrigin", base_codec::json_str(origin)))
     None => ()
@@ -403,6 +407,9 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   if !input.overview_unreadable && match input.row { Some(o) => cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
     out.push(("acceptAutoChats", base_codec::json_bool(true)))
   }
+  if !input.overview_unreadable && match input.row { Some(o) => auto_pool_of(cj_at(o, "autoChats")) && !cj_true(cj_at(o, "autoChats"), "enabled"); None => false } {
+    out.push(("autoPool", base_codec::json_bool(true)))
+  }
   match conform_ty(SchTy::Named("StationRow"), base_codec::json_obj(out)) {
     Some(v) => v
     None => base_codec::Json::Null
@@ -420,4 +427,17 @@ pub fn station_part(overview : Option[base_codec::Json], station : String, part 
     None => base_codec::Json::Null
   }
   station_part_from_shown(shown, part, c)
+}
+
+/// `autoPoolOf` (views.ts): whether a station takes new chats by automatic assignment, by its overview's `autoChats`:
+/// every station does but one its managers took out of it (`excluded`); a station from before, which says no
+/// `excluded`, only where it opted in (`enabled`).
+pub fn auto_pool_of(auto_chats : base_codec::Json) -> Bool {
+  if cj_true(auto_chats, "enabled") {
+    return true
+  }
+  match cj_get(auto_chats, "excluded") {
+    Some(base_codec::Json::Bool(false)) => true
+    _ => false
+  }
 }

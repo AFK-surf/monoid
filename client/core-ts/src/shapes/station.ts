@@ -494,6 +494,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["home", opt("String"), { said: true, doc: "As StationView's." }],
     ["mine", "bool", { default: true, doc: "As StationView's." }],
     ["acceptAutoChats", "bool", { default: true, doc: "Whether this station is opted into automatic assignment for new chats and presets (`autoChats.enabled`)." }],
+    ["autoPool", opt("bool"), { doc: "Automatic assignment may start a new chat on it though it did not opt in (`acceptAutoChats`, said\nalone where it did): every station does but one its managers took out of it (`autoChats.excluded`), one from\nbefore only where it opted in (views.ts `autoPoolOf`)." }],
     ["host", opt("HostRow")],
     ["overview", opt("OverviewRow"), { doc: "Once its overview is read." }],
   ], { doc: "A station as a list shows it (the `stations` topic: the bar's places, the files' sidebar, a chat's page naming\nits station): what its row draws and nothing else. Its page is the `station` topic's\n(StationView): each of a list's items had all of it, its models with each account's quota in words, and again on each\nchange (463 KB of a phone's list, 25-86 ms each on its frame thread, 2026-11-10)." }),
@@ -512,6 +513,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
   ], { doc: "A station's overview as its row reads it (StationRow): who the viewer is to it, its agents at work, its disk, the\nfolders it lends, and its advertised features." }),
   AutoChatsView: struct([
     ["enabled", "bool", { doc: "Whether this station accepts automatically assigned new chats and presets (opt-in, default false)." }],
+    ["excluded", opt("bool"), { doc: "Its managers took it out of automatic assignment (config.json `acceptAutoChats: false`); a\nstation from before says none (automatic assignment takes it only where `enabled`)." }],
     ["canEdit", "bool", { doc: "The viewer manages the station: may change it (`autoChats.save`)." }],
   ], { keepNone: true }),
   StationProfileGroup: struct([

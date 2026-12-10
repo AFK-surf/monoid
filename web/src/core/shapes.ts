@@ -545,6 +545,11 @@ export interface ArchivingView {
 export interface AutoChatsView {
 	/** Whether this station accepts automatically assigned new chats and presets (opt-in, default false). */
 	enabled: boolean;
+	/**
+	 * Its managers took it out of automatic assignment (config.json `acceptAutoChats: false`); a
+	 * station from before says none (automatic assignment takes it only where `enabled`).
+	 */
+	excluded?: boolean;
 	/** The viewer manages the station: may change it (`autoChats.save`). */
 	canEdit: boolean;
 }

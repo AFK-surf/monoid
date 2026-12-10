@@ -1908,6 +1908,19 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
   o.box(fn(row) {
     sf::style_node(row, fn() { if sheet || settings::flag(v(), "claudeModeAvailable") { triple_mode_room() } else { triple_who_room() } }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
     row.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+    // (a new chat's, in the panel beside its control: what the pool of the model it runs on has left, as the accounts'
+    // overview says it, so whether to start another here is answered where the model is picked: `profilesOverview`,
+    // read only while the panel is up; its own words at the foot's start, in the room the buttons leave them, cut
+    // short where that is less, never widening the panel nor making its foot taller, so its buttons keep their corner
+    // and the models their room; a sheet's foot keeps its room for the models)
+    if of == "new" && !sheet {
+      let pool = fn() { triple_pool_words(src, station, v()) }
+      row.show(fn() { pool() != "" }, fn(n) {
+        sf::style_node(n, fn() { triple_pool_room() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
+        n.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        sf::words_node(n, pool, fn() { triple_pools_look }, loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").margin(.Is((triple_pool_in, 0.0, triple_pool_gap, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+      }, loc="src/sfpages/model_triple.pion@stillfail")
+    }
     // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
     let revert_none = fn() {
       let cur = signals::untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
@@ -3379,3 +3392,43 @@ pub fn open_triple_accounts(station : String, of : String) -> Unit {
 ///|
 /// What the maker's mark takes of a row's name column ahead of its name: the mark and the gap after it.
 // moved to 00_init_order.pion: triple_mark_room
+
+///|
+/// The pool of the model a new chat's panel runs on (`pick`'s `value`) as a line of the panel: its name, what it has
+/// left now and how many of its accounts are ready, of the core's `profilesOverview` of the workspace `station` is of;
+/// the pool is the last whose name the model or its runtime names (Fable before Claude for `claude-fable-1`); "" for none.
+fn triple_pool_words(src : sfbase::Source, station : String, pick : Option[codec::Json]) -> String {
+  let ws_id = match utf16::find(station, "/") {
+    Some(i) => utf16::substr(station, start=0, end=i)
+    Option::None => return ""
+  }
+  let value = settings::field(pick, "value")
+  let named = utf16::to_lower(settings::text(value, "model") + " " + settings::text(value, "runtime"))
+  if named == " " { return "" }
+  let read = src.topic("profilesOverview", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws_id))]; collections::ordered_map_from_array(pairs) })).get().value
+  let mut said = ""
+  for j in settings::items(read, "pools") {
+    let pool = ov_pool_of(j)
+    if pool.total > 0 && pool.title != "" && named.contains(utf16::to_lower(pool.title)) {
+      said = sf::t("web-main.model.poolLine", args=[("title", pool.title), ("pct", pool.now_pct.to_string()), ("ready", pool.ready.to_string()), ("total", pool.total.to_string())])
+    }
+  }
+  said
+}
+
+///|
+/// The pool's words at the start of a new chat's panel's foot (triple_foot_node), in line with its buttons.
+fn triple_pool_room() -> ui::Style {
+  style_kept(1637, fn() { ui::css("row align=ACenter").then(ui::style(mr=sf::room_of(-triple_pool_gap))) })
+}
+
+///|
+/// The words' room from the buttons after them, the foot's own gap between its buttons, which the line's box gives
+/// back (as wide as nothing where the foot has no room for it, its buttons where they were without it).
+let triple_pool_gap : Double = 8.0
+
+///|
+/// How far the pool's words are in from the foot's start (itself 8 in from the panel's side): 16 from the panel's side,
+/// as far in as the models' icons and 常用搭配 over them; the words' own, so where the foot has no room for them its
+/// buttons are where they were without them.
+let triple_pool_in : Double = 8.0

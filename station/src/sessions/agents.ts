@@ -31,6 +31,7 @@ import { KiroDriver } from "../agents/kiro.ts";
 import { FxDriver } from "../agents/fx.ts";
 import { Jobs, liveMachine, notifyEndpoint, screenEndpoint } from "../jobs/jobs.ts";
 import { candidates as modelsRun } from "./model-choice.ts";
+import { cacheRepos } from "./presets.ts";
 import { liveMemory } from "../jobs/memory.ts";
 import { WorkspaceWatch, workspaceWorking, type WorkspaceReading } from "../jobs/workspace-size.ts";
 import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
@@ -481,6 +482,7 @@ export const AgentsLive = (control: Control) =>
       const meshBus = yield* Peers;
       const rigSide = yield* RigSide;
       const rescuePeerCache = new RescuePeerCache(data);
+      const readCacheRepos = cacheRepos();
       const remote = new Remote({
         data,
         store,
@@ -490,6 +492,8 @@ export const AgentsLive = (control: Control) =>
         places: hub.places,
         bus: meshBus,
         acceptAutoChats: () => config.raw()?.acceptAutoChats === true,
+        autoPool: () => config.raw()?.acceptAutoChats !== false,
+        cacheRepos: () => readCacheRepos(hub.reposDir()),
         traces: () => meshSide.traces ?? null,
         rescueBinding: () => readOwnRescueBinding(data, key),
         rescuePeerCache,

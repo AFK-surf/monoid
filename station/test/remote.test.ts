@@ -16,6 +16,7 @@ import { GIVE_UP_MS, IDLE_MS, type PeerCall, REMOTE_DISK_LOW_REFUSAL, Refused, R
 import type { DiskTier } from "../src/ops/disk.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { writeJson } from "./remote-records.ts";
+import { cacheRepos } from "../src/sessions/presets.ts";
 import { type Load, OLDER } from "../src/jobs/load.ts";
 import { type Json, Store } from "../src/store/store.ts";
 import { remoteTools } from "../src/tools/remote.ts";
@@ -77,13 +78,13 @@ async function rounds(_what: string, clock: ReturnType<typeof testClock>, by: Du
 
 type Station = { dir: string; store: Store; jobs: Jobs; remote: Remote; told: [string, string][] };
 
-function station(options: { clock?: Clock.Clock; jobsClock?: Clock.Clock; machine?: Machine; meshWaitMs?: number; dir?: string; store?: Store; jobs?: Jobs; notify?: (s: string, t: string) => void; removeMirror?: (path: string) => Promise<void>; removeTask?: (path: string) => Promise<void>; version?: string; diskTier?: () => Promise<DiskTier> } = {}): Station {
+function station(options: { clock?: Clock.Clock; jobsClock?: Clock.Clock; machine?: Machine; meshWaitMs?: number; dir?: string; store?: Store; jobs?: Jobs; notify?: (s: string, t: string) => void; removeMirror?: (path: string) => Promise<void>; removeTask?: (path: string) => Promise<void>; version?: string; diskTier?: () => Promise<DiskTier>; cacheRepos?: () => Promise<string[]> } = {}): Station {
   const dir = options.dir ?? tempdir();
   const store = options.store ?? Store.open(":memory:");
   const told: [string, string][] = [];
   const jobs = options.jobs ?? new Jobs({ store, data: dir, notify: () => {}, link: () => null, clock: options.jobsClock, machine: options.machine });
   const remote = new Remote({
-    data: dir, store, jobs, clock: options.clock, meshWaitMs: options.meshWaitMs, removeMirror: options.removeMirror, removeTask: options.removeTask, version: options.version ?? "0.1.1", diskTier: options.diskTier,
+    data: dir, store, jobs, clock: options.clock, meshWaitMs: options.meshWaitMs, removeMirror: options.removeMirror, removeTask: options.removeTask, version: options.version ?? "0.1.1", diskTier: options.diskTier, cacheRepos: options.cacheRepos,
     notify: options.notify ?? ((session, text) => void told.push([session, text])),
   });
   cleanup.push(async () => {
@@ -418,6 +419,36 @@ describe("remote", { concurrency: true }, () => {
     assert.equal((await call(r, "peer-c", "describe")).files, true);
     assert.equal((await call(r, "peer-c", "describe")).tasks, true, "any station of the workspace runs tasks");
     assert.deepEqual((await call(r, "peer-c", "task.list")).tasks, []);
+  });
+
+  test("describe says the repositories its cache keeps a clone of, once it keeps any", async () => {
+    const none = station();
+    assert.equal((await call(none, "peer-c", "describe")).cacheRepos, undefined, "one that says none, as a station from before");
+    const dir = tempdir();
+    const repos = join(dir, "repos");
+    const clone = (name: string, origin: string) => {
+      mkdirSync(join(repos, name, ".git"), { recursive: true });
+      writeFileSync(join(repos, name, ".git", "config"), `[core]\n\tbare = false\n[remote "origin"]\n\turl = ${origin}\n`);
+    };
+    clone("shop", "git@github.com:example/shop.git");
+    clone("shop-2", "https://github.com/example/shop");
+    clone("api", "https://user@github.com/example/api.git");
+    clone(".cloning-web", "https://github.com/example/web");
+    mkdirSync(join(repos, "notes"), { recursive: true });
+    const read = cacheRepos();
+    const r = station({ cacheRepos: () => read(repos) });
+    assert.deepEqual((await call(r, "peer-c", "describe")).cacheRepos, ["github.com/example/api", "github.com/example/shop"]);
+    // (nested as <org>/<repo>, a bare repository, a worktree's .git file: as upkeep finds clones; read again as the
+    // directory a clone is added to changes)
+    clone("AFK-surf/monoid", "https://github.com/AFK-surf/monoid.git");
+    mkdirSync(join(repos, "mirrors", "web.git", "objects"), { recursive: true });
+    writeFileSync(join(repos, "mirrors", "web.git", "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(repos, "mirrors", "web.git", "config"), `[core]\n\tbare = true\n[remote "origin"]\n\turl = https://github.com/example/web\n`);
+    mkdirSync(join(repos, "work", "tree"), { recursive: true });
+    writeFileSync(join(repos, "work", "tree", ".git"), `gitdir: ${join(repos, "AFK-surf", "monoid", ".git", "worktrees", "tree")}\n`);
+    assert.deepEqual((await call(r, "peer-c", "describe")).cacheRepos, ["github.com/AFK-surf/monoid", "github.com/example/api", "github.com/example/shop", "github.com/example/web"]);
+    clone("AFK-surf/pion", "https://github.com/AFK-surf/pion");
+    assert.ok(((await call(r, "peer-c", "describe")).cacheRepos as string[]).includes("github.com/AFK-surf/pion"));
   });
 
   test("tasks are owned, idempotent and return files", async () => {

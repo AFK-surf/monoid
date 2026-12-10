@@ -1,0 +1,220 @@
+// What the person means a new chat to be, apart from the station it lands on, 1:1 with
+// `client/core-ts/src/choose.ts` (`#intentOn`, `#binds`, `#freed`, `#repoAt`, `#runsNow`): the model picked kept for
+// the workspace and the person (`ws:<scope>:intent`), a preset's bindings set aside for the next chat alone (`free`),
+// where a clone of the preset's repository is, and whether a station runs the model now.
+
+import "base_codec"
+import "present"
+
+/// What of the picked preset's bindings the person set aside for the scope's next chat alone, by the preset's id
+/// (`#free`).
+struct ChooseFree {
+  preset : String
+  model : Bool
+  stations : Bool
+}
+
+/// `#intentOn`: what the person last picked for the scope's new chats as it runs on station `id`: none where nothing
+/// was picked yet, or where that station's models (`options`, as its caller made them: none given, not looked at) do
+/// not have its model. Its account is of the station it was picked on (`at`) alone.
+fn ClientCore::choose_intent_on(self : ClientCore, scope_ws : String, id : String, options~ : Option[Array[base_codec::Json]] = None) -> Option[base_codec::Json] {
+  let intent = match self.choose_record("ws:" + scope_ws + ":intent") {
+    Some(i) => if present::cj_is_obj(i) { i } else { return None }
+    None => return None
+  }
+  match (present::cj_text(intent, "model"), options) {
+    (Some(m), Some(os)) => if os.length() > 0 && present::option_of(os, Some(m), self.lang).is_none() {
+      return None
+    }
+    _ => ()
+  }
+  if cj_string(intent, "at") == Some(id) {
+    return Some(intent)
+  }
+  Some(present::cj_with(present::cj_with(intent, "profile", base_codec::json_str("")), "profiles", base_codec::Json::Null))
+}
+
+fn choose_preset_id(p : base_codec::Json) -> String {
+  match present::cj_text(p, "id") {
+    Some(x) => x
+    None => ""
+  }
+}
+
+/// `#binds`: what preset `p` binds the scope's new chats to, but for what the person set aside for the next chat alone.
+fn ClientCore::choose_binds(self : ClientCore, scope_ws : String, p : base_codec::Json) -> (Option[base_codec::Json], Option[Array[String]]) {
+  let (model, stations) = present::preset_binds(p)
+  match self.choose.free.get(scope_ws) {
+    Some(f) => if f.preset == choose_preset_id(p) {
+      (if f.model { None } else { model }, if f.stations { None } else { stations })
+    } else {
+      (model, stations)
+    }
+    None => (model, stations)
+  }
+}
+
+/// `#freed`: whether the person set aside some of the picked preset's bindings for the scope's next chat.
+fn ClientCore::choose_freed(self : ClientCore, scope_ws : String, p : Option[base_codec::Json]) -> Bool {
+  match (p, self.choose.free.get(scope_ws)) {
+    (Some(x), Some(f)) => f.preset == choose_preset_id(x) && (f.model || f.stations)
+    _ => false
+  }
+}
+
+/// `#repoAt`: the stations the picked preset's folders of a repository are on (each folder's station, else the
+/// preset's own), by id, and that repository.
+fn choose_repo_at(picked : Option[(base_codec::Json, String, Option[String])]) -> Option[(String, Array[String])] {
+  let (p, home) = match picked {
+    Some((p, at, _)) => (p, at)
+    None => return None
+  }
+  let mut repo : Option[String] = None
+  let ids : Array[String] = []
+  let dirs = present::cj_arr(p, "dirs")
+  for i in 0..<dirs.length() {
+    let r = match present::cj_text(dirs[i], "repo") {
+      Some(x) => x
+      None => continue
+    }
+    match repo {
+      Some(was) => if was != r { continue }
+      None => ()
+    }
+    repo = Some(r)
+    let at = present::choose_station_id(match present::cj_text(dirs[i], "station") { Some(x) => x; None => home })
+    if at.length() > 0 && !present::ch_has(ids, at) {
+      ids.push(at)
+    }
+  }
+  match repo {
+    Some(r) => Some((r, ids))
+    None => None
+  }
+}
+
+/// `#runsNow`: whether station row `s` runs model `m` (any, where none) for the scope's new chat now: its profiles read
+/// and some open to the workspace, the model among what it runs there and not every account of it spent.
+fn ClientCore::choose_runs_now(self : ClientCore, scope_ws : String, s : base_codec::Json, m : Option[String], made~ : Option[Array[base_codec::Json]] = None) -> Bool {
+  let addr = match cj_string(s, "station") {
+    Some(a) => a
+    None => return false
+  }
+  let shown = match self.choose_profiles_shown(addr) {
+    Some(ps) => ps
+    None => return false
+  }
+  if present::cj_arr(present::serving_in(base_codec::json_obj([("profiles", base_codec::json_arr(shown))]), scope_ws, present::cj_true(s, "joined")), "profiles").length() == 0 {
+    return false
+  }
+  // (its models as its caller made them, else as a new chat there runs them)
+  let options = match made {
+    Some(os) => os
+    None => self.choose_station_options(addr, self.choose_model_overview_or_null(addr))
+  }
+  let unspent = fn(o : base_codec::Json) -> Bool {
+    match present::cj_get(o, "spent") {
+      Some(sp) => !present::cj_is_obj(sp)
+      None => true
+    }
+  }
+  match m {
+    None => {
+      for i in 0..<options.length() {
+        if unspent(options[i]) {
+          return true
+        }
+      }
+      false
+    }
+    Some(x) =>
+    match present::option_of(options, Some(x), self.lang) {
+      Some(o) => unspent(o)
+      None => false
+    }
+  }
+}
+
+/// Whether byte `c` is of `[A-Za-z0-9_.-]`.
+fn repo_name_byte(c : Int) -> Bool {
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 46 || c == 45
+}
+
+/// Where a run of `[A-Za-z0-9_.-]` starting at `i` of `b` ends.
+fn repo_name_end(b : Bytes, i : Int) -> Int {
+  let mut j = i
+  while j < b.length() && repo_name_byte(b[j].to_int()) {
+    j += 1
+  }
+  j
+}
+
+/// Whether `b` has `lit` at `i`.
+fn bytes_at(b : Bytes, i : Int, lit : String) -> Bool {
+  let l = lit.to_bytes()
+  if i + l.length() > b.length() {
+    return false
+  }
+  for k in 0..<l.length() {
+    if b[i + k] != l[k] {
+      return false
+    }
+  }
+  true
+}
+
+/// `repoOf` (choose-place.ts): the repository a chat is about, as the scheduler is asked to place it by
+/// (`prefer.cacheRepo`): the picked preset's first folder of a repository, else the first GitHub repository its first
+/// words link to (`/https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/g`, each match leftmost
+/// as JavaScript's `matchAll` finds them, an organization's or the settings' page passed over; read over the words'
+/// UTF-8 bytes: the pattern matches ASCII alone, and no ASCII byte is ever part of another character's in UTF-8, so
+/// what it finds and where are as over UTF-16 units); none for neither.
+fn choose_repo_of(picked : base_codec::Json, words : String) -> Option[String] {
+  let dirs = present::cj_arr(present::cj_at(picked, "p"), "dirs")
+  for i in 0..<dirs.length() {
+    match present::cj_text(dirs[i], "repo") {
+      Some(r) => return Some(r)
+      None => ()
+    }
+  }
+  let b = words.to_bytes()
+  for i in 0..<b.length() {
+    if !bytes_at(b, i, "http") {
+      continue
+    }
+    let mut at = i + 4
+    if bytes_at(b, at, "s") {
+      at += 1
+    }
+    if !bytes_at(b, at, "://") {
+      continue
+    }
+    at += 3
+    if bytes_at(b, at, "www.") && bytes_at(b, at + 4, "github.com/") {
+      at += 4
+    }
+    if !bytes_at(b, at, "github.com/") {
+      continue
+    }
+    at += 11
+    let owner_end = repo_name_end(b, at)
+    if owner_end == at || !bytes_at(b, owner_end, "/") {
+      continue
+    }
+    let name_end = repo_name_end(b, owner_end + 1)
+    if name_end == owner_end + 1 {
+      continue
+    }
+    let owner = words.slice(at, owner_end)
+    let mut name = words.slice(owner_end + 1, name_end)
+    if name.ends_with(".git") {
+      name = name.slice(0, name.length() - 4)
+    }
+    // (one that names no repository, an organization's or the settings' page, passed over for the next)
+    if name.length() == 0 || owner == "orgs" || owner == "settings" {
+      continue
+    }
+    return Some("github.com/" + owner + "/" + name)
+  }
+  None
+}

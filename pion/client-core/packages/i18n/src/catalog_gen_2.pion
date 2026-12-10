@@ -3,7 +3,6 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
-    "core-views.notice.accountCapProtectionShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 新号保护（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 新帳號保護（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · protection ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 新規保護中（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · 신규 보호 ({active}/{cap})") })
     "core-views.notice.accountCapShort" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 并发已满（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 並行已滿（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · at cap ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 上限到達（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · 한도 도달 ({active}/{cap})") })
     "core-views.notice.authFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("账号认证失败"), zh_tw: CatalogEntry::Plain("帳號驗證失敗"), en: CatalogEntry::Plain("Sign-in failed"), ja: CatalogEntry::Plain("認証に失敗しました"), ko: CatalogEntry::Plain("계정 인증 실패") })
     "core-views.notice.authNamed" => Some(LangEntries::{ zh: CatalogEntry::Plain("「{name}」认证失败"), zh_tw: CatalogEntry::Plain("「{name}」驗證失敗"), en: CatalogEntry::Plain("{name} sign-in failed"), ja: CatalogEntry::Plain("「{name}」の認証に失敗しました"), ko: CatalogEntry::Plain("\"{name}\" 인증 실패") })
@@ -1403,6 +1402,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.profile.signedIn" => Some(LangEntries::{ zh: CatalogEntry::Plain("已登录"), zh_tw: CatalogEntry::Plain("已登入"), en: CatalogEntry::Plain("Signed in"), ja: CatalogEntry::Plain("サインイン済み"), ko: CatalogEntry::Plain("로그인됨") })
     "station.profile.signedOut" => Some(LangEntries::{ zh: CatalogEntry::Plain("未登录"), zh_tw: CatalogEntry::Plain("未登入"), en: CatalogEntry::Plain("Not signed in"), ja: CatalogEntry::Plain("未サインイン"), ko: CatalogEntry::Plain("로그인되지 않음") })
     "station.profile.subscriptionBySignIn" => Some(LangEntries::{ zh: CatalogEntry::Plain("订阅账号需通过登录添加"), zh_tw: CatalogEntry::Plain("訂閱帳號需透過登入新增"), en: CatalogEntry::Plain("Add subscriptions by signing in"), ja: CatalogEntry::Plain("サブスクリプションはサインインして追加してください"), ko: CatalogEntry::Plain("구독 계정은 로그인을 통해 추가하세요") })
+    "station.profile.ultraRefreshFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("{runtime} 无法刷新 Google AI Ultra 登录：可能是网络或 Google 暂时出错，也可能登录已过 Google 的 7 天期限。稍后再检查一次；仍不行就重新登录。"), zh_tw: CatalogEntry::Plain("{runtime} 無法刷新 Google AI Ultra 登入：可能是網路或 Google 暫時出錯，也可能登入已過 Google 的 7 天期限。稍後再檢查一次；仍不行就重新登入。"), en: CatalogEntry::Plain("{runtime} could not renew its Google AI Ultra sign-in: a network or Google error, or the sign-in passed Google's 7-day limit. Check again later; if it still fails, sign in again."), ja: CatalogEntry::Plain("{runtime} は Google AI Ultra のサインインを更新できませんでした。ネットワークや Google 側の一時的なエラーか、サインインが Google の 7 日間の期限を過ぎた可能性があります。しばらくしてからもう一度確認し、それでも失敗する場合は再度サインインしてください。"), ko: CatalogEntry::Plain("{runtime}의 Google AI Ultra 로그인을 갱신하지 못했습니다. 네트워크나 Google 측의 일시적인 오류이거나, 로그인이 Google의 7일 기한을 넘겼을 수 있습니다. 잠시 후 다시 확인하고, 계속 실패하면 다시 로그인하세요.") })
     _ => catalog_entries_3(key)
   }
 }

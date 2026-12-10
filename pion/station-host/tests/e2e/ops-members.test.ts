@@ -122,7 +122,7 @@ test("members' usage, processes, settings, link previews and mode: Node's answer
     assert.equal((await ask(owner, "PUT", "/auto-chats", { enabled: "yes" })).json.error, "Invalid automatic assignment setting");
     const auto = await ask(owner, "PUT", "//auto-chats/", { enabled: true });
     assert.equal(auto.status, 200, auto.text);
-    assert.deepEqual(auto.json.autoChats, { enabled: true, canEdit: true });
+    assert.deepEqual(auto.json.autoChats, { enabled: true, excluded: false, canEdit: true });
     assert.equal(config().acceptAutoChats, true);
 
     // The station's runtimes: turned off and on by its managers, kept in Node's order, a chat on one turned off refused.

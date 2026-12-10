@@ -85,3 +85,17 @@ test "ov_needed_words: names the tier when known and falls back to generic wordi
   if !(ov_needed_words(3, "") == "Needs ~3 more accounts of this plan at current pace") { panic("assert_eq failed at profiles_overview_wbtest.mbt:103") }
   sf::set_language(Option::None)
 }
+
+///|
+test "the overview a page of its own on a small screen: 全部账号 leads to the accounts' list and back" {
+  let t = setting_tester(.ProfilesOverview, 390.0, mode="settings-profiles-sum-a", h=844.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("全部账号") is Some(_)) { panic("no way to the accounts: " + t.drawn_text()) }
+  t.tap_text("全部账号")
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(settings::Route::Profiles(""))) { panic("the accounts' list on top") }
+  sfbase::app.nav.pop()
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Setting(settings::Route::ProfilesOverview)) { panic("back on the overview") }
+  if !(settings_row_of(.ProfilesOverview) == .Profiles("")) { panic("its settings row") }
+}
