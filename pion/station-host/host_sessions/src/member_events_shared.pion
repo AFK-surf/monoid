@@ -605,6 +605,7 @@ fn MemberEvents::shared_read_done(
 fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) -> Unit {
   if rows.length() > 0 {
     self.notify_status()
+    match self.on_rows { Some(f) => f(rows); None => () }
   }
   let str = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j, k).unwrap_or(base_codec::json_null()) }
   let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees", base_codec::json_obj([(k, v)]))]) }

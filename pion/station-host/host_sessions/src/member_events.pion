@@ -102,6 +102,8 @@ struct MemberEvents {
   mut status_procs : Option[StatusProcesses]
   // Last `rows_made_with(config)` fingerprint: only changes to connects or review settings invalidate shared chat rows.
   mut last_rows_made_with : Option[String]
+  // Who else hears what the store says changed, as it is told (the Comma index keeper's `nudge_rows`).
+  mut on_rows : Option[(Array[base_codec::Json]) -> Unit]
   // Shared chat list baseline, race buffering, and handover display names (`member_events_shared.pion`).
   shared : SharedEventsState
 }
@@ -123,7 +125,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),overviews:OverviewsTold::new(),status_sink:None,status_procs:None,last_rows_made_with:None,shared:SharedEventsState::new()}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),overviews:OverviewsTold::new(),status_sink:None,status_procs:None,last_rows_made_with:None,on_rows:None,shared:SharedEventsState::new()}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)

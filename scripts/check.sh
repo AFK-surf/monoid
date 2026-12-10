@@ -494,6 +494,10 @@ if part ts; then
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
     step "macOS DMG layout generator" python3 pion/app/scripts/mac_dmg_layout_test.py
   fi
+  # A replay trace made from a run's log: only the app's lines, nothing of the machine's (pion/app/scripts/rerecord.sh).
+  if touches '^pion/app/scripts/trace(_test)?\.mjs$'; then
+    step "replay traces: what a recording keeps and refuses" node --test pion/app/scripts/trace_test.mjs
+  fi
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
   fi
