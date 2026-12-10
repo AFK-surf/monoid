@@ -68,7 +68,7 @@
   known keeps its record `failed`, deleted by name at L4ES only as its managers delete it. Removing what Monoid keeps
   never depends on L4ES: a station L4ES cannot be reached for (`l4es_unreachable`) is removed from Monoid alone with
   an explicit `force` on its own delete; disconnecting, deleting a workspace or an account is refused while any is
-  left, and only the operator's delete goes past them (`directory/l4es.ts` `managedGuard`).
+  left, and only the operator's delete goes past them (`src/directory/l4es.ts` `managedGuard`).
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
