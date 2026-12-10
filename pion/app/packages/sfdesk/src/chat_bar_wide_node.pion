@@ -283,10 +283,11 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
 
 ///|
 /// The bar's soft scroll edge in `parent` (narrow_shell.mbt's narrow_bar_scrim_node, in the bar's ground `ground`):
-/// `base_h` tall from its top, faded out over the lower `fade_h` of it. Its fill takes the presses within the bar (none
-/// reach the chat under it) but points at nothing, and is the bar's own: the bar's empty part still drags the window.
+/// `base_h` tall from its top, faded out over the lower `fade_h` of it. It takes no presses: it reaches past the bar, and
+/// what lies under its fade there is pressed as it is seen; the bar itself takes the presses within it (none reach the
+/// chat under it), its empty part still dragging the window.
 fn wide_bar_scrim_node(parent : view::View, base_h : (view::View) -> Double, fade_h : (view::View) -> Double, ground : (view::View) -> Int64) -> Unit {
-  sf::top_scroll_edge_by_node(parent, base_h, fade_h, ground, from_top=true, shield=true, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+  sf::top_scroll_edge_by_node(parent, base_h, fade_h, ground, from_top=true, shield=false, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
 }
 
 ///|
