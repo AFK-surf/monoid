@@ -313,21 +313,27 @@ pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, know
   sql::SqlResult::Ok(())
 }
 
-/// One of what an open left to later made (schema.ts `ensureChatLater`), the first in `chat_indexes`' order, then
-/// `chat_agent` and `chat_tag` made again whole where `meta` marks them, in one transaction with the mark deleted.
-/// `None` where nothing is left; `Some(true)` where they were made again (what reads them is told again).
-pub fn ensure_chat_later_step(db : sql::Sql) -> Option[Bool] {
-  for idx in chat_indexes() {
-    let (name, _, stmt) = idx
-    if !db.indexes_later.contains(name) {
-      continue
+/// One of what an open left to later made (schema.ts `ensureChatLater`), from slot `from` on: the indexes of
+/// `chat_indexes` in their order, then `chat_agent` and `chat_tag` made again whole where `meta` marks them, in one
+/// transaction with the mark deleted. The next slot to take and whether they were made again (what reads them is told
+/// again); `None` where nothing is left. One that fails (no room) is not tried again this run, as `ensureLogNumberStep`
+/// lets it go: an index stays in `indexes_later`, so its reads stay without it; the mark stays for the next open.
+pub fn ensure_chat_later_step(db : sql::Sql, from : Int) -> Option[(Int, Bool)] {
+  let made = chat_indexes()
+  let mut i = if from < 0 { 0 } else { from }
+  while i < made.length() {
+    let (name, _, stmt) = made[i]
+    if db.indexes_later.contains(name) {
+      match db.exec(stmt) {
+        sql::SqlResult::Err(_) => ()
+        sql::SqlResult::Ok(_) => db.indexes_later.remove(name)
+      }
+      return Some((i + 1, false))
     }
-    match db.exec(stmt) {
-      // (no room to make it: its reads stay without it)
-      sql::SqlResult::Err(_) => ()
-      sql::SqlResult::Ok(_) => db.indexes_later.remove(name)
-    }
-    return Some(false)
+    i += 1
+  }
+  if i > made.length() {
+    return None
   }
   let marked = match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(CHAT_REMAKE)]) {
     sql::SqlResult::Ok(rows) => rows.length() > 0
@@ -347,9 +353,8 @@ pub fn ensure_chat_later_step(db : sql::Sql) -> Option[Bool] {
     }
   })
   match remade {
-    // (no room: the mark stays for the next open)
-    sql::SqlResult::Err(_) => None
-    sql::SqlResult::Ok(_) => Some(true)
+    sql::SqlResult::Err(_) => Some((i + 1, false))
+    sql::SqlResult::Ok(_) => Some((i + 1, true))
   }
 }
 

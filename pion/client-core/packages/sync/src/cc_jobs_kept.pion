@@ -184,7 +184,7 @@ pub fn ClientCore::jobs_prune(self : ClientCore) -> Unit {
     let p = JobsPrune::{ db, epoch, turn, gone: false, fk }
     effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       let _ = self.jobs_kept.count.count(true)
-      self.jobs_ensure_chat_later(p)
+      self.jobs_ensure_chat_later(p, 0)
     })
   })
 }
@@ -232,18 +232,19 @@ fn ClientCore::jobs_prune_finish(self : ClientCore, p : JobsPrune) -> Unit {
 
 /// What the account's open left to later of `chat` (its indexes, `chat_agent` and `chat_tag` made again: `store`'s
 /// `ensure_chat_later_step`), one a turn, before the logs' numbers (`#ensureLogNumbers`: the lists read `chat` first).
-fn ClientCore::jobs_ensure_chat_later(self : ClientCore, p : JobsPrune) -> Unit {
+fn ClientCore::jobs_ensure_chat_later(self : ClientCore, p : JobsPrune, from : Int) -> Unit {
   if !self.jobs_prune_current(p) {
     self.jobs_prune_finish(p)
     return
   }
-  match store::ensure_chat_later_step(p.db) {
-    Some(remade) => {
+  match store::ensure_chat_later_step(p.db, from) {
+    Some((next, remade)) => {
+      // (told at the drain's next turn, which the pause below brings: `touched_refresh`)
       if remade {
         self.jobs_kept.chat_remade = true
       }
       effect::pause_k(fn(_ex : effect::Exit[Unit]) -> Unit {
-        self.jobs_ensure_chat_later(p)
+        self.jobs_ensure_chat_later(p, next)
       })
     }
     None => self.jobs_ensure_log_numbers(p, 0)

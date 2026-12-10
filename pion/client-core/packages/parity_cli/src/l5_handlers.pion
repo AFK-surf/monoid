@@ -668,9 +668,13 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
     // `store::ensure_chat_later_step`, before the logs' numbers, as `sync`'s `jobs_ensure_chat_later`)
     let _ = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
     let mut chat_steps = 0
+    let mut chat_pos = 0
     while true {
-      match store::ensure_chat_later_step(db) {
-        Some(_) => chat_steps += 1
+      match store::ensure_chat_later_step(db, chat_pos) {
+        Some((next, _)) => {
+          chat_steps += 1
+          chat_pos = next
+        }
         None => break
       }
     }
