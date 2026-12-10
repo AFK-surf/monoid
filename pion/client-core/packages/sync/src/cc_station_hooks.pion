@@ -1280,6 +1280,28 @@ fn ClientCore::sync_viewer_marks_from_payload(
     }
     _ => ()
   }
+  // (a read on its way here, or parked, stays as asked over what the station said before it came: its mark, as its rows
+  // are made, `StationEvents::shown_read_mark`)
+  let held_pref = station + "\u{01}"
+  let asked_now : Map[String, Int] = Map::new()
+  for hk in self.read_recovery.held_reads.keys() {
+    match self.read_recovery.held_reads.get(hk) { Some(h) => asked_now.set(hk, h); None => () }
+  }
+  // (and one parked till its stream opens: `park_read`)
+  for hk in self.read_recovery.parked.keys() {
+    match self.read_recovery.queued_target.get(hk) {
+      Some(q) if q > asked_now.get(hk).unwrap_or(-1) => asked_now.set(hk, q)
+      _ => ()
+    }
+  }
+  for hk in asked_now.keys() {
+    if hk.starts_with(held_pref) {
+      match (base_codec::parse_int64_str(hk.slice(held_pref.length(), hk.length())), asked_now.get(hk)) {
+        (Some(tid), Some(held)) => self.viewer_marks.set_read(station, tid.to_int(), held)
+        _ => ()
+      }
+    }
+  }
   match base_codec::json_get(payload, "pins") {
     Some(base_codec::Json::Obj(fs)) => {
       for i in 0..<fs.length() {
