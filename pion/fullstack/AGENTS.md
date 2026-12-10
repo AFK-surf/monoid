@@ -21,4 +21,6 @@ app's and the station's builds never take the other's packages.
   where all its seeds settled alike. A socket's frames and the app's messages keep their order whatever the runtime
   runs first.
 - Verify with `pionc fmt --check pion/fullstack` and `pionc test --release pion/fullstack` (`pion-ui.yml`'s
-  `pion-app-sfapp-smoke`, planned by `ci_plan_pion_ui.py`'s `fullstack`).
+  `pion-app-sfapp-smoke` runs the journeys four at a time through `ci_run_sharded_tests.py`, planned by
+  `ci_plan_pion_ui.py`'s `fullstack`): a journey shares no file, port or global state with another, so they stay
+  safe to run in parallel processes.
