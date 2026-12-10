@@ -181,10 +181,10 @@ fn unfinished_gen_covered(g : station_replica::Holding, theirs : station_replica
 }
 
 // Whether head `t`, further on, is known to go on from head `g` (places.ts `goesOnFrom`): `t` names `g`'s last run, begun
-// where `g` says, and that run goes on in `t` at least as far as `g`. A run history cut short is no evidence; heads
-// naming no run at all are taken by `to`, as before runs.
+// where `g` says, and that run goes on in `t` at least as far as `g`. A run history cut short, or a head naming no run,
+// is no evidence.
 fn goes_on_from(t : station_replica::Head, g : station_replica::Head) -> Bool {
-  if g.runs.length() == 0 { return t.runs.length() == 0 }
+  if g.runs.length() == 0 { return false }
   let last = g.runs[g.runs.length() - 1]
   let mut i = -1
   for j in 0..<t.runs.length() { if t.runs[j].run == last.run { i = j; break } }
@@ -215,11 +215,16 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
             if th.to < mh.to { return false }
             if th.partial && !mh.partial { return false }
             // (its own batches all there too; a head further on holds as much only where it goes on from this one's run;
-            // one at the same point only where it names the same batches and files: places.ts `holdsAll`. Transcripts
-            // are not compared: a keeper holds the chats alone, and a hand-over inlines a manifest's)
+            // one at the same point only where it names the same batches and files and at least these transcripts:
+            // places.ts `holdsAll`. Heads come over the wire inline (D72a); one naming a manifest is not read here, so
+            // its copy stays)
             for b in th.batches { if !tg.batches.contains(b) { return false } }
             if th.to > mh.to && !goes_on_from(th, mh) { return false }
-            if th.to == mh.to && (!station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files)) { return false }
+            if th.to == mh.to {
+              if !station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files) { return false }
+              if mh.transcript_manifest is Some(_) || th.transcript_manifest is Some(_) { return false }
+              if !station_replica::is_subset_file_map(mh.transcript_files.unwrap_or(Map::new()), th.transcript_files.unwrap_or(Map::new())) { return false }
+            }
           }
           None => return false
         }

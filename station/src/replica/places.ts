@@ -1304,10 +1304,10 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
 /// Whether head `t`, further on, is known to go on from head `g`: `t` names `g`'s last run, begun where `g` says it
 /// began, and that run goes on in `t` at least as far as `g`. Positive evidence only (a copy is let go by it): a run
 /// history cut short, or a run of that name begun elsewhere, is not (the senders' `behind` reads a history cut short the
-/// other way, as nothing against). A head naming no run at all (none written so) is taken by `to`, as before runs.
+/// other way, as nothing against), nor a head naming no run at all.
 export function goesOnFrom(t: Head, g: Head): boolean {
   const last = g.runs[g.runs.length - 1];
-  if (last === undefined) return t.runs.length === 0;
+  if (last === undefined) return false;
   const i = t.runs.findIndex((r) => r.run === last.run);
   if (i < 0 || t.runs[i]!.from !== last.from) return false;
   const end = i + 1 < t.runs.length ? t.runs[i + 1]!.from - 1 : t.to;

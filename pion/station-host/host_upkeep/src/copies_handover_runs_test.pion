@@ -27,6 +27,7 @@ test "a head further on holds as much only where it is known to go on from this 
   debug_assert(!holds_all_kept(mine, hrt_held(hrt_head(30L, [("aaaaaaaa", 20L)]))), "a history cut short, naming no run of this one")
   debug_assert(!holds_all_kept(mine, hrt_held(hrt_head(14L, [("bbbbbbbb", 1L), ("cccccccc", 10L)]))), "this run, ended before 11")
   debug_assert(!holds_all_kept(mine, hrt_held(hrt_head(30L, [("aaaaaaaa", 1L), ("bbbbbbbb", 20L)]))), "a run of that name begun after 11")
+  debug_assert(!holds_all_kept(hrt_held(hrt_head(11L, [])), hrt_held(hrt_head(12L, []))), "neither naming a run: no evidence")
 }
 
 test "a head at the same point holds as much only where it names the same batches" {
@@ -39,4 +40,9 @@ test "a head at the same point holds as much only where it names the same batche
   }
   debug_assert(!holds_all_kept(mine, held), "other batches at the same point")
   debug_assert(holds_all_kept(mine, hrt_held(other)), "the same head")
+  let tf : Map[String, Int64] = Map::new()
+  tf.set("1111111111111111111111111111111111111111111111111111111111111111", 1L)
+  let with_tf = station_replica::Head::{ ..other, transcript_files: Some(tf) }
+  debug_assert(!holds_all_kept(hrt_held(with_tf), hrt_held(other)), "a transcript the head there does not name")
+  debug_assert(holds_all_kept(hrt_held(other), hrt_held(with_tf)), "more transcripts there")
 }

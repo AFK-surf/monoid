@@ -24,7 +24,11 @@ test("a head further on holds as much only where it is known to go on from this 
     ["a history cut short, from 20, naming no run of this one", head(30, [{ run: "aaaaaaaa", from: 20 }]), false],
     ["this run, ended before 11", head(14, [{ run: "bbbbbbbb", from: 1 }, { run: "cccccccc", from: 10 }]), false],
     ["a run of that name begun after 11", head(30, [{ run: "aaaaaaaa", from: 1 }, { run: "bbbbbbbb", from: 20 }]), false],
+    ["no run named", head(12, []), false],
   ];
+  const noRuns = held(head(11, []));
+  assert.equal(holdsAll(noRuns, held(head(12, []))), false, "neither naming a run: no evidence");
+  assert.equal(await holdsAllLogical(noRuns, held(head(12, []))), false, "neither naming a run: no evidence (logical)");
   for (const [why, theirs, holds] of cases) {
     assert.equal(holdsAll(mine, held(theirs)), holds, why);
     assert.equal(await holdsAllLogical(mine, held(theirs)), holds, `${why} (logical)`);
