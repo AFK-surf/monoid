@@ -152,11 +152,6 @@ pub fn OwnProcessStopGuard::on_exited(self : OwnProcessStopGuard, said : String,
   outcome
 }
 
-pub fn OwnProcessStopGuard::on_handover_or_dispose(self : OwnProcessStopGuard) -> Unit {
-  self.closed = true
-  self.stop_over()
-}
-
 // ---------------------------------------------------------------------------
 // 2. AcpSession silent-turn stall guard (`4c40d123d8` #9057)
 // ---------------------------------------------------------------------------
@@ -371,15 +366,6 @@ pub fn AcpTurnGuard::on_turn_ended(self : AcpTurnGuard) -> Unit {
   self.stop.on_turn_ended()
 }
 
-pub fn AcpTurnGuard::abort(self : AcpTurnGuard, now_ms : Int64) -> AbortAction {
-  let act = self.stop.abort(now_ms)
-  match act {
-    AbortAction::NoOp => ()
-    _ => self.stop_stall()
-  }
-  act
-}
-
 pub fn AcpTurnGuard::adopted(self : AcpTurnGuard, now_ms : Int64) -> Unit {
   let _ = self.stop.adopted(now_ms)
   let _ = self.arm_stall(now_ms)
@@ -450,11 +436,6 @@ pub fn AcpTurnGuard::on_exited(self : AcpTurnGuard, said : String, why : String)
     }
     _ => base
   }
-}
-
-pub fn AcpTurnGuard::on_handover_or_dispose(self : AcpTurnGuard) -> Unit {
-  self.stop_stall()
-  self.stop.on_handover_or_dispose()
 }
 
 // ---------------------------------------------------------------------------

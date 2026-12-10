@@ -80,7 +80,9 @@ export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: s
 /// One machine an account runs (a Google Colab VM, accounts/colab.ts): `id` the provider's name for it, `gpu` its
 /// accelerator as the provider names it (null: none), `rateHourly` what it uses an hour where that can be told,
 /// `pool` where this station's own pool started it: when (epoch ms).
-export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; rateHourly?: number; pool?: { startedAt: number } };
+/// `pool.chat`: the chat whose task holds it now, told only to a viewer of that chat's workspace (colab.ts
+/// `colabQuotaSeen`), never kept with the quota.
+export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; rateHourly?: number; pool?: { startedAt: number; chat?: { station?: string; session: string } } };
 
 /// How much of a profile's allowance is used, where the provider says.
 export type ProfileQuota = {

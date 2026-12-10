@@ -34,7 +34,9 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
     // (a member sees the copies that serve their workspace alone; the station's own door, every one)
     // (judged on this one reading of config.json, never read again by its id: a copy taken away meanwhile is not shown)
     match viewer { Some(v) if is_borrowed(p) && !copy_serves(p,joined,match home { Some(h) => Some(h); None => Some(v.workspace) }) => continue; _ => () }
-    let (check,quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
+    let (check,kept_quota) = statuses.get(id).unwrap_or((base_codec::json_null(),base_codec::json_null()))
+    // (a Colab machine's chat told to a viewer of that chat's workspace alone: accounts/index.ts `quotaSeen`)
+    let quota = colab_quota_for_viewer(data,p,kept_quota,sight)
     out.push(profile_view(w,data,p,check,quota,share_view(p,state,seen,shown_ws),connects,joined,home))
   }
   out

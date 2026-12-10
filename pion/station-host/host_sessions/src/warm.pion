@@ -494,11 +494,6 @@ fn spawned(w : World, runners : String, id : String, argv : Array[String], optio
   (ran, exited)
 }
 
-fn forget_runner(w : World, runners : String, id : String) -> Unit {
-  unlink_derived_short_socket(runners, id)
-  for suffix in [".sock",".who",".json"] { let _ = fs_remove(w,runners + "/" + id + suffix) }
-}
-
 // The agents' runners the process before left running (`claude-…`, `codex-…`, every runtime's, never a person's
 // terminal's): each taken up as its session (a Codex app-server, its profile's turns) goes on, or ended once it was not
 // for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).

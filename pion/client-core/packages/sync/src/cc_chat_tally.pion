@@ -284,6 +284,8 @@ pub fn ClientCore::chat_tally_refresh(
   // chats where which changed is not known: `choose.ts`; the workspace's marks: `marks.ts`)
   if t.chats {
     out.push(ChatRefresh::Topic("agentCard", fn(_topic : protocol::Topic) -> Bool { true }))
+    // (an account's page names the chats its Colab machines' tasks are of by their rows: `views.ts` `#machinesChatsRows`)
+    out.push(ChatRefresh::Topic("profileDetail", fn(_topic : protocol::Topic) -> Bool { true }))
   }
   if t.all_dirty {
     out.push(ChatRefresh::Topic("newChat", fn(_topic : protocol::Topic) -> Bool { true }))

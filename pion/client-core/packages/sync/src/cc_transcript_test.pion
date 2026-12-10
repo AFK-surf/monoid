@@ -726,6 +726,30 @@ test "transcript: another station let go of leaves this one's reads to finish; a
   tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/chat%3Amissing", "").is_none() &&
     core.chat_title_of_link("https://example.com/a", tr_st()).is_none(), "a missing chat and an external page have no listed title")
   tr_must(core.chat_title_of_link("https://app.still.fail/o/" + TR_WS + "/st1/c-untitled", "") == Some(i18n::tr(core.lang, "core-views.new_chat")), "an untitled listed chat uses the new-chat label")
+  // an account's page names a Colab machine's chat by its row (`views.ts` `#machinesChats`): its station's own, another
+  // station's of the workspace by its id, none for one no list has, a station told as an address, or no chat told
+  let profile = match base_codec::json_parse("{\"id\":\"colab-1\",\"quota\":{\"state\":\"ok\",\"machines\":[" +
+    "{\"id\":\"m-1\",\"title\":\"G4\",\"pool\":{\"startedAt\":1,\"chat\":{\"session\":\"chat:c-01\"}}}," +
+    "{\"id\":\"m-2\",\"title\":\"G4\",\"pool\":{\"chat\":{\"session\":\"chat:c-01\",\"station\":\"st1\"}}}," +
+    "{\"id\":\"m-3\",\"title\":\"G4\",\"pool\":{\"chat\":{\"session\":\"chat:missing\"}}}," +
+    "{\"id\":\"m-4\",\"title\":\"G4\",\"pool\":{\"chat\":{\"session\":\"chat:c-01\",\"station\":\"" + TR_WS + "/st1\"}}}," +
+    "{\"id\":\"m-5\",\"title\":\"G4\",\"pool\":{\"startedAt\":1}}]}}") {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let named = core.pd_machines_chats(profile, tr_st())
+  let chats : Array[String] = []
+  match base_codec::json_get(base_codec::json_get(named, "quota").unwrap_or(base_codec::Json::Null), "machines") {
+    Some(base_codec::Json::Arr(ms)) => {
+      for m in ms {
+        chats.push(match base_codec::json_get(m, "chat") { Some(c) => base_codec::json_stringify(c); None => "-" })
+      }
+    }
+    _ => tr_must(false, "its machines")
+  }
+  let want = "{\"station\":\"" + tr_st() + "\",\"session\":\"chat:c-01\",\"title\":\"Fix\"}"
+  tr_must(chats.join(",") == want + "," + want + ",-,-,-", "named: " + chats.join(","))
+  tr_must(base_codec::json_stringify(core.pd_machines_chats(profile, TR_WS + "/st2")).contains("\"chat\":{\"station\"") == true, "another station's page names the first station's chat by its id")
   // its workspace's permissions being confirmed again: none said till its station confirms them
   let gen = core.auth.workspace_auth_gen(TR_WS).to_int64()
   let _ = core.membership.install_pending_auth_confirm(TR_WS, gen, 2L)

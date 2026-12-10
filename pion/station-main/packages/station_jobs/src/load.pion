@@ -22,30 +22,6 @@ pub fn pressure_to_str(p : Pressure) -> String {
 
 let GIB_F : Double = 1073741824.0
 
-/// Normalize `station_sys::os_name()` (`"darwin"`/`"linux"`/`"win32"`) to Rust/Node `describe` OS names.
-pub fn normalize_load_os(os : String) -> String {
-  if os == "darwin" {
-    "macos"
-  } else if os == "win32" {
-    "windows"
-  } else {
-    os
-  }
-}
-
-/// Normalize `station_sys::arch_name()` (`"arm64"`/`"x64"`) to Rust/Node `describe` arch names.
-pub fn normalize_load_arch(arch : String) -> String {
-  if arch == "arm64" {
-    "aarch64"
-  } else if arch == "x64" {
-    "x86_64"
-  } else if arch == "ia32" {
-    "x86"
-  } else {
-    arch
-  }
-}
-
 pub struct CpuBusy {
   pub share : Double
   pub seconds : Option[Int]

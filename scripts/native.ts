@@ -233,7 +233,8 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
 ];
 /// The station host (`pion/station-host`, built as `stillfail-station-pion` on every platform): its own workspace and
-/// pion.lock (whose std/net revision is its compiler), the station-main and pion/station packages it links, and every
+/// pion.lock (whose std/net revision is its compiler), the station-main and pion/station packages it links, the
+/// helpers its generated codecs call (codecgen_rt), and every
 /// input of the full Pion station above, so a change to either engine's shared code builds it again.
 const STATION_HOST_INPUTS = [
   ...STATION_PION_INPUTS,
@@ -241,6 +242,9 @@ const STATION_HOST_INPUTS = [
   "pion/station/packages",
   "pion/plugin_registry/packages/plugin_registry",
   "pion/plugin_sdk/packages/plugin_proto",
+  "pion/tools/codecgen/packages/codecgen_rt",
+  // (pionc reads the manifest of the workspace above a path dependency as it resolves the host)
+  "pion/tools/codecgen/pion.toml",
   ":(exclude,glob)pion/plugin_registry/**/*_test.pion",
   ":(exclude,glob)pion/plugin_sdk/**/*_test.pion",
   ":(exclude,glob)pion/station-host/**/*_test.pion",
@@ -250,6 +254,10 @@ const STATION_HOST_INPUTS = [
   ":(exclude,glob)pion/station-host/**/AGENTS.md",
   ":(exclude,glob)pion/station-host/**/CLAUDE.md",
   ":(exclude,glob)pion/station-host/**/README.md",
+  ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/*_test.pion",
+  ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/AGENTS.md",
+  ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/CLAUDE.md",
+  ":(exclude,glob)pion/tools/codecgen/packages/codecgen_rt/**/README.md",
 ];
 /// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
 const PION_HARNESS_INPUTS = [

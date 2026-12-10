@@ -235,21 +235,6 @@ fn is_rig_station(w : World, data : String) -> Bool {
   }
 }
 
-fn admin_get_overview(w : World, db : sql_db::Db, data : String, ws : Option[String]) -> host_http::Reply {
-  if is_rig_station(w, data) { return reply(404, "unknown path\n") }
-  let (ptext, popts) = read_decision_policy(w, db, data, ws)
-  let body = base_codec::json_obj([
-    ("archiving", read_archiving_json(w, data)),
-    ("automaticDecisions", base_codec::json_obj([
-      ("policy", base_codec::json_obj([
-        ("text", base_codec::json_str(ptext)),
-        ("options", base_codec::json_arr(popts)),
-      ])),
-    ])),
-  ])
-  reply(200, base_codec::json_stringify(body))
-}
-
 fn mcp_archive_policy(w : World, db : sql_db::Db, data : String, session : String, workspace : Option[String], args : base_codec::Json) -> base_codec::Json {
   let (cur_text, cur_opts) = read_decision_policy(w, db, data, workspace)
   let new_text_opt = match base_codec::json_get(args, "policy") {

@@ -75,7 +75,12 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "A machine a Google Colab account runs now, as its station tells it, with its words." }),
   QuotaMachinePool: struct([
     ["startedAt", opt("i64"), { doc: "When the pool started it (ms)." }],
+    ["chat", opt("QuotaMachineChat"), { doc: "The chat whose task holds it now: told only to a viewer of that chat's workspace (a station from before tells\nnone)." }],
   ]),
+  QuotaMachineChat: struct([
+    ["session", "String", { doc: "The chat's session key on its station." }],
+    ["station", opt("String"), { doc: "The station it is on, by its id, where that is not the station telling the quota." }],
+  ], { doc: "A chat a Colab pool's machine is held for, as its station tells a viewer of that chat's workspace." }),
   Quota: struct([
     ["credits", opt("QuotaCredits")],
     ["plan", opt("String"), { doc: "The subscription tier, when reported with the allowance." }],
@@ -272,7 +277,13 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["title", "String", { doc: "As QuotaMachine's." }],
     ["note", "String", { doc: "As QuotaMachine's." }],
     ["usage", "String", { doc: "As QuotaMachine's." }],
+    ["chat", opt("ProfileMachineChat"), { doc: "The chat whose task holds it now, on an account's page (`profileDetail`) alone: where its station told it\n(to a viewer of that chat's workspace) and this device's lists have that chat." }],
   ], { doc: "A machine of an allowance as its page's row says it." }),
+  ProfileMachineChat: struct([
+    ["station", "String", { doc: "Its station's address." }],
+    ["session", "String"],
+    ["title", "String", { said: true, doc: "What it is called, as the device's lists have it." }],
+  ], { doc: "The chat a machine's task is of, as its row names it and opens it." }),
   Ago: struct([
     ["ago", "String"],
   ], { doc: "A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.)", keepNone: true }),
@@ -487,9 +498,17 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["key", opt("String"), { doc: "The account's key, where the profile is listed in one." }],
     ["station", opt("ProfileDetailStation")],
     ["profile", opt("StationProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
+    ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Pro and Ultra\n(Antigravity CLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan, nor on another station's copy\nof the profile." }],
     ["account", opt("ProfileDetailAccount")],
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],
   ], { doc: "One account's page, bounded (the `profileDetail` view, at most 8 KB): what an account's page reads first, of its\nown rows alone. Where the account's stations may use it is `profilePlaces`'." }),
+  ApiCredits: struct([
+    ["title", "String", { said: true, doc: "Its group's title: whose API the credits are for (Gemini API credits)." }],
+    ["claim", "String", { said: true, doc: "Its row's title: where they are claimed (Claim in AI Studio)." }],
+    ["amount", "String", { said: true, doc: "How much a month or billing cycle, in words: $100/mo." }],
+    ["text", "String", { said: true, doc: "Where and how they are claimed, in a sentence." }],
+    ["url", "String", { doc: "The page they are claimed on." }],
+  ], { doc: "The API credits a coding subscription includes, as its account's page says them." }),
   ProfileDetailStation: struct([
     ["station", "String"],
     ["id", "String"],

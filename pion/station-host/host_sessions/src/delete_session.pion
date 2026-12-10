@@ -745,10 +745,6 @@ fn complete_pending_closes_at(
   }
 }
 
-fn delete_session_locked_at(_w : Option[World], now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[String, String] {
-  delete_session_db_and_plan_at(now, db, jobs, owner, key)?.run_fs()
-}
-
 fn delete_session_db_and_plan_at(now : Int64, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, key : String) -> Result[DeleteSessionCleanup, String] {
   let row = match db.first("SELECT runtime, profile, workspace, cwd FROM sessions WHERE key=?", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r

@@ -666,71 +666,6 @@ pub fn Store::update_thread_metadata(
   })
 }
 
-/// Set an agent-proposed `auto_title` on `thread_id`. Never overwrites a manually set `threads.title`
-/// (returns `Ok(false)` if people already named this chat or the thread does not exist).
-pub fn Store::set_auto_title(
-  self : Store,
-  thread_id : Int64,
-  title : String,
-) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(self.db, "st_set_auto_title", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let row = match t.first(
-      "SELECT title, auto_title FROM threads WHERE id = ?1 LIMIT 1",
-      [sql_db::int64_to_json(thread_id)],
-    ) {
-      Ok(Some(r)) => r
-      Ok(None) => return Ok(false)
-      Err(e) => return Err(e)
-    }
-    match row_str_opt(row, "title") {
-      Some(manual) => if manual.trim().length() > 0 { return Ok(false) }
-      None => ()
-    }
-    let changed = match row_str_opt(row, "auto_title") {
-      Some(prev) => if prev == title { 0 } else { 1 }
-      None => 0
-    }
-    let last_n = match t.first(
-      "SELECT COALESCE(MAX(n), 0) AS n FROM entries WHERE thread = ?1",
-      [sql_db::int64_to_json(thread_id)],
-    ) {
-      Ok(Some(nr)) => row_i64(nr, "n")
-      Ok(None) => 0L
-      Err(e) => return Err(e)
-    }
-    match t.run(
-      "UPDATE threads SET auto_title = ?1, auto_title_n = ?2, auto_title_changes = auto_title_changes + ?3 WHERE id = ?4",
-      [
-        base_codec::json_str(title),
-        sql_db::int64_to_json(last_n),
-        base_codec::json_int(changed),
-        sql_db::int64_to_json(thread_id),
-      ],
-    ) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
-}
-
-/// Mark a session as having left a thread (`left_at = at_ms`), stopping inbound messages until mentioned again.
-pub fn Store::leave_thread(
-  self : Store,
-  thread_id : Int64,
-  session_key : String,
-  at_ms : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  with_write_tx(self.db, "st_leave_thread", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    match t.run(
-      "UPDATE thread_sessions SET left_at = ?1 WHERE thread = ?2 AND session = ?3 AND left_at IS NULL",
-      [sql_db::int64_to_json(at_ms), sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
-    ) {
-      Ok(n) => Ok(n > 0)
-      Err(e) => Err(e)
-    }
-  })
-}
-
 /// Message `ts` values in `thread_id` before entry `before_n` that `session_key` has not yet been delivered.
 pub fn Store::pending_before(
   self : Store,
@@ -753,22 +688,6 @@ pub fn Store::pending_before(
       }
       Ok(out)
     }
-    Err(e) => Err(e)
-  }
-}
-
-/// Return the raw `card` JSON string on the message at `(thread_id, ts)`, if any.
-pub fn Store::card_at(
-  self : Store,
-  thread_id : Int64,
-  ts : String,
-) -> Result[Option[String], sql_db::SqlError] {
-  match self.db.first(
-    "SELECT card FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND card IS NOT NULL LIMIT 1",
-    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
-  ) {
-    Ok(Some(r)) => Ok(row_str_opt(r, "card"))
-    Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
 }
@@ -801,121 +720,6 @@ pub fn Store::withdraw_card(
       Err(e) => Err(e)
     }
   })
-}
-
-/// Whether `thread_id` currently has an open pending card (system card or conversational card).
-pub fn Store::has_pending_card(
-  self : Store,
-  thread_id : Int64,
-) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT 1 AS ok FROM pending_system_cards WHERE thread = ?1 UNION ALL SELECT 1 AS ok FROM pending_cards WHERE thread = ?1 LIMIT 1",
-    [sql_db::int64_to_json(thread_id)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-/// Whether `thread_id` has a visible message posted by `agent` at `ts` that can serve as `about` for `need_human`
-/// (1:1 with Node `checkQuestion` in `station/src/sessions/conversations.ts:51-63`):
-/// - Must be `author_kind = 'agent'`, `author = agent`, and `proposal IS NULL`.
-/// - If carded (`card IS NOT NULL OR options IS NOT NULL`), `(thread_id, n)` must still be in
-///   `pending_cards` or `pending_system_cards` (excludes closed/withdrawn, answered, and superseded cards).
-/// - If plain text, `text.trim()` must be non-empty and no person message after `n` that reached an agent
-///   (`ANSWER_AFTER`) may exist.
-pub fn Store::is_own_visible_asking_message(
-  self : Store,
-  agent : String,
-  thread_id : Int64,
-  ts : String,
-) -> Result[Bool, sql_db::SqlError] {
-  let row = match self.db.first(
-    "SELECT e.n, e.text, e.card, e.options FROM entries e WHERE e.thread = ?1 AND e.ts = ?2 AND e.kind = 'message'" +
-    " AND e.author_kind = 'agent' AND e.author = ?3 AND e.proposal IS NULL LIMIT 1",
-    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts), base_codec::json_str(agent)],
-  ) {
-    Ok(Some(r)) => r
-    Ok(None) => return Ok(false)
-    Err(e) => return Err(e)
-  }
-  let msg_n = row_i64(row, "n")
-  let has_card = match row.get("card") {
-    Some(base_codec::Json::Null) | None => false
-    _ => true
-  }
-  let has_opts = match row.get("options") {
-    Some(base_codec::Json::Null) | None => false
-    _ => true
-  }
-  if has_card || has_opts {
-    return match self.db.first(
-      "SELECT 1 AS ok FROM pending_cards WHERE thread = ?1 AND n = ?2" +
-      " UNION ALL SELECT 1 AS ok FROM pending_system_cards WHERE thread = ?1 AND n = ?2 LIMIT 1",
-      [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n)],
-    ) {
-      Ok(Some(_)) => Ok(true)
-      Ok(None) => Ok(false)
-      Err(e) => Err(e)
-    }
-  }
-  let text = row_str(row, "text")
-  if text.trim().length() == 0 {
-    return Ok(false)
-  }
-  match self.db.first(
-    "SELECT 1 AS x FROM entries p WHERE p.thread = ?1 AND p.kind = 'message' AND p.author_kind = 'person' AND p.n > ?2" +
-    " AND ((SELECT surface FROM threads WHERE id = ?1) = '" + STILLFAIL_SURFACE + "' OR EXISTS (SELECT 1 FROM deliveries d WHERE d.thread = ?1 AND d.n = p.n)) LIMIT 1",
-    [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(msg_n)],
-  ) {
-    Ok(Some(_)) => Ok(false)
-    Ok(None) => Ok(true)
-    Err(e) => Err(e)
-  }
-}
-
-/// Find the thread owning message `(surface, channel, ts)`, falling back to `thread_ts = ts`
-/// (1:1 with Node `store.ts:3158` `threadOfMessage`).
-pub fn Store::thread_of_message(
-  self : Store,
-  surface : String,
-  channel : String,
-  ts : String,
-) -> Result[Option[ThreadRow], sql_db::SqlError] {
-  let surf = own_name(surface)
-  match self.db.first(
-    "SELECT t.* FROM entries e JOIN threads t ON t.id = e.thread WHERE t.surface = ?1 AND t.channel = ?2 AND e.ts = ?3 LIMIT 1",
-    [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(ts)],
-  ) {
-    Ok(Some(r)) => return Ok(Some(decode_thread_row(r)))
-    Ok(None) => ()
-    Err(e) => return Err(e)
-  }
-  match self.db.first(
-    "SELECT * FROM threads WHERE surface = ?1 AND channel = ?2 AND thread_ts = ?3 LIMIT 1",
-    [base_codec::json_str(surf), base_codec::json_str(channel), base_codec::json_str(ts)],
-  ) {
-    Ok(Some(r)) => Ok(Some(decode_thread_row(r)))
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
-  }
-}
-
-/// Whether `thread_id` has a visible message with `ts`.
-pub fn Store::has_visible_message(
-  self : Store,
-  thread_id : Int64,
-  ts : String,
-) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT 1 AS ok FROM entries WHERE thread = ?1 AND ts = ?2 AND kind = 'message' LIMIT 1",
-    [sql_db::int64_to_json(thread_id), base_codec::json_str(ts)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
 }
 
 /// Whether `thread_id` was archived by hand (1:1 with Node `store.ts:2510` `manuallyArchived`).
@@ -961,60 +765,6 @@ pub fn Store::thread_manually_archived(
   ) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-/// Whether `session_key` has joined `thread_id` (regardless of `left_at`).
-pub fn Store::is_session_in_thread(
-  self : Store,
-  thread_id : Int64,
-  session_key : String,
-) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 AND session = ?2 LIMIT 1",
-    [sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-/// Whether `session_key` is currently following `thread_id` (`left_at IS NULL`).
-pub fn Store::is_session_following_thread(
-  self : Store,
-  thread_id : Int64,
-  session_key : String,
-) -> Result[Bool, sql_db::SqlError] {
-  match self.db.first(
-    "SELECT 1 AS ok FROM thread_sessions WHERE thread = ?1 AND session = ?2 AND left_at IS NULL LIMIT 1",
-    [sql_db::int64_to_json(thread_id), base_codec::json_str(session_key)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-/// Recent thread IDs joined by `session_key` (bounded to `limit`).
-pub fn Store::session_thread_ids(
-  self : Store,
-  session_key : String,
-  limit : Int = 64,
-) -> Result[Array[Int64], sql_db::SqlError] {
-  let eff = if limit < 1 { 1 } else if limit > 256 { 256 } else { limit }
-  match self.db.all(
-    "SELECT thread FROM thread_sessions WHERE session = ?1 ORDER BY joined_at DESC, rowid DESC LIMIT ?2",
-    [base_codec::json_str(session_key), base_codec::json_int(eff)],
-  ) {
-    Ok(rows) => {
-      let out : Array[Int64] = []
-      for i in 0..<rows.length() {
-        out.push(row_i64(rows[i], "thread"))
-      }
-      Ok(out)
-    }
     Err(e) => Err(e)
   }
 }
@@ -1585,29 +1335,6 @@ pub fn Store::waiting_for_person_of(
   }
 }
 
-/// Marks pending deliveries for `keys` delivered at `now_ms`, returning the keys whose rows actually changed
-/// so callers can emit `"session"` store changes (`#9038`).
-pub fn Store::delivered_there(
-  self : Store,
-  keys : Array[String],
-  now_ms : Int64,
-) -> Result[Array[String], sql_db::SqlError] {
-  with_write_tx(self.db, "st_delivered_there", fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-    let changed : Array[String] = []
-    for i in 0..<keys.length() {
-      let k = keys[i]
-      match t.run(
-        "UPDATE deliveries SET delivered_at = ?2 WHERE session = ?1 AND delivered_at IS NULL",
-        [base_codec::json_str(k), sql_db::int64_to_json(now_ms)],
-      ) {
-        Ok(n) => if n > 0 { changed.push(k) }
-        Err(e) => return Err(e)
-      }
-    }
-    Ok(changed)
-  })
-}
-
 // ── Borrowed-profile O(1) witness queries & tracker (`#9025`) ──
 
 pub let LIVE_ON_PROFILE_SQL : String =
@@ -2044,25 +1771,6 @@ pub fn Store::get_rig_add(
     [base_codec::json_str(ws), base_codec::json_str(rig)],
   ) {
     Ok(Some(row)) => Ok(Some(row_str(row, "body")))
-    Ok(None) => Ok(None)
-    Err(e) => Err(e)
-  }
-}
-
-/// Read the persisted optional personal-lock `pin` JSON stored alongside `rig_adds`, or `None` if absent.
-pub fn Store::get_rig_add_pin(
-  self : Store,
-  ws : String,
-  rig : String,
-) -> Result[Option[String], sql_db::SqlError] {
-  match self.db.first(
-    "SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2",
-    [base_codec::json_str(ws), base_codec::json_str(rig)],
-  ) {
-    Ok(Some(row)) => {
-      let p = row_str(row, "pin")
-      if p.length() > 0 { Ok(Some(p)) } else { Ok(None) }
-    }
     Ok(None) => Ok(None)
     Err(e) => Err(e)
   }

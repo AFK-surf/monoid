@@ -971,7 +971,3 @@ pub fn RigGrantsStore::load_and_migrate(
     }
   }
 }
-
-pub fn RigGrantsStore::save_text(self : RigGrantsStore, text : String) -> Result[Unit, String] {
-  (self.write_fn)(self.canonical_path, text.to_bytes())
-}

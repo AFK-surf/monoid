@@ -58,6 +58,24 @@ fn agy_lent(auth : base_codec::Json, expires : Int64) -> base_codec::Json {
   ])
 }
 
+// What of a sign-in goes to an account pool's target (index.ts `poolAgyLent`): the access token and when it ends, how
+// it signs in and its tier or project, each named; a field the CLI adds later stays here.
+fn agy_pool_lent(auth : base_codec::Json, expires : Int64) -> base_codec::Json {
+  let pick = fn(from : base_codec::Json, keys : Array[String]) -> base_codec::Json {
+    let out : Array[(String,base_codec::Json)] = []
+    for k in keys { match jget(from,k) { Str(v) => out.push((k,base_codec::json_str(v))); Num(n,r) => out.push((k,base_codec::Json::Num(n,r))); _ => () } }
+    base_codec::json_obj(out)
+  }
+  base_codec::json_obj([
+    ("runtime",base_codec::json_str("agy")),
+    ("token",pick(jget(auth,"token"),["access_token","token_type","expiry","expires_in"])),
+    ("email",str_or_null(auth,"id_token_email")),
+    ("auth_method",str_or_null(auth,"auth_method")),
+    ("stored",pick(auth,["auth_method","user_tier","tier_display_name","project_id"])),
+    ("expiresAt",base_codec::json_int64(expires)),
+  ])
+}
+
 // A lent sign-in as a borrower keeps it (agy.ts `agyLentFile`): the access token its host lent, no refresh token (so
 // `agy` never renews it here), with what else the host's file holds.
 fn agy_lent_file(got : base_codec::Json) -> String {
@@ -172,7 +190,10 @@ fn Sharing::lend_agy_now(self : Sharing, w : Option[World], req : host_mesh::Pee
   let _ = self
   let (auth,expires) = agy_auth(w,home)
   if expires - since < AGY_MIN_MS || expires <= sh_now(w) { req.answer(Err("the Antigravity CLI sign-in here runs out soon and cannot be renewed now")); return }
-  answer_json(req,agy_lent(auth,expires))
+  if !req.outside { answer_json(req,agy_lent(auth,expires)); return }
+  // (to a pool's target: what is named alone, within its provider's own)
+  if !pool_lent_ok("agy",expires,sh_now(w)) { req.answer(Err(POOL_TOO_LONG)); return }
+  answer_json(req,agy_pool_lent(auth,expires))
 }
 
 // A borrower's copy given what its host lent: the sign-in file, and the account's email beside it.

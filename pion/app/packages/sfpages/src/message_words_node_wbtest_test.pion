@@ -884,3 +884,45 @@ test "comma look: outgoing primary bubble uses on_primary for find underline, qu
     panic("expected on_primary passage flash tint on Comma primary bubble, not blue accent")
   }
 }
+
+///|
+test "comma look: outgoing primary bubble uses translucent white for drag selection and Cmd-hover highlight" {
+  let msg = sfbase::Message::{ ..said_msg(mine=true), text: "hello comma highlight test.", words: Option::None }
+  let t = said_new(760.0, fn(v, src, here) {
+    sf::set_comma_look(true)
+    ui::words_picked(v)
+    ui::words_cmd_pick(v, fn() { true }, fn() { sf::theme().p.accent }, fn(_, _) { })
+    v.box(fn(row) {
+      ui::picked_of(row, "m:comma-sel")
+      mine_said_node(row, src, here, fn() { "m:comma-sel" }, fn() { 0.0 }, fn() { 0.0 }, fn() { msg }) |> ignore
+    }, loc="src/sfpages/message_words_node_wbtest.mbt:820:5-824:7@stillfail")
+    |> ignore
+  })
+  t.draw()
+  let (rx, ry, rw, rh) = collections::opt_unwrap(t.rect_of("hello comma highlight test."))
+  let mid_y = ry + rh / 2.0
+
+  // 1. Cmd-hover highlights with translucent white fill + white underline instead of blue accent
+  t.hold_mods(ui::mod_cmd)
+  t.move_to(rx + 24.0, mid_y)
+  t.draw()
+  let want_hover_fill = 0xFFFFFF3DL
+  let want_underline = 0xFFFFFFE6L
+  let accent_fill = (sf::theme().p.accent & 0xFFFFFF00L) | 0x26L
+  let has_rect = fn(color : Int64) { collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == color }) }
+  if !has_rect(want_hover_fill) || !has_rect(want_underline) || has_rect(accent_fill) {
+    sf::set_comma_look(false)
+    panic("expected translucent white Cmd-hover fill and white underline on Comma primary bubble")
+  }
+  t.hold_mods(0)
+
+  // 2. Drag selection highlights with translucent white (alpha 0.30 = 0x4D) instead of blue desk.sel_color
+  t.drag(rx + 2.0, mid_y, rx + rw - 8.0, mid_y)
+  t.draw()
+  let want_sel = sf::alpha(sf::theme().p.on_primary, 0.30)
+  if !has_rect(want_sel) || has_rect(0x3B82F64DL) {
+    sf::set_comma_look(false)
+    panic("expected translucent white selection highlight on Comma primary bubble")
+  }
+  sf::set_comma_look(false)
+}

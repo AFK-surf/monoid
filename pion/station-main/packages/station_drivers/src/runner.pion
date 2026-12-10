@@ -99,11 +99,6 @@ pub fn is_runner_live_strict(info : RunnerInfo, pid_alive : Bool, os_start_time_
   }
 }
 
-// Control frame encoders (station -> runner)
-pub fn encode_runner_attach() -> String {
-  "{\"op\":\"attach\"}\n"
-}
-
 pub fn encode_runner_signal(signal : String, group : Bool) -> String {
   base_codec::json_stringify(
     base_codec::json_obj([

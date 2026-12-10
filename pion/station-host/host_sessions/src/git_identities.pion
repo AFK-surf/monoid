@@ -21,10 +21,6 @@ fn write_git_identities(data : String, next : base_codec::Json) -> Result[Unit,S
   if station_sys::write_file_atomic(git_identities_path(data),text.to_bytes(),mode=384) { Ok(()) } else { Err("could not save git-identities.json") }
 }
 
-fn git_status_of(data : String, workspace : String, email : String) -> base_codec::Json {
-  prop(station_drivers::git_identities_get_response(read_git_identities(data),workspace,email),"me")
-}
-
 // The member a session works for, by email (hub.ts `memberEmailOf`); None for one of no email.
 fn session_member_email(db : sql_db::Db, key : String) -> Option[String] {
   match db.first("SELECT key,created_by FROM sessions WHERE key=?",[base_codec::json_str(key)]) {

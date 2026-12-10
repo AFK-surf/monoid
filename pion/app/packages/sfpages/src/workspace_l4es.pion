@@ -26,8 +26,9 @@ fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
     let body = params.copy()
     body.push(("wakeToken", settings::str(token.text().trim())))
     body.push(("url", settings::str(address.text().trim())))
-    token.set("")
-    settings::act(core, title, "workspace.setL4es", settings::obj(body), done=sf::t("web-pages.settings.l4es.saved"), then=fn(_) { editing.set(false) })
+    // The failure toast reads 无法{what}: name the act, never the panel's title.
+    let what = sf::t(if signals::untracked(bound) { "web-pages.settings.l4es.update" } else { "web-pages.settings.l4es.bind" })
+    settings::act(core, what, "workspace.setL4es", settings::obj(body), done=sf::t("web-pages.settings.l4es.saved"), then=fn(_) { token.set(""); editing.set(false) })
   }
   sf::panel_nodes(title, from=from, form=true, fn(v, _close) {
     v.show(fn() { manager() && bound() && !editing.get() }, fn(body) {

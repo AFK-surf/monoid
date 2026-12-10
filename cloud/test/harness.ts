@@ -265,7 +265,7 @@ export async function harness(
           const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
-        if (options.l4es && (options.l4es.origins ?? "https://sandbox.l4es.dev").split(",").includes(url.origin)) {
+        if (options.l4es && (options.l4es.origins ?? "https://l4es.afk.surf").split(",").includes(url.origin)) {
           const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }

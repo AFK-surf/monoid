@@ -5651,3 +5651,47 @@ test("passwordsChanged_and_vaultChanged_with_null_reproject_chat_cards", async (
     t.store.runner.shutdown();
   }
 });
+
+test("an_accounts_page_names_the_chat_a_colab_machines_task_is_of_where_its_station_told_it_and_the_device_has_that_chat", async () => {
+  const t = setup({ all: true });
+  const other = "a".repeat(64);
+  t.set(workspace(), { id: "ws", stations: [{ id: "st", name: "studio", last_seen: null, version: null }, { id: other, name: "lab", last_seen: null, version: null }] });
+  t.set(link("ws/st"), { state: "online" });
+  t.set(link(`ws/${other}`), { state: "online" });
+  t.set(overview(`ws/${other}`), overviewOf([], []));
+  const now = t.host.nowMs();
+  const machine = (id: string, chat?: J): J => ({ id, gpu: "G4", highRam: false, pool: { startedAt: now - 60_000, ...(chat !== undefined ? { chat } : {}) } });
+  const quota = { state: "ok", windows: [], detail: null, checkedAt: now, machines: [
+    // (this station's chat; another station's of the workspace; one this device's lists have not; one told nothing)
+    machine("gpu-g4-s-1", { session: "chat:c-here" }),
+    machine("gpu-g4-s-2", { station: other, session: "chat:c-there" }),
+    machine("gpu-g4-s-3", { session: "chat:c-unknown" }),
+    machine("gpu-g4-s-4"),
+  ] };
+  t.set(overview("ws/st"), overviewOf([], [profile("colab-1", { quota })]));
+  t.set(rows("ws/st"), [{ ...row("c-here", now), session: "chat:c-here", title: "训练 LoRA" }]);
+  t.set(rows(`ws/${other}`), [{ ...row("c-there", now), session: "chat:c-there", title: "渲染样片" }]);
+  const u = ui();
+  t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/st", id: "colab-1" });
+  await t.host.time.pass(100);
+  await t.read(u, 1);
+  assert.ok(u.value !== undefined, JSON.stringify(u.error));
+  const machines = (u.value as J).profile.quota.machines as J[];
+  assert.deepEqual(machines.map((m) => m.chat ?? null), [
+    { station: "ws/st", session: "chat:c-here", title: "训练 LoRA" },
+    { station: `ws/${other}`, session: "chat:c-there", title: "渲染样片" },
+    null,
+    null,
+  ]);
+  // (nothing of the station's own words for it goes out: no pool, the rows' words alone)
+  assert.equal(JSON.stringify(machines).includes("chat:c-unknown"), false);
+  assert.ok(machines.every((m) => !("pool" in m)));
+  // A chat renamed: its row says so (the page reads its lists).
+  t.set(rows("ws/st"), [{ ...row("c-here", now), session: "chat:c-here", title: "训练 LoRA（二）" }]);
+  await t.read(u, 1);
+  assert.equal(((u.value as J).profile.quota.machines as J[])[0].chat.title, "训练 LoRA（二）");
+  // Its station telling no chat (a viewer of another workspace is told none): no row names one.
+  t.set(overview("ws/st"), overviewOf([], [profile("colab-1", { quota: { ...quota, machines: quota.machines.map((m: J) => ({ ...m, pool: { startedAt: m.pool.startedAt } })) } })]));
+  await t.read(u, 1);
+  assert.ok(((u.value as J).profile.quota.machines as J[]).every((m) => !("chat" in m)));
+});
