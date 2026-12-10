@@ -2933,7 +2933,7 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
   }
   for (let i = 0; i < per * 2; i++) {
     const attrs = rng.next() < 0.1 ? rng.pick([null, "x", [1]]) : {};
-    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text", "core_kind", "core_decode_ms", "worst_frame_ms", "worst_tree_ms", "worst_msgs_ms", "worst_paint_ms", "moved_frames", "late_vsync", "late_vsync_max_ms", "present_jank", "active_low_hz", "true_gpu_over_8", "true_gpu_max_ms", "top_hz"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
+    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text", "core_kind", "core_decode_ms", "worst_frame_ms", "worst_tree_ms", "worst_msgs_ms", "worst_paint_ms", "moved_frames", "late_vsync", "late_vsync_max_ms", "present_jank", "active_low_hz", "true_gpu_over_8", "true_gpu_max_ms", "top_hz", "p_incl"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
     const call = callsTs.parseCall("client.metric", { kind: "bar_switch", attrs });
     assertExact(call.attrs, await rpc.call("client.metricAttrs", { attrs }), `metric attrs ${JSON.stringify(attrs)}`);
     n.reports++;

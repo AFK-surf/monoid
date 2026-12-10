@@ -557,6 +557,7 @@ fn reports_start() -> Unit {
   })
   if !has_host {
     // (a build that reports nothing still keeps its long hangs in this device's log and mirrors severe hangs/summaries)
+    hang_windows_start()
     ui::hangs_told(Some(fn(h) {
       hang_keep_local(h)
       if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
@@ -572,9 +573,7 @@ fn reports_start() -> Unit {
       let decode_now = core::decode_fg_ms_total()
       let decode_ms = if decode_now >= hang_decode_start_ms.v { decode_now - hang_decode_start_ms.v } else { 0.0 }
       hang_decode_start_ms.v = decode_now
-      if hang_summary_should_send(s) && reporting_allowed() {
-        core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)))
-      }
+      hang_window_said(hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)), hang_summary_should_send(s) && reporting_allowed(), fn(params) { core::call("client.metric", params=params) })
     }))
     // (no host's error report: what the UI could not do as asked goes as the core's `client.error` span, to Cloud Trace
     // with the rest of its traces, and to the host's log; a page showing 这部分显示出错了 said nothing otherwise)
@@ -612,6 +611,7 @@ fn reports_start() -> Unit {
   }
   // the window thread's hangs (mbui's src/ui/journal.mbt), those hang_gate lets go; what the app did while shown as it
   // is hidden, its hangs all counted (hangs per hour shown), the heaviest held sent before it and how many were not
+  hang_windows_start()
   ui::hangs_told(Some(fn(h) {
     hang_keep_local(h)
     if h.stall_ms <= hang_outlier_ms && h.stall_ms > max_hang_ms.v {
@@ -667,9 +667,7 @@ fn reports_start() -> Unit {
       j => j
     }
     host_tell("hang_summary", json.stringify(), "", 0, 0) |> ignore
-    if hang_summary_should_send(s) && reporting_allowed() {
-      core::call("client.metric", params=hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)))
-    }
+    hang_window_said(hang_summary_metric_params(s, peak_ms, decode_ms=Some(decode_ms)), hang_summary_should_send(s) && reporting_allowed(), fn(params) { core::call("client.metric", params=params) })
   }))
   use_mb_bar.v = host_tell("bar_switch_ready", "", "", 0, 0) != 0
   if !use_mb_bar.v {

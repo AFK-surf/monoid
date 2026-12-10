@@ -1,0 +1,68 @@
+import "codec"
+import "collections"
+import "core"
+import "ui"
+
+// Every summary window counted, not only those the gate sends: a `ui_hang_summary` metric goes for each window
+// `hang_summary_should_send` lets through as its summary is told (`p_incl` 1), and for a window it does not only if
+// invar's digest of it (`ui::window_digests_told`, told after the window's summary, in the same order) drew it into
+// the sample, with the chance it had (`p_incl`: the rate normal windows are drawn at; 1 for one invar calls abnormal).
+// Weighting each window sent by 1 / `p_incl` counts every window shown, its frames and its time with it, so a rate of
+// hangs or jank has its whole denominator. Both cores let a metric carrying `p_incl` in (0, 1] through as
+// `ui.hang_summary` (`cc_calls_client.pion`, `execute.ts`).
+
+///|
+/// A summary's metric with the chance its window had to be sent.
+fn hang_window_with_p(params : codec::Json, p : Double) -> codec::Json {
+  match params {
+    codec::Json::Object(top) =>
+    match collections::ordered_map_get_mapkey(top, "attrs") {
+      Some(codec::Json::Object(attrs)) => attrs.set("p_incl", codec::Json::Number(p, Option::None))
+      _ => ()
+    }
+    _ => ()
+  }
+  params
+}
+
+///|
+/// The summary just told: sent now if the gate let it be (`sent`), and its window waiting for its digest either way
+/// (None: sent already). At most `hang_windows_waiting_most` wait: a digest never told lets the oldest go.
+fn hang_window_said(params : codec::Json, sent : Bool, send : (codec::Json) -> Unit) -> Unit {
+  let waiting = hang_windows_waiting.v
+  if sent {
+    send(hang_window_with_p(params, 1.0))
+    waiting.push(Option::None)
+  } else {
+    waiting.push(Some(params))
+  }
+  while waiting.length() > hang_windows_waiting_most {
+    collections::arr_remove(waiting, 0) |> ignore
+  }
+}
+
+///|
+/// The digest of the oldest window waiting: sent if the gate did not and the digest drew it, with its `p_incl`.
+fn hang_window_digest(d : ui::WindowDigest, send : (codec::Json) -> Unit) -> Unit {
+  let waiting = hang_windows_waiting.v
+  if waiting.is_empty() {
+    return
+  }
+  match collections::arr_remove(waiting, 0) {
+    Some(params) if d.sampled && d.p_incl > 0.0 && d.p_incl <= 1.0 => send(hang_window_with_p(params, d.p_incl))
+    _ => ()
+  }
+}
+
+///|
+/// What `reports_start` hands invar: each window's digest, sent to the core where reporting is allowed.
+fn hang_windows_start() -> Unit {
+  hang_windows_waiting.v = []
+  ui::window_digests_told(Some(fn(d) {
+    hang_window_digest(d, fn(params) {
+      if reporting_allowed() {
+        core::call("client.metric", params=params)
+      }
+    })
+  }))
+}

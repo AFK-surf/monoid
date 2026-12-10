@@ -190,7 +190,7 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
     self.client_span(name, attrs_now)
   } else if count("stalls") > 0.0 || count("hangs") >= 3.0 || count("gpu_dropped") >= 3.0 || count("gpu_over_8") >= 5.0 ||
   count("present_jank") >= 3.0 || count("true_gpu_over_8") >= 5.0 || count("late_vsync") >= 3.0 ||
-  count("moved_over_8") + count("moved_laid_over_8") >= 5.0 {
+  count("moved_over_8") + count("moved_laid_over_8") >= 5.0 || (count("p_incl") > 0.0 && count("p_incl") <= 1.0) {
     self.client_span("ui.hang_summary", with_attrs([("stillfail.duration_ms", rounded)]))
   }
   answer

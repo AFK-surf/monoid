@@ -217,6 +217,12 @@ let max_hang_ms : signals::Ref[Double] = signals::ref_new(0.0)
 /// Static core entrypoint label ("pion", "ts", or "dual" resolved dynamically via `sfbase::core_mode_host`).
 let core_kind_ref : signals::Ref[String] = signals::ref_new("")
 
+/// Each summary window waiting for its digest (`hang_windows.pion`): its metric, None where sent already.
+let hang_windows_waiting : signals::Ref[Array[Option[codec::Json]]] = signals::ref_new([])
+
+///|
+let hang_windows_waiting_most : Int = 8
+
 /// `core::decode_fg_ms_total()` snapshot at the start of the current foreground hang summary window.
 let hang_decode_start_ms : signals::Ref[Double] = signals::ref_new(0.0)
 

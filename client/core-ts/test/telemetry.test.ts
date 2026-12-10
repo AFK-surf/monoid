@@ -196,6 +196,33 @@ test("ui.hang_summary: the screen's present jank, true GPU, late vsyncs and move
   }
 });
 
+test("ui.hang_summary: a quiet window the app drew into its sample is sent with its p_incl; one out of (0, 1] is not", async () => {
+  const host = new FakeHost();
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const bodies: unknown[] = [];
+  core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  const ui = core.connect();
+  const quiet = { hangs: 0, stalls: 0, frames: 600, shown_s: 60, moved_frames: 300 };
+  const send = (id: number, attrs: Record<string, number>) =>
+    core.receive(ui, { kind: "call", id, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 60000, attrs: { ...quiet, ...attrs } } });
+  try {
+    send(1, {});
+    send(2, { p_incl: 0 });
+    send(3, { p_incl: -0.1 });
+    send(4, { p_incl: 1.5 });
+    send(5, { p_incl: 0.1 });
+    await host.time.pass(EXPORT_MS + 50, 50);
+    const hangs = exportedSpans(bodies)
+      .filter((s) => s.name === "ui.hang_summary")
+      .map(attrsOf);
+    assert.equal(hangs.length, 1, "only the window with p_incl in (0, 1] sent");
+    assert.equal(hangs[0]!["stillfail.p_incl"], 0.1);
+    assert.equal(hangs[0]!["stillfail.frames"], 600);
+  } finally {
+    await core.close();
+  }
+});
+
 test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for bar.switch, and thresholds for ui.hang_summary", async () => {
   // Reject unknown metric kind.
   assert.throws(() => parseCall("client.metric", { kind: "unknown", duration_ms: 10 }));

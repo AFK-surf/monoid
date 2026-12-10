@@ -211,6 +211,24 @@ test "4H-16a client reports: the screen's present jank, true GPU, late vsyncs an
   ch_must(moved.contains("\"stillfail.moved_over_8\":3") && moved.contains("\"stillfail.moved_laid_over_8\":2"), "moved_over_8+moved_laid_over_8>=5: " + moved)
 }
 
+test "4H-16a client reports: a quiet window the app drew into its sample sends ui.hang_summary with its p_incl; one out of (0, 1] none" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let quiet = "\"hangs\":0,\"stalls\":0,\"frames\":600,\"shown_s\":60,\"moved_frames\":300"
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":60000,\"attrs\":{" + quiet + "}}")
+  ch_must(core.take_client_spans().length() == 0, "a quiet window with no p_incl: none sent")
+  for bad in ["0", "-0.1", "1.5"] {
+    let _ = ch_call(core, 2, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":60000,\"attrs\":{" + quiet + ",\"p_incl\":" + bad + "}}")
+    ch_must(core.take_client_spans().length() == 0, "p_incl " + bad + ": none sent")
+  }
+  let _ = ch_call(core, 3, "client.metric", "{\"kind\":\"ui_hang_summary\",\"duration_ms\":60000,\"attrs\":{" + quiet + ",\"p_incl\":0.1}}")
+  let got = core.take_client_spans()
+  ch_must(got.length() == 1, "p_incl 0.1 sends one span: " + got.length().to_string())
+  let s = bc_s(got[0])
+  ch_must(s.contains("ui.hang_summary") && s.contains("\"stillfail.p_incl\":0.1") && s.contains("\"stillfail.frames\":600"), "the sampled window with its p_incl: " + s)
+}
+
 test "4H-16a station.poster: of its station once, kept and answered of the device after; none where it has none; a refusal said; another account's answer dropped" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

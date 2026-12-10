@@ -6,14 +6,14 @@ version = "0.1.0"
 app_core = { path = "../app_core" }
 cellbuf = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "cellbuf-v0.1.0", subdir = "packages/cellbuf" }
 input = { path = "../input" }
-codec = { git = "https://github.com/AFK-surf/invar.git", rev = "2b24f3dece793c88cbeeac09df406995112dea84", subdir = "packages/codec" }
-collections = { git = "https://github.com/AFK-surf/invar.git", rev = "2b24f3dece793c88cbeeac09df406995112dea84", subdir = "packages/collections" }
+codec = { git = "https://github.com/AFK-surf/invar.git", rev = "8823227b3032008a062c935e20790bf1737ed3ab", subdir = "packages/codec" }
+collections = { git = "https://github.com/AFK-surf/invar.git", rev = "8823227b3032008a062c935e20790bf1737ed3ab", subdir = "packages/collections" }
 core = { path = "../../../app/packages/core" }
 core_runtime = { path = "../../../client-core/packages/core_runtime" }
 tty = { path = "../tty" }
 tui_host = { path = "../tui_host" }
 surfaces = { path = "../surfaces" }
-base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
 
 [link.linux]
 c_sources = ["native/platform_posix.c"]

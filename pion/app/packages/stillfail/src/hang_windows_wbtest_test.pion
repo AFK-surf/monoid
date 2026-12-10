@@ -1,0 +1,103 @@
+import "codec"
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+/// A real invar window shown, `late` frames late to the screen, then hidden, its normal windows drawn at `rate` under
+/// `salt`, told to `hang_windows.pion` as `reports_start` tells it: what it sent.
+fn hang_windows_run(late : Int, rate : Double, salt : UInt64) -> Array[codec::Json] {
+  let sent : Array[codec::Json] = []
+  let send = fn(p : codec::Json) { sent.push(p) }
+  hang_windows_waiting.v = []
+  let label_sig : signals::Signal[Int] = signals::signal(0)
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick \{label_sig.get()}" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      if !ui::window_sampling(rate, salt~) {
+        panic("rate refused")
+      }
+      ui::hang_summary_told(Some(fn(s) { hang_window_said(hang_summary_metric_params(s, 0.0), hang_summary_should_send(s), send) }))
+      ui::window_digests_told(Some(fn(d) { hang_window_digest(d, send) }))
+    },
+  )
+  t.frame(ms=16.0)
+  for _ in 0..<late {
+    t.frame_late(20.0)
+    label_sig.set(label_sig.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  label_sig.set(label_sig.untracked() + 1)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  ui::window_digests_told(Option::None)
+  t.dispose()
+  if !hang_windows_waiting.v.is_empty() {
+    panic("every window's digest told: \{hang_windows_waiting.v.length()} left waiting")
+  }
+  sent
+}
+
+///|
+fn hang_windows_p(payload : codec::Json) -> Double {
+  guard payload is codec::Json::Object(top) else { panic("expected object payload") }
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
+    panic("expected attrs object")
+  }
+  match collections::ordered_map_get_mapkey(attrs, "p_incl") {
+    Some(codec::Json::Number(v, _)) => v
+    _ => panic("expected p_incl")
+  }
+}
+
+///|
+/// The first salt (from 1) whose first window's draw is under `rate` (`drawn`) or not.
+fn hang_windows_salt(rate : Double, drawn : Bool) -> UInt64 {
+  let mut s = 1UL
+  while (ui::window_draw(1, s) < rate) != drawn {
+    s = s + 1UL
+  }
+  s
+}
+
+///|
+test "hang windows: a quiet window is sent only as its digest draws it, with p_incl the rate; one the gate sends goes once with p_incl 1" {
+  let drawn = hang_windows_run(0, 0.25, hang_windows_salt(0.25, true))
+  if drawn.length() != 1 {
+    panic("a quiet window drawn: one metric, got \{drawn.length()}")
+  }
+  if hang_windows_p(drawn[0]) != 0.25 {
+    panic("drawn at 0.25: p_incl \{hang_windows_p(drawn[0])}")
+  }
+  let not_drawn = hang_windows_run(0, 0.25, hang_windows_salt(0.25, false))
+  if not_drawn.length() != 0 {
+    panic("a quiet window not drawn: none sent, got \{not_drawn.length()}")
+  }
+  // (3 frames late to the screen: the gate sends it as its summary is told, never again as its digest is)
+  let gated = hang_windows_run(3, 0.25, hang_windows_salt(0.25, false))
+  if gated.length() != 1 || hang_windows_p(gated[0]) != 1.0 {
+    panic("a gated window: one metric with p_incl 1, got \{gated.length()}")
+  }
+  let gated_drawn = hang_windows_run(3, 0.25, hang_windows_salt(0.25, true))
+  if gated_drawn.length() != 1 || hang_windows_p(gated_drawn[0]) != 1.0 {
+    panic("a gated window drawn too: still one metric with p_incl 1, got \{gated_drawn.length()}")
+  }
+}
+
+///|
+test "hang windows: at most hang_windows_waiting_most wait for a digest never told, the oldest let go" {
+  hang_windows_waiting.v = []
+  let sent : Array[codec::Json] = []
+  for _ in 0..<(hang_windows_waiting_most + 3) {
+    hang_window_said(codec::Json::Object(collections::ordered_map_from_array([("attrs", codec::Json::Object(collections::ordered_map_new()))])), false, fn(p) { sent.push(p) })
+  }
+  if hang_windows_waiting.v.length() != hang_windows_waiting_most || sent.length() != 0 {
+    panic("bounded: \{hang_windows_waiting.v.length()} waiting, \{sent.length()} sent")
+  }
+  hang_windows_waiting.v = []
+}

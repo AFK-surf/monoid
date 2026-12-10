@@ -192,7 +192,9 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           num("present_jank") >= 3 ||
           num("true_gpu_over_8") >= 5 ||
           num("late_vsync") >= 3 ||
-          num("moved_over_8") + num("moved_laid_over_8") >= 5
+          num("moved_over_8") + num("moved_laid_over_8") >= 5 ||
+          // (a window the app drew into its unbiased sample of every window, with the chance it had: `hang_windows.pion`)
+          (num("p_incl") > 0 && num("p_incl") <= 1)
         ) {
           const span = inner.tracer.always("ui.hang_summary", Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));

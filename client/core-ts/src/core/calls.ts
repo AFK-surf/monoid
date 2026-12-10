@@ -461,6 +461,7 @@ const METRIC_ATTR_ALLOWLIST = new Set([
   "true_gpu_max_ms",
   "present_miss_max_ms",
   "top_hz",
+  "p_incl",
 ]);
 
 function form(name: string, params: unknown, prefix: string, actions: string[]): { topic: Topic; action: string; patch: unknown } | null {
