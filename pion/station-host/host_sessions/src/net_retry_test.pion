@@ -149,3 +149,57 @@ test "net retry: one session of a runtime tries at a time; a turn reaching its m
   // Its runtime reached: none waits on another's try any more.
   debug_assert(net_try_now(owner, "b", "claude", 600L, mono + 42_000L), "b tries")
 }
+
+test "net retry: a held start is not made again once a turn of its own began, or ended for another reason, since" {
+  let (dir, db, owner, engine) = nr_setup("drop")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let lost = "API Error: Can't reach the API server (EAI_AGAIN)"
+  fo_seed_session(db, "s7", "claude", "cc1", 0, "NULL", "opus")
+  let start_fails = fn(turn : String, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, "s7", turn, "cc1", "message", at)
+    let opening = r2_make_run("cc1", turn, ["cc1"])
+    opening.opening = true
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-old" })
+    owner.active.set("s7", opening)
+    actor_handle_ended_with(None, None, engine, db, owner, "s7", turn, Some(lost), dir, at, mono_at)
+  }
+
+  // A person writes within the 30 s: their turn begins and then fails otherwise. The held start is not made again.
+  debug_assert(start_fails("t11", now, mono), "a start held")
+  debug_assert(net_redeliver_delay_ms(owner, mono) == 30_000L, "to be made again in 30 s")
+  let _ = owner.waiting.remove("s7")
+  debug_assert(!nr_end(dir, db, owner, engine, "s7", "t12", Some("prompt is too long for the context window"), now + 5_000L, mono + 5_000L), "left for a person")
+  debug_assert(net_redeliver_delay_ms(owner, mono + 5_000L) < 0L, "nothing held to make again")
+  debug_assert(net_redeliver_due(owner, mono + 30_000L).length() == 0, "no try made besides at 30 s")
+
+  // Held again, then a turn of its own begins with the person's new message: that turn holds it, so nothing more.
+  debug_assert(start_fails("t13", now + 10_000L, mono + 10_000L), "a start held again")
+  debug_assert(net_redeliver_delay_ms(owner, mono + 10_000L) >= 0L, "held")
+  let _ = owner.active.remove("s7")
+  let thread = match db.first("SELECT id FROM threads WHERE home='s7'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "id") { Num(n, _) => n.to_int64(); _ => panic("no thread id") }
+    _ => panic("no thread")
+  }
+  debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author,author_kind,text,at) VALUES(?1,(SELECT COALESCE(MAX(n),0)+1 FROM entries WHERE thread=?1),'m-new','message','lin@example.com','person','again',?2)", [base_codec::json_num(thread.to_double()), base_codec::json_num((now + 12_000L).to_double())]).is_ok(), "a new message")
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s7','ember',1)", [base_codec::json_num(thread.to_double())])
+  debug_assert(db.run("INSERT INTO deliveries(session,thread,n) VALUES('s7',?1,(SELECT MAX(n) FROM entries WHERE thread=?1))", [base_codec::json_num(thread.to_double())]).is_ok(), "its delivery")
+  let started : Array[String] = []
+  let res = deliver_pending_with(
+    db,
+    owner,
+    Some(["s7"]),
+    fn(_p : String, _s : host_runtime::CancelToken, _b : host_runtime::Mailbox[Request]) -> Unit { () },
+    fn(_k : String) -> Bool { true },
+    fn(_r : Map[String, base_codec::Json]) -> Option[String] { None },
+    fn(_r : Map[String, base_codec::Json], _k : String, _rt : String, _p : String, _pin : Bool) -> Bool { true },
+    fn(_tids : Array[Int64]) -> Unit { () },
+    fn(_batch : InputBatch, _row : Map[String, base_codec::Json], key : String, _keyarg : base_codec::Json, _thaw : Option[String], _prompt : String, _pending : PendingInput, _newest : String) -> Result[Bool, String] {
+      started.push(key)
+      Ok(true)
+    },
+    now + 12_000L,
+  )
+  debug_assert(res.is_ok() && started.length() == 1, "the person's message began a turn")
+  debug_assert(net_redeliver_delay_ms(owner, mono + 12_000L) < 0L, "the held start let go")
+}

@@ -182,7 +182,7 @@ fn net_forget(owner : TurnOwner, key : String) -> Unit {
   let sk = carry_slot_key(owner.data, key)
   NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
   NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
-  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { let _ = m.remove(sk) })
+  net_redeliver_drop(owner, key)
   let prefix = canonical_db_path(owner.data) + "\u{0}"
   NET_PROBES.with_lock(fn(m : Map[String, String]) -> Unit {
     for ps in m.keys() {
@@ -211,6 +211,7 @@ fn net_turn_ended(db : sql_db::Db, owner : TurnOwner, key : String, runtime : St
   if !lost {
     NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
     NET_STARTS.with_lock(fn(m : Map[String, Int]) -> Unit { let _ = m.remove(sk) })
+    net_redeliver_drop(owner, key)
   }
   let ps = net_probe_slot(owner.data, runtime)
   if !reached {
@@ -295,6 +296,12 @@ fn net_redeliver_due(owner : TurnOwner, now_mono_ms : Int64) -> Array[String] {
   })
   for key in due { let _ = owner.failed_input.remove(key) }
   due
+}
+
+// Its held start is not to be made again: a turn of its own began (holding its messages) or ended otherwise since.
+fn net_redeliver_drop(owner : TurnOwner, key : String) -> Unit {
+  let sk = carry_slot_key(owner.data, key)
+  NET_REDELIVER.with_lock(fn(m : Map[String, NetRedeliver]) -> Unit { let _ = m.remove(sk) })
 }
 
 // How long until the next start is made again (-1: none), for the actor's next wake (`waiting_delay_ms`).
