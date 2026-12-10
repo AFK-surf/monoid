@@ -502,8 +502,9 @@ fn claude_mcp_servers_for(w : World, db : sql_db::Db, owner : TurnOwner, row : M
   match owner.mcp {
     Some(m) => {
       let ws = optional(text_column(row, "ws")).unwrap_or(home_workspace(w, owner.data).unwrap_or(""))
+      // (a mount `[<display>=]<server>[@<station>]` left out where a session server of its display name shadows it)
       for s in m.managed.exposed_server_names_for(w, ws) {
-        if s != "" && !seen.contains(s) { seen.set(s, true); out.push(s) }
+        if s != "" && !seen.contains(s) && !seen.contains(s.split("@")[0].split("=")[0]) { seen.set(s, true); out.push(s) }
       }
     }
     None => ()

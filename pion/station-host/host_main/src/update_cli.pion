@@ -615,8 +615,25 @@ fn run_station_cli(w : World, args : Array[String], cmd : String, cli_args : Arr
   let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), home, sep="/")
   let default_app = opt(args, "--app").unwrap_or(resolve_default_app(args))
   let create_identity = cmd == "id" || cmd == "enroll"
-  let ports = build_host_cli_ports(w, data, default_app, process_start_ms=process_start_ms, create_identity=create_identity)
+  let base = build_host_cli_ports(w, data, default_app, process_start_ms=process_start_ms, create_identity=create_identity)
+  // ML-DSA-87 is verified on the Rust shell (`crypto.mldsa87Verify`), which a CLI process has not started: start one
+  // for the first such signature, else every hybrid- or ML-DSA-signed release is refused as not verifying.
+  let shell_dir = station_sys::tmpdir() + "/stillfail-cli-" + host_shim::pid().to_string()
+  let started : Array[Bool] = [false]
+  let ports = station_cli::CliPorts::{
+    ..base,
+    verify_fn: Some(fn(alg : String, pk : Bytes, sig : Bytes, msg : Bytes) -> Bool {
+      if alg == "ML-DSA-87" && !started[0] && !host_shim::shell_active() {
+        started[0] = host_shim::start(shell_dir, false)
+      }
+      host_mesh::verify_cli_signature(alg, pk, sig, msg)
+    }),
+  }
   let res = station_cli::dispatch_cli(cli_args, env, ports)
+  if started[0] {
+    host_shim::stop()
+    let _ = station_sys::rmdir(shell_dir)
+  }
   if res.stdout.length() > 0 { io_println(w, strip_trailing_nl(res.stdout)) }
   if res.stderr.length() > 0 { io_eprintln(w, strip_trailing_nl(res.stderr)) }
   res.exit_code

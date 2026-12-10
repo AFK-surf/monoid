@@ -110,6 +110,12 @@ test("the reader reads the chats a Comma connect sends as the worker does", { sk
       }
       for (const [limit, before] of [[3, undefined], [3, "2200.0"], [2, "1700.5"], [0, "x.y"], [5000, "2400"], [2.5, " 2400 .0x10"]] as const)
         out.push(await read(r, "outflowChats", { since: 0, limit, before, pages }, lang));
+      // By key (a Task index's chats-only build): those chats and those of the sessions, `gone` the rest.
+      out.push(await read(r, "outflowChats", { since: 0, limit: 1000, threads: [work, done, arch, far, 99999], sessions: ["need", "nobody"], pages }, lang));
+      out.push(await read(r, "outflowChats", { since: 1650, limit: 3, before: "2200.0", threads: [work, done, card, slack], pages }, lang));
+      out.push(await read(r, "outflowChats", { since: 0, ws: { workspace: "w2", home: false }, threads: [far, work] }, lang));
+      out.push(await read(r, "outflowChats", { since: 0, threads: [], sessions: [] }, lang));
+      out.push(await read(r, "outflowChats", { since: 0, sessions: ["far", "need"], pages }, lang));
     }
     return out;
   };
@@ -121,6 +127,21 @@ test("the reader reads the chats a Comma connect sends as the worker does", { sk
       "\"router\":true", "\"routerConnects\":[\"st1/team\"]", "\"connectParticipants\":{\"st1/team\":[\"alice@x\"]}", "\"participants\":[\"p@x\",\"q@x\"]", "\"participants\":[\"ann@x\"]", "\"title\":\"first line\"", "\"url\":\"https://app.x/o/home ws/st1/", "a%20b%2F%C3%A9%3F", "\"more\":true", "\"next\":", "\"name\":\"Ann\"", "\"surface\":\"stillfail\""])
       assert.ok(said.includes(sign), sign);
     const homeChats = new Map(((first[0] as { chats: Array<Record<string, unknown>> }).chats).map((c) => [c.thread, c]));
+    // A keyed read gives each chat as the whole read does; `gone` what the whole read does not give.
+    const keyed = await read(program, "outflowChats", { since: 0, threads: [work, done, arch, far, 99999], sessions: ["need"], pages }, "zh") as { chats: Array<Record<string, unknown>>; gone: number[]; more?: unknown };
+    const whole = await read(program, "outflowChats", { since: 0, pages }, "zh") as { chats: Array<Record<string, unknown>> };
+    const wholeBy = new Map(whole.chats.map((c) => [c.thread, c]));
+    assert.equal(keyed.more, undefined);
+    for (const c of keyed.chats) assert.deepEqual(c, wholeBy.get(c.thread as number));
+    assert.deepEqual(keyed.chats.map((c) => c.thread).sort((a, b) => (a as number) - (b as number)), [work, done, need, card, arch].sort((a, b) => a - b));
+    assert.deepEqual(keyed.gone, [far, 99999].sort((a, b) => a - b), "of another workspace, and none such");
+    assert.equal((await read(program, "outflowChats", { since: 0, threads: ["x"] }, "zh") as { error?: string }).error, "invalid outflow chat keys");
+    // A session of another workspace names no chat of this one's read, neither given nor gone (workspaces stay apart):
+    // `far` (w2) is in the home chat `work` and in its own `far`.
+    const otherWs = await read(program, "outflowChats", { since: 0, sessions: ["far"], pages }, "zh") as { chats: unknown[]; gone: number[] };
+    assert.deepEqual([otherWs.chats, otherWs.gone], [[], []]);
+    const ownWs = await read(program, "outflowChats", { since: 0, ws: { workspace: "w2", home: false }, sessions: ["far"] }, "zh") as { chats: Array<Record<string, unknown>>; gone: number[] };
+    assert.deepEqual(ownWs.chats.map((c) => c.thread).sort((a, b) => (a as number) - (b as number)), [work, far].sort((a, b) => a - b), "of its own workspace, its chats");
     assert.equal(homeChats.get(ansCard)?.state, "working");
     assert.equal("attention" in (homeChats.get(ansCard) ?? {}), false);
     assert.equal(homeChats.get(closedCard)?.state, "ended");

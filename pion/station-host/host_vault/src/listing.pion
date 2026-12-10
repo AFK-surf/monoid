@@ -81,7 +81,7 @@ fn list_plain(db : sql_db::Db,caller : Caller,home : String,person : String,now 
     items.push(base_codec::json_obj(fields))
   }
   // (then the personal secrets of other workspaces granted this chat: secrets.ts `listings`)
-  for c in cross_listed(db,caller.workspace,session) { items.push(c) }
+  for c in cross_listed(db,caller.workspace,session,owner=owner) { items.push(c) }
   let held : Array[base_codec::Json] = []
   let grants = match db.all("SELECT g.id,g.body,strftime('%Y-%m-%dT%H:%M:%fZ',COALESCE(json_extract(g.body,'$.until'),json_extract(g.body,'$.grant.exp')),'unixepoch') AS deadline FROM vault_grants g INDEXED BY vault_grants_session LEFT JOIN vault_requests r ON r.ws=g.ws AND r.id=g.id WHERE g.ws=? AND g.session=? AND (r.id IS NULL OR (r.status='granted' AND r.session=g.session)) ORDER BY g.id",[text(caller.workspace),text(session)]) {
     Ok(rs) => rs; Err(_) => return Err(Storage)
@@ -132,7 +132,7 @@ fn list_locked(actor : VaultActor,caller : Caller,home : String,person : String,
           shown.push(base_codec::json_obj(f))
         }
       }
-      for c in cross_listed(db,caller.workspace,session) { shown.push(c) }
+      for c in cross_listed(db,caller.workspace,session,owner=owner) { shown.push(c) }
       let held : Array[base_codec::Json] = []
       let prefix = caller.workspace + ":"
       // O(session_leases) lookup via per-session index (never traverses other sessions' grants).

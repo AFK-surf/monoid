@@ -281,23 +281,14 @@ pub fn archive_last_installed(db : sql_db::Db) -> Result[Bool, readops_core::Rea
     "archive_last_thread_delete",
   ]
   for i in 0..<triggers.length() {
-    match readops_core::one(
-      db,
-      "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
-      [base_codec::json_str("trigger"), base_codec::json_str(triggers[i])],
-    ) {
-      Ok(Some(r)) => {
-        match readops_core::field(r, "sql") {
-          base_codec::Json::Str(sql) => {
-            if !sql.contains("archive_last_v1") {
-              return Ok(false)
-            }
-          }
-          _ => return Ok(false)
+    match db.sqlite_master_sql("trigger", triggers[i]) {
+      Ok(Some(sql)) => {
+        if !sql.contains("archive_last_v1") {
+          return Ok(false)
         }
       }
       Ok(None) => return Ok(false)
-      Err(e) => return Err(e)
+      Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
   Ok(true)

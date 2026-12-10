@@ -59,18 +59,14 @@ const RUNS = { "first-page": false, "six-pages": true };
 const KEPT = new Set(["workspace", "stations", "stationNet", "profiles", "connects", "usage", "archive", "chat"]);
 const KEPT_CAUSES = new Set(["host", "quota", "message", "minute"]);
 /// Fields of a value the Pion core says that the TypeScript rig's value has not, each with why: held apart, asserted by
-/// the replay on its own, every other field equal.
-const APART = {
-  // (the rig gives the views `ways` but not the device's git identity, `gitIdentityOf`: the core says it as
-  // views/git-identity.ts `shown` says it of what the workspace's stations answered GET /git-identities (`steps`,
-  // `GIT_IDENTITY`): nothing pending nor kept here, the first station's identity adopted as confirmed (`carry`, the
-  // station not held and its value not empty: `#seq` one more, views/git-identity.ts:548), the others the same; no
-  // station outdated nor in error)
-  workspaceWays: { gitIdentity: { gitName: "Example Person", gitEmail: "dev@example.com", outdated: [], error: "", seq: 2 } },
-};
+/// the replay on its own, every other field equal. None now: the rig gives the views the person's Git commit identity
+/// (`gitIdentityOf`, of what `real-size.ts` `records` keeps), and the stations answer what it keeps (`GIT_IDENTITY`).
+const APART = {};
 /// What a station answers GET /git-identities of the person (`me`) and the workspace's members.
+/// (the identity `real-size.ts` `records` keeps as confirmed, `gitIdentityPrefs`: taken by the stations up, so each says
+/// the same of it)
 const GIT_IDENTITY = (base, email) => {
-  const me = { email, gitName: "Example Person", gitEmail: "dev@example.com", updatedAt: base - 86_400_000 };
+  const me = { email, gitName: PEOPLE[0].name, gitEmail: PEOPLE[0].email, updatedAt: base - 86_400_000 };
   return { workspace: "ws", members: [me], me };
 };
 // (the chat's station's stream resumed from where the device heard it last, `steps`; and how long its connection's card

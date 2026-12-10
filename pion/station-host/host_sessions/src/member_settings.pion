@@ -253,6 +253,7 @@ fn agent_env_put(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_http::
     if next.length() > 0 { base_codec::json_obj_set(fields,"agentEnv",env_json(next)) } else { fields_drop(fields,"agentEnv") }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   let cfg = config_now(w,owner.data)
+  host_upkeep::set_agent_egress(agent_env_egress(cfg))
   if base_codec::json_stringify(env_json(agent_env_of(cfg))) != base_codec::json_stringify(env_json(before)) { every_changed(owner) }
   overview_changed(owner)
   reply(200,base_codec::json_stringify(base_codec::json_obj([("env",agent_env_view(cfg))])))

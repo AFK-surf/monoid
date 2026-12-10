@@ -27,6 +27,8 @@
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
 #   BUILD_MODE         --release (default) or --dev
+#   STILLFAIL_RERECORD 1 with STILLFAIL_CORE=ts: `packages/stillfail_host_rerecord` (scripted runs opted into, for
+#                      `scripts/rerecord.sh` alone; no release builds it)
 #   PIONC_JOBS         pionc --jobs (default: pionc's own)
 #   STILLFAIL_CORE     pion (default), ts or dual (above)
 #   STILLFAIL_STATICLIB 1: macOS and Linux build the Pion core's app as a static library too (link-stillfail.sh)
@@ -73,7 +75,9 @@ OUT_ROOT="${OUT_ROOT:-$APP_DIR/out}"
 STILLFAIL_CORE="${STILLFAIL_CORE:-pion}"
 case "$STILLFAIL_CORE" in
   pion) HOST_PKG="$APP_DIR/packages/stillfail_host"; LIB_TAG=""; CORE_LINK="" ;;
-  ts)   HOST_PKG="$APP_DIR/packages/stillfail_host_ts"; LIB_TAG="_ui_ts"; CORE_LINK="the app's core_api.h core (STILLFAIL_CORE=ts)" ;;
+  ts)   HOST_PKG="$APP_DIR/packages/stillfail_host_ts"; LIB_TAG="_ui_ts"; CORE_LINK="the app's core_api.h core (STILLFAIL_CORE=ts)"
+        # (STILLFAIL_RERECORD=1: the same with scripted runs opted into, packages/stillfail_host_rerecord: rerecord.sh's)
+        [ "${STILLFAIL_RERECORD:-}" != 1 ] || { HOST_PKG="$APP_DIR/packages/stillfail_host_rerecord"; LIB_TAG="_ui_rerecord"; } ;;
   dual) HOST_PKG="$APP_DIR/packages/stillfail_host_dual"; LIB_TAG="_ui_dual"; CORE_LINK="libstillfail_shell.so and the Hermes core (STILLFAIL_CORE=dual)" ;;
   *) echo "build-stillfail.sh: STILLFAIL_CORE must be pion, ts or dual, not $STILLFAIL_CORE" >&2; exit 2 ;;
 esac

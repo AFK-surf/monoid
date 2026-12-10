@@ -162,6 +162,13 @@ pub struct CloudSync {
   mut bearer_gen_getter : Option[() -> Int64]
   mut boundary_id_getter : Option[(String) -> Int64]
   mut on_me_not_beta : Option[(String, Int64) -> Unit]
+  // (`/v1/me` turned away for the account's asks this minute: its `Retry-After`, the account's gate closed by it)
+  mut on_me_limited : Option[(Option[Int]) -> Unit]
+  // (an event's read of a workspace's view, of the account system's minute: whether it waits for the account's gate,
+  // and what the cloud answered it, its status and `Retry-After`: `cc_account_limited.pion`, as `sync/cloud.ts`
+  // `#workspace` reads)
+  mut on_workspace_gate : Option[(String) -> Bool]
+  mut on_workspace_answered : Option[(String, Int, Option[Int]) -> Unit]
   mut on_me_fetched : Option[(CloudMe, Int64) -> Unit]
   mut on_me_listed : Option[(CloudMe, Int64) -> Unit]
   mut apply_event_patch : Option[(CloudEvent) -> Bool]
@@ -208,6 +215,9 @@ pub fn CloudSync::new(
     apply_event_patch: None,
     memberships_hints: Map::new(),
     on_me_not_beta: None,
+    on_me_limited: None,
+    on_workspace_gate: None,
+    on_workspace_answered: None,
     on_workspace_fetched: None,
     on_workspace_fetched_with_epoch: None,
     on_unauthorized_err: None,
@@ -374,8 +384,14 @@ pub fn CloudSync::set_commit_hooks(
   on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
   on_me_listed : Option[(CloudMe, Int64) -> Unit] = None,
   apply_event_patch : Option[(CloudEvent) -> Bool] = None,
+  on_me_limited : Option[(Option[Int]) -> Unit] = None,
+  on_workspace_gate : Option[(String) -> Bool] = None,
+  on_workspace_answered : Option[(String, Int, Option[Int]) -> Unit] = None,
 ) -> Unit {
   self.on_me_fetched = on_me_fetched
+  self.on_me_limited = on_me_limited
+  self.on_workspace_gate = on_workspace_gate
+  self.on_workspace_answered = on_workspace_answered
   self.on_me_listed = on_me_listed
   self.apply_event_patch = apply_event_patch
   self.on_me_not_beta = on_me_not_beta
@@ -530,6 +546,8 @@ fn CloudSync::me_reconcile_attempt(self : CloudSync, retried : Bool, list_only :
           effect::Exit::Succeeded(Err(herr)) => {
             if herr.status == 403 && herr.code == "not_beta" && self.bearer_matches(bearer_gen,cur_token) {
               match self.on_me_not_beta { Some(cb) => cb(orig_sub, req_seq); None => () }
+            } else if herr.status == 429 {
+              match self.on_me_limited { Some(cb) => cb(herr.retry_after_ms); None => () }
             } else if herr.status == 401 && !retried {
               match self.on_me_unauthorized {
                 Some(refresh) => {
@@ -624,7 +642,9 @@ pub fn CloudSync::start_events_ws(
             let captured_boundary_id = self.current_boundary_id(wid)
             let cur_origin = self.origin
             let cur_token = self.token
-            let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // (the account's gate closed: read as it opens, `cc_account_limited.pion`)
+            let waits = self.workspace_waits(wid)
+            let _ = if waits { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
               fetch_workspace_structured_k(
                 self.sh,
                 cur_origin,
@@ -636,14 +656,18 @@ pub fn CloudSync::start_events_ws(
                     return
                   }
                   match ex {
-                    effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
-                      Some(cb) => cb(ws, req_seq, captured_cred_epoch)
-                      None => match self.on_workspace_fetched {
-                        Some(cb) => cb(ws, req_seq)
-                        None => ()
+                    effect::Exit::Succeeded(Ok(ws)) => {
+                      self.workspace_answered(wid, 200, None)
+                      match self.on_workspace_fetched_with_epoch {
+                        Some(cb) => cb(ws, req_seq, captured_cred_epoch)
+                        None => match self.on_workspace_fetched {
+                          Some(cb) => cb(ws, req_seq)
+                          None => ()
+                        }
                       }
                     }
                     effect::Exit::Succeeded(Err(herr)) => {
+                      self.workspace_answered(wid, herr.status, herr.retry_after_ms)
                       if herr.status == 403 || herr.status == 404 {
                         // NEVER drop_workspace directly on 403/404 (prevents stale 403/404 from wiping rejoined
                         // workspaces or account-level `403 not_beta` from wiping valid workspaces): reconcile `/v1/me`!
@@ -663,7 +687,7 @@ pub fn CloudSync::start_events_ws(
                   fk(effect::Exit::Succeeded(()))
                 },
               )
-            })
+            })) }
           }
         }
         CloudEvent::Other("station", j) => {
@@ -677,7 +701,9 @@ pub fn CloudSync::start_events_ws(
             let captured_boundary_id = self.current_boundary_id(wid)
             let cur_origin = self.origin
             let cur_token = self.token
-            let _ = self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            // (the account's gate closed: read as it opens, `cc_account_limited.pion`)
+            let waits = self.workspace_waits(wid)
+            let _ = if waits { None } else { Some(self.sh.rt.fork_quiet_named("cloud-refresh-ws:" + wid, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
               fetch_workspace_structured_k(
                 self.sh,
                 cur_origin,
@@ -689,14 +715,18 @@ pub fn CloudSync::start_events_ws(
                     return
                   }
                   match ex {
-                    effect::Exit::Succeeded(Ok(ws)) => match self.on_workspace_fetched_with_epoch {
-                      Some(cb) => cb(ws, req_seq, captured_cred_epoch)
-                      None => match self.on_workspace_fetched {
-                        Some(cb) => cb(ws, req_seq)
-                        None => ()
+                    effect::Exit::Succeeded(Ok(ws)) => {
+                      self.workspace_answered(wid, 200, None)
+                      match self.on_workspace_fetched_with_epoch {
+                        Some(cb) => cb(ws, req_seq, captured_cred_epoch)
+                        None => match self.on_workspace_fetched {
+                          Some(cb) => cb(ws, req_seq)
+                          None => ()
+                        }
                       }
                     }
                     effect::Exit::Succeeded(Err(herr)) => {
+                      self.workspace_answered(wid, herr.status, herr.retry_after_ms)
                       if herr.status == 403 || herr.status == 404 {
                         self.trigger_me_reconcile()
                       } else if herr.status == 401 {
@@ -714,7 +744,7 @@ pub fn CloudSync::start_events_ws(
                   fk(effect::Exit::Succeeded(()))
                 },
               )
-            })
+            })) }
           }
         }
         _ => ()
@@ -769,6 +799,22 @@ pub fn CloudSync::restart_events_ws(
 ) -> Unit {
   self.stop()
   self.start_events_ws(on_event, on_reconnect=on_reconnect)
+}
+
+/// Whether an event's read of `ws`'s view waits for the account's gate (taken up as it opens) rather than asking now.
+fn CloudSync::workspace_waits(self : CloudSync, ws : String) -> Bool {
+  match self.on_workspace_gate {
+    Some(g) => g(ws)
+    None => false
+  }
+}
+
+/// What the cloud answered an event's read of `ws`'s view (`status`, 200 where it was taken).
+fn CloudSync::workspace_answered(self : CloudSync, ws : String, status : Int, retry_after_ms : Option[Int]) -> Unit {
+  match self.on_workspace_answered {
+    Some(cb) => cb(ws, status, retry_after_ms)
+    None => ()
+  }
 }
 
 /// A bare workspace event can mean a peer's mode changed without appearing in the Cloud view.

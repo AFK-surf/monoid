@@ -381,12 +381,53 @@ test "wide: a secret's page says what it is, how agents may get it and when they
 
 ///|
 test "wide: the Station place with none in the workspace is the first to add, not a phone's page" {
-  let t = wide_tester([], mode="settings-first-station")
+  let calls : Array[Made] = []
+  let t = wide_tester(calls, mode="settings-first-station")
+  settings::fixture_page("settings-first-station") |> ignore
   t.draw()
   sfbase::app.nav.replace(.Place("stations"))
   t.run_for(ui::move_most_ms)
-  // its scene and its one thing to do (the sidebar's 添加 station too)
-  if !(t.find_last("添加 station") is Some(_)) { panic("assertion failed at desk_profile_wbtest.mbt:399: expected true") }
+  // (an owner's: the first station's steps, as the settings' page has them, never that one who may must add it)
+  if !(t.find("添加第一台 station") is Some(_)) { panic("the first station's scene") }
+  if !(t.find("添加这台 Mac") is Some(_)) { panic("this machine added in one press, first") }
+  if !(t.find("添加别的电脑或服务器") is Some(_)) { panic("another machine's command under it") }
+  if t.find(sf::t("web-pages.settings.stations.noneYet")) is Some(_) { panic("no dead end: an owner may add it") }
+  // (nothing beside it says the same again: no 添加 station in the side, the page adds the first)
+  if t.find("添加 station") is Some(_) { panic("no 添加 station beside the page that adds the first") }
+  // and it adds it: another machine's command made from here
+  t.tap_text("添加别的电脑或服务器")
+  t.run_for(ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(t.find_last("生成命令"))
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(calls).filter(fn(m) { m.name == "workspace.enroll" }).count() != 1 { panic("生成命令 asks the cloud for the command") }
+}
+
+///|
+test "wide: with a station in the workspace, 添加 station beside its list again" {
+  let t = wide_tester([], mode="settings-stations")
+  t.draw()
+  sfbase::app.nav.replace(.Place("stations"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("添加 station") is Some(_)) { panic("the side's 添加 station back with a station there") }
+}
+
+///|
+test "a phone's Station place: no ＋ in the bar over the page that adds the first, its ＋ back with a station" {
+  new_run()
+  let src = fixture_app("settings-first-station")
+  settings::fixture_page("settings-first-station") |> ignore
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/desk_profile_wbtest.mbt:0:0-0:0@stillfail")
+  sfbase::app.nav.replace(.Place("stations"))
+  t.run_for(ui::move_most_ms)
+  if !(t.find("添加第一台 station") is Some(_)) { panic("the first station's page") }
+  if collections::opt_map(bar.told, fn(b) { b.action }) == Some("plus") { panic("no ＋ over the page that adds the first") }
+  new_run()
+  let src = fixture_app("settings-stations")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/desk_profile_wbtest.mbt:0:0-0:0@stillfail")
+  sfbase::app.nav.replace(.Place("stations"))
+  t.run_for(ui::move_most_ms)
+  if collections::opt_map(bar.told, fn(b) { b.action }) != Some("plus") { panic("the ＋ back with a station") }
 }
 
 ///|

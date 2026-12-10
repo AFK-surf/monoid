@@ -457,6 +457,10 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/station-test-harness/build\.sh$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
     step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
   fi
+  # (each station part's key held to the change's merge base with main: the root's tests run it too, when they run)
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/station-pion-bundle\.test\.ts$'; then
+    step "natives: the station parts' keys as at the merge base with main" node --test test/station-pion-bundle.test.ts
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
     step "natives: rustup toolchain and target setup serialized across workers" node --test test/native-rustup-lock.test.ts
   fi
@@ -489,6 +493,10 @@ if part ts; then
   # Release included-changes manifests, signing verification, and pruning rules.
   if touches '^pion/app/scripts/mac-dmg(-layout\.py|\.sh|-bg\.swift)|^pion/app/scripts/mac_dmg_layout_test\.py$'; then
     step "macOS DMG layout generator" python3 pion/app/scripts/mac_dmg_layout_test.py
+  fi
+  # A replay trace made from a run's log: only the app's lines, nothing of the machine's (pion/app/scripts/rerecord.sh).
+  if touches '^pion/app/scripts/trace(_test)?\.mjs$'; then
+    step "replay traces: what a recording keeps and refuses" node --test pion/app/scripts/trace_test.mjs
   fi
   if touches '^pion/app/scripts/mac-dmg(-test)?\.sh$'; then
     step "macOS DMG: detach by device, hdiutil one image at a time" bash pion/app/scripts/mac-dmg-test.sh
@@ -707,6 +715,12 @@ if part ts; then
   if touches '^client/core-ts/src/passwords/|^pion/client-core/scripts/gen-passwords-parity\.mjs$|^pion/client-core/packages/passwords/'; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
+  fi
+  # A station's cards as the TypeScript core shows them (pion/client-core/scripts/gen-card-shown-parity.mjs, with
+  # client/core-ts's packages): what the Pion core's `project_card` is held to, so an ask one core leaves out fails.
+  if touches '^client/core-ts/src/decisions\.ts$|^client/core-ts/src/vault-words\.ts$|^client/core-ts/src/i18n\.ts$|^client/i18n/catalog/|^pion/client-core/scripts/gen-card-shown-parity\.mjs$|^pion/client-core/packages/views/src/card_shown_parity'; then
+    prep core deps client/core-ts
+    step "pion client core card parity data from client/core-ts" after core node pion/client-core/scripts/gen-card-shown-parity.mjs --check
   fi
   # A workspace's plugins as the TypeScript core reads and changes them (pion/client-core/scripts/gen-plugins-parity.mjs,
   # with client/core-ts's packages): what the Pion core and pion/plugin_registry are held to.

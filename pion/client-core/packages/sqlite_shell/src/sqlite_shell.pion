@@ -13,10 +13,14 @@ import "effect"
 import "shell"
 import "sqlite_ffi"
 
-/// One connection the shell gave out: its handle and the database's name.
+/// One connection the shell gave out: its handle, the database's name, and the step open on it (`sql.begin`): none
+/// (0), open (1), or out of its budget and rolled back (2, `out` what ran out), every statement refused till `sql.end`.
 struct Conn {
   db : sqlite_ffi::Db
   name : String
+  mut step : Int
+  mut out : base_codec::Json
+  mut began : Int64
 }
 
 /// The shell's databases.
@@ -34,6 +38,8 @@ pub struct SqliteShell {
   pub refuse : Map[String, String]
   // (where its shell's asks find it: itself, let go of as it is disposed, the one loop of it)
   holder : Array[SqliteShell]
+  /// The test's own waiting word (`sql.meter {waiting}`), as a core's host keeps one (sql.rs `Waiting`).
+  waiting : Ptr
 }
 
 let SHELLS_MADE : Array[Int] = [0]
@@ -73,7 +79,9 @@ pub fn SqliteShell::new(
       None => fn(n : Int) -> Bytes { Bytes::new(n) }
     },
   )
-  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), holder }
+  let waiting = sqlite_ffi::alloc_len_buf()
+  sqlite_ffi::set_waiting(waiting)
+  let s = SqliteShell::{ sh, conns: Map::new(), kept: Map::new(), next_id: 1, serial: SHELLS_MADE[0], ran: [], refuse: Map::new(), holder, waiting }
   holder.push(s)
   s
 }
@@ -174,7 +182,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       Ok(db) => {
         let id = self.next_id
         self.next_id += 1
-        self.conns.set(id, Conn::{ db, name })
+        self.conns.set(id, Conn::{ db, name, step: 0, out: base_codec::json_null(), began: 0L })
         shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(id))]))
       }
       Err(m) => shell_err(m)
@@ -206,6 +214,26 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     self.kept.remove(name)
     return shell::AskResult::Ok(base_codec::json_null())
   }
+  if op == "sql.meter" {
+    match base_codec::json_get(args, "strict") {
+      Some(base_codec::Json::Num(n, _)) => sqlite_ffi::set_meter_strict(n.to_int64())
+      Some(_) => sqlite_ffi::set_meter_strict(0L)
+      None => ()
+    }
+    match base_codec::json_get(args, "waiting") {
+      Some(base_codec::Json::Bool(b)) => ptr_write_i64(self.waiting, 0L, if b { 1L } else { 0L })
+      _ => ()
+    }
+    let take = match base_codec::json_get(args, "take") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+    return match base_codec::json_parse(sqlite_ffi::take_meter_json(take=take)) {
+      base_codec::JsonParseResult::Ok(j) => shell::AskResult::Ok(j)
+      base_codec::JsonParseResult::Err(e) => shell_err(e)
+    }
+  }
+  if op == "sql.turn" {
+    let ms = match base_codec::json_get(args, "ms") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+    return shell::AskResult::Ok(self.turn(ms))
+  }
   let id = match id_arg(args) {
     Some(i) => i
     None => return shell_err("missing id")
@@ -218,9 +246,68 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     self.conns.remove(id)
     return shell::AskResult::Ok(base_codec::json_null())
   }
-  let db = match self.conns.get(id) {
-    Some(c) => c.db
+  let conn = match self.conns.get(id) {
+    Some(c) => c
     None => return shell_err("no database " + id.to_string())
+  }
+  let db = conn.db
+  if op == "sql.begin" {
+    if conn.step != 0 { return shell_err(shell::ASK_REFUSED + "step_open") }
+    if !db.autocommit() { return shell_err(shell::ASK_REFUSED + "in_transaction") }
+    let b = budget_arg(args)
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host (sql.rs `begin`):
+    // spent is no steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
+    let spent = if b.0 == 0L {
+      sqlite_ffi::BY_STEPS
+    } else if b.1 == 0L {
+      sqlite_ffi::BY_MS
+    } else if b.2 && sqlite_ffi::waiting_now() {
+      sqlite_ffi::BY_YIELD
+    } else {
+      0
+    }
+    if spent != 0 {
+      return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told_out(spent, 0L, 0L, "")))
+    }
+    let t0 = clock_monotonic_us()
+    let _ = db.budget_arm(b.0, b.1, b.2)
+    match db.exec("BEGIN IMMEDIATE") {
+      Ok(_) => ()
+      Err(e) => {
+        // (its own budget stopping the BEGIN is the step out of it, as the shell's `begin` tells it)
+        let steps = db.budget_steps()
+        let by = db.budget_disarm()
+        if !db.autocommit() { let _ = db.exec("ROLLBACK") }
+        if stopped(e.code, by) {
+          return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told_out(by, steps, (clock_monotonic_us() - t0) / 1000L, "")))
+        }
+        return shell_err(e.message)
+      }
+    }
+    conn.step = 1
+    conn.began = clock_monotonic_us()
+    return shell::AskResult::Ok(base_codec::json_null())
+  }
+  if op == "sql.end" {
+    if conn.step == 2 {
+      conn.step = 0
+      return shell::AskResult::Ok(base_codec::json_obj([("preempted", conn.out)]))
+    }
+    if conn.step == 0 { return shell_err("no step open") }
+    conn.step = 0
+    let _ = db.budget_disarm()
+    let steps = db.budget_steps()
+    let commit = match base_codec::json_get(args, "commit") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+    if !db.autocommit() {
+      match db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
+        Ok(_) => ()
+        Err(e) => {
+          if !db.autocommit() { let _ = db.exec("ROLLBACK") }
+          return shell_err(e.message)
+        }
+      }
+    }
+    return shell::AskResult::Ok(base_codec::json_obj([("steps", base_codec::json_int64(steps))]))
   }
   if op == "sql.inTransaction" {
     return shell::AskResult::Ok(base_codec::json_bool(!db.autocommit()))
@@ -234,16 +321,71 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     Some(base_codec::Json::Arr(a)) => a
     _ => []
   }
+  if conn.step == 2 {
+    return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(conn.out))
+  }
+  // A budget of the call's own, or the test's ceiling where none is armed (sql.rs `statement`).
+  let own = match base_codec::json_get(args, "budget") { Some(_) => Some(budget_arg(args)); None => None }
+  let print = sqlite_ffi::print_of(sql)
+  if own.is_some() {
+    if conn.step == 1 { return shell_err(shell::ASK_REFUSED + "step_open") }
+    if print.multi { return shell_err(shell::ASK_REFUSED + "multiple_statements") }
+    if !db.autocommit() {
+      if op == "sql.exec" || !print.select || !reads_alone(db, sql) { return shell_err(shell::ASK_REFUSED + "in_transaction") }
+    }
+  }
+  let strict = sqlite_ffi::meter_strict()
+  let armed = match own {
+    Some(b) => { let _ = db.budget_arm(b.0, b.1, b.2); true }
+    None => if strict > 0L && conn.step == 0 { let _ = db.budget_arm(strict, -1L, false); true } else { false }
+  }
+  // (its entry in this connection's meter: the statement counted there as it ends, as sql_db counts a station's)
+  let entry = db.meter_entry(print)
+  let t0 = clock_monotonic_us()
+  let ran : Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] = if op == "sql.exec" {
+    let r = match db.exec(sql) {
+      Ok(_) => Ok(([], [], 0L))
+      Err(e) => Err((e.message, e.code, 0L))
+    }
+    let by = db.budget_by()
+    let ended = clock_monotonic_us()
+    let out = match r { Err((_, code, _)) => stopped(code, by) && (armed || conn.step == 1); Ok(_) => false }
+    let _ = db.meter_note_exec(entry, if armed || conn.step == 1 { db.budget_steps() } else { 0L }, ended - t0, ended, out)
+    r
+  } else {
+    run_rows(db, sql, params, op == "sql.all", entry, t0, armed || conn.step == 1)
+  }
+  let by = if armed { db.budget_disarm() } else if conn.step == 1 { db.budget_by() } else { 0 }
+  let steps = match ran {
+    Ok((_, _, a)) => a
+    Err((_, _, a)) => a
+  }
+  let steps = if op == "sql.exec" && (armed || conn.step == 1) { db.budget_steps() } else { steps }
+  let us = clock_monotonic_us() - t0
+  let out = match ran { Err((_, code, _)) => stopped(code, by); Ok(_) => false }
+  if out {
+    let told = told_out(by, steps, us / 1000L, print.fp)
+    if own.is_none() && conn.step == 0 {
+      return shell_err("over the test budget of " + strict.to_string() + " steps: " + print.fp + " " + print.text)
+    }
+    if conn.step == 1 {
+      let _ = db.budget_disarm()
+      if !db.autocommit() { let _ = db.exec("ROLLBACK") }
+      conn.step = 2
+      conn.out = told
+    }
+    return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told))
+  }
   if op == "sql.exec" {
-    return match db.exec(sql) {
+    return match ran {
       Ok(_) => shell::AskResult::Ok(base_codec::json_null())
-      Err(e) => shell_err(e.message)
+      Err((m, _, _)) => shell_err(m)
     }
   }
   if op == "sql.run" {
-    return match run_rows(db, sql, params, false) {
+    return match ran {
       Ok(_) => shell::AskResult::Ok(base_codec::json_int(db.changes()))
-      Err(m) => shell_err(m)
+      Err((m, _, _)) => shell_err(m)
     }
   }
   if op == "sql.all" {
@@ -251,8 +393,8 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       Some(base_codec::Json::Bool(b)) => b
       _ => false
     }
-    return match run_rows(db, sql, params, true) {
-      Ok((cols, rows)) =>
+    return match ran {
+      Ok((cols, rows, _)) =>
       if named {
         let names : Array[base_codec::Json] = []
         for c in cols {
@@ -262,7 +404,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       } else {
         shell::AskResult::Ok(base_codec::json_arr(rows))
       }
-      Err(m) => shell_err(m)
+      Err((m, _, _)) => shell_err(m)
     }
   }
   shell_err("no operation " + op)
@@ -323,29 +465,53 @@ fn column_json(st : sqlite_ffi::Stmt, i : Int) -> base_codec::Json {
 
 /// `sql` prepared, bound and stepped to its end: its columns' names and rows (`rows`: kept; else a statement giving
 /// a row is refused, as rusqlite's `execute` refuses one).
+/// Whether a statement that failed with `code` was stopped by the armed budget (`by` why): interrupted, or given up
+/// waiting on another's lock.
+fn stopped(code : Int, by : Int) -> Bool {
+  by != 0 && (code == sqlite_ffi::SQLITE_INTERRUPT || code == sqlite_ffi::SQLITE_BUSY)
+}
+
+/// What a statement or step out of its budget is told as (`shell::ASK_PREEMPTED`).
+fn told_out(by : Int, steps : Int64, ms : Int64, fp : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("by", base_codec::json_str(if by == sqlite_ffi::BY_STEPS { "steps" } else if by == sqlite_ffi::BY_MS { "ms" } else { "yield" })),
+    ("steps", base_codec::json_int64(steps)),
+    ("ms", base_codec::json_int64(ms)),
+    ("fp", base_codec::json_str(fp)),
+  ])
+}
+
 fn run_rows(
   db : sqlite_ffi::Db,
   sql : String,
   params : Array[base_codec::Json],
   rows : Bool,
-) -> Result[(Array[String], Array[base_codec::Json]), String] {
+  entry : Int,
+  t0 : Int64,
+  armed : Bool,
+) -> Result[(Array[String], Array[base_codec::Json], Int64), (String, Int, Int64)] {
   let st = match db.prepare(sql) {
     Ok(s) => s
-    Err(e) => return Err(e.message)
+    Err(e) => return Err((e.message, e.code, 0L))
   }
   if st.handle == 0L {
-    return Ok(([], []))
+    return Ok(([], [], 0L))
+  }
+  // (what it cost counted to its entry as it ends, before it is finalized)
+  let note = fn(rc : Int) -> Int64 {
+    let ended = clock_monotonic_us()
+    st.meter_note(db, entry, ended - t0, ended, armed && stopped(rc, db.budget_by()))
   }
   let want = st.bind_parameter_count()
   if want != params.length() {
     let _ = st.finalize()
-    return Err("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string())
+    return Err(("Wrong number of parameters passed to query. Got " + params.length().to_string() + ", needed " + want.to_string(), sqlite_ffi::SQLITE_MISUSE, 0L))
   }
   for i in 0..<params.length() {
     let rc = bind_param(st, i + 1, params[i])
     if rc != sqlite_ffi::SQLITE_OK {
       let _ = st.finalize()
-      return Err(db.errmsg())
+      return Err((db.errmsg(), rc, 0L))
     }
   }
   let n = st.column_count()
@@ -364,7 +530,7 @@ fn run_rows(
     if rc == sqlite_ffi::SQLITE_ROW {
       if !rows {
         let _ = st.finalize()
-        return Err("Execute returned results - did you mean to call query?")
+        return Err(("Execute returned results - did you mean to call query?", rc, 0L))
       }
       let row : Array[base_codec::Json] = []
       for i in 0..<n {
@@ -375,10 +541,83 @@ fn run_rows(
       break
     } else {
       let m = db.errmsg()
+      let steps = note(rc)
       let _ = st.finalize()
-      return Err(m)
+      return Err((m, rc, steps))
     }
   }
+  let steps = note(sqlite_ffi::SQLITE_DONE)
   let _ = st.finalize()
-  Ok((cols, out))
+  Ok((cols, out, steps))
+}
+
+/// A call's `budget` as `Db::budget_arm` takes it: steps, ms (< 0: none), and whether it gives way.
+fn budget_arg(args : base_codec::Json) -> (Int64, Int64, Bool) {
+  let b = match base_codec::json_get(args, "budget") { Some(b) => b; None => base_codec::json_obj([]) }
+  let num = fn(k : String) -> Int64 {
+    match base_codec::json_get(b, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => -1L }
+  }
+  let give_way = match base_codec::json_get(b, "yield") { Some(base_codec::Json::Bool(v)) => v; _ => false }
+  (num("steps"), num("ms"), give_way)
+}
+
+/// Whether SQLite takes `sql` to read alone (`stmt_readonly`).
+fn reads_alone(db : sqlite_ffi::Db, sql : String) -> Bool {
+  match db.prepare(sql) {
+    Ok(st) => {
+      let r = st.handle != 0L && st.readonly()
+      let _ = st.finalize()
+      r
+    }
+    Err(_) => false
+  }
+}
+
+/// The 3 fingerprints of the most steps among the statements that ended in the last `ms`, every connection's merged
+/// (a core's turn reads several), each with its calls, steps and µs summed (sql.rs `sql.turn`).
+fn SqliteShell::turn(self : SqliteShell, ms : Int64) -> base_codec::Json {
+  // (fp, text, calls, steps, µs)
+  let list : Array[(String, String, Int64, Int64, Int64)] = []
+  let at : Map[String, Int] = Map::new()
+  let num = fn(e : base_codec::Json, k : String) -> Int64 {
+    match base_codec::json_get(e, k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+  }
+  let str = fn(e : base_codec::Json, k : String) -> String {
+    match base_codec::json_get(e, k) { Some(base_codec::Json::Str(t)) => t; _ => "" }
+  }
+  for id in self.conns.keys() {
+    let c = match self.conns.get(id) { Some(c) => c; None => continue }
+    let top = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "top") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+      base_codec::JsonParseResult::Err(_) => []
+    }
+    for e in top {
+      let fp = str(e, "fp")
+      match at.get(fp) {
+        Some(i) => {
+          let x = list[i]
+          list[i] = (x.0, x.1, x.2 + num(e, "calls"), x.3 + num(e, "steps"), x.4 + num(e, "us"))
+        }
+        None => {
+          at.set(fp, list.length())
+          list.push((fp, str(e, "text"), num(e, "calls"), num(e, "steps"), num(e, "us")))
+        }
+      }
+    }
+  }
+  for i in 1..<list.length() {
+    let cur = list[i]
+    let mut j = i
+    while j > 0 && (list[j - 1].3 < cur.3 || (list[j - 1].3 == cur.3 && list[j - 1].0 > cur.0)) {
+      list[j] = list[j - 1]
+      j -= 1
+    }
+    list[j] = cur
+  }
+  let top : Array[base_codec::Json] = []
+  for i in 0..<(if list.length() < 3 { list.length() } else { 3 }) {
+    let r = list[i]
+    top.push(base_codec::json_obj([("fp", base_codec::json_str(r.0)), ("text", base_codec::json_str(r.1)), ("calls", base_codec::json_int64(r.2)), ("steps", base_codec::json_int64(r.3)), ("us", base_codec::json_int64(r.4))]))
+  }
+  base_codec::json_obj([("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(false))])
 }

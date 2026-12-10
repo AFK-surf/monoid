@@ -626,21 +626,17 @@ jobs:
               station/test/mb-fault-net-and-backpressure.test.ts
           # Black-box HTTP shards: weight-balanced LPT across shards and descending execution order inside each shard
           # (`selectBlackboxShard` in `pion/station-host/tests/run-node-http-blackbox.mjs`).
+          # (what each shard must pass is the black-box manifest's, `--gate` below: never a count of cases written here,
+          # which every suite gaining a case would break)
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/3"
-            suites: 45
-            pass: 82
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/3"
-            suites: 45
-            pass: 72
           - shard: blackbox-2
             mode: blackbox
             blackbox_shard: "2/3"
-            suites: 44
-            pass: 81
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -671,7 +667,6 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
           FILES: ${{ matrix.files }}
           PASS: ${{ matrix.pass }}
-          SUITES: ${{ matrix.suites }}
           MODE: ${{ matrix.mode }}
           BLACKBOX_SHARD: ${{ matrix.blackbox_shard }}
         run: |
@@ -727,7 +722,18 @@ jobs:
               node pion/station-host/tests/run-node-http-blackbox.mjs \
                 --bin "$host_bin" \
                 --shard "$BLACKBOX_SHARD" \
+                --json "$RUNNER_TEMP/blackbox-results.json" \
                 --concurrency 12 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
+              rc=1
+            fi
+            # What this shard proves on the very binary it ran (parity_audit_lib/evidence.py): this tree, unchanged,
+            # its manifest and the binary's SHA-256, every ported_new entry of its share verified, what it discovered
+            # the tree's every suite and what it ran the runner's split's share of them. The matrix runs every shard
+            # (selftest_evidence.py's golden), so the shards together are every suite, each once, with no job of its own.
+            if ! python3 pion/station-host/scripts/parity_audit.py --gate --blackbox-results "$RUNNER_TEMP/blackbox-results.json" \
+              --binary "$host_bin" --expected-shard "$BLACKBOX_SHARD" > "$RUNNER_TEMP/blackbox-gate.json"; then
+              cat "$RUNNER_TEMP/blackbox-gate.json"
+              git status --porcelain --untracked-files=normal | head -20
               rc=1
             fi
           elif [ -n "${FILES:-}" ]; then
@@ -756,9 +762,18 @@ jobs:
             grep -Fx "# pass $PASS" "$RUNNER_TEMP/e2e.tap"
             grep -Fx '# skipped 0' "$RUNNER_TEMP/e2e.tap"
           fi
-          if [ "${MODE:-}" = "blackbox" ]; then
-            grep -Fq "Summary: $PASS passed, 0 failed, 0 skipped across $SUITES suite(s) " "$RUNNER_TEMP/blackbox.log"
-          fi
+      - name: Keep the shard's black-box evidence for people to read (the gate above decided)
+        if: always() && !cancelled() && matrix.mode == 'blackbox'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-results-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/blackbox-results.json
+            ${{ runner.temp }}/blackbox-gate.json
+          if-no-files-found: ignore
+          retention-days: 14
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

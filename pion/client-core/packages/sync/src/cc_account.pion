@@ -153,9 +153,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.feedback_me_seq = 0L
   self.feedback_me_fresh = false
   self.feedback_awaiting_me = false
-  self.feedback_retry_gen += 1
-  self.feedback_retry_active = false
-  self.feedback_retry_ids.clear()
+  self.limited_forget()
   self.ways_let_go()
   self.gi_let_go()
   self.station_host.clear()

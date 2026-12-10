@@ -1,4 +1,8 @@
-test "rig_card_home: external Comma thread posts plain text there and interactive rig card on still.fail home chat" {
+import "host_upkeep"
+import "station_ops"
+import "station_rig"
+
+test "rig_card_home: external Comma thread is handed its plain-text notice and the interactive rig card goes to the still.fail home chat" {
   let store = match DevicesStore::open(":memory:", "st-host-1") {
     Ok(s) => s
     Err(e) => panic("open DevicesStore: " + e)
@@ -56,18 +60,24 @@ test "rig_card_home: external Comma thread posts plain text there and interactiv
     target_station: None,
   }
 
-  // 1. External thread receives plain text without card; home chat is created and receives interactive card.
-  let posted = post_rig_request_card_host(store, req, 1800000000000L)
+  let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
+  let notice : Array[Option[(String, String)]] = [None]
+  let hint = "\n\nIts owner pat@example.com must approve it in the still.fail app."
+
+  // 1. The external thread's notice is handed back (its chat posts it), nothing kept there here; the home chat is made
+  //    and carries the interactive card.
+  let posted = post_rig_request_card_host(store, req, 1800000000000L, words, notice)
   let (home_id, home_n, _) = match posted {
     Some(triple) => triple
     None => panic("expected card posted to home chat")
   }
   debug_assert(home_id != 1L, "card posted to newly created home chat, not external thread")
   debug_assert(home_n == 1L, "first entry on home chat")
-  let ext_card = query_one_text(store.db, "SELECT card FROM entries WHERE thread = 1 AND author = ?1 ORDER BY n DESC LIMIT 1", "comma:TASK:100.1")
-  debug_assert(ext_card is None, "external thread entry has no interactive card")
-  let ext_text = query_one_text(store.db, "SELECT text FROM entries WHERE thread = 1 AND author = ?1 ORDER BY n DESC LIMIT 1", "comma:TASK:100.1").unwrap_or("")
-  debug_assert(ext_text.contains("still.fail app"), "external thread gets plain-text owner hint")
+  debug_assert(query_one_text(store.db, "SELECT text FROM entries WHERE thread = 1 AND author = ?1", "comma:TASK:100.1") is None, "nothing put in the external thread here")
+  match notice[0] {
+    Some((to, text)) => debug_assert(to == "TASK/100.1" && text == "Request to use station “build-box”: run iOS signing" + hint, "notice for the external thread: " + text)
+    None => panic("expected a notice for the external thread")
+  }
   let home_card = query_one_text(store.db, "SELECT card FROM entries WHERE thread = " + home_id.to_string() + " AND author = ?1 AND n = 1", "comma:TASK:100.1").unwrap_or("")
   debug_assert(home_card.contains("\"rq_ext_1\"") && home_card.contains("\"TASK/100.1\""), "home chat carries interactive rig card")
   match query_session_thread_info(store.db, "comma:TASK:100.1") {
@@ -77,7 +87,8 @@ test "rig_card_home: external Comma thread posts plain text there and interactiv
 
   // 2. Second request reuses existing home chat.
   let req2 = station_rig::RigRequest::{ ..req, id: "rq_ext_2", reason: "run second build" }
-  match post_rig_request_card_host(store, req2, 1800000010000L) {
+  notice[0] = None
+  match post_rig_request_card_host(store, req2, 1800000010000L, words, notice) {
     Some((hid2, n2, _)) => debug_assert(hid2 == home_id && n2 == 2L, "reuses existing home chat")
     None => panic("expected second card on existing home chat")
   }
@@ -88,6 +99,8 @@ test "rig_card_home: external Comma thread posts plain text there and interactiv
     "hide home chat",
   )
   let req3 = station_rig::RigRequest::{ ..req, id: "rq_ext_3", reason: "hidden fallback" }
-  debug_assert(post_rig_request_card_host(store, req3, 1800000030000L) is None, "hidden home chat skips card")
+  notice[0] = None
+  debug_assert(post_rig_request_card_host(store, req3, 1800000030000L, words, notice) is None, "hidden home chat skips card")
+  debug_assert(notice[0] == Some(("TASK/100.1", "Request to use station “build-box”: hidden fallback" + hint)), "the words alone")
   store.close()
 }

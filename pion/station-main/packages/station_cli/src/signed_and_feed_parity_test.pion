@@ -624,4 +624,20 @@ test "hybrid Ed25519 + ML-DSA-87 verify_signed enforces dual verification and bl
     if alg == "Ed25519" { crypto::ed25519_verify(pk, msg, sig) } else { false }
   }
   assert_true(verify_signed(dual_env, hybrid_trusted, verify_fn=Some(reject_pq_vf)).is_err())
+
+  // 5. ML-DSA-87 alone: verifies under a trust set of only ML-DSA-87 keys, and is refused under a hybrid one, which
+  //    requires an Ed25519 signature too.
+  let pq_only_env = base_codec::json_obj([
+    ("release", base_codec::json_str(base64::encode(words_bytes))),
+    ("signatures", base_codec::json_arr([
+      base_codec::json_obj([("alg", base_codec::json_str("ml-dsa-87")), ("key", base_codec::json_str(pq_id)), ("sig", base_codec::json_str(pq_sig_b64))]),
+    ])),
+  ])
+  let pq_trusted : Map[String, String] = Map::new()
+  pq_trusted.set(pq_id, pq_entry)
+  assert_true(verify_signed(pq_only_env, pq_trusted, verify_fn=Some(ok_vf)).is_ok())
+  match verify_signed(pq_only_env, hybrid_trusted, verify_fn=Some(ok_vf)) {
+    Err(e) => assert_true(e.contains("missing a required Ed25519 signature"))
+    Ok(_) => panic("expected a pure ML-DSA-87 release refused under a hybrid trust set")
+  }
 }

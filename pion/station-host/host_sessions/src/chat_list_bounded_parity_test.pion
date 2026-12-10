@@ -8,6 +8,7 @@
 // - station/test/chat-list-index-reader.test.ts (version error, limit=0, post-mutation parity)
 
 import "base_codec"
+import "builders_core"
 import "builders_recent"
 import "jscase"
 import "readops_core"
@@ -410,24 +411,80 @@ test "parity(chat-list-index-schema): two-connection WAL mid-query install race 
   let reader = br_open_file_db(path, false)
   let mut installed_mid_check = false
   reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
-    // Trigger right after VERSION_QUERY prepare fails (rows == -1) and before TABLES_QUERY executes:
-    // matches TS chat-list-index-schema.test.ts:53,61.
-    if !installed_mid_check && rows == -1 && sql.contains("FROM recent_chat_versions") {
+    // (right after the check read which tables there are: the writer installs the part whole then)
+    if !installed_mid_check && rows >= 0 && sql.contains("FROM sqlite_master") {
       installed_mid_check = true
       debug_assert(builders_recent::install_scope(writer).is_ok(), "writer installs scope mid-check")
     }
   }))
-  // First call MUST recognize the concurrently installed component via schema.pion:52-55 re-read!
+  // The part installed in the middle of the check is seen whole: never a part there without its version (an error).
   let first_seen = match builders_recent::installed(reader, "scope") {
     Ok(b) => b
     Err(_) => panic("installed check 1")
   }
   reader.set_query_observer(None)
-  debug_assert(installed_mid_check, "observer fired after VERSION_QUERY prepare error and triggered install_scope on writer")
-  debug_assert(first_seen, "first installed() call must return true via concurrent re-read branch (schema.pion:52-55)")
+  debug_assert(installed_mid_check, "the writer installed scope in the middle of the check")
+  debug_assert(first_seen, "the check sees the part installed in its middle, asking again what it showed")
   reader.close()
   writer.close()
   br_rm_dir(dir)
+}
+
+/// `installed` on a part another connection takes away while it is checked: `take` runs on `writer` as the reader
+/// reads `sqlite_master`'s names the second time (the first time the writer makes an unrelated table, so the names read
+/// then are not kept and the check reads them again while it asks for the part's table: what it read just before
+/// `take` says the table is there).
+fn cl_installed_while_taken(name : String, take : (sql_db::Db) -> Unit) -> Result[Bool, builders_core::StepError] {
+  let (dir, path, writer) = cl_mk_tmp_db(name)
+  debug_assert(builders_recent::install_scope(writer).is_ok(), "writer installs scope")
+  let reader = br_open_file_db(path, false)
+  let mut loads = 0
+  reader.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 && sql.contains("FROM sqlite_master") && !sql.contains("WHERE") {
+      loads += 1
+      if loads == 1 {
+        debug_assert(writer.exec("CREATE TABLE cl_unrelated (x INTEGER)").is_ok(), "writer makes an unrelated table")
+      } else if loads == 2 {
+        take(writer)
+      }
+    }
+  }))
+  let got = builders_recent::installed(reader, "scope")
+  reader.set_query_observer(None)
+  debug_assert(loads >= 2, "the writer took the part away in the middle of the check")
+  reader.close()
+  writer.close()
+  br_rm_dir(dir)
+  got
+}
+
+test "parity(chat-list-index-schema): versions table dropped in the middle of the check is judged, never a SQL error" {
+  let got = cl_installed_while_taken("schema-drop-versions", fn(w : sql_db::Db) -> Unit {
+    debug_assert(w.exec("DROP TABLE recent_chat_versions").is_ok(), "writer drops recent_chat_versions")
+  })
+  match got {
+    Err(builders_core::StepError::App(m)) =>
+    debug_assert(m.contains("incompatible or missing version"), "a part without its versions table: " + m)
+    Err(builders_core::StepError::Sql(e)) => panic("judged on what it saw before the drop: " + e.message)
+    Err(_) => panic("installed: another error")
+    Ok(b) => panic("installed said " + b.to_string() + " of a part with no versions table")
+  }
+}
+
+test "parity(chat-list-index-schema): part table and its version row deleted at once in the middle of the check is not installed" {
+  let got = cl_installed_while_taken("schema-drop-part", fn(w : sql_db::Db) -> Unit {
+    let r = w.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      t.exec("DROP TABLE recent_scope_tracked")?
+      t.run("DELETE FROM recent_chat_versions WHERE part = ?", [base_codec::json_str("scope")])?
+      Ok(())
+    })
+    debug_assert(r.is_ok(), "writer drops the part's table and its version row in one transaction")
+  })
+  match got {
+    Ok(b) => debug_assert(!b, "a part taken away whole is not installed")
+    Err(builders_core::StepError::App(m)) => panic("judged on what it saw before the part went: " + m)
+    Err(_) => panic("installed: an error for a part taken away whole")
+  }
 }
 
 test "parity(chat-list-index): failed install retry, two-conn single-snapshot read, and timestamp/thread UPDATE OR REPLACE matrix" {

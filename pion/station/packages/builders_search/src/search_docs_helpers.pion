@@ -99,14 +99,9 @@ fn db_one(
 }
 
 fn db_exists(db : sql_db::Db, kind : String, name : String) -> Result[Bool, String] {
-  match db_one(
-    db,
-    "SELECT 1 AS x FROM sqlite_master WHERE type = ? AND name = ?",
-    [base_codec::json_str(kind), base_codec::json_str(name)],
-  ) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
+  match db.has_schema(kind, name) {
+    Ok(b) => Ok(b)
+    Err(e) => Err(e.message)
   }
 }
 

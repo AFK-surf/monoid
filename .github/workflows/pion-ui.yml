@@ -1984,11 +1984,10 @@ jobs:
           export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
-          # All 93/93 sfreplay_flows tests run on every push (90/93 must pass; 87-device-pages, 86-decisions and 84-connect are pinned
-          # to their exact panic signatures while settings-device-pages.trace (#10247) and settings-decisions.trace (#11061) are re-recorded).
+          # All 93/93 sfreplay_flows tests run and pass on every push (a flow whose page changed is recorded again:
+          # pion/app/scripts/rerecord.sh, never pinned as known red).
           python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows \
             --shard "1/1" \
-            --known-fail-file pion/app/scripts/sfreplay_flows_known_upstream_red.json \
             --chunk-size 4 --jobs 4
           echo "Phase sfreplay_flows (1/1): $(( $(date +%s) - T0 ))s"
 
@@ -2219,6 +2218,7 @@ jobs:
           uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s;(void)c;(void)t; return 0; }
           uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w) { (void)s;(void)c;(void)t;(void)w; return 0; }
           uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s;(void)c;(void)j;(void)l; return 0; }
+          void sf_shell_set_waiting(const void *s, const int64_t *w) { (void)s;(void)w; }
           void sf_free(uint8_t *p, size_t l) { (void)p;(void)l; }
           STUB
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"

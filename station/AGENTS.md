@@ -40,6 +40,7 @@ Narrower rules:
 - Station reads carry no UI words (the core's: `client/core-ts/src/chat-row.ts` `worded`, `entries.ts` `authorNameOf`, local pages, `station.files.*` refusals, `inScript`); only station notices and Comma messages do (`station/src/read/pool.ts` `SAID`).
 - Every read uses an index and a limit; a new read gets a bounded test (`station/test/*-bounded.test.ts`). New indexes come from background backfills sharing one permit (`station/src/read/*-builder.ts`, `station/src/store/backfill.ts`); bound reads another way until then.
 - Threads are append-only logs (edits append, Slack deletes ignored, readers merge); migrations go forward only; every change is pushed on `GET /events` (`station/src/api/events.ts`).
+- A Comma Task index's chats-only build reads only the chats the store's changes name (`station/src/comma/module.ts` `movedOf`, Pion `CommaBridge::nudge_rows`), so a write that changes what `outflowChats` says of a chat must tell a change naming its chat or session; one that tells none waits for the hourly whole build.
 - No per-person or per-chat permission inside a workspace: every member and agent reads every chat (private too); agents share one OS user and database. Only workspaces are isolated. Never propose or build per-chat visibility: it is by design unless the owner changes it.
 
 ## Core invariants

@@ -1310,7 +1310,12 @@ fn fixture_answer(f : Fixture, name : String, params : collections::OrderedMap[S
     "stationUpdates" => Some(fixture_station_updates(f, wholes()))
     "stationPart" => {
       let p = Some(codec::Json::Object(params))
-      settings::station_said(wholes(), settings::text(p, "station"), settings::text(p, "part"))
+      // (newchat-noprofile-offer: nothing to run on Willow, its own Codex login offered there)
+      if f.mode == "newchat-noprofile-offer" && settings::text(p, "station") == "ws1/st1" && settings::text(p, "part") == "machineLogins" {
+        Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("runtime", codec::Json::String("codex")), ("email", codec::Json::String("lin@example.com")), ("planText", codec::Json::String("Plus")), ("usable", codec::Json::True), ("offered", codec::Json::True), ("quota", codec::Json::Null)]))]))
+      } else {
+        settings::station_said(wholes(), settings::text(p, "station"), settings::text(p, "part"))
+      }
     }
     // (the connects a row each, `connect` one whole and `connectCandidates` its choice's, of the connects whole the
     // made-up cores describe: the settings' fixture_connects.mbt)

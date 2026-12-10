@@ -121,6 +121,8 @@ test("the Windows installer checks for Git Bash and warns when missing (FB-54)",
     assert.match(script, /CLAUDE_CODE_GIT_BASH_PATH/);
     assert.match(script, /Git\\bin\\sh\.exe/);
     assert.match(script, /git-scm\.com\/download\/win/);
+    assert.match(script, /Get-Command winget/);
+    assert.match(script, /winget install --id Git\.Git -e --source winget/);
   }
 });
 

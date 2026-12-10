@@ -153,6 +153,16 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
 /// non-blockingly drains `shell_native` completions, advances `effect::Runtime` ready fibers/timers,
 /// emits live `FrameOutbox` deltas, and returns the relative delay in ms until the next timer (`-1` if none).
 pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
+  let t0 = clock_monotonic_us()
+  let next = on_wake_now()
+  match current_session() {
+    Some(sess) => held_turn(sess, None, t0, wake=true)
+    None => ()
+  }
+  next
+}
+
+fn on_wake_now() -> Int64 {
   match current_session() {
     None => (-1).to_int64()
     Some(sess) => {
@@ -258,11 +268,21 @@ pub extern "C" fn pion_core_runtime_send(
   bytes : Ptr,
   blen : Int64,
 ) -> Unit {
+  let t0 = clock_monotonic_us()
+  let raw = send_now(json, len, bytes, blen)
+  match current_session() {
+    Some(sess) => held_turn(sess, raw, t0)
+    None => ()
+  }
+}
+
+/// `pion_core_runtime_send`'s message handled: what it asked, for the turn's holder (held.pion).
+fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_codec::Json] {
   let sess = match current_session() {
     Some(s) => s
     None => {
       emit_fatal("core runtime not started")
-      return
+      return None
     }
   }
   let json_text = ptr_to_string(json, len)
@@ -275,13 +295,13 @@ pub extern "C" fn pion_core_runtime_send(
     Some(Bytes::new(0))
   }
   let raw = match base_codec::json_parse(json_text) {
-    base_codec::JsonParseResult::Err(_) => return
+    base_codec::JsonParseResult::Err(_) => return None
     base_codec::JsonParseResult::Ok(j) => j
   }
   let req = match protocol::parse_client_message(raw, bytes=payload) {
     protocol::ParseRequestResult::Invalid(msg) => {
       emit_invalid_message(sess, raw, msg)
-      return
+      return None
     }
     protocol::ParseRequestResult::Ok(r) => r
   }
@@ -292,6 +312,7 @@ pub extern "C" fn pion_core_runtime_send(
   route_request(sess, raw, req)
   let (kind, name) = core_step_of(req)
   steps.note(kind, name, from)
+  Some(raw)
 }
 
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the

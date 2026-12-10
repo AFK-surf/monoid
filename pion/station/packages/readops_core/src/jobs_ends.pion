@@ -6,14 +6,7 @@ import "sql_db"
 
 /// `job-ends.ts` `jobEndsReady`: job_ends holds every job (its table and its meta there, the copy complete).
 fn job_ends_ready(db : sql_db::Db) -> Result[Bool, ReadError] {
-  let tables = match db.all(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('job_ends_meta','job_ends')",
-    [],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(ReadError::Sql(e))
-  }
-  if tables.length() < 2 {
+  if !exists_in(db, "table", "job_ends_meta")? || !exists_in(db, "table", "job_ends")? {
     return Ok(false)
   }
   let meta = match db.all("SELECT complete FROM job_ends_meta WHERE id=1", []) {

@@ -381,6 +381,7 @@ test("scoped MCP endpoints (/mcp, /mcp/core, /mcp/x/<server>) isolate core tools
   assert.deepEqual(parseMcpScope("/mcp/core"), { kind: "core" });
   assert.deepEqual(parseMcpScope("/mcp/x/winnow"), { kind: "server", server: "winnow" });
   assert.deepEqual(parseMcpScope("/mcp/x/open-loop%20v2"), { kind: "server", server: "open-loop v2" });
+  assert.deepEqual(parseMcpScope("/mcp/x/aaaa11_winnow%3Dwinnow%40aaaa1111"), { kind: "server", server: "aaaa11_winnow=winnow@aaaa1111" });
   assert.equal(parseMcpScope("/mcp/x/"), null);
   assert.equal(parseMcpScope("/mcp/x/a/b"), null);
   assert.equal(peerHttpBase("http://127.0.0.1:4750/mcp"), "http://127.0.0.1:4750/peer");
@@ -465,4 +466,22 @@ test("scoped MCP endpoints (/mcp, /mcp/core, /mcp/x/<server>) isolate core tools
   const cReply: any = (await callScope({ kind: "server", server: "cft" }, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "reply", arguments: {} } })).body;
   assert.equal(cReply.result.content[0].text, "session-cft");
   assert.deepEqual(calls, ["winnow:query", "session-cft:reply"]);
+});
+
+test("/mcp/core reads only what a session is withheld, never waiting on its session servers' handshake", async () => {
+  let asked = 0;
+  const e = new McpEndpoint((token) => (token === "good" ? "session-1" : undefined), tools(["chat_post", "chat_state", "job_start"]), undefined, undefined, {
+    sessionTools: () => {
+      asked++;
+      return new Promise(() => {}); // (a session server's handshake that never ends)
+    },
+    withheldFor: (session) => (session === "session-1" ? new Set(["chat_post"]) : undefined),
+  });
+  const list = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }), undefined, { kind: "core" });
+  assert.deepEqual((list.body as any).result.tools.map((t: any) => t.name).sort(), ["chat_state", "job_start"]);
+  const call = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "job_start", arguments: {} } }), undefined, { kind: "core" });
+  assert.equal((call.body as any).result.content[0].text, "job_start ran");
+  const refused = await e.handle("POST", "Bearer good", JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "chat_post", arguments: {} } }), undefined, { kind: "core" });
+  assert.match((refused.body as any).error.message, /unknown tool chat_post/);
+  assert.equal(asked, 0, "the session servers were never asked");
 });

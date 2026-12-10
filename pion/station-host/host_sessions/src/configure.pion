@@ -2,6 +2,7 @@ import "base_codec"
 import "sql_db"
 import "station_common"
 import "station_drivers"
+import "station_sessions"
 
 // What chat_configure changes of a chat's runs (chat-configure.ts `MODEL_CHANGE_KEYS`).
 let MODEL_CHANGE_KEYS : Array[String] = ["runtime","model","effort","speed","fast","context","preset","repick"]
@@ -273,6 +274,12 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   let named = if single_asked != "" { single_asked } else { "" }
   let model_text = match model { Str(m) => optional(m); _ => None }
   let moved = runtime != was
+  // (accounts.ts `change`: another model on the same runtime is taken only where a login of it may run here offers it)
+  match base_codec::json_get(change,"model") {
+    Some(Str(m)) if !moved && m != "" && !station_sessions::same_model(m,text_column(row,"model")) && !(pick.runtimes)(m).contains(runtime) =>
+    return Err(reject("No " + runtime + " Profile can run " + m + ": turn it on in a Profile first"))
+    _ => ()
+  }
   // (the logins it may run on when more than one: those asked, else those kept; a login of them alone is chosen)
   let pool : Array[String] = []
   let listed = match profiles { Some(v) => v; None => match base_codec::json_parse(text_column(row,"profiles")) { Ok(v) => v; Err(_) => base_codec::json_null() } }
