@@ -1313,7 +1313,8 @@ export function holdsAll(mine: Held, theirs: Held): boolean {
     if (!hasAllBatches(t.batches, g.head.batches) || !hasAllBatches(t.batches, t.head.batches)) return false;
     if (g.head.partial !== true && t.head.partial === true) return false;
     if (t.head.to < g.head.to) return false;
-    if (t.head.to > g.head.to) return true;
+    // (a head further on holds as much only where it goes on from this one's run: one of another run does not)
+    if (t.head.to > g.head.to) return !behind(t.head, { gens: [{ gen: g.gen, head: g.head, batches: [] }], files: [] });
     if (!sameBatches(g.head.batches, t.head.batches) || !sameFileMap(g.head.files, t.head.files)) return false;
     if (g.head.transcriptManifest !== undefined || t.head.transcriptManifest !== undefined) {
       return (
@@ -1363,6 +1364,8 @@ export async function holdsAllLogical(
       mineTf = g.head.transcriptFiles ?? {};
     }
     if (t.head.to > g.head.to) {
+      // (as `holdsAll`: a head further on of another run holds none of this one's)
+      if (behind(t.head, { gens: [{ gen: g.gen, head: g.head, batches: [] }], files: [] })) return false;
       if (t.head.transcriptManifest !== undefined && opts.readTheirs !== undefined) {
         try {
           await loadTranscriptManifest(t.head.transcriptManifest, opts.readTheirs);

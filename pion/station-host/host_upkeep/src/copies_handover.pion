@@ -201,6 +201,8 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
           Some(th) => {
             if th.to < mh.to { return false }
             if th.partial && !mh.partial { return false }
+            // (a head further on holds as much only where it goes on from this one's run: places.ts `holdsAll`)
+            if th.to > mh.to && behind(th, station_replica::Held::{gens:[station_replica::Holding::{gen:g.gen,head:Some(mh),batches:[]}],files:[],has_unverified_head:false,unverified_gens:[]}) { return false }
           }
           None => return false
         }

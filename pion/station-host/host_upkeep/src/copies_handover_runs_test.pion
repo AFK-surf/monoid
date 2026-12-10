@@ -1,0 +1,24 @@
+import "station_replica"
+
+// A copy handed over is let go only where the keeper it went to holds as much (places.ts `holdsAll`): a head further on
+// of another run holds none of this one's, so the copy here stays (station/test/replica-handover-runs.test.ts).
+
+fn hrt_head(to : Int64, run : String) -> station_replica::Head {
+  station_replica::Head::{
+    v: 1, origin: CP_ORIGIN, workspace: "ws1", gen: "1-00000001", name: "alpha", data_dir: "/d", made: to, to: to,
+    batches: ["0000000001-0000000001-aaaaaaaa.ndjson.zst"], files: Map::new(), transcript_files: None,
+    transcript_manifest: None, partial: false, chats: 1, messages: 1, bytes: 1L, runs: [station_replica::RunEntry::{ run: run, from: 1L }],
+  }
+}
+
+fn hrt_held(h : station_replica::Head) -> station_replica::Held {
+  station_replica::Held::{
+    gens: [station_replica::Holding::{ gen: h.gen, head: Some(h), batches: h.batches.copy() }], files: [], has_unverified_head: false, unverified_gens: [],
+  }
+}
+
+test "a head further on holds as much only where it goes on from this one's run" {
+  let mine = hrt_held(hrt_head(11L, "bbbbbbbb"))
+  debug_assert(holds_all_kept(mine, hrt_held(hrt_head(12L, "bbbbbbbb"))), "the same run further on")
+  debug_assert(!holds_all_kept(mine, hrt_held(hrt_head(12L, "aaaaaaaa"))), "another run further on keeps the copy here")
+}
