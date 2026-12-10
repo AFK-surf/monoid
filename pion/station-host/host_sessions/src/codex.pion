@@ -99,6 +99,14 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   Ok(())
 }
 
+// Whether a renewal of its login was asked of its app-server and is not answered yet.
+fn codex_renewing(state : CodexState) -> Bool {
+  for id in state.pending.keys() {
+    match state.pending[id] { Renew => return true; _ => () }
+  }
+  false
+}
+
 fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fail_kind : TurnFailKind = TurnFailKind::Other) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
@@ -321,7 +329,12 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
     if run.stale && state.turns.length() == 0 && first_turn.is_none() { break }
     if state.ready {
       match account.renew.try_recv() {
-        Ok(Some(_)) => { account.renew_asked.store(0); codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
+        // (one renewal of its login at a time, share/index.ts `renewOnce`: one asked while another is unanswered is
+        // answered with it, its `Renewed` telling whoever waits)
+        Ok(Some(_)) => {
+          account.renew_asked.store(0)
+          if !codex_renewing(state) { codex_send(io.write,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)? }
+        }
         _ => ()
       }
       let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
