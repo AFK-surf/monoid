@@ -655,6 +655,13 @@ CREATE TABLE IF NOT EXISTS handed_over (
   there INTEGER,
   at INTEGER NOT NULL
 );
+-- The chats a restart cut off (their latest turn ended 'other: cut off by restart') a person let be (sessions/hub.ts
+-- dismissInterrupted): by session, the turn let be. A later turn cut off is offered again.
+CREATE TABLE IF NOT EXISTS cut_off_let_be (
+  session TEXT PRIMARY KEY,
+  turn TEXT NOT NULL,
+  at INTEGER NOT NULL
+);
 -- The chats put in here from another station by a hand-over or a move (store/handover.ts importRows), each once and
 -- never taken out: unlike came_from and began_on, which a chat handed back where it began clears, nothing a hand-over
 -- brings changes it. A chat here is its owner's own for a grant approved for all their chats only where it is not here

@@ -1239,3 +1239,32 @@ test("agy 1.5.26+ MCP Tool calls unwrap in elsewhere, history, and activity", ()
     "reply",
   );
 });
+
+test("activity_says_when_its_step_began_and_when_the_turn_last_moved_on", () => {
+  const call = { kind: "tool_call", tool: "Bash", callId: "c1", text: JSON.stringify({ command: "pnpm test" }), at: "2026-10-18T00:00:00Z" };
+  const before = { kind: "tool_result", callId: "c0", ok: true, text: "{}", at: "2026-10-17T23:59:30Z" };
+  const timeline = [{ kind: "user", text: "test it" }, before, call];
+  const t0 = Date.parse("2026-10-18T00:00:00Z");
+  // (a call running: since it was called; moved on last as it was called)
+  const running = activity({ timeline }).now;
+  assert.equal(running.since, t0);
+  assert.equal(running.lastProgressAt, t0);
+  // (where the turn stands: since it stood there; a step's start later than the transcript moves it on, to the minute)
+  const asking = activity({ timeline: [{ kind: "user", text: "hi" }], phase: { phase: "requesting", since: t0 + 90_000 } }).now;
+  assert.equal(asking.key, "requesting");
+  assert.equal(asking.since, t0 + 90_000);
+  assert.equal(asking.lastProgressAt, t0 + 60_000);
+  const thinking = activity({ timeline: [], steps: [{ id: "s", step: "thinking", startedAt: t0 + 5_000 }], phase: { phase: "requesting", since: t0 } }).now;
+  assert.equal(thinking.key, "think");
+  assert.equal(thinking.since, t0 + 5_000);
+  assert.equal(asking.lastProgressClock, "00:01");
+  // (a step writing as it is told moves on all the while: no since, never taken as stuck)
+  const streaming = activity({ timeline: [], rate: 45, steps: [{ id: "s", step: "text", startedAt: t0 }], phase: { phase: "responding", since: t0 } }).now;
+  assert.equal(streaming.key, "write");
+  assert.equal(streaming.since, undefined);
+  assert.equal(streaming.lastProgressAt, undefined);
+  // (nothing known: neither said)
+  const none = activity({ timeline: [] }).now;
+  assert.equal(none.since, undefined);
+  assert.equal(none.lastProgressAt, undefined);
+});
