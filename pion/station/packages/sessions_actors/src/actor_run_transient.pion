@@ -1,21 +1,18 @@
 // Turns that failed for a while only, tried again by the station itself rather than left for a person's 重试:
 // - A turn whose model service could not be reached (`reason` "network", not an ACP process ended for its silence:
 //   `stalled` reopens on its own, `silent` is left to a person, runtime.ts `TurnOutcome`)
-//   ends waiting (`net_retry_of`): tried again after `retry_after` (30 s doubling to 10 min) with GO_ON_AFTER_NETWORK
+//   ends waiting (`net_retry_of`): tried again after `retry_after` (30 s doubling to 10 min, `transient_step`, shared with the Pion station host) with GO_ON_AFTER_NETWORK
 //   in the same runtime session, as a person's 重试 goes on, so nothing it was handed is handed again and no tool call
 //   it made is made again. Up to `NET_RETRY_MOST` in a row, then it is left for a person as before.
 // - While a runtime's model is not reached, one of its sessions waiting so tries again at a time (`net_probes`); the
 //   others wait on it. A turn on that runtime reaching its model (`reached_model`) wakes them all, one after another,
 //   with nothing more to wait on (`net_ended`).
-// - A startup that timed out is tried again `OPEN_RETRY_MOST` times after `retry_after` (`after_open_timeout`).
+// - A startup that timed out is tried again `START_RETRY_MOST` times after `retry_after` (`after_open_timeout`).
 // Its chat is told once for a run of them (the notice is posted only when the last thing there is not that notice).
 
 import "base_codec"
 import "effect"
 import "sessions_core"
-
-/// Startups in a row that timed out tried again by themselves before one is left for a person.
-pub let OPEN_RETRY_MOST : Int = 3
 
 /// Between the sessions woken one after another once their runtime's model is reached again.
 pub let NET_WAKE_APART_MS : Double = 2000.0
@@ -31,24 +28,32 @@ pub fn ActorsGen::net_retry_of(
   outcome : base_codec::Json,
   stop_requested : Bool,
 ) -> Option[Double] {
-  let lost = had_turn &&
-  kind == "failed" &&
-  reason == "network" &&
-  !is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
-  !is_opt_json_true(sessions_core::jget(outcome, "silent")) &&
-  !stop_requested
-  if !lost || a.net_failures >= NET_RETRY_MOST {
-    a.net_failures = 0
-    a.net_waiting = false
-    return None
+  let step = if had_turn && kind == "failed" {
+    transient_step(
+      reason,
+      true,
+      is_opt_json_true(sessions_core::jget(outcome, "stalled")),
+      is_opt_json_true(sessions_core::jget(outcome, "silent")),
+      stop_requested,
+      a.net_failures,
+    )
+  } else {
+    TransientStep::LeaveForPerson
   }
-  let n = a.net_failures
-  a.net_failures = n + 1
+  let secs = match step {
+    TransientStep::TryTurnAgain(secs) => secs
+    _ => {
+      a.net_failures = 0
+      a.net_waiting = false
+      return None
+    }
+  }
+  a.net_failures = a.net_failures + 1
   a.net_waiting = true
   if !self.net_probes.contains(a.runtime) {
     self.net_probes.set(a.runtime, "")
   }
-  Some(retry_after(n))
+  Some(secs)
 }
 
 /// Whether another session's turn on `a`'s runtime is trying its model again now, so `a` waits on it.
@@ -198,9 +203,15 @@ pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::Ef
     self.cancel_open_retry(a)
     return
   }
-  let n = a.open_retries
-  a.open_retries = n + 1
-  let seconds = retry_after(n)
+  let seconds = match transient_step("open_timeout", false, false, false, false, a.open_retries) {
+    TransientStep::TryStartAgain(secs) => secs
+    _ => {
+      a.open_retries = 0
+      self.cancel_open_retry(a)
+      return
+    }
+  }
+  a.open_retries = a.open_retries + 1
   self.log(a, "info", "its startup timed out; trying it again after a while", [
     ("seconds", sessions_core::jnum(seconds)),
     ("tries", sessions_core::jint(a.open_retries)),

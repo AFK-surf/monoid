@@ -102,7 +102,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 #### Channel 4: `node.*` + `"t"` (24 ops) & `node.words` (29 sub-keys)
 - **Actor `node.*` + `"t"` (24)**:
   `node.canUpdateCodex`, `node.cardAsks`, `node.codexBefore`, `node.keepAsk`, `node.limitAfter`, `node.notice`, `node.open`, `node.outlived`, `node.pendingAndFormat`, `node.profileId`, `node.prompt`, `node.read`, `node.retune`, `node.saidLast`, `node.stateWrite`, `node.timed`, `node.told`, `node.toolsHeard`, `node.toolsUnheard`, `node.updateCodex`, `node.uuid`, `node.withChoices`, `node.words`, `t`
-- **Frozen `node.words` keys (29)**:
+- **Frozen `node.words` keys (30)**:
   `BACKGROUND_STOPPED_WAITING`, `GO_ON_AFTER_AUTH`, `GO_ON_AFTER_CODEX_UPDATE`, `GO_ON_AFTER_CONTINUE`, `GO_ON_AFTER_FAILED`, `GO_ON_AFTER_NETWORK`, `GO_ON_AFTER_OVERLOADED`, `GO_ON_AFTER_REFILL`, `GO_ON_AFTER_SPENT`, `GO_ON_AFTER_STALL`, `GO_ON_AFTER_UNANSWERED`, `NUDGE`, `RESUME_AFTER_RESTART`, `TOOLS_LOST`, `cannotStartWords`, `codexStillOld`, `codexTooOld`, `coded`, `compactFailed`, `compactFailedNotice`, `failureNotice`, `limitShownNotice`, `modelLimitOf`, `nameUntitled`, `quoted`, `runtimeLabel`, `shownLimitOf`, `silentProgress`, `spentBefore`, `waitOver`
 - **Notice codes**: `node.notice` takes a 7th arg, the notice's `NoticeCode` (`client/i18n/notice-code.ts`) or null;
   the host keeps it only when valid whole (`station_ops::valid_code`). `node.words ["coded", <name>, ...args]` answers

@@ -2605,7 +2605,7 @@ pub fn ActorsGen::start_turn_k(
                       }
                     }
                     // (a try at a model not reached that could not start still waits on it: woken as it is reached)
-                    if a.net_words != "" && text == a.net_words {
+                    if open_retried(e) && a.net_words != "" && text == a.net_words {
                       a.net_waiting = true
                     }
                     self.after_open_timeout(a, e)

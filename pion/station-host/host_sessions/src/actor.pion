@@ -1271,7 +1271,7 @@ fn actor_handle_ended_with(
   }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
-  if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, now_mono_ms) }
+  if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.

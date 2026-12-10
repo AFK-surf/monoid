@@ -353,6 +353,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String) -> Bool {
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   cancel_waiting(owner, key)
+  net_forget(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   stop_wait_in_db(db, key)
 }
@@ -503,6 +504,8 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let clamped = if left_ms > 0L { left_ms } else { 0L }
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + clamped, seconds: secs })
   }
+  // (waits on a model not reached among them: one of a runtime tries at a time, net_retry.pion)
+  net_waits_taken(db, owner)
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
@@ -518,6 +521,9 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
   let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { owner.rooms.held(k) })
   if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
+  // (and starts that failed for a while, made again: net_retry.pion)
+  let again = net_redeliver_delay_ms(owner, now_mono_ms)
+  if again >= 0L && (best < 0L || again < best) { best = again }
   for key in owner.waiting.keys() {
     if owner.rooms.held(key) { continue }
     let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -646,6 +652,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   if cmft_turns_tick(w, db, owner, now_mono_ms) { freed = true }
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
+  // (a start that failed for a while, made again with what waited on it: net_retry.pion)
+  let again = net_redeliver_due(owner, now_mono_ms)
+  if again.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(again)) { Err(err) => io_eprintln(w, err); _ => () } }
   if owner.waiting.length() == 0 { return }
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {

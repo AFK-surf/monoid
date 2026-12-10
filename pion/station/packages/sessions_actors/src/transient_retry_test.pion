@@ -7,7 +7,7 @@
 // 3. Two sessions of one runtime waiting so: one tries at a time, the other waits on it, and is woken once that one
 //    reaches its model.
 // 4. Past `NET_RETRY_MOST` in a row, it is left for a person as before.
-// 5. A startup that timed out is tried again after a while, `OPEN_RETRY_MOST` times, then left for a person.
+// 5. A startup that timed out is tried again after a while, `START_RETRY_MOST` times, then left for a person.
 
 import "base_codec"
 import "sessions_core"
@@ -478,13 +478,13 @@ test "transient: past NET_RETRY_MOST in a row, a turn whose model was not reache
   assert_run(sim.notices_with("station.notice.networkRetrying") == 0, "not told it goes on by itself")
 }
 
-test "transient: a startup that timed out is tried again after a while, OPEN_RETRY_MOST times, then left for a person" {
+test "transient: a startup that timed out is tried again after a while, START_RETRY_MOST times, then left for a person" {
   let sim = TransientSim::new()
   sim.hold_open = true
   sim.say("s1", "build it")
   let a = get_actor(sim.s.actors, "s1")
   let mut tries = 0
-  while tries < OPEN_RETRY_MOST {
+  while tries < START_RETRY_MOST {
     let (deadline, _) = sim.s.timers[sim.s.timers.length() - 1]
     let t0 = sim.s.timers.length()
     sim.fire(deadline, sim.s.now + OPEN_TIMEOUT_MS)
@@ -505,7 +505,7 @@ test "transient: a startup that timed out is tried again after a while, OPEN_RET
   assert_run(sim.timer_for(t0, 30000.0).is_none() && sim.timer_for(t0, 120000.0).is_none(), "no more tries")
   assert_run(a.open_retries == 0, "the count starts anew for the next")
   assert_run(sim.notices_with("station.notice.openTimedOut") == 1, "asked to reply, once")
-  assert_run(sim.opens.length() == OPEN_RETRY_MOST + 1, "no more startups")
+  assert_run(sim.opens.length() == START_RETRY_MOST + 1, "no more startups")
 
   // A person's reply starts it, its message taken in once.
   sim.hold_open = false

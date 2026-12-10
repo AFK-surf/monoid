@@ -2201,6 +2201,21 @@ pub fn ActorsGen::snapshot(self : ActorsGen, a : Actor) -> base_codec::Json {
     ("netWaiting", sessions_core::jbool(a.net_waiting)),
     ("openRetries", sessions_core::jint(a.open_retries)),
     ("openRetryMs", if a.open_retry_at > 0.0 { sessions_core::jnum(max0(a.open_retry_at - now)) } else { base_codec::json_null() }),
+    (
+      "queuedRetry",
+      match a.queued_retry {
+        Some(r) =>
+        base_codec::json_obj([
+          ("kind", sessions_core::jstr(r.kind)),
+          ("text", sessions_core::jstr(r.text)),
+          ("by", r.by),
+          ("codexRetried", sessions_core::jbool(r.codex_retried)),
+          ("passive", sessions_core::jbool(r.passive)),
+          ("fresh", sessions_core::jbool(r.fresh)),
+        ])
+        None => base_codec::json_null()
+      },
+    ),
     ("stallReopens", sessions_core::jint(a.stall_reopens)),
     ("turnStallRetriesStart", sessions_core::jint(a.turn_stall_retries_start)),
     ("turnText", sessions_core::jstr(a.turn_text)),
@@ -2317,6 +2332,20 @@ pub fn ActorsGen::adopt(
   match sessions_core::num_of(sessions_core::jget(snap, "openRetryMs")) {
     Some(ms) => self.arm_open_retry(a, ms)
     None => ()
+  }
+  a.queued_retry = match sessions_core::jget(snap, "queuedRetry") {
+    Some(base_codec::Json::Obj(_)) => {
+      let q = sessions_core::field_of(snap, "queuedRetry")
+      Some(QueuedRetry::{
+        kind: str_or(sessions_core::str_of(sessions_core::jget(q, "kind")), "resume"),
+        text: str_or(sessions_core::str_of(sessions_core::jget(q, "text")), ""),
+        by: (sessions_core::jget(q, "by")).unwrap_or(turn_for_nobody()),
+        codex_retried: is_opt_json_true(sessions_core::jget(q, "codexRetried")),
+        passive: is_opt_json_true(sessions_core::jget(q, "passive")),
+        fresh: is_opt_json_true(sessions_core::jget(q, "fresh")),
+      })
+    }
+    _ => a.queued_retry
   }
   a.turn_stall_retries_start = num_or(
     sessions_core::num_of(sessions_core::jget(snap, "turnStallRetriesStart")),

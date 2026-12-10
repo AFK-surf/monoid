@@ -6,6 +6,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "sessions_actors"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -67,18 +68,41 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
   debug_assert(!nr_end(dir, db, owner, engine, "s2", "t4", Some("prompt is too long for the context window"), now, mono), "a context too long is not tried again")
   debug_assert(owner.waiting.get("s2").is_none() && net_failures_of(owner, "s2") == 0, "no wait")
 
-  // A start that failed so, its prompt never written: fails as Node's start does (an empty agy catalog's words).
+  // A start that failed so, its prompt never written: its message held, then handed again after 30 s, three times.
   fo_seed_session(db, "s4", "claude", "cc1", 0, "NULL", "opus")
-  r2_seed_turn(db, "s4", "t6", "cc1", "message", now)
-  let opening = r2_make_run("cc1", "t6", ["cc1"])
-  opening.opening = true
-  owner.active.set("s4", opening)
-  debug_assert(!actor_handle_ended_with(None, None, engine, db, owner, "s4", "t6", Some(lost), dir, now, mono), "a start not tried again by this")
-  debug_assert(owner.waiting.get("s4").is_none(), "no wait for a start")
+  let start_fails = fn(turn : String, at : Int64, mono_at : Int64) -> Bool {
+    r2_seed_turn(db, "s4", turn, "cc1", "message", at)
+    let opening = r2_make_run("cc1", turn, ["cc1"])
+    opening.opening = true
+    opening.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], newest: "m-1" })
+    owner.active.set("s4", opening)
+    actor_handle_ended_with(None, None, engine, db, owner, "s4", turn, Some(lost), dir, at, mono_at)
+  }
+  debug_assert(start_fails("t6", now, mono), "a start tried again by itself")
+  debug_assert(owner.failed_input.get("s4") == Some("m-1"), "its message held till then")
+  debug_assert(owner.waiting.get("s4").is_none(), "no turn waits: the start is made again")
+  debug_assert(net_redeliver_delay_ms(owner, mono) == 30_000L, "in 30 s")
+  debug_assert(net_redeliver_due(owner, mono + 29_000L).length() == 0, "not before")
+  let due = net_redeliver_due(owner, mono + 30_000L)
+  debug_assert(due.length() == 1 && due[0] == "s4" && owner.failed_input.get("s4").is_none(), "handed again after 30 s")
+  debug_assert(nr_notices(db, "s4") == 1, "its chat told")
+  debug_assert(start_fails("t7", now + 31_000L, mono + 31_000L), "a second start tried again")
+  debug_assert(net_redeliver_delay_ms(owner, mono + 31_000L) == 60_000L, "in 60 s")
+  debug_assert(nr_notices(db, "s4") == 1, "told once for the run")
+  let _ = net_redeliver_due(owner, mono + 91_000L)
+  debug_assert(start_fails("t8", now + 92_000L, mono + 92_000L), "a third")
+  let _ = net_redeliver_due(owner, mono + 300_000L)
+  debug_assert(!start_fails("t9", now + 300_000L, mono + 300_000L), "its tries spent: left for a person")
+  debug_assert(net_redeliver_delay_ms(owner, mono + 300_000L) < 0L, "nothing more to make again")
+
+  // Cancelled or stopped: its counts let go, so the next outage is told again.
+  NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s1"), 3) })
+  net_forget(owner, "s1")
+  debug_assert(net_failures_of(owner, "s1") == 0, "forgotten")
 
   // Past the most in a row: left for a person.
   fo_seed_session(db, "s3", "claude", "cc1", 0, "NULL", "opus")
-  NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s3"), NET_RETRY_MOST) })
+  NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s3"), sessions_actors::NET_RETRY_MOST) })
   debug_assert(!nr_end(dir, db, owner, engine, "s3", "t5", Some(lost), now, mono), "left for a person")
   debug_assert(owner.waiting.get("s3").is_none(), "no wait past the most")
 }

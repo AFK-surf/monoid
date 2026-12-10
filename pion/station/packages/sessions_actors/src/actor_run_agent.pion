@@ -375,7 +375,7 @@ pub fn ActorsGen::rpc_open_k(
                         ("ms", sessions_core::jnum(OPEN_TIMEOUT_MS)),
                       ])
                       // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`)
-                      let open_retry = a.open_retries < OPEN_RETRY_MOST
+                      let open_retry = transient_step("open_timeout", false, false, false, false, a.open_retries) is TransientStep::TryStartAgain(_)
                       let said_key = if open_retry { "station.notice.openTimedOutRetrying" } else { "station.notice.openTimedOut" }
                       self.t_k(
                         a,
