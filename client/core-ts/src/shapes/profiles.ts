@@ -329,6 +329,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["tile", opt("ApiProvider")],
     ["method", opt("String"), { doc: "plan | enterprise | vertex | colab | key | kiro-google | kiro-github | kiro-builder-id, once chosen." }],
     ["choices", vec("FlowChoice"), { doc: "At the method step: the cards, one each way (Kiro's: the ways its account is signed in to)." }],
+    ["ultra", opt("ProviderGroup"), { doc: "At Google's method step, on a station that runs any of `ULTRA_RUNTIMES`: its section of the Google AI Ultra\nplan in third-party tools beneath the ways, a tile each (its id the way, `ultra-<runtime>`)." }],
     ["showEndpoint", "bool"],
     ["endpoint", "String"],
     ["endpointExample", opt("String"), { default: true, doc: "An example of the address, for the protocol chosen." }],
@@ -505,7 +506,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
-    ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's: a way to sign in to the Google AI Ultra plan\nfrom its page for each runtime of `ULTRA_RUNTIMES` its station runs, its id the Google tile's way (`ultra-<runtime>`, a\nprofile of its own) and its label its words." }],
+    ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's, on a station that runs any of\n`ULTRA_RUNTIMES`: the one way to use its Google AI Ultra plan in a third-party tool from its page, its id the tile whose\nways it opens (google: the section beneath them) and its label its words." }],
   ], { doc: "What an account's page reads of its station's overview but its profiles." }),
   ProfileDetailAccount: struct([
     ["key", "String"],

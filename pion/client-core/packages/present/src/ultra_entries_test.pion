@@ -1,6 +1,7 @@
-// An account's page's ways to sign in to Google AI Ultra (`fm_ultra_entries`), as `client/core-ts/src/forms.ts`
-// `ultraEntries` says them (`client/core-ts/test/forms.test.ts`): of a person's own Google account of the Antigravity
-// CLI's, one for each of `ULTRA_RUNTIMES` its station runs; none for a company's, a key, Pi's own or no Pi.
+// An account's page's way to use Google AI Ultra in a third-party tool (`fm_ultra_entries`), as
+// `client/core-ts/src/forms.ts` `ultraEntries` says it (`client/core-ts/test/forms.test.ts`): of a person's own Google
+// account of the Antigravity CLI's on the Ultra plan where its station runs any of `ULTRA_RUNTIMES`, one; none for Pro or a
+// plan not known, a company's, a key, Pi's own or no Pi.
 
 import "base_codec"
 
@@ -24,12 +25,16 @@ fn ue_said(xs : Array[base_codec::Json]) -> String {
 test "an account's page offers signing in to Google AI Ultra for a person's own Google account, a way each its station runs" {
   let both = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}]}")
   let agy_only = ue_json("{\"updates\":[{\"id\":\"agy\",\"installed\":true}]}")
-  let own = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"}}")
+  let own = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"plan\":\"ultra\"}}")
+  let pro = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"check\":{\"state\":\"ok\",\"plan\":\"pro\"}}")
+  let unknown = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"}}")
   let company = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\",\"key\":\"\",\"enterprise\":true}}")
   let key = ue_json("{\"runtime\":\"agy\",\"access\":{\"kind\":\"api-provider\",\"key\":\"k\",\"provider\":\"google-vertex\"}}")
   let pi = ue_json("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"key\":\"\"}}")
-  ue_must(ue_said(fm_ultra_entries(own, both, "zh")) == "[{\"id\":\"ultra-pi\",\"label\":\"用 Pi 登录 Google AI Ultra\"}]", "own: " + ue_said(fm_ultra_entries(own, both, "zh")))
-  ue_must(ue_said(fm_ultra_entries(own, both, "en")) == "[{\"id\":\"ultra-pi\",\"label\":\"Sign in to Google AI Ultra with Pi\"}]", "own, in English")
+  ue_must(ue_said(fm_ultra_entries(own, both, "zh")) == "[{\"id\":\"ultra\",\"label\":\"用 Ultra 额度登录合作工具\"}]", "own: " + ue_said(fm_ultra_entries(own, both, "zh")))
+  ue_must(ue_said(fm_ultra_entries(own, both, "en")) == "[{\"id\":\"ultra\",\"label\":\"Use Ultra in a partner tool\"}]", "own, in English")
+  ue_must(fm_ultra_entries(pro, both, "zh").length() == 0, "Pro")
+  ue_must(fm_ultra_entries(unknown, both, "zh").length() == 0, "plan not known")
   ue_must(fm_ultra_entries(company, both, "zh").length() == 0, "a company's")
   ue_must(fm_ultra_entries(key, both, "zh").length() == 0, "a key")
   ue_must(fm_ultra_entries(pi, both, "zh").length() == 0, "Pi's own")

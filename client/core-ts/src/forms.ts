@@ -1066,19 +1066,29 @@ const signInFor = (runtime: string | undefined, access?: string, service?: strin
 };
 /// Google's tile signs in a company's Google account too (Gemini Enterprise: `login.new` access agy-enterprise).
 const companyPlan = (tile: J): boolean => tile?.id === "google" && tile.hasPlan === true;
-/// Google's tile signs in to the Google AI Ultra plan's allowance for third-party coding agents too: a way (`ultra-<runtime>`,
-/// `login.new` of that runtime) for each of `ULTRA_RUNTIMES` the station runs, in its order.
+/// Google's tile signs in to the Google AI Ultra plan's allowance for third-party coding tools too: below its ways, a section
+/// of its own (`ultra`) with a tile (`ultra-<runtime>`, `login.new` of that runtime with the plan) for each of
+/// `ULTRA_RUNTIMES` the station runs, in its order; chosen as a way of its own (`ultra`), that section alone.
 const ULTRA = "ultra-";
+const ULTRA_ALONE = "ultra";
 const ultraRuntimes = (tile: J, runtimes: string[]): string[] => (tile?.id === "google" ? ULTRA_RUNTIMES.filter((r) => runtimes.includes(r)) : []);
 const ultraOf = (method: string | null): string | undefined => ULTRA_RUNTIMES.find((r) => ULTRA + r === method);
-/// An account's page's quick ways to that plan (`profileDetail`'s `ultra`): of a person's own Google account signed in to
-/// the Antigravity CLI (not a company's, not Colab's), one for each of `ULTRA_RUNTIMES` its station runs. The page starts
-/// the Google tile's way of that id with it: a profile of its own, this one untouched.
+const ultraSection = (ultra: string[]): J => ({
+  id: ULTRA_ALONE,
+  title: t("core-views.flow.ultra"),
+  // (each the runtime's own tile, as a plan alone's: its name and mark the runtime's, its plan the Ultra one)
+  providers: ultra.map((r) => ({ ...planTile(r), id: ULTRA + r, group: ULTRA_ALONE, kind: "subscription" })),
+});
+/// An account's page's quick way to that plan (`profileDetail`'s `ultra`): of a person's own Google account signed in to
+/// the Antigravity CLI (not a company's, not Colab's) whose plan is Ultra (its plan in words, as `planWeight` reads it),
+/// where its station runs any of `ULTRA_RUNTIMES`; one whatever how many. The page opens the Google tile's way of that id
+/// with it (`ultra`: that section alone), this one untouched.
 export function ultraEntries(p: J, overview: J): { id: string; label: string }[] {
   const access = get(p, "access");
   if (get(p, "runtime") !== "agy" || get(access, "kind") !== "subscription" || get(access, "enterprise") === true) return [];
+  if (!/Ultra|ULTRA|ultra/.test(present.profilePlanText(p))) return [];
   const runs = stationRuntimes(overview);
-  return ULTRA_RUNTIMES.filter((r) => runs.includes(r)).map((r) => ({ id: ULTRA + r, label: t("core-views.profile.ultra", { runtime: runtimeName(r) }) }));
+  return ULTRA_RUNTIMES.some((r) => runs.includes(r)) ? [{ id: ULTRA_ALONE, label: t("core-views.profile.ultra") }] : [];
 }
 /// Google's tile offers Vertex AI (service account JSON key, running Antigravity CLI) where the station lists `google-vertex` and runs `agy`.
 const vertexPlan = (tile: J): boolean => tile?.id === "google" && tile.hasVertex === true;
@@ -1220,11 +1230,17 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.choices = kiroPlan(tile) ? KIRO_WAYS.map((id) => ({ id, title: t(`core-views.flow.${id}`), hint: t(`core-views.flow.${id}_hint`) })) : [
       ...(tile.hasPlan === true ? [{ id: "plan", title: t("core-views.flow.plan", { plan }), hint: t(`core-views.flow.plan_hint.${planHint}`) }] : []),
       ...(companyPlan(tile) ? [{ id: "enterprise", title: t("core-views.flow.enterprise"), hint: t("core-views.flow.enterprise_hint") }] : []),
-      ...ultraRuntimes(tile, runtimes).map((r) => ({ id: ULTRA + r, title: t("core-views.flow.ultra", { runtime: runtimeName(r) }), hint: t("core-views.flow.ultra_hint", { runtime: runtimeName(r) }) })),
       ...(vertexPlan(tile) ? [{ id: "vertex", title: t("core-views.flow.vertex"), hint: t("core-views.flow.vertex_hint") }] : []),
       ...(colabPlan(tile) ? [{ id: "colab", title: t("core-views.flow.colab"), hint: t("core-views.flow.colab_hint") }] : []),
       ...(tile.hasKey === true ? [{ id: "key", title: t("core-views.flow.key_card"), hint: t("core-views.flow.key_card_hint", { name: tile.id === "google" ? "Google Gemini" : name }) }] : []),
     ];
+    const ultra = ultraRuntimes(tile, runtimes);
+    if (ultra.length > 0) out.ultra = ultraSection(ultra);
+    return out;
+  }
+  if (method === ULTRA_ALONE && ultraRuntimes(tile, runtimes).length > 0) {
+    out.step = "method";
+    out.ultra = ultraSection(ultraRuntimes(tile, runtimes));
     return out;
   }
   out.step = "connect";
@@ -1386,7 +1402,7 @@ export class ProfileFlows {
         }
       }
       if (typeof patch.method === "string") {
-        if (!["", "plan", "key", "enterprise", "vertex", "colab", ...KIRO_WAYS].includes(patch.method) && ultraOf(patch.method) === undefined) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
+        if (!["", "plan", "key", "enterprise", ULTRA_ALONE, "vertex", "colab", ...KIRO_WAYS].includes(patch.method) && ultraOf(patch.method) === undefined) throw CoreError.invalid(t("core-views.flow.unknown_provider"));
         // (Kiro's plan alone is no way to sign in: kept unchosen, so its ways are asked and back leaves them at once)
         const tile = typeof d.value.provider === "string" ? findTile(gs, d.value.provider) : undefined;
         d.value.method = tile !== undefined && kiroPlan(tile) && kiroWay(patch.method) === undefined ? "" : patch.method;

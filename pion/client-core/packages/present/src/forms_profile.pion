@@ -287,8 +287,25 @@ fn fm_company_plan(tile : base_codec::Json) -> Bool {
 /// `ULTRA`: the start of Google's tile's ways to the Google AI Ultra plan (`ultra-<runtime>`).
 let FM_ULTRA : String = "ultra-"
 
-/// `ultraRuntimes`: Google's tile signs in to the Google AI Ultra plan too, a way for each of `ULTRA_RUNTIMES` the station
-/// runs, in its order.
+/// `ULTRA_ALONE`: Google's tile's way to that section alone (an account's page's quick way to it).
+let FM_ULTRA_ALONE : String = "ultra"
+
+/// `ultraSection`: that section, a tile each of `ultra` (each the runtime's own tile, as a plan alone's: its name and mark
+/// the runtime's, its plan the Ultra one).
+fn fm_ultra_section(ultra : Array[String], lang : String) -> base_codec::Json {
+  let providers : Array[base_codec::Json] = []
+  for r in ultra {
+    providers.push(cj_with(cj_with(cj_with(fm_plan_tile(r, lang), "id", base_codec::json_str(FM_ULTRA + r)), "group", base_codec::json_str(FM_ULTRA_ALONE)), "kind", base_codec::json_str("subscription")))
+  }
+  base_codec::json_obj([
+    ("id", base_codec::json_str(FM_ULTRA_ALONE)),
+    ("title", base_codec::json_str(i18n::tr(lang, "core-views.flow.ultra"))),
+    ("providers", base_codec::json_arr(providers)),
+  ])
+}
+
+/// `ultraRuntimes`: Google's tile signs in to the Google AI Ultra plan too: below its ways, a section of its own (`ultra`)
+/// with a tile (`ultra-<runtime>`) for each of `ULTRA_RUNTIMES` the station runs, in its order.
 fn fm_ultra_runtimes(tile : base_codec::Json, runtimes : Array[String]) -> Array[String] {
   let out : Array[String] = []
   if cj_string(tile, "id") == Some("google") {
@@ -311,22 +328,25 @@ fn fm_ultra_of(method : String) -> Option[String] {
   None
 }
 
-/// `ultraEntries`: an account's page's quick ways to that plan (`profileDetail`'s `ultra`), of a person's own Google
-/// account signed in to the Antigravity CLI (not a company's, not Colab's): one for each of `ULTRA_RUNTIMES` its station
-/// runs, its id the Google tile's way and its label its words.
+/// `ultraEntries`: an account's page's quick way to that plan (`profileDetail`'s `ultra`), of a person's own Google
+/// account signed in to the Antigravity CLI (not a company's, not Colab's) whose plan is Ultra (its plan in words, as
+/// `planWeight` reads it), where its station runs any of `ULTRA_RUNTIMES`; one whatever how many: its id the Google tile's
+/// way it opens (`ultra`: that section alone), its label its words.
 pub fn fm_ultra_entries(p : base_codec::Json, overview : base_codec::Json, lang : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let access = cj_at(p, "access")
   if cj_string(p, "runtime") != Some("agy") || cj_string(access, "kind") != Some("subscription") || cj_true(access, "enterprise") {
     return out
   }
+  let plan = profile_plan_text(p, lang)
+  if !plan.contains("Ultra") && !plan.contains("ULTRA") && !plan.contains("ultra") {
+    return out
+  }
   let runs = fm_station_runtimes(overview)
   for r in ULTRA_RUNTIMES {
     if ch_has(runs, r) {
-      out.push(base_codec::json_obj([
-        ("id", base_codec::json_str(FM_ULTRA + r)),
-        ("label", base_codec::json_str(i18n::tr(lang, "core-views.profile.ultra", [("runtime", runtime_label(r))]))),
-      ]))
+      out.push(base_codec::json_obj([("id", base_codec::json_str(FM_ULTRA_ALONE)), ("label", base_codec::json_str(i18n::tr(lang, "core-views.profile.ultra")))]))
+      return out
     }
   }
   out
@@ -532,10 +552,6 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
         if fm_company_plan(tile) {
           choice("enterprise", i18n::tr(lang, "core-views.flow.enterprise"), i18n::tr(lang, "core-views.flow.enterprise_hint"))
         }
-        for r in fm_ultra_runtimes(tile, runtimes) {
-          let words = [("runtime", runtime_label(r))]
-          choice(FM_ULTRA + r, i18n::tr(lang, "core-views.flow.ultra", words), i18n::tr(lang, "core-views.flow.ultra_hint", words))
-        }
         if fm_vertex_plan(tile) {
           choice("vertex", i18n::tr(lang, "core-views.flow.vertex"), i18n::tr(lang, "core-views.flow.vertex_hint"))
         }
@@ -547,8 +563,17 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
         }
       }
       set("choices", base_codec::json_arr(choices))
+      let ultra = fm_ultra_runtimes(tile, runtimes)
+      if ultra.length() > 0 {
+        set("ultra", fm_ultra_section(ultra, lang))
+      }
       return base_codec::json_obj(fields)
     }
+  }
+  if method == FM_ULTRA_ALONE && fm_ultra_runtimes(tile, runtimes).length() > 0 {
+    set("step", s("method"))
+    set("ultra", fm_ultra_section(fm_ultra_runtimes(tile, runtimes), lang))
+    return base_codec::json_obj(fields)
   }
   set("step", s("connect"))
   let kind = match cj_string(tile, "kind") {
@@ -764,7 +789,7 @@ pub fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : bas
   }
   match cj_string(patch, "method") {
     Some(m) => {
-      let known = m == "" || m == "plan" || m == "key" || m == "enterprise" || m == "vertex" || m == "colab" || fm_kiro_way(Some(m)).is_some() || fm_ultra_of(m).is_some()
+      let known = m == "" || m == "plan" || m == "key" || m == "enterprise" || m == FM_ULTRA_ALONE || m == "vertex" || m == "colab" || fm_kiro_way(Some(m)).is_some() || fm_ultra_of(m).is_some()
       if !known {
         return Err(fm_invalid(i18n::tr(lang, "core-views.flow.unknown_provider")))
       }

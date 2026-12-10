@@ -1275,8 +1275,8 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
 }
 
 ///|
-/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), a person's own Google account signed in
-/// to Google AI Ultra through each runtime the core offers (`ultra`), turning a non-machine profile off or on, deleting
+/// Its menu, beside what opened it (`from`): renaming it (but the machine's own), a person's own Google account's Google AI
+/// Ultra in a partner tool where the core offers it (`ultra`), turning a non-machine profile off or on, deleting
 /// it (the machine's own login: stopping it, the login stays the machine's), asked first. A copy of another
 /// station's is edited there: here only whether this station uses it (停用, 启用: `profile.put` `enabled`, kept by its
 /// station as the copy is refreshed).
@@ -1343,8 +1343,8 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
         }),))
       }
     }
-    // (a person's own Google account, each way to Google AI Ultra the core says (`ultra`): the Google tile's way of that
-    // id started on the add page, a profile of its own, this one untouched)
+    // (a person's own Google account on the Ultra plan, its Google AI Ultra in a partner tool as the core says it (`ultra`,
+    // one): the add page on Google's way of that id, its tools alone, a profile of its own, this one untouched)
     for way in settings::items(ov, "ultra") {
       let id = settings::text(Some(way), "id")
       items.push(Some(sf::menu_item_of(settings::text(Some(way), "label"), icon="log-in", fn() {
