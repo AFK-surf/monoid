@@ -111,7 +111,8 @@ fn take_person_entries(store : station_cloud::CloudStore, genesis : String, raw 
     pre_fn=Some(fn(e : form::Json) -> Option[String] { if station_cloud::entry_ws(e) != expected { Some("an entry of another lock") } else { None } }),
   )?)
   if took.kept.entries.length() == 0 { return Ok((0, had_active)) }
-  match store_save_person_chain(store, genesis, took.kept, ws, took.changed, now_d) { Ok(_) => (); Err((_, why)) => return Err(why) }
+  let stored = match store_save_person_chain(store, genesis, took.kept, ws, took.changed, now_d) { Ok(b) => b; Err((_, why)) => return Err(why) }
+  if !stored { return Ok((0, [])) }
   Ok((took.taken, took.kept.entries))
 }
 

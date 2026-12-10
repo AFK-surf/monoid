@@ -65,12 +65,33 @@ function parseAdding(raw: unknown): PersonalEntry[] {
   return adding;
 }
 
-function checkPersonFold(entries: PersonalEntry[], sub: string): void {
+function checkPersonFold(entries: PersonalEntry[], sub: string): ReturnType<typeof personFold> {
   try {
-    personFold(entries, sub);
+    return personFold(entries, sub);
   } catch {
     throw new PersonalLockRefused(409, "lock_refused");
   }
+}
+
+/** Whether a validated personal-lock chain is terminally retired. */
+export function isRetiredPersonal(entries: readonly PersonalEntry[]): boolean {
+  return entries.length > 0 && entries[entries.length - 1]!.kind === "chain.retire";
+}
+
+/** Validates a complete retired personal-lock chain submitted as an external tombstone for an unseen root. */
+export function validateExternalRetired(sub: string, root: string, raw: unknown): PersonalEntry[] {
+  const adding = parseAdding(raw);
+  if (adding[0]!.seq !== 0) throw new PersonalLockRefused(409, "lock_refused");
+  let inRoot: string;
+  try {
+    inRoot = hashOf(adding[0]!);
+  } catch {
+    throw new PersonalLockRefused(409, "lock_refused");
+  }
+  if (inRoot !== root) throw new PersonalLockRefused(409, "lock_conflict", true);
+  const folded = checkPersonFold(adding, sub);
+  if (folded.retired !== true) throw new PersonalLockRefused(409, "lock_refused");
+  return adding;
 }
 
 /**
@@ -180,7 +201,9 @@ export function coordinatePersonal(
       throw new PersonalLockRefused(409, "lock_refused");
     }
     if (keptRoot === null) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict, changed: true, replaced: false };
     }
     if (keptRoot === inRoot) {
@@ -193,11 +216,16 @@ export function coordinatePersonal(
       throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
     }
     if (!strict) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: false, changed: true, replaced: true };
     }
-    if (typeof opts.replace === "string" && opts.replace === keptRoot) {
-      checkPersonFold(adding, sub);
+    const keptRetired = isRetiredPersonal(kept);
+    if ((typeof opts.replace === "string" && opts.replace === keptRoot) || (keptRetired && (opts.replace === undefined || opts.replace === keptRoot))) {
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: true, changed: true, replaced: true };
     }
     throw new PersonalLockRefused(409, "lock_exists", true);
@@ -218,23 +246,44 @@ export function extendPersonal(sub: string, kept: PersonalEntry[], raw: unknown,
 }
 
 /**
- * Strictly linearizes monotonic `device.remove` revocations on an archived replaced root without altering the account's
- * active personal lock root: ensures even after a stolen-login `replace`, devices still pinned to the old root can
- * revoke compromised devices without forking and without ever adding devices or workspace statements.
+ * Strictly linearizes monotonic `device.remove` / `chain.retire` entries on an archived replaced root without altering
+ * the account's active personal lock root; when `opts.reconcile` is true, also reconciles a recovery-signed
+ * `chain.retire` fork (even if shorter than `archived`) via `tryReconcile` (`personChain` + `preservesRevocations`),
+ * ensuring recovery retirement converges on archived roots too without ever leaving new active devices.
  */
-export function extendReplacedRevoke(sub: string, archived: PersonalEntry[], raw: unknown): { entries: PersonalEntry[]; changed: boolean } {
+export function extendReplacedRevoke(
+  sub: string,
+  archived: PersonalEntry[],
+  raw: unknown,
+  opts: { reconcile?: boolean } = {},
+): { entries: PersonalEntry[]; changed: boolean; reconciled?: true } {
   const adding = parseAdding(raw);
   if (archived.length === 0) throw new PersonalLockRefused(409, "lock_conflict", true);
   const baseSeq = adding[0]!.seq;
-  if (baseSeq === 0 && hashOf(adding[0]!) !== hashOf(archived[0]!)) {
+  const archivedRoot = hashOf(archived[0]!);
+  if (baseSeq === 0 && hashOf(adding[0]!) !== archivedRoot) {
     throw new PersonalLockRefused(409, "lock_conflict", true);
   }
   const freshStart = Math.max(0, archived.length - baseSeq);
   const fresh = adding.slice(freshStart);
-  if (fresh.some((e) => e.kind !== "device.remove")) {
+  const nonRevokeFresh = fresh.some((e) => e.kind !== "device.remove" && e.kind !== "chain.retire");
+  if (!opts.reconcile && nonRevokeFresh) {
     throw new PersonalLockRefused(409, "lock_refused", true);
   }
   const linear = tryLinearAppend(sub, archived, adding);
-  if (linear !== null) return linear;
+  if (linear !== null) {
+    if (nonRevokeFresh) throw new PersonalLockRefused(409, "lock_refused", true);
+    return linear;
+  }
+  if (opts.reconcile === true) {
+    const settled = tryReconcile(sub, archived, adding, archivedRoot);
+    if (settled !== null) {
+      const folded = checkPersonFold(settled, sub);
+      if (folded.retired === true && folded.retired_by === "recovery") {
+        return { entries: settled, changed: true, reconciled: true };
+      }
+    }
+  }
+  if (nonRevokeFresh) throw new PersonalLockRefused(409, "lock_refused", true);
   throw new PersonalLockRefused(409, "lock_conflict", true);
 }

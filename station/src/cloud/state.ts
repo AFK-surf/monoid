@@ -16,7 +16,7 @@ import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, body
 import { loadKey } from "./key.ts";
 import { type BodyRefused, LockBodies } from "./lock-bodies.ts";
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
-import { PersonChains, subOf as personSubOf } from "../mesh/person-chains.ts";
+import { PersonChains, isRetiredChain, subOf as personSubOf } from "../mesh/person-chains.ts";
 import { SeenDevices } from "../mesh/seen-devices.ts";
 import { PreRegDeviceKeys } from "../mesh/device-keys.ts";
 import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "./vault-lock.ts";
@@ -236,13 +236,17 @@ export function personChainsOf(cloud: Cloud): PersonChains {
     personChains.set(cloud, (c = new PersonChains(cloud.data === undefined ? null : join(meshDir(cloud.data), "person-chains.json"))));
     // (a Cloud made without its constructor, as tests make one, binds nobody)
     // (`ws` null or the home workspace: the home's lock)
-    c.boundIn = (ws, genesis, sub) => typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis;
+    c.boundIn = (ws, genesis, sub) => {
+      if (typeof cloud.locked === "function" && cloud.locked(ws === null || ws === cloud.home() ? null : ws)?.state?.persons.get(sub) === genesis) return true;
+      const rig = typeof cloud.rigIn === "function" ? cloud.rigIn(ws ?? cloud.home() ?? "") : null;
+      return rig !== null && rig.owner === sub && rig.person === genesis;
+    };
     // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
     // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
     if (cloud.watching?.() === true) void c.applyResets();
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
-      const sub = kept ? personSubOf(kept) : null;
+      const sub = kept && !isRetiredChain(kept) ? personSubOf(kept) : null;
       if (sub !== null) void deviceKeysOf(cloud).clearSub(sub).catch((error) => {
         log.warn("lock", "could not clear TOFU device keys after personal lock was recorded", { sub, error: String(error) });
       });
@@ -270,6 +274,7 @@ export function deviceKeysOf(cloud: Cloud): PreRegDeviceKeys {
     preRegKeys.set(cloud, (d = new PreRegDeviceKeys(cloud.data === undefined ? null : join(meshDir(cloud.data), "device-keys.json"))));
     const subs = new Set<string>();
     for (const [, chain] of personChainsOf(cloud).every()) {
+      if (isRetiredChain(chain)) continue;
       const sub = personSubOf(chain);
       if (sub !== null) subs.add(sub);
     }

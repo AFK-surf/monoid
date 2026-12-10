@@ -23,6 +23,8 @@ import { log } from "../ops/log.ts";
 /// The station's owner grants a person room for one more (`stillfail lock reset --person`): nothing is let go, so no
 /// peer brings anything back.
 export const CHAINS_A_PERSON = 8;
+/// At most this many non-exempt retired personal chains kept per person on a station (never evicted; past it new geneses require `stillfail lock reset --person`).
+export const RETIRED_CHAINS_A_PERSON = 32;
 /// At most this many entries in a chain: a person's devices, added and removed (as the cloud kept, cloud/src/personal-lock.ts).
 export const CHAIN_MOST = 1024;
 
@@ -74,6 +76,12 @@ const GRANTED_KEPT = 256;
 export function subOf(chain: readonly unknown[]): string | null {
   const ws = (chain[0] as { ws?: unknown } | undefined)?.ws;
   return typeof ws === "string" && ws.startsWith("person:") ? ws.slice("person:".length) : null;
+}
+
+/// Whether a valid active personal-lock chain is terminally retired (`chain.retire` is strictly terminal in `person_step`).
+export function isRetiredChain(chain: readonly unknown[]): boolean {
+  if (chain.length === 0) return false;
+  return (chain[chain.length - 1] as { kind?: unknown } | undefined)?.kind === "chain.retire";
 }
 
 /// A person log's rules for keeping, of the log of genesis hash `genesis` named `person:<sub>`. A workspace's statement
@@ -268,21 +276,32 @@ export class PersonChains {
   #evalTake(genesis: string, sub: string, brought: unknown[], ws: string | null, fork: boolean, uncapped: boolean) {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
-    // took it, so what does not hold is told so. Short-circuit on `#keptCountFor(sub) >= CHAINS_A_PERSON` first:
-    // `#countable(sub)` is a subset of `sub`'s kept chains, so checking the upper bound avoids calling `needs(ws)` /
-    // `linearOf` on every normal take below the cap.)
-    const past = had === undefined && !uncapped && this.#keptCountFor(sub) >= CHAINS_A_PERSON && !this.#needed(genesis) && !(ws !== null && (this.needs(ws).has(genesis) || this.boundIn(ws, genesis, sub))) && this.#countable(sub).length >= CHAINS_A_PERSON;
+    // took it, so what does not hold is told so. Short-circuit on `#keptCountFor(sub) >= CHAINS_A_PERSON` /
+    // `#retiredCountFor(sub) >= RETIRED_CHAINS_A_PERSON` first, and evaluate `isExempt()` lazily so `needs(ws)` /
+    // `boundIn` are never invoked on normal takes below the cap.)
+    let exemptMemo: boolean | undefined;
+    const isExempt = (): boolean => (exemptMemo ??= uncapped || this.#needed(genesis) || (ws !== null && this.needs(ws).has(genesis)) || this.boundIn(ws, genesis, sub));
+    const overActive = had === undefined && this.#keptCountFor(sub) >= CHAINS_A_PERSON;
+    const overRetired = had === undefined && this.#retiredCountFor(sub) >= RETIRED_CHAINS_A_PERSON;
+    const past =
+      (overActive || overRetired) &&
+      !isExempt() &&
+      ((overActive && this.#countable(sub).length >= CHAINS_A_PERSON) ||
+        (overRetired && this.#countableRetired(sub).length >= RETIRED_CHAINS_A_PERSON));
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
     const t = keepRevoked(was, line, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
-    return { had, past, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
+    // Ignore unseen already-retired chains unless a workspace lock or rig explicitly requires/binds them (blocks tombstone disk-spam DoS).
+    const ignore = had === undefined && t.kept.entries.length > 0 && isRetiredChain(t.kept.entries) && !isExempt();
+    return { had, past, ignore, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
   }
 
   take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
-    const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, uncapped);
+    const { had, past, ignore, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, uncapped);
     if (t.kept.entries.length === 0) return { chain: had ?? [], taken: 0, off: t.off, on: false };
+    if (ignore) return { chain: [], taken: 0, off: t.off, on: true };
     if (past && (!spendRoom || this.roomOf(sub) === 0)) throw new PersonFull(sub);
     if (past) {
       const left = this.roomOf(sub) - 1;
@@ -309,8 +328,9 @@ export class PersonChains {
       for (;;) {
         if (this.#writing !== null) await this.#writing.catch(() => {});
         const versionBefore = this.#version;
-        const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, false);
+        const { had, past, ignore, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, false);
         if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
+        if (ignore) return { took: { chain: [], taken: 0, off: t.off, on: true }, changed: false };
         if (past) throw new PersonFull(sub);
         const heardSet = new Set(this.#heard.get(genesis) ?? []);
         const newlyHeard = ws !== null && !heardSet.has(ws);
@@ -461,17 +481,35 @@ export class PersonChains {
     return [...(this.#heard.get(genesis) ?? [])].some((w) => this.needs(w).has(genesis));
   }
 
-  /// Upper bound on `#countable(sub).length`: total chains currently kept for `sub`.
+  /// Upper bound on `#countable(sub).length`: total active (non-retired) chains currently kept for `sub`.
   #keptCountFor(sub: string): number {
     let n = 0;
-    for (const es of this.#kept.values()) if (subOf(es) === sub) n++;
+    for (const es of this.#kept.values()) if (subOf(es) === sub && !isRetiredChain(es)) n++;
     return n;
   }
 
-  /// The chains of `sub`'s kept that count against `CHAINS_A_PERSON`.
+  /// The chains of `sub`'s kept that count against `CHAINS_A_PERSON` (retired chains do not consume quota).
   #countable(sub: string): string[] {
     // (nor one a workspace's lock binds the person by, moved or not: the home's, or one where it was heard)
-    return [...this.#kept.keys()].filter((g) => subOf(this.#kept.get(g)!) === sub && !this.#needed(g) && ![null, ...(this.#heard.get(g) ?? [])].some((w) => this.boundIn(w, g, sub)));
+    return [...this.#kept.keys()].filter((g) => {
+      const es = this.#kept.get(g)!;
+      return subOf(es) === sub && !isRetiredChain(es) && !this.#needed(g) && ![null, ...(this.#heard.get(g) ?? [])].some((w) => this.boundIn(w, g, sub));
+    });
+  }
+
+  /// Upper bound on `#countableRetired(sub).length`: total retired chains currently kept for `sub`.
+  #retiredCountFor(sub: string): number {
+    let n = 0;
+    for (const es of this.#kept.values()) if (subOf(es) === sub && isRetiredChain(es)) n++;
+    return n;
+  }
+
+  /// Non-exempt retired chains of `sub` kept on disk (never evicted, bounded by `RETIRED_CHAINS_A_PERSON`).
+  #countableRetired(sub: string): string[] {
+    return [...this.#kept.keys()].filter((g) => {
+      const es = this.#kept.get(g)!;
+      return subOf(es) === sub && isRetiredChain(es) && !this.#needed(g) && ![null, ...(this.#heard.get(g) ?? [])].some((w) => this.boundIn(w, g, sub));
+    });
   }
 
   #store(genesis: string, kept: Kept, ws: string | null, changed: boolean, moved: boolean) {

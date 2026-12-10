@@ -436,6 +436,9 @@ fn person_json(p : @lock.Person) -> Json {
       }).collect()),
     ),
   ])
+  if p.genesis_recovery_pub is Some(rpub) {
+    out["genesis_recovery_pub"] = Json::string(rpub)
+  }
   if p.recovery_pubs.length() > 0 {
     let rps : Map[String, Json] = Map([])
     for k, v in p.recovery_pubs {
@@ -451,6 +454,15 @@ fn person_json(p : @lock.Person) -> Json {
       }))
     }
     out["recovery_succeeds"] = Json::object(rss)
+  }
+  if p.retired {
+    out["retired"] = Json::boolean(true)
+    if p.retired_by is Some(by) {
+      out["retired_by"] = Json::string(by)
+    }
+    if p.successor is Some(succ) {
+      out["successor"] = Json::string(succ)
+    }
   }
   Json::object(out)
 }

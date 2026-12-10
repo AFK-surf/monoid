@@ -632,9 +632,13 @@ fn roster_of(ws : String, root : String, chains : Array[Array[Json]], bodies : A
     let (role, lock, admit) = best.get(sub).unwrap()
     let keys = match logs.get(lock) {
       Some((p, _)) if p.sub == sub => {
-        let ks = p.devices.keys().collect()
-        ks.sort()
-        Some(ks)
+        if p.retired {
+          Some([])
+        } else {
+          let ks = p.devices.keys().collect()
+          ks.sort()
+          Some(ks)
+        }
       }
       _ => None
     }

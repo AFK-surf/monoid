@@ -20,7 +20,7 @@ import { nowSecs } from "../ops/files.ts";
 import type { Accepted } from "../cloud/provider.ts";
 import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from "./credential.ts";
 import { foldChain, takeChain } from "./person-sync.ts";
-import { AT_ODDS, PersonFull } from "./person-chains.ts";
+import { AT_ODDS, PersonFull, isRetiredChain } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf, waysRefusalCode } from "./ways.ts";
 import { createHash } from "node:crypto";
@@ -371,7 +371,9 @@ function personDeviceIds(cloud: Cloud, sub: string): Set<string> {
   const out = new Set<string>();
   for (const [, entries] of personChainsOf(cloud).of(sub)) {
     try {
-      for (const d of personFold(entries, sub).devices) out.add(d.id);
+      const p = personFold(entries, sub);
+      if (p.retired) continue;
+      for (const d of p.devices) out.add(d.id);
     } catch {
       // (a chain that does not fold names none)
     }
@@ -424,7 +426,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     // it names says it, as those of before keep no more)
     const head = lockHead(cloud, ws);
     const reset = head === null ? cloud.lockReset(ws) : null;
-    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
+    return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person", "settings"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads", "person-retire"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
   if (method !== "POST") return [405, { error: "GET or POST" }];
   let entries: (Entry | null)[];
@@ -597,7 +599,7 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
     const chains = personChainsOf(cloud);
     // (with what this station serves of the person's logs and the builds of the app devices on the asker's own log, as
     // seen here: what their core reads before it writes a kind an older station or app refuses, device-builds.ts)
-    if (method === "GET") return [200, { chains: ownChainsOf(cloud, viewer.sub, viewer.workspace).map(([genesis, entries]) => ({ genesis, entries })), serves: ["logs", "builds", "carried", "bind", "rootout", "device-keys"], builds: deviceBuildsOf(cloud).of(personDeviceIds(cloud, viewer.sub)) }];
+    if (method === "GET") return [200, { chains: ownChainsOf(cloud, viewer.sub, viewer.workspace).map(([genesis, entries]) => ({ genesis, entries })), serves: ["logs", "builds", "carried", "bind", "rootout", "device-keys", "person-retire"], builds: deviceBuildsOf(cloud).of(personDeviceIds(cloud, viewer.sub)) }];
     if (method !== "POST") return [405, { error: "GET or POST" }];
     let said: any;
     try {
@@ -673,7 +675,7 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
     const wsKey = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
     const lk = cloud.locked(wsKey);
     const inSafeMode = (lk !== null && lk.state?.disabled !== true) || cloud.membership(viewer.workspace)?.locked === true;
-    const hasPersonal = personChainsOf(cloud).of(viewer.sub).length > 0;
+    const hasPersonal = personChainsOf(cloud).of(viewer.sub).some(([, entries]) => !isRetiredChain(entries));
     if (method === "GET") {
       if (inSafeMode) return [200, { devices: [], revoked: [] }];
       const now = nowSecs();
@@ -703,7 +705,7 @@ export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: 
   const wsKey = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
   const lk = cloud.locked(wsKey);
   const inSafeMode = (lk !== null && lk.state?.disabled !== true) || cloud.membership(viewer.workspace)?.locked === true;
-  const hasPersonal = personChainsOf(cloud).of(viewer.sub).length > 0;
+  const hasPersonal = personChainsOf(cloud).of(viewer.sub).some(([, entries]) => !isRetiredChain(entries));
   const proof = viewer.lockDevice;
   const base = proof && endpointProof(viewer.workspace, proof.base, viewer.device, proof.proof) ? proof.base : null;
   if (base === null) return [403, { error: "a valid endpoint base proof is required" }];

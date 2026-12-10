@@ -523,7 +523,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/me/personal-lock") {
     if (method === "GET") {
       const root = url.searchParams.get("root") ?? undefined;
-      return reply(await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root)));
+      const state = await onceMore(() => env.ACCOUNTS.getByName(sub).personalLockState(root));
+      return reply({ ...state, serves: ["person-retire"] });
     }
     if (method === "POST") {
       const lock = env.ACCOUNTS.getByName(sub);

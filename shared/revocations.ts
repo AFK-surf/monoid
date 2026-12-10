@@ -22,6 +22,7 @@ function standing(chain: readonly RevocationEntry[]) {
   const removedKeys = new Set<string>();
   const removedSignKeys = new Set<string>();
   const removedWebs = new Set<string>();
+  let retiredRecovery = false;
   for (const e of chain) {
     if (e.kind === "genesis" || e.kind === "device") {
       const d = e.kind === "genesis" ? field(e.body, "device") : e.body;
@@ -50,9 +51,11 @@ function standing(chain: readonly RevocationEntry[]) {
       if (id === null) continue;
       removedWebs.add(id);
       webs.delete(id);
+    } else if (e.kind === "chain.retire" && str(field(e.body, "by")) === "recovery") {
+      retiredRecovery = true;
     }
   }
-  return { devices, webs, removedKeys, removedSignKeys, removedWebs };
+  return { devices, webs, removedKeys, removedSignKeys, removedWebs, retiredRecovery };
 }
 
 /// True where `next` goes on from `kept` (nothing of it left), or, branching off it, brings back no device key or
@@ -66,6 +69,12 @@ export function preservesRevocations<E extends RevocationEntry>(kept: readonly E
   if (fork >= kept.length) return true;
   const was = standing(kept);
   const now = standing(next);
+  // A recovery-signed retirement (signed by the immutable genesis recovery key) globally dominates all non-recovery
+  // branches — including device-signed `ws` entries, which any compromised device can fabricate — so switching TO it
+  // always succeeds and switching AWAY from it to a non-recovery branch is always refused, matching `person_chain`'s
+  // global dominance 1:1 with zero arrival-order divergence.
+  if (was.retiredRecovery && !now.retiredRecovery) return false;
+  if (now.retiredRecovery) return true;
   const revokedKeys = new Set([...was.removedKeys].filter((k) => !was.devices.has(k)));
   const liveSignKeys = new Set([...was.devices.values()].flatMap((d) => [...d.signKeys]));
   const revokedSignKeys = new Set([...was.removedSignKeys].filter((k) => !liveSignKeys.has(k)));

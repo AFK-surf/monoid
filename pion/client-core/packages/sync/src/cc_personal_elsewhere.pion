@@ -19,6 +19,43 @@ fn personal_head_of(ch : Array[form::Json]) -> String {
 
 /// What the read numbered `no` heard (`#heardOf`), put in place where no newer read began; a change of the locks
 /// elsewhere is told.
+/// Roots in `chains` whose fork-choice merged winning branch is validly retired (fast-pathed when no chain ends with `chain.retire`).
+fn personal_retired_roots_of(sub : String, chains : Array[Array[form::Json]]) -> Map[String, Bool] {
+  let maybe : Map[String, Bool] = Map::new()
+  for i in 0..<chains.length() {
+    if personal_is_retired(chains[i]) {
+      maybe.set(personal_root_of(chains[i]), true)
+    }
+  }
+  let retired : Map[String, Bool] = Map::new()
+  if maybe.length() == 0 {
+    return retired
+  }
+  let by_root : form::OrderedMap[Array[form::Json]] = form::OrderedMap::new()
+  for i in 0..<chains.length() {
+    let ch = chains[i]
+    if ch.length() == 0 {
+      continue
+    }
+    let r = personal_root_of(ch)
+    if !maybe.contains(r) || personal_check(ch, sub).is_none() {
+      continue
+    }
+    match by_root.get(r) {
+      None => by_root.set(r, ch)
+      Some(cur) => by_root.set(r, personal_merge_same_root(sub, r, cur, ch))
+    }
+  }
+  let ks = by_root.keys()
+  for i in 0..<ks.length() {
+    match by_root.get(ks[i]) {
+      Some(merged) => if personal_valid_retired(merged, sub) { retired.set(ks[i], true) }
+      None => ()
+    }
+  }
+  retired
+}
+
 fn ClientCore::personal_heard_of(
   self : ClientCore,
   no : Int,
@@ -29,13 +66,18 @@ fn ClientCore::personal_heard_of(
   unanswered : Array[String] = [],
   store_fresh : Option[Bool] = None,
 ) -> LockRead {
+  let sub = self.membership.effective_sub()
   let rd = self.lock_writes.personal.read
+  let retired_roots = personal_retired_roots_of(sub, chains)
   let roots : Array[String] = []
   for i in 0..<chains.length() {
     if chains[i].length() == 0 || self.personal_is_left(chains[i]) {
       continue
     }
     let r = personal_root_of(chains[i])
+    if retired_roots.contains(r) {
+      continue
+    }
     if !roots.contains(r) {
       roots.push(r)
     }
@@ -149,8 +191,10 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
   })
   let now : Map[String, (String, Option[Array[form::Json]])] = Map::new()
   let out : Array[Array[form::Json]] = []
-  let most = if ranked.length() > CANDIDATE_ROOTS_MAX { CANDIDATE_ROOTS_MAX } else { ranked.length() }
-  for i in 0..<most {
+  for i in 0..<ranked.length() {
+    if out.length() >= CANDIDATE_ROOTS_MAX {
+      break
+    }
     let g = ranked[i]
     let cs = match by_root.get(g) {
       Some(x) => x
@@ -172,7 +216,7 @@ fn ClientCore::personal_others_in(self : ClientCore, chains : Array[Array[form::
     }
     now.set(g, (key, chain))
     match chain {
-      Some(c) => out.push(c)
+      Some(c) => if !personal_is_retired(c) { out.push(c) }
       None => ()
     }
   }
@@ -255,7 +299,7 @@ fn ClientCore::personal_elsewhere_devices(self : ClientCore, read : Option[LockR
   match self.personal_elsewhere(read) {
     Some(cs) => {
       for i in 0..<cs.length() {
-        match personal_check(cs[i], sub) {
+        match personal_check_active(cs[i], sub) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -303,7 +347,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     Some(several) => {
       let ids : Map[String, Bool] = Map::new()
       for i in 0..<several.length() {
-        match personal_check(several[i], sub) {
+        match personal_check_active(several[i], sub) {
           Some(devs) => {
             let vs = devs.values()
             for j in 0..<vs.length() {
@@ -326,7 +370,7 @@ fn ClientCore::personal_approvers(self : ClientCore) -> Array[lock::PersonDevice
     seen.push(codec_to_form(st.seen[i]))
   }
   let entries = if seen.length() > 0 && !st.read.not_mine.contains(personal_root_of(seen)) { seen } else { self.personal_pinned() }
-  match personal_check(entries, sub) {
+  match personal_check_active(entries, sub) {
     Some(devs) => {
       let vs = devs.values()
       for j in 0..<vs.length() {

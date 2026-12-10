@@ -73,7 +73,7 @@ fn carry_of(cr : Carried, sub : String, lock : String, logs : Map[String, (Perso
   let put : Map[String, Unit] = Map([])
   let said : Map[String, Unit] = Map([])
   if lock != "" {
-    guard logs.get(lock) is Some((p, chain)) && p.sub == sub else { return none }
+    guard logs.get(lock) is Some((p, chain)) && p.sub == sub && !p.retired else { return none }
     for e in chain {
       let b = field(Some(e), "body")
       match text_of(field(Some(e), "kind")) {
@@ -187,7 +187,7 @@ fn state4_of(ws : String, root : String, chains : Array[Array[Json]], bodies : A
       Some(cr) if !(m.sub == rp.sub && m.admit is Some(_)) => carry_of(cr, m.sub, m.lock, logs, now, offs.get(m.sub).unwrap_or(Map([])))
       _ => { apps: [], webs: [], sayless: Map([]) }
     }
-    if logs.get(m.lock) is Some((p, _)) && p.sub == m.sub && p.devices.length() > 0 {
+    if logs.get(m.lock) is Some((p, _)) && p.sub == m.sub && !p.retired && p.devices.length() > 0 {
       // (named by the key each signs the workspace's things with, as its log says it: one that says none is listed and
       // signs nothing here, as an app on a chain without a signing key, but where the chain as it moved names it as
       // its person's own by a signer, D6; the log's own key signs that log alone)

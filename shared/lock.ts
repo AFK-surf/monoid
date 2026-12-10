@@ -393,16 +393,25 @@ export type Person = {
   head: string;
   seq: number;
   devices: PersonDevice[];
+  genesis_recovery_pub?: string;
   recovery_pubs?: Record<string, string>;
   recovery_succeeds?: Record<string, PersonSucceed[]>;
+  retired?: boolean;
+  successor?: string;
+  retired_by?: "device" | "recovery";
 };
 
 export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
+export const PERSON_RECOVERY_GENESIS_TAG = "stillfail-person-recovery-genesis/1";
 export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
 
 /// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>` (omits literal workspace ID; Cloud still knows `(sub, ws)` membership).
 export function recoveryWsTag(sub: string, ws: string): string {
   return createHash("sha256").update(`stillfail-person-recovery-ws/1:${sub}:${ws}`).digest("hex");
+}
+
+export function personRecoveryGenesisDigest(sub: string, device: string, pub: string): string {
+  return createHash("sha256").update(canonical({ v: 1, sub, device, pub })).digest("hex");
 }
 
 export function personRecoveryPubDigest(sub: string, t: string, genesis: string, pub: string): string {
@@ -418,6 +427,18 @@ export function personFold(entries: unknown[], sub: string): Person {
   const out = rules.person_fold_js(entries, sub, crypto);
   if ("error" in out) throw new Error(out.error);
   return out;
+}
+
+/// Current active device log keys authorized by a personal lock chain: empty when retired or invalid.
+export function activePersonKeys(entries: unknown[] | null | undefined, sub: string): Set<string> {
+  if (!Array.isArray(entries) || entries.length === 0) return new Set();
+  try {
+    const p = personFold(entries, sub);
+    if (p.retired) return new Set();
+    return new Set(p.devices.map((d) => d.key));
+  } catch {
+    return new Set();
+  }
 }
 
 /// Why an entry given is off a log's active chain, as the rules say it (rules/src/lock/chain.mbt `Off`; `at` its place

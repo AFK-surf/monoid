@@ -658,10 +658,11 @@ struct PersonalStanding {
   removed_keys : Map[String, Bool]
   removed_sign_keys : Map[String, Bool]
   removed_webs : Map[String, Bool]
+  mut retired_recovery : Bool
 }
 
 fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
-  let st = PersonalStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new() }
+  let st = PersonalStanding::{ devices: Map::new(), webs: Map::new(), removed_keys: Map::new(), removed_sign_keys: Map::new(), removed_webs: Map::new(), retired_recovery: false }
   for e in chain {
     let kind = form_str(e, "kind").unwrap_or("")
     let body = form::json_field(Some(e), "body")
@@ -712,6 +713,11 @@ fn personal_standing(chain : Array[form::Json]) -> PersonalStanding {
         }
         _ => ()
       }
+    } else if kind == "chain.retire" {
+      match form::json_field(body, "by") {
+        Some(form::Json::Str("recovery")) => st.retired_recovery = true
+        _ => ()
+      }
     }
   }
   st
@@ -730,6 +736,13 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
   }
   let was = personal_standing(kept)
   let now = personal_standing(next)
+  if was.retired_recovery && !now.retired_recovery {
+    return false
+  }
+  if now.retired_recovery {
+    return true
+  }
+  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
   let live_sign : Map[String, Bool] = Map::new()
   for key in was.devices.keys() {
     match was.devices.get(key) {
@@ -737,7 +750,6 @@ fn personal_preserves_revocations(kept : Array[form::Json], next : Array[form::J
       None => ()
     }
   }
-  let revoked = fn(key : String) -> Bool { was.removed_keys.contains(key) && !was.devices.contains(key) }
   for key in now.devices.keys() {
     if revoked(key) {
       return false

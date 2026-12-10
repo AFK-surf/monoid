@@ -47,6 +47,9 @@ pub fn PersonalLockSources::empty() -> PersonalLockSources {
 struct FoldedPerson {
   genesis : String
   head : String
+  retired : Bool
+  successor : Option[String]
+  retired_at : Int64
   non_removal_at : Int64
   genesis_at : Int64
   chain : Array[form::Json]
@@ -95,21 +98,27 @@ fn fold_one_person(
   // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
   // outrank a newer replacement root in the no-vault/no-box fallback.
   let mut non_removal_at : Int64 = genesis_at
+  let mut retired_at : Int64 = 0.to_int64()
   let signed_log_keys : Array[String] = []
   let raw_removed_keys : Array[String] = []
   let mut ei = 0
   while ei < chain.length() {
-    let is_remove = match form::json_field(Some(chain[ei]), "kind") {
-      Some(form::Json::Str("device.remove")) => true
-      _ => false
+    let kind_s = match form::json_field(Some(chain[ei]), "kind") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
     }
-    if is_remove {
+    if kind_s == "device.remove" {
       match form::json_field(form::json_field(Some(chain[ei]), "body"), "key") {
         Some(form::Json::Str(rk)) => {
           if rk != "" && !raw_removed_keys.contains(rk) {
             raw_removed_keys.push(rk)
           }
         }
+        _ => ()
+      }
+    } else if kind_s == "chain.retire" {
+      match form::json_field(Some(chain[ei]), "at") {
+        Some(form::Json::Num(n)) => retired_at = n.to_int64()
         _ => ()
       }
     } else {
@@ -155,6 +164,9 @@ fn fold_one_person(
   Some(FoldedPerson::{
     genesis: genesis,
     head: p.head,
+    retired: p.retired,
+    successor: p.successor,
+    retired_at: retired_at,
     non_removal_at: non_removal_at,
     genesis_at: genesis_at,
     chain: chain,
@@ -295,7 +307,7 @@ fn succession_result(
   sub : String,
   logs : Array[FoldedPerson],
   base : FoldedPerson,
-) -> (FoldedPerson, Array[FoldedPerson]) {
+) -> (Option[FoldedPerson], Array[FoldedPerson]) {
   let t = recovery_ws_tag(sub, ws)
   let by_gen : Map[String, FoldedPerson] = Map::new()
   let mut li = 0
@@ -366,8 +378,48 @@ fn succession_result(
     }
     yi = yi + 1
   }
+  // Forward-only directed edges for cryptographically signed `chain.retire { successor }`:
+  // intentionally NOT added to `in_edges` so an attacker chain pointing `successor` at an honest root cannot bridge into it.
+  let mut xi = 0
+  while xi < logs.length() {
+    let x = logs[xi]
+    if x.retired {
+      match x.successor {
+        Some(succ) if succ != "" && succ != x.genesis => {
+          match by_gen.get(succ) {
+            Some(y) => {
+              let list = match out_edges.get(x.genesis) {
+                Some(arr) => arr
+                None => []
+              }
+              let mut exists = false
+              let mut ej = 0
+              while ej < list.length() {
+                if list[ej].0 == y.genesis {
+                  if x.retired_at > list[ej].1 {
+                    list[ej] = (y.genesis, x.retired_at)
+                  }
+                  exists = true
+                  break
+                }
+                ej = ej + 1
+              }
+              if !exists {
+                list.push((y.genesis, x.retired_at))
+                out_edges.set(x.genesis, list)
+                edge_count = edge_count + 1
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    xi = xi + 1
+  }
   if edge_count == 0 {
-    return (base, [base])
+    return (if base.retired { None } else { Some(base) }, [base])
   }
   // Undirected BFS over `out_edges ∪ in_edges` from `base.genesis` to collect the full connected component.
   let comp : Map[String, Bool] = Map::new()
@@ -449,10 +501,18 @@ fn succession_result(
     }
     round = round + 1
   }
-  let terms : Array[String] = []
-  let mut ti = 0
-  while ti < n {
-    let g = comp_list[ti]
+  // Compute terminal nodes (out-degree 0) over the FULL directed component BEFORE filtering retired roots:
+  // a superseded predecessor `A` (`A -> B`) has out-degree >= 1 in `comp`, so retiring `B` MUST NEVER fall back to
+  // re-authorizing `A` (Astra R3 P1-1), and a mutual cycle with no terminal sink fails closed (`winner = None`,
+  // Astra R4 P2) while `component` retains all nodes for historical verification.
+  let active_terms : Array[String] = []
+  let mut aci = 0
+  while aci < n {
+    let g = comp_list[aci]
+    let is_active = match by_gen.get(g) {
+      Some(f) => !f.retired
+      None => false
+    }
     let mut has_out = false
     match out_edges.get(g) {
       Some(es) => {
@@ -467,40 +527,42 @@ fn succession_result(
       }
       None => ()
     }
-    if !has_out {
-      terms.push(g)
+    if !has_out && is_active {
+      active_terms.push(g)
     }
-    ti = ti + 1
+    aci = aci + 1
   }
-  let pick_list = if terms.length() > 0 { terms } else { comp_list }
-  let mut best = match by_gen.get(pick_list[0]) {
-    Some(f) => f
-    None => base
-  }
-  let mut pi = 1
-  while pi < pick_list.length() {
-    match by_gen.get(pick_list[pi]) {
-      Some(cur) => {
-        let cd = depth.get(cur.genesis).unwrap_or(0)
-        let bd = depth.get(best.genesis).unwrap_or(0)
-        let ca = max_at.get(cur.genesis).unwrap_or(0L)
-        let ba = max_at.get(best.genesis).unwrap_or(0L)
-        let better = if cd != bd {
-          cd > bd
-        } else if ca != ba {
-          ca > ba
-        } else if cur.genesis_at != best.genesis_at {
-          cur.genesis_at > best.genesis_at
-        } else {
-          cur.genesis < best.genesis
+  let pick_list = active_terms
+  let mut winner_opt : Option[FoldedPerson] = None
+  if pick_list.length() > 0 {
+    let mut best_opt : Option[FoldedPerson] = by_gen.get(pick_list[0])
+    let mut pi = 1
+    while pi < pick_list.length() {
+      match (best_opt, by_gen.get(pick_list[pi])) {
+        (Some(best), Some(cur)) => {
+          let cd = depth.get(cur.genesis).unwrap_or(0)
+          let bd = depth.get(best.genesis).unwrap_or(0)
+          let ca = max_at.get(cur.genesis).unwrap_or(0L)
+          let ba = max_at.get(best.genesis).unwrap_or(0L)
+          let better = if cd != bd {
+            cd > bd
+          } else if ca != ba {
+            ca > ba
+          } else if cur.genesis_at != best.genesis_at {
+            cur.genesis_at > best.genesis_at
+          } else {
+            cur.genesis < best.genesis
+          }
+          if better {
+            best_opt = Some(cur)
+          }
         }
-        if better {
-          best = cur
-        }
+        (None, Some(cur)) => best_opt = Some(cur)
+        _ => ()
       }
-      None => ()
+      pi = pi + 1
     }
-    pi = pi + 1
+    winner_opt = best_opt
   }
   let comp_folded : Array[FoldedPerson] = []
   let mut ci = 0
@@ -536,10 +598,10 @@ fn succession_result(
     comp_folded[sj + 1] = cur
     si = si + 1
   }
-  (best, comp_folded)
+  (winner_opt, comp_folded)
 }
 
-fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], base : FoldedPerson) -> FoldedPerson {
+fn advance_by_succession(ws : String, sub : String, logs : Array[FoldedPerson], base : FoldedPerson) -> Option[FoldedPerson] {
   succession_result(ws, sub, logs, base).0
 }
 
@@ -670,6 +732,19 @@ fn newest_person_log(candidates : Array[FoldedPerson]) -> FoldedPerson {
   best
 }
 
+fn resolve_incumbent_person_log(
+  ws : String,
+  sub : String,
+  logs : Array[FoldedPerson],
+  matched : Array[FoldedPerson],
+) -> Option[FoldedPerson] {
+  // Establish the incumbent trust anchor across ALL matching logs (including retired) BEFORE filtering retired,
+  // so an unrelated active chain copying a retired chain's public `sign_key` can NEVER displace the retired anchor,
+  // and retiring a terminal successor `B` (`A -> B`) never falls back to re-authorizing superseded `A` (Astra R3 P1-1).
+  let incumbent = pick_matched_person_log(matched)
+  advance_by_succession(ws, sub, logs, incumbent)
+}
+
 fn choose_person_log(
   ws : String,
   sub : String,
@@ -677,108 +752,159 @@ fn choose_person_log(
   vaults : Array[VaultRecordSummary],
   boxes : Array[BoxCertSummary],
   cert_ok : (lock::LockState, BoxCertSummary) -> Bool,
-) -> FoldedPerson {
-  if logs.length() == 1 {
-    return logs[0]
+) -> Option[FoldedPerson] {
+  let active_logs : Array[FoldedPerson] = []
+  let mut ai = 0
+  while ai < logs.length() {
+    if !logs[ai].retired {
+      active_logs.push(logs[ai])
+    }
+    ai = ai + 1
   }
-  let mut base_opt : Option[FoldedPerson] = None
-  // 1. Prefer logs that signed an active own vault of `sub`, then tombstones;
-  //    iterate `vaults` outer and `logs` inner (deduplicated by genesis) so `matched[0]` preserves
-  //    `main`'s existing storage-order fallback when no supersede relation exists.
+  if active_logs.length() == 0 {
+    return None
+  }
+  if logs.length() == 1 {
+    return Some(logs[0])
+  }
+  // 1. Prefer logs that signed an active own vault of `sub`, then tombstones.
   let mut pass = 0
-  while pass < 2 && base_opt is None {
+  while pass < 2 {
     let want_del = pass == 1
-    let matched : Array[FoldedPerson] = []
+    let mut any_matched = false
+    let resolved_active : Array[FoldedPerson] = []
     let mut vi = 0
     while vi < vaults.length() {
       let v = vaults[vi]
       if v.owner == sub && v.deleted == want_del && v.sig_key != "" {
+        let hits : Array[FoldedPerson] = []
         let mut li = 0
         while li < logs.length() {
           let l = logs[li]
           if log_has_key(l, v.sig_key) {
             let mut seen = false
             let mut mi = 0
-            while mi < matched.length() {
-              if matched[mi].genesis == l.genesis {
+            while mi < hits.length() {
+              if hits[mi].genesis == l.genesis {
                 seen = true
                 break
               }
               mi = mi + 1
             }
             if !seen {
-              matched.push(l)
+              hits.push(l)
             }
           }
           li = li + 1
         }
-      }
-      vi = vi + 1
-    }
-    if matched.length() > 0 {
-      base_opt = Some(pick_matched_person_log(matched))
-    }
-    pass = pass + 1
-  }
-  // 2. Else prefer logs verified by the newest box certificate (`at` descending),
-  //    breaking ties only by strict cryptographic supersede from `matched[0]` (preserving
-  //    existing storage-order fallback when no supersede relation exists).
-  if base_opt is None {
-    let mut has_best_at = false
-    let mut best_at = 0L
-    let mut matched : Array[FoldedPerson] = []
-    let mut bi = 0
-    while bi < boxes.length() {
-      let cert = boxes[bi]
-      if has_best_at && cert.at < best_at {
-        bi = bi + 1
-        continue
-      }
-      let hits : Array[FoldedPerson] = []
-      let mut li = 0
-      while li < logs.length() {
-        if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
-          hits.push(logs[li])
-        }
-        li = li + 1
-      }
-      if hits.length() > 0 {
-        if !has_best_at || cert.at > best_at {
-          has_best_at = true
-          best_at = cert.at
-          matched = hits
-        } else {
-          let mut hi = 0
-          while hi < hits.length() {
-            let h = hits[hi]
-            let mut seen = false
-            let mut mi = 0
-            while mi < matched.length() {
-              if matched[mi].genesis == h.genesis {
-                seen = true
-                break
+        if hits.length() > 0 {
+          any_matched = true
+          match resolve_incumbent_person_log(ws, sub, logs, hits) {
+            Some(res) => {
+              let mut seen = false
+              let mut ri = 0
+              while ri < resolved_active.length() {
+                if resolved_active[ri].genesis == res.genesis {
+                  seen = true
+                  break
+                }
+                ri = ri + 1
               }
-              mi = mi + 1
+              if !seen {
+                resolved_active.push(res)
+              }
             }
-            if !seen {
-              matched.push(h)
-            }
-            hi = hi + 1
+            None => ()
           }
         }
       }
+      vi = vi + 1
+    }
+    if any_matched {
+      if resolved_active.length() == 0 {
+        return None
+      }
+      let picked = pick_matched_person_log(resolved_active)
+      return advance_by_succession(ws, sub, logs, picked)
+    }
+    pass = pass + 1
+  }
+  // 2. Else prefer logs verified by the newest box certificate (`at` descending).
+  let mut has_best_at = false
+  let mut best_at = 0L
+  let mut matched : Array[FoldedPerson] = []
+  let mut bi = 0
+  while bi < boxes.length() {
+    let cert = boxes[bi]
+    if has_best_at && cert.at < best_at {
       bi = bi + 1
+      continue
     }
-    if matched.length() > 0 {
-      base_opt = Some(pick_matched_person_log(matched))
+    let hits : Array[FoldedPerson] = []
+    let mut li = 0
+    while li < logs.length() {
+      if log_has_device(logs[li], cert.device) && cert_ok(lock_of_one(ws, sub, logs[li]), cert) {
+        hits.push(logs[li])
+      }
+      li = li + 1
     }
+    if hits.length() > 0 {
+      if !has_best_at || cert.at > best_at {
+        has_best_at = true
+        best_at = cert.at
+        matched = hits
+      } else {
+        let mut hi = 0
+        while hi < hits.length() {
+          let h = hits[hi]
+          let mut seen = false
+          let mut mi = 0
+          while mi < matched.length() {
+            if matched[mi].genesis == h.genesis {
+              seen = true
+              break
+            }
+            mi = mi + 1
+          }
+          if !seen {
+            matched.push(h)
+          }
+          hi = hi + 1
+        }
+      }
+    }
+    bi = bi + 1
   }
-  // 3. Else pick the newest log by `(non_removal_at, genesis_at, genesis)` descending.
-  let base = match base_opt {
-    Some(b) => b
-    None => newest_person_log(logs)
+  if matched.length() > 0 {
+    return resolve_incumbent_person_log(ws, sub, logs, matched)
   }
-  advance_by_succession(ws, sub, logs, base)
+  // 3. No vault/box trust anchor: resolve each active log through succession (excluding superseded predecessors of retired tips) and pick newest.
+  let live_cands : Array[FoldedPerson] = []
+  let mut li = 0
+  while li < active_logs.length() {
+    match advance_by_succession(ws, sub, logs, active_logs[li]) {
+      Some(adv) => {
+        let mut seen = false
+        let mut ci = 0
+        while ci < live_cands.length() {
+          if live_cands[ci].genesis == adv.genesis {
+            seen = true
+            break
+          }
+          ci = ci + 1
+        }
+        if !seen {
+          live_cands.push(adv)
+        }
+      }
+      None => ()
+    }
+    li = li + 1
+  }
+  if live_cands.length() == 0 {
+    return None
+  }
+  Some(newest_person_log(live_cands))
 }
 
 fn select_person_logs_with_all(
@@ -811,8 +937,10 @@ fn select_person_logs_with_all(
   let mut ei = 0
   while ei < entries.length() {
     let (sub, logs) = entries[ei]
-    let chosen = choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok)
-    picked.set(sub, chosen)
+    match choose_person_log(ws, sub, logs, sources.vaults, sources.boxes, sources.cert_ok) {
+      Some(chosen) => picked.set(sub, chosen)
+      None => ()
+    }
     ei = ei + 1
   }
   (picked, by_sub)
