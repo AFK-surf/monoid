@@ -24,6 +24,10 @@ export const L4ES_GRANT_TTL_SEC = 10 * 60;
 export const MANAGED_SIZES = ["standard", "large"] as const;
 export type ManagedSize = (typeof MANAGED_SIZES)[number];
 
+/** The systems a managed station runs: Monoid's own Linux image, or L4ES's macOS one (src/l4es.ts). */
+export const MANAGED_SYSTEMS = ["linux", "macos"] as const;
+export type ManagedSystem = (typeof MANAGED_SYSTEMS)[number];
+
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
 export type L4esAccess = { url: string; org_id: number; token: string };
 
@@ -58,8 +62,8 @@ export function managedGuard(db: DirectoryDb, workspace: string, force: boolean)
 
 /** The workspace's managed stations, as every member's view lists them (the provider's ids and tokens never). */
 export function managedViews(db: DirectoryDb, workspace: string): ManagedStationView[] {
-  return db.rows("SELECT id, provider, name, size, station, failed, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
-    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const } : {}), created_at: r.created_at as number }));
+  return db.rows("SELECT id, provider, name, size, system, station, failed, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
+    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.system === "macos" ? { system: "macos" as const } : {}), ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const } : {}), created_at: r.created_at as number }));
 }
 
 /** The provider and its stations, each change told to the workspace's members as a change of its view. */
@@ -145,7 +149,7 @@ export class DirectoryCompute {
    * A managed station begun: Hub turned on for the workspace (what wakes it), a station enrollment minted (counted
    * against the station limit as any), and its record made. The caller asks the provider next and says how it went.
    */
-  async createManaged(sub: string, workspace: string, size: ManagedSize): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
+  async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
     const l4es = await this.#usable(workspace);
     if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
@@ -157,11 +161,12 @@ export class DirectoryCompute {
     this.#db.role(sub, workspace, MANAGERS);
     if (!this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE workspace = ?", workspace)) fail(409, "l4es_not_connected");
     const created_at = nowSeconds();
-    this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?)",
-      id, workspace, name, size, hash, sub, created_at);
+    const macos = system === "macos";
+    this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, system, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?, ?)",
+      id, workspace, name, size, macos ? "macos" : null, hash, sub, created_at);
     if (!this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled) this.#host.enableHub(workspace);
     this.#host.changed(workspace, false, [], null, "none");
-    return { managed: { id, provider: "l4es", name, size, created_at }, token, l4es };
+    return { managed: { id, provider: "l4es", name, size, ...(macos ? { system: "macos" as const } : {}), created_at }, token, l4es };
   }
 
   /** The provider made it: its sandbox id noted. Gone meanwhile (deleted while asked), nothing is noted. */

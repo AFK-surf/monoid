@@ -4,15 +4,17 @@
 // forwarded, each call to L4ES an RFC 6750 bearer request with the granted token. Monoid is a confidential client there
 // (RFC 6749 §2.1: `L4ES_CLIENT_ID` and `L4ES_CLIENT_SECRET`, both secrets a deploy gives, `client_secret_basic` at the
 // token and revocation endpoints, PKCE kept), whose redirect URI, this cloud's `/v1/l4es/callback`, L4ES registers
-// with the client. A cloud given neither connects no L4ES (`l4es_not_configured`). The station's
+// with the client. A cloud given neither connects no L4ES (`l4es_not_configured`). A Linux station's
 // system image is Monoid's own (station/l4es), added to the workspace as a custom image (L4ES §27) as a station is made.
+// A macOS one runs L4ES's own macOS image, which no workspace can add (its golden disk is the operator's), and starts
+// the station from its boot command (`macosBootCommand`).
 import * as oauth from "oauth4webapi";
 import { readText, reply } from "./auth";
 import { L4ES_IMAGE_MANIFEST } from "./install.ts";
 import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
-import type { L4esAccess, ManagedSize } from "./directory/l4es";
-import { MANAGED_SIZES } from "./directory/l4es";
+import type { L4esAccess, ManagedSize, ManagedSystem } from "./directory/l4es";
+import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
@@ -23,6 +25,38 @@ const SCOPES = ["wake", "sandboxes", "images"];
 const MAX_RESPONSE_BYTES = 16 * 1024;
 /** The name of the station's image among the workspace's custom images (L4ES §27). */
 const STATION_IMAGE = "monoid-station";
+/** L4ES's macOS image without a screen (L4ES §37.5), which a macOS station runs. */
+const MACOS_IMAGE = "macos-27-tui";
+/** Where a macOS station keeps its data: its disk, which a semi-persistent sandbox keeps while stopped. */
+const MACOS_DATA = "/Users/xnu/stillfail";
+
+/**
+ * What a macOS station's sandbox runs in macOS at each boot (L4ES's `SBX_XNU_BOOT_COMMAND`, a line for `zsh -lc` with
+ * the sandbox's env and secrets), as station/docker/entrypoint.sh runs a station in a container: installed from this
+ * cloud while it has no release or has not joined (enrolled with `STILLFAIL_ENROLL_TOKEN` then, the first boot's
+ * secret), then started, and started again after any end but sleep's, once an update under way lets go of its install
+ * lock. Sleep (exit 42) ends it with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF`) until Hub wakes it. An
+ * install that fails ends it with 1: L4ES starts it again. L4ES takes no `'`, backslash or line break in an env value.
+ */
+export function macosBootCommand(data = MACOS_DATA): string {
+  return [
+    `export STILLFAIL_DATA=${data} STILLFAIL_HUB_MODE=serverless STILLFAIL_CONTAINER=1`,
+    "d=$STILLFAIL_DATA",
+    "t=$STILLFAIL_ENROLL_TOKEN",
+    "unset STILLFAIL_ENROLL_TOKEN",
+    'mkdir -p "$d" || exit 1',
+    "while :; do " + [
+      'if [ ! -f "$d/mesh/cloud.json" ] || [ ! -x "$d/app/bin/stillfail" ]; then ' + [
+        '[ -f "$d/mesh/cloud.json" ] && t=',
+        'curl -fsSL --retry 5 --retry-all-errors "$STILLFAIL_ORIGIN/install.sh" -o "$d/install.sh" && sh "$d/install.sh" $t || exit 1',
+      ].join("; ") + "; fi",
+      '"$d/app/bin/stillfail" start',
+      "[ $? = 42 ] && exit 0",
+      'n=0; while [ -d "$d/run/install.lock" ] && [ $n -lt 600 ]; do sleep 1; n=$((n + 1)); done',
+      "sleep 10",
+    ].join("; ") + "; done",
+  ].join("; ");
+}
 
 /** The L4ES service this cloud connects to (`L4ES_ORIGIN`): https, or http on loopback for a local setup. */
 function l4esOrigin(env: Env): URL {
@@ -260,20 +294,24 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
 }
 
 /**
- * `POST /v1/workspaces/:id/serverless-stations {size?}`: a managed station's record and enrollment made (directory/l4es.ts
- * `createManaged`), then its sandbox at L4ES, started with the enrollment as its first boot's secret and a volume of
- * its own; the station is listed once it enrolls. Refused there, the record goes again.
+ * `POST /v1/workspaces/:id/serverless-stations {size?, system?}`: a managed station's record and enrollment made
+ * (directory/l4es.ts `createManaged`), then its sandbox at L4ES, started with the enrollment as its first boot's
+ * secret; the station is listed once it enrolls. Refused there, the record goes again. A Linux station keeps its data
+ * on a volume of its own; a macOS one on its sandbox's disk (a volume reaches macOS only over NFS, where the station's
+ * SQLite databases are not safe), lost with that disk.
  */
 export async function createServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
   const size = input.size === undefined ? "standard" : input.size;
-  if (!MANAGED_SIZES.includes(size as ManagedSize)) return reply({ error: "invalid_request" }, 400);
-  const image = await stationImage(env);
-  if (!image) return reply({ error: "station_image_unavailable" }, 503);
-  const made = await dir.createManaged(sub, workspace, size as ManagedSize);
+  const system = input.system === undefined ? "linux" : input.system;
+  if (!MANAGED_SIZES.includes(size as ManagedSize) || !MANAGED_SYSTEMS.includes(system as ManagedSystem)) return reply({ error: "invalid_request" }, 400);
+  const macos = system === "macos";
+  const image = macos ? null : await stationImage(env);
+  if (!macos && !image) return reply({ error: "station_image_unavailable" }, 503);
+  const made = await dir.createManaged(sub, workspace, size as ManagedSize, system as ManagedSystem);
   const name = sandboxName(made.managed.id);
-  let refused: Response | null;
+  let refused: Response | null = null;
   try {
-    refused = await ensureStationImage(made.l4es, image);
+    if (image) refused = await ensureStationImage(made.l4es, image);
   } catch {
     refused = unavailable();
   }
@@ -286,16 +324,21 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   try {
     const { status, data } = await l4esCall(made.l4es, "POST", `/api/workspaces/${made.l4es.org_id}/sandboxes`, {
       name,
-      image: STATION_IMAGE,
-      volume: name,
-      // (where the station keeps its home, data and identity, station/l4es: said here, L4ES's default is its own)
-      volume_mount: "/var/lib/stillfail",
+      ...(macos ? { image: MACOS_IMAGE } : {
+        image: STATION_IMAGE,
+        volume: name,
+        // (where the station keeps its home, data and identity, station/l4es: said here, L4ES's default is its own)
+        volume_mount: "/var/lib/stillfail",
+      }),
       ...(size === "large" ? { size } : {}),
       semi_persistent: true,
       keep: true,
       start: true,
       // (the installer the station runs is this cloud's: a monoid workspace's station installs monoid)
-      env: { STILLFAIL_ORIGIN: env.PUBLIC_ORIGIN },
+      env: {
+        STILLFAIL_ORIGIN: env.PUBLIC_ORIGIN,
+        ...(macos ? { SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" } : {}),
+      },
       secrets: { STILLFAIL_ENROLL_TOKEN: made.token },
       required_secrets: [],
       metadata: { monoid_workspace: workspace },

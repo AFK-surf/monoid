@@ -329,7 +329,7 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
   }
   if op == "workspace.addServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
-    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/serverless-stations", Some(p_pick(params, ["size"])))
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/serverless-stations", Some(p_pick(params, ["size", "system"])))
   }
   if op == "workspace.deleteServerless" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

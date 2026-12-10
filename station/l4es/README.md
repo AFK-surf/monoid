@@ -19,6 +19,15 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
   directory changes and puts the result in the releases bucket (`scripts/l4es-image-put.ts`): the image under its
   content address, then `l4es/monoid-station.json`, which the cloud reads as a station is made.
 
+A **macOS** serverless station (the `system: "macos"` of a create) runs L4ES's own `macos-27-tui` image instead: a
+workspace cannot add a macOS image of its own, as its golden disk is L4ES's operator's. Nothing of this directory is in
+it. The cloud gives the sandbox a boot command (`SBX_XNU_BOOT_COMMAND`, cloud `src/l4es.ts` `macosBootCommand`), which
+macOS runs at each boot as `monoid-station-start` runs on Linux, and as `station/docker/entrypoint.sh` restarts a station
+after an update. Exit 42 ends the command with 0, which powers the sandbox off (`SBX_XNU_BOOT_POWEROFF=1`). The
+station's data stays on the sandbox's own disk, which the semi-persistent sandbox keeps while stopped: a volume reaches
+macOS only over NFS, where the station's SQLite databases are not safe. When L4ES reclaims that disk, the station is lost
+and is deleted and made again.
+
 What the station itself owns stays in the station's code: it advertises the `SBX_WORKSPACE_ID` and `SBX_SANDBOX_ID`
 that L4ES writes to `/etc/sbx/env` as its wake handle over its outbound Hub connection (`STILLFAIL_HUB_WAKE_HANDLE` or
 `STILLFAIL_HUB_WAKE_HANDLE_FILE` override it), and the cloud wakes the sandbox its serverless-station record names.

@@ -31,7 +31,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, SEALED, type ManagedSize } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem } from "./directory/l4es";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
@@ -782,8 +782,8 @@ export class Directory extends DurableObject<Env> {
     return this.#compute.disconnect(sub, workspace);
   }
 
-  createManaged(sub: string, workspace: string, size: ManagedSize) {
-    return this.#compute.createManaged(sub, workspace, size);
+  createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+    return this.#compute.createManaged(sub, workspace, size, system);
   }
 
   managedMade(workspace: string, id: string, externalId: number) {

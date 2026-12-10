@@ -201,7 +201,7 @@ export interface OperationParams {
   "workspace.connectL4es": { workspace: string };
   "workspace.finishL4es": { workspace: string; code: string; state: string; iss?: string | null | undefined };
   "workspace.deleteL4es": { workspace: string };
-  "workspace.addServerless": { workspace: string; size?: string | null | undefined };
+  "workspace.addServerless": { workspace: string; size?: string | null | undefined; system?: string | null | undefined };
   "workspace.deleteServerless": { workspace: string; id: string; force?: boolean | null | undefined };
   "workspace.setRelays": { workspace: string; relays?: string[] | null | undefined };
   "workspace.setWay": { workspace: string; way: string; on: boolean };

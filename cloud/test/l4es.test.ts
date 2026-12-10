@@ -2,7 +2,12 @@
 // code with PKCE S256, RFC 7009 revocation), serverless stations made and deleted there, and Hub's wakes forwarded.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { macosBootCommand } from "../src/l4es.ts";
 import { harness, L4ES_CLIENT, type OutboundRequest } from "./harness.ts";
 import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 
@@ -396,4 +401,80 @@ test("A cloud given no client at L4ES says so as a manager connects, asking L4ES
     assert.equal((await r.json() as { error: string }).error, "l4es_not_configured");
   }
   assert.deepEqual(l4es.calls, []);
+});
+
+test("A macOS serverless station runs L4ES's macOS image, its data on its disk, and starts the station at boot", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, admin, root } = await setUp(h);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  const make = (body: object) => owner("POST", root + "/serverless-stations", body);
+  assert.equal((await make({ system: "windows" })).status, 400);
+
+  // No Monoid image is published, and none is asked for: the image is L4ES's own.
+  const made = await make({ system: "macos" });
+  assert.equal(made.status, 200);
+  const { managed } = await made.json() as { managed: { id: string; name: string } };
+  assert.deepEqual(managed, { id: managed.id, provider: "l4es", name: managed.name, size: "standard", system: "macos", created_at: h.now() });
+  assert.ok(!l4es.calls.some((c) => c.path.startsWith("/api/workspaces/21/images")));
+  const sent = JSON.parse(l4es.calls.at(-1)!.body) as { env: Record<string, string>; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
+  assert.deepEqual(sent, {
+    name: `monoid-${managed.id}`, image: "macos-27-tui", semi_persistent: true, keep: true, start: true,
+    env: { STILLFAIL_ORIGIN: h.origin, SBX_XNU_BOOT_COMMAND: macosBootCommand(), SBX_XNU_BOOT_POWEROFF: "1" },
+    secrets: { STILLFAIL_ENROLL_TOKEN: sent.secrets.STILLFAIL_ENROLL_TOKEN }, required_secrets: [], metadata: { monoid_workspace: (await (await owner("GET", root)).json() as { id: string }).id },
+  });
+  // L4ES refuses an env value with a ' , a backslash or a line break.
+  assert.doesNotMatch(sent.env.SBX_XNU_BOOT_COMMAND!, /['\\\r\n]/);
+  const view = await (await owner("GET", root)).json() as { managed: { system?: string }[] };
+  assert.equal(view.managed[0]!.system, "macos");
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
+});
+
+test("A macOS station's boot command enrolls once, starts the station, and ends with 0 only at its sleep", () => {
+  const dir = mkdtempSync(join(tmpdir(), "macos-boot-"));
+  const data = join(dir, "data");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const log = join(dir, "log");
+  // A stand-in curl that hands out a stand-in installer: it notes its arguments, joins when given a token, and puts a
+  // station there that notes it started and ends with $STATION_EXIT.
+  writeFileSync(join(bin, "curl"), `#!/bin/sh
+while [ "$1" != -o ]; do shift; done
+cat > "$2" <<'SH'
+echo "install $*" >> "$LOG"
+[ -n "$STILLFAIL_FAIL_INSTALL" ] && exit 2
+mkdir -p "$STILLFAIL_DATA/app/bin" "$STILLFAIL_DATA/mesh"
+[ -n "\${1:-}" ] && echo "{}" > "$STILLFAIL_DATA/mesh/cloud.json"
+printf '#!/bin/sh\\necho "start $STILLFAIL_HUB_MODE \${STILLFAIL_ENROLL_TOKEN:-}" >> "$LOG"\\nexit $STATION_EXIT\\n' > "$STILLFAIL_DATA/app/bin/stillfail"
+chmod +x "$STILLFAIL_DATA/app/bin/stillfail"
+SH
+`);
+  chmodSync(join(bin, "curl"), 0o755);
+  const boot = (env: Record<string, string>) => spawnSync("sh", ["-c", macosBootCommand(data)], {
+    // (this machine's env left out: a STILLFAIL_* of its own would change what the command does)
+    env: { PATH: `${bin}:/usr/bin:/bin`, LOG: log, STILLFAIL_ORIGIN: "https://cloud.example.test", STATION_EXIT: "42", ...env } as unknown as NodeJS.ProcessEnv,
+  }).status;
+  const said = () => readFileSync(log, "utf8").replace(/\n$/, "").split("\n");
+  try {
+    // Not joined and no token: the install refuses, and the command ends with 1 for L4ES to start it again.
+    assert.equal(boot({ STILLFAIL_FAIL_INSTALL: "1" }), 1);
+    // The first boot installs with the enrollment, and starts the station without it; sleep ends the command with 0.
+    rmSync(log);
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-1" }), 0);
+    assert.deepEqual(said(), ["install enroll-1", "start serverless "]);
+    // A later boot (the secret gone) starts what is there.
+    rmSync(log);
+    assert.equal(boot({}), 0);
+    assert.deepEqual(said(), ["start serverless "]);
+    // Joined, but its release gone: installed again without an enrollment, even with one in the env.
+    rmSync(join(data, "app"), { recursive: true });
+    rmSync(log);
+    assert.equal(boot({ STILLFAIL_ENROLL_TOKEN: "enroll-2" }), 0);
+    assert.deepEqual(said(), ["install ", "start serverless "]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
