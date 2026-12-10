@@ -136,7 +136,7 @@ test("the reader reads the chats a Comma connect sends as the worker does", { sk
   }
 });
 
-test("outflowChats batch path (>16 chats) matches reference with and without entries_said and uses covering indexes", { skip: binary === null ? "the reader is not built here" : false }, async () => {
+test("outflowChats matches reference with and without entries_said and uses covering indexes", { skip: binary === null ? "the reader is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-outflow-chats-batch-"));
   writeFileSync(join(data, "config.json"), JSON.stringify({ connects: [{ id: "team", slack: { team: { id: "T1", name: "Team" } } }] }));
   writeFileSync(join(data, "slack-names.json"), JSON.stringify({ "u:T1:U1": { person: { name: "Ann", email: "Ann@X" } }, "u:T1:U2": { person: { name: "Ben", email: "ben@x" } } }));
@@ -153,8 +153,8 @@ test("outflowChats batch path (>16 chats) matches reference with and without ent
     db.prepare("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,detail) VALUES (?,?,'input',?,?,?,?,?,?)")
       .run(id, key, started, ended, outcome, declared, declared === "all_done" ? " finished " : null, outcome === "failed" ? "boom\nstack" : null);
 
-  // Build 40 chats (>16 batch threshold) spanning unread/read/self-replied/archived all_done, need_human, working,
-  // failed, Slack threads, >64 thread_people cap, comma_router_connects, and comma_task_participants.
+  // Build 40 chats spanning unread/read/self-replied/archived all_done, need_human, working,
+  // failed, Slack threads, >64 thread_people overflow, comma_router_connects, and comma_task_participants.
   const unreadIds: number[] = [];
   const readIds: number[] = [];
   const selfIds: number[] = [];
@@ -212,7 +212,7 @@ test("outflowChats batch path (>16 chats) matches reference with and without ent
     }
   }
 
-  // Verify covering-index plans for the batched unread-said and reads queries.
+  // Verify covering-index plans matching outflow_chats_json's unread-said and paired reads queries.
   const planOf = (sql: string, ...args: string[]) =>
     (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map((r) => r.detail).join(" | ");
   const idsJson = JSON.stringify(unreadIds.map(String));

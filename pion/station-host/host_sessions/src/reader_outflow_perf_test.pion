@@ -369,7 +369,7 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
       if sql.contains("sqlite_master") {
         fast_master = fast_master + 1
       }
-      if sql.contains("thread_state") && sql.contains("said_n") {
+      if sql.contains("thread_state") && sql.contains("said_n") && sql.contains("JOIN entries e") {
         observed_said_sql = sql
       }
     }),
@@ -406,7 +406,7 @@ test "reader-outflow-perf: outflow_chats_json matches outflow_chats byte-for-byt
   rop_assert(fast_full.contains("\"overflow-c\""), "expected >64 overflow slack router connect in output")
   rop_assert(fast_full.contains("9007199254740992") && fast_full.contains("9007199254740993"), "expected >2^53 thread IDs")
   rop_assert(fast_queries <= 32, "outflow_chats_json must stay O(1) queries (<=32 for 52 threads), got " + fast_queries.to_string())
-  rop_assert(fast_master <= 6, "outflow_chats_json must cache sqlite_master (<=6), got " + fast_master.to_string())
+  rop_assert(fast_master <= 5, "outflow_chats_json must cache sqlite_master (<=5), got " + fast_master.to_string())
   rop_assert(legacy_queries > 150, "sanity: legacy outflow_chats had N+1 (>150 queries), got " + legacy_queries.to_string())
 
   // 2. Paginated parity (page 1 -> page 2 via `next`, plus empty `since` page)
