@@ -17,34 +17,35 @@ import "view"
 /// pointer's while it is pointed at, the selected one's while `on()`; the room of another under it while `more()`.
 /// Pressed, `press` given the row (what it opens beside it); read out a button named `label()`.
 
-pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, loc~ : String = "") -> Unit {
+pub fn nav_item_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, card_tone? : () -> String, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, Option::None, fn() { false }, card_tone, loc)
 }
 
 ///|
 /// As `nav_item_node`, with optional context menu (`on_menu`) and extra vertical room (`roomy`) for inline buttons.
 
-pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn nav_item_roomy_node(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines? : Int, more? : () -> Bool, foot? : (view::View) -> Unit, foot_on? : () -> Bool, foot_capsule? : Double, on_menu? : (view::Menu) -> Unit, roomy? : () -> Bool, card_tone? : () -> String, loc~ : String = "") -> Unit {
   let keep_lines = match keep_lines { Some(v) => v, None => 0 }
   let more = match more { Some(v) => v, None => fn() { false } }
   let foot_on = match foot_on { Some(v) => v, None => fn() { true } }
   let roomy = match roomy { Some(v) => v, None => fn() { false } }
 
-  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, loc)
+  nav_item_node_impl(parent, at, on, label, press, mark, title, end?=end, lines?=lines, keep_lines=keep_lines, more=more, foot?=foot, foot_on=foot_on, foot_capsule?=foot_capsule, on_menu, roomy, card_tone, loc)
 }
 
 ///|
-fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, loc : String) -> Unit {
+fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label : () -> String, press : (view::View) -> Unit, mark : (view::View) -> Unit, title : (view::View) -> Unit, end? : (view::View) -> Unit, lines? : (view::View) -> Unit, keep_lines~ : Int, more~ : () -> Bool, foot? : (view::View) -> Unit, foot_on~ : () -> Bool, foot_capsule? : Double, on_menu : Option[(view::Menu) -> Unit], roomy : () -> Bool, card_tone : Option[() -> String], loc : String) -> Unit {
+  let comma_card = comma_look_set.untracked() && card_tone is Some(_)
   parent.box(made_for=loc, fn(o) {
     // (rows that keep room for lines under the title stand as cards: 6 apart, so two lit at once never read as one)
     style_node(o, fn() {
       if !more() {
         nav_item_last()
-      } else if keep_lines > 0 || roomy() {
+      } else if keep_lines > 0 || roomy() || comma_card {
         nav_item_card_more()
       } else {
         list_more(at)
@@ -72,7 +73,34 @@ fn nav_item_node_impl(parent : view::View, at : ListAt, on : () -> Bool, label :
         }
         item.then(list_row_in(at))
       }, loc="src/controls/nav_item_node.pion@ui")
-      nav_ground_node(r, on)
+      match card_tone {
+        Some(ct) if comma_card =>
+        // (the Comma look's account card: one hairline, no shadow, on the sidebar; the one open a stronger line, one
+        // to fix its line and ground tinted red, one not in use faded)
+        r
+        .focus_ring_theme(loc="src/controls/nav_item_node.pion@ui")
+        .radius(.Is(comma_control_corner), loc="src/controls/nav_item_node.pion@ui")
+        .ground(.By(fn() {
+          let t = theme()
+          let base = match ct() {
+            "error" => over(t.p.raised, alpha(t.p.red, if t.dark { 0.06 } else { 0.035 }))
+            _ => t.p.raised
+          }
+          if lit_in_node(r) { over(base, alpha(t.p.text, if t.dark { 0.05 } else { 0.025 })) } else { base }
+        }), loc="src/controls/nav_item_node.pion@ui")
+        .edge(.By(fn() {
+          let t = theme()
+          let ec = match ct() {
+            "error" => alpha(t.p.red, if t.dark { 0.45 } else { 0.32 })
+            _ if on() => alpha(t.p.text, if t.dark { 0.42 } else { 0.30 })
+            _ => t.p.line
+          }
+          (1.0, ec)
+        }), loc="src/controls/nav_item_node.pion@ui")
+        .alpha(.By(fn() { if ct() == "disabled" { 0.6 } else { 1.0 } }), loc="src/controls/nav_item_node.pion@ui")
+        |> ignore
+        _ => nav_ground_node(r, on)
+      }
       // (its mark beside its first line alone, the lines under them from the mark's edge, as its foot's capsules are:
       // one edge down the row, the user, 2026-11-10: 「第二行到底对哪里齐」)
       // (each as narrow as the row leaves it, its title cut short there, not past the row)

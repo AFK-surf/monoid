@@ -1058,7 +1058,14 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
       let w = fn() { held.get() }
       let col_w = fn() { collections::arr_get(col_widths(), k).unwrap_or(0.0) }
       let chip = sf::fill_chip_node(c, fn() { sf::chip_left(w()) }, fn() { sf::chip_str(w(), "level") }, fn() { quota_compact_mark_text(mark_of(w())) }, fn() { quota_figure(w()) }, small=true, label_muted=true, refill=fn() { quota_is_refill(w()) }, said=fn() { quota_said(w()) }, tips?=tips, tips_within=tips_within, in_place=in_place, loc="src/sfbase/quota_node.pion@stillfail")
-      chip.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
+      // (in the Comma look the windows split the row evenly, each its bar taking what its mark and figure leave: one
+      // column under another from card to card, whatever each figure says)
+      let even = sf::comma_look_now()
+      if even {
+        chip.grow(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
+      } else {
+        chip.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
+      }
       if with_says {
         chip.sets_together(fn() {
           let cw = col_w()
@@ -1068,11 +1075,11 @@ fn quota_aligned_chips_node(r : view::View, aligned : () -> Array[(String, Optio
           }
           (cw, lbl)
         }, fn(pair) {
-          chip.min_width(.Is(if pair.0 > 0.0 { Some(pair.0) } else { Option::None }), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
+          chip.min_width(.Is(if even { Some(0.0) } else if pair.0 > 0.0 { Some(pair.0) } else { Option::None }), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
           chip.says(.Is(collections::opt_map(pair.1, fn(s) { view::said(.Image, label=s) })), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
         })
         |> ignore
-      } else {
+      } else if !even {
         chip.min_width(.By(fn() {
           let cw = col_w()
           if cw > 0.0 { Some(cw) } else { Option::None }
@@ -1311,7 +1318,7 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json]
       let single = fn() { single_sig.get() }
       b
       .row(.Is(true), loc="src/sfbase/quota_node.pion@stillfail")
-      .gap(.Is(gap), loc="src/sfbase/quota_node.pion@stillfail")
+      .gap(.Is(if sf::comma_look_now() { ui::Space::S3.px() } else { gap }), loc="src/sfbase/quota_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfbase/quota_node.pion@stillfail")
       .grow(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfbase/quota_node.pion@stillfail")
@@ -1322,7 +1329,7 @@ pub fn nav_quota_compact_node(parent : view::View, q : () -> Option[codec::Json]
         let bot = if one_row { 0.0 } else { pad_y_bot(b) }
         (inset_of(b) - side, top, 0.0, bot)
       }), loc="src/sfbase/quota_node.pion@stillfail")
-      .padding(.Is((0.0, 0.0, clear, 0.0)), loc="src/sfbase/quota_node.pion@stillfail")
+      .padding(.Is((0.0, 0.0, if sf::comma_look_now() { 0.0 } else { clear }, 0.0)), loc="src/sfbase/quota_node.pion@stillfail")
       .wraps(.Is(Some(gap)), loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
       let aligned_sig = signals::computed(fn(_) {

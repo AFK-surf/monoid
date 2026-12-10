@@ -44,7 +44,80 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
   }
   let icon_sz = if small { 9.0 } else { 10.5 }
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
-  let build = fn(b : view::View) {
+  let build_comma = fn(b : view::View) {
+    // (the Comma look's meter: its window's mark, a thin bar taking the room left, its figure in a column of its own at
+    // the end, so meters side by side split their row evenly and their bars and figures line up row under row)
+    let h = if small { 16.0 } else { 18.0 }
+    b
+    .row(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
+    .min_height(.Is(Some(h)), loc="src/controls/meter_atoms_node.pion@ui")
+    .gap(.Is(6.0), loc="src/controls/meter_atoms_node.pion@ui")
+    .lines_up(.Is(Some(.Middle)), loc="src/controls/meter_atoms_node.pion@ui")
+    .bone_whole(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
+    .shrink(.Is(if squeezes { 1.0 } else { 0.0 }), loc="src/controls/meter_atoms_node.pion@ui")
+    |> ignore
+    if squeezes {
+      b.min_width(.Is(Some(0.0)), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    }
+    let mark_w = words_node(b, mark, fn() { ui::text_style(size=.Caption, weight=.Normal, color=.Subtle, tabular=true, wrap=false) }, loc="src/controls/meter_atoms_node.pion@ui")
+    mark_w.shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui").min_width(.Is(Some(if small { 14.0 } else { 16.0 })), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+    b.box(fn(track) {
+      track
+      .grow(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .shrink(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .min_width(.Is(Some(if small { 20.0 } else { 28.0 })), loc="src/controls/meter_atoms_node.pion@ui")
+      .height(.Is(Some(4.0)), loc="src/controls/meter_atoms_node.pion@ui")
+      .radius(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .clips(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
+      .ground(.By(fn() { alpha(theme().p.text, if theme().dark { 0.14 } else { 0.08 }) }), loc="src/controls/meter_atoms_node.pion@ui")
+      |> ignore
+      track.box(fn(bar) {
+        bar
+        .height_share(.Is(1.0), loc="src/controls/meter_atoms_node.pion@ui")
+        .width_share(.By(fn() { if is_refill() { 0.0 } else { dmax(0.0, dmin(1.0, part().to_double() / 100.0)) } }), loc="src/controls/meter_atoms_node.pion@ui")
+        .radius(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
+        .ground(.By(fn() {
+          let t = theme()
+          match level() {
+            "red" => t.p.red
+            "amber" => t.p.warn_ink
+            _ => alpha(t.p.text, if t.dark { 0.78 } else { 0.72 })
+          }
+        }), loc="src/controls/meter_atoms_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/meter_atoms_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/meter_atoms_node.pion@ui")
+    |> ignore
+    b.box(fn(end) {
+      end
+      .row(.Is(true), loc="src/controls/meter_atoms_node.pion@ui")
+      .lies_along(.Is(.End), loc="src/controls/meter_atoms_node.pion@ui")
+      .lines_up(.Is(Some(.Middle)), loc="src/controls/meter_atoms_node.pion@ui")
+      .gap(.Is(2.0), loc="src/controls/meter_atoms_node.pion@ui")
+      .min_width(.Is(Some(if small { 30.0 } else { 34.0 })), loc="src/controls/meter_atoms_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui")
+      |> ignore
+      match refill {
+        Some(_) =>
+        end.each(at_once=true, fn() { if is_refill() { [0] } else { [] } }, fn(i) { i }, fn(x, _) {
+          icon_node(x, "refresh", icon_sz, view::Live::By(fn() { theme().p.red }), loc="src/controls/meter_atoms_node.pion@ui").shrink(view::Live::Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
+        }, loc="src/controls/meter_atoms_node.pion@ui")
+        Option::None => ()
+      }
+      words_node(end, words, fn() {
+        if is_refill() {
+          chip_refill_text
+        } else {
+          ui::text_style(size=.Caption, weight=.Medium, color=if level() == "red" { .Danger } else { .Fg }, tabular=true, wrap=false)
+        }
+      }, loc="src/controls/meter_atoms_node.pion@ui")
+      .shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/meter_atoms_node.pion@ui")
+    |> ignore
+  }
+  let build = if comma_look_set.untracked() { build_comma } else { fn(b : view::View) {
     // (as high as its words' line at the system's size of words where that is higher than the chip: at 1.3 a small
     // chip's 16 held words of 20, over the line above and below it, a station's row in 选择运行的 station, main
     // df98aad1 42956992852, 2026-11-11)
@@ -134,7 +207,7 @@ pub fn fill_chip_node(parent : view::View, fill : () -> Int, level : () -> Strin
       k.shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
       f.shrink(.Is(0.0), loc="src/controls/meter_atoms_node.pion@ui") |> ignore
     }
-  }
+  } }
   let chip = if in_place {
     build(parent)
     parent
