@@ -66,7 +66,7 @@ function headOf(n: number, extra: Partial<Head> = {}): Head {
 }
 
 /// A keeper (`serve` over a FolderPlace) asked in process, every request's head kind and body size noted.
-function keeperOf(root: string, opts: { patches?: boolean } = {}) {
+function keeperOf(root: string, opts: { patches?: boolean; noDigest?: boolean } = {}) {
   const place = new FolderPlace(root);
   const handler = serve({ place, inWorkspace: () => true, hello: () => [] });
   const sent: { kind: string; bytes: number }[] = [];
@@ -83,6 +83,7 @@ function keeperOf(root: string, opts: { patches?: boolean } = {}) {
     const copy = JSON.parse(JSON.stringify(req));
     const res = await handler(origin, body === null ? copy : withBytes(copy, oneBytes(body)), HOME);
     const answer = JSON.parse(JSON.stringify(res));
+    if (opts.noDigest === true) delete answer.digest;
     if (opts.patches === false) {
       delete answer.digest;
       delete answer.heads;
@@ -159,12 +160,36 @@ test("the keeper refuses a patch whose base or result is not the one it names", 
   const a = Buffer.from(JSON.stringify(headOf(1)));
   await place.put(HOME, origin, gen, "batch", headOf(2).batches[0]!, Buffer.from("x"));
   await place.put(HOME, origin, gen, "batch", headOf(1).batches[0]!, Buffer.from("x"));
-  assert.equal(await place.putHead(HOME, origin, gen, a), sha(a));
+  assert.equal(await place.putWholeHead(HOME, origin, gen, a), sha(a));
   const b = Buffer.from(JSON.stringify(headOf(2)));
   const patch = makePatch(a, b);
   await assert.rejects(place.putHeadPatch(HOME, origin, gen, sha(b), sha(b), b.length, patch), /head base mismatch/);
   await assert.rejects(place.putHeadPatch(HOME, origin, gen, sha(a), sha(a), b.length, patch), /head patch does not apply/);
   assert.equal(await place.putHeadPatch(HOME, origin, gen, sha(a), sha(b), b.length, patch), sha(b));
   // a head behind the one held is kept out: the digest says what is held
-  assert.equal(await place.putHead(HOME, origin, gen, a), sha(b));
+  assert.equal(await place.putWholeHead(HOME, origin, gen, a), sha(b));
+});
+
+test("a whole head given a base goes only onto that head: another run's head is kept, the levelling stops", async () => {
+  const root = dataDir("patch-whole-base");
+  const k = keeperOf(root);
+  const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
+  await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
+  await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+  await k.place.put(HOME, origin, gen, "batch", headOf(12).batches[0]!, Buffer.from("x"));
+  const place = new PeerPlace(keeper, k.ask, { patch: true });
+  // (a base unlike the head: the patch would be larger than the whole head, so the whole head goes, naming its base)
+  const base = randomBytes(4096);
+  await assert.rejects(place.putHead(HOME, origin, gen, Buffer.from(JSON.stringify(headOf(12))), base), HeadMoved);
+  assert.deepEqual(k.sent.map((s) => s.kind), ["head"]);
+  assert.deepEqual(readFileSync(join(root, HOME, origin, gen, "head.json")), Buffer.from(JSON.stringify(other)), "the other run's head stays");
+});
+
+test("a place that took patches answering no digest stops the levelling: nothing moves on or goes", async () => {
+  const root = dataDir("patch-no-digest");
+  const k = keeperOf(root, { noDigest: true });
+  let cap = true;
+  const place = () => new PeerPlace(keeper, k.ask, { patch: cap, onPatch: (v) => { cap = v; } });
+  await assert.rejects(level(place(), HOME, ownOf(headOf(1))), HeadMoved);
+  assert.ok(!k.sent.some((s) => s.kind === "replica.drop"));
 });

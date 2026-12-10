@@ -234,41 +234,65 @@ export class PeerPlace implements Place {
   }
 
   /// A head put, as a patch of `base` (the bytes this place last answered it holds) where it takes patches and that is
-  /// smaller, else whole. Answers the digest of the head it holds after (undefined where it says none: one from before
-  /// patches). A patch it refuses for its data (`head base mismatch`, `head patch does not apply`) is thrown as
-  /// `HeadMoved`: the place is not where this station thought, and only a levelling from what it holds decides what next.
+  /// smaller, else whole; to a place taking patches, a whole head given `base` names it too, so either is put only onto
+  /// that head. Answers the digest of the head it holds after (undefined from a place from before patches). A put the
+  /// place refuses for what it holds (`head base mismatch`, `head patch does not apply`), or a place that said it takes
+  /// patches answering no digest, is thrown as `HeadMoved`: the place is not where this station thought, and only a
+  /// levelling from what it holds decides what next.
   async putHead(ws: string, origin: string, gen: string, bytes: Buffer, base: Buffer | undefined): Promise<string | undefined> {
-    if (this.#peerPatch && base !== undefined && base.length <= HEAD_PATCH_MOST && bytes.length <= HEAD_PATCH_MOST) {
-      const patch = makePatch(base, bytes);
+    const negotiated = this.#peerPatch;
+    const baseOk = negotiated && base !== undefined && base.length <= HEAD_PATCH_MOST;
+    const baseHash = baseOk ? createHash("sha256").update(base!).digest("hex") : undefined;
+    const ask = async (request: Json, body: Buffer): Promise<string | undefined> => {
+      let got: Json;
+      try {
+        got = await this.ask(this.station, withBytes(request, oneBytes(body)));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("head base mismatch") || msg.includes("head patch does not apply")) throw new HeadMoved(msg);
+        throw err;
+      }
+      if (typeof got?.digest === "string") return got.digest;
+      if (negotiated) throw new HeadMoved("a place taking patches answered no digest");
+      return undefined;
+    };
+    if (baseOk && bytes.length <= HEAD_PATCH_MOST) {
+      const patch = makePatch(base!, bytes);
       const whole = this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(bytes) : { body: bytes, encoding: undefined };
       const sent = this.#peerZstd && patch.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(patch) : { body: patch, encoding: undefined };
-      if (sent.body.length < whole.body.length) {
+      if (patch.length <= HEAD_PATCH_MOST && sent.body.length < whole.body.length) {
         const request = {
           method: "replica.put", workspace: ws, origin, gen, kind: "head-patch", name: "head.json",
-          base: createHash("sha256").update(base).digest("hex"),
-          target: createHash("sha256").update(bytes).digest("hex"),
-          size: bytes.length,
+          base: baseHash, target: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
         };
-        const tryPatch = async (body: Buffer, encoding: "zstd" | undefined): Promise<string | undefined | null> => {
-          try {
-            const got = await this.ask(this.station, withBytes({ ...request, ...(encoding !== undefined ? { encoding } : {}) }, oneBytes(body)));
-            return typeof got?.digest === "string" ? got.digest : undefined;
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes("head base mismatch") || msg.includes("head patch does not apply")) throw new HeadMoved(msg);
-            if (encoding !== undefined && msg.includes("unsupported replica encoding")) return tryPatch(patch, undefined);
-            if (msg.includes("not a kind of copy")) {
-              this.#setPatch(false);
-              return null;
-            }
-            throw err;
-          }
-        };
-        const got = await tryPatch(sent.body, sent.encoding);
-        if (got !== null) return got;
+        try {
+          return await ask({ ...request, ...(sent.encoding !== undefined ? { encoding: sent.encoding } : {}) }, sent.body);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (err instanceof HeadMoved) throw err;
+          if (sent.encoding !== undefined && msg.includes("unsupported replica encoding")) return await ask(request, patch);
+          if (!msg.includes("not a kind of copy")) throw err;
+          // (a place rolled back to before patches: it takes whole heads, and says no digest)
+          this.#setPatch(false);
+          return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
+        }
       }
     }
-    return this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
+    if (!negotiated) return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
+    const request = { method: "replica.put", workspace: ws, origin, gen, kind: "head", name: "head.json", ...(baseHash !== undefined ? { base: baseHash } : {}) };
+    if (this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES) {
+      const { body, encoding } = await compressIfWorth(bytes);
+      if (encoding !== undefined) {
+        try {
+          return await ask({ ...request, encoding }, body);
+        } catch (err) {
+          if (err instanceof HeadMoved || !isEncodingFallbackError(err)) throw err;
+          this.#peerZstd = false;
+          this.#onZstd?.(false);
+        }
+      }
+    }
+    return await ask(request, bytes);
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
@@ -455,7 +479,16 @@ export function serve(s: Serving) {
             } else {
               payload = await readBytes(bytes, MOST);
             }
-            if (request.kind === "head") return s.place.putHead(ws, origin, gen, payload);
+            if (request.kind === "head") {
+              const base = request.base;
+              if (base !== undefined && (typeof base !== "string" || !isHex64(base))) throw new Refused("head base mismatch");
+              try {
+                return await s.place.putWholeHead(ws, origin, gen, payload, base);
+              } catch (e) {
+                if ((e as Error).message === "head base mismatch") throw new Refused("head base mismatch");
+                throw e;
+              }
+            }
             await s.place.put(ws, origin, gen, "batch", name, payload);
             return undefined;
           });

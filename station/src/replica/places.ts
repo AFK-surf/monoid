@@ -483,15 +483,26 @@ export class FolderPlace implements Place {
       if (await this.#exists(join(dir, "log", name))) return;
       await this.#whole(join(dir, "log", name), oneOf(bytes));
     } else {
-      await this.putHead(ws, origin, gen, bytes);
+      await this.putWholeHead(ws, origin, gen, bytes);
     }
   }
 
-  /// A whole head put: checked against what is held (never back, same-`to` rules), written verbatim. Answers the SHA-256
-  /// of the `head.json` bytes held after it (that of `bytes` where they were written, of the head kept where not).
-  async putHead(ws: string, origin: string, gen: string, bytes: Buffer): Promise<string> {
+  /// A whole head put: checked against what is held (never back, same-`to` rules), written verbatim; given `base`, only
+  /// onto the head held that hashes to it (`head base mismatch` else: its sender's levelling starts again from what is
+  /// held, where another run's head is found `behind`). Answers the SHA-256 of the `head.json` bytes held after it (that
+  /// of `bytes` where they were written, of the head kept where not).
+  async putWholeHead(ws: string, origin: string, gen: string, bytes: Buffer, base?: string): Promise<string> {
     check(ws, origin, gen);
-    return this.#withLock(ws, origin, () => this.#putHeadLocked(ws, origin, gen, bytes));
+    return this.#withLock(ws, origin, async () => {
+      if (base !== undefined) await this.#heldIs(ws, origin, gen, base);
+      return this.#putHeadLocked(ws, origin, gen, bytes);
+    });
+  }
+
+  async #heldIs(ws: string, origin: string, gen: string, base: string): Promise<Buffer> {
+    const held = await this.#readBoundedPath(join(this.dir(ws, origin), gen, "head.json"), HEAD_PATCH_MOST).catch(() => null);
+    if (held === null || createHash("sha256").update(held).digest("hex") !== base) throw new Error("head base mismatch");
+    return held;
   }
 
   /// A head sent as a patch of the head held (patch.ts): applied to the `head.json` bytes held now, which must hash to
@@ -499,10 +510,7 @@ export class FolderPlace implements Place {
   async putHeadPatch(ws: string, origin: string, gen: string, base: string, target: string, size: number, patch: Buffer): Promise<string> {
     check(ws, origin, gen);
     return this.#withLock(ws, origin, async () => {
-      const path = join(this.dir(ws, origin), gen, "head.json");
-      const held = await this.#readBoundedPath(path, HEAD_PATCH_MOST).catch(() => null);
-      if (held === null || createHash("sha256").update(held).digest("hex") !== base) throw new Error("head base mismatch");
-      const bytes = applyPatch(held, patch, size);
+      const bytes = applyPatch(await this.#heldIs(ws, origin, gen, base), patch, size);
       if (createHash("sha256").update(bytes).digest("hex") !== target) throw new Error("head patch does not apply: target");
       return this.#putHeadLocked(ws, origin, gen, bytes);
     });
@@ -835,7 +843,7 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
   const digest = await place.putHead(ws, origin, gen, bytes, base);
   if (digest === undefined) return;
   if (digest !== createHash("sha256").update(bytes).digest("hex")) throw new HeadMoved("the place holds another head than the one put");
-  k.head = bytes;
+  if (bytes.length <= HEAD_PATCH_MOST) k.head = bytes;
 }
 
 /// Brings `place` level with this station's own copy of `ws`: its batches and the chats' files first, a partial head

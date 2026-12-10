@@ -30,14 +30,14 @@ fn hdt_batch(root : String, h : station_replica::Head) -> Unit {
 }
 
 // A keeper over `root` as copies_serve.pion answers puts, every put's kind noted.
-fn hdt_keeper(root : String, kinds : Array[String]) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+fn hdt_keeper(root : String, kinds : Array[String], digest~ : Bool = true) -> (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
   fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     let kind = jstr(r, "kind")
     kinds.push(kind)
     let body = b.unwrap_or(Bytes::new(0))
     let gen = jstr(r, "gen")
     let done = if kind == "head" {
-      match kept_put(root, "ws1", CP_ORIGIN, gen, "head", "head.json", body) { Ok(_) => kept_head_digest(root, "ws1", CP_ORIGIN, gen); Err(e) => Err(e) }
+      kept_put_whole_head(root, "ws1", CP_ORIGIN, gen, jstr(r, "base"), body)
     } else if kind == "head-patch" {
       let size = match base_codec::json_get(r, "size") { Some(Num(n, _)) => n.to_int(); _ => -1 }
       kept_put_head_patch(root, "ws1", CP_ORIGIN, gen, jstr(r, "base"), jstr(r, "target"), size, body)
@@ -45,7 +45,11 @@ fn hdt_keeper(root : String, kinds : Array[String]) -> (base_codec::Json, Option
       Err("not a kind of copy")
     }
     match done {
-      Ok(d) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("digest", base_codec::json_str(d))]), None))
+      Ok(d) => {
+        let fields = [("ok", base_codec::json_bool(true))]
+        if digest { fields.push(("digest", base_codec::json_str(d))) }
+        Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None))
+      }
       Err(e) => Err(Failed::{ why: e, unreached: false })
     }
   }
@@ -100,5 +104,34 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   }
   debug_assert(k.head is None, "base gone")
   debug_assert(kinds.length() == 3 && kinds[2] == "head-patch", "no whole put after the refusal")
+  let _ = remove_tree_under_root(parent, root)
+}
+
+test "a whole head given a base goes only onto that head, and a place taking patches must answer a digest" {
+  let (parent, root) = hdt_root("whole-base")
+  let kinds : Array[String] = []
+  let ask = hdt_keeper(root, kinds)
+  let other = hdt_head(11L, "22222222")
+  hdt_batch(root, other)
+  let other_bytes = station_replica::head_to_bytes(other)
+  debug_assert(kept_put(root, "ws1", CP_ORIGIN, other.gen, "head", "head.json", other_bytes).is_ok(), "other run")
+  hdt_batch(root, hdt_head(12L, "11111111"))
+  // (a base unlike the head: its patch is larger than the whole head, which goes naming the base)
+  let k = hdt_known()
+  let junk = Bytes::new(4096)
+  for i in 0..<junk.length() { junk[i] = ((i * 7919) % 253).to_byte() }
+  k.head = Some(junk)
+  match put_head_known(ask, "ws1", hdt_head(12L, "11111111"), k, true, fn(_) { () }) {
+    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Ok(_) => panic("put over another run")
+  }
+  debug_assert(kinds.length() == 1 && kinds[0] == "head", "one whole put")
+  debug_assert(kept_head_digest(root, "ws1", CP_ORIGIN, other.gen) == Ok(crypto::sha256_hex(other_bytes)), "the other run's head stays")
+  hdt_batch(root, hdt_head(13L, "22222222"))
+  let quiet = hdt_keeper(root, [], digest=false)
+  match put_head_known(quiet, "ws1", hdt_head(13L, "22222222"), hdt_known(), true, fn(_) { () }) {
+    Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
+    Ok(_) => panic("no digest taken for done")
+  }
   let _ = remove_tree_under_root(parent, root)
 }

@@ -124,7 +124,12 @@ fn serve_replica(data : String, root : String, req : host_mesh::PeerRequest, h :
       let gen = jstr(request, "gen")
       let base = jstr(request, "base")
       let target = jstr(request, "target")
-      let size = match base_codec::json_get(request, "size") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+      // (an integer within the limit, as Number.isSafeInteger and the range check in peers.ts `serve`)
+      let size = match base_codec::json_get(request, "size") {
+        Some(Num(n, _)) if n >= 0.0 && n <= station_replica::head_patch_most.to_double() && n.to_int().to_double() == n => n.to_int()
+        _ => -1
+      }
+      if kind == "head" && base != "" && !station_replica::is_hash(base) { req.answer(Err("head base mismatch")); return }
       if kind == "head-patch" && (!station_replica::is_hash(base) || !station_replica::is_hash(target) || size < 0 || size > station_replica::head_patch_most) {
         req.answer(Err("head patch does not apply: request"))
         return
@@ -146,7 +151,7 @@ fn serve_replica(data : String, root : String, req : host_mesh::PeerRequest, h :
         } else if kind == "batch" {
           match kept_put(root, ws, origin, gen, kind, name, payload) { Ok(_) => Ok(""); Err(e) => Err(e) }
         } else if kind == "head" {
-          match kept_put(root, ws, origin, gen, kind, name, payload) { Ok(_) => kept_head_digest(root, ws, origin, gen); Err(e) => Err(e) }
+          kept_put_whole_head(root, ws, origin, gen, base, payload)
         } else if kind == "head-patch" {
           kept_put_head_patch(root, ws, origin, gen, base, target, size, payload)
         } else {
