@@ -69,17 +69,26 @@ fn station_ids(core : Core, here : Here) -> Option[Array[String]] {
 }
 
 ///|
-/// A place's primary action (PlaceAction: the bar's notch, a pushed page's ＋), None where it has none now: Station's
-/// adds a station (its owners and admins, once its stations are read and there is one: the first is the page's own),
-/// Profile's a profile (once a station is online).
+/// Whether Station's page itself adds the workspace's first station, step by step (first_station_steps_node): its
+/// owners' and admins', none there yet nor any that only runs tasks. A ＋ or 添加 station over or beside it is not shown
+/// then, the page saying the same (place_action stays what the viewer may do).
+pub fn stations_first_here(core : Core, here : Here) -> Bool {
+  match station_ids(core, here) {
+    Some(ids) => manager_of(core, here) == Some(true) && ids.length() == 0 && rigs_listed(core, here).length() == 0
+    Option::None => false
+  }
+}
+
+///|
+/// A place's primary action (PlaceAction: the bar's notch, a pushed page's ＋), None where the viewer may not take it:
+/// Station's adds a station (its owners and admins once its stations are read, a member one that only runs tasks),
+/// Profile's a profile (once a station is online). Whether one is shown where the page adds it itself is the showing
+/// place's (stations_first_here).
 /// 连接's is its page's (src/sfpages connects.mbt connects_add).
 pub fn place_action(core : Core, here : Here, place : String) -> Option[(sf::Beside) -> Unit] {
   match place {
     "stations" =>
     match station_ids(core, here) {
-      // (none yet, nor any that only runs tasks: the page itself adds the first, step by step (first_station_steps_node),
-      // so nothing over it says the same again)
-      Some(ids) if manager_of(core, here) == Some(true) && ids.length() == 0 && rigs_listed(core, here).length() == 0 => Option::None
       Some(ids) if manager_of(core, here) == Some(true) => Some(fn(from) { open_add_station(core, here, ids, from=from.anchor()) })
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
       // (a member adds one that only runs tasks, theirs: no whole station, none of another workspace's)
@@ -307,7 +316,11 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }, primary=true) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.addOther") })
     } else if relay == 1 {
-      relay_phone_node(col, core, here)
+      // (gone as the command is made, as 添加这台 Mac is: what is left to do is the command's)
+      col.show(fn() { adding.made.get() is Option::None }, fn(h) {
+        sf::style_node(h, fn() { first_relay_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+        relay_phone_node(h, core, here)
+      }, loc="src/sfapp/settings/station_add.pion@stillfail")
       first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.byCommand") })
     } else {
       if relay == 2 {
@@ -359,17 +372,15 @@ fn first_folded_steps_node(v : view::View, core : Core, here : Here, label : () 
 /// there (the page's words over it say why and what to do): its download link sent to the computer by the system's
 /// share sheet (copied where there is none), a capsule in the middle; the link copied, a link under it.
 fn relay_phone_node(v : view::View, core : Core, here : Here) -> Unit {
-  let url = app_download_url()
+  // (the link as it is pressed, in the words of the moment)
   let copy = fn() {
-    ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
+    ui::clipboard_set_then(app_download_url(), fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
   }
   v.box(fn(r) {
     sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(r, fn() { tr("android-settings.station.relayShare") }, fn() {
-      let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", url)])
-      if !ui::share(words, "", "", Bytes::new(0)) {
-        copy()
-      }
+      let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", app_download_url())])
+      relay_send(words, fn(w) { ui::share(w, "", "", Bytes::new(0)) }, copy)
     }, tone=.Primary, icon="share", loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -382,10 +393,18 @@ fn relay_phone_node(v : view::View, core : Core, here : Here) -> Unit {
 }
 
 ///|
+/// What the phone's capsule does with `words` (the download link and who to sign in as): handed to the system's share
+/// sheet (`share`), copied (`copy`) where there is none.
+fn relay_send(words : String, share : (String) -> Bool, copy : () -> Unit) -> Unit {
+  if !share(words) {
+    copy()
+  }
+}
+
+///|
 /// In a browser on a Mac or a PC (station_relay 2), the desktop app offered over the command on a card of its own, in
 /// node `v`: what to do there (the app, signed in as the viewer, 添加这台 Mac or 添加这台电脑) and 下载, opened.
 fn relay_card_node(v : view::View, here : Here) -> Unit {
-  let url = app_download_url()
   v.box(fn(c) {
     sf::style_node(c, fn() { relay_card() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::words_node(c, fn() {
@@ -399,7 +418,7 @@ fn relay_card_node(v : view::View, here : Here) -> Unit {
     |> ignore
     c.box(fn(r) {
       sf::style_node(r, fn() { relay_acts() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(url) |> ignore }, tone=.Primary, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(app_download_url()) |> ignore }, tone=.Primary, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
@@ -844,7 +863,7 @@ fn add_this_machine_node(v : view::View, core : Core, here : Here, close : () ->
   }
   v.box(fn(b) {
     sf::style_node(b, fn() { here_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::words_node(b, fn() { add_here_note(pc) }, fn() { here_words }, loc="src/sfapp/settings/station_add.pion@stillfail").words_centered(.Is(primary), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+    sf::words_node(b, fn() { add_here_note(pc) }, fn() { if primary { here_words_even } else { here_words } }, loc="src/sfapp/settings/station_add.pion@stillfail").words_centered(.Is(primary), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     b.show(fn() { state().2 != "" }, fn(w) {
       sf::words_node(w, fn() { state().2 }, fn() { join_soft_words }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
