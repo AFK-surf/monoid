@@ -1033,7 +1033,7 @@ export class Choose implements Owner {
   #newChat(scope: string): J {
     const rawKept = this.#kept(scope);
     const kept = rawKept === AUTO_STATION ? "" : rawKept;
-    const view: J = { kept, next: this.#pending(scope).key, any: false, autoStation: rawKept === AUTO_STATION, autoPoolCount: 0, efforts: [], accounts: [], pickAccount: false, waiting: false, frequent: [] };
+    const view: J = { kept, next: this.#pending(scope).key, any: false, autoStation: rawKept === AUTO_STATION, autoPoolCount: 0, placeSettled: false, efforts: [], accounts: [], pickAccount: false, waiting: false, frequent: [] };
     const found = this.#online(scope);
     if (!Array.isArray(found)) {
       view.error = found.error;
@@ -1047,6 +1047,8 @@ export class Choose implements Owner {
     const binds = picked === undefined ? null : presetBinds(picked.p);
     const autoMode = this.#isAutoMode(scope, online, picked);
     view.autoStation = autoMode;
+    // (asked first only where its answer could put the chat elsewhere: a station up says the policy is in force)
+    view.placeSettled = !autoMode || this.upIn(scope, null, true) === undefined;
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)

@@ -196,7 +196,8 @@ test("a station picked by hand or a board draft's: placed where it is, nothing a
 test("newChat.place then newChat.create: one send made on the policy's station; create of a key never placed asks and makes it only where shown", async () => {
   const made: string[] = [];
   const two = [{ id: "p1", runtimes: ["claude"], enabled: true, models: [OPUS] }, { id: "p2", runtimes: ["claude"], enabled: true, models: [OPUS] }];
-  const r = rig(ALL, (inner) => installChoose(inner), { profiles: { mm1: two } });
+  // (MM1 says the policy is in force: a key never placed is made only once it answers)
+  const r = rig(ALL, (inner) => installChoose(inner), { profiles: { mm1: two }, overview: { mm1: { schedulingEnforced: true } } });
   const was = handlers.chatCreate;
   handlers.chatCreate = (_i, call) => Effect.sync(() => { const c = call as J; made.push(`${c.station} ${c.ask.model} ${c.ask.profile ?? "-"}`); return { key: c.key }; });
   try {
@@ -360,4 +361,47 @@ test("cross-station placement carries Codex ultrafast without false ultrafast_un
   const ask2 = r.choose.create("ws1/office", "new", t2.carry);
   assert.equal(ask2.runtime, "claude");
   assert.equal(ask2.tui, true);
+});
+
+test("placeSettled: settled where none up says the policy is in force, or not automatic assignment; asked first where one does, placed or not", () => {
+  const r = rig();
+  r.choose.pickNew("ws1", { autoStation: true });
+  assert.deepEqual([r.view().autoStation, r.view().placeSettled], [true, true], "none in force");
+  // (placed already: nothing it could be told changes where)
+  r.place("ws1/mm1");
+  assert.equal(r.view().placeSettled, true, "placed, none in force");
+  const on = rig(ALL, undefined, { overview: { mm1: { schedulingEnforced: true } } });
+  on.choose.pickNew("ws1", { autoStation: true });
+  assert.deepEqual([on.view().autoStation, on.view().placeSettled], [true, false], "in force");
+  on.answers(enforce({ action: "admit_now", selected: { targetId: "mm1" } }));
+  on.place("ws1/mm1", "new:k2");
+  assert.equal(on.view().placeSettled, false, "placed, in force: asked again as it is sent");
+  on.choose.pickNew("ws1", { station: "mm2" });
+  assert.deepEqual([on.view().autoStation, on.view().placeSettled], [false, true], "picked by hand");
+});
+
+test("none in force: newChat.create of a key never placed is made at once, the scheduler asked once behind it and its answer, held or failed, let go of", async () => {
+  const answers: [string, () => Effect.Effect<unknown, CoreError>][] = [
+    ["held", () => Effect.never],
+    ["503", () => Effect.fail(new CoreError("station", "the station is busy; try again shortly", 503))],
+    ["shadow elsewhere", () => Effect.succeed({ ok: true, mode: "shadow", epoch: 2, policyHash: "h", decision: { action: "admit_now", selected: { targetId: "mm2" } } })],
+  ];
+  for (const [name, answer] of answers) {
+    const made: string[] = [];
+    const r = rig(ALL, (inner) => installChoose(inner));
+    const was = handlers.chatCreate;
+    handlers.chatCreate = (_i, call) => Effect.sync(() => { const c = call as J; made.push(c.station); return { key: c.key }; });
+    try {
+      r.choose.pickNew("ws1", { autoStation: true });
+      r.answers(answer);
+      const exit = await Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name: "newChat.create", params: { station: "ws1/mm1", key: "new:k1" } }, (() => {}) as J, ["c", "r"] as J, null as J));
+      assert.ok(Exit.isSuccess(exit), `${name}: made`);
+      assert.deepEqual(made, ["ws1/mm1"], `${name}: made where shown`);
+      await new Promise((ok) => setImmediate(ok));
+      assert.equal(r.asked.filter((a) => a.path === "POST /scheduling/place").length, 1, `${name}: asked once`);
+      assert.equal((r.asked[0].body as J).request.key, "new:k1");
+    } finally {
+      handlers.chatCreate = was;
+    }
+  }
 });

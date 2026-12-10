@@ -11,6 +11,8 @@ import "present"
 
 let CP_BUSY : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":5,\"running\":4,\"warm\":0},\"profiles\":[{\"id\":\"q1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_IDLE : String = "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
+/// Oak as `CP_IDLE`, saying its workspace's scheduling policy is in force.
+let CP_IDLE_IN_FORCE : String = "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}"
 let CP_OFF : String = "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}"
 
 /// The core with Elm and Oak on the allowlist (Oak shown) and the stand-ins of Elm and Oak.
@@ -183,6 +185,7 @@ test "a station picked by hand: placed where it is, nothing asked; newChat.creat
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let (core, elm, oak) = cp_core(rt, st1)
+  ch_overview(core, "st3", CP_IDLE_IN_FORCE)
   // (a key never placed, the policy putting it elsewhere: nothing made, said where)
   let (_, words) = cp_refused(cp_create(rt, core, oak, 1, "st3", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st1\"}}")))
   ch_must(words == i18n::tr("zh", "core-logic.choose.error.place_elsewhere", [("name", "Maple")]), "elsewhere: " + words)
@@ -279,7 +282,7 @@ test "the preset picked as it is asked is the chat's, and a speed it did not car
 test "newChat.create of a key never placed, the policy putting it here on its other account: made with that account" {
   let rt = effect::Runtime::new()
   let (core, _, oak) = cp_core(rt, ChStation::new())
-  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
+  ch_overview(core, "st3", "{\"autoChats\":{\"enabled\":true},\"schedulingEnforced\":true,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"q2\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]},{\"id\":\"q3\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"]}]}")
   let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"profile\":\"q2\"}")
   let made = cp_asked(rt, core, oak, 2, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k5\"}", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\",\"accountId\":\"q3\"}}"))
   ch_must(cp_at(made) == ch_st("st3"), "made on Oak: " + base_codec::json_stringify(made))
@@ -338,5 +341,46 @@ test "cross-station placement carries Codex ultrafast without false ultrafast_un
   match core.choose_create(ch_st("st1"), "new", ticket2.carry) {
     Ok(ask) => ch_must(ch_s(ask, "runtime") == "claude" && ch_s(ask, "tui") == "true", "carried Claude tui: " + base_codec::json_stringify(ask))
     Err(e) => ch_must(false, "cross-station Claude tui must not fail: " + e.message)
+  }
+}
+
+test "placeSettled: settled where none up says the policy is in force, or not automatic assignment; asked first where one does, placed or not" {
+  let rt = effect::Runtime::new()
+  let (core, _, oak) = cp_core(rt, ChStation::new())
+  let none = ch_new_chat(core, 1)
+  ch_must(ch_s(none, "autoStation") == "true" && ch_s(none, "placeSettled") == "true", "none in force: " + base_codec::json_stringify(none))
+  // (placed already: the page still sends at once, nothing it could be told changes where)
+  let _ = cp_place(rt, core, oak, 2, "st3", "new:k1", 200, CP_OFF)
+  ch_must(ch_s(ch_new_chat(core, 3), "placeSettled") == "true", "placed, none in force")
+  ch_overview(core, "st3", CP_IDLE_IN_FORCE)
+  let force = ch_new_chat(core, 4)
+  ch_must(ch_s(force, "autoStation") == "true" && ch_s(force, "placeSettled") == "false", "in force: " + base_codec::json_stringify(force))
+  // (placed under a policy in force: asked again as it is sent, where it goes the policy's word now)
+  let _ = cp_place(rt, core, oak, 5, "st3", "new:k2", 200, cp_enforce("{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st3\"}}"))
+  ch_must(ch_s(ch_new_chat(core, 6), "placeSettled") == "false", "placed, in force")
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  let hand = ch_new_chat(core, 8)
+  ch_must(ch_s(hand, "autoStation") == "false" && ch_s(hand, "placeSettled") == "true", "picked by hand: " + base_codec::json_stringify(hand))
+}
+
+test "none in force: newChat.create of a key never placed is made at once, the scheduler asked once behind it and its answer, held or failed, let go of" {
+  for status in [0, 503, 200] {
+    let rt = effect::Runtime::new()
+    let (core, _, oak) = cp_core(rt, ChStation::new())
+    // (its place held, never answered: made and its first words sent all the same)
+    let made = ch_ok(core, 1, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:k1\"}")
+    ch_must(ch_s(made, "station") == ch_st("st3"), "made on Oak at once: " + base_codec::json_stringify(made))
+    let _ = rt.run_ready()
+    ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.body_of("POST", "/scheduling/place").contains("\"key\":\"new:k1\""), "asked once, by its key")
+    ch_must(oak.count("POST", "/sessions") == 1, "the chat made on Oak while its place is held")
+    if status != 0 {
+      oak.answer("POST", "/scheduling/place", status, if status == 200 { "{\"ok\":true,\"mode\":\"shadow\",\"epoch\":2,\"policyHash\":\"h\",\"decision\":{\"action\":\"admit_now\",\"selected\":{\"targetId\":\"st2\"}}}" } else { "{\"error\":\"busy\"}" })
+      let _ = rt.run_ready()
+    }
+    let frames = core.drain_pending_wire_events()
+    for i in 0..<frames.length() {
+      ch_must(!frames[i].0.contains("\"id\":1,"), "answered once, never again by its place: " + frames[i].0)
+    }
+    ch_must(oak.count("POST", "/scheduling/place") == 1 && oak.count("POST", "/sessions") == 1, "nothing asked again, nothing made twice: " + status.to_string())
   }
 }

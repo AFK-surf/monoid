@@ -34,12 +34,14 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 /// Each work's managed objects made (`count`) and their bytes, the bytes of buffers grown (`backing`), and references
 /// counted up and down (`rc`), at most.
 const ALLOC_BUDGET = {
-  json: { count: 1356156, bytes: 67623096, backing: 27384660, rc: 8072791 },
-  shape: { count: 278157, bytes: 11236992, backing: 813448, rc: 3363690 },
+  // (up by the `newChat` page's one field more, `placeSettled`, in each of its values the corpus holds: +8 objects, +264
+  // bytes; never more held)
+  json: { count: 1356164, bytes: 67623360, backing: 27316514, rc: 8072835 },
+  shape: { count: 278162, bytes: 11237192, backing: 813472, rc: 3363714 },
   // (backing up with pion 57380b7a (#556): a StringBuilder begins 64 bytes, not 32: 8,725 and 19,387 of them here,
   // +256 and +612 KB, made in no more allocations; never more held)
-  share: { count: 177563, bytes: 8252272, backing: 2820576, rc: 6459982 },
-  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061278 },
+  share: { count: 177564, bytes: 8252312, backing: 2820592, rc: 6460278 },
+  present: { count: 249186, bytes: 11154344, backing: 2745506, rc: 3061284 },
 };
 /// The shape a topic's value is sent through (`client/core-ts/src/shapes` `TOPIC_SHAPES`, its struct alone where it is
 /// an option of one); a topic not here is not shaped.

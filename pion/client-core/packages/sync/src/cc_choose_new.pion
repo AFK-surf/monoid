@@ -383,6 +383,7 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
     ("any", base_codec::json_bool(false)),
     ("autoStation", base_codec::json_bool(raw_kept == present::AUTO_STATION)),
     ("autoPoolCount", base_codec::json_int(0)),
+    ("placeSettled", base_codec::json_bool(false)),
     ("efforts", base_codec::json_arr([])),
     ("accounts", base_codec::json_arr([])),
     ("pickAccount", base_codec::json_bool(false)),
@@ -408,6 +409,8 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
   let has_binds = picked.is_some()
   let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked)
   set("autoStation", base_codec::json_bool(auto_mode))
+  // (asked first only where its answer could put the chat elsewhere: a station up says the policy is in force)
+  set("placeSettled", base_codec::json_bool(!auto_mode || self.choose_up_in(scope_ws, None, enforcing=true).is_none()))
   let mut station : Option[base_codec::Json] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {

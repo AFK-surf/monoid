@@ -339,16 +339,21 @@ fn tag_menu(src : sfbase::Source, ws : String, tag : String, count : Int, at : v
   if tags_busy.untracked().contains(tag) {
     return
   }
-  let to_now : signals::Ref[Option[String]] = signals::ref_new(Option::None)
+  // (the list's filter by it follows it as it is asked, as the core shows the chats retagged at once; put back where
+  // nothing was changed after all)
+  let followed : signals::Ref[Bool] = signals::ref_new(false)
   let begin = fn(to : Option[String]) {
-    to_now.v = to
     tags_busy.set(collections::arr_concat(tags_busy.untracked(), [tag]))
+    followed.v = signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag)
+    if followed.v {
+      sfbase::set_tag_filter(ws, to)
+    }
   }
   let done = fn(r : Result[(Int, Int), String]) {
     tags_busy.set(collections::arr_filter(tags_busy.untracked(), fn(t) { t != tag }))
     match r {
-      Ok((n, _)) if n > 0 && signals::untracked(fn() { sfbase::tag_filter_of(ws) }) == Some(tag) => sfbase::set_tag_filter(ws, to_now.v)
-      _ => ()
+      Ok((n, _)) if n > 0 => ()
+      _ => if followed.v { sfbase::set_tag_filter(ws, Some(tag)) }
     }
     match r {
       Ok((n, 0)) => sfbase::toast_later(sf::t("web-pages.projects.tag_done", args=[("n", n.to_string())]))

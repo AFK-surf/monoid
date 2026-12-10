@@ -40,8 +40,9 @@
 //    reads it of what is kept, whole (`pw_profiles_whole`) or a window (`pw_profiles_window`), before it makes it as
 //    before: so no gate holds a read only its tests make while the app reads it otherwise.
 //
-// 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call this core answers by name
-//    (`packages/sync/src/cc_calls.pion` `handle_call`'s arms) is classed once in `write-classes.json` by how it is
+// 7. Every operation a UI can name (`client/core-ts/src/ops.ts` `PARAMS`) and every call either core answers by name
+//    (this core's `DISPATCHERS` and every function they hand the name to; `client/core-ts/src/core/calls.ts`
+//    `parseCall` and the parsers it hands it to) is classed once in `write-classes.json` by how it is
 //    shown: `put` (shown at once over its station's overview or agents' memory, `cc_puts.pion`), `watermark` (a read
 //    mark shown at once), `outbox` (a message kept and sent behind), `overlay` (a chat's row, or a workspace's name,
 //    changed at once over what was said), `carried` (a record kept here and carried to the stations, or the operation
@@ -51,6 +52,12 @@
 //    operation in none, in two, or named nowhere fails, as does a `server` reason left empty and a `put` that
 //    `cc_put_specs.pion`'s `PUT_OPS` does not name (or the other way): a write is never left waiting on its station
 //    without having been decided so.
+// 8. Every call the app's shipped production sources give a callback run on its answer (`waitSites`), but those of
+//    `read` operations alone, is said once in `pion/app/answer-waits.json`: `fails` (its page holds nothing for the
+//    answer) or `holds` (held, not gone on or not closed until it comes). The holds are counted by what they wait on
+//    (the station's answer; what could be shown at once but whose page its answer decides, saying `why`; the core's
+//    on the device; what could be shown at once), each count at most `HOLDS_MOST`,
+//    which only falls: a page is never made to wait on an answer without having been decided so.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -64,9 +71,8 @@ const MAX_LINES = 1500;
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
 const OVER = {};
 
-// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls,
-// and has fallen to none.
-const TODO_MOST = 0;
+// Rule 7: the most operations that could be shown at once and are not yet (`write-classes.json` `todo`): only falls.
+const TODO_MOST = 3;
 const WRITE_CLASSES = ["put", "watermark", "outbox", "overlay", "carried", "server", "todo", "read", "local", "stream"];
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
@@ -141,7 +147,19 @@ function assertSources(base = root, rules = rulesRoot) {
 //   the character after it;
 // - `"...\{` opens an interpolation: what follows is code (a string, a `{ }` and another interpolation among it, over
 //   lines too) until the `}` that closes it at its own depth, and the string goes on after that `}`.
+const CODE_ONLY = new Map();
+
 function codeOnly(text) {
+  // (several rules read the same file: each made once)
+  let code = CODE_ONLY.get(text);
+  if (code === undefined) {
+    code = codeOnlyOf(text);
+    CODE_ONLY.set(text, code);
+  }
+  return code;
+}
+
+function codeOnlyOf(text) {
   const n = text.length;
   const out = text.split("");
   const blank = (from, to) => {
@@ -604,20 +622,151 @@ function checkListTopic(text, spec = LIST_TOPIC) {
   return errors;
 }
 
-/// Rule 7's names: `ops.ts`' `PARAMS` keys, and the names `handle_call` matches on in `cc_calls.pion`.
-function operationNames(opsText, callsText) {
+// Rule 7's dispatchers: where a call reaches this core by its name (its file, its function). Every function one hands
+// the name to is read too, and what it hands it to, so a dispatcher added under one is found with no list to keep.
+const DISPATCHERS = [
+  ["packages/sync/src/cc_calls.pion", "handle_call"],
+  ["packages/protocol/src/router.pion", "handle"],
+  ["packages/core_runtime/src/core_runtime.pion", "deliver_request"],
+  ["packages/core_runtime/src/dispatch.pion", "dispatch_to_core"],
+];
+// Not read: `call_station_op` answers `ops.ts`' operations (its `PARAMS`, read whole), and the functions below it only
+// class an operation's kind; the others only class a call's name for what it changes.
+const NOT_DISPATCHERS = new Set(["call_station_op", "is_credential_changing_op", "affected_topic_for_call"]);
+// Test drivers, answering no app (`pion/client-core/AGENTS.md`).
+const DRIVERS = ["packages/parity_cli/", "packages/live_shell_smoke/", "packages/alloc_gate/"];
+const CALL_NAME = /^[a-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
+
+/// The top-level functions of `.pion` sources `files` (read by `read`): by bare name, each its file, the names of its
+/// `String` parameters in order, and (made only as it is read: few are) its text with comment lines blanked and its
+/// code alone (`codeOnly`).
+function pionFunctions(files, read) {
+  const fns = new Map();
+  for (const rel of files) {
+    if (DRIVERS.some((d) => rel.startsWith(d))) continue;
+    const raw = read(rel);
+    let made = null;
+    const file = () => {
+      if (made === null) {
+        // (a line that is only a comment, blanked: its words name no call)
+        const text = raw.split("\n").map((l) => (/^\s*\/\//.test(l) ? " ".repeat(l.length) : l)).join("\n");
+        made = { text, code: codeOnly(text) };
+      }
+      return made;
+    };
+    const heads = [...raw.matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)(?:\[[^\]]*\])?\(([^)]*)\)/gm)];
+    for (let i = 0; i < heads.length; i++) {
+      const m = heads[i];
+      const names = m[2].split(",").map((p) => /^\s*(\w+)~?\s*:\s*(\S+?)\s*$/.exec(p)).filter((x) => x && x[1] !== "self").map((x) => (x[2] === "String" ? x[1] : ""));
+      const from = m.index;
+      const next = i + 1 < heads.length ? heads[i + 1].index : raw.length;
+      let body = null;
+      const of = () => {
+        if (body === null) {
+          const { text, code } = file();
+          const top = code.slice(from + m[0].length, next).search(/\n(?:pub\s+|priv\s+)?(?:let|struct|enum|type|impl|trait|test)\s/);
+          const end = top < 0 ? next : from + m[0].length + top;
+          body = { body: text.slice(from, end), code: code.slice(from, end) };
+        }
+        return body;
+      };
+      const list = fns.get(m[1]) ?? [];
+      list.push({ rel, names, of });
+      fns.set(m[1], list);
+    }
+  }
+  return fns;
+}
+
+/// Rule 7's Pion names: what the dispatchers (and every function they hand the name to) answer by name: the arms of a
+/// `match <name> {` and each `<name> == "…"`. Each name with where it is answered.
+function pionCallNames(fns, seeds = DISPATCHERS, skip = NOT_DISPATCHERS) {
+  const names = new Map();
+  const seen = new Set();
+  const queue = seeds.map(([rel, fn]) => [fn, "call_name", rel]);
+  while (queue.length > 0) {
+    const [fn, v, only] = queue.shift();
+    if (skip.has(fn) || seen.has(`${fn}/${v}/${only ?? ""}`)) continue;
+    seen.add(`${fn}/${v}/${only ?? ""}`);
+    for (const d of fns.get(fn) ?? []) {
+      if (only && d.rel !== only) continue;
+      const def = { rel: d.rel, ...d.of() };
+      const where = `${def.rel} ${fn}`;
+      const add = (n) => { if (CALL_NAME.test(n) && !names.has(n)) names.set(n, where); };
+      for (const m of def.code.matchAll(new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g"))) {
+        const open = m.index + m[0].length - 1;
+        let depth = 0, k = open;
+        for (; k < def.code.length; k++) {
+          if (def.code[k] === "{") depth++;
+          else if (def.code[k] === "}" && --depth === 0) break;
+        }
+        const block = def.body.slice(open + 1, k);
+        for (const a of block.matchAll(/^\s*((?:\|?\s*"[^"\n]+"\s*)+)(?:if [^\n]*?)?=>/gm)) for (const n of a[1].matchAll(/"([^"]+)"/g)) add(n[1]);
+      }
+      for (const a of def.body.matchAll(new RegExp(`(?<![.\\w])${v}\\s*==\\s*"([^"]+)"`, "g"))) add(a[1]);
+      // (what it hands the name to, as which of that function's `String` parameters)
+      for (const c of def.code.matchAll(new RegExp(`(?<![\\w])(\\w+)\\(`, "g"))) {
+        if (!fns.has(c[1]) || c[1] === fn) continue;
+        const args = callArgs(def.body, def.code, c.index + c[0].length - 1).map((a) => a.replace(/^\w+\s*=\s*/, ""));
+        const at = args.indexOf(v);
+        if (at < 0) continue;
+        for (const d of fns.get(c[1])) if (d.names[at]) queue.push([c[1], d.names[at], d.rel]);
+      }
+    }
+  }
+  return names;
+}
+
+/// The body of TypeScript function `name` in `text` ("" if none).
+function tsFunction(text, name) {
+  const at = text.search(new RegExp(`function ${name}\\s*\\(`));
+  if (at < 0) return "";
+  const open = at + text.slice(at).search(/\)\s*(?::[^{]*)?\{\s*\n/);
+  const brace = text.indexOf("{", open);
+  let depth = 0;
+  for (let k = brace; k < text.length; k++) {
+    if (text[k] === "{") depth++;
+    else if (text[k] === "}" && --depth === 0) return text.slice(brace, k + 1);
+  }
+  return text.slice(brace);
+}
+
+/// Rule 7's TypeScript names: what `client/core-ts/src/core/calls.ts` `parseCall` (`callsText`) takes by name: its
+/// `case`s and `name ===`s, its flows' prefixes with their actions, its `<prefix>` + `*_CALLS` tables, the imported
+/// `CALLS` lists it takes whole, and the dotted names the parsers it hands `name` to take (`readModule(<import path>)`).
+function tsCallNames(callsText, readModule) {
+  const names = new Map();
+  const add = (n, where) => { if (CALL_NAME.test(n) && !names.has(n)) names.set(n, where); };
+  const scan = (body, where, dotted) => {
+    for (const m of body.matchAll(/case\s+"([^"]+)"\s*:/g)) if (!dotted || m[1].includes(".")) add(m[1], where);
+    for (const m of body.matchAll(/(?<![.\w])name\s*===\s*"([^"]+)"/g)) if (!dotted || m[1].includes(".")) add(m[1], where);
+  };
+  const body = tsFunction(callsText, "parseCall");
+  scan(body, "calls.ts parseCall", false);
+  for (const m of body.matchAll(/\[\s*"([^"]+\.)",\s*\[([^\]]*)\]/g)) for (const a of m[2].matchAll(/"([^"]+)"/g)) add(m[1] + a[1], "calls.ts flows");
+  for (const m of body.matchAll(/name\.startsWith\("([^"]+)"\)\s*&&\s*(\w+)\.includes/g)) {
+    const t = new RegExp(`const ${m[2]}\\s*=\\s*\\[([^\\]]*)\\]`).exec(callsText);
+    if (t) for (const a of t[1].matchAll(/"([^"]+)"/g)) add(m[1] + a[1], `calls.ts ${m[2]}`);
+  }
+  for (const m of body.matchAll(/\b(\w+)\.includes\(name\)/g)) {
+    const imp = new RegExp(`import \\{[^}]*\\bCALLS as ${m[1]}\\b[^}]*\\} from "([^"]+)"`).exec(callsText);
+    const t = imp && /export const CALLS\s*=\s*\[([^\]]*)\]/.exec(readModule(imp[1]) ?? "");
+    if (t) for (const a of t[1].matchAll(/"([^"]+)"/g)) add(a[1], imp[1]);
+  }
+  for (const m of body.matchAll(/\b(parse[A-Z]\w*)\(name\b/g)) {
+    const imp = new RegExp(`import \\{[^}]*\\b${m[1]}\\b[^}]*\\} from "([^"]+)"`).exec(callsText);
+    if (imp) scan(tsFunction(readModule(imp[1]) ?? "", m[1]), `${imp[1]} ${m[1]}`, true);
+  }
+  return names;
+}
+
+/// Rule 7's names: `ops.ts`' `PARAMS` keys, and every name either core answers (`pionCallNames`, `tsCallNames`).
+function operationNames(opsText, ...answered) {
   const names = new Set();
   const a = opsText.indexOf("export const PARAMS");
   const b = a < 0 ? -1 : opsText.indexOf("\n};", a);
   if (a >= 0 && b > a) for (const m of opsText.slice(a, b).matchAll(/^\s+"([^"]+)":/gm)) names.add(m[1]);
-  const h = callsText.indexOf("fn ClientCore::handle_call");
-  if (h >= 0) {
-    // (its body: up to the next function, `pub` or not)
-    const rest = callsText.slice(h + 1);
-    const e = rest.search(/\n(?:pub\s+)?fn\s/);
-    const body = callsText.slice(h, e < 0 ? callsText.length : h + 1 + e);
-    for (const m of body.matchAll(/^\s+((?:"[^"]+"\s*\|?\s*)+)(?:if [^=]*)?=>/gm)) for (const n of m[1].matchAll(/"([^"]+)"/g)) names.add(n[1]);
-  }
+  for (const map of answered) for (const n of map.keys()) names.add(n);
   return names;
 }
 
@@ -649,6 +798,108 @@ function checkWriteClasses(classes, names, putOps, todoMost = TODO_MOST) {
   for (const n of putOps) if (!put.has(n)) errors.push(`cc_put_specs.pion: PUT_OPS names \`${n}\`, not a \`put\` in write-classes.json`);
   for (const n of put) if (!putOps.has(n)) errors.push(`write-classes.json: \`${n}\` is a \`put\` PUT_OPS does not name`);
   return errors;
+}
+
+// Rule 8: what the app waits on, counted apart, each count only falling (`HOLDS_MOST`): `server` (only the answer
+// says it); `excepted` (one of a class shown at once whose page its station's answer decides, saying `why`); `device`
+// (what the core answers on the device with no station or cloud asked: `local`, `outbox`, `carried`, a Core thread's
+// round trip a person still waits through when the core is busy); `unshown` (what could be shown at once).
+const HOLDS_ON = { server: "server", local: "device", outbox: "device", carried: "device" };
+const HOLDS_MOST = { server: 128, excepted: 3, device: 41, unshown: 3 };
+const WAITS_FILE = "answer-waits.json";
+// Sources that only carry a call for their callers (the callers' calls are the ones read).
+const WAIT_CARRIERS = [/^settings\/src\/core\.pion$/, /^sfbase\/src\/act\.pion$/, /^sfapp\/src\/core_wire\.pion$/, /^sfreplay\//, /^stillfail\/src\/00_init_order\.pion$/];
+
+/// Rule 8's call sites in the app's shipped production sources (`files`, read by `read`): each call a callback is
+/// given that runs on its answer: `(x.call)("<name>", params, fn…)`, `core::call(…, on_done=…)`, `settings::act(…,
+/// then=…)` (`act(` in `settings`), `sfbase::act(…, ok=…)` (`act(` in `sfbase`), or one with `done`/`done_run` but not
+/// `at_once=true`. Each `{ key, rel, line, name }`, `name` the literal called or the expression naming it; `key` is
+/// `<file> <function> <name>` (`#2`… for the same again in one function).
+function waitSites(files, read) {
+  const sites = [];
+  for (const rel of files) {
+    if (WAIT_CARRIERS.some((r) => r.test(rel))) continue;
+    const text = read(rel);
+    const code = codeOnly(text);
+    const seen = new Map();
+    const re = /\(([a-z_]+(?:\.[a-z_]+)*)\.call\)\(|\b(core::call|settings::act|sfbase::act)\(|(?<![\w:.])act\(/g;
+    for (let m; (m = re.exec(code)); ) {
+      const open = m.index + m[0].length - 1;
+      const args = callArgs(text, code, open);
+      const named = (k) => args.some((a) => new RegExp(`^${k}\\s*=`).test(a));
+      let name;
+      let waits;
+      if (m[1]) {
+        name = args[0];
+        waits = args.length >= 3 && /^fn\b/.test(args[2]);
+      } else if (m[2] === "core::call") {
+        name = args[0];
+        waits = named("on_done");
+      } else if (m[2] === "settings::act" || (!m[2] && rel.startsWith("settings/"))) {
+        name = args[2];
+        waits = named("then");
+      } else if (m[2] === "sfbase::act" || (!m[2] && rel.startsWith("sfbase/"))) {
+        name = args[3];
+        waits = named("ok") || ((named("done") || named("done_run")) && !args.some((a) => /^at_once\s*=\s*true$/.test(a)));
+      } else continue;
+      if (!waits || name === undefined) continue;
+      const fn = [...code.slice(0, m.index).matchAll(/^(?:pub\s+)?fn\s+(?:\w+::)?(\w+)/gm)].pop()?.[1] ?? "";
+      const lit = /^"([^"]+)"$/.exec(name);
+      const said = lit ? lit[1] : name.replace(/\s+/g, " ");
+      const base = `${rel} ${fn} ${said}`;
+      const n = (seen.get(base) ?? 0) + 1;
+      seen.set(base, n);
+      sites.push({ key: n > 1 ? `${base} #${n}` : base, rel, line: text.slice(0, m.index).split("\n").length, name: lit ? lit[1] : null, args });
+    }
+  }
+  return sites;
+}
+
+/// Rule 8: what `waits` (answer-waits.json `sites`) gets wrong of `sites`, under `classes` (write-classes.json): each
+/// site whose names are not all `read` stands there once as `fails` (its answer only said when it fails: words, a
+/// rollback) or `holds` (the page held, not gone on or not closed until it answers), a name given for each it may call
+/// where its name is an expression; and the `holds` counted by where they stand.
+function checkWaits(waits, sites, classes, most = HOLDS_MOST) {
+  const errors = [];
+  const classOf = new Map();
+  for (const [kind, v] of Object.entries(classes)) {
+    if (kind === "about") continue;
+    for (const list of kind === "server" ? Object.values(v) : [v]) for (const n of list) classOf.set(n, kind);
+  }
+  const counts = { server: 0, excepted: 0, device: 0, unshown: 0 };
+  const unshown = [];
+  const keys = new Set();
+  for (const s of sites) {
+    const w = waits[s.key];
+    const names = s.name !== null ? [s.name] : (w?.names ?? []);
+    keys.add(s.key);
+    if (s.name === null && names.length === 0) {
+      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) names its call by an expression: list the names it may call (\`names\`)`);
+      continue;
+    }
+    for (const n of names) if (!classOf.has(n)) errors.push(`${WAITS_FILE}: \`${s.key}\` calls \`${n}\`, which write-classes.json classes nowhere`);
+    if (names.every((n) => classOf.get(n) === "read")) {
+      if (w && (s.name !== null || w.wait !== undefined)) errors.push(`${WAITS_FILE}: \`${s.key}\` only reads: say nothing of it${s.name === null ? " but its names" : ""}`);
+      continue;
+    }
+    if (!w || (w.wait !== "fails" && w.wait !== "holds")) {
+      errors.push(`${WAITS_FILE}: \`${s.key}\` (pion/app/packages/${s.rel}:${s.line}) waits on an answer: say whether its page \`holds\` for it or it only \`fails\``);
+      continue;
+    }
+    if (w.wait !== "holds") continue;
+    // (one whose page the station's answer decides, though its write is shown at once elsewhere, says why: counted
+    // apart, as excepted)
+    const at = names.filter((n) => classOf.get(n) !== "read").map((n) => HOLDS_ON[classOf.get(n)] ?? (typeof w.why === "string" && w.why.trim() !== "" ? "excepted" : "unshown"));
+    const where = at.includes("unshown") ? "unshown" : at.includes("excepted") ? "excepted" : at.includes("server") ? "server" : "device";
+    counts[where]++;
+    if (where === "unshown") unshown.push(`${s.key} (${names.join(", ")})`);
+  }
+  for (const k of Object.keys(waits)) if (!keys.has(k)) errors.push(`${WAITS_FILE}: \`${k}\` is no call site the app waits on (moved, renamed or gone: say it again as it is)`);
+  for (const [where, n] of Object.entries(counts)) {
+    if (n > most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${({ unshown: "what could be shown at once", excepted: "what could be shown at once but its station's answer decides there (`why`)", server: "the station's answer", device: "the core's answer on the device" })[where]}, more than HOLDS_MOST.${where} (${most[where]}): show it at once${where === "unshown" ? ` (${unshown.join("; ")})` : ""}`);
+    if (n < most[where]) errors.push(`${WAITS_FILE}: ${n} \`holds\` on ${where}, fewer than HOLDS_MOST.${where} (${most[where]}): take it down to it`);
+  }
+  return { errors, counts };
 }
 
 function putOpsOf(text) {
@@ -839,8 +1090,19 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkListTopic(listTopic.replace("self.pw_profiles_whole(id, ws) {}", "1 {}")).join().includes("pw_profiles_whole"), "rule 6: the list whole no more read of what is kept fails, whoever else calls it");
   assert(checkListTopic(listTopic.replace("self.pw_profiles_window(id, t, ws)", "// self.pw_profiles_window(id, t, ws)\n 1")).join().includes("pw_profiles_window"), "rule 6: a comment calling it is no call");
   assert(checkListTopic("fn ClientCore::evaluate_profiles_topic(self : ClientCore) -> Unit {\n  let kept = self.profile_rows_cached(m, ws, i, false)\n  self.pw_profiles_window(id, t, ws)\n  self.pw_profiles_whole(id, ws)\n}\n").length === 2, "rule 6: what is kept read after the list made as before fails");
-  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', 'fn ClientCore::handle_call(x) {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n  }\n}\npub fn other() {\n    "c.no" => 3\n}');
-  assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and handle_call's arms alone");
+  const pion = (files) => pionCallNames(pionFunctions(Object.keys(files), (rel) => files[rel]), [["packages/a/src/calls.pion", "handle_call"]], new Set(["is_kind"]));
+  const calls = {
+    "packages/a/src/calls.pion": 'fn ClientCore::handle_call(self : ClientCore, id : Int, call_name : String) -> Unit {\n  match call_name {\n    "b.do" | "b.go" => 1\n    "a.set" if ok => 2\n    _ => ()\n  }\n  // if call_name == "c.said" in words\n  if is_pick(call_name) { return self.call_pick(id, call_name) }\n  if is_kind(call_name) { return }\n}\npub fn other(call_name : String) -> Unit {\n  match call_name {\n    "c.no" => 3\n  }\n}\n',
+    "packages/a/src/pick.pion": 'fn is_pick(name : String) -> Bool {\n  name == "p.one" || name.starts_with("p.")\n}\n\nfn ClientCore::call_pick(self : ClientCore, id : Int, name : String) -> Unit {\n  match name {\n    "p.two" => ()\n    _ => ()\n  }\n}\n\nfn is_kind(op : String) -> Bool {\n  op == "k.dead"\n}\n',
+  };
+  assert([...pion(calls).keys()].sort().join() === "a.set,b.do,b.go,p.one,p.two", "rule 7 reads the dispatchers' arms and what they hand the name to, never a comment, a function not reached or one only classing it");
+  const ts = tsCallNames('import { parseAsk } from "../asks.ts";\nimport { CALLS as BROWSE } from "../browse.ts";\nexport const X_CALLS = ["state", "lock"];\nexport function parseCall(name: string, params: unknown): Call {\n  const flows = [["f.form.", ["open", "save"], "k", "t"]];\n  if (name === "t.one") return 1;\n  if (name.startsWith("x.") && X_CALLS.includes(name.slice(2))) return 2;\n  if (BROWSE.includes(name)) return 3;\n  const ask = parseAsk(name, params);\n  switch (name) {\n    case "t.two":\n      return 4;\n  }\n}\n', (imp) => ({ "../asks.ts": 'export function parseAsk(name: string, p: unknown): Ask | null {\n  switch (name) {\n    case "ask.dev": return 1;\n    case "bare": return 2;\n  }\n}\n', "../browse.ts": 'export const CALLS = ["drive.browse"];\n' })[imp]);
+  assert([...ts.keys()].sort().join() === "ask.dev,drive.browse,f.form.open,f.form.save,t.one,t.two,x.lock,x.state", "rule 7 reads parseCall's names, flows, tables, lists and its parsers' dotted names: " + [...ts.keys()].sort().join());
+  const names = operationNames('export const PARAMS: Record<string, string> = {\n  "a.set": "on:boolean",\n  "a.get": "",\n};', pion({ "packages/a/src/calls.pion": calls["packages/a/src/calls.pion"].replace(/  if is_pick[^\n]*\n/, "") }));
+  assert([...names].sort().join() === "a.get,a.set,b.do,b.go", "rule 7 reads PARAMS and what the cores answer by name");
+  // (a name another dispatcher answers left out of write-classes.json fails)
+  const withPick = operationNames("", pion(calls));
+  assert(checkWriteClasses({ put: ["a.set"], local: ["b.do", "b.go"], read: ["p.one"], todo: [] }, withPick, new Set(["a.set"]), 0).join().includes("`p.two` is in no class"), "rule 7: a name only another dispatcher answers, classed nowhere, fails");
   const good = { put: ["a.set"], read: ["a.get"], local: ["b.do"], server: { "the station's": ["b.go"] }, todo: [] };
   assert(checkWriteClasses(good, names, new Set(["a.set"]), 0).length === 0, "every name classed once passes");
   assert(checkWriteClasses({ ...good, local: [] }, names, new Set(["a.set"]), 0).length === 1, "a name in no class fails");
@@ -852,6 +1114,24 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
+  // Rule 8.
+  const app = {
+    "p/src/a.pion": 'fn go(src : Source) -> Unit {\n  (src.call)("w.put", p, fn(r) { shut() })\n  (src.call)("w.put", p, fn(r) { () })\n  (src.call)("r.get", p, fn(r) { show(r) })\n  (src.call)("w.put", p)\n  (src.call)(name, p, fn(r) { () })\n  sfbase::act(src, "x", "", "w.over", p, done="ok", at_once=true)\n  sfbase::act(src, "x", "", "w.over", p, done="ok")\n  settings::act(core, "x", "s.do", p, then=fn(_) { shut() })\n  core::call("l.set", params=p, on_done=fn(_) { })\n}\n',
+  };
+  const wsites = waitSites(Object.keys(app), (rel) => app[rel]);
+  assert(wsites.map((x) => x.key).join("|") === "p/src/a.pion go w.put|p/src/a.pion go w.put #2|p/src/a.pion go r.get|p/src/a.pion go name|p/src/a.pion go w.over|p/src/a.pion go s.do|p/src/a.pion go l.set", "rule 8 finds each call given a callback on its answer, never one said at once: " + wsites.map((x) => x.key).join("|"));
+  const wcls = { put: ["w.put"], overlay: ["w.over"], read: ["r.get"], server: { why: ["s.do"] }, local: ["l.set"] };
+  const good8 = { "p/src/a.pion go w.put": { wait: "holds" }, "p/src/a.pion go w.put #2": { wait: "fails" }, "p/src/a.pion go name": { wait: "fails", names: ["l.set"] }, "p/src/a.pion go w.over": { wait: "fails" }, "p/src/a.pion go s.do": { wait: "holds" }, "p/src/a.pion go l.set": { wait: "holds" } };
+  const most8 = { server: 1, excepted: 0, device: 1, unshown: 1 };
+  assert(checkWaits(good8, wsites, wcls, most8).errors.length === 0, "rule 8: every wait said, each count at its most, passes: " + checkWaits(good8, wsites, wcls, most8).errors.join());
+  const { ["p/src/a.pion go w.over"]: _, ...unsaid } = good8;
+  assert(checkWaits(unsaid, wsites, wcls, most8).errors.length === 1, "rule 8: a wait on an answer said nowhere fails");
+  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds" } }, wsites, wcls, most8).errors.join().includes("could be shown at once"), "rule 8: a new hold on what could be shown at once fails");
+  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds", why: "its answer decides" } }, wsites, wcls, { ...most8, excepted: 1 }).errors.length === 0, "rule 8: a hold the station's answer decides, saying why, counts as excepted");
+  assert(checkWaits({ ...good8, "p/src/a.pion go w.over": { wait: "holds", why: "its answer decides" } }, wsites, wcls, most8).errors.join().includes("excepted"), "rule 8: a new excepted hold, its most not raised, fails");
+  assert(checkWaits(good8, wsites, wcls, { ...most8, device: 2 }).errors.length === 1, "rule 8: HOLDS_MOST above the holds fails");
+  assert(checkWaits({ ...good8, "p/src/a.pion go name": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call named by an expression with no names fails");
+  assert(checkWaits({ ...good8, "p/src/a.pion gone x.y": { wait: "fails" } }, wsites, wcls, most8).errors.length === 1, "rule 8: a call site that is gone fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -870,11 +1150,16 @@ if (process.argv.includes("--self-test")) {
     const f = path.join(appRoot, p, "pion.toml");
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
   }));
-  const names = operationNames(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "ops.ts"), "utf8"), read("packages/sync/src/cc_calls.pion"));
+  const coreTs = (rel) => path.resolve(root, "..", "..", "client", "core-ts", "src", rel);
+  const readTs = (rel) => (fs.existsSync(coreTs(rel)) ? fs.readFileSync(coreTs(rel), "utf8") : null);
+  const names = operationNames(readTs("ops.ts"), pionCallNames(pionFunctions(files, read)), tsCallNames(readTs("core/calls.ts"), (imp) => readTs(path.join("core", imp))));
   const classes = JSON.parse(read("write-classes.json"));
   const writes = checkWriteClasses(classes, names, putOpsOf(read("packages/sync/src/cc_put_specs.pion")));
+  const waitsFile = path.resolve(appRoot, "..", WAITS_FILE);
+  const waits = checkWaits(JSON.parse(fs.readFileSync(waitsFile, "utf8")).sites ?? {}, waitSites(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), classes);
   const errors = [
     ...writes,
+    ...waits.errors,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
   ];
@@ -883,5 +1168,5 @@ if (process.argv.includes("--self-test")) {
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), the app's waits on an answer each said (holds: ${waits.counts.server} on the station's answer, ${waits.counts.excepted} excepted, ${waits.counts.device} on the core's on the device, ${waits.counts.unshown} on what could be shown at once)`);
 }

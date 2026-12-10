@@ -377,7 +377,7 @@ fn chat_menu_items(src : sfbase::Source, item : sfbase::ChatItem, share_from~ : 
   match item.thread {
     Some(th) if item.pinned != Some(true) =>
     items.push(Some(sf::menu_item_of(sf::t(if item.kept { "web-main.chat.unkeep" } else { "web-main.chat.keep" }), icon="shield-check", fn() {
-      sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }))
+      sfbase::act(src, sf::t(if item.kept { "web-main.chat.unkeep.what" } else { "web-main.chat.keep.what" }), "", "chat.keep", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(item.station)), ("thread", codec::Json::Number(th, Option::None)), ("kept", (if (!item.kept) { codec::Json::True } else { codec::Json::False }))])), done=sf::t(if item.kept { "web-main.chat.unkeep.done" } else { "web-main.chat.keep.done" }), at_once=true)
     }),))
     _ => ()
   }

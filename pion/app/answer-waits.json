@@ -1,0 +1,818 @@
+{
+ "about": "Every call the app gives a callback that runs on its answer (pion/client-core/scripts/check-structure.mjs rule 8), by `<file> <function> <name called>` (`#2` for the same again there), but those of `read` operations alone (pion/client-core/write-classes.json): `fails` where its page holds nothing for the answer (what the answer brings is only said: words, a rollback), `holds` where the page is held for it (not gone on, not closed, not let go of). A `holds` stands on the station’s answer (`server`); on one of a class shown at once whose page its station’s answer decides there, saying `why` (excepted); on the core’s answer on the device (`local`, `outbox`, `carried`); or on what could be shown at once (any other class): each count at most the script’s HOLDS_MOST, which only falls. A call named by an expression lists the `names` it may call.",
+ "sites": {
+  "settings/src/adb_node.pion personal_join_node adb.personalCode": {
+   "wait": "fails"
+  },
+  "settings/src/bitwarden_save_dialog.pion bitwarden_save_dialog password.saveFromVault": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion add_airplay_scan device.installAirplay": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion add_airplay_scan device.scan": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion add_android_tv_manual device.scan": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion add_android_tv_scan device.scan": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion ask_paired_device_name device.add": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion ask_paired_device_name device.pairCancel": {
+   "wait": "fails"
+  },
+  "settings/src/devices.pion open_airplay_pin_panel device.pairCancel": {
+   "wait": "fails"
+  },
+  "settings/src/devices.pion open_airplay_pin_panel device.pairFinish": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion open_android_tv_pair_panel device.pairCancel": {
+   "wait": "fails"
+  },
+  "settings/src/devices.pion open_android_tv_pair_panel device.pairFinish": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion start_airplay_pairing device.pairStart": {
+   "wait": "holds"
+  },
+  "settings/src/devices.pion start_android_tv_pairing device.pairStart": {
+   "wait": "holds"
+  },
+  "settings/src/features.pion set_experimental prefs.set": {
+   "wait": "fails"
+  },
+  "settings/src/fonts.pion set_typography prefs.set": {
+   "wait": "fails"
+  },
+  "settings/src/home.pion use_notify notify.set": {
+   "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_block cache.clear": {
+   "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_block drive.kept.clear": {
+   "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_chat_node cache.clear": {
+   "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_chat_node cache.clear #2": {
+   "wait": "holds"
+  },
+  "settings/src/kept_node.pion kept_part_press drive.kept.clear": {
+   "wait": "holds"
+  },
+  "settings/src/local_station.pion press_add_here station.join": {
+   "wait": "holds"
+  },
+  "settings/src/more_pages.pion kept_file_clear cache.file.clear": {
+   "wait": "holds"
+  },
+  "settings/src/move.pion move_target_set prefs.set": {
+   "wait": "fails"
+  },
+  "settings/src/password_ask_node.pion password_card_node password.approve": {
+   "wait": "holds"
+  },
+  "settings/src/password_ask_node.pion password_card_node password.deny": {
+   "wait": "fails"
+  },
+  "settings/src/password_ask_node.pion password_card_node password.sync": {
+   "wait": "fails"
+  },
+  "settings/src/password_ask_node.pion password_card_node password.unlock": {
+   "wait": "fails"
+  },
+  "settings/src/phone_ask_node.pion phone_decide adb.decide": {
+   "wait": "fails"
+  },
+  "settings/src/plugin_ask_node.pion plugin_decide name": {
+   "wait": "fails",
+   "names": [
+    "plugin.approveInstall",
+    "plugin.rejectInstall"
+   ]
+  },
+  "settings/src/profile_new.pion start_login login.new": {
+   "wait": "holds"
+  },
+  "settings/src/rig_ask_node.pion rig_decide rig.decide": {
+   "wait": "fails"
+  },
+  "settings/src/run_more.pion add_people_go workspace.addMembers": {
+   "wait": "holds"
+  },
+  "settings/src/run_more.pion add_people_link workspace.revokeInvitation": {
+   "wait": "fails"
+  },
+  "settings/src/run_more.pion add_people_link_make workspace.invite": {
+   "wait": "holds"
+  },
+  "settings/src/run_more.pion look_at_machine_session machineSessions.continue": {
+   "wait": "holds"
+  },
+  "settings/src/station_add.pion join_station station.join": {
+   "wait": "holds"
+  },
+  "settings/src/station_add.pion make_station_command if tasks { \"rig.add\" } else { \"workspace.enroll\" }": {
+   "wait": "holds",
+   "names": [
+    "rig.add",
+    "workspace.enroll"
+   ]
+  },
+  "settings/src/vault_ask.pion vault_save_to_set prefs.set": {
+   "wait": "fails"
+  },
+  "settings/src/vault_ask_node.pion vault_foot_node call": {
+   "wait": "holds",
+   "names": [
+    "vault.approve",
+    "vault.deny"
+   ]
+  },
+  "settings/src/vault_ask_node.pion vault_foot_node password.saveFromVault": {
+   "wait": "holds"
+  },
+  "settings/src/vault_ask_node.pion vault_top_deny_node vault.deny": {
+   "wait": "holds"
+  },
+  "settings/src/vault_more.pion open_item vault.open": {
+   "wait": "holds"
+  },
+  "settings/src/vault_more.pion vault_act \"vault.\" + name": {
+   "wait": "holds",
+   "names": [
+    "vault.acceptTofu",
+    "vault.addDevice",
+    "vault.addMember",
+    "vault.ask",
+    "vault.cancelJoin",
+    "vault.confirmRecovery",
+    "vault.delete",
+    "vault.deleteItem",
+    "vault.dismissJoin",
+    "vault.lock",
+    "vault.putItem",
+    "vault.rejectTofu",
+    "vault.removeMember",
+    "vault.requestJoin",
+    "vault.revealPendingRecovery",
+    "vault.setLasts",
+    "vault.setup"
+   ]
+  },
+  "sfapp/src/context.pion open_context session.compact": {
+   "wait": "holds"
+  },
+  "sfapp/src/history_node.pion history_actions_node call": {
+   "wait": "holds",
+   "names": [
+    "session.stop",
+    "session.evict"
+   ]
+  },
+  "sfapp/src/links_sheet.pion accept_invite invitation.accept": {
+   "wait": "holds"
+  },
+  "sfapp/src/share.pion share_open shareIn.open": {
+   "wait": "holds"
+  },
+  "sfapp/src/sheets.pion stop_button_node session.stop": {
+   "wait": "holds"
+  },
+  "sfbase/src/app_frame.pion move_workspace_told prefs.set": {
+   "wait": "holds"
+  },
+  "sfbase/src/app_frame.pion system_said client.wake": {
+   "wait": "fails"
+  },
+  "sfbase/src/board.pion board_drafts_put board.drafts": {
+   "wait": "holds"
+  },
+  "sfbase/src/board.pion board_start chat.send": {
+   "wait": "holds"
+  },
+  "sfbase/src/board.pion board_start newChat.create": {
+   "wait": "holds"
+  },
+  "sfbase/src/compose.pion writing_take composer.restore": {
+   "wait": "holds"
+  },
+  "sfbase/src/compose.pion writing_take composer.text": {
+   "wait": "holds"
+  },
+  "sfbase/src/downloads.pion drive_file_here download.saved": {
+   "wait": "holds"
+  },
+  "sfbase/src/downloads.pion file_here download.saved": {
+   "wait": "holds"
+  },
+  "sfbase/src/downloads.pion take_ready download.take": {
+   "wait": "fails"
+  },
+  "sfbase/src/drive.pion dv_beside_name drive.name": {
+   "wait": "holds"
+  },
+  "sfbase/src/drive_upload.pion release_held_file drive.upload.release": {
+   "wait": "fails"
+  },
+  "sfbase/src/files_tabs.pion files_tabs_act files.tabs": {
+   "wait": "holds"
+  },
+  "sfbase/src/fresh.pion pick_new newChat.pick": {
+   "wait": "fails"
+  },
+  "sfbase/src/local_station.pion local_station_install workspace.enroll": {
+   "wait": "holds"
+  },
+  "sfbase/src/notices.pion follow_notices notice.claim": {
+   "wait": "holds"
+  },
+  "sfbase/src/outside.pion outside_yes chat.outsideShare": {
+   "wait": "holds",
+   "why": "the message names chats only those it is shared with can read: it goes only once the station took the share, and a share refused sends nothing"
+  },
+  "sfbase/src/projects.pion classify_drain chat.classify": {
+   "wait": "fails"
+  },
+  "sfbase/src/projects.pion flush_group_collapse prefs.set": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion preset_set_project preset.setProject": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion project_merge project.merge": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion project_rename project.rename": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion project_update_info project.updateInfo": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion proposal_resolve proposal.resolve": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion scope_choose prefs.set": {
+   "wait": "fails"
+  },
+  "sfbase/src/projects.pion set_list_group_by prefs.set": {
+   "wait": "holds"
+  },
+  "sfbase/src/projects.pion tag_retag if to is Some(_) { \"tag.rename\" } else { \"tag.delete\" }": {
+   "wait": "fails",
+   "names": [
+    "tag.rename",
+    "tag.delete"
+   ]
+  },
+  "sfbase/src/relay.pion relay_go chat.relay": {
+   "wait": "holds"
+  },
+  "sfbase/src/selection_intent.pion intent_note_run chat.selectionIntent": {
+   "wait": "holds"
+  },
+  "sfbase/src/selection_intent.pion selection_intent_run chat.selectionIntent": {
+   "wait": "holds"
+  },
+  "sfbase/src/updates.pion cloud_updates app.update": {
+   "wait": "holds"
+  },
+  "sfbase/src/viz_file.pion viz_keep widget.setState": {
+   "wait": "fails"
+  },
+  "sfbase/src/web_page.pion web_name_written prefs.set": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion by_hand auth.begin": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion by_hand auth.complete": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion login_back auth.complete": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion loopback_sign_in auth.begin": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion pending_web_auth_back_with auth.complete": {
+   "wait": "holds"
+  },
+  "sfcore/src/signin.pion take_account migrate": {
+   "wait": "holds"
+  },
+  "sfcore/src/vault_oauth.pion vault_oauth vault.oauthBegin": {
+   "wait": "holds"
+  },
+  "sfcore/src/vault_oauth.pion vault_oauth vault.oauthComplete": {
+   "wait": "holds"
+  },
+  "sfdesk/src/chat_page.pion archive chat.archive": {
+   "wait": "fails"
+  },
+  "sfdesk/src/chat_page.pion stop_agents session.stop": {
+   "wait": "holds"
+  },
+  "sfdesk/src/history.pion history_head_node session.stop": {
+   "wait": "holds"
+  },
+  "sfdesk/src/history.pion wh_evict_node session.evict": {
+   "wait": "holds"
+  },
+  "sfdesk/src/lists.pion archive_delete session.delete": {
+   "wait": "holds"
+  },
+  "sfdesk/src/places_side_node.pion profiles_side_node profiles.reorder": {
+   "wait": "fails"
+  },
+  "sfdesk/src/rate_overlay_node.pion ro_save_pref prefs.set": {
+   "wait": "holds"
+  },
+  "sfdesk/src/rate_overlay_node.pion ro_turn_off prefs.set": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion dispatch profile.put": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion dispatch profile.put #2": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion dispatch profile.put #3": {
+   "wait": "fails"
+  },
+  "sfpages/src/accounts.pion login_code_sent name": {
+   "wait": "holds",
+   "names": [
+    "login.code",
+    "profile.loginCode"
+   ]
+  },
+  "sfpages/src/accounts.pion login_token_sent name": {
+   "wait": "holds",
+   "names": [
+    "profile.loginToken",
+    "profile.newClaudeToken"
+   ]
+  },
+  "sfpages/src/accounts.pion move_dialog profile.move": {
+   "wait": "holds"
+  },
+  "sfpages/src/accounts.pion profile_menu profile.delete": {
+   "wait": "holds"
+  },
+  "sfpages/src/accounts.pion profile_settings_node profile.fusion": {
+   "wait": "holds"
+  },
+  "sfpages/src/accounts.pion profile_sign_in_node profile.loginBrowser": {
+   "wait": "holds"
+  },
+  "sfpages/src/agent_card_node.pion agent_card_stop_node session.stop": {
+   "wait": "holds"
+  },
+  "sfpages/src/automatic_decisions.pion policy_body_node \"automaticDecisions.policy.\" + action": {
+   "wait": "holds",
+   "names": [
+    "automaticDecisions.policy.edit",
+    "automaticDecisions.policy.save"
+   ]
+  },
+  "sfpages/src/automatic_decisions.pion policy_dialog automaticDecisions.policy.edit": {
+   "wait": "holds"
+  },
+  "sfpages/src/chat_handoff.pion handoff_confirm copies.handoff": {
+   "wait": "holds"
+  },
+  "sfpages/src/chat_move.pion chat_move_retry move.start": {
+   "wait": "holds"
+  },
+  "sfpages/src/chat_move.pion chat_move_to move.start": {
+   "wait": "holds"
+  },
+  "sfpages/src/chat_row.pion chat_menu_items chat.regenerateTitle": {
+   "wait": "holds"
+  },
+  "sfpages/src/cloud_app.pion accept_invitation invitation.accept": {
+   "wait": "holds"
+  },
+  "sfpages/src/cloud_app.pion create_workspace workspace.create": {
+   "wait": "holds"
+  },
+  "sfpages/src/composer.pion outbox_edit composer.attach": {
+   "wait": "fails"
+  },
+  "sfpages/src/composer_node.pion notice_restore chat.archive": {
+   "wait": "fails"
+  },
+  "sfpages/src/composer_recall.pion recall_go_older composer.recall": {
+   "wait": "holds"
+  },
+  "sfpages/src/composer_send.pion send_taken chat.send": {
+   "wait": "holds"
+  },
+  "sfpages/src/connect.pion cd_rebind_dialog connect.put": {
+   "wait": "holds",
+   "why": "the code typed is checked by the group's provider through the station: a wrong one is said under the field it was typed in, never after the dialog is gone"
+  },
+  "sfpages/src/connect.pion cd_secret_dialog feishu.putSecret": {
+   "wait": "holds"
+  },
+  "sfpages/src/connect_takeover.pion drain_dialog connect.drain": {
+   "wait": "holds"
+  },
+  "sfpages/src/connect_takeover.pion takeover_dialog connect.takeover": {
+   "wait": "holds"
+  },
+  "sfpages/src/drive_dialogs.pion picker_mkdir drive.mkdir": {
+   "wait": "holds"
+  },
+  "sfpages/src/feedback_replies.pion feedback_foot workspace.feedbackReply": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_browse.pion new_folder drive.mkdir": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_browse.pion new_folder drive.name": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_browse.pion rename drive.rename": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_drag.pion ndrag_put_up_make drive.mkdir": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_drag.pion ndrag_send drive.moves": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_drag.pion ndrag_send drive.name": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_drag.pion ndrag_send drive.remove": {
+   "wait": "holds"
+  },
+  "sfpages/src/files_model.pion remove_entries drive.remove": {
+   "wait": "fails"
+  },
+  "sfpages/src/find.pion ask_bringing_ask call_": {
+   "names": [
+    "chat.find"
+   ]
+  },
+  "sfpages/src/hub_connect.pion hub_action_dialog op": {
+   "wait": "holds",
+   "names": [
+    "connect.hubMoveOut",
+    "connect.hubUpsert"
+   ]
+  },
+  "sfpages/src/hub_connect.pion hub_connect_node connect.hubDelete": {
+   "wait": "holds"
+  },
+  "sfpages/src/hub_connect.pion hub_connect_node op": {
+   "wait": "holds",
+   "names": [
+    "connect.hubReconnect",
+    "connect.hubUpsert",
+    "connect.hubVerify"
+   ]
+  },
+  "sfpages/src/hub_connect_create.pion hub_new_parts connect.hubAdmin": {
+   "wait": "holds"
+  },
+  "sfpages/src/hub_connect_create.pion hub_new_parts op": {
+   "wait": "holds",
+   "names": [
+    "connect.hubAdmin",
+    "connect.hubUpsert"
+   ]
+  },
+  "sfpages/src/landing_node.pion sign_out auth.signOut": {
+   "wait": "fails"
+  },
+  "sfpages/src/lock_wait_node.pion pair_steps_node lock.pairCode": {
+   "wait": "fails"
+  },
+  "sfpages/src/login_card.pion login_station_go machineLogin.browser": {
+   "wait": "holds"
+  },
+  "sfpages/src/memory_conflict.pion memory_conflict_settle call": {
+   "wait": "holds",
+   "names": [
+    "memory.put",
+    "memory.delete"
+   ]
+  },
+  "sfpages/src/memory_create.pion memory_create_open memory.create": {
+   "wait": "holds"
+  },
+  "sfpages/src/memory_doc.pion memory_doc_node memory.delete": {
+   "wait": "holds"
+  },
+  "sfpages/src/memory_edit.pion save memory.put": {
+   "wait": "holds"
+  },
+  "sfpages/src/message_notice_node.pion notice_report_node chat.report": {
+   "wait": "holds"
+  },
+  "sfpages/src/message_signin_node.pion signin_foot_node vault.approve": {
+   "wait": "fails"
+  },
+  "sfpages/src/message_working_node.pion working_stop_node session.stop": {
+   "wait": "holds"
+  },
+  "sfpages/src/model_triple.pion borrow_ask pick.borrow": {
+   "wait": "holds"
+  },
+  "sfpages/src/model_triple.pion pick_draft pick.set": {
+   "wait": "holds"
+  },
+  "sfpages/src/model_triple.pion pick_save pick.save": {
+   "wait": "holds"
+  },
+  "sfpages/src/model_triple.pion triple_accounts_node pick.repick": {
+   "wait": "holds"
+  },
+  "sfpages/src/model_triple.pion triple_combo_row_node pick.forget": {
+   "wait": "fails"
+  },
+  "sfpages/src/model_triple.pion triple_foot_node pick.defaultTui": {
+   "wait": "fails"
+  },
+  "sfpages/src/model_triple.pion triple_model_row_node pick.like": {
+   "wait": "fails"
+  },
+  "sfpages/src/new_chat.pion new_send_go newChat.create": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_chat_node.pion new_send_node newChat.place": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_connect.pion nc_act \"connect.flow.\" + action": {
+   "wait": "holds",
+   "names": [
+    "connect.flow.config",
+    "connect.flow.create",
+    "connect.flow.make",
+    "connect.flow.register",
+    "connect.flow.verify"
+   ]
+  },
+  "sfpages/src/new_connect.pion nc_edit connect.flow.edit": {
+   "wait": "fails"
+  },
+  "sfpages/src/new_connect.pion nc_go connect.flow.go": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_connect.pion nc_open connect.flow.open": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_profile.pion new_profile_form_node profile.flow.edit": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_profile.pion new_profile_form_node profile.flow.submit": {
+   "wait": "holds"
+  },
+  "sfpages/src/new_profile.pion new_profile_plan_node login.browser": {
+   "wait": "holds"
+  },
+  "sfpages/src/notifications.pion set_badge_kind prefs.set": {
+   "wait": "fails"
+  },
+  "sfpages/src/notifications.pion set_kind notify.set": {
+   "wait": "fails"
+  },
+  "sfpages/src/permissions.pion station_archiving_node archiving.save": {
+   "wait": "fails"
+  },
+  "sfpages/src/plugins.pion bw_act \"password.\" + name": {
+   "wait": "holds",
+   "names": [
+    "password.connect",
+    "password.disconnect",
+    "password.lock",
+    "password.setEnabled",
+    "password.setSettings",
+    "password.sync",
+    "password.unlock"
+   ]
+  },
+  "sfpages/src/presets.pion preset_clone_open preset.clone": {
+   "wait": "holds"
+  },
+  "sfpages/src/presets.pion preset_copy_run preset.copy": {
+   "wait": "holds"
+  },
+  "sfpages/src/presets.pion preset_delete_ask preset.delete": {
+   "wait": "fails"
+  },
+  "sfpages/src/presets.pion preset_foot if id == \"\" { \"preset.add\" } else { \"preset.put\" }": {
+   "wait": "holds",
+   "names": [
+    "preset.add",
+    "preset.put"
+   ]
+  },
+  "sfpages/src/profiles_list.pion machine_offers_list_node profile.useMachineLogin": {
+   "wait": "holds"
+  },
+  "sfpages/src/profiles_list.pion profiles_list_node profiles.reorder": {
+   "wait": "fails"
+  },
+  "sfpages/src/progress.pion progress_node progress.set": {
+   "wait": "holds"
+  },
+  "sfpages/src/resources.pion rs_end_now process.end": {
+   "wait": "holds"
+  },
+  "sfpages/src/safe_mode_hint.pion safe_mode_inline_hint_node lock.joinStation": {
+   "wait": "holds"
+  },
+  "sfpages/src/safe_mode_hint.pion safe_mode_inline_hint_node software.update": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen.pion input_with screen.input": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen_case.pion case_ask_one screen.chrome": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen_debug.pion debug_act op": {
+   "wait": "holds",
+   "names": [
+    "screen.biometrics",
+    "screen.location",
+    "screen.openUrl",
+    "screen.statusBar"
+   ]
+  },
+  "sfpages/src/screen_debug.pion debug_apps_node op": {
+   "wait": "holds",
+   "names": [
+    "screen.push",
+    "screen.uninstall",
+    "screen.relaunch"
+   ]
+  },
+  "sfpages/src/screen_debug.pion debug_record_pressed screen.recordStart": {
+   "wait": "fails"
+  },
+  "sfpages/src/screen_debug.pion debug_record_pressed screen.recordStop": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen_debug.pion debug_relaunch screen.relaunch": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen_debug.pion debug_setting_chosen screen.setSetting": {
+   "wait": "holds"
+  },
+  "sfpages/src/screen_drops.pion drop_install screen.install": {
+   "wait": "holds"
+  },
+  "sfpages/src/security.pion open_block_node lock.open": {
+   "wait": "holds"
+  },
+  "sfpages/src/security.pion sec_waiting_node lock.readyNewcomer": {
+   "wait": "holds"
+  },
+  "sfpages/src/security.pion upgrade_update software.update": {
+   "wait": "fails"
+  },
+  "sfpages/src/share_pick.pion batch_each op": {
+   "wait": "fails",
+   "names": [
+    "profile.share",
+    "profile.move",
+    "profile.delete",
+    "profile.put"
+   ]
+  },
+  "sfpages/src/share_pick.pion share_pick_node lock.joinStation": {
+   "wait": "holds"
+  },
+  "sfpages/src/shortcuts.pion set_keys keys.set": {
+   "wait": "holds"
+  },
+  "sfpages/src/signin_card.pion signin_bitwarden password.signinFill": {
+   "wait": "holds"
+  },
+  "sfpages/src/signin_card.pion signin_bitwarden_manual password.signinFill": {
+   "wait": "holds"
+  },
+  "sfpages/src/signin_card.pion signin_deny signin.deny": {
+   "wait": "fails"
+  },
+  "sfpages/src/signin_card.pion signin_self signin.self": {
+   "wait": "fails"
+  },
+  "sfpages/src/signin_card.pion signin_send signin.fill": {
+   "wait": "holds"
+  },
+  "sfpages/src/slack.pion tokens_send \"slack.tokens.\" + action": {
+   "wait": "holds",
+   "names": [
+    "slack.tokens.edit",
+    "slack.tokens.verify",
+    "slack.tokens.drop"
+   ]
+  },
+  "sfpages/src/slack_app.pion config_token_form_node slack.addConfigToken": {
+   "wait": "holds"
+  },
+  "sfpages/src/slack_app.pion sa_form_node connect.putSlackApp": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_cards.pion software_call name": {
+   "wait": "fails",
+   "names": [
+    "software.auto",
+    "software.check",
+    "software.update"
+   ]
+  },
+  "sfpages/src/station_copies_node.pion backup_node_run_step copies.setSettings": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion backup_node_run_step_2 copies.setSettings": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion copies_restore_confirm copies.restore": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion copies_s3_form_dialog copies.setSettings": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion copies_s3_form_dialog copies.testS3": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #2": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #3": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #4": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #5": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #6": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #7": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_copies_node.pion station_backup_node copies.setSettings #8": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_mcp_node.pion open_mcp_server_dialog mcpServers.save": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_move_node.pion station_move_node name": {
+   "wait": "fails",
+   "names": [
+    "move.start",
+    "move.stop",
+    "move.back"
+   ]
+  },
+  "sfpages/src/station_node.pion station_permissions_node permissions.request": {
+   "wait": "holds"
+  },
+  "sfpages/src/station_page.pion station_remove_ask workspace.removeStation": {
+   "wait": "holds"
+  },
+  "sfpages/src/vault_dialogs.pion vault_recover_dialog vault.recover": {
+   "wait": "holds"
+  },
+  "sfpages/src/workspace.pion answer_invitation if join { \"invitation.accept\" } else { \"invitation.decline\" }": {
+   "wait": "holds",
+   "names": [
+    "invitation.accept",
+    "invitation.decline"
+   ]
+  },
+  "sfpages/src/workspace.pion make_workspace workspace.create": {
+   "wait": "holds"
+  },
+  "sfpages/src/workspace_git_identity_node.pion open_workspace_git_identity_dialog gitIdentity.setMine": {
+   "wait": "holds"
+  },
+  "sfpages/src/workspace_l4es.pion ws_l4es_panel workspace.setL4es": {
+   "wait": "holds"
+  },
+  "sfpages/src/xshare.pion xshare_done chat.xshare": {
+   "wait": "holds",
+   "why": "a sharing its station refused leaves nothing on the clipboard, so a link is copied only once the station took it and never leads those it names to a chat they cannot open"
+  }
+ }
+}

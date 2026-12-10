@@ -1000,12 +1000,13 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     new_send_at(on, new_chat_state.made_at, if new_chat_state.made_name == "" { name } else { new_chat_state.made_name }, d)
     return
   }
-  // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
-  // of it goes anywhere, so its files, the chat and its first words all go to the one station it answers
-  // (`newChat.place`); its composer held meanwhile; refused, nothing went and the words stay where they are; answered
-  // after the page was let go of, nothing)
+  // (by automatic assignment, a chat not made yet, a station up saying the workspace's scheduling policy is in force:
+  // where the scheduler puts it asked first, before anything of it goes anywhere, so its files, the chat and its first
+  // words all go to the one station it answers (`newChat.place`); its composer held meanwhile; refused, nothing went
+  // and the words stay where they are; answered after the page was let go of, nothing. None in force (`placeSettled`),
+  // whatever it answers the chat is made on the station shown: sent at once, `newChat.create` asking it behind)
   let key = settings::text(v, "next")
-  if settings::flag(v, "autoStation") && made == "" && key != "" {
+  if settings::flag(v, "autoStation") && !settings::flag(v, "placeSettled") && made == "" && key != "" {
     new_chat_state.placing = true
     new_chat_state.place_seq += 1
     let seq = new_chat_state.place_seq

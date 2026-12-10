@@ -6,7 +6,10 @@
 // the one station it answers; the chat is made there with what was picked on the station shown. A station from before
 // it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made; anything else but a
 // policy's station that is up places nothing. `newChat.create` of a key never placed asks once itself and makes the
-// chat only where it was to be made.
+// chat only where it was to be made, waiting on the answer only where a station up says the policy is in force: else
+// the chat is made here whatever it answers, so the page sends at once (`newChat` `placeSettled`). Never asked ahead of
+// a send: under a policy in force each placement holds a session on the station it picks for 15 s, so a question asked
+// and never sent takes others' room for one round trip of one's own.
 
 import "base_codec"
 import "i18n"
@@ -148,6 +151,13 @@ fn ClientCore::choose_place_new(self : ClientCore, scope_ws : String, station : 
 fn ClientCore::choose_place_here(self : ClientCore, station : String, key : String, of_name : String, k : (Result[Option[ChoosePlacement], protocol::CoreError]) -> Unit) -> Unit {
   let scope_ws = choose_scope_of(station)
   if of_name != "new" || !self.choose_auto_mode(scope_ws) {
+    k(Ok(None))
+    return
+  }
+  // (no station up says the policy is in force: whatever it answers, the chat is made here, so it is asked once for the
+  // policy's shadow and its answer let go of, never waited on)
+  if self.choose_up_in(scope_ws, None, enforcing=true).is_none() {
+    self.choose_place_decide(scope_ws, station, key, of_name, fn(_ : Result[ChoosePlacement, protocol::CoreError]) -> Unit { })
     k(Ok(None))
     return
   }
