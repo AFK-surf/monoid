@@ -235,9 +235,6 @@ pub fn workspace_projects_writable(src : Source, ws : String) -> Bool {
 /// Unloads settled optimistic override once authoritative `prefs` matches it.
 pub fn list_group_by(src : Source, ws : String) -> String {
   projects_prefs_tick.get() |> ignore
-  if projects_cap(src, ws) != On {
-    return ""
-  }
   let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
   let live = match settings::field(settings::field(prefs, "listGroups"), ws) {
     Some(codec::Json::String("project")) => "project"
@@ -252,7 +249,9 @@ pub fn list_group_by(src : Source, ws : String) -> String {
     }
     Option::None => live
   }
-  if raw == "project" { "project" } else { "" }
+  // (the capability read only where the list is to be grouped: what reads the grouping all along (the app's root, as it
+  // keeps the list's query) holds no list of chats for it, told each station's change on every page)
+  if raw == "project" && projects_cap(src, ws) == On { "project" } else { "" }
 }
 
 ///|

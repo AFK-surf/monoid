@@ -128,7 +128,7 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
       Some(w) => page_ready(src, w, page)
       Option::None => true
     }
-  }, most=page_local_ms, made=fn(page) { narrow_made(src, page) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
+  }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
   |> ignore
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
@@ -393,6 +393,35 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     // (文件 at the root of the stack: the bottom bar's place, including while swapping out or shelved)
     sfbase::Page::Files if signals::untracked(fn() { sfbase::app.nav.is_root_place(.Files) }) => narrow_made_as(src, page, true)
     _ => narrow_made_as(src, page, false)
+  }
+}
+
+///|
+/// A page made as nodes (narrow_made's `made`), put by deep as it is covered: once another page has come to rest over
+/// it (Nav::shows no longer, its slide over, the moment the stack lets it be drawn no more), what it binds is at rest
+/// and what it read of the core let go of (View::each's `keeps`, holding none), its nodes, what they hold and how far
+/// they scroll kept; taken in again as it shows (a page going back off it, a finger pulling it back), what it binds
+/// worked out anew and what it reads asked again, what the core said last of the places' lists shown at once
+/// (`lasting`: last_said) as it answers. Before, a page under another kept every topic it read held (nav_view's
+/// covered rest keeps them warm): 账号's 设置 under 关于 was told each station's change of the stations', the accounts',
+/// the connects', the vaults' and the workspace's lists, and Home under a chat each of the chats', each message parsed
+/// on the frame's thread while the page on top scrolled (sfapp_realsize's scroll_scale_test). Through the slide both
+/// pages are drawn whole. Replays of traces from before keep each held (`MBUI_COVERED_PARK`).
+fn covered_parked(made : Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)]) -> Option[(String, (view::View, () -> sfbase::Page, Option[sfbase::Page], () -> Int, Int) -> Unit)] {
+  match made {
+    Some((kind, f)) if (sfbase::covered_park_enabled.v)() =>
+    Some(
+      (
+        kind,
+        fn(outer : view::View, page : () -> sfbase::Page, under : Option[sfbase::Page], stint : () -> Int, serial : Int) {
+          outer.each(fn() { if sfbase::app.nav.shows(serial) { [serial] } else { [] } }, fn(k) { k }, fn(m, _) {
+            m.grow(view::Live::Is(1.0), loc="src/sfapp/narrow_shell.pion@stillfail") |> ignore
+            f(m, page, under, stint, serial)
+          }, at_once=true, keeps=fn() { [serial] }, loc="src/sfapp/narrow_shell.pion@stillfail")
+        },
+      ),
+    )
+    _ => made
   }
 }
 
