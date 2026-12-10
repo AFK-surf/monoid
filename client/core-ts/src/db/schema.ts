@@ -619,8 +619,8 @@ export function ensureOverviewParts(sql: Sql, snapshot?: SchemaSnapshot): void {
 /// `CHAT_MADE_ALT` is an equivalent marker that `PUT_CHAT`'s `ON CONFLICT DO UPDATE` alternates with `CHAT_MADE` so
 /// `chat_made_set` (`WHEN old.made IS new.made`) skips this core's own upserts while still catching in-place JSON
 /// updates from older cores that leave `made` untouched.
-export const CHAT_MADE = 4;
-export const CHAT_MADE_ALT = -4;
+export const CHAT_MADE = 5;
+export const CHAT_MADE_ALT = -5;
 
 /// The columns of a chat's record that SQLite makes of its JSON (`j`, an expression of it), as the record is put and as a
 /// row another core put is derived again: whether it is hidden; whether an agent leads it (chat_create for itself: its
@@ -739,10 +739,11 @@ const covers = (sql: string | undefined, columns: string[]): boolean => sql !== 
 /// and present.watches read no more). Whether there are any is asked of
 /// the index on `made` alone. `chat_agent` is kept by triggers (SQL says all of it), made again whole where a trigger
 /// was missing or not this core's. Made where missing at every open, as `said`.
-export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state: string | null; watched: boolean }, snapshot?: SchemaSnapshot): ChatColumnsMade {
+export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean }, snapshot?: SchemaSnapshot): ChatColumnsMade {
   const unmade = `made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT})`;
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const listedSql = snap.indexes.get("chat_listed");
+  const groupSql = snap.indexes.get("chat_group");
   const recentSql = snap.indexes.get("chat_recent");
   const archiveSql = snap.indexes.get("chat_archive");
   const unmadeSql = snap.indexes.get("chat_unmade");
@@ -759,6 +760,8 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     /\bproject\b/.test(listedSql) &&
     /\bunread\b/.test(listedSql) &&
     !/\(station,\s*archived,\s*project\b/.test(listedSql) &&
+    groupSql !== undefined &&
+    /\bwaiting\b/.test(groupSql) &&
     recentSql !== undefined &&
     /WHERE archived = 0/.test(recentSql) &&
     archiveSql !== undefined &&
@@ -778,7 +781,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   ) {
     const has = new Set(sql.all("PRAGMA table_info(chat)").map((r) => String(r[1])));
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
-    const chatColsOk = ["state", "watched", "made", ...CHAT_COLUMNS.map(([c]) => c)].every((c) => has.has(c));
+    const chatColsOk = ["state", "watched", "waiting", "made", ...CHAT_COLUMNS.map(([c]) => c)].every((c) => has.has(c));
     const tagArchiveSql = snap.indexes.get("chat_tag_archive");
     if (
       chatColsOk &&
@@ -795,7 +798,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
   sql.exec("BEGIN IMMEDIATE");
   try {
     const has = new Set(sql.all("PRAGMA table_info(chat)").map((r) => String(r[1])));
-    for (const column of ["state", "watched", "made", ...CHAT_COLUMNS.map(([c]) => c)]) if (!has.has(column)) sql.exec(`ALTER TABLE chat ADD COLUMN ${column}`);
+    for (const column of ["state", "watched", "waiting", "made", ...CHAT_COLUMNS.map(([c]) => c)]) if (!has.has(column)) sql.exec(`ALTER TABLE chat ADD COLUMN ${column}`);
     // The indexes the declared reads are found by (chat-reads.ts; chat-plans.test.ts holds each read's plan to its
     // bound): `chat_listed` the window's counts and the chats at work, of it alone; `chat_marks` the marked rows, of it
     // alone (in the place of `chat_marked`, which held their stations only; `chat_running` and `chat_desk`, which no read
@@ -809,6 +812,10 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     const listedWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_listed'");
     if (listedWas.length > 0 && (!/\bled\b/.test(String(listedWas[0]![0])) || !/\bproject\b/.test(String(listedWas[0]![0])) || !/\bunread\b/.test(String(listedWas[0]![0])) || /\(station,\s*archived,\s*project\b/.test(String(listedWas[0]![0])))) {
       sql.exec("DROP INDEX chat_listed");
+    }
+    const groupWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_group'");
+    if (groupWas.length > 0 && !/\bwaiting\b/.test(String(groupWas[0]![0]))) {
+      sql.exec("DROP INDEX chat_group");
     }
     const tagCols = new Set(sql.all("PRAGMA table_info(chat_tag)").map((r) => String(r[1])));
     let tagTableDropped = false;
@@ -853,7 +860,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
       CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
       CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;
-      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
+      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
       CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
       CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;
       CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;
@@ -910,7 +917,7 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
           out.read++;
           out.bytes += typeof agents === "string" ? agents.length : 0;
           const d = derive(typeof agents === "string" ? JSON.parse(agents) : agents);
-          sql.run("UPDATE chat SET state = ?, watched = ?, made = ? WHERE rowid = ?", [d.state, d.watched ? 1 : 0, CHAT_MADE, rowid as number]);
+          sql.run("UPDATE chat SET state = ?, watched = ?, waiting = ?, made = ? WHERE rowid = ?", [d.state, d.watched ? 1 : 0, d.waiting ? 1 : 0, CHAT_MADE, rowid as number]);
         }
       }
     }

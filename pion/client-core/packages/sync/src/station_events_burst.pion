@@ -486,6 +486,7 @@ fn upsert_chat_change_in_burst(
     base_codec::json_str(raw),
     opt_str_json(state),
     base_codec::json_int(if store::has_active_watch(agents) { 1 } else { 0 }),
+    base_codec::json_int(if store::row_waiting(agents) { 1 } else { 0 }),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(writes) => {

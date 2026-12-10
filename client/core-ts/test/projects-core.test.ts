@@ -2139,3 +2139,60 @@ test("a_chats_whole_row_names_the_post_waiting_on_the_viewer_card_or_need_and_it
     t.store.runner.shutdown();
   }
 });
+
+test("projectSummary derives waitingCount for projects and project detail (all-waiting vs mixed vs queued vs watching)", async () => {
+  const t = setup();
+  t.router.all = true;
+  try {
+    const now = 1_790_000_000_000;
+    t.set(workspace(), { id: "ws", name: "Waiting", stations: [{ id: "s1", name: "S1", online: true }] });
+    t.set(overview("ws/s1"), { connects: [], profiles: [], features: ["projects"] });
+    const waitAgent = (key: string) => ({
+      key, runtime: "claude", process: "cold",
+      lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "CI" },
+    });
+    const watchAgent = (key: string) => ({
+      key, runtime: "claude", process: "cold",
+      watch: { names: ["ci-watch"] },
+      lastTurn: { endedAt: now, outcome: "ok", ending: "waiting", waitFor: "watch" },
+    });
+    const runAgent = (key: string) => ({ key, runtime: "claude", process: "running" });
+    const queuedAgent = (key: string) => ({ key, runtime: "claude", process: "cold", pending: 1 });
+    t.set({ topic: "chatRows", station: "ws/s1" }, [
+      { id: "c-wait-only", session: "c-wait-only", thread: 1, title: "Waiting", lastActiveAt: now, mine: true, project: "only-wait", agents: [waitAgent("a1")] },
+      { id: "c-mix-wait", session: "c-mix-wait", thread: 2, title: "Mix Wait", lastActiveAt: now - 10, mine: true, project: "mixed", agents: [waitAgent("a2")] },
+      { id: "c-mix-run", session: "c-mix-run", thread: 3, title: "Mix Run", lastActiveAt: now - 20, mine: true, project: "mixed", agents: [runAgent("a3")] },
+      { id: "c-queued", session: "c-queued", thread: 4, title: "Queued", lastActiveAt: now - 30, mine: true, project: "active-only", agents: [queuedAgent("a4")] },
+      { id: "c-watch", session: "c-watch", thread: 5, title: "Watch", lastActiveAt: now - 40, mine: true, project: "watch-only", agents: [watchAgent("a5")] },
+      // Two agents in one chat: one running + one waiting -> actively working (not waiting)
+      { id: "c-dual", session: "c-dual", thread: 6, title: "Dual", lastActiveAt: now - 50, mine: true, project: "active-only", agents: [runAgent("a6a"), waitAgent("a6b")] },
+    ]);
+
+    const uList = ui();
+    t.subscribe(1001, { topic: "projects", scope: "ws" });
+    await t.read(uList, 1001);
+    const byName = new Map((uList.value.items as J[]).map((p) => [p.name, p]));
+    assert.equal(byName.get("only-wait").runningCount, 1);
+    assert.equal(byName.get("only-wait").waitingCount, 1);
+    assert.equal(byName.get("mixed").runningCount, 2);
+    assert.equal(byName.get("mixed").waitingCount, 1);
+    assert.equal(byName.get("active-only").runningCount, 2);
+    assert.equal(byName.get("active-only").waitingCount, undefined, "queued and running+waiting chats omit waitingCount");
+    assert.equal(byName.get("watch-only").runningCount, 0);
+    assert.equal(byName.get("watch-only").waitingCount, undefined, "watching chats count as neither running nor waiting");
+
+    const uDetail = ui();
+    t.subscribe(1002, { topic: "project", scope: "ws", name: "only-wait" });
+    await t.read(uDetail, 1002);
+    assert.equal(uDetail.value.runningCount, 1);
+    assert.equal(uDetail.value.waitingCount, 1);
+
+    const uActive = ui();
+    t.subscribe(1003, { topic: "project", scope: "ws", name: "active-only" });
+    await t.read(uActive, 1003);
+    assert.equal(uActive.value.runningCount, 2);
+    assert.equal(uActive.value.waitingCount, undefined);
+  } finally {
+    t.store.runner.shutdown();
+  }
+});

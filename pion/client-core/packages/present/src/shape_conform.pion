@@ -255,19 +255,21 @@ fn sh_walk(v : base_codec::Json, ty : SchTy, tolerant : Bool) -> Walked {
 
 fn sh_walk_prim(v : base_codec::Json, name : String) -> Walked {
   match name {
-    "Value" => return Walked::Fits(v)
-    "String" => return match v { base_codec::Json::Str(_) => Walked::Fits(v); _ => Walked::Wrong }
-    "bool" => return match v { base_codec::Json::Bool(_) => Walked::Fits(v); _ => Walked::Wrong }
-    "f64" | "f32" => return match v { base_codec::Json::Num(_, _) => Walked::Fits(v); _ => Walked::Wrong }
-    _ => ()
-  }
-  match sh_ints(name) {
-    Some((lo, hi)) =>
-    match v {
-      base_codec::Json::Num(n, _) if n == n.floor() && n >= lo && n <= hi => Walked::Fits(v)
-      _ => Walked::Wrong
+    "Value" => Walked::Fits(v)
+    "String" => match v { base_codec::Json::Str(_) => Walked::Fits(v); _ => Walked::Wrong }
+    "bool" => match v { base_codec::Json::Bool(_) => Walked::Fits(v); _ => Walked::Wrong }
+    "f64" | "f32" => match v { base_codec::Json::Num(_, _) => Walked::Fits(v); _ => Walked::Wrong }
+    "i64" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= -9223372036854775808.0 && n <= 9223372036854775808.0 => Walked::Fits(v); _ => Walked::Wrong }
+    "u32" => match v { base_codec::Json::Num(n, _) if n == n.floor() && n >= 0.0 && n <= 4294967295.0 => Walked::Fits(v); _ => Walked::Wrong }
+    _ =>
+    match sh_ints(name) {
+      Some((lo, hi)) =>
+      match v {
+        base_codec::Json::Num(n, _) if n == n.floor() && n >= lo && n <= hi => Walked::Fits(v)
+        _ => Walked::Wrong
+      }
+      None => Walked::Wrong
     }
-    None => Walked::Wrong
   }
 }
 
@@ -322,13 +324,18 @@ fn sh_walk_named(v : base_codec::Json, name : String, tolerant : Bool) -> Walked
   }
 }
 
-/// Where in `fields` the field named `key` is (`-1`: none), looked for first at `guess`, the place after the last one
-/// found: an object made in its shape's order (as every value the core shapes is) finds each field at once.
+/// Where in `fields` the field named `key` is (`-1`: none), looked for first from `guess` onward (the place after the
+/// last one found: an object made in its shape's order, possibly skipping absent optional fields, finds each key without
+/// re-scanning earlier fields).
 fn sh_field_at(fields : Array[SchField], key : String, guess : Int) -> Int {
-  if guess < fields.length() && fields[guess].name == key {
-    return guess
+  let nf = fields.length()
+  for j in guess..<nf {
+    if fields[j].name == key {
+      return j
+    }
   }
-  for j in 0..<fields.length() {
+  let end = if guess < nf { guess } else { nf }
+  for j in 0..<end {
     if fields[j].name == key {
       return j
     }
