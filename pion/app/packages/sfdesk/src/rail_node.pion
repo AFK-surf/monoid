@@ -67,6 +67,13 @@ fn rail_at_tape(under : Int64) -> RailAt {
 }
 
 ///|
+/// The Comma look's open rail's ground: the sidebar's, a step deeper.
+fn comma_rail_ground() -> Int64 {
+  let t = sf::theme()
+  if t.dark { sf::over(t.p.sidebar, 0x00000038L) } else { sf::over(t.p.sidebar, sf::alpha(t.p.text, 0.045)) }
+}
+
+///|
 /// Its grounds' corner, all one, linked to the corner they stand in: the closed bar's; the tape's sidebar panel's;
 /// open, the window's, its places where the bar's are (12 in: through the bar, the same corner), as round as the bar's
 /// would have them where the window has none to follow.
@@ -178,6 +185,11 @@ fn rail_node(n : view::View, src : sfbase::Source, tips : sf::TipLayer, at : () 
       }
     })
     |> ignore
+    if sf::comma_look_now() {
+      // (in the Comma look the open rail a step under the sidebar beside it: the frame's deepest tone in light, between
+      // the canvas and the sidebar in dark, so rail, sidebar and page read as three surfaces)
+      r.ground(.By(fn() { if sf::comma_look() && !at().bar { comma_rail_ground() } else { 0L } }), loc="src/sfdesk/rail_node.pion@stillfail") |> ignore
+    }
     // its top row the window's title bar (the macOS app's buttons in it) across all of it, its padding too; not in the
     // closed bar (what is pressed there its places')
     r.box(fn(o) {

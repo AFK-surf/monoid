@@ -142,10 +142,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
         if comma_made {
-          card
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
+          card.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui") |> ignore
         }
         corner_card_node(card, fn() { corner }, inset=fn() { pad })
         rows(card)
@@ -170,10 +167,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .lends(part_at, PartAt::{ ..at, list: false, card: true })
         |> ignore
         if comma_made {
-          card
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
+          card.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui") |> ignore
         }
         corner_card_node(card, fn() { ui::tree_theme().corner(.Xl3) }, inset=fn() { card_pad })
         held(card, fn() { if top() { card_pad } else { wide_gap } }, fn() { if foot() { card_pad } else { 0.0 } })
@@ -201,10 +195,7 @@ pub fn card_piece_node(parent : view::View, piece : () -> CardPiece, rows : (vie
         .lends(part_at, PartAt::{ ..at, list: true, card: false })
         |> ignore
         if comma_made {
-          card
-          .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui")
-          |> ignore
+          card.edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/card_piece_node.pion@ui") |> ignore
         }
         corner_card_node(card, fn() { corner }, inset=fn() { pad })
         held(card, fn() { if top() { ends } else { 0.0 } }, fn() { if foot() { ends } else { desk_list_gap } })

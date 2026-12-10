@@ -1,0 +1,34 @@
+import "sf"
+import "ui"
+
+// The Comma look's shell: the frame (rail and sidebar) apart from the canvas in light and dark, and the open settings
+// page in it at a desktop's width.
+
+///|
+fn cs_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("comma shell: " + what)
+  }
+}
+
+///|
+test "comma shell: the sidebar stands apart from the canvas in light and dark, still.fail's own kept once off" {
+  sf::set_comma_look(false)
+  let own_light = sf::palette_of(false)
+  sf::set_comma_look(true)
+  let light = sf::palette_of(false)
+  let dark = sf::palette_of(true)
+  cs_must(light.sidebar != light.bg && light.line != light.sidebar, "light: sidebar, canvas and seam apart")
+  cs_must(dark.sidebar != dark.bg && dark.line != dark.sidebar, "dark: sidebar, canvas and seam apart")
+  sf::set_comma_look(false)
+  cs_must(sf::palette_of(false).sidebar == own_light.sidebar, "still.fail's own sidebar again")
+}
+
+///|
+test "comma shell: the wide settings page opens in the Comma look" {
+  let (t, src) = exp_at("settings-appearance", 1280.0, 800.0)
+  exp_set(t, src, ["commaLook"], true)
+  t.run_for(ui::move_most_ms)
+  cs_must(sf::comma_look_now(), "commaLook on")
+  sf::set_comma_look(false)
+}

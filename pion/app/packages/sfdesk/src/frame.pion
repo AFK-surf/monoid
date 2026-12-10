@@ -376,7 +376,9 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
     shadow: (f.blur, f.fall, sf::alpha(sf::theme().p.shadow, f.shade)),
     links: links,
     round: round,
-    edge: (dock_line, sf::alpha(sf::theme().p.line, f.line)),
+    // (in the Comma look the open block's edge is the seam between it and the page: drawn whole, its other three
+    // sides out past the window's (dock_edge_node), the canvas and the frame told apart as Comma's shell does)
+    edge: (dock_line, sf::alpha(sf::theme().p.line, if comma_seam(bar) { 1.0 } else { f.line })),
     shown: shown,
     brand: f.brand,
     band: f.band,
@@ -394,11 +396,13 @@ fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double,
 /// after all the block holds, its rail and its sidebar (side_node), as an old view's
 /// box's border is drawn over what it holds; the block's own box draws none (dock).
 fn dock_edge_node(n : view::View, at : () -> SideAt) -> Unit {
+  // (a seam alone where the Comma look's open block meets the page: the line's other sides past the window's)
+  let out = fn() { if comma_seam(at().bar) { dock_line } else { 0.0 } }
   n.box(fn(e) {
     e
-    .width(.By(fn() { Some(at().block.2) }), loc="src/sfdesk/frame.pion@stillfail")
-    .height(.By(fn() { Some(at().block.3) }), loc="src/sfdesk/frame.pion@stillfail")
-    .offset(.By(fn() { (at().block.0, at().block.1) }), loc="src/sfdesk/frame.pion@stillfail")
+    .width(.By(fn() { Some(at().block.2 + out()) }), loc="src/sfdesk/frame.pion@stillfail")
+    .height(.By(fn() { Some(at().block.3 + 2.0 * out()) }), loc="src/sfdesk/frame.pion@stillfail")
+    .offset(.By(fn() { (at().block.0 - out(), at().block.1 - out()) }), loc="src/sfdesk/frame.pion@stillfail")
     .edge(.By(fn() { at().edge }), loc="src/sfdesk/frame.pion@stillfail")
     |> ignore
     dock_round_node(e, at)
@@ -561,6 +565,13 @@ fn dock_radius(bar : Bool, moving : Bool, f : FoldLook) -> Option[ui::Radius] {
   } else {
     Option::None
   }
+}
+
+///|
+/// Whether the block's line is the Comma look's seam: open and docked beside the page (not the closed bar, not on the
+/// tape, where it is a panel of its own with its own line), so the frame and the canvas meet at one hairline.
+fn comma_seam(bar : Bool) -> Bool {
+  sf::comma_look() && !bar && !wide.tape.get() && !sf::native_on()
 }
 
 ///|
