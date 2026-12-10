@@ -163,3 +163,23 @@ test "comma-keyed: the rows the store tells say what moved by key; a session gon
   bridge.nudge_all()
   debug_assert(bridge.take_moved()[0] == "{\"all\":true}", "not known by key: any chat")
 }
+
+test "comma-keyed: a peer's chats are positive safe integers, as Node's `Number.isSafeInteger(t) && t > 0`" {
+  let bridge = CommaBridge::new()
+  let row = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad row") } }
+  bridge.moved_there("w", "st2", row("{\"threads\":[3,0,-4,1.5,9007199254740991,9007199254740992,\"6\",null],\"sessions\":[\"k\",7]}"))
+  let peers = bridge.take_moved()
+  debug_assert(peers.length() == 1 && peers[0] == "{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[3,9007199254740991],\"sessions\":[\"k\"]}", if peers.length() > 0 { peers[0] } else { "" })
+}
+
+test "comma-keyed: another station's word is kept and told the keeper together, and not without a keeper" {
+  let bridge = CommaBridge::new()
+  let row = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad row") } }
+  bridge.changed_there("w", "st2", row("{\"threads\":[1]}"))
+  debug_assert(bridge.take_moved().length() == 0 && !(bridge.index_in.try_recv() is Ok(Some(_))), "no keeper: nothing kept, nothing told")
+  let _ = bridge.index_kept.fetch_add(1)
+  bridge.changed_there("w", "st2", row("{\"threads\":[1]}"))
+  debug_assert(bridge.index_in.try_recv() is Ok(Some(Changed("w", true))), "told the keeper")
+  let kept = bridge.take_moved()
+  debug_assert(kept.length() == 1 && kept[0] == "{\"ws\":\"w\",\"station\":\"st2\",\"threads\":[1],\"sessions\":[]}", "kept")
+}

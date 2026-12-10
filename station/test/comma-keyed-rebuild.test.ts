@@ -330,3 +330,41 @@ test("a station of two workspaces: a change in one tells the other's stations no
     assert.deepEqual(sent.map(([p, m]) => [p, m.threads]), [["p1", [1]]], "only W1's station is told");
   } finally { n.close(); }
 });
+
+// The first telling is held in flight until it is refused, after a newer one took over; what the newer one said.
+async function supersededInFlight(first: { threads: number[] } | undefined): Promise<Json> {
+  const timers: (() => void)[] = [];
+  const sent: Json[] = [];
+  const held: ((e: Error) => void)[] = [];
+  const n = peerChangeNotifier({
+    workspaces: () => ["ws"],
+    others: async () => ["p1"],
+    message: (ws: string, keys: ChangedKeys) => ({ ws, ...(keys === null ? {} : keys) }),
+    send: (_peer, msg) => { sent.push(msg); return sent.length === 1 ? new Promise((_, no) => { held.push(no); }) : Promise.resolve(); },
+    after: (_ms, f) => { timers.push(f); return () => { const i = timers.indexOf(f); if (i >= 0) timers.splice(i, 1); }; },
+    retryMs: [1, 2],
+  });
+  const tick = async () => { for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r)); };
+  try {
+    n.nudge(first);
+    timers.shift()!();
+    await tick();
+    assert.equal(held.length, 1, "the first telling is in flight");
+    n.nudge({ threads: [2] });
+    timers.shift()!();
+    await tick();
+    held[0]!(new Error("down"));
+    await tick();
+    assert.equal(sent.length, 2);
+    assert.deepEqual(timers, [], "nothing left to retry: the refused telling was superseded");
+    return sent[1];
+  } finally { n.close(); }
+}
+
+test("a telling superseded in flight, then refused: the newer says both tellings' chats", async () => {
+  assert.deepEqual((await supersededInFlight({ threads: [1] })).threads, [1, 2]);
+});
+
+test("a telling of any chat superseded in flight, then refused: the newer says any chat too", async () => {
+  assert.equal((await supersededInFlight(undefined)).threads, undefined);
+});

@@ -2,6 +2,7 @@ import "base_codec"
 import "connects_proto"
 import "host_runtime"
 import "http"
+import "js_json"
 
 // Comma protocol types, workspace scope guards, metadata framing, and inbound RPC dispatch.
 // Split from `comma_worker.pion` to keep each file focused and <= 650 lines.
@@ -283,8 +284,17 @@ pub fn CommaBridge::nudge_all(self : CommaBridge) -> Unit {
 }
 
 // Another station's `comma.changed` in workspace `ws`: what moved of its chats (`threads`, `sessions`), or (neither
-// said, a station from before) any chat of it.
-pub fn CommaBridge::moved_there(self : CommaBridge, ws : String, station : String, request : base_codec::Json) -> Unit {
+// said, a station from before) any chat of it, kept and told the keeper together: a `Changed` with nothing kept builds
+// nothing, so nothing else sends it (as `nudge_rows` and `nudge_all` for this station's own).
+pub fn CommaBridge::changed_there(self : CommaBridge, ws : String, station : String, request : base_codec::Json) -> Unit {
+  if self.index_kept.load() == 0 {
+    return
+  }
+  self.moved_there(ws, station, request)
+  let _ = self.index_in.send(CommaIndexAsk::Changed(ws, true))
+}
+
+fn CommaBridge::moved_there(self : CommaBridge, ws : String, station : String, request : base_codec::Json) -> Unit {
   let fields : Array[(String, base_codec::Json)] = [("ws", base_codec::json_str(ws)), ("station", base_codec::json_str(station))]
   let threads : Array[base_codec::Json] = []
   let sessions : Array[base_codec::Json] = []
@@ -294,7 +304,8 @@ pub fn CommaBridge::moved_there(self : CommaBridge, ws : String, station : Strin
       keyed = true
       for x in xs {
         match x {
-          base_codec::Json::Num(_, _) => threads.push(x)
+          // (a chat's id: a positive safe integer, as Node's `Number.isSafeInteger(t) && t > 0`)
+          base_codec::Json::Num(n, _) => if js_json::is_safe_integer(n) && n > 0.0 { threads.push(x) }
           _ => ()
         }
       }

@@ -272,6 +272,8 @@ export function peerChangeNotifier(options: {
         for (const ws of options.workspaces()) {
           if (typeof ws !== "string" || ws === "" || seen.has(ws)) continue;
           seen.add(ws);
+          // (kept as being told from the start: a newer telling taking over while this one is in flight says it too)
+          trying.set(ws, keys);
           void flush(ws, null, 0, gen, keys);
         }
       });
