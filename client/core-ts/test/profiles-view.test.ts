@@ -165,9 +165,10 @@ test("a copy whose up host no longer has its share is listed nowhere; one on an 
   assert.deepEqual(kept.items[0].members.map((m: any) => m.stationName), ["tokyo"]);
   assert.deepEqual(kept.items[0].places.map((p: any) => p.stationName), ["tokyo"]);
   assert.equal(kept.items[0].where, "tokyo 可用");
-  // Its host up but not read yet: the copy stays, unusable, naming the station away rather than the host.
+  // Its host up but not read yet: the copy stays, unusable, the station away rather than the host; the row names that
+  // station already, so its state does not again.
   const unread = workspaceProfiles([station(A, "tokyo", true, null), station(C, "prover", false, [copy])]);
-  assert.deepEqual(unread.items[0].state, { text: "prover 离线", tone: "red" });
+  assert.deepEqual([unread.items[0].stationName, unread.items[0].state], ["prover", { text: "离线", tone: "red" }]);
   // A copy on an up station that cannot reach the host beside one away: the host is what is missing.
   const unreachable = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "user", reachable: false } });
   const both = workspaceProfiles([station(A, "tokyo", true, null), station(B, "mini", true, [unreachable]), station(C, "prover", false, [copy])]);
@@ -175,6 +176,30 @@ test("a copy whose up host no longer has its share is listed nowhere; one on an 
   // Its host away: the host is named, as before.
   const hostAway = workspaceProfiles([station(A, "tokyo", false, null), station(C, "prover", false, [copy])]);
   assert.deepEqual(hostAway.items[0].state, { text: "tokyo 离线", tone: "red" });
+});
+
+test("a row's state does not name again the station its row names, where that is the only one away or in trouble", () => {
+  const C = "c".repeat(64);
+  const sub = { email: "z@x.test", runtime: "claude" };
+  // Signed in on one station, that station away: 离线 after its name, not its name again.
+  const own = workspaceProfiles([station(A, "tokyo-mac-studio-0", false, [profile("max", sub)])]).items[0];
+  assert.deepEqual([own.stationName, own.state, own.look], ["tokyo-mac-studio-0", { text: "离线", tone: "red" }, true]);
+  // A copy on an up station that cannot reach its host away: the host named, not the row's station.
+  const share = { id: "sh-1", host: A, allow: null };
+  const lent = workspaceProfiles([station(A, "tokyo", false, null), station(B, "mini", true, [profile("sh-1", { ...sub, share: { ...share, role: "user", reachable: true } })])]).items[0];
+  assert.deepEqual([lent.stationName, lent.state], ["mini", { text: "tokyo 离线", tone: "red" }]);
+  // Its host up, copies on two stations away: both named, the row's own not being the only one.
+  const copy = profile("sh-1", { ...sub, share: { ...share, role: "user", reachable: true } });
+  const two = workspaceProfiles([station(A, "tokyo", true, null), station(B, "mini", false, [copy]), station(C, "lab", false, [copy])]).items[0];
+  assert.deepEqual([two.stationName, two.state], ["mini", { text: "mini、lab 离线", tone: "red" }]);
+  // In trouble on another station than the row's: that one named; on the row's alone: the trouble's words; on both: both.
+  const trouble = { checkText: "需要登录", checkTone: "red", trouble: { title: "需要登录" } };
+  const there = workspaceProfiles([station(A, "tokyo", true, [profile("max", { ...sub, ...trouble })]), station(B, "mini", true, [profile("max", sub)])]).items[0];
+  assert.deepEqual([there.stationName, there.state], ["mini", { text: "tokyo：需要登录", tone: "red" }]);
+  const here = workspaceProfiles([station(A, "tokyo", true, [profile("max", { ...sub, ...trouble })]), station(B, "mini", false, [profile("max", sub)])]).items[0];
+  assert.deepEqual([here.stationName, here.state], ["tokyo", { text: "需要登录", tone: "red" }]);
+  const both = workspaceProfiles([station(A, "tokyo", true, [profile("max", { ...sub, ...trouble })]), station(B, "mini", true, [profile("max", { ...sub, ...trouble })])]).items[0];
+  assert.deepEqual([both.stationName, both.state], ["tokyo", { text: "tokyo、mini：需要登录", tone: "red" }]);
 });
 
 test("what needs a look says so in its row, is counted and comes first in its kind: its allowance not read as much as a sign-in wanted", () => {
