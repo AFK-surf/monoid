@@ -70,7 +70,7 @@ test("the_graduated_chat_page_switch_is_no_feature", () => {
   // 试用新对话页 graduated: neither its older prefs field nor its switch turns anything on
   assert.deepEqual(experimentalOf({ chatPage: "nodes" }), {});
   assert.deepEqual(experimentalOf({ chatPage: "nodes", experimental: { chatPage: true, board: true } }), { board: true });
-  assert.deepEqual(Object.keys(FEATURES), ["board", "selectionIntent", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish", "backupSlowTiming", "stationBackupSlowTiming"]);
+  assert.deepEqual(Object.keys(FEATURES), ["board", "selectionIntent", "cmdQuote", "plugins", "rateOverlay", "commaLook", "moreThemes", "winTextPolish", "backupSlowTiming", "stationBackupSlowTiming"]);
   assert.deepEqual(stationFeatureIds(), ["stationBackupSlowTiming"]);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "terminal"), true);
   assert.equal(stationHasCapability({ features: ["terminal", "projects", "stationMove"] }, "projects"), true);
@@ -92,7 +92,7 @@ test("the_switches_are_kept_on_the_device_and_shown_with_the_prefs", async () =>
   assert.equal(v(values, 1).features.board, false);
   // a station's own are its overview's to say, never the prefs'
   assert.equal("terminal" in v(values, 1).features, false);
-  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "selectionIntent", "cmdQuote", "plugins", "rateOverlay", "commaLook", "winTextPolish"]);
+  assert.deepEqual(v(values, 1).experimentalItems.map((i: J) => i.id), ["board", "selectionIntent", "cmdQuote", "plugins", "rateOverlay", "commaLook", "moreThemes", "winTextPolish"]);
 
   assert.ok((await ask(host, core, ui, 2, "prefs.set", { experimental: { board: true, selectionIntent: true } })).ok !== undefined);
   apply(host, values);
@@ -112,6 +112,14 @@ test("the_switches_are_kept_on_the_device_and_shown_with_the_prefs", async () =>
   assert.ok((await ask(host, core, ui, 43, "prefs.set", { rateOverlay: null })).ok !== undefined);
   apply(host, values);
   assert.equal(v(values, 1).rateOverlay, undefined);
+  // look pref persists valid theme names and rejects unknown values
+  assert.ok((await ask(host, core, ui, 44, "prefs.set", { look: "dolphin" })).ok !== undefined);
+  apply(host, values);
+  assert.equal(v(values, 1).look, "dolphin");
+  assert.equal((await ask(host, core, ui, 45, "prefs.set", { look: "unknown" })).error.code, "invalid_params");
+  assert.ok((await ask(host, core, ui, 46, "prefs.set", { look: null })).ok !== undefined);
+  apply(host, values);
+  assert.equal(v(values, 1).look, undefined);
   assert.equal((await ask(host, core, ui, 4, "prefs.set", { experimental: { terminal: true } })).error.code, "invalid_params");
   assert.equal((await ask(host, core, ui, 8, "prefs.set", { experimental: { chatPage: true } })).error.code, "invalid_params");
   assert.equal((await ask(host, core, ui, 9, "prefs.set", { experimental: { farviewNative: true } })).error.code, "invalid_params");

@@ -948,28 +948,77 @@ pub fn row_least() -> Double {
 // moved to 00_init_order.pion: current
 
 ///|
+/// The visual theme of the app: classic `Monoid` (still.fail's own look, the only look with accent & ground tint),
+/// `Comma`, or `Dolphin` (Orca-inspired flat hairline monochrome).
+#derive(Eq)
+pub enum ThemeLook {
+  Monoid
+  Comma
+  Dolphin
+}
+
+fn theme_look_code(l : ThemeLook) -> Int {
+  match l {
+    .Monoid => 0
+    .Comma => 1
+    .Dolphin => 2
+  }
+}
+
+///|
+/// Set the app's visual theme (`Monoid`, `Comma`, or `Dolphin`), keeping `comma_look_set` in sync.
+pub fn set_theme_look(l : ThemeLook) -> Unit {
+  theme_look_set.set(l)
+  comma_look_set.set(l == .Comma)
+}
+
+///|
+/// The active visual theme (read as a signal).
+pub fn theme_look() -> ThemeLook {
+  theme_look_set.get()
+}
+
+///|
+/// The active visual theme, not followed: what a kept style or a node being made asks once.
+pub fn theme_look_now() -> ThemeLook {
+  theme_look_set.untracked()
+}
+
+///|
 /// Comma's look from now on, or still.fail's own (实验性功能's `commaLook`): its colours, sizes of words and corners.
 pub fn set_comma_look(on : Bool) -> Unit {
-  comma_look_set.set(on)
+  set_theme_look(if on { .Comma } else { .Monoid })
 }
 
 ///|
 /// Whether the app is drawn in Comma's look, not followed: what a kept style or a node being made asks once.
 pub fn comma_look_now() -> Bool {
-  comma_look_set.untracked()
+  theme_look_set.untracked() == .Comma
+}
+
+///|
+/// Whether the app is drawn in Dolphin's look (read as a signal).
+pub fn dolphin_look() -> Bool {
+  theme_look_set.get() == .Dolphin
+}
+
+///|
+/// Whether the app is drawn in Dolphin's look, not followed: what a kept style or a node being made asks once.
+pub fn dolphin_look_now() -> Bool {
+  theme_look_set.untracked() == .Dolphin
 }
 
 ///|
 /// A style made as the app started (a `let`, in still.fail's own corner `own`) in the look the app is drawn in now:
-/// as it is, or in Comma's look with the corner Comma's scale has for `own` (look_corner).
+/// as it is, or in Comma's / Dolphin's look with that look's corner for `own` (look_corner).
 pub fn look_style(st : ui::Style, own : Double) -> ui::Style {
-  if comma_look_set.untracked() { st.then(ui::style(radius=.Exact(look_corner(own)))) } else { st }
+  if theme_look_set.untracked() != .Monoid { st.then(ui::style(radius=.Exact(look_corner(own)))) } else { st }
 }
 
 ///|
 /// Whether the app is drawn in Comma's look (read as a signal).
 pub fn comma_look() -> Bool {
-  comma_look_set.get()
+  theme_look_set.get() == .Comma
 }
 
 ///|
@@ -1343,25 +1392,38 @@ fn theme_of(dark : Bool, more : Bool) -> Theme {
   let touch = native_input() is .Finger
   let accent = resolved_accent_key(accent_set.untracked())
   let plain = grounds_plain.untracked()
-  let comma = comma_look_set.untracked()
+  let lk = theme_look_set.untracked()
+  let lk_code = theme_look_code(lk)
   // (one of each: the same whenever it is asked, what is made of it kept as long as it is)
-  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }) {
+  match themes_made.get(ThemeCacheKey::{ dark, touch, accent, more, plain, look: lk_code }) {
     Some(t) => return t
     Option::None => ()
+  }
+  let base_p = match lk {
+    .Comma => comma_palette(dark)
+    .Dolphin => dolphin_palette(dark)
+    .Monoid => accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain)
   }
   let t : Theme = Theme::{
     dark: dark,
     touch: touch,
-    p: contrasted(if comma { comma_palette(dark) } else { accented(if dark { dark_palette } else { light_palette }, dark, accent, plain=plain) }, more),
-    t: if touch { narrow_type } else if comma { comma_wide_type } else { wide_type },
+    p: contrasted(base_p, more),
+    t: if touch { narrow_type } else if lk == .Comma { comma_wide_type } else { wide_type },
     rows: if touch { narrow_rows } else { wide_rows },
     control_h: if touch { narrow_control_h } else { wide_control_h },
     bars: bars_drawn,
     round: if touch { narrow_round } else { wide_round },
     items: if touch { narrow_items } else { wide_items },
-    chat_list: if touch && comma { comma_touch_chat_list } else if touch { touch_chat_list } else if comma { comma_mouse_chat_list } else { mouse_chat_list },
+    chat_list: match (touch, lk) {
+      (true, .Comma) => comma_touch_chat_list
+      (true, .Dolphin) => dolphin_touch_chat_list
+      (true, .Monoid) => touch_chat_list
+      (false, .Comma) => comma_mouse_chat_list
+      (false, .Dolphin) => dolphin_mouse_chat_list
+      (false, .Monoid) => mouse_chat_list
+    },
   }
-  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, comma }, t)
+  themes_made.set(ThemeCacheKey::{ dark, touch, accent, more, plain, look: lk_code }, t)
   t
 }
 
@@ -1381,7 +1443,7 @@ struct ThemeCacheKey {
   accent : String
   more : Bool
   plain : Bool
-  comma : Bool
+  look : Int
 }
 impl collections::Hash for ThemeCacheKey {
   fn hash_combine(self : ThemeCacheKey, hasher : collections::Hasher) -> Unit {
@@ -1390,7 +1452,7 @@ impl collections::Hash for ThemeCacheKey {
     self.accent.hash_combine(hasher)
     self.more.hash_combine(hasher)
     self.plain.hash_combine(hasher)
-    self.comma.hash_combine(hasher)
+    self.look.hash_combine(hasher)
   }
 }
 
@@ -1445,8 +1507,8 @@ pub fn theme() -> Theme {
   }
   // (and the grounds tinted or not: followed as it is set)
   grounds_plain.get() |> ignore
-  // (and Comma's look or still.fail's own)
-  comma_look_set.get() |> ignore
+  // (and the active look: Monoid, Comma, or Dolphin)
+  theme_look_set.get() |> ignore
   // (and the system asking for more contrast: @ui.more_contrast, followed as it changes)
   let more = ui::more_contrast()
   theme_of(dark, more)
@@ -1470,18 +1532,33 @@ pub fn comma_shadow_sm() -> (Double, Double, Int64) {
 /// Read once as the node is made (not followed): a surface made before the look changed keeps its corner till it is
 /// made again.
 pub fn look_corner(own : Double) -> Double {
-  if !comma_look_set.untracked() || own >= 1000.0 {
-    own
-  } else if own >= 30.0 {
-    comma_card_corner
-  } else if own >= 20.0 {
-    comma_float_corner
-  } else if own >= 12.0 {
-    comma_control_corner
-  } else if own >= 8.0 {
-    6.0
-  } else {
-    own
+  if own >= 1000.0 {
+    return own
+  }
+  match theme_look_set.untracked() {
+    .Monoid => own
+    .Comma =>
+    if own >= 30.0 {
+      comma_card_corner
+    } else if own >= 20.0 {
+      comma_float_corner
+    } else if own >= 12.0 {
+      comma_control_corner
+    } else if own >= 8.0 {
+      6.0
+    } else {
+      own
+    }
+    .Dolphin =>
+    if own >= 20.0 {
+      dolphin_card_corner
+    } else if own >= 12.0 {
+      dolphin_control_corner
+    } else if own >= 8.0 {
+      6.0
+    } else {
+      own
+    }
   }
 }
 
@@ -1492,10 +1569,18 @@ fn comma_palette(dark : Bool) -> Palette {
 }
 
 ///|
+/// Dolphin's palette, light or dark: Orca-inspired monochrome zinc with zero-shadow surfaces.
+fn dolphin_palette(dark : Bool) -> Palette {
+  if dark { dolphin_dark_palette } else { dolphin_light_palette }
+}
+
+///|
 /// The palette, light or dark (what a page drawn apart from the frame's own is told: a visualization's, viz_file.mbt).
 pub fn palette_of(dark : Bool) -> Palette {
-  if comma_look_set.get() {
-    return comma_palette(dark)
+  match theme_look_set.get() {
+    .Comma => return comma_palette(dark)
+    .Dolphin => return dolphin_palette(dark)
+    .Monoid => ()
   }
   let a = accent_set.get()
   let key = if a == rainbow_accent_key {
@@ -1682,7 +1767,13 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
   let base = if t.dark { ui::Theme::narrow_dark() } else { ui::Theme::narrow_light() }
   // a link's ink: the accent's ink (the darker one on paper, the lighter in the dark), which reads in words; the
   // accent itself in the dark was 4.3 to 1 on a raised ground (mbui ui/contrast.mbt)
-  ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: if comma_look_set.untracked() { comma_radii } else { radii }, link: t.p.accent_text, accent: t.p.accent, focus: {
+  let lk = theme_look_set.untracked()
+  let theme_radii = match lk {
+    .Comma => comma_radii
+    .Dolphin => dolphin_radii
+    .Monoid => radii
+  }
+  ui::Theme::{ ..base, fg: t.p.text, hover: t.p.hover, positive: t.p.green, neutral: t.p.neutral_bg, text: text_roles(t.t), leading: leading_scale, radii: theme_radii, link: t.p.accent_text, accent: t.p.accent, focus: {
     let more = ui::more_contrast()
     if t.dark {
       alpha(t.p.accent_text, if more { 0.92 } else { 0.78 })
@@ -1690,7 +1781,7 @@ fn ui_theme_of(t : Theme) -> ui::Theme {
       alpha(t.p.accent, if more { 0.88 } else { 0.68 })
     }
   }, bg: t.p.bg, surface: t.p.canvas, raised: t.p.raised, card: t.p.card, list: t.p.list, line: t.p.line, faint: match (if t.dark { accent_now().dark_grounds } else { accent_now().light_grounds }) {
-    _ if comma_look_set.untracked() => t.p.chip
+    _ if lk != .Monoid => t.p.chip
     _ if grounds_plain.untracked() => grey_of(t.p.chip)
     Some(g) => g.faint
     Option::None => t.p.chip
@@ -2720,13 +2811,17 @@ pub fn composer_round_in() -> Double {
 /// How far in a round control `side` across stands in the foot corner of a composer `corner` round: concentric with it
 /// (capsule_in); in Comma's look the composer's padding, its box's corner being smaller than its round controls.
 pub fn composer_capsule_in(corner : Double, side : Double) -> Double {
-  if comma_look_set.untracked() { composer_pad } else { paint::capsule_in(corner, side) }
+  if theme_look_set.untracked() != .Monoid { composer_pad } else { paint::capsule_in(corner, side) }
 }
 
 ///|
-/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's card corner.
+/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's/Dolphin's card corner.
 pub fn composer_box_corner(own : Double) -> Double {
-  if comma_look_set.untracked() { comma_card_corner } else { own }
+  match theme_look_set.untracked() {
+    .Comma => comma_card_corner
+    .Dolphin => dolphin_card_corner
+    .Monoid => own
+  }
 }
 
 ///|

@@ -181,7 +181,7 @@ pub fn list_foot_in(at : ListAt) -> Double {
 /// both sides (its last mark ending there: list_end_column), square.
 pub fn list_row_in(at : ListAt) -> ui::Style {
   match at {
-    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=(if comma_look_set.untracked() { .Exact(comma_control_corner) } else { side_row_radius }))
+    .Side | ListAt::Tape => ui::style(px=room(band_pad_in(at)), radius=(match theme_look_set.untracked() { .Comma => .Exact(comma_control_corner), .Dolphin => .Exact(dolphin_control_corner), .Monoid => side_row_radius }))
     ListAt::Whole => whole_row_in
   }
 }

@@ -14,8 +14,10 @@ import "view"
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
 ///| Emitted in deterministic dependency order to guarantee initialization safety.
 
-/// Whether the app is drawn in Comma's look (set_comma_look): a signal, as dark_set, so what is made once of the
-/// theme follows it.
+/// The app's visual theme (set_theme_look): Monoid (classic still.fail), Comma, or Dolphin (Orca-inspired flat hairline).
+let theme_look_set : signals::Signal[ThemeLook] = signals::signal(ThemeLook::Monoid, same=fn(a, b) { a == b })
+
+/// Whether the app is drawn in Comma's look (kept in sync by set_look / set_comma_look).
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a control (a button, a field: Comma's radius-md), of what floats (a menu, a dialog:
@@ -23,6 +25,11 @@ let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b
 pub let comma_control_corner : Double = 8.0
 pub let comma_float_corner : Double = 12.0
 pub let comma_card_corner : Double = 16.0
+
+/// The Dolphin (Orca-inspired) look's crisp corners: 6px controls, 8px cards and floating panels.
+pub let dolphin_control_corner : Double = 6.0
+pub let dolphin_float_corner : Double = 8.0
+pub let dolphin_card_corner : Double = 8.0
 
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w
@@ -452,7 +459,11 @@ let notice_pill_leading : ui::Leading = .L7
 fn notice_pill() -> ui::Style {
   style_kept(10, fn() {
     let base = ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
-    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+    match theme_look_set.untracked() {
+      .Comma => base.then(ui::style(radius=.Exact(comma_control_corner)))
+      .Dolphin => base.then(ui::style(radius=.Exact(dolphin_control_corner)))
+      .Monoid => base
+    }
   })
 }
 
@@ -922,10 +933,10 @@ let field_disabled_alpha : Double = 0.55
 // origin: file_card_node.mbt:227:1:34:34
 fn card_box_round() -> ui::Style {
   style_kept(56, fn() {
-    if comma_look_set.untracked() {
-      ui::style(radius=.Exact(comma_control_corner), bg=ui::Color::Raised)
-    } else {
-      ui::css("radius=Full")
+    match theme_look_set.untracked() {
+      .Comma => ui::style(radius=.Exact(comma_control_corner), bg=ui::Color::Raised)
+      .Dolphin => ui::style(radius=.Exact(dolphin_control_corner), bg=ui::Color::Raised)
+      .Monoid => ui::css("radius=Full")
     }
   })
 }
@@ -1214,7 +1225,11 @@ let filter_pill_chevron : Double = 12.0
 fn filter_pill() -> ui::Style {
   style_kept(85, fn() {
     let base = ui::css("row min_h=S7 min_w=S0 align=ACenter radius=Full")
-    if comma_look_set.untracked() { base.then(ui::style(radius=.Exact(comma_control_corner))) } else { base }
+    match theme_look_set.untracked() {
+      .Comma => base.then(ui::style(radius=.Exact(comma_control_corner)))
+      .Dolphin => base.then(ui::style(radius=.Exact(dolphin_control_corner)))
+      .Monoid => base
+    }
   })
 }
 
@@ -6195,6 +6210,12 @@ let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, can
 
 let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x8CBFFFFFL, code_ground: 0x18191BFFL }
 
+/// Dolphin (Orca-inspired) monochrome neutral zinc palette, light: flat zero-shadow surfaces with crisp 1px hairlines.
+let dolphin_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF9F9FAFFL, list: 0xF4F4F5FFL, text: 0x09090BFFL, muted: 0x52525BFFL, subtle: 0x71717AFFL, line: 0x00000013L, line_strong: 0x00000038L, hover: 0x0000000AL, selected: 0x00000014L, paper: 0xFAFAFAFFL, accent: 0x18181BFFL, accent_text: 0x18181BFFL, accent_bg: 0x18181B12L, green: 0x16A34AFFL, green_ink: 0x15803DFFL, warn_ink: 0xB45309FFL, red: 0xDC2626FFL, red_bg: 0xDC262610L, green_bg: 0x16A34A14L, blue_bg: 0x2563EB12L, amber_bg: 0xD9770614L, neutral_bg: 0x0000000CL, secondary_bg: 0x00000012L, overlay: 0x09090B55L, shadow: 0x00000000L, primary: 0x18181BFFL, primary_hover: 0x27272AFFL, on_primary: 0xFAFAFAFFL, card: 0xFFFFFFFFL, card2: 0xF4F4F5FFL, chip: 0xECECEFFFL, blue: 0x2563EBFFL, code_ground: 0xF4F4F5FFL }
+
+/// Dolphin (Orca-inspired) monochrome neutral zinc palette, dark: stepped neutral grounds with crisp 1px hairlines.
+let dolphin_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x09090BFFL, canvas: 0x111113FFL, raised: 0x18181BFFL, sidebar: 0x111113FFL, list: 0x0E0E10FFL, text: 0xF4F4F5FFL, muted: 0xA1A1AAFFL, subtle: 0x71717AFFL, line: 0x26262AFFL, line_strong: 0xFAFAFA3DL, hover: 0xFFFFFF0EL, selected: 0xFFFFFF17L, paper: 0x141417FFL, accent: 0xFAFAFAFFL, accent_text: 0xE4E4E7FFL, accent_bg: 0xFFFFFF14L, green: 0x4ADE80FFL, green_ink: 0x4ADE80FFL, warn_ink: 0xFBBF24FFL, red: 0xF87171FFL, red_bg: 0xEF44441AL, green_bg: 0x22C55E1AL, blue_bg: 0x3B82F61AL, amber_bg: 0xF59E0B1AL, neutral_bg: 0xFFFFFF12L, secondary_bg: 0xFFFFFF18L, overlay: 0x0000008CL, shadow: 0x00000000L, primary: 0xFAFAFAFFL, primary_hover: 0xE4E4E7FFL, on_primary: 0x09090BFFL, card: 0x18181BFFL, card2: 0x1E1E22FFL, chip: 0x27272AFFL, blue: 0x60A5FAFFL, code_ground: 0x18181BFFL }
+
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0
 
@@ -6519,10 +6540,10 @@ pub let search_ground : ui::Color = .A(.Fg, .Exact(0.06))
 // origin: search_input_node.mbt:268:1:39:39
 fn search_input_ground() -> ui::Style {
   style_kept(345, fn() {
-    if comma_look_set.untracked() {
-      ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_control_corner)))
-    } else {
-      ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground))
+    match theme_look_set.untracked() {
+      .Comma => ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_control_corner)))
+      .Dolphin => ui::css("row w=Full gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(dolphin_control_corner)))
+      .Monoid => ui::css("row w=Full gap=S2 align=ACenter radius=Full").then(ui::style(bg=search_ground))
     }
   })
 }
@@ -7711,6 +7732,9 @@ pub let radii : ui::RadiusScale = ui::RadiusScale::{
 /// The Comma look's corners (Comma's radius scale: xl 12, 2xl 16, 3xl 20, 4xl 24).
 let comma_radii : ui::RadiusScale = ui::RadiusScale::{ ..ui::RadiusScale::tailwind(), xl1_5: 12.0, xl2: 16.0, xl3: 20.0, xl4: 24.0 }
 
+/// The Dolphin look's crisp corners (8px cards and popovers, 14px inset-8 outer cards so concentric inner controls land on 6px).
+let dolphin_radii : ui::RadiusScale = ui::RadiusScale::{ ..ui::RadiusScale::tailwind(), xl1_5: 8.0, xl2: 8.0, xl3: 14.0, xl4: 16.0 }
+
 // origin: files.mbt:288:1:29:29
 let quote_corner : Double = radii.xl2
 
@@ -8177,6 +8201,20 @@ let comma_mouse_chat_list : ChatList = ChatList::{
   ..mouse_chat_list,
   side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=rounded(comma_control_corner))),
   side_drop: ui::css("w=Full").then(ui::style(radius=rounded(comma_control_corner))),
+}
+
+/// The Dolphin look's chat list under a finger: crisp 6px row corners.
+let dolphin_touch_chat_list : ChatList = ChatList::{
+  ..touch_chat_list,
+  side_row: ui::css("row w=Full py=S2_5 gap=S2 align=ACenter").then(ui::style(px=room(touch_band_pad), radius=.Exact(dolphin_control_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=.Exact(dolphin_control_corner))),
+}
+
+/// The Dolphin look's chat list with a mouse: crisp 6px row corners.
+let dolphin_mouse_chat_list : ChatList = ChatList::{
+  ..mouse_chat_list,
+  side_row: ui::css("row w=Full min_h=S8 py=S1_5 gap=S2 align=ACenter").then(ui::style(px=room(mouse_band_pad), radius=rounded(dolphin_control_corner))),
+  side_drop: ui::css("w=Full").then(ui::style(radius=rounded(dolphin_control_corner))),
 }
 
 // origin: tokens.mbt:1102:1:28:40

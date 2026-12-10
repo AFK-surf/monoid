@@ -25,7 +25,18 @@ pub fn appearance_node(v : view::View, core : settings::Core, on_back~ : () -> U
   // this device offers: its window zoomed, files dropped in; the rail changed where it is beside the page)
   let card_keys = fn(card : String) -> Array[String] {
     match card {
-      "color" => ["theme", "accent", "tint"]
+      "color" => {
+        let k = ["theme"]
+        if settings::experimental_on(core, "moreThemes") {
+          k.push("look")
+        }
+        // Only the classic Monoid theme uses accent color and ground tint.
+        if sf::theme_look() == .Monoid {
+          k.push("accent")
+          k.push("tint")
+        }
+        k
+      }
       // (what is shown and how it moves, one card: its language and dropped files gone to 通用, the feel's two alone
       // would be a card too short to stand at a panel's foot)
       "display" => {
@@ -142,6 +153,14 @@ fn appearance_setting(v : view::View, core : settings::Core, key : String, me : 
   match key {
     "theme" =>
     choice("web-pages.appearance.theme.title", "web-pages.appearance.theme.description", [("system", "web-main.appearance.system"), ("light", "web-main.appearance.light"), ("dark", "web-main.appearance.dark")], fn() { settings::appearance(prefs()) })
+    "look" =>
+    choice("web-pages.appearance.look.title", "web-pages.appearance.look.description", [("monoid", "web-pages.appearance.look.monoid"), ("comma", "web-pages.appearance.look.comma"), ("dolphin", "web-pages.appearance.look.dolphin")], fn() {
+      match sfbase::look_from_prefs(prefs()) {
+        .Monoid => "monoid"
+        .Comma => "comma"
+        .Dolphin => "dolphin"
+      }
+    })
     // the colour theme (@sf.accents, or a hue of one's own), its dots in their own colours
     // the colour theme (@sf.accents, or a hue of one's own), its dots in their own colours
     "accent" => {

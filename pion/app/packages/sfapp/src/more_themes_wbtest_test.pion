@@ -1,0 +1,60 @@
+import "codec"
+import "collections"
+import "sf"
+import "sfbase"
+import "ui"
+
+// 实验性功能's 更多主题 (`moreThemes`, appearance.pion, app_frame.pion `look_from_prefs`):
+// off by default (外观 shows 主题, 主题色, 背景着色 and no 界面主题); when turned on, 外观 shows
+// 界面主题 (Monoid / Comma / Dolphin), switching the app's `sf::ThemeLook` immediately, forcing solid
+// glass on Comma/Dolphin, and hiding 主题色 and 背景着色 whenever the active theme is not Monoid.
+
+///|
+fn mt_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("more_themes_wbtest: " + what)
+  }
+}
+
+///|
+fn mt_set_look(t : ui::Tester, src : sfbase::Source, look : String) -> Unit {
+  let v = if look == "" { codec::Json::Null } else { codec::Json::String(look) }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("look", v)])), fn(_) { })
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "moreThemes: off hides 界面主题; on shows Monoid/Comma/Dolphin and hides accent/tint off Monoid" {
+  let (t, src) = exp_at("settings-appearance", 1280.0, 900.0)
+  mt_must(sf::theme_look_now() == .Monoid, "default look is Monoid")
+  mt_must(t.find("界面主题") is Option::None, "off: 界面主题 hidden")
+  mt_must(t.find("强调色和背景色") is Some(_), "off: 主题色 shown in Monoid")
+  mt_must(t.query(.Switch, label="背景着色") is Some(_), "off: 背景着色 shown in Monoid")
+
+  // Enable 更多主题 -> 界面主题 appears while staying on Monoid (so accent & tint stay visible)
+  exp_set(t, src, ["moreThemes"], true)
+  mt_must(t.find("界面主题") is Some(_), "on: 界面主题 shown")
+  mt_must(t.find("Monoid") is Some(_) && t.find("Comma") is Some(_) && t.find("Dolphin") is Some(_), "on: three themes shown")
+  mt_must(sf::theme_look_now() == .Monoid, "on with unset look stays Monoid")
+  mt_must(t.find("强调色和背景色") is Some(_) && t.query(.Switch, label="背景着色") is Some(_), "Monoid keeps accent and tint")
+
+  // Switch to Dolphin -> ThemeLook::Dolphin, solid surfaces, accent & tint hidden
+  mt_set_look(t, src, "dolphin")
+  mt_must(sf::theme_look_now() == .Dolphin && sf::dolphin_look_now() && !sf::comma_look_now(), "Dolphin active")
+  mt_must(t.find("强调色和背景色") is Option::None, "Dolphin hides 主题色")
+  mt_must(t.query(.Switch, label="背景着色") is Option::None, "Dolphin hides 背景着色")
+
+  // Switch to Comma -> ThemeLook::Comma, accent & tint still hidden
+  mt_set_look(t, src, "comma")
+  mt_must(sf::theme_look_now() == .Comma && sf::comma_look_now() && !sf::dolphin_look_now(), "Comma active")
+  mt_must(t.find("强调色和背景色") is Option::None && t.query(.Switch, label="背景着色") is Option::None, "Comma hides accent and tint")
+
+  // Switch back to Monoid -> accent & tint return
+  mt_set_look(t, src, "monoid")
+  mt_must(sf::theme_look_now() == .Monoid, "Monoid restored")
+  mt_must(t.find("强调色和背景色") is Some(_) && t.query(.Switch, label="背景着色") is Some(_), "Monoid restores accent and tint")
+
+  // Turn off 更多主题 -> 界面主题 hidden again
+  exp_set(t, src, ["moreThemes"], false)
+  mt_must(t.find("界面主题") is Option::None, "off again: 界面主题 hidden")
+}

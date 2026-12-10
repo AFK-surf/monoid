@@ -14,7 +14,7 @@ let BAR_SIZE : Int = 4
 
 fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listGroups" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
-  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
+  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" || f == "look" ||
   f == "accent" || f == "groundTint" || f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
   f == "glass" || f == "glassFrost" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
@@ -886,6 +886,12 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Str(s)) =>
     if !is_valid_glass_frost(s) { return Err("invalid:glassFrost") }
     Some(_) => return Err("invalid:glassFrost")
+    None => ()
+  }
+  match prefs.get("look") {
+    Some(base_codec::Json::Str(s)) =>
+    if s != "monoid" && s != "comma" && s != "dolphin" { return Err("invalid:look") }
+    Some(_) => return Err("invalid:look")
     None => ()
   }
   match prefs.get("accent") {

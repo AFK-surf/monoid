@@ -40,11 +40,11 @@ fn style_kept(slot : Int, make : () -> ui::Style) -> ui::Style {
 ///|
 /// The look the kept styles were made in (sf's Comma look or its own): a made style is made again once the look is
 /// another, its corners being the look's.
-let styles_look : FixedArray[Bool] = FixedArray::make(1, false)
+let styles_look : FixedArray[sf::ThemeLook] = FixedArray::make(1, sf::ThemeLook::Monoid)
 
 ///|
 fn styles_look_held() -> Unit {
-  let now = sf::comma_look_now()
+  let now = sf::theme_look_now()
   if styles_look[0] != now {
     styles_look[0] = now
     for i in 0..<styles_kept.length() {

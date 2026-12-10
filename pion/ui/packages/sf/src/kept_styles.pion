@@ -37,13 +37,13 @@ fn style_kept(slot : Int, make : () -> ui::Style) -> ui::Style {
 }
 
 ///|
-/// The look the kept styles were made in (set_comma_look): a made style is made again once the look is another, its
+/// The look the kept styles were made in (set_theme_look): a made style is made again once the look is another, its
 /// corners being the look's.
-let styles_look : FixedArray[Bool] = FixedArray::make(1, false)
+let styles_look : FixedArray[ThemeLook] = FixedArray::make(1, ThemeLook::Monoid)
 
 ///|
 fn styles_look_held() -> Unit {
-  let now = comma_look_set.untracked()
+  let now = theme_look_set.untracked()
   if styles_look[0] != now {
     styles_look[0] = now
     for i in 0..<styles_kept.length() {

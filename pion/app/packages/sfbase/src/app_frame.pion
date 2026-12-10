@@ -28,7 +28,27 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`, `plugins`), told their signals as the
+/// The active visual theme (`Monoid`, `Comma`, or `Dolphin`) resolved from device prefs:
+/// - when `moreThemes` is enabled, `prefs.look` picks `monoid`, `comma`, or `dolphin` (falling back to `comma` if
+///   legacy `commaLook` is on, otherwise `monoid`);
+/// - when `moreThemes` is off, behavior matches legacy `commaLook`.
+pub fn look_from_prefs(prefs : Option[codec::Json]) -> sf::ThemeLook {
+  if settings::feature_from(prefs, "moreThemes") {
+    match settings::pref_from(prefs, "look") {
+      "monoid" => .Monoid
+      "comma" => .Comma
+      "dolphin" => .Dolphin
+      _ => if settings::feature_from(prefs, "commaLook") { .Comma } else { .Monoid }
+    }
+  } else if settings::feature_from(prefs, "commaLook") {
+    .Comma
+  } else {
+    .Monoid
+  }
+}
+
+///|
+/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`, `plugins`, `moreThemes`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -57,8 +77,8 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
     rate_overlay_told.v = ro
     rate_overlay_feature.set(ro)
   }
-  // (Comma's look: sf's own signal, the same told twice nothing)
-  sf::set_comma_look(settings::feature_from(prefs, "commaLook"))
+  // (Active visual theme: Monoid, Comma, or Dolphin — sf's own signal, same told twice is a no-op)
+  sf::set_theme_look(look_from_prefs(prefs))
   let pl = settings::feature_from(prefs, "plugins")
   if pl != plugins_told.v {
     plugins_told.v = pl
@@ -244,8 +264,8 @@ pub fn appearance_from_prefs(prefs : Option[codec::Json], system_dark : Bool) ->
     _ => Option::None
   })
   // every glass surface liquid, frosted or solid as this device is set (glass_chosen), drawn so by mbui
-  // (Comma's look has no glass: its surfaces solid whatever is chosen)
-  ui::set_glass_material(if settings::feature_from(prefs, "commaLook") { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
+  // (Comma and Dolphin looks have no liquid glass: their surfaces stay solid whatever is chosen)
+  ui::set_glass_material(if look_from_prefs(prefs) != .Monoid { .Solid } else { glass_material_of(glass_chosen(settings::pref_from(prefs, "glass"), settings::pref_from(prefs, "glassFrost"))) })
   // haptics as this device is set (the prefs' `haptics`: off), else on
   ui::set_haptics(settings::text(prefs, "haptics") != "off")
   // the experimental switches as chosen here (the prefs' `features`)

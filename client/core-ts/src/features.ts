@@ -28,6 +28,7 @@ export const FEATURES = {
   plugins: { stage: "experimental" },
   rateOverlay: { stage: "experimental" },
   commaLook: { stage: "experimental" },
+  moreThemes: { stage: "experimental" },
   winTextPolish: { stage: "experimental" },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },

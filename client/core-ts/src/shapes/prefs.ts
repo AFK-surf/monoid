@@ -49,6 +49,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["listScope", map("String"), { default: true, doc: "The chat list's project, tag and unread filters as last chosen on this device, by workspace (JSON\n`{\"p\"?:project,\"c\"?:true,\"t\"?:tag,\"r\"?:true}`: `c` the unclassified, `r` unread alone; none: the whole list)." }],
     ["groupCollapsed", map("String"), { default: true, doc: "Collapsed project group state on this device, by workspace (JSON `{\"d\":bool,\"x\":[groupKey,...]}`: default collapsed flag + exception keys)." }],
     ["appearance", "Appearance", { default: true }],
+    ["look", opt("String"), { doc: "The app's interface theme on this device when `moreThemes` is on: `monoid`, `comma`, `dolphin`, or none for the default." }],
     ["accent", opt("String"), { doc: "The app's colour theme on this device: `blue`, `teal`, `purple`, `pink`, `rainbow` (picks a colour automatically\neach time the app opens), `custom:<hue>` (0 to 359: a theme the app makes of that hue), or none for still.fail's\norange." }],
     ["profileProviderGroups", opt("String"), { doc: "Group the profile table by provider on this device unless set to off." }],
     ["groundTint", opt("String"), { doc: "The app's grounds on this device: `off` (white and greys in no hue, the accent alone coloured), or none for\ngrounds in the colour theme's hue." }],
