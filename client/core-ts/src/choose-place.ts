@@ -6,9 +6,9 @@
 // `off` or `shadow` leave the chat where it was to be made. Anything else but a policy's station that is up (a
 // refusal, a station not up or task-only, an answer that is not one, a station failing, the workspace's permissions
 // changed meanwhile) places nothing: nothing is made, never the policy got round. `newChat.create` of a key never
-// placed asks once itself and makes the chat only where it was to be made (choose-calls.ts), waiting on the answer only
-// where a station up says the policy is in force: else the chat is made here whatever it answers, so the page sends at
-// once (`newChat` `placeSettled`). Never asked ahead of a send: under a policy in force each placement holds a session on
+// placed asks once itself and makes the chat only where it was to be made (choose-calls.ts), waiting on the answer
+// unless no station up says the policy is in force and the one shown, which it would be asked of, says so on a stream
+// that stands: then the chat is made here whatever it answers, so the page sends at once (`newChat` `placeSettled`). Never asked ahead of a send: under a policy in force each placement holds a session on
 // the station it picks for 15 s, so a question asked and never sent takes others' room for one round trip of one's own.
 // pion/client-core cc_choose_place.pion is 1:1 with it.
 import { Effect } from "effect";
@@ -51,9 +51,9 @@ export function placeHere(inner: Inner, choose: Choose, station: string, key: st
   return Effect.suspend(() => {
     const scope = ofAddress(station);
     if (oName !== "new" || !choose.autoMode(scope)) return Effect.succeed(undefined);
-    // (no station up says the policy is in force, each on a stream that stands: whatever it answers, the chat is made
-    // here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
-    if (choose.placeSettled(scope)) {
+    // (no station up says the policy is in force, the one shown on a stream that stands: whatever it answers, the chat is
+    // made here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
+    if (choose.placeSettled(scope, station)) {
       // (a fiber of the core's: let go of as the core stops)
       inner.runner.fork(Effect.ignore(decide(inner, choose, scope, station, key, oName)));
       return Effect.succeed(undefined);

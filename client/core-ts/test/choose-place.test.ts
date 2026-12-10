@@ -384,14 +384,14 @@ test("placeSettled: settled where none up says the policy is in force, or not au
   assert.deepEqual([on.view().autoStation, on.view().placeSettled], [false, true], "picked by hand");
 });
 
-test("placeSettled: a station heard of only before (its stream down, opening again or catching up) is not settled, the scheduler asked first and its word taken", async () => {
+test("placeSettled: the station shown heard of only before (its stream down, opening again or catching up) is not settled, the scheduler asked first and its word taken", async () => {
   for (const [name, link] of [["catching up", { state: "online", catching: -1 }], ["opening again", { state: "connecting" }], ["down", { state: "offline" }]] as [string, J][]) {
     const shown = rig(ALL, undefined, { link: { mm1: link } });
     shown.choose.pickNew("ws1", { autoStation: true });
     assert.equal(shown.view().placeSettled, false, name);
     const r = rig(ALL, (inner) => installChoose(inner), { link: { mm1: link } });
     r.choose.pickNew("ws1", { autoStation: true });
-    assert.equal(r.choose.placeSettled("ws1"), false, name);
+    assert.equal(r.choose.placeSettled("ws1", "ws1/mm1"), false, name);
     // (the policy turned on there meanwhile, its overview not told yet: what it answers is taken, never made here)
     const made: string[] = [];
     const was = handlers.chatCreate;
@@ -403,6 +403,27 @@ test("placeSettled: a station heard of only before (its stream down, opening aga
       assert.deepEqual(made, [], `${name}: nothing made on the station shown`);
       r.answers(enforce({ action: "reject", selected: null, candidates: [], why: "capacity" }));
       assert.match(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message, /capacity/, `${name}: a refusal taken`);
+    } finally {
+      handlers.chatCreate = was;
+    }
+  }
+  // (another station's stream opening again, the one shown, which the scheduler would be asked of, standing: settled,
+  // the chat made on it at once)
+  for (const [name, link] of [["catching up", { state: "online", catching: -1 }], ["opening again", { state: "connecting" }], ["down", { state: "offline" }]] as [string, J][]) {
+    const shown = rig(ALL, undefined, { link: { mm2: link } });
+    shown.choose.pickNew("ws1", { autoStation: true });
+    assert.deepEqual([shown.view().station?.station, shown.view().placeSettled], ["ws1/mm1", true], `another ${name}`);
+    const r = rig(ALL, (inner) => installChoose(inner), { link: { mm2: link } });
+    r.choose.pickNew("ws1", { autoStation: true });
+    const made: string[] = [];
+    const was = handlers.chatCreate;
+    handlers.chatCreate = (_i, call) => Effect.sync(() => { made.push((call as J).station); return { key: (call as J).key }; });
+    try {
+      r.answers(() => Effect.never);
+      const call = (n: string, params: J) => Effect.runPromiseExit(handlers.choose!(r.inner, { kind: "choose", name: n, params }, (() => {}) as J, ["c", "r"] as J, null as J));
+      const exit = await call("newChat.create", { station: "ws1/mm1", key: "new:k3" });
+      assert.equal(exit._tag, "Success", `another ${name}: made at once, its place held`);
+      assert.deepEqual(made, ["ws1/mm1"], `another ${name}: made on the station shown`);
     } finally {
       handlers.chatCreate = was;
     }

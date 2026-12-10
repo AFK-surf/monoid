@@ -1052,8 +1052,8 @@ export class Choose implements Owner {
     const binds = picked === undefined ? null : presetBinds(picked.p);
     const autoMode = this.#isAutoMode(scope, online, picked);
     view.autoStation = autoMode;
-    // (asked first unless its answer cannot put the chat elsewhere: `placeSettled`)
-    view.placeSettled = !autoMode || this.placeSettled(scope);
+    // (asked first unless its answer cannot put the chat elsewhere: `placeSettled`, of the station shown below)
+    view.placeSettled = !autoMode;
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
@@ -1117,6 +1117,7 @@ export class Choose implements Owner {
         r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
       }
     }
+    if (autoMode) view.placeSettled = this.placeSettled(scope, addr);
     const safeModeBlock = this.#safeModeBlock(addr, station);
     if (safeModeBlock !== null) view.safeModeBlock = safeModeBlock;
     view.frequent = frequentCombos(arr(this.#record(`ws:${scope}:frequent`)), options, r, null, false,
@@ -1726,22 +1727,19 @@ export class Choose implements Owner {
     }
   }
 
-  /// Whether station `s` (a StationRow) says its workspace's scheduling policy is in force (its overview's
-  /// `schedulingEnforced`).
-  /// Whether where a new chat of `scope` goes is settled with no scheduler asked: no station up says its workspace's
-  /// scheduling policy is in force, each saying so on a stream that stands (`linkSettled`). One heard of only before
-  /// (its stream down, opening again or catching up) may have turned one on since: not settled, the scheduler asked
-  /// first.
-  placeSettled(scope: string): boolean {
-    const found = this.#online(scope);
-    if (!Array.isArray(found)) return false;
-    for (const s of found[0]) {
-      if (typeof s?.station !== "string" || s.mode === "tasks") continue;
-      if (this.enforcing(s) || !this.#env.store.select({ topic: "link", station: s.station }, linkSettled)) return false;
-    }
-    return true;
+  /// Whether where a new chat of `scope` made on `station` (the one shown) goes is settled with no scheduler asked: no
+  /// station up says its workspace's scheduling policy is in force, and the one the scheduler would be asked of then
+  /// (choose-place.ts `decide`: the one shown) is up on a stream that stands (`linkSettled`), its word that none is in
+  /// force its own of now. Shown on a stream down, opening again or catching up, it may have turned one on since: not
+  /// settled, the scheduler asked first. Another station's stream opening again changes nothing: it is not asked.
+  placeSettled(scope: string, station: string): boolean {
+    if (station === "" || this.upIn(scope, null, true) !== undefined) return false;
+    if (this.upIn(scope, station.slice(station.lastIndexOf("/") + 1)) === undefined) return false;
+    return this.#env.store.select({ topic: "link", station }, linkSettled);
   }
 
+  /// Whether station `s` (a StationRow) says its workspace's scheduling policy is in force (its overview's
+  /// `schedulingEnforced`).
   enforcing(s: J): boolean {
     return typeof s?.station === "string" && get(this.#modelOverview(s.station), "schedulingEnforced") === true;
   }

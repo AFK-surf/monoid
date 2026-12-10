@@ -6,9 +6,9 @@
 // the one station it answers; the chat is made there with what was picked on the station shown. A station from before
 // it (404, 405, 501) and a policy `off` or `shadow` leave the chat where it was to be made; anything else but a
 // policy's station that is up places nothing. `newChat.create` of a key never placed asks once itself and makes the
-// chat only where it was to be made, waiting on the answer unless no station up says the policy is in force, each on
-// a stream that stands this run (`choose_place_settled`): then the chat is made here whatever it answers, so the page
-// sends at once (`newChat` `placeSettled`). Never asked ahead of
+// chat only where it was to be made, waiting on the answer unless no station up says the policy is in force and the
+// one shown, which it would be asked of, says so on a stream that stands this run (`choose_place_settled`): then the
+// chat is made here whatever it answers, so the page sends at once (`newChat` `placeSettled`). Never asked ahead of
 // a send: under a policy in force each placement holds a session on the station it picks for 15 s, so a question asked
 // and never sent takes others' room for one round trip of one's own.
 
@@ -55,25 +55,20 @@ fn ClientCore::choose_station_settled(self : ClientCore, st : String) -> Bool {
   }
 }
 
-/// `placeSettled`: whether where a new chat of `scope_ws` goes is settled with no scheduler asked: no station up says
-/// its workspace's scheduling policy is in force, and each says so on a stream that stands (`choose_station_settled`).
-/// A station heard of only before (its stream down, opening again or catching up) may have turned one on since: not
-/// settled, the scheduler asked first.
-fn ClientCore::choose_place_settled(self : ClientCore, scope_ws : String) -> Bool {
-  let up = match self.choose_online(scope_ws) {
-    Ok((up, _)) => up
-    Err(_) => return false
+/// `placeSettled`: whether where a new chat of `scope_ws` made on `station` (the one shown) goes is settled with no
+/// scheduler asked: no station up says its workspace's scheduling policy is in force, and the one the scheduler would
+/// be asked of then (`choose_place_decide`: the one shown) is up on a stream that stands (`choose_station_settled`),
+/// its word that none is in force its own of now. Shown on a stream down, opening again or catching up, it may have
+/// turned one on since: not settled, the scheduler asked first. Another station's stream opening again changes
+/// nothing: the scheduler is not asked of it.
+fn ClientCore::choose_place_settled(self : ClientCore, scope_ws : String, station : String) -> Bool {
+  if station.length() == 0 || self.choose_up_in(scope_ws, None, enforcing=true).is_some() {
+    return false
   }
-  for s in up {
-    let st = match cj_string(s, "station") { Some(x) => x; None => continue }
-    if cj_string(s, "mode") == Some("tasks") {
-      continue
-    }
-    if self.choose_enforcing(s) || !self.choose_station_settled(st) {
-      return false
-    }
+  match self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) {
+    Some(_) => self.choose_station_settled(station)
+    None => false
   }
-  true
 }
 
 /// `#autoPool`: the stations automatic assignment picks among: the allowlist; none on it but the workspace's scheduling
@@ -185,9 +180,9 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
     k(Ok(None))
     return
   }
-  // (no station up says the policy is in force, each on a stream that stands: whatever it answers, the chat is made
-  // here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
-  if self.choose_place_settled(scope_ws) {
+  // (no station up says the policy is in force, the one shown on a stream that stands: whatever it answers, the chat is
+  // made here, so it is asked once for the policy's shadow and its answer let go of, never waited on)
+  if self.choose_place_settled(scope_ws, station) {
     self.choose_place_decide(scope_ws, station, key, of_name, fn(_ : Result[ChoosePlacement, protocol::CoreError]) -> Unit { })
     k(Ok(None))
     return
