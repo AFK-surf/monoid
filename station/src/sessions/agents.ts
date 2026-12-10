@@ -866,6 +866,7 @@ export const AgentsLive = (control: Control) =>
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);
       sharing = new Sharing({
         data, config, cloud,
+        sign: (message) => key.sign(message),
         ask: (station, workspace, request) => remote.ask(station, workspace === null ? request : { workspace, ...request }),
         agentHome: () => settings().agentHome,
         env: process.env as Record<string, string | undefined>,

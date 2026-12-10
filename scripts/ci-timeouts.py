@@ -80,6 +80,8 @@ LONGER = {
     ("stable.yml", "android"): 10,
     ("stable.yml", "desktop-build"): 10,
     ("stable.yml", "desktop"): 10,
+    # The station's L4ES image (main's, path-filtered, after the merge): a ~1 GB image downloaded, repacked and put.
+    ("monoid-station-image.yml", "image"): 20,
 }
 
 

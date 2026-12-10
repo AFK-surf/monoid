@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, relayTokenFrame, verifyKeySignature } from "../grants";
+import { giveMembership, membershipDue } from "../membership";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
@@ -536,6 +537,7 @@ export class DirectorySockets {
     // Its relay token (grants.ts), given again as it connects again.
     const relayToken = await relayTokenFrame(this.#db.env, station);
     if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
+    await this.#member(pair[1], station, this.frame(station));
     if ((await this.#db.ctx.storage.getAlarm()) === null) await this.#db.ctx.storage.setAlarm(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
@@ -573,6 +575,15 @@ export class DirectorySockets {
     if (!open.length) return;
     const frame = this.frame(station);
     if (frame !== null) for (const ws of open) ws.send(frame);
+    for (const ws of open) void this.#member(ws, station, frame);
+  }
+
+  /** A station's membership token (membership.ts `giveMembership`) for state frame `frame`, its state as it is now, as
+   * station.ts `#member` does on its object. */
+  async #member(ws: WebSocket, station: string, frame: string | null): Promise<void> {
+    const attachment = ws.deserializeAttachment() as Attachment;
+    if (!("station" in attachment) || attachment.station !== station) return;
+    await giveMembership(this.#db.env, ws, frame, Date.now());
   }
 
   /** A station's state frame (#sendState); null for one in no workspace. */
@@ -601,6 +612,8 @@ export class DirectorySockets {
       revocations: this.#db.rows("SELECT kind, id, at FROM revocations WHERE workspace = ? AND at >= ?", row.workspace, since),
       lock: this.#host.lockHead(row.workspace as string),
       ...(this.#host.locked(row.workspace as string) ? { locked: true } : {}),
+      // (a workspace whose lock does not let this station in: named in none of its membership tokens, grants.ts)
+      ...(rig !== 1 && !this.#host.lockAllowsStation(row.workspace as string, station) ? { membership_excluded: true } : {}),
     }));
     const { peers, revocations, lock, locked: __, ...row } = home! as typeof home & { locked?: true };
     // Every workspace's own relays after still.fail's (one endpoint, homed on any of them): a station from before them
@@ -771,7 +784,11 @@ export class DirectorySockets {
       if (now - Math.max(attachment.at, answered) > SILENT_MS) {
         this.drop(ws, CLOSE.silent, "silent");
         this.#offline(attachment.station);
-      } else connected = true;
+      } else {
+        connected = true;
+        // (a token due whatever the state says, given for the state as it is now: membership.ts `membershipDue`)
+        if (membershipDue(attachment, now)) void this.#member(ws, attachment.station, this.frame(attachment.station));
+      }
     }
     return connected;
   }

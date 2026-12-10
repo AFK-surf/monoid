@@ -729,7 +729,8 @@ export const routes = (tools: Tools): Route[] => {
               session(s, key, r);
               a.hub.warm(key).catch((e) => log.warn("admin", "warming failed", { session: key, error: (e as Error).message }));
               return ok({ ok: true }, 202);
-            // How the session runs from its next turn on: its profile, model, effort (configure).
+            // How the session runs from its next turn on: its profile, model, effort (configure); a person's change of
+            // its runtime, model, effort or speed takes at once, a turn under way going on on the new one.
             default: {
               const i = input(r);
               const pick = (name: string): string | null | undefined => (!(name in i) ? undefined : i[name] === null ? null : text(i[name]));
@@ -768,7 +769,7 @@ export const routes = (tools: Tools): Route[] => {
               }
               // The most context it runs with: null gives it the model's whole window.
               if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
-              await as(400, () => configure(a.hub, key, change, r.lang));
+              await as(400, () => configure(a.hub, key, change, r.lang, true));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });
             }
