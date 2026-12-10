@@ -739,7 +739,11 @@ const covers = (sql: string | undefined, columns: string[]): boolean => sql !== 
 /// and present.watches read no more). Whether there are any is asked of
 /// the index on `made` alone. `chat_agent` is kept by triggers (SQL says all of it), made again whole where a trigger
 /// was missing or not this core's. Made where missing at every open, as `said`.
-export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean }, snapshot?: SchemaSnapshot): ChatColumnsMade {
+///
+/// What costs as `chat` holds rows waits where `later` is given (`AccountDb` gives it): an index missing of a table not
+/// empty, and `chat_agent` and `chat_tag` made again whole, each named in `later` and made after the first views
+/// (`ensureChatLater`), so that a schema that changed costs a cold start none of it. Without `later` all is made now.
+export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state: string | null; watched: boolean; waiting?: boolean }, snapshot?: SchemaSnapshot, later?: string[]): ChatColumnsMade {
   const unmade = `made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT})`;
   const snap = snapshot ?? readSchemaSnapshot(sql);
   const listedSql = snap.indexes.get("chat_listed");
@@ -856,45 +860,24 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     // (`chat_marks` from before `coalesce(led, 0) = 0` excluded agent-led sub-chats: made again partial without them)
     const marksWas = sql.all("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'chat_marks'");
     if (marksWas.length > 0 && !/\bled\b/.test(String(marksWas[0]![0]))) sql.exec("DROP INDEX chat_marks");
-    sql.exec(`
-      CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;
-      CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
-      CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
-      CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;
-      CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;
-      CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${unmade};
-      CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1;
-      CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;
-      CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;
-      CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1;
-      CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1);
-      CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL;
-      DROP INDEX IF EXISTS chat_marked;
-      DROP INDEX IF EXISTS chat_running;
-      DROP INDEX IF EXISTS chat_desk;
-      CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark);
-      CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark);
-      CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL;
-      CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL;
-      CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);
-      CREATE TABLE IF NOT EXISTS chat_tag (
-        tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,
-        station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,
-        mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,
-        thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,
-        archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (tag, archived, station, id)
-      ) WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;
-      CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0;
-      CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id);
-      CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1;
-    `);
+    sql.exec("DROP INDEX IF EXISTS chat_marked; DROP INDEX IF EXISTS chat_running; DROP INDEX IF EXISTS chat_desk");
+    sql.exec(CHAT_TABLES);
+    // (each index missing made now where its table is empty or nothing is to wait (`later` not given); else named in
+    // `later`, made after the first views (`Data.#ensureLogNumbers`), its reads walking the table meanwhile (`unbuilt`);
+    // `chat_unmade` always now: this open's own check of rows to derive reads it, and it goes missing only as CHAT_MADE
+    // changes, when every row is derived again below anyway)
+    const madeIndexes = new Set(sql.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')").map((r) => String(r[0])));
+    const emptyOf = new Map<string, boolean>();
+    const isEmpty = (table: string): boolean => {
+      let empty = emptyOf.get(table);
+      if (empty === undefined) emptyOf.set(table, (empty = sql.all(`SELECT 1 FROM ${table} LIMIT 1`).length === 0));
+      return empty;
+    };
+    for (const [name, table, statement] of chatIndexes()) {
+      if (madeIndexes.has(name)) continue;
+      if (later === undefined || name === "chat_unmade" || isEmpty(table)) sql.exec(statement);
+      else later.push(name);
+    }
     const had = new Map(sql.all("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'").map((r) => [String(r[0]), String(r[1])]));
     let remade = tagTableDropped;
     for (const [name, statement] of chatTriggers()) {
@@ -921,20 +904,15 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
         }
       }
     }
+    // (`chat_agent` and `chat_tag` made again whole where a trigger or `chat_tag` was made again: now where `chat` is
+    // empty or nothing is to wait; else marked in `meta` in this transaction, so that an app stopped before it is done
+    // does it at its next open (`AccountDb`), its triggers already this core's)
     if (remade) {
-      sql.exec("DELETE FROM chat_agent");
-      sql.exec(`INSERT OR IGNORE INTO chat_agent (station, session, archived, id)
-        SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id
-        FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{"agents":[]}' END, '$.agents') AS a
-        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'`);
-      sql.exec("DELETE FROM chat_tag");
-      sql.exec(`INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)
-        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,
-          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),
-          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,
-          c.archived_at, coalesce(c.archived_mark, 0)
-        FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{"tags":[]}' END, '$.tags') AS t
-        WHERE t.type = 'text' AND t.value <> ''`);
+      if (later === undefined || isEmpty("chat")) remakeChatTags(sql);
+      else {
+        sql.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [CHAT_REMAKE]);
+        later.push(CHAT_REMAKE);
+      }
     }
     sql.exec("COMMIT");
     return out;
@@ -946,6 +924,105 @@ export function ensureChatColumns(sql: Sql, derive: (agents: unknown) => { state
     }
     throw e;
   }
+}
+
+/// The `meta` key marking `chat_agent` and `chat_tag` to be made again whole (ensureChatColumns), and its name in
+/// `later`: written in the transaction that made a trigger or `chat_tag` again, deleted in the one that made them.
+export const CHAT_REMAKE = "chat_tag_rebuild";
+
+/// `chat_agent` and `chat_tag`, made where missing at every open (ensureChatColumns).
+const CHAT_TABLES = `
+      CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS chat_tag (
+        tag TEXT NOT NULL, pinned_at INTEGER, last_active INTEGER NOT NULL DEFAULT 0,
+        station TEXT NOT NULL, ord REAL NOT NULL DEFAULT 0, id TEXT NOT NULL, archived INTEGER NOT NULL,
+        mine INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0, led INTEGER NOT NULL DEFAULT 0, watched INTEGER NOT NULL DEFAULT 0,
+        thread INTEGER, session TEXT, project TEXT, state TEXT, tone TEXT, asks INTEGER NOT NULL DEFAULT 0, unread INTEGER,
+        archived_at INTEGER, archived_mark INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (tag, archived, station, id)
+      ) WITHOUT ROWID;
+    `;
+
+/// The indexes ensureChatColumns makes, by name, of their table, in the order made: those of `chat` the lists read
+/// first (a deferred one is made in this order, after the first views).
+function chatIndexes(): readonly (readonly [string, string, string])[] {
+  const unmade = `made IS NULL OR made NOT IN (${CHAT_MADE}, ${CHAT_MADE_ALT})`;
+  return [
+    ["chat_recent", "chat", "CREATE INDEX IF NOT EXISTS chat_recent ON chat (archived, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
+    ["chat_project", "chat", "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0"],
+    ["chat_mine", "chat", "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0"],
+    ["chat_group", "chat", "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0"],
+    ["chat_unread", "chat", "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
+    ["chat_watched", "chat", "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1"],
+    ["chat_hidden", "chat", "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1"],
+    ["chat_unmade", "chat", `CREATE INDEX IF NOT EXISTS chat_unmade ON chat (made) WHERE ${unmade}`],
+    ["chat_archived_at", "chat", "CREATE INDEX IF NOT EXISTS chat_archived_at ON chat (station, archived, archived_mark, archived_at DESC, thread, session) WHERE archived_mark = 1"],
+    ["chat_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1"],
+    ["chat_station_archive", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1"],
+    ["chat_station_archive_project", "chat", "CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1"],
+    ["chat_listed", "chat", "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0"],
+    ["chat_marks", "chat", "CREATE INDEX IF NOT EXISTS chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)"],
+    ["chat_origin_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_origin_thread ON chat (station, origin_thread, archived, ord, id, thread) WHERE thread IS NULL AND origin_thread IS NOT NULL"],
+    ["chat_session", "chat", "CREATE INDEX IF NOT EXISTS chat_session ON chat (station, session, archived, id, ord, title, thread, mine, archived_mark)"],
+    ["chat_named_id", "chat", "CREATE INDEX IF NOT EXISTS chat_named_id ON chat (station, archived, id, ord, title, thread, mine, archived_mark)"],
+    ["chat_thread", "chat", "CREATE INDEX IF NOT EXISTS chat_thread ON chat (station, thread, archived, ord, id) WHERE thread IS NOT NULL"],
+    ["chat_client", "chat", "CREATE INDEX IF NOT EXISTS chat_client ON chat (station, client_key) WHERE client_key IS NOT NULL"],
+    ["chat_agent_row", "chat_agent", "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id)"],
+    ["chat_tag_window", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_window ON chat_tag (archived, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0"],
+    ["chat_tag_unread", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_unread ON chat_tag (archived, unread, tag, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1"],
+    ["chat_tag_station", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_station ON chat_tag (station, archived, tag, hidden, led, mine, watched, thread, session, project, state, pinned_at, last_active, tone, asks, unread) WHERE archived = 0"],
+    ["chat_tag_row", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_row ON chat_tag (station, archived, id)"],
+    ["chat_tag_archive", "chat_tag", "CREATE INDEX IF NOT EXISTS chat_tag_archive ON chat_tag (station, archived, archived_mark, tag, coalesce(archived_at, 0) DESC, ord, id, project, thread, session) WHERE archived = 1"],
+  ];
+}
+
+/// `chat_agent` and `chat_tag` made again whole of `chat` (SQL says all of it), in the transaction under way.
+function remakeChatTags(sql: Sql): void {
+  sql.exec("DELETE FROM chat_agent");
+  sql.exec(`INSERT OR IGNORE INTO chat_agent (station, session, archived, id)
+        SELECT c.station, json_extract(a.value, '$.key'), c.archived, c.id
+        FROM chat AS c, json_each(CASE json_type(c.json, '$.agents') WHEN 'array' THEN c.json ELSE '{"agents":[]}' END, '$.agents') AS a
+        WHERE json_type(CASE a.type WHEN 'object' THEN a.value ELSE '{}' END, '$.key') = 'text'`);
+  sql.exec("DELETE FROM chat_tag");
+  sql.exec(`INSERT OR REPLACE INTO chat_tag (tag, pinned_at, last_active, station, ord, id, archived, mine, hidden, led, watched, thread, session, project, state, tone, asks, unread, archived_at, archived_mark)
+        SELECT DISTINCT t.value, c.pinned_at, c.last_active, c.station, c.ord, c.id, c.archived, c.mine,
+          coalesce(c.hidden, 0), coalesce(c.led, 0), coalesce(c.watched, 0),
+          c.thread, c.session, c.project, c.state, c.tone, coalesce(c.asks, 0), c.unread,
+          c.archived_at, coalesce(c.archived_mark, 0)
+        FROM chat AS c, json_each(CASE json_type(c.json, '$.tags') WHEN 'array' THEN c.json ELSE '{"tags":[]}' END, '$.tags') AS t
+        WHERE t.type = 'text' AND t.value <> ''`);
+}
+
+/// What ensureChatColumns left to `later`, one name made (outside any transaction under way): an index of
+/// `chatIndexes`, or `chat_agent` and `chat_tag` made again whole with the `meta` mark deleted, in one transaction.
+/// Whether it was `CHAT_REMAKE` (what reads `chat_agent` or `chat_tag` is told again).
+export function ensureChatLater(sql: Sql, name: string): boolean {
+  if (name !== CHAT_REMAKE) {
+    const index = chatIndexes().find(([n]) => n === name);
+    if (index !== undefined) sql.exec(index[2]);
+    return false;
+  }
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    remakeChatTags(sql);
+    sql.run("DELETE FROM meta WHERE key = ?", [CHAT_REMAKE]);
+    sql.exec("COMMIT");
+  } catch (e) {
+    try {
+      sql.exec("ROLLBACK");
+    } catch {
+      // Rolled back already.
+    }
+    throw e;
+  }
+  return true;
+}
+
+/// A statement as SQLite can run it while the indexes named in `unbuilt` are still to be made (`later`): `INDEXED BY`
+/// one of them left out, so that it walks the table, slower, its answer the same.
+export function asBuilt(statement: string, unbuilt: ReadonlySet<string> | undefined): string {
+  if (unbuilt === undefined || unbuilt.size === 0 || !statement.includes("INDEXED BY")) return statement;
+  return statement.replace(/\s+INDEXED BY (\w+)/g, (all, name: string) => (unbuilt.has(name) ? "" : all));
 }
 
 /// A thread's letters (what its agents and other chats' wrote each other), item by item: their own log beside its

@@ -300,6 +300,8 @@ fn ClientCore::wire_station_hooks(
   events.set_read_partial_hook(fn(th : Int) -> Unit {
     self.schedule_read_summary(station, th, self.rt.now())
   })
+  // (a thread its events could not bring up to date: what came after what is held read, a page at a time and a few
+  // pages at most (`fetch_thread_k`), never its log whole; the history brings what is further behind)
   events.set_thread_dirty_hook(fn(th : Int) -> Unit {
     let _ = rt.fork_quiet_named("dirty-thread:" + station + ":" + th.to_string(), fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
       sync.fetch_thread_k(th, effect::priority_shown(), false, fn(_ex : effect::Exit[Int]) -> Unit {

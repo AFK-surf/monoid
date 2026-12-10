@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Data, dbName } from "../src/data.ts";
-import { SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
+import { CHAT_READS } from "../src/db/chat-reads.ts";
+import { CHAT_REMAKE, SLACK_SAID_BOT_BACKFILL_DONE, SLACK_SAID_BOT_BACKFILL_KEY } from "../src/db/schema.ts";
 import { Bridge, BridgeHost, type Native } from "../src/hosts/bridge.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import type { SqlValue } from "../src/host.ts";
@@ -228,6 +229,85 @@ test("pre-#11144/#11187 non-empty DB upgrade defers large indexes and slack_said
   sql.exec = origExec;
   steady.runner.shutdown();
   assert.deepEqual(writesOnSteadyOpen, [], "steady-state reopen performs 0 DDL writes");
+});
+
+test("a chat index and trigger of an older schema are made again after the first views, never on cold open; a remake cut short is done at the next open", async () => {
+  const raw = new DatabaseSync(":memory:");
+  const sql = new NodeSql(raw, true);
+  const first = await openData(sql);
+  await run(first.data.written);
+  first.runner.shutdown();
+  const put = raw.prepare("INSERT INTO chat (station, id, archived, ord, last_active, mine, json) VALUES (?, ?, 0, ?, ?, 1, ?)");
+  for (let i = 0; i < 30; i++) put.run(ST, `c${i}`, i, 1000 + i, JSON.stringify({ id: `c${i}`, title: `c${i}`, project: i % 2 === 0 ? "P" : "Q", tags: i % 3 === 0 ? ["red"] : [], agents: [] }));
+  // (their columns derived, as this core's writer puts them)
+  const derived = await openData(sql);
+  await run(derived.data.logNumbersEnsured);
+  derived.runner.shutdown();
+  const tagsNow = () => sql.all("SELECT tag, count(*) FROM chat_tag WHERE station = ? AND archived = 0 GROUP BY tag", [ST]);
+  assert.deepEqual(tagsNow(), [["red", 10]]);
+
+  // The schema of a core from before: `chat_group` without `waiting` (#11326), a trigger not this core's, and
+  // `chat_tag` behind what `chat` says.
+  sql.exec(`
+    DROP INDEX chat_group;
+    CREATE INDEX chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;
+    DROP TRIGGER chat_tag_drop;
+    CREATE TRIGGER chat_tag_drop AFTER DELETE ON chat BEGIN DELETE FROM chat_tag WHERE station = old.station AND id = old.id; END;
+    DELETE FROM chat_tag;
+  `);
+
+  // Cold open: no index of `chat` made, `chat_tag` and `chat_agent` not made again; the remake marked in `meta`.
+  const openExecs: string[] = [];
+  const origExec = sql.exec.bind(sql);
+  sql.exec = (q: string) => {
+    openExecs.push(q);
+    origExec(q);
+  };
+  const reopened = await openData(sql);
+  sql.exec = origExec;
+  assert.equal(openExecs.some((q) => /CREATE INDEX/.test(q)), false, `no index made on cold open: ${openExecs.join(" | ")}`);
+  assert.equal(openExecs.some((q) => /^\s*INSERT OR (IGNORE|REPLACE) INTO chat_(agent|tag)/.test(q)), false, "chat_agent and chat_tag not made again on cold open");
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [["1"]], "the remake marked with the trigger made again");
+  assert.deepEqual(sql.all("SELECT name FROM sqlite_master WHERE name = 'chat_group'"), [], "the old chat_group dropped, made later");
+  // Read meanwhile: `chat_group` named by INDEXED BY read without it, the same answer.
+  const projects = () => reopened.data.chatCounted(CHAT_READS.projectSummary, { station: ST }).map((r) => [r[0], r[1]]);
+  assert.deepEqual(projects(), [["P", 15], ["Q", 15]]);
+  assert.deepEqual(tagsNow(), [], "chat_tag as it was until made again");
+
+  await run(reopened.data.logNumbersEnsured);
+  reopened.runner.shutdown();
+  assert.match(String(sql.all("SELECT sql FROM sqlite_master WHERE name = 'chat_group'")[0]?.[0]), /\bwaiting\b/, "chat_group made after the first views");
+  assert.deepEqual(tagsNow(), [["red", 10]], "chat_tag made again after the first views");
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), [], "the mark deleted with it");
+  assert.deepEqual(projects(), [["P", 15], ["Q", 15]]);
+
+  // An app stopped after the triggers were made again and before `chat_tag` was: its next open makes it, after the
+  // first views, of the mark alone.
+  sql.exec(`DELETE FROM chat_tag; INSERT INTO meta (key, value) VALUES ('${CHAT_REMAKE}', '1');`);
+  const execs: string[] = [];
+  sql.exec = (q: string) => {
+    execs.push(q);
+    origExec(q);
+  };
+  const resumed = await openData(sql);
+  assert.equal(execs.some((q) => /^\s*INSERT OR (IGNORE|REPLACE) INTO chat_(agent|tag)/.test(q)), false, "not on cold open");
+  await run(resumed.data.logNumbersEnsured);
+  sql.exec = origExec;
+  resumed.runner.shutdown();
+  assert.deepEqual(tagsNow(), [["red", 10]]);
+  assert.deepEqual(sql.all("SELECT value FROM meta WHERE key = ?", [CHAT_REMAKE]), []);
+
+  // Then steady: an open writes no DDL.
+  const steadyExecs: string[] = [];
+  sql.exec = (q: string) => {
+    if (!/^\s*PRAGMA\b/i.test(q)) steadyExecs.push(q);
+    origExec(q);
+  };
+  const steady = await openData(sql);
+  await run(steady.data.logNumbersEnsured);
+  sql.exec = origExec;
+  steady.runner.shutdown();
+  assert.deepEqual(steadyExecs, []);
 });
 
 test("pre-agent_identity + pre-bot upgrade backfills agent_identity without transcript scan and schedules bot backfill", async () => {
