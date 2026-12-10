@@ -340,6 +340,31 @@ pub fn kept_put(root : String, ws : String, origin : String, gen : String, kind 
   whole_sys(root, base + "/" + gen + "/head.json", bytes)
 }
 
+// The SHA-256 of the head held of a generation, "" where none (places.ts `#digestOf`): what a head put is answered
+// with, so its sender knows whether the place holds the bytes it put.
+pub fn kept_head_digest(root : String, ws : String, origin : String, gen : String) -> Result[String, String] {
+  copy_named(ws, origin)?
+  if !station_replica::is_gen(gen) { return Err("not a copy's name") }
+  match read_under(root, ws + "/" + origin + "/" + gen + "/head.json", HEAD_MOST)? {
+    Some(b) => Ok(crypto::sha256_hex(b))
+    None => Ok("")
+  }
+}
+
+// A head sent as a patch of the head held (places.ts `putHeadPatch`): applied to the head held now, which must hash to
+// `base`, giving bytes that must hash to `target`, then put as any whole head. One thread writes here, so nothing comes
+// between the read and the put. Answers the digest of the head held after.
+pub fn kept_put_head_patch(root : String, ws : String, origin : String, gen : String, base : String, target : String, size : Int, patch : Bytes) -> Result[String, String] {
+  copy_named(ws, origin)?
+  if !station_replica::is_gen(gen) { return Err("not a copy's name") }
+  let held = match read_under(root, ws + "/" + origin + "/" + gen + "/head.json", HEAD_MOST) { Ok(Some(b)) => b; _ => return Err("head base mismatch") }
+  if crypto::sha256_hex(held) != base { return Err("head base mismatch") }
+  let bytes = station_replica::apply_patch(held, patch, size)?
+  if crypto::sha256_hex(bytes) != target { return Err("head patch does not apply: target") }
+  kept_put(root, ws, origin, gen, "head", "head.json", bytes)?
+  kept_head_digest(root, ws, origin, gen)
+}
+
 // A file put in by its hash, checked before it is published (places.ts `putFileFrom`).
 pub fn kept_put_file(root : String, ws : String, origin : String, hash : String, bytes : Bytes) -> Result[Unit, String] {
   copy_named(ws, origin)?

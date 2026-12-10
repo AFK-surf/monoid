@@ -44,7 +44,7 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), clock_ms: None,
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None,
   }
 
   // Initial targets pick the first 2 rendezvous peers (replica_copies == 2).
@@ -204,7 +204,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), clock_ms: None,
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None,
   }
 
   // 1. Session change schedules transcript sweep at now + TRANSCRIPT_GATHER_MS (30s) and gather at now + GATHER_MS (1s).
@@ -497,7 +497,7 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), clock_ms: None,
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None,
   }
   let initial_keepers = c.keepers_of(ws)
   debug_assert(initial_keepers.length() == 2, "2 initial keepers")

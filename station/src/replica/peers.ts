@@ -11,6 +11,8 @@ import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead, isHex64 } from "./format.ts";
 import { type FolderPlace, type Held, type Place, nothingHeld } from "./places.ts";
 import { CHAT_MOST, type ChatReading, asChatCopy } from "./chat.ts";
+import { HEAD_PATCH_MOST, makePatch } from "./patch.ts";
+import { HeadMoved } from "./head-moved.ts";
 
 type Json = any;
 
@@ -20,6 +22,9 @@ export const COPIES = 2;
 export const MOST = 256 * 1024 * 1024;
 /// Wire encodings understood for `replica.*` JSON payloads (`held`, `list`, `chat`, `put("head")`).
 export const REPLICA_ENCODINGS = ["zstd"] as const;
+/// What a keeper says it takes of heads beside whole ones (`heads` in `replica.hello`/`replica.held` answers): `patch`,
+/// a head as a patch of the one it holds (patch.ts), each head put answered with the digest of the head held after it.
+export const REPLICA_HEADS = ["patch"] as const;
 const COMPRESS_MIN_BYTES = 1024;
 const ZSTD_OPTIONS = { params: { [zc.ZSTD_c_compressionLevel]: 3, [zc.ZSTD_c_windowLog]: 20 } };
 const ZSTD_DECODE_OPTIONS = { chunkSize: 64 * 1024, params: { [zc.ZSTD_d_windowLogMax]: 22 } };
@@ -148,11 +153,24 @@ export class PeerPlace implements Place {
   readonly ask: Ask;
   #peerZstd: boolean;
   readonly #onZstd?: (supported: boolean) => void;
-  constructor(station: string, ask: Ask, opts?: { zstd?: boolean; onZstd?: (supported: boolean) => void }) {
+  #peerPatch: boolean;
+  readonly #onPatch?: (supported: boolean) => void;
+  constructor(
+    station: string,
+    ask: Ask,
+    opts?: { zstd?: boolean; onZstd?: (supported: boolean) => void; patch?: boolean; onPatch?: (supported: boolean) => void },
+  ) {
     this.station = station;
     this.ask = ask;
     this.#peerZstd = opts?.zstd === true;
     this.#onZstd = opts?.onZstd;
+    this.#peerPatch = opts?.patch === true;
+    this.#onPatch = opts?.onPatch;
+  }
+
+  #setPatch(supported: boolean): void {
+    this.#peerPatch = supported;
+    this.#onPatch?.(supported);
   }
 
   #noteEncodings(got: Json, authoritative = false): void {
@@ -168,6 +186,7 @@ export class PeerPlace implements Place {
   async held(ws: string, origin: string): Promise<Held> {
     const got = await this.ask(this.station, { method: "replica.held", workspace: ws, origin, whole: true, acceptEncoding: "zstd" });
     this.#noteEncodings(got, true);
+    this.#setPatch(Array.isArray(got?.heads) && got.heads.includes("patch"));
     const bytes = bytesOf(got);
     if (bytes === null) return nothingHeld();
     const held = JSON.parse((await decodeReplicaBytes(got, bytes, MOST)).toString("utf8")) as Held;
@@ -189,15 +208,19 @@ export class PeerPlace implements Place {
   }
 
   async put(ws: string, origin: string, gen: string, kind: "batch" | "head", name: string, bytes: Buffer): Promise<void> {
+    await this.#putWhole(ws, origin, gen, kind, name, bytes);
+  }
+
+  async #putWhole(ws: string, origin: string, gen: string, kind: "batch" | "head", name: string, bytes: Buffer): Promise<string | undefined> {
     if (kind === "head" && this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES) {
       const { body, encoding } = await compressIfWorth(bytes);
       if (encoding !== undefined) {
         try {
-          await this.ask(
+          const got = await this.ask(
             this.station,
             withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name, encoding }, oneBytes(body)),
           );
-          return;
+          return typeof got?.digest === "string" ? got.digest : undefined;
         } catch (err) {
           if (!isEncodingFallbackError(err)) throw err;
           // Peer rolled back or no longer accepts compressed heads: invalidate cached zstd capability and retry raw once.
@@ -206,7 +229,46 @@ export class PeerPlace implements Place {
         }
       }
     }
-    await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name }, oneBytes(bytes)));
+    const got = await this.ask(this.station, withBytes({ method: "replica.put", workspace: ws, origin, gen, kind, name }, oneBytes(bytes)));
+    return typeof got?.digest === "string" ? got.digest : undefined;
+  }
+
+  /// A head put, as a patch of `base` (the bytes this place last answered it holds) where it takes patches and that is
+  /// smaller, else whole. Answers the digest of the head it holds after (undefined where it says none: one from before
+  /// patches). A patch it refuses for its data (`head base mismatch`, `head patch does not apply`) is thrown as
+  /// `HeadMoved`: the place is not where this station thought, and only a levelling from what it holds decides what next.
+  async putHead(ws: string, origin: string, gen: string, bytes: Buffer, base: Buffer | undefined): Promise<string | undefined> {
+    if (this.#peerPatch && base !== undefined && base.length <= HEAD_PATCH_MOST && bytes.length <= HEAD_PATCH_MOST) {
+      const patch = makePatch(base, bytes);
+      const whole = this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(bytes) : { body: bytes, encoding: undefined };
+      const sent = this.#peerZstd && patch.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(patch) : { body: patch, encoding: undefined };
+      if (sent.body.length < whole.body.length) {
+        const request = {
+          method: "replica.put", workspace: ws, origin, gen, kind: "head-patch", name: "head.json",
+          base: createHash("sha256").update(base).digest("hex"),
+          target: createHash("sha256").update(bytes).digest("hex"),
+          size: bytes.length,
+        };
+        const tryPatch = async (body: Buffer, encoding: "zstd" | undefined): Promise<string | undefined | null> => {
+          try {
+            const got = await this.ask(this.station, withBytes({ ...request, ...(encoding !== undefined ? { encoding } : {}) }, oneBytes(body)));
+            return typeof got?.digest === "string" ? got.digest : undefined;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("head base mismatch") || msg.includes("head patch does not apply")) throw new HeadMoved(msg);
+            if (encoding !== undefined && msg.includes("unsupported replica encoding")) return tryPatch(patch, undefined);
+            if (msg.includes("not a kind of copy")) {
+              this.#setPatch(false);
+              return null;
+            }
+            throw err;
+          }
+        };
+        const got = await tryPatch(sent.body, sent.encoding);
+        if (got !== null) return got;
+      }
+    }
+    return this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
@@ -272,7 +334,7 @@ export const DISK_LOW_REFUSAL = "disk is low; not accepting copies";
 export type Serving = {
   place: FolderPlace;
   inWorkspace: (peer: string, ws: string) => boolean;
-  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[]) => string[];
+  hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean, encodings?: string[], heads?: string[]) => string[];
   acceptOthers?: () => boolean;
   diskLow?: () => boolean;
   guardWrite?: <T>(ws: string, origin: string, fn: () => Promise<T>) => Promise<T>;
@@ -293,15 +355,17 @@ export function serve(s: Serving) {
           const encodings = Array.isArray(request.encodings)
             ? request.encodings.filter((e: unknown): e is string => typeof e === "string")
             : [];
+          const heads = Array.isArray(request.heads) ? request.heads.filter((e: unknown): e is string => typeof e === "string") : [];
           const formerly = s.hello(
             peer,
             ws,
             Array.isArray(request.formerly) ? request.formerly.filter((f: unknown) => typeof f === "string" && STATION.test(f)) : [],
             acceptCopies,
             encodings,
+            heads,
           );
           const accepting = (s.acceptOthers ? s.acceptOthers() : true) && !(s.diskLow ? s.diskLow() : false);
-          return { formerly, acceptCopies: accepting, encodings: [...REPLICA_ENCODINGS] };
+          return { formerly, acceptCopies: accepting, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] };
         }
         case "replica.list": {
           const text = Buffer.from(JSON.stringify(await s.place.origins(ws)));
@@ -313,7 +377,7 @@ export function serve(s: Serving) {
           const text = Buffer.from(JSON.stringify(await s.place.held(ws, origin)));
           const { body, encoding } = request.acceptEncoding === "zstd" ? await compressIfWorth(text) : { body: text, encoding: undefined };
           return withBytes(
-            { size: body.length, encodings: [...REPLICA_ENCODINGS], ...(encoding !== undefined ? { encoding } : {}) },
+            { size: body.length, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS], ...(encoding !== undefined ? { encoding } : {}) },
             oneBytes(body),
           );
         }
@@ -353,10 +417,34 @@ export function serve(s: Serving) {
             return { ok: true };
           }
           const gen = String(request.gen ?? "");
+          if (request.kind === "head-patch") {
+            const base = String(request.base ?? "");
+            const target = String(request.target ?? "");
+            const size = request.size;
+            if (!isHex64(base) || !isHex64(target) || !Number.isSafeInteger(size) || size < 0 || size > HEAD_PATCH_MOST) {
+              throw new Refused("head patch does not apply: request");
+            }
+            const digest = await runWrite(async () => {
+              let patch: Buffer;
+              try {
+                patch = encoding === "zstd" ? await decompressZstdStreamBounded(bytes, HEAD_PATCH_MOST) : await readBytes(bytes, HEAD_PATCH_MOST);
+              } catch (e) {
+                throw new Refused(`head patch does not apply: ${(e as Error).message}`);
+              }
+              try {
+                return await s.place.putHeadPatch(ws, origin, gen, base, target, size, patch);
+              } catch (e) {
+                const msg = (e as Error).message;
+                if (msg === "head base mismatch" || msg.startsWith("head patch does not apply")) throw new Refused(msg);
+                throw e;
+              }
+            });
+            return { ok: true, digest };
+          }
           if (request.kind === "batch" && !BATCH.test(name)) throw new Refused("not a batch's name");
           if (request.kind !== "batch" && request.kind !== "head") throw new Refused("not a kind of copy");
           if (encoding !== undefined && request.kind !== "head") throw new Refused("unsupported replica encoding");
-          await runWrite(async () => {
+          const digest = await runWrite(async () => {
             let payload: Buffer;
             if (encoding === "zstd") {
               try {
@@ -367,9 +455,11 @@ export function serve(s: Serving) {
             } else {
               payload = await readBytes(bytes, MOST);
             }
-            return s.place.put(ws, origin, gen, request.kind, name, payload);
+            if (request.kind === "head") return s.place.putHead(ws, origin, gen, payload);
+            await s.place.put(ws, origin, gen, "batch", name, payload);
+            return undefined;
           });
-          return { ok: true };
+          return digest === undefined ? { ok: true } : { ok: true, digest };
         }
         case "replica.drop": {
           // Only the station a copy is of says what of it goes; the rest only add to it.

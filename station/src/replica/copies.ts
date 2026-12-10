@@ -15,7 +15,7 @@ import { type Places, type Told, nothingTold } from "./export.ts";
 import { BATCH, GEN, HASH, type Head, STATION, VERSION, WORKSPACE, asHead, genMade } from "./format.ts";
 import { loadLocalTranscriptFiles, loadTranscriptManifest, readStreamBounded } from "./manifest.ts";
 import { FolderPlace, type Held, type Known, type Levelled, type Place, handOver, holdsAllLogical, level } from "./places.ts";
-import { type Ask, COPIES, MOST, PeerPlace, REPLICA_ENCODINGS, keepers, ranked, serve } from "./peers.ts";
+import { type Ask, COPIES, MOST, PeerPlace, REPLICA_ENCODINGS, REPLICA_HEADS, keepers, ranked, serve } from "./peers.ts";
 import { NoLink, Refused, type Rtt, bytesOf, withBytes } from "../mesh/bus.ts";
 import { Pace, bytesPerSecond } from "./pace.ts";
 import { readBytes } from "../mesh/files.ts";
@@ -344,6 +344,8 @@ export class Copies {
   #handErrTries = 0;
   readonly #handBackoff = new Map<string, { tries: number; nextAt: number }>();
   readonly #peerZstd = new Map<string, boolean>();
+  /// Which stations said they take heads as patches (`heads` in `replica.hello`/`replica.held`, peers.ts `REPLICA_HEADS`).
+  readonly #peerPatch = new Map<string, boolean>();
   /// Per `(ws, origin)` incoming write tracking and atomic rename gate for safe handover removal.
   readonly #activeWrites = new Map<string, number>();
   readonly #writeSeq = new Map<string, number>();
@@ -792,15 +794,18 @@ export class Copies {
     return new PeerPlace(peer, this.#ask, {
       zstd: this.#peerZstd.get(peer) === true,
       onZstd: (v) => { this.#peerZstd.set(peer, v); },
+      patch: this.#peerPatch.get(peer) === true,
+      onPatch: (v) => { this.#peerPatch.set(peer, v); },
     });
   }
 
   #sayHello(ws: string, peer: string, formerly = this.#was, acceptCopies = this.#acceptingCopies()): Promise<"up" | "old" | "away"> {
-    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, encodings: [...REPLICA_ENCODINGS] }).then(
+    return this.#d.ask(peer, { method: "replica.hello", workspace: ws, formerly, acceptCopies, encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] }).then(
       (answer) => {
         this.#old.delete(peer);
         this.#online.add(peer);
         this.#peerZstd.set(peer, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
+        this.#peerPatch.set(peer, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
         const accepts = answer?.acceptCopies !== false;
         const prev = this.#peerAccepts.get(peer);
         this.#peerAccepts.set(peer, accepts);
@@ -841,12 +846,13 @@ export class Copies {
 
   /// Another station is up (`replica.hello`): it is brought what it keeps of this one; what this station keeps and
   /// should hand over may go to it now. What this station once was, said back.
-  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[]): string[] {
+  heard(peer: string, ws: string, formerly: string[], acceptCopies = true, encodings?: string[], heads?: string[]): string[] {
     this.#heardFormerly(ws, peer, formerly);
     this.#old.delete(peer);
     const wasOnline = this.#online.has(peer);
     this.#online.add(peer);
     if (encodings !== undefined) this.#peerZstd.set(peer, encodings.includes("zstd"));
+    this.#peerPatch.set(peer, heads !== undefined && heads.includes("patch"));
     const prev = this.#peerAccepts.get(peer);
     this.#peerAccepts.set(peer, acceptCopies);
     if (prev !== acceptCopies) this.#changed(0);
@@ -891,7 +897,7 @@ export class Copies {
     return serve({
       place: this.kept,
       inWorkspace: (peer, ws) => this.inWorkspace(peer, ws),
-      hello: (peer, ws, formerly, acceptCopies, encodings) => this.heard(peer, ws, formerly, acceptCopies, encodings),
+      hello: (peer, ws, formerly, acceptCopies, encodings, heads) => this.heard(peer, ws, formerly, acceptCopies, encodings, heads),
       acceptOthers: () => this.#backup().acceptOthers,
       diskLow: () => this.#diskLowPaused,
       guardWrite: (ws, origin, fn) => this.#guardWrite(ws, origin, fn),
@@ -905,10 +911,11 @@ export class Copies {
   /// up all the same). One that does not answer may still run, cut off: nothing here takes it for gone.
   async answering(ws: string, station: string): Promise<boolean> {
     try {
-      const answer = await this.#d.ask(station, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies: this.#acceptingCopies(), encodings: [...REPLICA_ENCODINGS] });
+      const answer = await this.#d.ask(station, { method: "replica.hello", workspace: ws, formerly: this.#was, acceptCopies: this.#acceptingCopies(), encodings: [...REPLICA_ENCODINGS], heads: [...REPLICA_HEADS] });
       this.#old.delete(station);
       this.#online.add(station);
       this.#peerZstd.set(station, Array.isArray(answer?.encodings) && answer.encodings.includes("zstd"));
+      this.#peerPatch.set(station, Array.isArray(answer?.heads) && answer.heads.includes("patch"));
       this.#peerAccepts.set(station, answer?.acceptCopies !== false);
       this.#heardFormerly(ws, station, Array.isArray(answer?.formerly) ? answer.formerly : []);
       return true;

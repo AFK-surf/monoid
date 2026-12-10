@@ -82,6 +82,8 @@ fn Copies::level_newest_on(
       station_replica::drop_files_page,
       peer_zstd=self.peer_zstd.get(peer).unwrap_or(false),
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
+      peer_patch=self.peer_patch.get(peer).unwrap_or(false),
+      on_patch=fn(p : Bool) -> Unit { self.peer_patch.set(peer, p) },
     ) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {
