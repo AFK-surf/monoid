@@ -18,7 +18,7 @@ import { failureOf } from "../src/agents/runtime.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
 import { platform, WINDOWS } from "../src/platform/index.ts";
-import { shareRefusal } from "../src/share/index.ts";
+import { shareRefusal, signInFiles } from "../src/share/index.ts";
 import { Store } from "../src/store/store.ts";
 import { exe, machine, temp, upon } from "./accounts-fakes.ts";
 
@@ -225,10 +225,13 @@ test("a Pi subscription naming no plan (one made before `plan`) is the plan's: c
     assert.equal(c.state, "ok");
     assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).state, "unsupported");
     assert.equal(shareRefusal({ runtime: "pi", access }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
+    assert.deepEqual(signInFiles({ runtime: "pi", access }), ["pi/auth.json"]);
     assert.equal(loginCommand("pi", "/h", false, undefined, (access as { plan?: string }).plan), `PI_CODING_AGENT_DIR=${piHome("/h")} pi auth login google-ai-ultra`);
   }
   // Another plan is no such sign-in, and config.json refuses it, as it refuses the plan on a runtime without one.
   const profile = { id: "p", runtime: "pi", home, access: { kind: "subscription", plan: "chatgpt" } } as never;
+  assert.deepEqual(signInFiles({ runtime: "pi", access: { kind: "subscription", plan: "chatgpt" } }), []);
+  assert.deepEqual(signInFiles({ runtime: "pi", access: { kind: "env" } }), []);
   assert.equal((await checkQuota(profile, {}, undefined, undefined, "en")).detail === tr("en", "station.quota.ultraUnsupported"), false);
   assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "pi", access: { kind: "subscription", plan: "chatgpt" } }] }, "/x"), /pi cannot use plan "chatgpt"/);
   assert.throws(() => checkConfig({ profiles: [{ id: "p", home: "h", runtime: "claude", access: { kind: "subscription", plan: ULTRA_PLAN } }] }, "/x"), /claude cannot use plan "google-ai-ultra"/);
@@ -245,6 +248,7 @@ test("the plan's table drives it all: another harness's entry gives its runtime 
     minVersion: "9.9.9",
     command: "pi",
     dir: (home) => join(home, "hermes-ultra"),
+    signInFiles: ["hermes-ultra/auth.json"],
     login: { ...ULTRA.pi!.login, terminal: false },
     sessionModel: (model) => `ultra:${model}`,
   };
@@ -258,6 +262,8 @@ test("the plan's table drives it all: another harness's entry gives its runtime 
     assert.equal(ultraModel(harness, undefined), "ultra:gemini-4-hydrogen");
     assert.equal(isDefaultSubscriptionName({ runtime: "hermes", name: tr("en", "station.profile.ultraSubscription", { runtime: "Hermes Agent" }), access: { kind: "subscription", plan: ULTRA_PLAN } }), true);
     assert.equal(shareRefusal({ runtime: "hermes", access: { kind: "subscription", plan: ULTRA_PLAN } }), "a Google AI Ultra sign-in cannot be shared with other stations yet");
+    assert.deepEqual(signInFiles({ runtime: "hermes", access: { kind: "subscription", plan: ULTRA_PLAN } }), ["hermes-ultra/auth.json"]);
+    assert.deepEqual(signInFiles({ runtime: "hermes", access: { kind: "subscription" } }), []);
     checkConfig({ profiles: [{ id: "h", home: "h", runtime: "hermes", access: { kind: "subscription", plan: ULTRA_PLAN } }] }, "/x");
     // Its sign-in, no terminal: its link, the final URL pasted (typed with a newline), its directory signed in.
     const home = join(m.home, "hermes-profile");

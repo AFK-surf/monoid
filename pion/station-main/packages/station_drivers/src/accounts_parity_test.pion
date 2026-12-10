@@ -130,7 +130,7 @@ test "accounts parity: the Google AI Ultra plan's table decides which runtime ha
     runtime: "hermes", provider: "ultra-x", models: ["model-a"], min_version: "2.0", planless: false,
     program: "hermes", login_args: ["login", "ultra-x"], check_args: ["whoami"], terminal: false,
     home_env: fn(home : String) -> Array[(String, String)] { [("HERMES_HOME", home + "/hermes")] },
-    quiet_env: [], scrub: [],
+    quiet_env: [], sign_in_files: ["hermes/auth.json"], scrub: [],
     is_link: fn(u : String) -> Bool { u.starts_with("https://ultra.example.test/") },
     paste_marker: "paste it back",
     too_old: fn(_s : String) -> Bool { false },
@@ -152,7 +152,7 @@ test "accounts parity: the Google AI Ultra plan's table decides which runtime ha
   // Pi's entry: the one wired up, a Pi subscription naming no plan read as the plan's.
   let pi = match ultra_plan_of("pi", "subscription", "") { Some(h) => h; None => panic("pi has the plan") }
   debug_assert(ultra_login_command(pi, "/h") == "PI_CODING_AGENT_DIR=/h/pi pi auth login google-ai-ultra", "Pi's login command")
-  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
+  debug_assert(pi.models[0] == "gemini-4-hydrogen" && pi.min_version == "1.9.0" && pi.sign_in_files == ["pi/auth.json"] && ultra_scrubbed("PI_CODING_AGENT_SESSION_DIR"), "Pi's entry")
 }
 
 fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {
@@ -304,6 +304,11 @@ test "accounts-config parity: check_config refusals, passthrough, pre-providers,
   debug_assert(check_cfg_err("{\"mcpServers\":{\"chat_post\":{\"command\":\"x\"}}}").contains("is reserved"), "mcpServers SPEAKS reserved name chat_post rejected")
   debug_assert(check_cfg_err("{\"mcpServers\":{\"bad\":{\"type\":\"http\",\"url\":\"http:///no-host\"}}}").contains("invalid URL"), "mcpServers hostless URL rejected")
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"h\",\"home\":\"homes/h\",\"runtime\":\"hermes\",\"access\":{\"kind\":\"subscription\"}}]}") == "profile h: hermes cannot use access subscription", "hermes subscription rejected")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"homes/p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}]}") == "accepted", "pi google-ai-ultra accepted")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"homes/p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}]}") == "accepted", "pi planless subscription accepted")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"homes/p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"}}]}") == "profile p: pi cannot use plan \"chatgpt\"", "pi unknown plan rejected")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"p\",\"home\":\"homes/p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"\"}}]}") == "profile p: pi cannot use plan \"\"", "pi empty plan rejected")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"c\",\"home\":\"homes/c\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}]}") == "profile c: claude cannot use plan \"google-ai-ultra\"", "claude ultra plan rejected")
   debug_assert(check_cfg_err("{\"backup\":{\"stations\":[\"not-hex\"]}}").contains("backup.stations"), "backup.stations validated")
   debug_assert(check_cfg_err("{\"sandboxes\":[{\"name\":\"g\",\"kind\":\"colab\",\"gpu\":\"RTX999\"}]}").contains("gpu is one of Colab"), "sandboxes colab gpu validated")
   debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"a\",\"home\":\"h\",\"runtime\":\"claude\",\"maxConcurrentSessions\":-1}]}").contains("non-negative integer"), "profile maxConcurrentSessions validated")

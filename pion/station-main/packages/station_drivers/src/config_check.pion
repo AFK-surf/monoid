@@ -608,6 +608,7 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
     let mut key_raw = ""
     let mut is_login = false
     let mut service_opt : Option[String] = None
+    let mut plan_opt : Option[String] = None
     match base_codec::json_get(p, "access") {
       None | Some(Null) => ()
       Some(acc) => match acc {
@@ -621,6 +622,7 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
           ep_raw = cfg_opt_str(acc, "endpoint")?
           proto_opt = match cfg_opt_str(acc, "protocol")? { Some(s) if s != "" => Some(s); _ => None }
           service_opt = match cfg_opt_str(acc, "service")? { Some(s) if s != "" => Some(s); _ => None }
+          plan_opt = cfg_opt_str(acc, "plan")?
           is_login = cfg_opt_bool(acc, "login")?.unwrap_or(false)
         }
         _ => return Err("invalid type: " + cfg_describe(acc) + ", expected struct RawProfileAccess")
@@ -723,6 +725,16 @@ pub fn check_config(raw : base_codec::Json, services : Array[String] = ["colab"]
       if !cfg_runtime_access_allowed(r, kind) {
         return Err("profile " + id + ": " + runtime_kind_to_str(r) + " cannot use access " + kind)
       }
+    }
+    match plan_opt {
+      Some(plan) => {
+        for r in rts {
+          if plan == "" || ultra_plan_of(runtime_kind_to_str(r), kind, plan).is_none() {
+            return Err("profile " + id + ": " + runtime_kind_to_str(r) + " cannot use plan " + base_codec::json_stringify(base_codec::json_str(plan)))
+          }
+        }
+      }
+      None => ()
     }
     let kimi_login = kind == "api-provider" && provider_opt == Some("kimi-code") && is_login
     if cfg_needs_key(kind, provider_opt) && key == "" && !kimi_login {

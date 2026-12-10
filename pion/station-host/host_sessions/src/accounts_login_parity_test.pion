@@ -469,7 +469,7 @@ fn fake_ultra_harness() -> station_drivers::UltraHarness {
     runtime: "hermes", provider: "ultra-x", models: ["model-a", "model-b"], min_version: "2.0", planless: false,
     program: "hermes", login_args: ["login", "ultra-x"], check_args: ["whoami", "ultra-x"], terminal: false,
     home_env: fn(home : String) -> Array[(String, String)] { [("HERMES_HOME", home + "/hermes")] },
-    quiet_env: [("HERMES_QUIET", "1")], scrub: ["HERMES_HOME"],
+    quiet_env: [("HERMES_QUIET", "1")], sign_in_files: ["hermes/auth.json"], scrub: ["HERMES_HOME"],
     is_link: fn(u : String) -> Bool { u.starts_with("https://ultra.example.test/") },
     paste_marker: "paste it back",
     too_old: fn(said : String) -> Bool { said.contains("no ultra") },

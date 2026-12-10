@@ -1,8 +1,8 @@
 // The Google AI Ultra plan's allowance for third-party coding agents, by harness: how each runtime that can run on it
 // signs in to it, says whether it is signed in, and names its models. A profile on it is a subscription of that runtime
 // whose `plan` is the plan's (`access: { kind: "subscription", plan: "google-ai-ultra" }`). Everything that treats such a
-// profile apart (the access kinds a runtime takes, its login command, the sign-in, the check, its allowance, sharing, its
-// name, a session's model) asks this table, so another harness is one entry here and its runtime's driver.
+// profile apart (the access kinds a runtime takes, its login command, the sign-in, the check, its allowance, sharing,
+// moving, its name, a session's model) asks this table, so another harness is one entry here and its runtime's driver.
 // The Pion station keeps the same table.
 import type { Runtime } from "../agents/profiles.ts";
 import { piHome } from "../agents/pi.ts";
@@ -33,6 +33,9 @@ export type UltraHarness = {
   /// Its directory in a profile's home, made before signing in, and the variable that points it there.
   dir: (home: string) => string;
   dirEnv: string;
+  /// Files under a profile's home that hold its sign-in, handed over when the profile moves to another station
+  /// (share/index.ts `signInFiles`), with `/` separators so Node and Pion stations agree across OSes.
+  signInFiles: readonly string[];
   /// Variables its sign-in and check run with, and those taken away (another directory, a key).
   env: Readonly<Record<string, string>>;
   scrub: readonly string[];
@@ -79,6 +82,7 @@ export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
     command: "pi",
     dir: (home) => piHome(home),
     dirEnv: "PI_CODING_AGENT_DIR",
+    signInFiles: ["pi/auth.json"],
     env: { PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" },
     scrub: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
     login: {

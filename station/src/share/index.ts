@@ -312,14 +312,18 @@ export function signInFiles(p: Json, services: ServiceRegistry = DEFAULT_SERVICE
   }
   const out: string[] = [];
   if (kind === "subscription") {
-    const r = typeof p.runtime === "string" ? p.runtime : undefined;
-    if (r === "claude") out.push(".credentials.json", ".claude.json");
-    else if (r === "codex") out.push("auth.json");
-    else if (r === "grok") out.push(grokAuthFile(""));
-    else if (r === "cursor") out.push(cursorAuthFile(""));
-    else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
-    else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
-    else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+    const ultra = ultraOf(p?.runtime, p?.access);
+    if (ultra !== undefined) out.push(...ultra.signInFiles);
+    else {
+      const r = typeof p.runtime === "string" ? p.runtime : undefined;
+      if (r === "claude") out.push(".credentials.json", ".claude.json");
+      else if (r === "codex") out.push("auth.json");
+      else if (r === "grok") out.push(grokAuthFile(""));
+      else if (r === "cursor") out.push(cursorAuthFile(""));
+      else if (r === "devin") out.push(join(devinData(""), "devin", "credentials.toml"), devinAccountFile(""));
+      else if (r === "agy") out.push(agyToken(""), agyAccountFile(""));
+      else if (r === "kiro") out.push(join(kiroData(""), "kiro-cli", "data.sqlite3"), kiroAccountFile(""));
+    }
   }
   // (an OpenCode Go profile signed in to the OpenCode Console, a Kimi Code one to Kimi: accounts/console.ts, kimi.ts)
   if (kind === "opencode-go" && p.access.login === true) out.push(CONSOLE_FILE);

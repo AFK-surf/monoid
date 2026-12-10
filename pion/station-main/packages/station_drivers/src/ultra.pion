@@ -32,6 +32,9 @@ pub struct UltraHarness {
   /// What points it at a profile's home (all `loginCommand` shows), and what else its own commands run with.
   pub home_env : (String) -> Array[(String, String)]
   pub quiet_env : Array[(String, String)]
+  /// Files under a profile's home that hold its sign-in, handed over when the profile moves to another station
+  /// (host_upkeep `sign_in_files`), with `/` separators so Node and Pion stations agree across OSes.
+  pub sign_in_files : Array[String]
   /// Inherited variables that would point it at another directory or a key.
   pub scrub : Array[String]
   /// Its sign-in's page among the links it prints, and what it says once it waits for the address pasted back.
@@ -71,6 +74,7 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
       terminal: true,
       home_env: fn(home : String) -> Array[(String, String)] { [("PI_CODING_AGENT_DIR", home + "/pi")] },
       quiet_env: [("PI_TELEMETRY", "0"), ("PI_SKIP_VERSION_CHECK", "1")],
+      sign_in_files: ["pi/auth.json"],
       scrub: ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"],
       is_link: fn(u : String) -> Bool {
         u.starts_with("https://accounts.google.com/o/oauth2/") && u.contains("generative-language.peruserquota")
