@@ -8,7 +8,9 @@
 # native-artifacts, or built here, as only Windows can), the core is Hermes bytecode (scripts/core.sh hermes, with the
 # engine's own hermesc). Linked by link-stillfail.sh with clang for x86_64-pc-windows-msvc and lld (CC, CXX; invar's
 # host needs WebView2's SDK, fetched into its checkout by its tools/fetch-webview2.sh, run here) into
-# out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode beside it.
+# out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode beside it, and ghostty-vt.dll (the
+# app's terminals, link-stillfail.sh: libghostty-vt's Windows build is MinGW's, a DLL the app imports, native.ts's
+# ghostty-vt win32-x64 or win32-arm64) whatever the core.
 #   scripts/win.sh [build]          the app (MBUI_WIN_CORE=0: the core's bytecode not made first)
 #   scripts/win.sh run | core | put       run it; the core's bytecode (out/core/core.hbc); the core and its parts put beside it
 #   scripts/win.sh collate           the host's order of names (client/hermes-host/win_collate.h) checked
@@ -64,6 +66,9 @@ if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
   WIN_COMMANDS="build run core put collate engine-sync sealed hello setup setup-bare reports-build"
   case "${1:-build}" in *[!a-z-]*) false ;; *) case " $WIN_COMMANDS " in *" ${1:-build} "*) ;; *) false ;; esac ;; esac || { echo "win.sh: one of $WIN_COMMANDS, not $1" >&2; exit 1; }
   shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
+  ghostty_vt=$(cd "$SF_SRC" && node scripts/native.ts path ghostty-vt win32-$ARCH | tr -d '\r') || exit 1
+  # (link-stillfail.sh's: the one fetched here, not looked up again)
+  export STILLFAIL_GHOSTTY_VT_DIR="$(cygpath -m "$ghostty_vt")" ghostty_vt
   if [ "$STILLFAIL_CORE" = pion ]; then
     export LIB="$(cygpath -w "$shell");$LIB"
     export shell
@@ -86,9 +91,10 @@ built_dir() {
   [ "$STILLFAIL_CORE" != pion ] || d=$d-pion
   echo "$d"
 }
-# the libraries put beside the app: the engine and the shell (the Pion core's app: the shell alone)
+# the libraries put beside the app: the engine and the shell (the Pion core's app: the shell alone), and ghostty-vt.dll
 app_dlls() {
   if [ "$STILLFAIL_CORE" = pion ]; then echo stillfail_shell.dll; else echo stillfail_engine.dll stillfail_shell.dll; fi
+  echo ghostty-vt.dll
 }
 # variant: what MBUI_VARIANT builds the app as (from pion/app/mbui.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put
@@ -237,16 +243,16 @@ RC
   export MBUI_WIN_RES=$res
   echo "win.sh: $name 0.1.$n ($id), its resources $(wc -c < "$res") bytes ($(basename "$res"))"
 }
-# put [core]: the engine and the shell beside the app's .exe, the core's bytecode too when asked
+# put [core]: the engine, the shell and ghostty-vt.dll beside the app's .exe, the core's bytecode too when asked
 put() {
   dir=$(built_dir)
   if [ "$STILLFAIL_CORE" = pion ]; then
-    cp "$shell/stillfail_shell.dll" "$dir/" || return 1
-    sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || return 1
+    cp "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || return 1
+    sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll" || return 1
     ls -la "$dir"
     return 0
   fi
-  cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || return 1
+  cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || return 1
   [ "${1:-}" != core ] || cp "$A/out/core/core.hbc" "$dir/" || return 1
   ls -la "$dir"
 }
@@ -557,8 +563,8 @@ case ${1:-build} in
       rm -rf "$dir" && mkdir -p "$dir"
       env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$MBUI_WIN_RES" \
         "$(cygpath -m "$shell/stillfail_shell.dll.lib")" || exit 1
-      cp "$shell/stillfail_shell.dll" "$dir/" || exit 1
-      sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || exit 1
+      cp "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || exit 1
+      sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" "$dir/ghostty-vt.dll" || exit 1
       ls -la "$dir"
       exit 0
     fi
@@ -579,7 +585,7 @@ case ${1:-build} in
       ui_lib=${STILLFAIL_UI_LIB:-${STILLFAIL_UI_WORK:-$dir}/libstillfail_ui_dual_win_$ARCH.a}
       sh "$AD/check-dual-symbols.sh" "$ui_lib" "$dir/$obj.obj" llvm-nm || exit 1
     fi
-    cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || exit 1
+    cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || exit 1
     [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
     ls -la "$dir" ;;
   run) cd "$dir" && exec ./stillfail.exe ;;
