@@ -1538,7 +1538,6 @@ export class Copies {
     });
   }
 
-  /// The export brought to rest (no pass under way, nothing more waiting).
   /// The levels and hand-overs under way done, with no pass asked (tests: what a timer of its own brought).
   async levelsSettled(): Promise<void> {
     while ([...this.#keeping.values()].some((k) => k.busy) || this.#handing !== null) {
@@ -1546,6 +1545,7 @@ export class Copies {
     }
   }
 
+  /// The export brought to rest (no pass under way, nothing more waiting).
   async settleExport(): Promise<void> {
     do {
       await this.#pass();
