@@ -86,12 +86,16 @@ function artifactsOf(args: string[]): boolean | undefined {
   }
 }
 
+/// Normalizes a Claude Code station MCP URL (`/mcp/core` -> `/mcp`) so handover comparisons treat split and legacy
+/// processes on the same agents' door as identical.
+export const normalizeMcpUrl = (url: string): string => url.replace(/\/mcp\/core$/, "/mcp");
+
 /// The address of the station's tools a process was started with (its --mcp-config); null when it does not say.
 export function mcpUrlOf(args: string[]): string | null {
   try {
     const servers = JSON.parse(flagOf(args, "--mcp-config") ?? "")?.mcpServers ?? {};
     const url = TOOL_SERVERS.map((name) => servers[name]?.url).find((u) => typeof u === "string");
-    return url ?? null;
+    return url === undefined ? null : normalizeMcpUrl(url);
   } catch {
     return null;
   }
@@ -354,7 +358,23 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       await bringTranscript(home, options.resume, options.cwd, found);
     }
     const sessionId = options.resume ?? uuid();
-    const mcpConfig = options.textOnly ? { mcpServers: {} } : { mcpServers: { stillfail: { type: "http", url: options.mcpUrl, headers: { Authorization: `Bearer \${${MCP_TOKEN_VAR}}` } } } };
+    const mcpServersConfig: Record<string, { type: "http"; url: string; headers: { Authorization: string } }> = {};
+    if (!options.textOnly) {
+      const authHeader = { Authorization: `Bearer \${${MCP_TOKEN_VAR}}` };
+      const baseMcpUrl = normalizeMcpUrl(options.mcpUrl);
+      mcpServersConfig.stillfail = { type: "http", url: `${baseMcpUrl}/core`, headers: authHeader };
+      const seenExtra = new Set<string>();
+      for (const srv of options.mcpServers ?? []) {
+        if (!srv || srv === "stillfail" || srv === "ember" || seenExtra.has(srv)) continue;
+        seenExtra.add(srv);
+        mcpServersConfig[`sf-${srv}`] = {
+          type: "http",
+          url: `${baseMcpUrl}/x/${encodeURIComponent(srv)}`,
+          headers: authHeader,
+        };
+      }
+    }
+    const mcpConfig = { mcpServers: mcpServersConfig };
     const model = options.model ?? profileModel(options.profile);
     const env = keepLocal({ ...cleanEnv(SCRUBBED), ...expandRoute(profileEnv(options.profile, "claude"), options.route) });
     const tui = !options.textOnly && options.tui === true;

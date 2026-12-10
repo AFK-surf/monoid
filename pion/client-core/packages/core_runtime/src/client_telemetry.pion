@@ -16,10 +16,12 @@ struct ClientTelemetry {
   mut retry : Int64
   mut unsent : Array[base_codec::Json]
   mut sending : Option[effect::Fiber[Unit]]
+  /// The core thread's latest steps, so a chat's opening can say what held it while it waited (`core_steps.pion`).
+  steps : CoreSteps
 }
 
 fn ClientTelemetry::new() -> ClientTelemetry {
-  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None }
+  ClientTelemetry::{ generation: 0L, due: None, retry: 0L, unsent: [], sending: None, steps: CoreSteps::new() }
 }
 
 fn ClientTelemetry::clear(t : ClientTelemetry, generation : Int64) -> Unit {
@@ -300,6 +302,8 @@ struct ChatOpeningTrace {
   /// What the core had spent on each part (µs) and read afresh of Markdown as it began (`store.ts` `spentFrom`, `mdFrom`).
   spent_from : Map[String, Int64]
   md_from : Int64
+  /// How much Markdown it had read, kept and typeset as it began (`spent_counts`).
+  counts_from : Map[String, Int64]
 }
 
 /// Where the core's time went while a chat opened, by part (`store.ts` `spentSince`): this chat's making and whatever
@@ -313,6 +317,25 @@ fn chat_open_trace_spent(t : ChatOpeningTrace) -> Unit {
     }
   }
   (t.span.own_fn)("md_chars", mesh::SpanValue::Int(t.core.md_fresh_chars() - t.md_from))
+  // (how much of what its Markdown parts did: rows and bytes of `md_kept` read, trees read of them, formulas typeset)
+  let counts = t.core.spent_counts()
+  for k in counts.keys() {
+    let n = counts.get(k).unwrap_or(0L) - t.counts_from.get(k).unwrap_or(0L)
+    if n > 0L {
+      (t.span.own_fn)("n." + k, mesh::SpanValue::Int(n))
+    }
+  }
+  // (the largest single tree it read: what one message alone cost it)
+  let most = t.core.md_tree_max()
+  if most > 0L {
+    (t.span.own_fn)("n.md.tree_max_bytes", mesh::SpanValue::Int(most))
+  }
+  // (its view's making less the Markdown read in it: the rest of the projection)
+  let part = fn(k : String) -> Int64 { now.get(k).unwrap_or(0L) - t.spent_from.get(k).unwrap_or(0L) }
+  let rest = part("chat.project") - part("md.tree_parse") - part("md.fresh")
+  if rest >= 500L {
+    (t.span.own_fn)("ms.chat.project_rest", mesh::SpanValue::Int((rest + 500L) / 1000L))
+  }
 }
 
 fn chat_open_trace_finish(trace : Option[ChatOpeningTrace], failed : Bool, cancelled : Bool = false) -> Unit {

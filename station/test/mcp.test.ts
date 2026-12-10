@@ -4,7 +4,9 @@ import { test } from "node:test";
 import { AGY_TOOL_BUDGET } from "../src/agents/agy.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED } from "../src/agents/claude.ts";
 import { listingFor } from "../src/sessions/agents.ts";
-import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
+import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, type McpScope, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
+import { parseMcpScope, peerHttpBase } from "../src/tools/http.ts";
+import { isSessionServerTool } from "../src/comma/cmft.ts";
 
 const echo: Tool = {
   name: "echo",
@@ -372,4 +374,95 @@ test("linear fitted() and indirectTool() match brute-force byte accounting acros
   assert.ok(countZero.description.includes(`(${sample.length} of them`));
   assert.equal(indirectTool(sample, fullW).description, full.description);
   assert.notEqual(indirectTool(sample, fullW - 1).description, full.description);
+});
+
+test("scoped MCP endpoints (/mcp, /mcp/core, /mcp/x/<server>) isolate core tools from external & session servers", async () => {
+  assert.deepEqual(parseMcpScope("/mcp"), { kind: "all" });
+  assert.deepEqual(parseMcpScope("/mcp/core"), { kind: "core" });
+  assert.deepEqual(parseMcpScope("/mcp/x/winnow"), { kind: "server", server: "winnow" });
+  assert.deepEqual(parseMcpScope("/mcp/x/open-loop%20v2"), { kind: "server", server: "open-loop v2" });
+  assert.equal(parseMcpScope("/mcp/x/"), null);
+  assert.equal(parseMcpScope("/mcp/x/a/b"), null);
+  assert.equal(peerHttpBase("http://127.0.0.1:4750/mcp"), "http://127.0.0.1:4750/peer");
+  assert.equal(peerHttpBase("http://127.0.0.1:4750/mcp/core"), "http://127.0.0.1:4750/peer");
+
+  assert.equal(isSessionServerTool("mcp__sf-cft__reply_to_user", ["cft"]), true);
+  assert.equal(isSessionServerTool("mcp__stillfail__cft__reply_to_user", ["cft"]), true);
+  assert.equal(isSessionServerTool("mcp__sf-other__reply_to_user", ["cft"]), false);
+
+  const calls: string[] = [];
+  const extTool: Tool = {
+    name: "winnow__query",
+    description: "[winnow] Query logs",
+    inputSchema: { type: "object" },
+    mcpServer: "winnow",
+    mcpTool: "query",
+    run: async () => {
+      calls.push("winnow:query");
+      return "winnow-ok";
+    },
+  };
+  const globalCft: Tool = {
+    name: "cft__legacy",
+    description: "[cft] Global legacy",
+    inputSchema: { type: "object" },
+    mcpServer: "cft",
+    mcpTool: "legacy",
+    run: async () => {
+      calls.push("global-cft:legacy");
+      return "global-cft";
+    },
+  };
+  const sessionCft: Tool = {
+    name: "cft__reply",
+    description: "[cft] Session reply",
+    inputSchema: { type: "object" },
+    mcpServer: "cft",
+    mcpTool: "reply",
+    run: async () => {
+      calls.push("session-cft:reply");
+      return "session-cft";
+    },
+  };
+
+  const e = new McpEndpoint(
+    (token) => (token === "good" ? "session-1" : undefined),
+    [echo],
+    undefined,
+    undefined,
+    {
+      dynamicTools: async () => [extTool, globalCft],
+      sessionTools: () => ({ tools: [sessionCft], shadowedServers: new Set(["cft"]) }),
+    },
+  );
+  const callScope = (scope: McpScope, body: unknown) => e.handle("POST", "Bearer good", JSON.stringify(body), undefined, scope);
+
+  assert.deepEqual(await e.externalServersFor("session-1"), ["cft", "winnow"]);
+
+  // /mcp merged view keeps native + external + session (with global cft shadowed).
+  const allList: any = (await callScope({ kind: "all" }, { jsonrpc: "2.0", id: 1, method: "tools/list" })).body;
+  assert.deepEqual(allList.result.tools.map((t: any) => t.name).sort(), ["cft__reply", "echo", "winnow__query"]);
+
+  // /mcp/core exposes ONLY native tools (no winnow, no cft).
+  const coreList: any = (await callScope({ kind: "core" }, { jsonrpc: "2.0", id: 2, method: "tools/list" })).body;
+  assert.deepEqual(coreList.result.tools.map((t: any) => t.name), ["echo"]);
+  const coreExtCall: any = (await callScope({ kind: "core" }, { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "winnow__query", arguments: {} } })).body;
+  assert.equal(coreExtCall.error?.code, -32602);
+
+  // /mcp/x/winnow exposes bare tool name `query` and routes calls cleanly.
+  const wInit: any = (await callScope({ kind: "server", server: "winnow" }, { jsonrpc: "2.0", id: 4, method: "initialize", params: {} })).body;
+  assert.equal(wInit.result.serverInfo.name, "sf-winnow");
+  const wList: any = (await callScope({ kind: "server", server: "winnow" }, { jsonrpc: "2.0", id: 5, method: "tools/list" })).body;
+  assert.deepEqual(wList.result.tools.map((t: any) => t.name), ["query"]);
+  const wCall: any = (await callScope({ kind: "server", server: "winnow" }, { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "query", arguments: {} } })).body;
+  assert.equal(wCall.result.content[0].text, "winnow-ok");
+
+  // /mcp/x/cft respects CMFT session shadowing (lists bare `reply`, blocks global `legacy`).
+  const cList: any = (await callScope({ kind: "server", server: "cft" }, { jsonrpc: "2.0", id: 7, method: "tools/list" })).body;
+  assert.deepEqual(cList.result.tools.map((t: any) => t.name), ["reply"]);
+  const cLegacy: any = (await callScope({ kind: "server", server: "cft" }, { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "legacy", arguments: {} } })).body;
+  assert.equal(cLegacy.error?.code, -32602);
+  const cReply: any = (await callScope({ kind: "server", server: "cft" }, { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "reply", arguments: {} } })).body;
+  assert.equal(cReply.result.content[0].text, "session-cft");
+  assert.deepEqual(calls, ["winnow:query", "session-cft:reply"]);
 });
