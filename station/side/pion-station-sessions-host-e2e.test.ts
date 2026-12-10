@@ -1545,6 +1545,9 @@ rl.on("line", async (line) => {
     JSON.stringify({
       engine: "pion",
       driveRoots: [join(data, "drive")],
+      // (every runtime but Codex keeps its process warm, each idle one counted against this cap as hub.ts `evictIdle`
+      // counts them: room for all eight here, so the legacy agy process is still warm for the handover below)
+      maxWarmClaude: 16,
       profiles: [
         mkProfile("p-agy", "agy", { models: ["gemini-4-neon"] }),
         mkProfile("p-devin", "devin"),

@@ -1143,6 +1143,7 @@ jobs:
           engines pion/station-host/tests/e2e/whole-move-workspaces.test.ts > "$RUNNER_TEMP/workspaces.tap" 2>&1 & p_ws=$!
           engines pion/station-host/tests/e2e/waiting-timers-handover.test.ts > "$RUNNER_TEMP/waiting.tap" 2>&1 & p_wait=$!
           engines pion/station-host/tests/e2e/warm-runners-handover.test.ts > "$RUNNER_TEMP/warm.tap" 2>&1 & p_warm=$!
+          engines pion/station-host/tests/e2e/all-runtimes-handover.test.ts > "$RUNNER_TEMP/all-runtimes.tap" 2>&1 & p_all=$!
           engines pion/station-host/tests/e2e/cross-engine-front.test.ts > "$RUNNER_TEMP/front.tap" 2>&1 & p_front=$!
           # The deliberate stalls have separate deadlines. Run the four cases at the same time.
           stall_cases=('keeps neither' 'stands still is gone' 'startup recovery' 'worker join hangs')
@@ -1160,6 +1161,7 @@ jobs:
           wait "$p_ws" || { cat "$RUNNER_TEMP/workspaces.tap"; rc=1; }
           wait "$p_wait" || { cat "$RUNNER_TEMP/waiting.tap"; rc=1; }
           wait "$p_warm" || { cat "$RUNNER_TEMP/warm.tap"; rc=1; }
+          wait "$p_all" || { cat "$RUNNER_TEMP/all-runtimes.tap"; rc=1; }
           wait "$p_front" || { cat "$RUNNER_TEMP/front.tap"; rc=1; }
           for i in "${!p_stalls[@]}"; do
             wait "${p_stalls[i]}" || { cat "$RUNNER_TEMP/stall-$i.tap"; rc=1; }
@@ -1174,12 +1176,13 @@ jobs:
           grep -Fx '# pass 1' "$RUNNER_TEMP/workspaces.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/waiting.tap"
           grep -Fx '# pass 6' "$RUNNER_TEMP/warm.tap"
+          grep -Fx '# pass 1' "$RUNNER_TEMP/all-runtimes.tap"
           grep -Fx '# pass 1' "$RUNNER_TEMP/front.tap"
           for i in "${!stall_cases[@]}"; do
             grep -Fx '# pass 1' "$RUNNER_TEMP/stall-$i.tap"
             grep -Fx '# fail 0' "$RUNNER_TEMP/stall-$i.tap"
           done
-          for f in hops retired turns moves workspaces waiting warm front; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
+          for f in hops retired turns moves workspaces waiting warm all-runtimes front; do grep -Fx '# fail 0' "$RUNNER_TEMP/$f.tap"; done
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
