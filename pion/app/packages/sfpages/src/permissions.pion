@@ -237,8 +237,8 @@ fn archiving_row_node(v : view::View, core : settings::Core, stint : () -> Int, 
 ///|
 /// A station's own archiving (StationArchivingForm) as nodes, laid out by the `width` its frame gives it: its review (how it stands, the way to it), how
 /// it archives, after how long idle (where it archives), and Slack's, each a choice of the ways the core offers and a
-/// note; only its managers change it (`canEdit`: else said so first, and no choice saves), and none while a save of it
-/// is on its way. A way the core does not allow (reviewed where nothing reviews) is not saved; nor the one chosen
+/// note; only its managers change it (`canEdit`: else said so first, and no choice saves); one made while a save of it
+/// is on its way is shown at once and saved after it, the latest alone. A way the core does not allow (reviewed where nothing reviews) is not saved; nor the one chosen
 /// again. Offline, connecting, or a station too old to say: that, alone.
 pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -> settings::Here, station : String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
   let s = fn() { settings::station_of(core, here(), station) }
@@ -259,6 +259,9 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
   let slack_offered = fn() { collections::arr_map(settings::items(view(), "slackDaysOffered"), fn(n) { (if n is codec::Json::Number(n, _) { Some(n) } else { None }).unwrap_or(0.0) }) }
   let station_ver = fn() { settings::station_read(core, here(), station).version }
   let in_flight : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
+  // The last choice made while a save is on its way: shown at once, saved as that one is answered either way (the
+  // latest wins, one save on its way at a time, so whichever core is under it takes them in the order made).
+  let queued : signals::Signal[Option[(String, Double, Double, Bool)]] = signals::signal(Option::None)
   // Bridges the brief window between an acknowledged PUT and the station overview topic catching up.
   let receipt : signals::Signal[Option[((String, Double, Double, Bool), Int)]] = signals::signal(Option::None)
   let save_seq : signals::Ref[Int] = signals::ref_new(0)
@@ -266,9 +269,10 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
     (mode(), settings::number(view(), "days"), settings::number(view(), "slackDays"), settings::flag(view(), "reviewed"))
   }
   let effective_state = fn() {
-    match in_flight.get() {
-      Some(w) => w
-      Option::None =>
+    match (queued.get(), in_flight.get()) {
+      (Some(q), _) => q
+      (_, Some(w)) => w
+      _ =>
       match receipt.get() {
         Some((acked, _)) => acked
         Option::None => server_state()
@@ -314,15 +318,9 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       _ => ()
     }
   })
-  // (as it is when a choice is made: what it reads not followed by what chose)
-  let locked = fn() {
-    signals::untracked(fn() {
-      !settings::flag(view(), "canEdit") ||
-      in_flight.get() is Some(_) ||
-      settings::is_doing(core, ["archiving.save"], [("station", station)])
-    })
-  }
-  let submit = fn(target_mode : String, days : Double, slack : Double, reviewed : Bool) {
+  // (as it is when a choice is made: what it reads not followed by what chose; a save on its way locks nothing)
+  let locked = fn() { signals::untracked(fn() { !settings::flag(view(), "canEdit") }) }
+  let send = fn(target_mode : String, days : Double, slack : Double, reviewed : Bool) {
     save_seq.v += 1
     let seq = save_seq.v
     let before = signals::untracked(effective_state)
@@ -352,6 +350,25 @@ pub fn station_archiving_node(v : view::View, core : settings::Core, here : () -
       }
     })
   }
+  let submit = fn(target_mode : String, days : Double, slack : Double, reviewed : Bool) {
+    if signals::untracked(fn() { in_flight.get() }) is Some(_) {
+      queued.set(Some((target_mode, days, slack, reviewed)))
+    } else {
+      send(target_mode, days, slack, reviewed)
+    }
+  }
+  // (the save on its way answered, either way: the choice queued meanwhile saved now)
+  v.reacts(at_start=false, fn() { in_flight.get() is Some(_) }, fn(going) {
+    if !going {
+      match signals::untracked(fn() { queued.get() }) {
+        Some((m, d, sl, rev)) => {
+          queued.set(Option::None)
+          send(m, d, sl, rev)
+        }
+        Option::None => ()
+      }
+    }
+  })
   // (each choice's block by how many ways it offers: a choice is made for as many as it has, made again for another
   // number)
   let blocks = fn() {

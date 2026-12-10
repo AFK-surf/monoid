@@ -463,6 +463,47 @@ fn batch_each(core : settings::Core, calls : Array[(String, String, codec::Json)
 }
 
 ///|
+/// A batch of 分享 / 停止分享 run: at once, nothing locked while it goes (each row's sharing shown as asked where the
+/// core shows it at once); one asked while another runs goes after it, in the order asked, so a core that writes as it
+/// is answered takes them in that order too. `sharing` says one runs, for its button's progress.
+fn share_batch_go(core : settings::Core, calls : Array[(String, String, codec::Json)], sharing : signals::Signal[Bool], waiting : Array[() -> Unit], done : (Array[String]) -> Unit, still_here : () -> Bool) -> Unit {
+  let run = fn() {
+    sharing.set(true)
+    batch_each(core, calls, fn(failed) {
+      if signals::untracked(still_here) {
+        batch_said(core, calls.length(), failed, sf::t("web-pages.profiles.batch.done", args=[("n", calls.length().to_string())]))
+        done(collections::arr_map(failed, fn(f) { f.0 }))
+      }
+      share_batch_next(sharing, waiting)
+    })
+  }
+  if signals::untracked(fn() { sharing.get() }) {
+    waiting.push(run)
+  } else {
+    run()
+  }
+}
+
+///|
+/// The batch waiting next run, or none running any more.
+fn share_batch_next(sharing : signals::Signal[Bool], waiting : Array[() -> Unit]) -> Unit {
+  if waiting.length() > 0 {
+    let next = waiting[0]
+    let rest : Array[() -> Unit] = []
+    for i in 1..<waiting.length() {
+      rest.push(waiting[i])
+    }
+    waiting.clear()
+    for f in rest {
+      waiting.push(f)
+    }
+    next()
+  } else {
+    sharing.set(false)
+  }
+}
+
+///|
 /// Reports batch completion: `ok_msg` when all succeeded, else partial failure summary.
 fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], ok_msg : String) -> Unit {
   if failed.length() == 0 {
@@ -483,7 +524,7 @@ fn batch_said(core : settings::Core, n : Int, failed : Array[(String, String)], 
 /// - All unshared (`all_unshared`) -> first-share default
 /// - Mixed or multiple custom allow lists -> neutral undecided state (`initial=true, follow=false`, Primary disabled
 ///   until user explicitly chooses a policy).
-pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, skipped? : Int, still_here? : () -> Bool) -> Unit {
+pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stations : Array[codec::Json], sharing : signals::Signal[Bool], waiting : Array[() -> Unit], done : (Array[String]) -> Unit, skipped? : Int, still_here? : () -> Bool) -> Unit {
   let skipped = match skipped { Some(x) => x, None => 0 }
   let still_here = match still_here { Some(x) => x, None => fn() { true } }
 
@@ -587,15 +628,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
           pick.params(address, settings::text(settings::field(rv, "profile"), "id"), share_station_id(address), settings::flag(rv, "shared")),
         )
       })
-      busy.set(true)
-      batch_each(core, calls, fn(failed) {
-        busy.set(false)
-        if !signals::untracked(still_here) {
-          return
-        }
-        batch_said(core, calls.length(), failed, sf::t("web-pages.profiles.batch.done", args=[("n", calls.length().to_string())]))
-        done(collections::arr_map(failed, fn(f) { f.0 }))
-      })
+      share_batch_go(core, calls, sharing, waiting, done, still_here)
     }, tone=.Primary, disabled=fn() { !pick.any() }, loc="src/sfpages/share_pick.pion@stillfail")
     |> ignore
   })
@@ -603,7 +636,7 @@ pub fn pick_stations_many(core : settings::Core, rows : Array[codec::Json], stat
 
 ///|
 /// Batch 停止分享 for `rows`: confirms once, then stops sharing each shared row.
-pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], busy : signals::Signal[Bool], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
+pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], sharing : signals::Signal[Bool], waiting : Array[() -> Unit], done : (Array[String]) -> Unit, still_here? : () -> Bool) -> Unit {
   let still_here = match still_here { Some(v) => v, None => fn() { true } }
 
   let shared = collections::arr_filter(rows, fn(r) { settings::flag(Some(r), "canBatchShare") && settings::flag(Some(r), "shared") })
@@ -622,15 +655,7 @@ pub fn stop_sharing_many(core : settings::Core, rows : Array[codec::Json], busy 
         settings::obj([("station", settings::str(settings::text(rv, "station"))), ("id", settings::str(settings::text(settings::field(rv, "profile"), "id"))), ("on", codec::Json::False)]),
       )
     })
-    busy.set(true)
-    batch_each(core, calls, fn(failed) {
-      busy.set(false)
-      if !signals::untracked(still_here) {
-        return
-      }
-      batch_said(core, calls.length(), failed, sf::t("web-pages.profiles.batch.done", args=[("n", calls.length().to_string())]))
-      done(collections::arr_map(failed, fn(f) { f.0 }))
-    })
+    share_batch_go(core, calls, sharing, waiting, done, still_here)
   }, danger=true, facts=[(sf::t("common.confirmFact.count"), shared.length().to_string())])
 }
 

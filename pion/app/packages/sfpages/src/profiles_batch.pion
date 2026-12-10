@@ -15,11 +15,14 @@ import "view"
 pub struct ProfilesBatch {
   chosen : sf::LiveMap[String, Bool]
   busy : signals::Signal[Bool]
+  /// A batch of 分享 / 停止分享 runs (its button's progress; it locks nothing), and those asked meanwhile, in order.
+  sharing : signals::Signal[Bool]
+  share_waiting : Array[() -> Unit]
 }
 
 ///|
 pub fn ProfilesBatch::new() -> ProfilesBatch {
-  ProfilesBatch::{ chosen: sf::LiveMap::new(), busy: signals::signal(false) }
+  ProfilesBatch::{ chosen: sf::LiveMap::new(), busy: signals::signal(false), sharing: signals::signal(false), share_waiting: [] }
 }
 
 ///|
@@ -213,27 +216,27 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       if all_p.length() == 1 && sh.length() == 1 {
         on_edit_one(sh[0])
       } else {
-        pick_stations_many(core, sh, signals::untracked(stations), batch.busy, finished, skipped=all_p.length() - sh.length(), still_here=still_here)
+        pick_stations_many(core, sh, signals::untracked(stations), batch.sharing, batch.share_waiting, finished, skipped=all_p.length() - sh.length(), still_here=still_here)
       }
-    }, tone=.Plain, busy=fn() { batch.busy.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Plain, busy=fn() { batch.busy.get() || batch.sharing.get() }, disabled=fn() { shareable().is_empty() || batch.busy.get() || stations().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.moveTo") }, fn() {
       move_profiles_many(core, signals::untracked(picked), signals::untracked(stations), batch.busy, finished, still_here=still_here)
-    }, tone=.Plain, disabled=fn() { batch.busy.get() || !has_move_target() }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Plain, disabled=fn() { batch.busy.get() || batch.sharing.get() || !has_move_target() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.refresh") }, fn() {
       refresh_profiles_many(core, signals::untracked(picked), batch.busy, finished, still_here=still_here)
-    }, tone=.Plain, disabled=fn() { batch.busy.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Plain, disabled=fn() { batch.busy.get() || batch.sharing.get() || picked().is_empty() }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::button_node(acts, fn() { sf::t("web-pages.profiles.manage.delete") }, fn() {
       delete_profiles_many(core, signals::untracked(picked), signals::untracked(stations), batch.busy, finished, still_here=still_here)
-    }, tone=.Danger, disabled=fn() { batch.busy.get() || !collections::arr_iter(picked()).any(fn(r) { !settings::flag(Some(r), "machine") }) }, loc="src/sfpages/profiles_batch.pion@stillfail")
+    }, tone=.Danger, disabled=fn() { batch.busy.get() || batch.sharing.get() || !collections::arr_iter(picked()).any(fn(r) { !settings::flag(Some(r), "machine") }) }, loc="src/sfpages/profiles_batch.pion@stillfail")
     |> ignore
     sf::action_box_node(acts, fn() { sf::t("web-pages.profiles.manage.more") }, fn(at) {
       let now = signals::untracked(picked)
       let any_shared = collections::arr_iter(now).any(fn(r) { can_share_row(r) && settings::flag(Some(r), "shared") })
       let any_cap = collections::arr_iter(now).any(fn(r) { profile_max_sessions(settings::field(Some(r), "profile")) })
-      sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.busy, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap, further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
+      sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.sharing, batch.share_waiting, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap, further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
     }, fn(btn) {
       let bh = sf::button_height()
       sf::style_node(btn, fn() { pb_more_btn().then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")

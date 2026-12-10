@@ -49,6 +49,7 @@ struct PutShown {
 /// A write asked: the call, its operation and what it sends, what it sets, its number.
 struct PutAsk {
   id : Int64
+  at : PutAt
   op : String
   params : base_codec::Json
   sets : Array[PutSet]
@@ -159,7 +160,7 @@ pub fn ClientCore::profile_puts_shown(self : ClientCore) -> Bool {
 /// `value` at `path` in object `v` (`path` dotted: `share.allow`): put, or taken out where `gone`. Only where each
 /// object on the way is there, and the field itself unless `add` (a part of the overview that leaves it out stays
 /// without it): nothing is made that its station did not say.
-fn put_at_path(v : base_codec::Json, path : Array[String], i : Int, value : base_codec::Json, gone : Bool, add : Bool) -> base_codec::Json {
+fn put_at_path(v : base_codec::Json, path : Array[String], i : Int, value : base_codec::Json, gone : Bool, add : Bool, has : Bool = false) -> base_codec::Json {
   if !present::cj_is_obj(v) {
     return v
   }
@@ -168,6 +169,23 @@ fn put_at_path(v : base_codec::Json, path : Array[String], i : Int, value : base
     if gone {
       return present::cj_without(v, k)
     }
+    // (a list with the string in it: put at its end where it has it not, as its station puts it)
+    if has {
+      return match present::cj_get(v, k) {
+        Some(base_codec::Json::Arr(xs)) => if put_has(xs, value) {
+          v
+        } else {
+          let more : Array[base_codec::Json] = []
+          for x in xs {
+            more.push(x)
+          }
+          more.push(value)
+          present::cj_with(v, k, base_codec::json_arr(more))
+        }
+        None | Some(base_codec::Json::Null) => if add { present::cj_with(v, k, base_codec::json_arr([value])) } else { v }
+        _ => v
+      }
+    }
     if !add && present::cj_get(v, k).is_none() {
       return v
     }
@@ -175,7 +193,7 @@ fn put_at_path(v : base_codec::Json, path : Array[String], i : Int, value : base
     return present::cj_with(present::cj_without(v, k + "More"), k, value)
   }
   match present::cj_get(v, k) {
-    Some(inner) if present::cj_is_obj(inner) => present::cj_with(v, k, put_at_path(inner, path, i + 1, value, gone, add))
+    Some(inner) if present::cj_is_obj(inner) => present::cj_with(v, k, put_at_path(inner, path, i + 1, value, gone, add, has~))
     _ => v
   }
 }
@@ -191,7 +209,22 @@ fn put_get_path(v : base_codec::Json, path : Array[String]) -> Option[base_codec
   Some(cur)
 }
 
-fn put_path(field : String) -> Array[String] {
+/// Whether list `xs` has `value`.
+fn put_has(xs : Array[base_codec::Json], value : base_codec::Json) -> Bool {
+  for x in xs {
+    if put_eq(x, value) {
+      return true
+    }
+  }
+  false
+}
+
+/// Where field `field` is (dotted where it is inside another), the string `PUT_HAS` asks it to have left out.
+fn put_path(whole : String) -> Array[String] {
+  let field = match whole.index_of(PUT_HAS_AT) {
+    i if i >= 0 => whole.slice(0, i)
+    _ => whole
+  }
   let out : Array[String] = []
   let mut from = 0
   for i in 0..<field.length() {
@@ -214,13 +247,30 @@ fn put_fields_over(sh : PutShown, v : base_codec::Json, whole : Bool = true) -> 
   }
   let add = whole || profile
   let mut out = v
+  // (in the order first asked, whatever order the map keeps: two strings added to one list land as asked)
+  let order : Array[(Int, String)] = []
   for f in sh.fields.keys() {
     match sh.fields.get(f) {
       Some(xs) if xs.length() > 0 => {
-        let x = xs[xs.length() - 1]
-        out = put_at_path(out, put_path(f), 0, x.value, x.how == PUT_GONE, add)
+        let at = xs[0].seq
+        let mut i = order.length()
+        order.push((at, f))
+        while i > 0 && order[i - 1].0 > at {
+          order[i] = order[i - 1]
+          i -= 1
+        }
+        order[i] = (at, f)
       }
       _ => ()
+    }
+  }
+  for o in order {
+    match sh.fields.get(o.1) {
+      Some(xs) => {
+        let x = xs[xs.length() - 1]
+        out = put_at_path(out, put_path(o.1), 0, x.value, x.how == PUT_GONE, add, has=x.how == PUT_HAS)
+      }
+      None => ()
     }
   }
   out
@@ -341,9 +391,59 @@ fn ClientCore::puts_overview_shown(self : ClientCore, station : String, o : base
         }
         _ => ()
       }
+      // (the agents' memory's: `puts_memory_shown`)
+      PutAt::Skill(_) => ()
     }
   }
   out
+}
+
+/// Station `station`'s agents' memory as last read (`GET /memory`), with what is put of its skills shown.
+fn ClientCore::puts_memory_shown(self : ClientCore, station : String, said : base_codec::Json) -> base_codec::Json {
+  if self.puts.shown.length() == 0 || !present::cj_is_obj(said) {
+    return said
+  }
+  let prefix = station + "\nskill\u{1}"
+  let mut any = false
+  for key in self.puts.shown.keys() {
+    if key.starts_with(prefix) {
+      any = true
+    }
+  }
+  if !any {
+    return said
+  }
+  let skills : Array[base_codec::Json] = []
+  for x in present::cj_arr(said, "skills") {
+    let key = puts_key(station, PutAt::Skill(present::cj_text(x, "name").unwrap_or("")))
+    skills.push(match self.put_shown_now(key) {
+      Some(sh) => put_fields_over(sh, x, whole=false)
+      None => x
+    })
+  }
+  present::cj_with(said, "skills", base_codec::json_arr(skills))
+}
+
+/// What a write of `at` is known by: the number of the read of what it is in (the overview, the agents' memory) that
+/// lets it go once answered; `again` where that read is begun now (its answer never came), not by its operation. None
+/// where nothing here shows it (an agents' memory neither held nor shown): known at once.
+fn ClientCore::put_read_after(self : ClientCore, station : String, at : PutAt, again : Bool) -> Option[Int] {
+  if at.of_memory() {
+    if !self.memory_doc_shown(station) && !self.memory_docs.held.contains(station) {
+      return None
+    }
+    self.read_memory_doc(station)
+    return Some(self.memory_docs.seqs.get(station).unwrap_or(0L).to_int())
+  }
+  match self.station_events(station) {
+    Some(ev) => {
+      if again {
+        self.station_overview_again(station)
+      }
+      Some(ev.overview_read_after())
+    }
+    None => Some(0)
+  }
 }
 
 /// What reads station `station`'s overview told again (its pages, its parts, its lists, the accounts' pages), in this
@@ -355,6 +455,7 @@ fn ClientCore::puts_told(self : ClientCore, station : String) -> Unit {
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
       "profileDetail" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
+      "memory" => topic_text(t, "station") == station
       _ => false
     }
   })
@@ -408,7 +509,7 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
     }
   }
   self.puts_told(station)
-  let ask = PutAsk::{ id, op: name, params, sets: plan.sets, seq, ws, gen }
+  let ask = PutAsk::{ id, at: plan.at, op: name, params, sets: plan.sets, seq, ws, gen }
   match self.puts.waiting.get(key) {
     Some(q) => q.push(ask)
     None => self.puts.waiting.set(key, [ask])
@@ -421,6 +522,21 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
 
 /// The thing `at` names of `station` as shown now (what a plan reads to say what it sets).
 fn ClientCore::put_thing_shown(self : ClientCore, station : String, at : PutAt) -> base_codec::Json {
+  match at {
+    PutAt::Skill(name) => {
+      let said = match self.memory_doc_now(station) {
+        Some(d) => d.said.unwrap_or(base_codec::Json::Null)
+        None => base_codec::Json::Null
+      }
+      for x in present::cj_arr(self.puts_memory_shown(station, said), "skills") {
+        if present::cj_text(x, "name") == Some(name) {
+          return x
+        }
+      }
+      return base_codec::Json::Null
+    }
+    _ => ()
+  }
   let o = match self.overview_held(station) {
     Some(o) => o
     None => return base_codec::Json::Null
@@ -436,6 +552,7 @@ fn ClientCore::put_thing_shown(self : ClientCore, station : String, at : PutAt) 
       base_codec::Json::Null
     }
     PutAt::Member(list, _) => present::cj_at(self.puts_overview_shown(station, o), list)
+    PutAt::Skill(_) => base_codec::Json::Null
   }
 }
 
@@ -473,11 +590,14 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
     match r {
       Ok(v) => {
         // (answered: known once the station says it, or once a read begun after this answer is answered)
-        let after = match self.station_events(station) {
-          Some(ev) => ev.overview_read_after()
-          None => 0
+        // (an operation whose answer reads nothing again here, `slack.identity`'s: its overview read again now)
+        match self.put_read_after(station, ask.at, !put_reads_overview(ask.op, ask.params)) {
+          Some(after) => self.put_mark(key, ask.seq, 1, after)
+          None => {
+            self.put_drop(key, ask.seq)
+            self.puts_told(station)
+          }
         }
-        self.put_mark(key, ask.seq, 1, after)
         self.puts_known(station)
         self.reply_later(protocol::CoreEvent::Ok(ask.id, v, None))
       }
@@ -491,14 +611,13 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
         } else {
           // (its answer never came: it may have been sent. Shown till the station's word comes, read again now;
           // never sent again by itself)
-          let after = match self.station_events(station) {
-            Some(ev) => {
-              self.station_overview_again(station)
-              ev.overview_read_after()
+          match self.put_read_after(station, ask.at, true) {
+            Some(after) => self.put_mark(key, ask.seq, 2, after)
+            None => {
+              self.put_drop(key, ask.seq)
+              self.puts_told(station)
             }
-            None => 0
           }
-          self.put_mark(key, ask.seq, 2, after)
         }
         self.reply_later(protocol::CoreEvent::Err(ask.id, e))
       }
@@ -524,6 +643,18 @@ fn ClientCore::put_failed_said(self : ClientCore, op : String, params : base_cod
       self.push_topic_changes("doing")
     }
   })
+}
+
+/// Whether operation `op`'s answer reads its station's overview again (`choose_perform_k`'s `afterWrite`).
+fn put_reads_overview(op : String, params : base_codec::Json) -> Bool {
+  match ops_request(op, params) {
+    OpResult::Ok(r) =>
+    match r.effect {
+      OpEffect::Overview | OpEffect::OverviewAlso(_) | OpEffect::Connect(_) | OpEffect::Slack => true
+      _ => false
+    }
+    _ => false
+  }
 }
 
 /// Whether a write's refusal is the station's or this core's own (it never went, or the station said no), not a
@@ -610,6 +741,10 @@ fn put_said(at : PutAt, thing : Option[base_codec::Json], f : String, x : PutFie
           false
         } else if x.how == PUT_SET {
           put_same_strings(v, x.value)
+        } else if x.how == PUT_HAS {
+          put_has(present::cj_arr_of(v), x.value)
+        } else if x.how == PUT_PATHS {
+          put_same_paths(v, x.value)
         } else {
           put_eq(v, x.value)
         }
@@ -618,12 +753,40 @@ fn put_said(at : PutAt, thing : Option[base_codec::Json], f : String, x : PutFie
   }
 }
 
-/// Whether two values are the same, a number by its value however it is written (`30` and `30.0`).
+/// Whether two values are the same, a number by its value however it is written (`30` and `30.0`), an object by its
+/// fields in any order.
 fn put_eq(a : base_codec::Json, b : base_codec::Json) -> Bool {
   match (a, b) {
     (base_codec::Json::Num(x, _), base_codec::Json::Num(y, _)) => x == y
+    (base_codec::Json::Obj(xs), base_codec::Json::Obj(ys)) => {
+      if xs.length() != ys.length() {
+        return false
+      }
+      for x in xs {
+        match present::cj_get(b, x.0) {
+          Some(y) => if !put_eq(x.1, y) { return false }
+          None => return false
+        }
+      }
+      true
+    }
     _ => base_codec::json_eq(a, b)
   }
+}
+
+/// Whether two lists of objects name the same `path`s in the same order.
+fn put_same_paths(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let xs = present::cj_arr_of(a)
+  let ys = present::cj_arr_of(b)
+  if xs.length() != ys.length() {
+    return false
+  }
+  for i in 0..<xs.length() {
+    if present::cj_text(xs[i], "path") != present::cj_text(ys[i], "path") {
+      return false
+    }
+  }
+  true
 }
 
 fn put_same_strings(a : base_codec::Json, b : base_codec::Json) -> Bool {
@@ -651,8 +814,20 @@ fn put_same_strings(a : base_codec::Json, b : base_codec::Json) -> Bool {
   true
 }
 
-/// Thing `at` as overview `o` (its station's own word) has it.
-fn put_thing_said(o : Option[base_codec::Json], at : PutAt) -> Option[base_codec::Json] {
+/// Thing `at` as overview `o`, or the agents' memory `memory` as last read (its station's own word), has it.
+fn put_thing_said(o : Option[base_codec::Json], at : PutAt, memory : Option[base_codec::Json] = None) -> Option[base_codec::Json] {
+  match (at, memory) {
+    (PutAt::Skill(name), Some(m)) => {
+      for x in present::cj_arr(m, "skills") {
+        if present::cj_text(x, "name") == Some(name) {
+          return Some(x)
+        }
+      }
+      return None
+    }
+    (PutAt::Skill(_), None) => return None
+    _ => ()
+  }
   let o = match o {
     Some(o) => o
     None => return None
@@ -668,6 +843,7 @@ fn put_thing_said(o : Option[base_codec::Json], at : PutAt) -> Option[base_codec
       }
       None
     }
+    PutAt::Skill(_) => None
   }
 }
 
@@ -688,6 +864,12 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
     None => 0
   }
   let base = self.overview_held(station)
+  // (the agents' memory's reads: one superseded is never answered, the one after it answered in its place)
+  let memory = match self.memory_docs.held.get(station) {
+    Some(d) => d.said
+    None => None
+  }
+  let memory_done = self.memory_docs.answered.get(station).unwrap_or(0L).to_int()
   let mut gone = false
   let mut again = false
   for key in self.puts.shown.keys() {
@@ -703,7 +885,7 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
       gone = true
       continue
     }
-    let thing = put_thing_said(base, sh.at)
+    let thing = put_thing_said(base, sh.at, memory~)
     for f in sh.fields.keys() {
       match sh.fields.get(f) {
         Some(xs) => {
@@ -716,11 +898,11 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
           if x.state == 0 {
             continue
           }
-          let read_after = x.known_by > 0 && done >= x.known_by
+          let read_after = x.known_by > 0 && (if sh.at.of_memory() { memory_done } else { done }) >= x.known_by
           if put_said(sh.at, thing, f, x) || read_after {
             sh.fields.remove(f)
             gone = true
-          } else if next > x.known_by {
+          } else if !sh.at.of_memory() && next > x.known_by {
             // (the read it waited on said what came meanwhile over it, not the station's word alone: read again)
             x.known_by = next
             again = true

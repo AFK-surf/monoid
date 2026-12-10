@@ -1,0 +1,33 @@
+import "codec"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "signals"
+
+// A batch of 分享 / 停止分享 (`share_batch_go`): it locks nothing while it goes; one asked meanwhile waits its turn and
+// goes as the one before is answered, in the order asked, so a core that writes as it is answered takes them in that
+// order; its progress (`sharing`) lasts until the last is answered.
+
+///|
+test "share batches: the second asked while the first goes waits its turn, then goes; progress lasts till the last" {
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
+  let core = settings::Core::{ ..base, call: fn(name, params, done) { calls.push((name, params, done)) }, say: fn(_) { () } }
+  let sharing = signals::signal(false)
+  let waiting : Array[() -> Unit] = []
+  let finished : Array[Int] = []
+  let one = fn(id : String, on : Bool) -> (String, String, codec::Json) {
+    (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", if on { codec::Json::True } else { codec::Json::False })]))
+  }
+  share_batch_go(core, [one("p1", true), one("p2", true)], sharing, waiting, fn(_) { finished.push(1) }, fn() { true })
+  if !(calls.length() == 2 && signals::untracked(fn() { sharing.get() })) { panic("the first batch goes at once: " + calls.length().to_string()) }
+  share_batch_go(core, [one("p1", false)], sharing, waiting, fn(_) { finished.push(2) }, fn() { true })
+  if !(calls.length() == 2 && waiting.length() == 1) { panic("the second waits its turn, nothing locked") }
+  (calls[0].2)(Ok(settings::obj([])))
+  if !(calls.length() == 2) { panic("still the first's") }
+  (calls[1].2)(Ok(settings::obj([])))
+  if !(calls.length() == 3 && finished == [1] && signals::untracked(fn() { sharing.get() })) { panic("the second goes as the first is answered") }
+  if !(settings::field(Some(calls[2].1), "on") == Some(codec::Json::False)) { panic("in the order asked") }
+  (calls[2].2)(Err(settings::obj([("message", settings::str("no"))])))
+  if !(finished == [1, 2] && !signals::untracked(fn() { sharing.get() }) && waiting.length() == 0) { panic("all answered: progress ends") }
+}
