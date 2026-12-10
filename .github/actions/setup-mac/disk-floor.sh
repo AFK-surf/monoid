@@ -1,8 +1,8 @@
 #!/bin/sh
 # A self-hosted Mac's job stops here, in its setting up, when the disk has less than MACOS_CI_MIN_FREE_GIB (10) GiB
 # free even after upkeep: said once, with the runner's name and the numbers, instead of the job's build or link
-# failing later on ENOSPC. A failure here is the job's setting up (`Run ./.github/actions/setup-mac`,
-# scripts/gate-rerun-check.mjs's INFRA_STEP), so its pull request's rerun is let through once the disk has room.
+# failing later on ENOSPC. A failure here is the runner's (its line is in
+# scripts/gate-rerun-check.mjs's INFRA_LOG), so its pull request's rerun is let through once the disk has room.
 # On 2026-12-10 Mini1's five runners filled the last of 228 GiB and main's Mac jobs failed in their links and
 # archivers (`ld: write() failed, errno=28`), the reruns refused as the change's own.
 #

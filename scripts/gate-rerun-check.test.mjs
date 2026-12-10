@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, judge } from "./gate-rerun-check.mjs";
+import { check, INFRA_STEP, judge } from "./gate-rerun-check.mjs";
 
 const T0 = Date.parse("2026-11-17T08:00:00Z");
 const at = (s) => new Date(T0 + s * 1000).toISOString();
@@ -32,10 +32,14 @@ test("the first attempt goes through, nothing read", async () => {
   assert.equal(await check({ GATE_RERUN_FIXTURE_DIR: "/nonexistent" }, { log() {} }), true);
 });
 
-test("after the checkout failed: let through", async () => {
-  const r = await run([{ run: { conclusion: "failure" }, jobs: [passed("check"), gateFailed, job(2, "check-linux", { took: 40, steps: [step("Set up job"), step("Run actions/checkout@v5", "failure"), step("Full check (ts)", "skipped")] })] }]);
+test("after the checkout failed on github.com: let through; with nothing of GitHub's or the network's in its log: not", async () => {
+  const checkoutFailed = (log) => run([{ run: { conclusion: "failure" }, jobs: [passed("check"), gateFailed, job(2, "check-linux", { took: 40, steps: [step("Set up job"), step("Run actions/checkout@v5", "failure"), step("Full check (ts)", "skipped")] })] }], log == null ? {} : { 2: log });
+  const r = await checkoutFailed("fatal: unable to access 'https://github.com/AFK-surf/monoid/': Failed to connect to github.com port 443 after 135089 ms\n##[error]The process '/usr/bin/git' failed with exit code 128\n");
   assert.equal(r.ok, true, r.said);
-  assert.match(r.said, /check-linux: let through: only its setting up failed \(Run actions\/checkout@v5\)/);
+  assert.match(r.said, /check-linux: let through: Run actions\/checkout@v5 failed for GitHub's or the network's sake/);
+  // (a step that only sets a job up fails for the change too: its log must say GitHub's or the network's)
+  assert.equal((await checkoutFailed(null)).ok, false);
+  assert.equal((await checkoutFailed("fatal: reference is not a tree: 0123abc\n")).ok, false);
 });
 
 test("after a run cancelled whole, a job no runner took among it: let through", async () => {
@@ -126,7 +130,7 @@ test("a self-hosted Mac's disk too full: stopped in setup-mac, let through; out 
     { 12: "##[error]runner disk low on mini1: 2.0 GiB free < 10 GiB after upkeep. The job stops before it builds\n" },
   );
   assert.equal(floor.ok, true, floor.said);
-  assert.match(floor.said, /station-host-macos-build: let through: only its setting up failed \(Run \.\/\.github\/actions\/setup-mac\)/);
+  assert.match(floor.said, /station-host-macos-build: let through: Run \.\/\.github\/actions\/setup-mac failed for .*runner disk low on mini1/);
   const late = await run(
     [{ run: { conclusion: "failure" }, jobs: [job(13, "station-host-macos-build", { took: 120, runner: "mini1", steps: [...mac, step("Run ./.github/actions/setup-mac"), step("Build", "failure")] }), gateFailed] }],
     { 13: "ld: write() failed, errno=28\nar: libhost.a: No space left on device\n##[error]Process completed with exit code 1.\n" },
@@ -134,9 +138,16 @@ test("a self-hosted Mac's disk too full: stopped in setup-mac, let through; out 
   assert.equal(late.ok, false, late.said);
 });
 
-test("a step of the natives action failing is the job's setting up", async () => {
-  const r = await run([{ run: { conclusion: "failure" }, jobs: [job(11, "check-core (0)", { took: 30, steps: [...setup, step("Run ./.github/actions/natives", "failure"), step("Core tests", "skipped")] }), gateFailed] }]);
+test("the natives action failing on GitHub's 503s (feat/serverless-stations' check-mac, 2026-12-10): let through; with no log: not", async () => {
+  const natives = (logs) => run([{ run: { conclusion: "failure" }, jobs: [job(11, "check-mac", { took: 56, steps: [...setup, step("Run ./.github/actions/natives", "failure"), step("Core tests", "skipped")] }), gateFailed] }], logs);
+  const r = await natives({ 11:
+    "2026-12-10T15:49:04.6995060Z curl: (56) The requested URL returned error: 503\n" +
+    "2026-12-10T15:49:04.7020470Z download-artifact.sh: natives-mac-reader-82d5e12b58e5bfebb2750fc5c3ff5ab03f61b8dd (run 48582921186): listing the run's artifacts (page 1), try 1 of 3, failed\n" +
+    "2026-12-10T15:49:25.2231250Z curl: (56) The requested URL returned error: 504\n" +
+    "2026-12-10T15:49:25.2637920Z ##[error]Process completed with exit code 1.\n" });
   assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /check-mac: let through: Run \.\/\.github\/actions\/natives failed for GitHub's or the network's sake: curl: \(56\) The requested URL returned error: 503/);
+  assert.equal((await natives({})).ok, false);
 });
 
 test("cut at 5 minutes after its checkout's SYN to github.com was lost: let through; with the change's own failure or no network's in its log: not", async () => {
@@ -275,8 +286,34 @@ test("a job cut in a step, or whose steps did not all end, is no platform's hang
     assert.doesNotMatch(r.said, /every step passed/, why);
   }
   // A job whose steps all passed but that GitHub says failed is not this either: only cancelled or timed out.
-  const failedWhole = { ...mac, conclusion: "failure" };
-  assert.doesNotMatch((await run([{ run: { conclusion: "failure" }, jobs: [failedWhole, gateFailed] }])).said, /every step passed/);
+  const failedWhole = await run([{ run: { conclusion: "failure" }, jobs: [{ ...mac, conclusion: "failure" }, gateFailed] }]);
+  assert.equal(failedWhole.ok, false, failedWhole.said);
+  assert.doesNotMatch(failedWhole.said, /every step passed/);
+});
+
+test("a job whose steps ended at or past a job's time, or out of order, is no platform's hang", async () => {
+  const mac = HUNG[0];
+  const t0 = Date.parse(mac.started_at);
+  // Every step moved so the last ends `end` s in, the job recorded ended `recorded` s in.
+  const shifted = (end, recorded) => {
+    const last = Date.parse(mac.steps.at(-1).completed_at) - t0;
+    const k = (end * 1000) / last;
+    const at = (iso) => new Date(t0 + Math.round((Date.parse(iso) - t0) * k)).toISOString();
+    return { ...mac, completed_at: new Date(t0 + recorded * 1000).toISOString(), steps: mac.steps.map((s) => ({ ...s, started_at: at(s.started_at), completed_at: at(s.completed_at) })) };
+  };
+  for (const [why, job] of [
+    ["its work ended at a job's time, 285 s", shifted(285, 301)],
+    ["its work and the record both at 300 s", shifted(300, 300)],
+    ["a step said to end before it began", { ...mac, steps: mac.steps.map((s, k) => (k === 3 ? { ...s, completed_at: mac.started_at } : s)) }],
+    ["a step said to begin before the one before it ended", { ...mac, steps: mac.steps.map((s, k) => (k === 10 ? { ...s, started_at: mac.steps[2].started_at } : s)) }],
+  ]) {
+    const r = await run([{ run: { conclusion: "failure" }, jobs: [job, gateFailed] }]);
+    assert.equal(r.ok, false, `${why}: ${r.said}`);
+  }
+  // (recorded as its last step ended, within a job's time and nothing failed: no hang, the rule before for such a job)
+  assert.match((await run([{ run: { conclusion: "failure" }, jobs: [shifted(228, 228), gateFailed] }])).said, /let through: none of its steps failed/);
+  // (the fixture itself, moved to end at 284 s and recorded at 301: let through)
+  assert.equal((await run([{ run: { conclusion: "failure" }, jobs: [shifted(284, 301), gateFailed] }])).ok, true);
 });
 
 // #11527's station-host-macos-sessions (job 149419587852, a hosted Mac), as GitHub's API gave it: its tests passed,
@@ -289,16 +326,23 @@ const DOWNLOAD_TIMED_OUT = (step) =>
   `2026-12-10T19:07:29.0964380Z ##[error]The action '${step}' has timed out after 1 minutes.\n` +
   "2026-12-10T19:07:29.1110190Z Post job cleanup.\n";
 
-test("a step of an action that only restores or saves caches, installs tools or fetches builds is the job's setting up", async () => {
+test("an action that only restores or saves caches, installs tools or fetches builds is setting up, and is let through only for GitHub's sake", async () => {
   const r = await run([{ run: { conclusion: "failure" }, jobs: [PION_CAS, gateFailed] }], { [PION_CAS.id]: DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-cas") });
   assert.equal(r.ok, true, r.said);
-  assert.match(r.said, /station-host-macos-sessions: let through: only its setting up failed \(Run \.\/\.github\/actions\/pion-cas\)/);
+  assert.match(r.said, /station-host-macos-sessions: let through: Run \.\/\.github\/actions\/pion-cas timed out while the runner got its action's download/);
+  const steps = (action) => [...setup, step(`Run ./.github/actions/${action}`, "failure"), step("Build", "skipped")];
   for (const action of ["setup", "setup-mac", "setup-native-linux", "apt", "ensure-sqlite-dev", "disk-mark", "msvc", "moonbit", "natives", "node", "pion-cas"]) {
-    const v = await judge(job(7, "j", { steps: [...setup, step(`Run ./.github/actions/${action}`, "failure"), step("Build", "skipped")] }), { conclusion: "failure" }, () => null);
-    assert.equal(v.ok, true, `${action}: ${v.why}`);
+    assert.match(`Run ./.github/actions/${action}`, INFRA_STEP, action);
+    const gh = await judge(job(7, "j", { steps: steps(action) }), { conclusion: "failure" }, () => "curl: (56) The requested URL returned error: 503\n");
+    assert.equal(gh.ok, true, `${action}: ${gh.why}`);
+    // Its own code broken (pion-cas' keys, a script of the action's): the change's, however short the job.
+    const own = await judge(job(7, "j", { took: 20, steps: steps(action) }), { conclusion: "failure" }, () => "line 92: HOST_GIT_LOCKS: unbound variable\n##[error]Process completed with exit code 1.\n");
+    assert.equal(own.ok, false, `${action}: ${own.why}`);
+    assert.equal((await judge(job(7, "j", { steps: steps(action) }), { conclusion: "failure" }, () => null)).ok, false, action);
   }
   // Not those that build what a change may break (apptools' chk, pion-ui's pinned pionc), nor a name only like one.
   for (const action of ["apptools", "pion-ui", "setup-everything"]) {
+    assert.doesNotMatch(`Run ./.github/actions/${action}`, INFRA_STEP, action);
     const v = await judge(job(7, "j", { steps: [...setup, step(`Run ./.github/actions/${action}`, "failure")] }), { conclusion: "failure" }, () => "##[error]Process completed with exit code 1.\n");
     assert.equal(v.ok, false, `${action}: ${v.why}`);
   }
@@ -308,9 +352,20 @@ test("a step timed out while the runner got its action's download, nothing of it
   const ui = (log) => run([{ run: { conclusion: "failure" }, jobs: [job(8, "desktop-build", { took: 200, steps: [...setup, step("Build the app"), step("Run ./.github/actions/pion-ui", "failure")] }), gateFailed] }], { 8: log });
   const r = await ui(DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-ui"));
   assert.equal(r.ok, true, r.said);
-  assert.match(r.said, /desktop-build: let through: Run \.\/\.github\/actions\/pion-ui failed for GitHub's or the network's sake/);
+  assert.match(r.said, /desktop-build: let through: Run \.\/\.github\/actions\/pion-ui timed out while the runner got its action's download/);
   // Its own steps had begun (a Run line before the time ran out), or the step timed out on its own: the change's.
   const ran = DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-ui").replace("Getting action download info\n", "Getting action download info\n2026-12-10T19:06:30.0000000Z ##[group]Run pionc cache prune\n");
   assert.equal((await ui(ran)).ok, false);
   assert.equal((await ui("2026-12-10T19:06:30.0000000Z ##[error]The action 'Run ./.github/actions/pion-ui' has timed out after 1 minutes.\n")).ok, false);
+});
+
+test("a step timed out getting its action explains that step alone: a test failed beside it, or another step named, is not let through", async () => {
+  const twoFailed = job(9, "check-station (1)", { took: 150, steps: [...setup, step("Station tests", "failure"), step("Run ./.github/actions/pion-cas", "failure")] });
+  const r = await run([{ run: { conclusion: "failure" }, jobs: [twoFailed, gateFailed] }], { 9:
+    "2026-12-10T19:05:00.0000000Z not ok 3 - the chat list keeps its order\n" + DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-cas") });
+  assert.equal(r.ok, false, r.said);
+  assert.match(r.said, /check-station \(1\): NOT let through: Station tests, Run \.\/\.github\/actions\/pion-cas failed: not ok 3/);
+  // The diagnostic names a step other than the one that failed.
+  const other = await run([{ run: { conclusion: "failure" }, jobs: [job(10, "j", { steps: [...setup, step("Run ./.github/actions/pion-cas", "failure")] }), gateFailed] }], { 10: DOWNLOAD_TIMED_OUT("Run ./.github/actions/node") });
+  assert.equal(other.ok, false, other.said);
 });
