@@ -173,11 +173,19 @@ export const HEALTH_WAIT_MS = 2_000;
 /// What this process says in run/health.json, a write at a time in order (`writeHealth`). Who says it in a handover
 /// goes by its events, never by the pid in the file (a look at it and a write after it leave a window for the other
 /// process between them):
-/// - the process handed over stops saying it as the handover begins (`stop`, before what it carries is given), what
-///   was in flight then waited for, and no write starts after it; it leaves the file as it stops;
-/// - the next one says it before it says it is ready (`settled`), and again once the one before is gone (main.ts,
-///   `Previous.gone`), whatever that one, or one from before this rule, wrote or removed meanwhile.
-/// The waits end at `HEALTH_WAIT_MS`, and a failed write is said in the log only (`warn`).
+/// - the process handed over stops saying it as the handover begins (`stop`, before what it carries is given): no
+///   write starts after it; it leaves the file as it stops (Pion: `leave_run`, once a handover came);
+/// - the next one says it before it says it is ready, and again once the one before is gone (`takingOver`).
+/// What this holds to: where the process handed over is of this rule, on either engine, the file is there all through
+/// the handover and the next process's at its end. Where it is from before (it may write its pid over the next one's,
+/// a Pion one removes the file as it stops), readers may find it gone or the old one's for a while: the next one says
+/// it again once that one is gone (a Pion one taking over at its next heartbeat, 1 s). The launcher takes another
+/// pid's health for no word (lifecycle.rs `mesh_said`), so neither ends in a restart.
+/// The waits only keep a write that fails or does not return (a full disk, a file the system holds) from holding up
+/// the ready or the handover, at `HEALTH_WAIT_MS`; they are no fence of who says the file. A write of the one handed
+/// over still in flight past them may land after the next one's, put right when the next one says it again as that one
+/// is gone; `gone` ends at `PREVIOUS_LIMIT_MS` with a stuck one still there too, which is put right at the next one's
+/// next sample after it ends (`HELD_EVERY_MS`, 10 s). A failed write is said in the log only (`warn`).
 export function healthSaying(write: (health: Health) => Promise<void>, sleep: (ms: number) => Promise<void>, warn: (error: Error) => void) {
   let saying = true;
   let last: Promise<void> = Promise.resolve();
@@ -198,6 +206,13 @@ export function healthSaying(write: (health: Health) => Promise<void>, sleep: (m
       return settled();
     },
   };
+}
+
+/// As a process takes over the station: health.json said again once the one before is gone (`gone`, Previous's),
+/// whatever that one wrote or removed meanwhile; settled (`HEALTH_WAIT_MS` at most) before it says it is ready.
+export function takingOver(health: { settled(): Promise<void> }, gone: Promise<void>, say: () => void): Promise<void> {
+  void gone.then(say);
+  return health.settled();
 }
 
 /// Written whole: to a file of this process's own beside it, then renamed into place (a reader never sees half of it),

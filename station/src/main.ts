@@ -75,6 +75,7 @@ import {
   healthSaying,
   loopLagFromHistogram,
   pickProbeTargets,
+  takingOver,
   writeHealth,
   type LoopLag,
   type PeerProbe,
@@ -445,13 +446,11 @@ function run() {
         void runPeerProbe("online");
       }
     });
-    // (ready once health.json says this process, or HEALTH_WAIT_MS on: the launcher hands over from the one before after
-    // it; and said again once that one is gone, whatever it wrote or removed meanwhile, as one from before this did.
-    // `gone` also ends at PREVIOUS_LIMIT_MS with that one still there: one still writing past it, stuck, is said over at
-    // this one's next sample after it ends)
-    yield* Effect.promise(() => health.settled());
+    // (ready once health.json says this process, or HEALTH_WAIT_MS on, the launcher handing over from the one before
+    // after it; and said again once that one is gone: ops/health.ts `healthSaying` says what this holds to)
+    const previous = yield* Previous;
+    yield* Effect.promise(() => takingOver(health, previous.gone, sayHealth));
     control.ready(version());
-    void (yield* Previous).gone.then(() => sayHealth());
     log.info("station", asRig ? "rig up" : "station up", { version: version(), data });
     // What the launcher did to recover while none was up (lifecycle.rs `record`): said in this log, once.
     void reportLauncherEvents(data).catch(() => {});

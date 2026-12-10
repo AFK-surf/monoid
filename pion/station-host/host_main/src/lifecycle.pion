@@ -332,6 +332,9 @@ struct Launcher {
   mut ready : Bool
   carried : Mutex[json::JsonValue]
   handover : AtomicInt
+  // (set as a `handover` comes, before what is carried is said, which may fail: from then on run/health.json is the
+  // next process's, whether the carry went or not; `handover` says the carry went)
+  asked_over : AtomicInt
   handed_over : AtomicInt
   took_over : AtomicInt
   vault_finished : AtomicInt
@@ -512,6 +515,7 @@ fn Launcher::handle_control_line(
     "stop" => return Ok(false)
     "hup" => on_hup()
     "handover" => {
+      self.asked_over.store(1)
       if self.carries {
         let cur = self.carried.lock()
         let out_val = match cur {
@@ -732,14 +736,16 @@ fn pid_in(path : String) -> Int64 {
 // own before this one has gone (a Node one renames its status.sock in and writes ports.json as it starts, hub.json as
 // it takes the sessions up), and the launcher's ports.json, its port, stays for the next (as Node leaves it). hub.json
 // and health.json are this process's by the pid they name (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
-// health.json is left whole as it hands over (`control.handover`): from the handover on it is the next process's to say,
-// which a Node one began before this one stopped saying it (its first is written before it is ready, main.ts), and this
-// one's last heartbeat before the handover may have put this pid back over it.
+// health.json is left whole once a handover came (`control.asked_over`, the carry said or not): from the handover on it
+// is the next process's to say, which a Node one began before this one stopped saying it (its first is written before it
+// is ready, main.ts), and this one's last heartbeat before the handover may have put this pid back over it. (A Pion
+// station from before this removed it then: the next one says it again, a Node one once this one is gone, a Pion one at
+// its next heartbeat, 1 s.)
 fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
-  gone("health.json", control.handover.load() == 0 && pid_in(dir + "/health.json") == pid)
+  gone("health.json", control.asked_over.load() == 0 && pid_in(dir + "/health.json") == pid)
   gone("mcp.json", control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
   gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
   gone("hub.json", pid_in(dir + "/hub.json") == pid)

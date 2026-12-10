@@ -16,7 +16,7 @@ fn vhl_launcher() -> Launcher {
     ready: false,
     pending: "",
     carried: Mutex::new(default_carried()),
-    handover: AtomicInt::new(0),
+    handover: AtomicInt::new(0), asked_over: AtomicInt::new(0),
     handed_over: AtomicInt::new(0),
     took_over: AtomicInt::new(0),
     vault_finished: AtomicInt::new(0),

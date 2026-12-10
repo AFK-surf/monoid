@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "json"
 import "host_shim"
 import "station_ops"
 import "station_sys"
@@ -19,8 +20,8 @@ fn run_test_put(dir : String, name : String, text : String) -> Unit {
 fn run_test_has(dir : String, name : String) -> Bool { file_id(dir + "/" + name) >= 0L }
 
 // This process's run/ as supervise_with writes it (status.sock and mcp.sock files standing in for the sockets).
-fn run_test_mine(dir : String, pid : Int64, fd : Int) -> (Launcher, Int64, Int64) {
-  let control = Launcher::{fd:fd, carries:false, heartbeats:false, sleep_capable:false, sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, vault:None, updates:None}
+fn run_test_mine(dir : String, pid : Int64, fd : Int, carries : Bool = false) -> (Launcher, Int64, Int64) {
+  let control = Launcher::{fd:fd, carries:carries, heartbeats:false, sleep_capable:false, sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), asked_over:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:-1, shown_admin:-1, passwords:None, vault:None, updates:None}
   run_test_put(dir, "ports.json", "{\"admin\":4760}")
   control.ports_id = file_id(dir + "/ports.json")
   run_test_put(dir, "hub.json", "{\"pid\":" + pid.to_string() + "}")
@@ -63,15 +64,37 @@ test "leave_run: what a station taking over wrote stays, the same words too" {
   debug_assert(pid_in(dir + "/hub.json") == 5353L, "hub.json is the next station's")
 }
 
+// A `handover` as the launcher says it, what this station carries said through `on_say` (failing as a closed or short
+// launcher pipe does, or not).
+fn run_test_handover(control : Launcher, carry_fails : Bool) -> Unit {
+  let keep = control.handle_control_line(
+    "{\"op\":\"handover\"}",
+    fn(_ : String) -> Result[Unit, String] { if carry_fails { Err("launcher disconnected") } else { Ok(()) } },
+    fn() -> Unit { () },
+    fn() -> Option[json::JsonValue] { None },
+    fn(_v : json::JsonValue) -> Unit { () },
+  )
+  debug_assert(if carry_fails { keep.is_err() } else { keep == Ok(false) }, "the handover read")
+}
+
 test "leave_run: a station handing over leaves health.json, its last heartbeat's pid in it too" {
   let dir = run_test_dir("handed")
-  let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7)
+  let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7, carries=true)
   // (the next one wrote its own; this one's heartbeat, before the handover came, put this pid back over it)
-  control.handover.store(1)
+  run_test_handover(control, false)
   leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
   debug_assert(run_test_has(dir, "health.json"), "health.json removed as this station handed over")
   debug_assert(pid_in(dir + "/health.json") == 4242L, "health.json as it was")
   for f in ["mcp.json", "hub.json", "status.sock", "mcp.sock"] { debug_assert(!run_test_has(dir, f), f + " left") }
+}
+
+test "leave_run: a handover whose carry could not be said leaves health.json too" {
+  let dir = run_test_dir("handed-unsaid")
+  let (control, status, mcp_unix) = run_test_mine(dir, 4242L, 7, carries=true)
+  run_test_handover(control, true)
+  debug_assert(control.handover.load() == 0, "the carry did not go")
+  leave_run(dir, 4242L, control, status, mcp_unix_id=mcp_unix)
+  debug_assert(run_test_has(dir, "health.json"), "health.json removed after a handover whose carry failed")
 }
 
 test "launcher_ports: Windows' launcher's `<mcp>,<admin>`, else none" {

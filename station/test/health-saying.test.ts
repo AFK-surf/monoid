@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HEALTH_WAIT_MS, healthPath, healthSaying, writeHealth, type Health } from "../src/ops/health.ts";
+import { HEALTH_WAIT_MS, healthPath, healthSaying, takingOver, writeHealth, type Health } from "../src/ops/health.ts";
 
 const said = (pid: number, updatedAt = 1): Health => ({ pid, updatedAt, heldMaxMs: 0, front: "direct", presenceOnline: true }) as Health;
 
@@ -87,23 +87,49 @@ test("a write that fails is said in the log and holds up nothing", async () => {
   assert.equal(warned.length, 1);
 });
 
-test("health.json is the next process's once the one before is gone, whatever that one wrote or removed meanwhile", async (t) => {
+/// A process taking over as main.ts runs it (`takingOver`, its `sayHealth` saying this process's pid), with the one
+/// before's end in the test's hands; no heartbeat of its own after its first.
+async function takeOver(data: string, next: number) {
+  let goneNow = () => {};
+  const gone = new Promise<void>((resolve) => (goneNow = resolve));
+  const health = healthSaying((h) => writeHealth(data, h), () => new Promise(() => {}), (e) => assert.fail(e.message));
+  let n = 0;
+  const say = () => health.say(said(next, ++n));
+  say();
+  await takingOver(health, gone, say);
+  return { health, gone: async () => (goneNow(), await gone, await health.settled()) };
+}
+
+const pidIn = (data: string) => {
+  try {
+    return JSON.parse(readFileSync(healthPath(data), "utf8")).pid as number;
+  } catch {
+    return null;
+  }
+};
+
+test("once the one before is gone, health.json is the next process's before its next heartbeat, though that one wrote its pid over it", async (t) => {
   const data = mkdtempSync(join(tmpdir(), "health-saying-"));
   t.after(() => rmSync(data, { recursive: true, force: true }));
   mkdirSync(join(data, "run"));
-  const next = 2000;
-  const health = healthSaying((h) => writeHealth(data, h), () => new Promise(() => {}), (e) => assert.fail(e.message));
-  health.say(said(next, 1));
-  await health.settled();
-  // (the one before, from before this rule: its heartbeat writes its own pid over the next one's, then its stop
-  // removes the file as its own)
-  writeFileSync(healthPath(data), JSON.stringify(said(1000, 2)) + "\n");
-  assert.equal(JSON.parse(readFileSync(healthPath(data), "utf8")).pid, 1000);
+  const { gone } = await takeOver(data, 2000);
+  assert.equal(pidIn(data), 2000, "said before it is ready");
+  // (the one before's last heartbeat, after the next one's first)
+  writeFileSync(healthPath(data), JSON.stringify(said(1000, 9)) + "\n");
+  await gone();
+  assert.equal(pidIn(data), 2000);
+});
+
+test("a station from before removing health.json as it stops: gone for a while (said so), the next process's once it is gone", async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "health-saying-"));
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  mkdirSync(join(data, "run"));
+  const { gone } = await takeOver(data, 2000);
+  writeFileSync(healthPath(data), JSON.stringify(said(1000, 9)) + "\n");
   rmSync(healthPath(data));
-  // (main.ts: `Previous.gone` -> said again)
-  health.say(said(next, 3));
-  await health.settled();
-  assert.equal(JSON.parse(readFileSync(healthPath(data), "utf8")).pid, next);
+  assert.equal(pidIn(data), null, "a reader then finds none, as promised for a station from before");
+  await gone();
+  assert.equal(pidIn(data), 2000);
 });
 
 test("a corrupt health.json is written over at the next saying", async (t) => {
