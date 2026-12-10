@@ -1,10 +1,11 @@
 // The boot pack as this core reads, says and keeps it, 1:1 with `client/core-ts/src/core.ts` (`Core.make`'s boot step,
-// `Core.connect`'s `booted`, `noteBootRaw`, `keepBoot`) and `client/core-ts/src/core/boot.ts` (`readBoot`,
+// `receiveRaw`'s `have: "boot"`, `noteBootRaw`, `keepBoot`) and `client/core-ts/src/core/boot.ts` (`readBoot`,
 // `BootKeep`), on `sync`'s `boot_pack.pion` (the rule) and `protocol`'s `boot_kept.pion` (what it counts from).
 //
 // Read as the core starts, right after the accounts and before any database (`start_runtime`), and said to the app
-// at once (`{id: 0, boot}`); seeded as what the app holds before the handshake goes (`boot_seed`), those not
-// authorized now taken back (`{id: 0, boot: {drop}}`). Kept from then on: written a burst at a time and at once as
+// at once (`{id: 0, boot}`); what is authorized of it kept before the handshake goes (`boot_seed`, `store.ts`
+// `setBoot`), for a subscription asked with `have: "boot"` to count from; one asked so of what was not said or may
+// not be shown is taken back (`{id: 0, boot: {drop}}`, `boot_have_checked`). Kept from then on: written a burst at a time and at once as
 // the app goes out of sight, taken away as an account signs out, the workspace is let go of or an authorization
 // changes. This core has one connection: the app said the pack to is the one it serves.
 

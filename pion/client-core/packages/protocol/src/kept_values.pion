@@ -92,6 +92,10 @@ pub fn KeptValues::take(
   let key = topic_key(topic)
   match self.values.get(key) {
     Some(entry) => {
+      // (what the boot pack said is used only by one asking with `have: "boot"`, `store.ts` `#first`'s `#boot`)
+      if entry.token == BOOT_HAVE && token != Some(BOOT_HAVE) {
+        return (None, None)
+      }
       self.remove(key)
       // (what the boot pack said is of no generation: a boundary forgets what it covers, `store.ts` `#first`)
       if (ag == entry.auth_gen && vg == entry.vault_gen) || entry.token == BOOT_HAVE {

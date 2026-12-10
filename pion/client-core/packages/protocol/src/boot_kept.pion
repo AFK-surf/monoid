@@ -1,7 +1,8 @@
 // What the boot pack said to the app as the core started counts from (`client/core-ts/src/store.ts` `BOOT_HAVE`,
-// `seedBoot`, `#first`'s `have`, `bootHeld`, `onBootSent`): what was said of a topic is kept as the client's under the
-// token `BOOT_HAVE`, and a subscription asked with no `have` and from none answers counting from it. And what the
-// router holds now of the topics the pack may keep, for the core's writer (`core_runtime` `boot.pion`).
+// `setBoot`, `bootUsable`, `#first`'s `#boot`, `bootHeld`, `onBootSent`): what was said of a topic is kept under the
+// token `BOOT_HAVE`, and only a subscription asked with `have: "boot"` (the app showing it) answers counting from it;
+// any other leaves it be. And what the router holds now of the topics the pack may keep, for the core's writer
+// (`core_runtime` `boot.pion`).
 
 import "base_codec"
 
