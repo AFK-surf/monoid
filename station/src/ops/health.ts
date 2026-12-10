@@ -165,58 +165,12 @@ export function pickProbeTargets(
 
 export const healthPath = (data: string) => join(data, "run", "health.json");
 
-/// How long a start or a handover waits for health.json's write in flight, at most: health.json says how a process is,
-/// for the launcher and `stillfail status`; a write that fails or does not return (a full disk, a file the system
-/// holds) never holds up the process's ready or its handover.
-export const HEALTH_WAIT_MS = 2_000;
-
-/// What this process says in run/health.json, a write at a time in order (`writeHealth`). Who says it in a handover
-/// goes by its events, never by the pid in the file (a look at it and a write after it leave a window for the other
-/// process between them):
-/// - the process handed over stops saying it as the handover begins (`stop`, before what it carries is given): no
-///   write starts after it; it leaves the file as it stops (Pion: `leave_run`, once a handover came);
-/// - the next one says it before it says it is ready, and again once the one before is gone (`takingOver`).
-/// What this holds to (and no more; `leave_run` in host_main lifecycle.pion says the same):
-/// 1. Where the process handed over is of this rule, on either engine, the handover never removes the file.
-/// 2. Once the process handed over has ended, the file is the next one's at the next one's next write that succeeds:
-///    one of this rule, on Node, begins that write as it sees `gone`; else it is its own next periodic write (Node's
-///    sample, `HELD_EVERY_MS`, 10 s; Pion's heartbeat, 1 s), counted from when those begin to run. Until then the file
-///    may still name the process handed over. Nothing orders that write against the launcher taking the handover as
-///    done.
-/// 3. A Pion process handed over from before this rule removes the file as it stops: it may be gone for a while, back
-///    at that same next write.
-/// 4. These are when a write begins, not when a reader can read it; a write that fails is said in the log (`warn`)
-///    and the next periodic one tries again. The waits (`HEALTH_WAIT_MS`) only bound the ready and the handover.
-/// 5. No reader acts on a file naming another process: the launcher takes it for no word (lifecycle.rs `mesh_said`:
-///    `Unknown`), `stillfail status` for a station with no word of its own, bin/stillfail reads `updatedAt` alone, the
-///    updates `version` alone.
-export function healthSaying(write: (health: Health) => Promise<void>, sleep: (ms: number) => Promise<void>, warn: (error: Error) => void) {
-  let saying = true;
-  let last: Promise<void> = Promise.resolve();
-  const settled = () => Promise.race([last, sleep(HEALTH_WAIT_MS)]);
-  return {
-    get saying() {
-      return saying;
-    },
-    say(health: Health): void {
-      if (!saying) return;
-      last = last.then(() => (saying ? write(health) : undefined)).catch((e: Error) => warn(e));
-    },
-    /// What was asked written so far, written (or failed), or `HEALTH_WAIT_MS` gone.
-    settled,
-    /// Said no more: no write starts from now; the one in flight waited for as `settled`.
-    stop(): Promise<void> {
-      saying = false;
-      return settled();
-    },
-  };
-}
-
-/// As a process takes over the station: health.json said again once the one before is gone (`gone`, Previous's),
-/// whatever that one wrote or removed meanwhile; settled (`HEALTH_WAIT_MS` at most) before it says it is ready.
-export function takingOver(health: { settled(): Promise<void> }, gone: Promise<void>, say: () => void): Promise<void> {
+/// As this process takes the station over: health.json said again once the process before is gone (`gone`,
+/// Previous's). In a handover the file may for a while be missing or still the process before's last word; once that
+/// one has ended, this process's next write that succeeds puts its own in place whole. (`gone` that ends at
+/// PREVIOUS_LIMIT_MS with the one before still there is put right by the next write after it ends.)
+export function takingOver(gone: Promise<void>, say: () => void): void {
   void gone.then(say);
-  return health.settled();
 }
 
 /// Written whole: to a file of this process's own beside it, then renamed into place (a reader never sees half of it),

@@ -331,7 +331,7 @@ fn run(w : World, args : Array[String], data : String, dir : String, home : Stri
   host_sessions::protect_self_oom_score(w)
   let signals = host_signal_fd()
   let watch = AtomicInt::new(host_watch_dir(dir.as_cstr()))
-  let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), asked_over:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, updates:None}
+  let channel = Launcher::{fd:control, carries:args.contains("--launcher-carries"), heartbeats:args.contains("--launcher-heartbeat"), sleep_capable:args.contains("--launcher-sleep"), sleep_exit:AtomicInt::new(0), ready:false, pending:"", carried:Mutex::new(default_carried()), handover:AtomicInt::new(0), handed_over:AtomicInt::new(0), took_over:AtomicInt::new(0), vault_finished:AtomicInt::new(0), ports_id:-1L, mcp_id:-1L, shown_mcp:shown_mcp, shown_admin:shown_admin, passwords:None, vault:None, updates:None}
   let ver = version(w,args)
   let result = if mcp < 0 || api < 0 || signals < 0 { Err("cannot open station listeners") } else {
     let lock = acquire(w,dir,ver,channel,signals,watch)
