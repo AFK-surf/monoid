@@ -1457,8 +1457,7 @@ test("absence from a digest is removal only: a host declares its servers until r
     assert.deepEqual(digest.servers, { "open-loop": toolsCatalogHash([tool("op")]), slow: "" });
     const listed = (await host.handlePeer("p", { method: "mcp.list", workspace: "ws-1" }, "ws-1")) as { servers: Array<{ name: string; status: string; tools: unknown[] }> };
     assert.deepEqual(listed.servers.map((x) => [x.name, x.status, x.tools.length]), [["open-loop", "stopped", 1], ["slow", "connecting", 0]]);
-    // Cleared by its connect (registered again, then cleared): no longer declared.
-    await host.setDynamicServer("comma:c1", { name: "open-loop", workspace: "ws-1", cfg: loop });
+    // Its connect back and saying it has no MCP (not registered since the restart) clears it: no longer declared.
     await host.clearDynamicServer("comma:c1");
     const after = (await host.handlePeer("p", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
     assert.deepEqual(after.servers, { slow: "" });

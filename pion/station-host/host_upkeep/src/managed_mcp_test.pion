@@ -221,6 +221,7 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   let tool_d = McpTool::{ name: "loop_list", description: "Loops", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_p = McpTool::{ name: "remote_op", description: "Remote", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   m1.save_local_snapshot("local-srv", tools_json([tool_l]))
+  m1.set_dynamic("comma:c1", "open-loop", Some("ws-1"), mcpd_cfg(true))
   m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]))
   m1.upsert_peer_server("ws-1", "peer-1", "Rig", "winnow", tools_catalog_hash([tool_p]), [tool_p])
 
@@ -238,7 +239,8 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   debug_assert(digest.contains("\"open-loop\":\"" + tools_catalog_hash([tool_d]) + "\""), "persisted connect server stays declared: " + digest)
   let listed = base_codec::json_stringify(m2.shared_list(ws=Some("ws-1")))
   debug_assert(listed.contains("\"name\":\"open-loop\"") && listed.contains("\"status\":\"stopped\"") && listed.contains("loop_list"), "and listed: " + listed)
-  m2.prune_dynamic_snapshot("ws-1", "open-loop")
+  // Its connect back and saying it has no MCP (not registered since the restart) clears it.
+  m2.clear_dynamic("comma:c1")
   debug_assert(!base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"))).contains("open-loop"), "cleared, no longer declared")
 
   let ws1_tools = m2.exposed_for_with_peers("ws-1", false, Map::new())

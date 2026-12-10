@@ -164,21 +164,43 @@ pub fn ManagedMcp::set_dynamic(self : ManagedMcp, source_key : String, name : St
 }
 
 // Removes an ephemeral connect-owned MCP server and tears down its client on reconcile.
+// A connect that says it has no MCP clears its server even when it has not registered since this station started: its
+// snapshot, kept with its `source`, is declared until then (managed-mcp.ts `clearDynamicServer`).
 pub fn ManagedMcp::clear_dynamic(self : ManagedMcp, source_key : String) -> Unit {
   let dyn_map = self.dynamic.lock()
   let removed = dyn_map.get(source_key)
   if removed.is_some() { let _ = dyn_map.remove(source_key) }
   self.dynamic.unlock()
+  let mut changed = self.prune_snapshots_of(source_key)
   match removed {
     Some(entry) => {
       match entry.workspace {
         Some(ws) => self.prune_dynamic_snapshot(ws, entry.name)
         None => ()
       }
-      let _ = self.input.send(McpTold::Sync)
+      changed = true
     }
     None => ()
   }
+  if changed { let _ = self.input.send(McpTold::Sync) }
+}
+
+// The connect whose dynamic server `effective_entries` names `name` in `ws` (its own name, or its name with its
+// source's tag where another took the name); "" for none.
+fn ManagedMcp::source_of(self : ManagedMcp, ws : String, name : String) -> String {
+  let dyn_map = self.dynamic.lock()
+  let mut out = ""
+  for k in dyn_map.keys() {
+    match dyn_map.get(k) {
+      Some(e) if e.workspace == Some(ws) => {
+        let base = if e.name.length() > 57 { e.name.slice(0, 57) } else { e.name }
+        if e.name == name || name == base + "_" + crypto::sha256_hex(k.to_bytes()).slice(0, 6) { out = k }
+      }
+      _ => ()
+    }
+  }
+  self.dynamic.unlock()
+  out
 }
 
 // `reload`: a server ("": every one) connected anew, its failures forgotten; shown `connecting` at once.

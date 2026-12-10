@@ -94,6 +94,8 @@ type ExposedEntry = {
 type DynamicSnapshotEntry = {
   shared: boolean;
   tools: UpstreamTool[];
+  /// The connect that registered it (`setDynamicServer`'s key), kept so its explicit clear removes it after a restart.
+  source?: string;
 };
 
 type CachedServerCatalog = {
@@ -260,12 +262,21 @@ export class ManagedMcp {
   }
 
   /// Removes an ephemeral connect-owned MCP server and tears down its upstream client immediately.
+  /// A connect that says it has no MCP clears its server even when it has not registered since this station started:
+  /// its snapshot, kept with its `source`, is declared until then.
   async clearDynamicServer(sourceKey: string): Promise<void> {
-    if (!this.dynamicServers.has(sourceKey)) return;
     let connects: Promise<void>[] = [];
     await this.enqueue(async () => {
       const removed = this.dynamicServers.get(sourceKey);
-      if (!removed) return;
+      if (!removed) {
+        if (this.pruneSnapshotsOf(sourceKey)) {
+          this.persistSoon();
+          this.rebuildExposed();
+          this.broadcastChanged();
+          this.deps.onStatusChanged?.();
+        }
+        return;
+      }
       const beforeNames = new Map<string, string | null>();
       for (const [n, e] of this.servers) beforeNames.set(n, e.workspace);
       this.dynamicServers.delete(sourceKey);
@@ -280,6 +291,7 @@ export class ManagedMcp {
           }
         }
       }
+      if (this.pruneSnapshotsOf(sourceKey)) snapPruned = true;
       connects = await this.reconcile(next);
       if (snapPruned) this.persistSoon();
       this.rebuildExposed();
@@ -825,7 +837,7 @@ export class ManagedMcp {
         for (const [name, entry] of Object.entries(wsEntries)) {
           if (!name || !isRecord(entry)) continue;
           const tools = parseUpstreamTools(entry.tools);
-          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools });
+          if (tools.length > 0) wsMap.set(name, { shared: entry.shared === true, tools, ...(typeof entry.source === "string" && entry.source ? { source: entry.source } : {}) });
         }
         if (wsMap.size > 0) this.dynamicSnapshots.set(ws, wsMap);
       }
@@ -868,7 +880,7 @@ export class ManagedMcp {
       const wsOut: Record<string, DynamicSnapshotEntry> = {};
       for (const name of [...wsMap.keys()].sort()) {
         const s = wsMap.get(name)!;
-        if (s.tools.length > 0) wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER) };
+        if (s.tools.length > 0) wsOut[name] = { shared: s.shared, tools: s.tools.slice(0, MAX_CATALOG_TOOLS_PER_SERVER), ...(s.source ? { source: s.source } : {}) };
       }
       if (Object.keys(wsOut).length > 0) dynamic[ws] = wsOut;
     }
@@ -1379,9 +1391,30 @@ export class ManagedMcp {
         wsMap = new Map();
         this.dynamicSnapshots.set(entry.workspace, wsMap);
       }
-      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools });
+      const source = this.sourceOf(entry.workspace, entry.name);
+      wsMap.set(entry.name, { shared: entry.cfg.shared === true, tools, ...(source ? { source } : {}) });
     }
     this.persistSoon();
+  }
+
+  /// The connect whose dynamic server `effectiveEntries` names `name` in `ws` (its own name, or its name with its
+  /// source's tag where another took the name).
+  private sourceOf(ws: string, name: string): string | undefined {
+    for (const [sourceKey, spec] of this.dynamicServers) {
+      if (spec.workspace !== ws) continue;
+      if (spec.name === name || name === `${spec.name.slice(0, 57)}_${createHash("sha256").update(sourceKey).digest("hex").slice(0, 6)}`) return sourceKey;
+    }
+    return undefined;
+  }
+
+  /// Drops every kept snapshot the connect `sourceKey` registered; true when one was dropped.
+  private pruneSnapshotsOf(sourceKey: string): boolean {
+    let pruned = false;
+    for (const [ws, wsMap] of [...this.dynamicSnapshots]) {
+      for (const [name, snap] of [...wsMap]) if (snap.source === sourceKey) { wsMap.delete(name); pruned = true; }
+      if (wsMap.size === 0) this.dynamicSnapshots.delete(ws);
+    }
+    return pruned;
   }
 
   private async restartEntry(entry: ServerEntry): Promise<void> {

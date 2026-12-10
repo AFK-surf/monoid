@@ -119,7 +119,9 @@ fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
               let shared = base_codec::json_get(entry, "shared") is Some(Bool(true))
               let tj : Array[base_codec::Json] = []
               for t in tools { tj.push(t.to_json()) }
-              clean.push((srv_name, base_codec::json_obj([("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(tj))])))
+              let fields = [("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(tj))]
+              match base_codec::json_get(entry, "source") { Some(Str(src)) if src != "" => fields.push(("source", base_codec::json_str(src))); _ => () }
+              clean.push((srv_name, base_codec::json_obj(fields)))
             }
             if clean.length() > 0 { dsnaps.set(ws, base_codec::json_stringify(base_codec::json_obj(clean))) }
           }
@@ -284,6 +286,7 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
         _ => []
       }
       if tools_arr.length() == 0 { return }
+      let source = self.source_of(ws, name)
       let capped : Array[base_codec::Json] = []
       for x in tools_arr {
         if capped.length() >= MAX_CATALOG_TOOLS_PER_SERVER { break }
@@ -298,7 +301,9 @@ fn ManagedMcp::save_server_snapshot(self : ManagedMcp, name : String, workspace 
         }
         None => ()
       }
-      entries.push((name, base_codec::json_obj([("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(capped))])))
+      let fields = [("shared", base_codec::json_bool(shared)), ("tools", base_codec::json_arr(capped))]
+      if source != "" { fields.push(("source", base_codec::json_str(source))) }
+      entries.push((name, base_codec::json_obj(fields)))
       dsnaps.set(ws, base_codec::json_stringify(base_codec::json_obj(entries)))
       self.dynamic_snapshots.unlock()
       self.persist_catalog()
@@ -343,6 +348,36 @@ fn ManagedMcp::shared_dynamic_snapshot_names(self : ManagedMcp, ws : String) -> 
   self.dynamic_snapshots.unlock()
   out.sort()
   out
+}
+
+// Drops every kept snapshot the connect `source_key` registered; true when one was dropped.
+fn ManagedMcp::prune_snapshots_of(self : ManagedMcp, source_key : String) -> Bool {
+  let dsnaps = self.dynamic_snapshots.lock()
+  let mut changed = false
+  let wss : Array[String] = []
+  for k in dsnaps.keys() { wss.push(k) }
+  for ws in wss {
+    match dsnaps.get(ws) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fs)) => {
+          let kept : Array[(String, base_codec::Json)] = []
+          let mut dropped = false
+          for kv in fs {
+            if base_codec::json_get(kv.1, "source") is Some(Str(src)) && src == source_key { dropped = true } else { kept.push(kv) }
+          }
+          if dropped {
+            changed = true
+            if kept.length() == 0 { let _ = dsnaps.remove(ws) } else { dsnaps.set(ws, base_codec::json_stringify(base_codec::json_obj(kept))) }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  self.dynamic_snapshots.unlock()
+  if changed { self.persist_catalog() }
+  changed
 }
 
 fn ManagedMcp::prune_dynamic_snapshot(self : ManagedMcp, ws : String, name : String) -> Unit {
