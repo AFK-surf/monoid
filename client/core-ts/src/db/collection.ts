@@ -17,8 +17,9 @@ export const OWN_IN = OWN_SURFACES.map((s) => `'${s}'`).join(", ");
 /// its person, whether it asks something.
 /// `state`: what its agents are doing as its list's row says it (present.rowState: "block", "run", "failed", or null), of its
 /// `agents` alone (a row derived again at open is given those alone: schema.ts ensureChatColumns); `watched`, whether one
-/// of its agents keeps watch (present.watches), of them too.
-export type Derive = { tone(row: J): string | null; asks(row: J): boolean; state(row: J): string | null; watched(row: J): boolean };
+/// of its agents keeps watch (present.watches), of them too; `waiting`, whether every running agent is waiting on work it
+/// started (present.rowWaiting), of them too.
+export type Derive = { tone(row: J): string | null; asks(row: J): boolean; state(row: J): string | null; watched(row: J): boolean; waiting?(row: J): boolean };
 
 /// What a list reads first of a chat (listHead): its row kept beside it under the key in force, else its record.
 export type HeadRow = { station: string; id: string; pinnedAt: number | null; row: ListRow | null; record: J };
@@ -282,7 +283,7 @@ export const PRECIOUS = /^(INSERT|DELETE|UPDATE)[^(]*\b(outbox|pending|first|cha
 export type Doc = { table: string; keys: string[]; of: SqlValue[]; confirmed?: number | null };
 
 /// The chat columns of a row, and its JSON without them.
-export type ChatCols = { json: string; unread: number | null; thread: number | null; session: string | null; clientKey: string | null; lastActive: number; pinnedAt: number | null; mine: number; running: number; tone: string | null; asks: number; state: string | null; watched: number };
+export type ChatCols = { json: string; unread: number | null; thread: number | null; session: string | null; clientKey: string | null; lastActive: number; pinnedAt: number | null; mine: number; running: number; tone: string | null; asks: number; state: string | null; watched: number; waiting: number };
 
 /// A chat row a declared read found (chat-reads.ts): its keys, the read's own columns after them (`cols`, from the
 /// fourth), and its record where the read asked for it (read by its key, from the cache where held).
@@ -295,13 +296,13 @@ export const foundOf = (rows: readonly SqlRow[]): ChatFound[] => rows.map((r) =>
 /// SQLite makes of its JSON (schema.ts CHAT_COLUMNS), of the JSON given last. Uses `ON CONFLICT DO UPDATE` rather than
 /// `INSERT OR REPLACE` so updating an existing chat keeps its `rowid` and skips rewriting unchanged secondary indexes
 /// (`chat_ord`, `chat_thread`, `chat_session`, `chat_named_id`, `chat_client`, `chat_marks`, `chat_unmade`, `chat_agent`).
-export const PUT_CHAT = `INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, state, watched, made, json, ${CHAT_COLUMNS.map(([c]) => c).join(", ")})
-  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${CHAT_MADE}, r.json, ${CHAT_COLUMNS.map(([, of]) => of("r.json")).join(", ")} FROM (SELECT ? AS json) AS r WHERE true
+export const PUT_CHAT = `INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, state, watched, waiting, made, json, ${CHAT_COLUMNS.map(([c]) => c).join(", ")})
+  SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${CHAT_MADE}, r.json, ${CHAT_COLUMNS.map(([, of]) => of("r.json")).join(", ")} FROM (SELECT ? AS json) AS r WHERE true
   ON CONFLICT (station, archived, id) DO UPDATE SET
     ord = excluded.ord, thread = excluded.thread, session = excluded.session, client_key = excluded.client_key,
     last_active = excluded.last_active, pinned_at = excluded.pinned_at, unread = excluded.unread,
     mine = excluded.mine, running = excluded.running, tone = excluded.tone, asks = excluded.asks,
-    state = excluded.state, watched = excluded.watched,
+    state = excluded.state, watched = excluded.watched, waiting = excluded.waiting,
     made = CASE WHEN chat.made = ${CHAT_MADE} THEN ${CHAT_MADE_ALT} ELSE ${CHAT_MADE} END,
     json = excluded.json,
     ${CHAT_COLUMNS.map(([c]) => `${c} = excluded.${c}`).join(", ")}`;

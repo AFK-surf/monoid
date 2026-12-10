@@ -236,7 +236,7 @@ fn chat_card_of_node(parent : view::View, item : () -> sfbase::ChatItem, archive
   sfbase::peek_rich_node(parent, fn(rich) {
     // (none: nothing in its place, not even the room between, as chat_mark's 0; archived chats omit the live dot)
     let tone = fn() { sfbase::row_tone(item()) }
-    sfbase::peek_chat_head_node(rich, fn() { item().title }, marked=fn() { !archived() && ((match tone() { "busy" | "done" | "alert" | "wait" => true, _ => false })) }, mark=fn(m) { chat_mark_node(m, tone) }, ago=fn() { item().ago }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
+    sfbase::peek_chat_head_node(rich, fn() { item().title }, marked=fn() { !archived() && ((match tone() { "busy" | "waiting" | "done" | "alert" | "wait" => true, _ => false })) }, mark=fn(m) { chat_mark_node(m, tone) }, ago=fn() { item().ago }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
     // (where it names none: where it stands, else the last thing said in it)
     let said = fn() {
       let i = item()

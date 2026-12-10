@@ -41,6 +41,7 @@ export type ChatKeys = RowColumns & {
   tags: readonly string[];
   state: string | null;
   watched: boolean;
+  waiting: boolean;
   /// Its place in its station's order (the `ord` column), as it was written.
   ord: number;
   /// The record as it was written (what a read shows of its JSON is compared whole).
@@ -148,7 +149,7 @@ export function rowColumns(record: J): RowColumns {
 
 /// The keys of a record as its row's columns say them (account.ts #chatCols): `marked`, as its `tone` and `asks` columns;
 /// `state` and `watched` as Derive says them; `ord`, its place as written.
-export function chatKeys(station: string, archived: boolean, id: string, record: J, marked: boolean, derived: { state: string | null; watched: boolean; tone?: string | null; asking?: boolean }, ord: number): ChatKeys {
+export function chatKeys(station: string, archived: boolean, id: string, record: J, marked: boolean, derived: { state: string | null; watched: boolean; waiting?: boolean; tone?: string | null; asking?: boolean }, ord: number): ChatKeys {
   const agents: string[] = [];
   for (const a of Array.isArray(record?.agents) ? record.agents : []) {
     const key = isObject(a) ? a.key : undefined;
@@ -160,7 +161,7 @@ export function chatKeys(station: string, archived: boolean, id: string, record:
       if (typeof t === "string" && t !== "" && !tags.includes(t)) tags.push(t);
     }
   }
-  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, title: str(record?.title), agents, tags, state: derived.state, watched: derived.watched, ord, record };
+  return { ...rowColumns(record), station, archived, id, marked, asking: derived.asking ?? false, tone: derived.tone ?? null, title: str(record?.title), agents, tags, state: derived.state, watched: derived.watched, waiting: derived.waiting ?? false, ord, record };
 }
 
 /// What puts a row in the window and the counts but the station and `archived` (its keys): whose it is, hidden, led,
@@ -486,14 +487,15 @@ export const CHAT_READS = {
     sql: `SELECT c.project, count(*), sum(c.state IS 'run'), max(c.last_active),
         sum(c.tone IS 'alert'),
         sum(c.asks = 1),
-        sum(c.tone IS 'done')
+        sum(c.tone IS 'done'),
+        sum(c.waiting = 1)
       FROM chat AS c INDEXED BY chat_group
       WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0
       GROUP BY c.project`,
     params: (p: { station: string }) => [p.station],
     keys: (p: { station: string }): ReadKey[] => [[p.station]],
     of: listedVisible,
-    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
+    by: (c) => (c.hidden || c.led ? false : [c.project, c.state === "run", c.waiting, c.tone === "alert", c.asking, c.tone === "done", c.lastActive]),
   } satisfies ChatRead<{ station: string }>,
   /// Per-station tag summary (`GROUP BY tag`) using `chat_tag_station` covering index alone.
   tagSummary: {

@@ -1003,7 +1003,12 @@ fn chats_pane_node(v : view::View, src : sfbase::Source, id : String, filter : S
         }), loc="src/sfpages/sidebar_node.mbt:1155:11-1162:14@stillfail")
         |> ignore
         "search" => {
-          let tucked = signals::computed(fn(_) { search_tucked(read().0) }, loc="src/sfpages/sidebar_node.mbt:1165:24-1165:76@stillfail")
+          // (whether the field is tucked over the rows, as the list read says, held in a signal of the line's own: the
+          // list's Scroll outlives the page and reads `kept` from outside it, so a computed of the list read there
+          // was a reader no page put by at rest let go of, the chats' list held under every page pushed over Home and
+          // told each station's change: sfapp_realsize's scroll_scale_test. The line's reaction rests with the page.)
+          let tucked = signals::signal(signals::untracked(fn() { search_tucked(read().0) }), same=fn(a, b) { a == b })
+          line.reacts(fn() { search_tucked(read().0) }, fn(t) { tucked.set(t) })
           let reveal_at = fn(cover : () -> Double) {
             if !tucked.get() {
               1.0
@@ -1737,11 +1742,17 @@ fn list_day_or_group_heading_node(line : view::View, src : sfbase::Source, ws : 
         .cuts(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-1999:26@stillfail")
         .allow_ellipsis(.Is(true), loc="src/sfpages/sidebar_node.mbt:1994:11-2000:36@stillfail")
         |> ignore
-        // Collapsed status marks matching chat_mark_node: busy = yellow spokes, alert = red dot, wait = blue dot, only
-        // unread = blue ring.
+        // Collapsed status marks matching chat_mark_node: busy = yellow spokes (a breathing yellow ring while every one at
+        // work waits: sfbase's day_waits), alert = red dot, wait = blue dot, only unread = blue ring.
         row.show(fn() { collapsed() && collections::opt_map_or(day_of(), false, fn(d) { d.running_count > 0 }) }, along_row=true, fn(dot) {
           dot.shrink(.Is(0.0), loc="src/sfpages/sidebar_node.mbt:2004:13-2004:32@stillfail") |> ignore
-          sf::spokes_node(dot, 10.0, sf::mark_yellow, loc="src/sfpages/sidebar_node.mbt:2005:13-2005:56@stillfail") |> ignore
+          dot.pick(at_once=true, fn() { collections::opt_map_or(day_of(), false, sfbase::day_waits) }, fn(k, waits) {
+            if waits {
+              waiting_ring_node(k, 6.0, proj_mark_ring)
+            } else {
+              sf::spokes_node(k, 10.0, sf::mark_yellow, loc="src/sfpages/sidebar_node.mbt:2005:13-2005:56@stillfail") |> ignore
+            }
+          }, loc="src/sfpages/sidebar_node.pion@stillfail")
           sf::tip_node(tips, dot, fn() { collections::opt_map_or(day_of(), "", fn(d) { d.running_count.to_string() }) }, within=true) |> ignore
         }, loc="src/sfpages/sidebar_node.mbt:2003:11-2007:13@stillfail")
         row.show(fn() { collapsed() && collections::opt_map_or(day_of(), false, fn(d) { d.alert_count > 0 }) }, along_row=true, fn(dot) {

@@ -490,7 +490,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
   if kind != "text" && kind != "options" {
     return Some(protocol::CoreEvent::Err(id, reply_in_chat))
   }
-  let quote = match card_quote(asked) {
+  let quote = match card_quote(asked, self.lang) {
     Some(q) => q
     None => return Some(protocol::CoreEvent::Err(id, reply_in_chat))
   }

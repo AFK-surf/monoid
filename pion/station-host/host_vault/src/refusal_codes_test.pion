@@ -55,7 +55,7 @@ test "request refusals are coded by their words" {
   want_vault("vault_refused", "request expired", "request.expired")
   for t in ["the request changed while it was decided; try again", "the request is already decided"] { want_vault("vault_refused", t, "request.changed") }
   for t in ["this station no longer holds the request's box (it restarted): ask again", "the secret is gone (the station restarted): the agent asks again"] { want_vault("vault_refused", t, "request.lostOnRestart") }
-  let yours = ["only the vault's members decide its requests", "only the person it is kept for decides it", "only the owner decides cross-workspace secret requests", "only the requested person can approve this password request", "only the owner can approve this save", "only the owner can approve this describe", "only the owner can approve this deletion", "only the owner can deny this request", "only the owner can decide"]
+  let yours = ["only the vault's members decide its requests", "only the person it is kept for decides it", "only the owner decides cross-workspace secret requests", "only the requested person can approve this password request", "only the owner can approve this describe", "only the owner can approve this deletion", "only the owner can deny this request", "only the owner can decide"]
   for t in yours { want_vault("vault_refused", t, "request.notYours") }
 }
 

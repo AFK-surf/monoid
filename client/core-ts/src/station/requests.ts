@@ -13,7 +13,7 @@ import { current, t } from "../i18n.ts";
 import { codeWords, NO_ROUTE, validCode } from "../notice-code.ts";
 import { encode } from "../ops.ts";
 import { stationWhat } from "../status.ts";
-import { route } from "../route.ts";
+import { queryKeys, route } from "../route.ts";
 import { recordInbound, recording, stationTag } from "../record.ts";
 import { Kind, type Span, type SpanContext } from "../trace.ts";
 import { fromBase64, get, hex, isObject, parseJson, toJsonBytes } from "../util.ts";
@@ -250,6 +250,8 @@ export class Requests {
     const span = this.#core.tracer.span(`${method} ${route(full)}`, Kind.Client, ctx);
     span.set("http.request.method", method);
     span.set("url.path", route(full));
+    const keys = queryKeys(full);
+    if (keys !== "") span.set("url.query_keys", keys);
     span.set("stillfail.station", station.station);
     if (bodySize > 0) span.set("http.request.body.size", bodySize);
     const h: [string, string][] = [...headers, ["traceparent", span.context.traceparent()], [LANG_HEADER, current()]];

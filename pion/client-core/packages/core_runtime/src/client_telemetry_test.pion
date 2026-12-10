@@ -285,6 +285,47 @@ test "client telemetry exports a separate trace for the first local chat view" {
   ct_must(!base_codec::json_stringify(span).contains("Private title"), "chat titles stay out of spans")
 }
 
+extern "C" fn pion_rt_test_set_queued(n : Int64, taken_wait_ms : Int64) -> Unit
+
+test "client telemetry says how long a chat's opening waited on the core thread and where its time went, by part" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"t\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"t\",\"agents\":[]}"),
+    ]),
+  ])
+  // (the core's monotonic clock 1.2 ms on at each reading, so every part timed takes some; the subscription waited
+  // 37 ms in the queue before the core thread took it)
+  let us = [0L]
+  sess.core.set_spent_clock_us(Some(fn() -> Int64 { us[0] = us[0] + 1200L; us[0] }))
+  pion_rt_test_set_queued(0L, 37L)
+  send(h, sess, "{\"id\":93,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  pion_rt_test_set_queued(0L, 0L)
+  ct_must(emitted("\"id\":93,\"value\"") > 0, "the chat's first view")
+  ct_pass(h, sess, 3000)
+  let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  ct_must(ct_get(ct_attribute(span, "stillfail.queued_ms"), "intValue") is base_codec::Json::Str("37"), "how long it waited on the core thread")
+  for part in ["chat.make", "chat.sync", "chat.entries", "chat.project", "chat.draw", "chat.agents", "chat.shape", "chat.emit"] {
+    ct_must(ct_get(ct_attribute(span, "stillfail.ms." + part), "intValue") is base_codec::Json::Str(_), "its part " + part + ": " + base_codec::json_stringify(span))
+  }
+  ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
+}
+
 test "client telemetry station open and initial reads share the exported trace" {
   let h = Harness::new()
   let sess = signed_in_session(h)

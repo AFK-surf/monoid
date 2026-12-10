@@ -1474,3 +1474,29 @@ test "安全, at each width and with either hand, the workspace's root replaced 
     if !(after.is_empty()) { panic(at + " pressed: " + after.join(" | ")) }
   }
 }
+
+///|
+/// A newcomer's ask said (`me.askText`: an admin there now) shows only while nothing is under way: never over a try's
+/// own words (its code typed, a wrong one), and in their place again once none answered.
+test "安全, a newcomer: what came of the ask shows where nothing is under way, never over a code being typed" {
+  let state = signals::ref_new("wrong")
+  let said = "管理员 Alex 现在在线：点「请管理员批准」，安全码会显示在 TA 的设备上"
+  let t = setting_tester(.Security, 390.0, platform=2, mode="lock-security", over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      settings::fixture_followed()
+      let topic = base.topic(name, params).get().snapshot()
+      if name == "lock" {
+        let pair = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(state.v)), ("left", codec::Json::Number(2.0, Option::None)), ("approvers", codec::Json::Array([]))]))
+        let me = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("app")), ("confirmed", codec::Json::False), ("waiting", codec::Json::True), ("newcomer", codec::Json::True), ("askText", codec::Json::String(said)), ("pair", pair)]))
+        sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(collections::ordered_map_from_array([("available", codec::Json::True), ("locked", codec::Json::True), ("role", codec::Json::String("member")), ("me", me)]))), version: topic.version + 1 }
+      } else {
+        topic
+      }
+    } }
+  })
+  if t.find(said) is Some(_) { panic("a code being typed: its own words, not the ask's") }
+  state.v = "none"
+  settings::fixture_changed()
+  t.frame()
+  if !(t.find(said) is Some(_)) { panic("none answered: what came of the ask") }
+}

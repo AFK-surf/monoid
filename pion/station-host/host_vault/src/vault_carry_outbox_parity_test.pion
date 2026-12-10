@@ -427,7 +427,7 @@ test "parity(vault-uses-title-bounded): unprepared multi-thread session requests
   db.close()
 }
 
-test "decide_plain says a request this workspace has no row of as gone, and one that is not pending as words alone" {
+test "decide_plain says a request this workspace has no row of as gone, and one that is not pending as it stands" {
   let db = deep_ok(sql_db::Db::create(""), "db")
   let _ = deep_ok(station_store::init_schema(db), "store schema")
   let _ = deep_ok(ensure_vault_use_index_schema(db), "vault schema")
@@ -446,8 +446,10 @@ test "decide_plain says a request this workspace has no row of as gone, and one 
   }
   match decide_plain(db, "w", "w", "alice@x.com", "r2", Decision::Idle("hour", 60), 1001L, allowed) {
     Err(Refused(409, why)) => {
-      debug_assert(why == "request is no longer pending", "the words stay")
-      debug_assert(vault_refusal_body("vault_refused", why) == "{\"error\":\"request is no longer pending\",\"code\":\"vault_refused\"}", "no code for a request that is not pending")
+      // (secrets.ts `grantPlain`: "the request is granted")
+      debug_assert(why == "the request is granted", "said as it stands: " + why)
+      let b = vault_refusal_body("vault_refused", why)
+      debug_assert(b == "{\"error\":\"the request is granted\",\"errorCode\":{\"key\":\"station.refused.request.granted\"},\"code\":\"vault_refused\"}", b)
     }
     _ => debug_assert(false, "a request that is not pending is Refused, not Gone")
   }

@@ -417,6 +417,36 @@ pub fn workspace_view(core : Core, here : Here) -> Read {
 }
 
 ///|
+/// The members of `roles` (in that order) of the workspace whose view (`workspace`, `workspace_view`) is `w`, each by
+/// name (else email), the viewer (`me`, a sub) left out, at most `most`, said as one list ("A、B"); "" where it names
+/// none (a view not come yet: the words that name nobody are said then). Whom a member is told to ask: the owners to
+/// protect a station (only an owner's trusted device does, the core's `stationsGuard`), the owners and admins to let a
+/// newcomer's first device in (their devices show its code, the core's pair.ts).
+pub fn manager_names(w : Option[codec::Json], me : String, roles? : Array[String], most? : Int) -> String {
+  let most = match most { Some(x) => x, None => 3 }
+  let roles = match roles { Some(x) => x, None => ["owner", "admin"] }
+  let names : Array[String] = []
+  for want in roles {
+    for m in items(w, "members") {
+      if names.length() >= most {
+        break
+      }
+      if text(Some(m), "role") != want || text(Some(m), "sub") == me {
+        continue
+      }
+      let name = match text(Some(m), "name") {
+        "" => text(Some(m), "email")
+        x => x
+      }
+      if name != "" {
+        names.push(name)
+      }
+    }
+  }
+  join(names, sf::t("web-main.list.separator"))
+}
+
+///|
 /// The workspace's stations as a list's rows (`stations`: each one's mark, name, how it is, its machine's meters, how
 /// many agents run on it, its drive), asked one way wherever a list shows them, so the core is asked them once. What a
 /// row does not carry is one station's page (station_of) or a part of its overview (station_part): a list never holds

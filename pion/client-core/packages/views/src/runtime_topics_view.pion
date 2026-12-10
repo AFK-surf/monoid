@@ -496,7 +496,7 @@ fn truncate_notice_body_rtv(s : String, max_len : Int) -> String {
 
 fn notice_to_json_rtv(n : NoticeItemInput, hide_preview : Bool, lang : String) -> base_codec::Json {
   let body_txt = if hide_preview {
-    if n.kind == "wait" || n.kind == "block" {
+    if n.kind == "wait" || n.kind == "block" || n.kind == "approve" {
       i18n::tr(lang, "core-misc.notice.hidden.wait")
     } else if n.kind == "failed" {
       i18n::tr(lang, "core-misc.notice.hidden.failed")
@@ -583,7 +583,7 @@ fn str_in_rtv(xs : Array[String], s : String) -> Bool {
 }
 
 fn notice_kind_enabled_rtv(kinds : NotifyKindsInput, kind : String, in_front : Bool) -> Bool {
-  if kind == "wait" || kind == "block" {
+  if kind == "wait" || kind == "block" || kind == "approve" {
     kinds.wait
   } else if kind == "failed" {
     kinds.failed

@@ -854,7 +854,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
           .gap(.Is(4.0), loc="src/controls/menu_node.pion@ui")
           .min_height(.Is(Some(menu_confirm_back_h)), loc="src/controls/menu_node.pion@ui")
-          .radius(.Is(menu_confirm_back_h / 2.0), loc="src/controls/menu_node.pion@ui")
+          .radius(.Is(if comma_look_set.untracked() { 6.0 } else { menu_confirm_back_h / 2.0 }), loc="src/controls/menu_node.pion@ui")
           .padding(.Is((4.0, 2.0, 10.0, 2.0)), loc="src/controls/menu_node.pion@ui")
           |> ignore
           if interactive {
@@ -984,7 +984,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
             .min_height(.Is(Some(h)), loc="src/controls/menu_node.pion@ui")
             .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
             .lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui")
-            .radius(.Is(h / 2.0), loc="src/controls/menu_node.pion@ui")
+            .radius(.Is(if comma_look_set.untracked() { comma_control_corner } else { h / 2.0 }), loc="src/controls/menu_node.pion@ui")
             .padding(.Is((button_padx, 2.0, button_padx, 2.0)), loc="src/controls/menu_node.pion@ui")
             .ground(.By(fn() {
               if !solid {
@@ -1066,7 +1066,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
     .min_height(.Is(Some(t.rows.pick)), loc="src/controls/menu_node.pion@ui")
     .padding(.Is((text_in + reach, menu_row_over, text_in + reach, menu_row_over)), loc="src/controls/menu_node.pion@ui")
     .gap(.By(gap), loc="src/controls/menu_node.pion@ui")
-    .radius(.Is(small_panel_inner(r_menu)), loc="src/controls/menu_node.pion@ui")
+    .radius(.Is(menu_item_corner()), loc="src/controls/menu_node.pion@ui")
     // det-ok(raw-hover-ground): roving menu active bar moves at once across items without trailing fade
     .ground(.By(fn() {
       if (drag is Some(d) && d.over.get() == Some(r.id())) ||
@@ -1520,7 +1520,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
     .min_height(.Is(Some(theme().rows.pick)), loc="src/controls/menu_node.pion@ui")
     .padding(.Is((text_in + reach, menu_row_over, text_in + reach, menu_row_over)), loc="src/controls/menu_node.pion@ui")
     .gap(.By(fn() { dmax(0.0, past() - menu_check_w) }), loc="src/controls/menu_node.pion@ui")
-    .radius(.Is(small_panel_inner(r_menu)), loc="src/controls/menu_node.pion@ui")
+    .radius(.Is(menu_item_corner()), loc="src/controls/menu_node.pion@ui")
     |> ignore
     r.box(fn(col) {
       col.width(.Is(Some(menu_check_w)), loc="src/controls/menu_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/menu_node.pion@ui").shrink(.Is(0.0), loc="src/controls/menu_node.pion@ui") |> ignore

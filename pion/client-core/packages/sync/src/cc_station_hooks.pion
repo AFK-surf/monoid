@@ -457,7 +457,7 @@ fn ClientCore::wire_station_hooks(
       self.refresh_deferred_chats_changed(sc)
     })
   })
-  events.set_on_overview_read(fn(st : String, _seq : Int) -> Unit { self.profile_put_known(st) })
+  events.set_on_overview_read(fn(st : String, _seq : Int) -> Unit { self.puts_known(st) })
   events.set_on_overview_written(fn(st : String, changed : Array[String], batch_updates : Array[base_codec::Json]) -> Unit {
     let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
     let delta = self.station_overview_delta(st)
@@ -466,7 +466,7 @@ fn ClientCore::wire_station_hooks(
     self.choose_overview_came(st, changed=Some(changed), delta=delta)
     self.forms_station_changed(st)
     self.pc_station_written(ws)
-    self.profile_put_known(st)
+    self.puts_known(st)
     if changed.contains("origin") {
       self.station_origin_noted(st)
     }

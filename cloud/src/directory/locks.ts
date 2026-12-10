@@ -3,6 +3,8 @@ import { verifyKeySignature } from "../grants";
 import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
+import type { PushRegistration } from "../directory";
+import { PUSH_COLUMNS, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
@@ -21,9 +23,25 @@ type PendingDevice = { workspace: string; sub: string; device: string; base: str
 
 // ── the workspace lock (lock.ts): kept and carried, not trusted ─────────────────────────
 
+/** What a lock request's push says and to whom (push.ts `lockRequestPush`). */
+export type LockRequestNotify = { devices: PushRegistration[]; title: string; name: string; tag: string };
+/** How often a waiting device's owners and admins are pushed to of it, and its person told one of them is there. */
+const LOCK_REQUEST_PUSH_SEC = 10 * 60;
+const LOCK_READY_PUSH_SEC = 60;
+/** The pushes of one such notice at most, and the keys held of when they went. */
+const LOCK_PUSHES_MOST = 200;
+/// The requests one read lists at most, the latest (each with its short code made).
+const LOCK_REQUESTS_MOST = 200;
+/// How long an owner's or admin's word that they are there to let a request in is kept over the same person's same
+/// device asking again (`ready_at`).
+const LOCK_READY_KEPT_SEC = 10 * 60;
+const PUSHED_CAP = 10_000;
+
 export class DirectoryLocks {
   #db: DirectoryDb;
   #host: DirectoryHost;
+  /** When each lock request's push last went (`#pushDue`). */
+  #pushed = new Map<string, number>();
   #lockSeen: Set<string>;
   /**
    * What `devices` says of each device that asked for a credential while this object lives (by workspace, sub and
@@ -99,8 +117,8 @@ export class DirectoryLocks {
   #lockRequestRows(workspace: string, sub: string, role: Role): Record<string, unknown>[] {
     const rows = this.#db.rows(
       `SELECT r.base, r.sub, COALESCE(u.email, '') AS email, r.request, r.created_at FROM lock_requests r LEFT JOIN users u ON u.sub = r.sub
-        WHERE r.workspace = ? AND (? OR r.sub = ?) AND r.created_at > ? ORDER BY r.created_at DESC, r.rowid DESC`,
-      workspace, MANAGERS.includes(role) ? 1 : 0, sub, nowSeconds() - LOCK_REQUEST_TTL_SEC,
+        WHERE r.workspace = ? AND (? OR r.sub = ?) AND r.created_at > ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT ?`,
+      workspace, MANAGERS.includes(role) ? 1 : 0, sub, nowSeconds() - LOCK_REQUEST_TTL_SEC, LOCK_REQUESTS_MOST,
     );
     const seen = new Set<string>();
     return rows.filter((r) => {
@@ -514,6 +532,12 @@ export class DirectoryLocks {
     const sign_key = typeof input.sign_key === "string" && input.sign_key.length <= 200 ? input.sign_key : null;
     const endpoints = Array.isArray(input.endpoints) ? input.endpoints.filter((e): e is string => typeof e === "string" && /^[0-9a-f]{64}$/.test(e)).slice(0, 16) : [];
     const code = await shortCode(base);
+    // (asked again by the same person's same device: an owner's or admin's word that they are there, still fresh, kept;
+    // never another person's)
+    const was = this.#db.one("SELECT sub, request FROM lock_requests WHERE workspace = ? AND base = ?", workspace, base);
+    const wasSaid = was && was.sub === sub ? (JSON.parse(was.request as string) as { ready_at?: unknown; ready_by?: unknown }) : null;
+    const ready = wasSaid && typeof wasSaid.ready_at === "number" && typeof wasSaid.ready_by === "string" && nowSeconds() - wasSaid.ready_at < LOCK_READY_KEPT_SEC
+      ? { ready_at: wasSaid.ready_at, ready_by: wasSaid.ready_by } : {};
     const request = { kind, label, sign_key, endpoints };
     // Asked again, it waits anew; those past their time, and the person's others it now stands for (the same kind and
     // name: see #lockRequestRows), go.
@@ -523,11 +547,96 @@ export class DirectoryLocks {
     }
     this.#db.run(
       "INSERT INTO lock_requests (workspace, base, sub, request, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace, base) DO UPDATE SET sub = excluded.sub, request = excluded.request, created_at = excluded.created_at",
-      workspace, base, sub, JSON.stringify(request), nowSeconds(),
+      workspace, base, sub, JSON.stringify({ ...request, ...ready }), nowSeconds(),
     );
     // (its requests alone changed: said in the event, so a device of today, which shows none, asks for nothing)
     this.#host.changed(workspace, false, [], "requests");
     return { base, sub, email: (this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string) ?? "", ...request, code, created_at: nowSeconds() };
+  }
+
+  /**
+   * Whom the API Worker pushes a request `sub` just made (`requestLock`, device `base`) to: the workspace's owners and
+   * admins, the asker apart. A call of its own, so `requestLock`'s answer, which a Worker from before sends on as it is,
+   * never carries anyone's push registrations. Asked of a device of a person the lock does not let in yet (a newcomer
+   * of safe mode), it is only a hint of whom to let in, never of what: a device is let in only by a code compared face
+   * to face, signed by a trusted device (client/core-ts/src/views/pair.ts). None while the workspace is not in safe mode,
+   * for a request not there, with nobody to push to, or within `LOCK_REQUEST_PUSH_SEC` of the last push of that
+   * person's asks (by person, never by device: a member making up devices pushes nobody more often).
+   */
+  lockRequestNotify(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true } {
+    this.#db.role(sub, workspace);
+    if (!this.#asksTold(workspace)) return {};
+    const row = this.#db.one("SELECT 1 AS here FROM lock_requests WHERE workspace = ? AND base = ? AND sub = ? AND created_at > ?", workspace, base, sub, nowSeconds() - LOCK_REQUEST_TTL_SEC);
+    if (!row) return {};
+    const devices = this.#pushesOf(workspace, "m.role IN ('owner', 'admin') AND m.sub != ?", sub);
+    if (devices.length === 0) return {};
+    if (!this.#pushDue(`ask\n${workspace}\n${sub}`, LOCK_REQUEST_PUSH_SEC)) return { cooled: true };
+    const who = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
+    return { notify: { devices, title: this.#workspaceName(workspace), name: (who?.name as string) || ((who?.email as string) ?? ""), tag: `approve:${sub}` } };
+  }
+
+  /**
+   * An owner or admin of the workspace says they are there to let a waiting device in (`base`, one of its requests):
+   * noted on the request (`ready_at`, `ready_by`, which its person's devices read of `lockRequests` as the
+   * workspace's `requests` event tells them, a page in front included) and its person's devices pushed to (`notify`), so
+   * they ask again while a trusted device is open. Once a request each `LOCK_READY_PUSH_SEC` at most (`cooled` within).
+   */
+  readyLockRequest(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true; off?: true } {
+    const role = this.#db.role(sub, workspace);
+    if (!MANAGERS.includes(role)) fail(403, "forbidden");
+    const row = this.#db.one("SELECT sub FROM lock_requests WHERE workspace = ? AND base = ? AND created_at > ?", workspace, base, nowSeconds() - LOCK_REQUEST_TTL_SEC);
+    if (!row) fail(404, "request_not_found");
+    if (!this.#asksTold(workspace)) return { off: true };
+    const who = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
+    const name = (who?.name as string) || ((who?.email as string) ?? "");
+    // (noted and told whatever is pushed: its page reads it as the event says, the wait only between pushes)
+    this.#db.run("UPDATE lock_requests SET request = json_set(request, '$.ready_at', ?, '$.ready_by', ?) WHERE workspace = ? AND base = ?", nowSeconds(), name, workspace, base);
+    this.#host.changed(workspace, false, [], "requests");
+    const devices = this.#pushesOf(workspace, "m.sub = ?", row!.sub as string);
+    if (devices.length === 0) return {};
+    if (!this.#pushDue(`ready\n${workspace}\n${base}`, LOCK_READY_PUSH_SEC)) return { cooled: true };
+    return { notify: { devices, title: this.#workspaceName(workspace), name, tag: `ready:${base}` } };
+  }
+
+  /**
+   * Whether asks to be let in are told (pushed, and an owner's or admin's word that they are there noted): only while
+   * the workspace is in safe mode, as its chain says (`locked`: never turned on, or turned off, tells none). A chain that
+   * moved says whether it is on in its root's log, which the cloud does not read (`moved`): taken as on there, a hint
+   * at most pushed where none was needed, rather than a newcomer left with nobody told.
+   */
+  #asksTold(workspace: string): boolean {
+    return this.locked(workspace);
+  }
+
+  /** Whether a push keyed `key` is due (none in the last `secs`), noted as made where it is. Held in memory alone (a
+   * restart of the Directory may push once more), at most `PUSHED_CAP` keys: those past every wait go first, then the
+   * oldest noted. */
+  #pushDue(key: string, secs: number): boolean {
+    const now = nowSeconds();
+    const last = this.#pushed.get(key);
+    if (last !== undefined && now - last < secs) return false;
+    if (this.#pushed.size >= PUSHED_CAP) {
+      for (const [k, at] of this.#pushed) if (now - at >= LOCK_REQUEST_PUSH_SEC) this.#pushed.delete(k);
+      for (const k of this.#pushed.keys()) {
+        if (this.#pushed.size < PUSHED_CAP) break;
+        this.#pushed.delete(k);
+      }
+    }
+    this.#pushed.delete(key);
+    this.#pushed.set(key, now);
+    return true;
+  }
+
+  /** The push registrations of the workspace's members that `where` (over `m`, its members) names. */
+  #pushesOf(workspace: string, where: string, ...args: SqlStorageValue[]): PushRegistration[] {
+    return this.#db.rows(
+      `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id LIMIT ?`,
+      workspace, ...args, LOCK_PUSHES_MOST,
+    ).map(pushRegistration);
+  }
+
+  #workspaceName(workspace: string): string {
+    return (this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)?.name as string) ?? "";
   }
 
   /** Devices waiting to be confirmed: all of them for owners and admins, a member's own for a member. */

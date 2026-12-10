@@ -33,7 +33,11 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
         Some(h) => self.workspace_lock_told(sub, ws, h)
         None => ()
       }
-      None => ()
+      // (only its asks to be let in moved: read of an owner's or admin's device alone, `cc_lock_newcomers.pion`)
+      None => match base_codec::json_get(j, "requests") {
+        Some(base_codec::Json::Bool(true)) => if self.workspace_owner(ws) == Some(sub) { self.newcomers_read(ws) }
+        _ => ()
+      }
     }
     _ => ()
   }

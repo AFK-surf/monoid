@@ -1,5 +1,5 @@
 // The station's overview read whole, numbered as each begins (`station_events.pion`'s `overview_reads_begun`): what a
-// write answered waits on to be known in what is kept (`cc_profile_put.pion`).
+// write answered waits on to be known in what is kept (`cc_puts.pion`).
 
 /// What is told as a whole read of the overview is answered: the station and the read's number.
 pub fn StationEvents::set_on_overview_read(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {

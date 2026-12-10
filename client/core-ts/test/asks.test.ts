@@ -27,6 +27,8 @@ test("still_fail_links_open_in_the_app_and_others_do_not", () => {
   const cloud = "https://app.still.fail";
   assert.deepEqual(linkTarget("https://app.still.fail/invite#abc", cloud), { opens: "invite", token: "abc" });
   assert.equal(linkTarget("https://app.still.fail/invite", cloud), null);
+  assert.deepEqual(linkTarget("https://app.still.fail/w/ws1/security", cloud), { opens: "security", workspace: "ws1" });
+  assert.equal(linkTarget("https://app.still.fail/w//security", cloud), null);
   assert.deepEqual(linkTarget("https://ember.3720.org/w/ws1/s/st1/chats/k%3A1", cloud), { opens: "chat", workspace: "ws1", station: "st1", chat: "k:1" });
   assert.deepEqual(linkTarget("https://app.still.fail/o/ws1/st1/ds:C1:1.0?service=web", cloud), { opens: "item", workspace: "ws1", station: "st1", session: "ds:C1:1.0", service: "web" });
   assert.deepEqual(linkTarget("https://app.youdid.wtf/w/ws1/s/st1/chats/k", cloud), { opens: "chat", workspace: "ws1", station: "st1", chat: "k" });
