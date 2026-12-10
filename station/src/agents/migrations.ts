@@ -214,6 +214,7 @@ export const NOTES: [number, string][] = [
   [207, "Messages can come from personal WeChat (ClawBot / iLink) chats, via=\"weixin\": a direct chat's thread is its user id twice (<user>@im.wechat/<user>@im.wechat); options cards show there as numbered plain text, and attachments appear under Unfetched files for chat_history fetch."],
   [208, "Inside long jobs, scripts in Node, Python, Go, etc. can invoke stillfail-job directly (native stillfail-job.exe on Windows alongside the POSIX script) or POST plain text to $STILLFAIL_JOB_NOTIFY with Authorization: Bearer $STILLFAIL_JOB_TOKEN (see skill stillfail-jobs)."],
   [209, "secret_use may answer Granted at once, with no card, when the item's owner approved it for all the chats they start on this station: use the grant as any other."],
+  [210, "An item secret_list shows with mine: true can be approved once for all the person's chats on this station, the chats their agents open included: before handing work that needs it to chats you open (chat_create), ask them to choose the card's choice for all their chats on this station, so those chats get it with no card."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

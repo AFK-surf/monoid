@@ -783,7 +783,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 89, "all 89 notes 121..209 present")
+  expect(notes.length() == 90, "all 90 notes 121..210 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -801,7 +801,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[86].0 == 207 && station_common::str_contains(notes[86].1, "via=\"weixin\""), "note 207 present")
   expect(notes[87].0 == 208 && station_common::str_contains(notes[87].1, "STILLFAIL_JOB_NOTIFY"), "note 208 present")
   expect(notes[88].0 == 209 && station_common::str_contains(notes[88].1, "for all the chats they start on this station"), "note 209 present")
-  expect(latest_told(true) == 209, "latest_told(true) == 209")
+  expect(notes[89].0 == 210 && station_common::str_contains(notes[89].1, "mine: true"), "note 210 present")
+  expect(latest_told(true) == 210, "latest_told(true) == 210")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")

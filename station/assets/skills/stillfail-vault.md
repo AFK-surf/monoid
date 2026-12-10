@@ -103,6 +103,9 @@ does not have to.
   with its chat when that is archived. Ask what the task needs and say why in `reason` (a daily task: 24–36 hours), and
   say all you will run with it, so one grant covers it. As with keeping one, it does not wait for the decision, and
   only a grant counts: a yes written in the chat is not one. A grant for one use is spent by one run.
+- An item `secret_list` shows with `mine: true` can be approved once for all the person's chats on this station, the
+  chats their agents open included: before handing work that needs it to chats you open (`chat_create`), ask them to
+  choose the card's choice for all their chats on this station, so those chats get it with no card.
 - `secret_run {grant, command, env?}` runs the command here: through the proxy (the placeholder in `$STILLFAIL_SECRET`
   and the item's variable, swapped on HTTPS to its hosts only), by ssh-agent, with the value in the environment, or
   with the file written out for it, its path in the variable (the output comes back with the value hidden). Never print, encode or send the value elsewhere.

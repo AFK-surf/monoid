@@ -5612,6 +5612,17 @@ export class Store {
     return out;
   }
 
+  /// Which of these posts of a thread are system cards still waiting (chat_history): each waits until it is closed,
+  /// several at once (card-kinds.ts), by pending_system_cards' key.
+  systemCardsWaiting(thread: number, ns: readonly number[]): Set<number> {
+    const out = new Set<number>();
+    for (const n of ns) {
+      if (this.#one(SYSTEM_CARD_KEPT, thread, n) === undefined) continue;
+      if (this.#one("SELECT 1 FROM closed_cards WHERE thread = ? AND n = ?", thread, n) === undefined) out.add(n);
+    }
+    return out;
+  }
+
   /// The post's words as first written: an edit of them is not looked for.
   #cardChoice(r: Json): CardChoice {
     const t = this.#one("SELECT channel, thread_ts FROM threads WHERE id = ?", r.thread);
