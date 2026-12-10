@@ -6,6 +6,7 @@ import "base_codec"
 import "codec"
 import "collections"
 import "core"
+import "protocol"
 import "effect"
 import "sfapp"
 import "sfbase"
@@ -29,37 +30,74 @@ fn fs_in_task(rt : effect::Runtime, ms : Int, f : () -> Unit) -> Unit {
 /// When every run begins, on the wall.
 let FS_EPOCH : Int64 = 1_700_000_000_000L
 
+/// The second workspace of a run that has one (`Fs::new`'s `two`), its station reached over its P2P link alone.
+let FS_WS2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FBW"
+let FS_ST2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FBW/st2"
+
+/// How late what crosses a network comes, chosen by the run's seed apart from the runtime's own shuffling of what is
+/// ready (so either replays alone), at most `ms` more than its link's own lateness: the Hub's frames to the device
+/// (each in order on its socket) and the P2P link's answers.
+struct FsJitter {
+  rng : effect::Rng
+  mut ms : Int
+}
+
+fn FsJitter::new(seed : Int) -> FsJitter {
+  FsJitter::{ rng: effect::Rng::new(seed * 7919 + 17), ms: 250 }
+}
+
+/// A lateness of the seed's, `0..=most` ms.
+fn FsJitter::upto(self : FsJitter, most : Int) -> Int {
+  if most <= 0 { 0 } else { self.rng.below(most + 1) }
+}
+
+/// A frame's or answer's lateness beyond its link's own, `0..=ms`.
+fn FsJitter::late(self : FsJitter) -> Int {
+  self.upto(self.ms)
+}
+
 struct Fs {
   rt : effect::Runtime
   st : FsStation
+  /// The second workspace's station, in a run that has one.
+  st2 : Option[FsStation]
   sh : sqlite_shell::SqliteShell
-  core : sync::ClientCore
-  t : ui::Tester
+  mut core : sync::ClientCore
+  mut t : ui::Tester
   /// What the app told the core and the core the app, in order (`>` and `<`).
   wire : Array[String]
   hub : DstHub
   p2p : FsP2p
-  wrapped : sync::HubWrappedStation
+  mut wrapped : sync::HubWrappedStation
+  jit : FsJitter
+  /// The app's source of the core, as the app makes it.
+  mut src : sfbase::Source
+  w : Double
+  h : Double
+  /// Whether the app moves as the person's setting keeps it (else motion reduced).
+  motion : Bool
 }
 
-/// The P2P link to the station: each request answered `ms` late, refused while `down`.
+/// The P2P link to the station: each request answered `ms` late (and as late again as the seed's `jit` says), refused
+/// while `down`.
 struct FsP2p {
   mut ms : Int
   mut down : Bool
+  jit : FsJitter
   /// Requests it carried (`METHOD path`).
   carried : Array[String]
 }
 
 fn fs_p2p(rt : effect::Runtime, st : FsStation, p2p : FsP2p) -> sync::StationTransport {
   sync::StationTransport::{
-    request_k: fn(m : String, p : String, _h : Array[(String, String)], body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+    request_k: fn(m : String, p : String, hs : Array[(String, String)], body : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
       p2p.carried.push(rt.now().to_string() + " " + m + " " + p)
-      fs_in_task(rt, p2p.ms, fn() -> Unit {
+      fs_in_task(rt, p2p.ms + p2p.jit.late(), fn() -> Unit {
         if p2p.down {
           k(effect::Exit::Failed(effect::EffectError::Custom("unreachable")))
           return
         }
-        let (status, headers, b) = st.answer(m, p, body)
+        let (status, headers, b) = st.answer(m, p, body, headers=hs)
         st.log.push("  -> " + status.to_string() + " " + fs_head(b.to_string(), 300))
         k(effect::Exit::Succeeded(sync::HttpReply::{ status, headers, body: b }))
       })
@@ -83,13 +121,27 @@ fn fs_p2p_events(st : FsStation, p2p : FsP2p) -> sync::StationEventStream {
   }
 }
 
-fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0) -> Fs {
+/// The app's environment: motion reduced (as the system's setting says it), unless the run says the person keeps it.
+fn fs_env(motion : Bool) -> Array[(String, String)] {
+  if motion { [("MBUI_LOCALE", "en")] } else { [("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")] }
+}
+
+fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0, two : Bool = false, motion : Bool = false) -> Fs {
   // (the run's clock is the wall's, as a device's is: what the station writes is dated by it too)
   let rt = effect::Runtime::new_at(Some(seed), FS_EPOCH)
+  let jit = FsJitter::new(seed)
   let st = FsStation::new()
   st.clock = Some(fn() -> Int64 { rt.now() })
   st.deliver = fn(f : () -> Unit) -> Unit { fs_in_task(rt, 1, f) }
-  let hub = DstHub::new(rt, st)
+  let st2 = if two {
+    let s2 = FsStation::new(ws=FS_WS2)
+    s2.clock = Some(fn() -> Int64 { rt.now() })
+    s2.deliver = fn(f : () -> Unit) -> Unit { fs_in_task(rt, 1, f) }
+    Some(s2)
+  } else {
+    None
+  }
+  let hub = DstHub::new(rt, st, jit)
   let sh = sqlite_shell::SqliteShell::new(rt, asks=Some(hub_asks), calls=Some(fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit { hub.call(id, op, args, bytes) }), draws=Some(fn(n : Int) -> Bytes {
     // (the device's random bytes, of the run's seed: a run says the same each time)
     let b = Bytes::new(n)
@@ -97,13 +149,26 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0) -> Fs {
     b
   }))
   hub.sh = Some(sh.sh)
+  let p2p = FsP2p::{ ms: 20, down: false, jit, carried: [] }
+  let wire : Array[String] = []
+  let (core, t, wrapped, src) = fs_boot(rt, st, st2, hub, sh, p2p, w, h, wire, motion)
+  Fs::{ rt, st, st2, sh, core, t, wire, hub, p2p, wrapped, jit, src, w, h, motion }
+}
+
+/// The app and its core started on the device's account database (made, or as it was left: an app started again),
+/// over the station by the Hub and the P2P link, and the second workspace's station by its P2P link.
+fn fs_boot(rt : effect::Runtime, st : FsStation, st2 : Option[FsStation], hub : DstHub, sh : sqlite_shell::SqliteShell, p2p : FsP2p, w : Double, h : Double, wire : Array[String], motion : Bool) -> (sync::ClientCore, ui::Tester, sync::HubWrappedStation, sfbase::Source) {
   let h_db = match store::open_account_db(sh.sh, "account-u-alice") {
     sql::SqlResult::Ok(h) => h
     sql::SqlResult::Err(e) => panic("fullstack: account db: " + e.message)
   }
+  // (the account's workspaces as the cloud says them: core_runtime's sync writes them so on every start)
   let _ = store::upsert_workspace(h_db.db, FS_WS, "{\"id\":\"" + FS_WS + "\",\"name\":\"W\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st1\",\"name\":\"Tokyo\",\"online\":true}]}", confirmed=Some(1000L))
+  match st2 {
+    Some(_) => { let _ = store::upsert_workspace(h_db.db, FS_WS2, "{\"id\":\"" + FS_WS2 + "\",\"name\":\"Lab\",\"rev\":1,\"members\":[],\"stations\":[{\"id\":\"st2\",\"name\":\"Osaka\",\"online\":true}]}", confirmed=Some(1000L)) }
+    None => ()
+  }
   let _ = store::put_account_doc(h_db.db, "accounts", "[{\"sub\":\"" + FS_SUB + "\",\"email\":\"" + FS_ME + "\",\"name\":\"Alice\"}]")
-  let p2p = FsP2p::{ ms: 20, down: false, carried: [] }
   let tr = fs_p2p(rt, st, p2p)
   // (the Hub's pool and the station wrapped by it as the core's runtime wraps one: core_runtime's `wrap_hub_station`)
   let pool = sync::HubClientPool::new(sh.sh, fn(_hash : String, _may : () -> Bool, _abort : (() -> Unit) -> Unit, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -133,14 +198,20 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0) -> Fs {
       wrapped.request_wrote_k(m, path, hs, body, wrote, k)
     }),
   )
+  match st2 {
+    Some(s2) => {
+      let tr2 = fs_p2p(rt, s2, p2p)
+      core.attach_station_transport(FS_ST2, tr2, workspace=FS_WS2, streams=Some(sync::streams_over(tr2)), event_stream=Some(fs_p2p_events(s2, p2p)))
+    }
+    None => ()
+  }
   sfapp::new_run()
   ui::on_message("core", core::receive)
   ui::on_message_said("core", core::receive_said)
   let src = fs_source()
-  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1, corners_held=false, env=[("MBUI_LOCALE", "en"), ("MBUI_REDUCE_MOTION", "1")], loc="src/sffullstack/stack_test.pion:1")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=1, corners_held=false, env=fs_env(motion), loc="src/sffullstack/stack_test.pion:1")
   // (what moves is judged by the app's own tests; these judge what the whole stack comes to)
   t.motion_unjudged(true)
-  let wire : Array[String] = []
   core.set_wire_sink(fn(text : String, bytes : Option[Bytes]) -> Unit {
     wire.push("< " + text)
     match bytes {
@@ -180,7 +251,19 @@ fn Fs::new(seed : Int, w : Double = 390.0, h : Double = 844.0) -> Fs {
   })
   let _ = core.emit_auth_handshake()
   core.start()
-  Fs::{ rt, st, sh, core, t, wire, hub, p2p, wrapped }
+  (core, t, wrapped, src)
+}
+
+/// The app closed and started again on the same device: its core stopped and a new one opened on the account
+/// database it left, the app drawn anew, the stations as they were.
+fn Fs::restart(self : Fs) -> Unit {
+  core::serve_end()
+  self.core.stop()
+  let (core, t, wrapped, src) = fs_boot(self.rt, self.st, self.st2, self.hub, self.sh, self.p2p, self.w, self.h, self.wire, self.motion)
+  self.core = core
+  self.t = t
+  self.wrapped = wrapped
+  self.src = src
 }
 
 /// `ms` of the run, the runtime's clock and the app's together: a frame drawn every `frame_ms` (each frame takes what
@@ -191,6 +274,7 @@ fn Fs::run(self : Fs, ms : Int, frame_ms : Int = 16) -> Unit {
   while left > 0 {
     let step = if left > 16 { 16 } else { left }
     self.rt.advance(step)
+    fs_drain(self.core)
     since += step
     left -= step
     if since >= frame_ms || left == 0 {
@@ -202,10 +286,69 @@ fn Fs::run(self : Fs, ms : Int, frame_ms : Int = 16) -> Unit {
   }
 }
 
+/// One turn of the core's thread after what it was told and answered, as core_runtime's `drain_and_emit` takes it:
+/// the core's frame drained, what its events touch tallied by `sync`'s own tallies (`tally_chat_event`,
+/// `tally_station_event`, `station_tally_refresh`, `touched_refresh` and the rest the drain reads), and each page
+/// subscribed that reads it told again over the app's wire. Without it nothing a station's events change would reach
+/// a page already open.
+fn fs_drain(core : sync::ClientCore) -> Unit {
+  let evs = core.drain_frame()
+  let t = sync::ChatTally::new()
+  let st = sync::StationTally::new()
+  for ev in evs {
+    if !core.tally_chat_event(t, ev) {
+      let _ = core.tally_station_event(st, t, ev)
+    }
+  }
+  let all = fn(_topic : protocol::Topic) -> Bool { true }
+  let tell = fn(name : String, only : (protocol::Topic) -> Bool) -> Unit {
+    for sent in core.refresh_topic_with_topics(name, include=only) {
+      let (topic, ev) = sent
+      let (json, bytes) = core.encode_sub_event(topic, ev)
+      core.emit_wire_out(json, bytes=bytes)
+    }
+  }
+  let chat_subs : Array[(Int64, protocol::Topic)] = []
+  for sub in core.router.active_subs_snapshot() {
+    if sub.1.name == "chat" { chat_subs.push(sub) }
+  }
+  for told in core.station_tally_refresh(st, t, chat_subs) {
+    match told {
+      sync::ChatRefresh::Topic(name, only) => tell(name, only)
+      sync::ChatRefresh::Chat(_, _) => tell("chat", all)
+      sync::ChatRefresh::Chats(_) => tell("chats", all)
+      sync::ChatRefresh::ChatsHead => tell("chats", all)
+      sync::ChatRefresh::Made(sent) => {
+        for one in sent {
+          let (topic, ev) = one
+          let (json, bytes) = core.encode_sub_event(topic, ev)
+          core.emit_wire_out(json, bytes=bytes)
+        }
+      }
+    }
+  }
+  for told in core.choose_touched_refresh(preset_overview=st.preset_overview) {
+    tell(told.0, told.1)
+  }
+  for name in core.take_device_touched() {
+    tell(name, all)
+  }
+  if core.take_focus_chats_touched().length() > 0 {
+    tell("chat", all)
+  }
+  for told in core.touched_refresh() {
+    tell(told.0, told.1)
+  }
+}
+
 fn Fs::close(self : Fs) -> Unit {
   core::serve_end()
   self.core.stop()
   self.st.close()
+  match self.st2 {
+    Some(s2) => s2.close()
+    None => ()
+  }
   self.sh.dispose()
 }
 

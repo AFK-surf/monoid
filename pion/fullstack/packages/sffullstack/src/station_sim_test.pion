@@ -4,6 +4,13 @@
 // to write goes through the store as the station host writes it (a message, a read mark); what it is asked to read is
 // read by the reader as the host reads it. Its event stream tells what was written, as the station's `/events` does.
 //
+// The host's member door is an actor of its process (host_sessions), so its writes, `/events` and files are answered
+// here by a thin door of this test's: what it answers and tells of a message and a read mark is made by the host's own
+// construction (station_store `member_writes.pion`), framed as the host's event log frames an event, and held to the
+// same shapes the host's own test holds its answers to (`contract_test.pion`, host_sessions
+// `member_writes_contract_test.pion`). A keyed write is answered once by its `idempotency-key` (host_mesh
+// `member_once.pion`).
+//
 // The station's shell is not here (`native/no_shell.c`): a read that would ask it for a file answers none.
 
 import "base_codec"
@@ -27,7 +34,10 @@ let FS_SUB : String = "u-alice"
 
 let FS_MADE : Array[Int] = [0]
 
-/// A station event as the station keeps it: its id and what it says.
+/// The run of the station's event log: an event's id is `<run>.<n>` (host_http `EventLog`).
+let FS_RUN : String = "f5a1"
+
+/// A station event as the station keeps it: its number in the log and what it says.
 struct FsEvent {
   eid : Int
   name : String
@@ -41,6 +51,8 @@ struct FsListener {
 }
 
 struct FsStation {
+  /// The workspace it is a station of (its home).
+  ws : String
   store : station_store::Store
   reader : reader_data::Reader
   viewer : base_codec::Json
@@ -50,6 +62,8 @@ struct FsStation {
   listeners : Array[FsListener]
   /// Files the station serves (`GET /files?...`, a chat's attachment by its name): its bytes.
   files : Map[String, Bytes]
+  /// What a keyed write was answered (`idempotency-key`), to answer it again.
+  once : Map[String, String]
   mut next_eid : Int
   mut now : Int64
   /// The device's runtime's clock, where the station shares it (`Fs`): what it writes is dated by it.
@@ -58,7 +72,7 @@ struct FsStation {
   mut deliver : (() -> Unit) -> Unit
 }
 
-fn FsStation::new() -> FsStation {
+fn FsStation::new(ws : String = FS_WS) -> FsStation {
   FS_MADE[0] += 1
   // (the shell the readers ask of files: `native/no_shell.c`'s, which has none)
   if !host_shim::shell_active() && !host_shim::start("/nonexistent-fullstack", false) {
@@ -95,17 +109,19 @@ fn FsStation::new() -> FsStation {
     Ok(_) => ()
   }
   FsStation::{
+    ws,
     store,
     reader: reader_data::Reader::new(builders_core::ShellClient::new(), uri, "/"),
     viewer: base_codec::json_obj([
       ("sub", base_codec::json_str(FS_SUB)), ("email", base_codec::json_str(FS_ME)), ("name", base_codec::json_str("Alice")),
-      ("role", base_codec::json_str("owner")), ("workspace", base_codec::json_str(FS_WS)), ("home", base_codec::json_bool(true)),
+      ("role", base_codec::json_str("owner")), ("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(true)),
       ("device", base_codec::json_str("d-1")),
     ]),
     log: [],
     events: [],
     listeners: [],
     files: Map::new(),
+    once: Map::new(),
     next_eid: 1,
     now: 1_700_000_000_000L,
     clock: None,
@@ -118,7 +134,7 @@ fn FsStation::chat(self : FsStation, key : String, title : String) -> Int64 {
   match self.store.insert_session(station_store::NewSession::{
     key, connect: "", sess_scope: "", title: Some(title), created_by: Some(FS_ME), created_by_sub: Some(FS_SUB),
     runtime: "claude", profile: "default", model: None, effort: None, workspace: "/work", cwd: None, token: "t-" + key,
-    created_at: self.now, last_active_at: self.now, ws: Some(FS_WS), told_notes: 0L,
+    created_at: self.now, last_active_at: self.now, ws: Some(self.ws), told_notes: 0L,
   }) {
     Ok(_) => ()
     Err(e) => panic("station: session: " + e.message)
@@ -164,7 +180,8 @@ fn FsStation::tell_entries(self : FsStation, th : Int64, n : Int64) -> Unit {
     base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "entries") { Some(e) => e; None => base_codec::json_arr([]) }
     _ => base_codec::json_arr([])
   }
-  self.tell("thread", base_codec::json_stringify(base_codec::json_obj([("workspace", base_codec::json_str(FS_WS)), ("id", base_codec::json_int64(th)), ("entries", entries)])))
+  let told = match entries { base_codec::Json::Arr(xs) => xs; _ => [] }
+  self.tell(station_store::MEMBER_MESSAGE_EVENT, base_codec::json_stringify(station_store::member_message_told(th, told)))
 }
 
 /// An event kept and told to every live reader of `/events`.
@@ -180,7 +197,12 @@ fn FsStation::tell(self : FsStation, name : String, data : String) -> Unit {
 }
 
 fn fs_sse(ev : FsEvent) -> Bytes {
-  ("id: ev-" + ev.eid.to_string() + "\nevent: " + ev.name + "\ndata: " + ev.data + "\n\n").to_bytes()
+  fs_frame(ev).to_bytes()
+}
+
+/// An event as the host's log frames it (host_http `EventLog::append`).
+fn fs_frame(ev : FsEvent) -> String {
+  "id: " + FS_RUN + "." + ev.eid.to_string() + "\nevent: " + ev.name + "\ndata: " + ev.data + "\n\n"
 }
 
 /// A member's read of `route` (`/admin/api/...`) with `query`, as the host's member door reads it: its status and body.
@@ -327,7 +349,7 @@ fn FsStation::close(self : FsStation) -> Unit {
 
 /// A device's request to the station (`path` as the core asks it, with or without `/admin/api`): its status, headers
 /// and body. Writes go through the store, reads through the member reads.
-fn FsStation::answer(self : FsStation, method : String, path : String, body : Bytes) -> (Int, Array[(String, String)], Bytes) {
+fn FsStation::answer(self : FsStation, method : String, path : String, body : Bytes, headers : Array[(String, String)] = []) -> (Int, Array[(String, String)], Bytes) {
   self.log.push(method + " " + path)
   let at = path.index_of("?")
   let bare = if at >= 0 { path.slice(0, at) } else { path }
@@ -339,32 +361,51 @@ fn FsStation::answer(self : FsStation, method : String, path : String, body : By
     _ => base_codec::json_obj([])
   }
   let ok = fn(text : String) -> (Int, Array[(String, String)], Bytes) { (200, [("content-type", "application/json")], text.to_bytes()) }
-  // (a message: written by the store, answered with its number; one of a client key written already answered again)
-  if method == "POST" && parts.length() == 6 && parts[3] == "threads" && parts[5] == "messages" {
-    let th = fs_int(parts[4])
-    let ck = match base_codec::json_get(json, "clientKey") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
-    match ck {
-      Some(k) => match self.written(th, k) {
-        Some(n) => return ok("{\"n\":" + n.to_string() + "}")
-        None => ()
-      }
+  let fail = fn(status : Int, why : String) -> (Int, Array[(String, String)], Bytes) {
+    (status, [("content-type", "application/json")], base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])).to_bytes())
+  }
+  // (a keyed write answered again as it was, member_once's)
+  let key = fs_header(headers, "idempotency-key")
+  let slot = method + " " + bare + " " + key
+  if method != "GET" && key != "" {
+    match self.once.get(slot) {
+      Some(text) => return ok(text)
       None => ()
     }
-    let text = match base_codec::json_get(json, "text") { Some(base_codec::Json::Str(s)) => s; _ => "" }
-    let n = self.say(th, "person", FS_ME, text, client=ck)
-    return ok("{\"n\":" + n.to_string() + "}")
   }
-  // (a read mark: the store's, told as `read`)
+  // (a message: written by the store, told as its entry, answered with its number)
+  if method == "POST" && parts.length() == 6 && parts[3] == "threads" && parts[5] == "messages" {
+    let th = fs_int(parts[4])
+    let text = match base_codec::json_get(json, "text") { Some(base_codec::Json::Str(s)) => s.trim(); _ => "" }
+    if text == "" { return fail(400, "a message needs text") }
+    let client = match base_codec::json_get(json, "client") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+    self.tick(1000L)
+    let n = match self.store.insert_message(station_store::NewMessage::{
+      thread: th, ts: None, author_kind: "person", author: FS_ME, agent_identity: None, text: Some(text), attachments: None,
+      quotes: None, declared: None, client, card: None, options: None, proposal: None, at: self.now,
+    }) {
+      Ok((n, _)) => n
+      Err(e) => return fail(409, e.message)
+    }
+    let entry = station_store::member_message_entry(th, n, station_store::format_message_ts(self.now, n), FS_ME, text, None, self.now)
+    self.tell(station_store::MEMBER_MESSAGE_EVENT, base_codec::json_stringify(station_store::member_message_told(th, [entry])))
+    self.tell("chat-changed", base_codec::json_stringify(base_codec::json_obj([("thread", base_codec::json_int64(th))])))
+    let said = base_codec::json_stringify(station_store::member_message_reply(n))
+    if key != "" { self.once.set(slot, said) }
+    return ok(said)
+  }
+  // (a read mark: the store's, told as `read`, answered as told)
   if method == "PUT" && parts.length() == 6 && parts[3] == "threads" && parts[5] == "read" {
     let th = fs_int(parts[4])
-    let n = match base_codec::json_get(json, "n") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => return (400, [], "{\"error\":\"invalid entry number\"}".to_bytes()) }
+    let n = match station_store::member_read_n(json) { Some(n) => n; None => return fail(400, "invalid entry number") }
     self.tick(1L)
     let kept = match self.store.set_read(FS_ME, th, n, self.now) {
       Ok(k) => k
-      Err(e) => return (500, [], ("{\"error\":\"" + e.message + "\"}").to_bytes())
+      Err(_) => return fail(500, "cannot save read position")
     }
-    let said = "{\"thread\":" + th.to_string() + ",\"n\":" + kept.to_string() + ",\"viewer\":\"" + FS_ME + "\"}"
-    self.tell("read", said)
+    let said = base_codec::json_stringify(station_store::member_read_mark(base_codec::json_int64(th), base_codec::json_int64(kept), base_codec::json_str(FS_ME)))
+    self.tell(station_store::MEMBER_READ_EVENT, said)
+    if key != "" { self.once.set(slot, said) }
     return ok(said)
   }
   // (a chat's file by its name: its bytes)
@@ -386,14 +427,6 @@ fn FsStation::answer(self : FsStation, method : String, path : String, body : By
   (404, [], "{\"error\":\"no route\"}".to_bytes())
 }
 
-/// The number of the message of client key `ck` in thread `th`, where one was written.
-fn FsStation::written(self : FsStation, th : Int64, ck : String) -> Option[Int64] {
-  match self.store.db.first("SELECT n FROM entries WHERE thread = ?1 AND client = ?2", [base_codec::json_int64(th), base_codec::json_str(ck)]) {
-    Ok(Some(row)) => Some(sql_db::row_val(row, "n") |> fs_json_i64)
-    _ => None
-  }
-}
-
 fn fs_json_i64(j : base_codec::Json) -> Int64 {
   match j {
     base_codec::Json::Num(v, _) => v.to_int64()
@@ -408,11 +441,20 @@ fn fs_int(s : String) -> Int64 {
   }
 }
 
-/// `/events` read from `since` (an event id, 0 none): what was kept after it told at once, then each as it comes.
+/// Header `name` of a request ("" none).
+fn fs_header(headers : Array[(String, String)], name : String) -> String {
+  for h in headers {
+    if h.0 == name { return h.1 }
+  }
+  ""
+}
+
+/// `/events` read from `since` (an event's id, `<run>.<n>`; none: from the first kept): what was kept after it told at
+/// once, then each as it comes.
 fn FsStation::listen(self : FsStation, path : String, piece : (Bytes) -> Unit) -> FsListener {
-  let at = path.index_of("since=ev-")
+  let at = path.index_of("since=" + FS_RUN + ".")
   let since = if at >= 0 {
-    let rest = path.slice(at + 9, path.length())
+    let rest = path.slice(at + 7 + FS_RUN.length(), path.length())
     let end = rest.index_of("&")
     fs_int(if end >= 0 { rest.slice(0, end) } else { rest }).to_int()
   } else {

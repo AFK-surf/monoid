@@ -28,37 +28,6 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn person_thread_entry_json(thread : Int64, n : Int64, ts : String, author : String, text : String, files : Option[String], at : Int64, quotes~ : Option[String] = None) -> base_codec::Json {
-  let attachments = match files {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Arr(items)) => base_codec::json_arr(items)
-      _ => base_codec::json_arr([])
-    }
-    None => base_codec::json_arr([])
-  }
-  let quote_items = match quotes {
-    Some(raw) => match base_codec::json_parse(raw) {
-      Ok(Arr(items)) => base_codec::json_arr(items)
-      _ => base_codec::json_arr([])
-    }
-    None => base_codec::json_arr([])
-  }
-  base_codec::json_obj([
-    ("thread", sql_db::int64_to_json(thread)),
-    ("n", sql_db::int64_to_json(n)),
-    ("kind", base_codec::json_str("message")),
-    ("target", base_codec::json_null()),
-    ("ts", base_codec::json_str(ts)),
-    ("authorKind", base_codec::json_str("person")),
-    ("author", base_codec::json_str(author)),
-    ("text", base_codec::json_str(text)),
-    ("attachments", attachments),
-    ("quotes", quote_items),
-    ("declared", base_codec::json_null()),
-    ("at", sql_db::int64_to_json(at)),
-  ])
-}
-
 fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String, events : Option[MemberEvents] = None, owner : Option[TurnOwner] = None, lang : String = "", viewer_ws : String = "") -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => base_codec::json_null() }
@@ -100,40 +69,33 @@ fn message(w : World, db : sql_db::Db, data : String, id : String, body : String
   })
   match result {
     Ok((n, read_n)) => {
-      if events.is_some() || owner.is_some() {
-        let ts = station_store::format_message_ts(at, n)
-        let entry = person_thread_entry_json(thread, n, ts, author, text, files, at, quotes=quotes_json)
-        match events {
-          Some(ev) => {
-            let payload = base_codec::json_obj([
-              ("id", sql_db::int64_to_json(thread)),
-              ("entries", base_codec::json_arr([entry])),
-            ])
-            ev.tell("thread", payload, base_codec::json_obj([("sees", base_codec::json_obj([("thread", sql_db::int64_to_json(thread))]))]), None)
-            ev.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", sql_db::int64_to_json(thread))])])
-            match read_n {
-              Some(rn) => {
-                let viewer_j = base_codec::json_str(author)
-                ev.tell(
-                  "read",
-                  base_codec::json_obj([("thread", sql_db::int64_to_json(thread)), ("n", rn), ("viewer", viewer_j)]),
-                  base_codec::json_obj([("email", viewer_j), ("workspace", base_codec::json_str(viewer_ws))]),
-                  None,
-                )
-              }
-              None => ()
-            }
-          }
-          None => ()
-        }
-        match owner {
-          Some(o) => cloud_notify_said_entries(Some(w), db, data, o, thread, [entry], at)
-          None => ()
-        }
+      let entry = station_store::member_message_entry(thread, n, station_store::format_message_ts(at, n), author, text, files, at, quotes=quotes_json)
+      match events {
+        Some(ev) => tell_member_message(ev, thread, entry, read_n, author, viewer_ws)
+        None => ()
       }
-      reply(200,base_codec::json_stringify(base_codec::json_obj([("n",sql_db::int64_to_json(n))])))
+      match owner {
+        Some(o) => cloud_notify_said_entries(Some(w), db, data, o, thread, [entry], at)
+        None => ()
+      }
+      reply(200,base_codec::json_stringify(station_store::member_message_reply(n)))
     }
     Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message)
+  }
+}
+
+// A person's message `entry` written in thread `thread` told to the members who see it, with the read mark it moved
+// (a card's option answered, `read_n`) told to its writer.
+fn tell_member_message(ev : MemberEvents, thread : Int64, entry : base_codec::Json, read_n : Option[base_codec::Json], author : String, viewer_ws : String) -> Unit {
+  let tid = sql_db::int64_to_json(thread)
+  ev.tell(station_store::MEMBER_MESSAGE_EVENT, station_store::member_message_told(thread, [entry]), base_codec::json_obj([("sees", base_codec::json_obj([("thread", tid)]))]), None)
+  ev.changed([base_codec::json_obj([("type", base_codec::json_str("thread")), ("id", tid)])])
+  match read_n {
+    Some(rn) => {
+      let viewer = base_codec::json_str(author)
+      ev.tell(station_store::MEMBER_READ_EVENT, station_store::member_read_mark(tid, rn, viewer), base_codec::json_obj([("email", viewer), ("workspace", base_codec::json_str(viewer_ws))]), None)
+    }
+    None => ()
   }
 }
 

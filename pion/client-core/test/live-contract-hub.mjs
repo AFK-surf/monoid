@@ -541,13 +541,19 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
   });
 }
 
-/// The Hub's timers as this case shortens them (production: 30 s / 25 s / 5 s, `hub_wire.pion`).
+/// The Hub's timers as this case scales them down (production: request 30 s, ping 25 s, probe grace 5 s, `hub_wire.pion`).
 const HALF_DEAD = { req: 600, ping: 400, grace: 400 };
-/// The most wall clock the core may take from the socket's upstream dying to a request served on a new socket.
-const HALF_DEAD_BOUND_MS = 5000;
+/// The most wall clock from the socket's upstream dying to the core closing it, and to the read asked meanwhile settling
+/// on the P2P link: a keepalive's probe and its grace (about 800 ms) with room for a loaded runner; measured 810-925 ms.
+/// A socket found only after several probes, or a read left on the production 30 s deadline, goes past it; one ended
+/// by its scaled request deadline instead is told by its `hub_timeout`.
+const HALF_DEAD_FOUND_MS = 2500;
+/// The most wall clock from the upstream dying to a read served end to end on a replacement socket: found, a fresh
+/// grant, a new socket's handshake and /events, and the read; measured 2.8-3.0 s.
+const HALF_DEAD_RECOVERED_MS = 5000;
 
 function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
-  test("live contract: an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is found out within a bounded wall clock and replaced, the read asked meanwhile never held for its 30 s deadline, the socket never opened duplex", { timeout: 20_000 }, async (t) => {
+  test("live contract: with the Hub's timers scaled down (ping 400 ms, probe grace 400 ms, request 600 ms), an asymmetric half-dead Hub socket (upstream silent, downstream still dripping) is closed by the real shell's core when its probe goes unanswered, the read asked meanwhile handed to the P2P link as it closes (never a hub_timeout), and the socket replaced, binary and never duplex", { timeout: 20_000 }, async (t) => {
     const station = "a".repeat(64);
     let hubUrl = "";
     let tokenFetches = 0;
@@ -701,26 +707,27 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
     await until(() => bad.deadOpens >= 1, "the read's OPEN sent up the half-dead socket");
 
     // 1. The drips never stood in for an answer: the probes went on unanswered and the core closed the socket.
-    await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_BOUND_MS);
+    await until(() => bad.closed, "the half-dead socket closed by the core", HALF_DEAD_FOUND_MS);
     const found = bad.closedAt - bad.deadAt;
     assert.ok(bad.drips >= 3, `the Hub kept dripping down the socket while it was half-dead (${bad.drips} drips)`);
     assert.ok(bad.deadPings >= 1, `probes went up unanswered (${bad.deadPings}) and the drips did not clear them`);
-    // 2. Found out within a bounded wall clock: about two keepalive wakes, never a 30 s request deadline.
-    assert.ok(found < HALF_DEAD_BOUND_MS, `the half-dead socket was closed ${found} ms after its upstream died (bound ${HALF_DEAD_BOUND_MS} ms)`);
-    // 3. The read asked meanwhile is never left hanging on the dead socket for its 30 s deadline: it is handed to the
-    // P2P link at once as the socket goes (`hub_can_fallback`), which this made-up station has none of, so it is
-    // refused there; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
+    // 2. Found out by its probe and grace (scaled down here), within the bound.
+    assert.ok(found <= HALF_DEAD_FOUND_MS, `the half-dead socket was closed ${found} ms after its upstream died (bound ${HALF_DEAD_FOUND_MS} ms)`);
+    // 3. The read asked meanwhile settles as the socket is closed, not at its own request deadline: it is handed to the
+    // P2P link at once (`hub_can_fallback`), which this made-up station has none of, so it is refused there, never
+    // with `hub_timeout`; on a real station that link answers it (pion/station-host/tests/e2e/core-station.test.ts).
     const answered = await peek;
     const took = Date.now() - asked;
-    assert.ok(took < HALF_DEAD_BOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_BOUND_MS} ms): ${JSON.stringify(answered)}`);
+    assert.ok(took <= HALF_DEAD_FOUND_MS, `the read asked while half-dead settled in ${took} ms (bound ${HALF_DEAD_FOUND_MS} ms): ${JSON.stringify(answered)}`);
     assert.ok(answered.error && answered.error.code !== "hub_timeout", `the read went on past the Hub, not timed out on it: ${JSON.stringify(answered)}`);
     // 4. A replacement socket comes up on a fresh grant and carries the next read end to end, within the same bound.
-    await until(() => conns.length >= 2 && conns[1].eventsSid > 0, "a replacement socket with its /events stream", HALF_DEAD_BOUND_MS);
+    await until(() => conns.length >= 2 && conns[1].eventsSid > 0, "a replacement socket with its /events stream", HALF_DEAD_RECOVERED_MS);
     await core.waitFor(() => viewOf(core, 10)?.online === true);
     const again = await core.call(14, "file.peek", { station: `${WS}/${station}`, key: "s-half", path: "notes.md" });
     const recovered = Date.now() - bad.deadAt;
+    t.diagnostic(`half-dead: found ${found} ms, read settled ${took} ms, recovered ${recovered} ms`);
     assert.equal(again.ok?.text, "peek-from-conn-2", `the next read served on the replacement socket: ${JSON.stringify(again)}`);
-    assert.ok(recovered < HALF_DEAD_BOUND_MS, `served end to end ${recovered} ms after the upstream died (bound ${HALF_DEAD_BOUND_MS} ms)`);
+    assert.ok(recovered <= HALF_DEAD_RECOVERED_MS, `served end to end ${recovered} ms after the upstream died (bound ${HALF_DEAD_RECOVERED_MS} ms)`);
     assert.ok(tokenFetches >= 2, `the replacement socket took a fresh grant (${tokenFetches})`);
 
     // 5. Every Hub socket the core opened was binary and never duplex: the shell was handed exactly that.
