@@ -19,7 +19,7 @@ export const OWN_IN = OWN_SURFACES.map((s) => `'${s}'`).join(", ");
 /// `agents` alone (a row derived again at open is given those alone: schema.ts ensureChatColumns); `watched`, whether one
 /// of its agents keeps watch (present.watches), of them too; `waiting`, whether every running agent is waiting on work it
 /// started (present.rowWaiting), of them too.
-export type Derive = { tone(row: J): string | null; asks(row: J): boolean; state(row: J): string | null; watched(row: J): boolean; waiting(row: J): boolean };
+export type Derive = { tone(row: J): string | null; asks(row: J): boolean; state(row: J): string | null; watched(row: J): boolean; waiting?(row: J): boolean };
 
 /// What a list reads first of a chat (listHead): its row kept beside it under the key in force, else its record.
 export type HeadRow = { station: string; id: string; pinnedAt: number | null; row: ListRow | null; record: J };

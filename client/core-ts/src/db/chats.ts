@@ -150,7 +150,7 @@ export class ChatsStore {
       asks: this.#env.derive.asks(row) ? 1 : 0,
       state: this.#env.derive.state(row),
       watched: this.#env.derive.watched(row) ? 1 : 0,
-      waiting: this.#env.derive.waiting(row) ? 1 : 0,
+      waiting: this.#env.derive.waiting?.(row) ? 1 : 0,
     };
   }
 
