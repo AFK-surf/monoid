@@ -699,6 +699,8 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     const sPatch = await lin.sse("/events?overviewPatch=1");
     const sSibling = await lin.sse("/events?overviewPatch=1");
     const sFull = await lin.sse("/events", { "stillfail-runtimes": all, "stillfail-profile-services": "1" });
+    // (a second stream as sFull reads, told every overview whole as it is: the two hold one payload under one number)
+    const sFull2 = await lin.sse("/events", { "stillfail-runtimes": all, "stillfail-profile-services": "1" });
     const sPreKiro = await lin.sse("/events?overviewPatch=1", { "stillfail-runtimes": preKiro, "stillfail-profile-services": "1" });
     const sNoServices = await lin.sse("/events?overviewPatch=1", { "stillfail-runtimes": all });
     const sModern = await lin.sse("/events?overviewPatch=1", { "stillfail-runtimes": all, "stillfail-profile-services": "1" });
@@ -746,6 +748,11 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
       idsOf.set(body, (idsOf.get(body) ?? new Set()).add(e.id!));
     }
     for (const ids of idsOf.values()) assert.equal(ids.size, 1, `one payload, one number: ${JSON.stringify([...ids])}`);
+    // Proved on two streams that hold the same payload, never passed for want of one: both read it whole, alike.
+    const wholes = (st: SseStream) => st.events.filter((e) => e.event === "overview").map((e) => [JSON.stringify(dataOf(e)), e.id!] as const);
+    const shared = () => { const b = new Map(wholes(sFull2)); return wholes(sFull).filter(([body]) => b.has(body)).map(([body, i]) => [i, b.get(body)!] as const); };
+    await sFull2.waitFor(() => (counts(sFull2.events.filter((e) => e.event === "overview").at(-1)!)?.sessions ?? 0) >= 1 && shared().length > 0, "an overview both full streams read whole", 25000);
+    for (const [a, b] of shared()) assert.equal(a, b, "one payload on two streams, one number");
     assert.ok(!linIds.has(first.at(-1)!.id), "another payload, another number");
     assert.ok(first.every((e) => counts(e).sessions >= 1));
     const heard = first[0]!.id!;
