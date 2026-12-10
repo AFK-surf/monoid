@@ -26,7 +26,8 @@ case "$1 $2" in
   "api graphql")
     case " $* " in *" --input - "*) cat > /dev/null; serve notes ;; esac
     n=$((n + 1)); echo "$n" > "$S/n"; serve graphql ;;
-  "api repos/"*) serve head ;;
+  "api repos/"*)
+    case "$2" in */check-runs*) serve checkruns ;; */status*) serve statuses ;; *) serve head ;; esac ;;
   "pr view") case " $* " in *headRefOid*) serve sha ;; *) serve cross ;; esac ;;
   "pr checks") serve checks ;;
   "run list") serve runs ;;
@@ -137,6 +138,17 @@ fresh; put all sha aaa; put all cross '' 1; put all checks '[]'; put all runs '[
 ci 2 "whether from a fork unread"
 fresh; put 1 graphql "$PENDING"; rest all '' 1
 ci 2 "gh pr checks failing, saying nothing"; said "gh pr checks failing, saying nothing" "could not be read for 3 looks"
+# (gh pr checks says nothing and exits 1 where the commit has no check yet: none counted, that is an empty list)
+fresh; put all sha aaa; put all cross true; put all checks '' 1; put all runs '[]'; put all checkruns 0; put all statuses 0
+ci 4 "a fork's PR with no check nor run yet"; said "a fork's PR with no check nor run yet" "comes from a fork"
+fresh; rest 1 '' 1; put 1 checkruns 0; put 1 statuses 0; put 2 graphql "$GREEN"
+ci 0 "no check yet, then passed"; said "no check yet, then passed" "All passed: pass 2"
+fresh; rest all '' 1; put all checkruns 0; put all statuses 0
+ci 142 "no check yet, waited for"
+fresh; put 1 graphql "$PENDING"; rest all '' 1; put all checkruns 2; put all statuses 0
+ci 2 "gh pr checks saying nothing, its commit with checks"; said "gh pr checks saying nothing, its commit with checks" "could not be read for 3 looks"
+fresh; put 1 graphql "$PENDING"; rest all '' 1; put all checkruns 0
+ci 2 "gh pr checks saying nothing, statuses unread"
 fresh; rest 1 '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pending","link":"l"}]' 8
 rest 2 '[{"name":"build","bucket":"pass","link":"l"},{"name":"test","bucket":"pass","link":"l"}]' 0 "$DONE"
 ci 0 "gh pr checks exiting 8 with one pending"; said "gh pr checks exiting 8 with one pending" "All passed: pass 2"

@@ -65,6 +65,13 @@ by_rest() {
   cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>/dev/null) || return 1
   case "$cross" in true|false) ;; *) return 1 ;; esac
   c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>/dev/null)
+  # (it says nothing, exiting 1, both where the commit has no check yet and where it could not read them: the
+  # commit's check runs and statuses, counted, say which; only on this way, once a look at most)
+  if [ -z "$c" ]; then
+    [ "$(gh api "repos/$repo/commits/$sha/check-runs?per_page=1" --jq .total_count 2>/dev/null)/$(
+      gh api "repos/$repo/commits/$sha/status?per_page=1" --jq .total_count 2>/dev/null)" = 0/0 ] || return 1
+    c='[]'
+  fi
   runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>/dev/null) || return 1
   jq -cn --arg sha "$sha" --argjson cross "$cross" --argjson c "$c" --argjson runs "$runs" \
     'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
