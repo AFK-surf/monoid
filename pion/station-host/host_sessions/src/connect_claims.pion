@@ -529,8 +529,9 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
   match self.pause_connects(w,data,plane,box,ws) {
     Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(ws)),("error",base_codec::json_str(field(e,"error")))]))
     Ok(stopped) => {
-      let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
-      let _ = host_upkeep::hosted_there(w,data,home,ws,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) })
+      // (the logins its connects are bound to there, as that station confirms them now; not answered, none: a connect
+      // bound to one stays here, said so)
+      let there = match host_upkeep::confirmed_there(w,data,home,ws,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) }) { Ok(m) => m; Err(_) => Map::new() }
       match host_upkeep::connects_in(w,data,home,ws) {
         Ok(cs) => {
           for c in cs {

@@ -534,12 +534,9 @@ fn MoveHandle::move_single_connect(self : MoveHandle, w : World, data : String, 
     host_upkeep::connect_asking_end(data, matched_id)
     return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
   }
-  let there = match host_upkeep::mapped_of(w, data, ws, to) {
+  // (the logins its connects are bound to there, as that station confirms them now: none other is bound by)
+  let there = match host_upkeep::confirmed_there(w, data, home, ws, to, fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }) {
     Ok(m) => m
-    Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
-  }
-  match host_upkeep::hosted_there(w, data, home, ws, to, there, fn(req : base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail] { ask_peer(lang, plane, ws, to, req) }) {
-    Ok(_) => ()
     Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))

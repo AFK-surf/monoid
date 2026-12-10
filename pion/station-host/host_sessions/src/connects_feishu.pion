@@ -214,7 +214,9 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
   // (it takes nothing here while it goes: marked busy, stopped first, re-read once stopped so pause-time edits go with
   // it and pause-time delete/disable returns 409, matching Node workspace.ts `move`)
   let lang = host_upkeep::config_lang(w,data)
-  let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
+  // (the logins its connects are bound to there, as that station confirms them now; not answered, none: one bound to
+  // such a login stays here, said so)
+  let there = match host_upkeep::confirmed_there(w,data,home,ws,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) }) { Ok(m) => m; Err(_) => Map::new() }
   let moved = host_upkeep::connect_move_paused(
     w,data,here,home,id,to,there,
     fn() -> Result[Unit,String] {

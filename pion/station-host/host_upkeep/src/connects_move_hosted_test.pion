@@ -1,0 +1,82 @@
+// What a move asks the station it goes to of the logins its connects are bound to (`hosted_there_asks`) and what it
+// keeps beside the ids there (`mapped_accounts_in`): a login a move before kept the id there of and that is no copy here
+// is asked of by the account kept with it, never taken by the id alone; a copy here is asked of by its own account; one
+// kept with no account (by a station from before) is not asked of, its connect kept here.
+
+import "base_codec"
+
+fn hm_str(s : String) -> base_codec::Json { base_codec::json_str(s) }
+
+fn hm_json(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
+
+fn hm_connect(id : String, ws : String, profile : String) -> base_codec::Json {
+  base_codec::json_obj([("id",hm_str(id)),("kind",hm_str("feishu")),("workspace",hm_str(ws)),("bind",base_codec::json_obj([("runtime",hm_str("claude")),("profile",hm_str(profile))]))])
+}
+
+fn hm_copy(id : String, share : String, host : String) -> base_codec::Json {
+  base_codec::json_obj([("id",hm_str(id)),("name",hm_str("source")),("runtime",hm_str("claude")),("share",base_codec::json_obj([("id",hm_str(share)),("borrowed",base_codec::json_bool(true)),("host",hm_str(host))]))])
+}
+
+test "a login a move kept the id there of is asked of by the account kept with it once its copy here is gone, never taken by the id alone" {
+  let to = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let other = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let at = "w1\n" + to + "\n"
+  let s1 = base_codec::json_obj([("share",hm_str("sh-1")),("name",hm_str("source"))])
+  let kimi = base_codec::json_obj([("own",hm_str("kimi-2@" + to)),("name",hm_str("Kimi"))])
+  // As the move kept them: p as p-2 (share sh-1), kimi as kimi-2 (not shared), old as old-2 by a station from before.
+  let ids : Array[(String,base_codec::Json)] = [
+    (at + "p",hm_str("p-2")),(at + "p" + MAPPED_ACCOUNT,base_codec::json_obj([("id",hm_str("p-2")),("account",s1)])),
+    (at + "kimi",hm_str("kimi-2")),(at + "kimi" + MAPPED_ACCOUNT,base_codec::json_obj([("id",hm_str("kimi-2")),("account",kimi)])),
+    (at + "old",hm_str("old-2")),
+    // (another workspace's, and one written again since by a station from before, re-9, no longer the id kept with it)
+    ("w2\n" + to + "\nq",hm_str("q-2")),(at + "re",hm_str("re-9")),(at + "re" + MAPPED_ACCOUNT,base_codec::json_obj([("id",hm_str("re-2")),("account",s1)])),
+  ]
+  let accounts = mapped_accounts_in(ids,at)
+  debug_assert(accounts.length() == 2 && hm_json(accounts.get("p").unwrap_or(base_codec::json_null())) == hm_json(s1), "p's and kimi's, not one beside an id written again since")
+  let kept : Map[String,String] = Map::new()
+  for kv in ids { let (k,v) = kv; match v { Str(id) if k.starts_with(at) => kept.set(k.slice(at.length(),k.length()),id); _ => () } }
+  let connects = [hm_connect("f1","w1","p"),hm_connect("f2","w1","p"),hm_connect("f3","w1","kimi"),hm_connect("f4","w1","old"),hm_connect("f5","w1","re"),hm_connect("f6","w2","q"),hm_connect("f7","w1","own"),hm_connect("f8","w1","third")]
+  let gone : Map[String,base_codec::Json] = Map::new()
+  gone.set("own",base_codec::json_obj([("id",hm_str("own")),("runtime",hm_str("claude"))]))
+  gone.set("third",hm_copy("third","sh-3",other))
+  let h = hosted_there_asks(connects,fn(pid : String) -> Option[base_codec::Json] { gone.get(pid) },"w1","w1",to,kept,accounts)
+  debug_assert(hm_json(base_codec::json_obj(h.asked)) == hm_json(base_codec::json_obj([("p",s1),("kimi",kimi)])), "p by its share, kimi as kept: " + hm_json(base_codec::json_obj(h.asked)))
+  debug_assert(h.unknown == ["old","re"], "kept with no account, or one beside an id it no longer names: not asked, its connect kept here")
+  // Its copy here still there: by the copy's own account, whatever is kept (this station may have given the id p
+  // since to a copy of another share of `to`'s).
+  let here : Map[String,base_codec::Json] = Map::new()
+  here.set("p",hm_copy("p","sh-2",to))
+  here.set("old",hm_copy("old","sh-old",to))
+  let h2 = hosted_there_asks(connects,fn(pid : String) -> Option[base_codec::Json] { here.get(pid) },"w1","w1",to,kept,accounts)
+  debug_assert(jstr(base_codec::json_obj_get(h2.asked,"p").unwrap_or(base_codec::json_null()),"share") == "sh-2", "the copy's share, not the one kept")
+  debug_assert(jstr(base_codec::json_obj_get(h2.asked,"old").unwrap_or(base_codec::json_null()),"share") == "sh-old" && h2.unknown == ["re"], "old by its copy")
+  debug_assert(h2.copies == ["p","old"] && h.copies.length() == 0, "asked by a copy here: p and old")
+}
+
+test "a login is taken as confirmed only by the station it goes to hosting it now: by a copy here as named there now, by what a move kept only as the very id kept" {
+  let to = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let s1 = base_codec::json_obj([("share",hm_str("sh-1"))])
+  let h = HostedAsks::{asked:[("copy",s1),("kept",s1),("gone",s1),("other",s1)],copies:["copy"],unknown:["old"]}
+  let kept : Map[String,String] = Map::new()
+  kept.set("copy","copy-2")
+  kept.set("kept","kept-2")
+  kept.set("gone","gone-2")
+  kept.set("other","other-2")
+  kept.set("old","old-2")
+  // copy renamed there (copy-restored), kept as kept, gone not hosted, other hosted under another id now.
+  let answer = base_codec::json_obj([
+    ("here",base_codec::json_obj([("copy",hm_str("copy-restored")),("kept",hm_str("kept-2")),("gone",base_codec::json_null()),("other",hm_str("other-9"))])),
+    ("hosts",base_codec::json_obj([("copy",base_codec::json_bool(true)),("kept",base_codec::json_bool(true)),("other",base_codec::json_bool(true))])),
+  ])
+  let got : Map[String,String] = Map::new()
+  let none : Array[String] = []
+  for kv in confirmed_of(h,kept,answer) { let (pid,id) = kv; match id { Some(i) => got.set(pid,i); None => none.push(pid) } }
+  debug_assert(got.get("copy") == Some("copy-restored"), "a copy here: as named there now")
+  debug_assert(got.get("kept") == Some("kept-2"), "kept, hosted under the very id kept")
+  debug_assert(none == ["gone","other"], "not hosted, or under another id than kept (renamed there, or the id given to another): none")
+  debug_assert(got.get("old") is None, "not asked of: none")
+  // Hosted but borrowed there: none.
+  let borrowed = base_codec::json_obj([("here",base_codec::json_obj([("kept",hm_str("kept-2"))])),("hosts",base_codec::json_obj([("kept",base_codec::json_bool(false))]))])
+  for kv in confirmed_of(HostedAsks::{asked:[("kept",s1)],copies:[],unknown:[]},kept,borrowed) { let (_,id) = kv; debug_assert(id is None, "borrowed there: none") }
+  let _ = to
+}

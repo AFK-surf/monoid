@@ -66,6 +66,13 @@ struct HostMove {
   reply : Channel[Result[(String,String),String]]
 }
 
+// The account a login moved to `to` (its id there `there`) is there, as `move.accounts` takes it (`account_here`): its
+// share; one not shared, its id there alone (no other mark of it is there).
+fn moved_account(m : HostMove, to : String, there : String) -> base_codec::Json {
+  let name = base_codec::json_str(m.name)
+  if m.share != "" { base_codec::json_obj([("share",base_codec::json_str(m.share)),("name",name)]) } else { base_codec::json_obj([("own",base_codec::json_str(there + "@" + to)),("name",name)]) }
+}
+
 // agents/runtime.ts RUNTIME_KINDS: a profile handed over runs one of these, or none (a service's).
 let RUNTIMES : Array[String] = ["claude","codex","dsh","grok","cursor","devin","hermes","agy","pi","copilot","kiro","fx"]
 
@@ -243,7 +250,7 @@ fn Sharing::took(self : Sharing, w : Option[World], m : HostMove, result : Resul
   if m.share != "" { match w { Some(w) => match lent_host_moved(w,self.data,m.share) { Err(e) => { fail("the other station has the account; what was lent of it not kept: " + e); return }; Ok(_) => () }; None => () } }
   // (its id there kept before the move's record goes: a connect bound to it is bound to that one there; not kept, the
   // record stays and the move is taken up again)
-  match w { Some(w) => match mapped_set(w,self.data,m.ws,to,m.profile,there) { Err(e) => { fail("the other station has the account; its id there not kept: " + e); return }; Ok(_) => () }; None => () }
+  match w { Some(w) => match mapped_set(w,self.data,m.ws,to,m.profile,there,account=Some(moved_account(m,to,there))) { Err(e) => { fail("the other station has the account; its id there not kept: " + e); return }; Ok(_) => () }; None => () }
   match hosts_keep(w,self.data,m.profile,None) { Err(e) => { fail("the other station has the account; its move not noted done: " + e); return }; Ok(_) => () }
   sh_log(w,"share: an account moved to another station: " + m.profile + " to " + short_id(to))
   let _ = m.reply.send(Ok((there,m.share)))

@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "sql_db"
+import "station_common"
 
 // A connect of this station's moved to another station of its workspace, and one moved here (station/src/connects/
 // workspace.ts `move`, `take`, `handedOff`, `settleMoving`; move/connects.ts): the station it goes to takes its
@@ -340,10 +341,17 @@ pub fn connect_fingerprint(w : World, data : String, id : String) -> String {
 fn entry_print(e : base_codec::Json) -> String { crypto::sha256_hex(base_codec::json_stringify(e).to_bytes()) }
 
 // The logins a whole move of workspace `ws` moved to `to`, by their ids here and there (`<data>/move/accounts-mapped.json`),
-// kept till the move is done, so that a connect it moves after, asked again, is bound to the right one there.
+// kept till the move is done, so that a connect it moves after, asked again, is bound to the right one there. Each id
+// there is kept as a string under `<ws>\n<to>\n<id here>`, as a station from before reads and writes it; beside it,
+// under that key and `\naccount`, `{id, account}`: the account (as `move.accounts` takes it) the login was that id
+// there as, which `to` is asked of again before a connect goes bound to it (`hosted_there`). A station from before
+// reads only string values (`mapped_of`), so it takes these for no login, and lets them go with the move's
+// (`mapped_clear`, by the key's start); one it writes the id of again leaves them beside an id they no longer name.
 fn mapped_all(w : World, data : String) -> Result[Array[(String,base_codec::Json)],String] {
   match read_json(w,data + "/move/accounts-mapped.json")? { Obj(f) => Ok(f); _ => Ok([]) }
 }
+
+let MAPPED_ACCOUNT : String = "\naccount"
 
 pub fn mapped_of(w : World, data : String, ws : String, to : String) -> Result[Map[String,String],String] {
   let out : Map[String,String] = Map::new()
@@ -352,46 +360,107 @@ pub fn mapped_of(w : World, data : String, ws : String, to : String) -> Result[M
   Ok(out)
 }
 
-pub fn mapped_set(w : World, data : String, ws : String, to : String, pid : String, there : String) -> Result[Unit,String] {
+// The accounts the logins kept (`ids`) under key prefix `at` were their ids there as, by their ids here: one kept
+// beside an id it no longer names (written since by a station from before) is none.
+fn mapped_accounts_in(ids : Array[(String,base_codec::Json)], at : String) -> Map[String,base_codec::Json] {
+  let out : Map[String,base_codec::Json] = Map::new()
+  for kv in ids {
+    let (k,v) = kv
+    if !k.starts_with(at) || !k.ends_with(MAPPED_ACCOUNT) { continue }
+    let key = k.slice(0,k.length() - MAPPED_ACCOUNT.length())
+    match (base_codec::json_obj_get(ids,key),jget(v,"account")) {
+      (Some(Str(id)),Obj(_)) if id != "" && id == jstr(v,"id") => out.set(key.slice(at.length(),key.length()),jget(v,"account"))
+      _ => ()
+    }
+  }
+  out
+}
+
+// `account`: the account it is that id there as (none: what was beside it let go).
+pub fn mapped_set(w : World, data : String, ws : String, to : String, pid : String, there : String, account : Option[base_codec::Json] = None) -> Result[Unit,String] {
   let all = mapped_all(w,data)?
-  base_codec::json_obj_set(all,ws + "\n" + to + "\n" + pid,base_codec::json_str(there))
+  let k = ws + "\n" + to + "\n" + pid
+  base_codec::json_obj_set(all,k,base_codec::json_str(there))
+  match account { Some(a) => base_codec::json_obj_set(all,k + MAPPED_ACCOUNT,base_codec::json_obj([("id",base_codec::json_str(there)),("account",a)])); None => remove_key(all,k + MAPPED_ACCOUNT) }
   if !fs_mkdir_p(w,data + "/move") { return Err("cannot make " + data + "/move") }
   write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(all)))
 }
 
-// The logins `ws`'s connects are bound to that are copies of station `to`'s (a whole move takes no host of those: its
-// host is there already) put in `there` (and kept) by their ids there as `to` says now by `move.accounts` that it hosts
-// each (move_lend `move_accounts_answer`), over what a move before kept of them; one it does not say it hosts taken out,
-// its connect kept here.
-pub fn hosted_there(w : World, data : String, home : String, ws : String, to : String, there : Map[String,String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Unit,String] {
-  let asked : Array[(String,base_codec::Json)] = []
-  for c in connect_entries(w,data)? {
-    let pid = jstr(jget(c,"bind"),"profile")
-    if pid == "" || connect_ws(c,home) != ws || base_codec::json_obj_get(asked,pid) is Some(_) { continue }
-    match profile_by_id(w,data,pid) {
-      Some(p) if borrowed_profile(p) && jstr(jget(p,"share"),"host") == to => match account_of(p,"") { Some(a) => asked.push((pid,a)); None => () }
-      _ => ()
-    }
-  }
-  if asked.length() == 0 { return Ok(()) }
-  let a = match ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj(asked))])) { Ok(a) => a; Err(e) => return Err(e.words()) }
-  for kv in asked {
-    let (pid,_) = kv
-    match (jget(jget(a,"here"),pid),jget(jget(a,"hosts"),pid)) {
-      (Str(id),Bool(true)) if id != "" => { there.set(pid,id); mapped_set(w,data,ws,to,pid,id)? }
-      _ => { let _ = there.remove(pid); mapped_drop(w,data,ws,to,pid)? }
-    }
-  }
-  Ok(())
+// What `to` is asked by `move.accounts` of the logins `ws`'s connects (`connects`) are bound to before they go there
+// (`asked`; `copies`: those asked by a copy here), and those it is not asked of and none goes by (`unknown`): each copy
+// here of one of `to`'s by its account, and each a move before kept the id there of (`kept`) and that is no copy here
+// (gone since: its host's word that it no longer shares it may come before the move or after it) by the account kept
+// with it (`accounts`), never by the id alone. One kept with none (by a station from before) is not asked of.
+struct HostedAsks {
+  asked : Array[(String,base_codec::Json)]
+  copies : Array[String]
+  unknown : Array[String]
 }
 
-// What a move of `ws` to `to` kept of login `pid`'s id there let go.
+fn hosted_there_asks(connects : Array[base_codec::Json], profile : (String) -> Option[base_codec::Json], home : String, ws : String, to : String, kept : Map[String,String], accounts : Map[String,base_codec::Json]) -> HostedAsks {
+  let out = HostedAsks::{asked:[],copies:[],unknown:[]}
+  for c in connects {
+    let pid = jstr(jget(c,"bind"),"profile")
+    if pid == "" || connect_ws(c,home) != ws || base_codec::json_obj_get(out.asked,pid) is Some(_) || station_common::str_array_contains(out.unknown,pid) { continue }
+    let copy = match profile(pid) {
+      Some(p) if borrowed_profile(p) && jstr(jget(p,"share"),"host") == to => account_of(p,"")
+      _ => None
+    }
+    match copy {
+      Some(a) => { out.asked.push((pid,a)); out.copies.push(pid) }
+      None => if kept.contains(pid) { match accounts.get(pid) { Some(a) => out.asked.push((pid,a)); None => out.unknown.push(pid) } }
+    }
+  }
+  out
+}
+
+// What `to` confirmed of `h` by its answer (`answer`): each login's id there where `to` hosts it, none where not. A copy
+// here goes by the id `to` gives now (named otherwise there since: so be it); one kept with no copy here only by the
+// very id kept (`kept`), `to` giving another (renamed there, or the id kept given since to another login, which this
+// station cannot tell apart) being no word that the one kept is that login.
+fn confirmed_of(h : HostedAsks, kept : Map[String,String], answer : base_codec::Json) -> Array[(String,Option[String])] {
+  let out : Array[(String,Option[String])] = []
+  for kv in h.asked {
+    let (pid,_) = kv
+    match (jget(jget(answer,"here"),pid),jget(jget(answer,"hosts"),pid)) {
+      (Str(id),Bool(true)) if id != "" && (station_common::str_array_contains(h.copies,pid) || kept.get(pid) == Some(id)) => out.push((pid,Some(id)))
+      _ => out.push((pid,None))
+    }
+  }
+  out
+}
+
+// The logins `ws`'s connects are bound to there that `to` confirms now, by their ids there: the only ids a connect of
+// `ws` moving to `to` is bound by (`connect_move`'s `profiles`). Made from nothing, of `to`'s answer to one look at what
+// a move kept (`hosted_there_asks`, `confirmed_of`): one `to` does not confirm, or not asked of, is in none, its connect
+// kept here; what a move kept of it let go where `to` says otherwise, kept again with the account where it confirms.
+// `to` not answering: an error, and nothing confirmed.
+pub fn confirmed_there(w : World, data : String, home : String, ws : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Map[String,String],String] {
+  let out : Map[String,String] = Map::new()
+  let all = mapped_all(w,data)?
+  let at = ws + "\n" + to + "\n"
+  let kept : Map[String,String] = Map::new()
+  for kv in all { let (k,v) = kv; match v { Str(id) if k.starts_with(at) => kept.set(k.slice(at.length(),k.length()),id); _ => () } }
+  let h = hosted_there_asks(connect_entries(w,data)?,fn(pid : String) -> Option[base_codec::Json] { profile_by_id(w,data,pid) },home,ws,to,kept,mapped_accounts_in(all,at))
+  if h.asked.length() == 0 { return Ok(out) }
+  let a = match ask(base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj(h.asked))])) { Ok(a) => a; Err(e) => return Err(e.words()) }
+  for kv in confirmed_of(h,kept,a) {
+    let (pid,now) = kv
+    match now {
+      Some(id) => { out.set(pid,id); mapped_set(w,data,ws,to,pid,id,account=base_codec::json_obj_get(h.asked,pid))? }
+      None => mapped_drop(w,data,ws,to,pid)?
+    }
+  }
+  Ok(out)
+}
+
+// What a move of `ws` to `to` kept of login `pid`'s id there let go, and the account beside it.
 pub fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit,String] {
   let k = ws + "\n" + to + "\n" + pid
   let all = mapped_all(w,data)?
-  if base_codec::json_obj_get(all,k) is None { return Ok(()) }
+  if base_codec::json_obj_get(all,k) is None && base_codec::json_obj_get(all,k + MAPPED_ACCOUNT) is None { return Ok(()) }
   let rest : Array[(String,base_codec::Json)] = []
-  for kv in all { let (key,_) = kv; if key != k { rest.push(kv) } }
+  for kv in all { let (key,_) = kv; if key != k && key != k + MAPPED_ACCOUNT { rest.push(kv) } }
   write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(rest)))
 }
 

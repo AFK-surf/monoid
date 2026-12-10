@@ -308,8 +308,11 @@ test("a connect bound to a copy of a login the station it goes to hosts is bound
 });
 
 // A move whose connect was refused there, its login moved (`p-2` there, a copy of it here): the station it goes to then
-// names that login otherwise, or hosts it no more.
-const retriedAfter = async (change: (login: any) => void) => {
+// names that login otherwise, or hosts it no more. `copyGone`: the copy here let go before the move is asked again, as
+// this station does once it hears its host no longer shares it (which may come before the move or after it).
+// `byItself`: the connect asked to move alone then (POST /connects/:id/move), not with the station; its answer in `alone`.
+// `then`: what is done once that station's login is changed, before the move is asked again.
+const retriedAfter = async (change: (login: any) => void, copyGone = false, byItself = false, then?: (a: any, b: any, door: { source: number; target: number }) => Promise<void>) => {
   const login = (name: string) => ({ id: "p", name, runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: name + "-fixture" } });
   const connect = { id: "f1", kind: "feishu", enabled: false, bind: { runtime: "claude", profile: "p" }, feishu: { appId: "cli_fixture", appSecret: "fixture" } };
   const { a, b, stations: [source, dest] } = await pair(["source", "target"], [{ language: "en", profiles: [login("source")], connects: [connect] }, { language: "en", profiles: [login("target")] }]);
@@ -328,8 +331,18 @@ const retriedAfter = async (change: (login: any) => void) => {
   assert.ok(copy.share.borrowed === true && copy.share.host === b.id && copy.share.id === hosted.share.id, JSON.stringify(copy));
   change(hosted);
   writeFileSync(targetFile, JSON.stringify({ ...target, connects: [] }));
+  if (copyGone) {
+    const sourceFile = join(a.data, "config.json");
+    const here = readJson(sourceFile);
+    writeFileSync(sourceFile, JSON.stringify({ ...here, profiles: here.profiles.filter((p: any) => p.id !== "p") }));
+  }
+  if (then) await then(a, b, { source: source.door, target: dest.door });
+  if (byItself) {
+    const alone = await http(source.door, "/admin-api/connects/f1/move", { body: { station: b.id } });
+    return { a, b, second: null as any, alone, share: copy.share.id, stop: () => Promise.all([source.stop(), dest.stop()]) };
+  }
   const second = await run(first.at);
-  return { a, b, second, share: copy.share.id, stop: () => Promise.all([source.stop(), dest.stop()]) };
+  return { a, b, second, alone: null as any, share: copy.share.id, stop: () => Promise.all([source.stop(), dest.stop()]) };
 };
 
 test("a move asked again binds a connect to its login as the station it goes to names it now", { skip, timeout: 120_000 }, async () => {
@@ -342,13 +355,41 @@ test("a move asked again binds a connect to its login as the station it goes to 
   await stop();
 });
 
-test("a move asked again keeps a connect here once the station it goes to no longer hosts its login", { skip, timeout: 120_000 }, async () => {
-  const { a, b, second, stop } = await retriedAfter((login) => { delete login.share; });
+// Whether the move or the word that the login is no longer shared reaches this station first, the move is refused the
+// same: what a move before kept of the login's id there is asked of again by the account kept with it, the copy here
+// gone or not.
+for (const copyGone of [false, true]) test("a move asked again keeps a connect here once the station it goes to no longer hosts its login" + (copyGone ? ", its copy here gone first" : ""), { skip, timeout: 120_000 }, async () => {
+  const { a, b, second, stop } = await retriedAfter((login) => { delete login.share; }, copyGone);
   assert.match(String(second.failed?.error), /not known/, JSON.stringify(second));
   assert.deepEqual(readJson(join(a.data, "config.json")).connects.map((c: any) => c.id), ["f1"]);
   assert.deepEqual(readJson(join(b.data, "config.json")).connects ?? [], []);
   // what the move before kept of its id there let go
   assert.ok(!JSON.stringify(readJson(join(a.data, "move/accounts-mapped.json")) ?? {}).includes("p-2"));
+  await stop();
+});
+
+// Named otherwise there since, then shared with this station no longer (that station's word on it taking the copy here
+// away, never to come back): this station cannot tell that login from another the id kept was given to since, so it is
+// bound by neither: the connect stays here.
+test("a move asked again keeps a connect here once its login is named otherwise there and its copy here is gone", { skip, timeout: 120_000 }, async () => {
+  const { a, b, second, stop } = await retriedAfter((login) => { login.id = "p-restored"; }, false, false, async (a, _b, door) => {
+    assert.equal((await http(door.target, "/admin-api/profiles/p-restored/share", { body: { on: true, allow: [] } })).status, 200);
+    await given("the copy here taken away", () => !readJson(join(a.data, "config.json")).profiles.some((p: any) => p.id === "p"), () => "", 30_000);
+  });
+  assert.match(String(second.failed?.error), /not known/, JSON.stringify(second));
+  assert.deepEqual(readJson(join(a.data, "config.json")).connects.map((c: any) => c.id), ["f1"]);
+  assert.deepEqual(readJson(join(b.data, "config.json")).connects ?? [], []);
+  await stop();
+});
+
+// The connect moved alone after the whole move left it, its login no longer shared there and its copy here gone: asked
+// of that station first, never bound by what the whole move kept.
+test("a connect moved alone after a whole move left it stays here once the station it goes to no longer hosts its login", { skip, timeout: 120_000 }, async () => {
+  const { a, b, alone, stop } = await retriedAfter((login) => { delete login.share; }, true, true);
+  assert.notEqual(alone.status, 200, alone.text);
+  assert.match(alone.text, /not known/, alone.text);
+  assert.deepEqual(readJson(join(a.data, "config.json")).connects.map((c: any) => c.id), ["f1"]);
+  assert.deepEqual(readJson(join(b.data, "config.json")).connects ?? [], []);
   await stop();
 });
 
