@@ -515,12 +515,20 @@ fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : St
   self.persist_catalog()
 }
 
-fn ask_peer_bounded(plane : host_mesh::PlaneInbox, ws : String, peer_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+fn ask_peer_bounded(plane : host_mesh::PlaneInbox, stop : host_runtime::CancelToken, ws : String, peer_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+  if host_runtime::cancelled(stop) { return Err("stopped") }
   let q = host_mesh::ReplyQueue::new()
-  let _ = plane.ask_to(Some(ws), peer_id, req, None, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })
-  let res = match q.recv_timeout(PEER_LIST_MS) {
-    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
-    _ => Err("timeout")
+  let _ = plane.ask_background_to(Some(ws), peer_id, req, None, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })
+  let mut left = PEER_LIST_MS
+  let mut res : Result[base_codec::Json, String] = Err("timeout")
+  while left > 0L {
+    if host_runtime::cancelled(stop) { res = Err("stopped"); break }
+    let step = if left > 100L { 100L } else { left }
+    match q.recv_timeout(step) {
+      Ok(Some(r)) => { res = match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }; break }
+      Ok(None) => { res = Err("stopped"); break }
+      Err(_) => { left = left - step }
+    }
   }
   q.close()
   res
@@ -533,7 +541,7 @@ fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, ws : String, peer_id : Stri
     if self.running.load() == 0 { return false }
     let (srv_name, expected_hash) = target
     let req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(srv_name))])
-    match ask_peer_bounded(plane, ws, peer_id, req) {
+    match ask_peer_bounded(plane, self.stop, ws, peer_id, req) {
       Ok(ans) => match base_codec::json_get(ans, "servers") {
         Some(Arr(xs)) => {
           let found_tools : Array[McpTool] = []
@@ -615,9 +623,18 @@ fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_
 }
 
 fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String) -> Unit {
+  if self.running.load() == 0 || host_runtime::cancelled(self.stop) { return }
   let plane = match self.plane { Some(p) => p; None => return }
+  let key = peer_sync_key(ws, peer_id)
+  let inflight = self.peer_inflight.lock()
+  if inflight.contains(key) {
+    self.peer_inflight.unlock()
+    return
+  }
+  inflight.set(key, true)
+  self.peer_inflight.unlock()
   let digest_req = base_codec::json_obj([("method", base_codec::json_str("mcp.digest")), ("workspace", base_codec::json_str(ws))])
-  match ask_peer_bounded(plane, ws, peer_id, digest_req) {
+  match ask_peer_bounded(plane, self.stop, ws, peer_id, digest_req) {
     Ok(ans) => match base_codec::json_get(ans, "servers") {
       Some(Obj(fs)) => {
         let digest : Map[String, String] = Map::new()
@@ -631,21 +648,25 @@ fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_
       _ => ()
     }
     Err(err) => {
-      if !station_common::ascii_lower(err).contains("unknown mcp peer method") { return }
-      // Legacy peer fallback: pull full `mcp.list` once.
-      let list_req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
-      match ask_peer_bounded(plane, ws, peer_id, list_req) {
-        Ok(ans) => match base_codec::json_get(ans, "servers") {
-          Some(Arr(xs)) => {
-            self.replace_peer_servers(ws, peer_id, peer_name, xs)
-            self.mark_peer_synced(ws, peer_id)
+      if station_common::ascii_lower(err).contains("unknown mcp peer method") {
+        // Legacy peer fallback: pull full `mcp.list` once.
+        let list_req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
+        match ask_peer_bounded(plane, self.stop, ws, peer_id, list_req) {
+          Ok(ans) => match base_codec::json_get(ans, "servers") {
+            Some(Arr(xs)) => {
+              self.replace_peer_servers(ws, peer_id, peer_name, xs)
+              self.mark_peer_synced(ws, peer_id)
+            }
+            _ => ()
           }
-          _ => ()
+          Err(_) => ()
         }
-        Err(_) => ()
       }
     }
   }
+  let inflight2 = self.peer_inflight.lock()
+  let _ = inflight2.remove(key)
+  self.peer_inflight.unlock()
 }
 
 fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> Unit {
@@ -747,7 +768,7 @@ fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope) 
       spawn(workers, fn() -> Unit {
         match base_codec::json_parse(raw) {
           Ok(req) => {
-            if ask_peer_bounded(pl, w_id, pid, req) is Err(_) {
+            if ask_peer_bounded(pl, m.stop, w_id, pid, req) is Err(_) {
               let lb2 = m.last_broadcast.lock()
               if lb2.get(pk) == Some(sent_key) { lb2.set(pk, "__retry__") }
               m.last_broadcast.unlock()

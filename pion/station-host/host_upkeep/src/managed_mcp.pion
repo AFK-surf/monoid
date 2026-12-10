@@ -74,6 +74,8 @@ pub struct ManagedMcp {
   peer_catalog : Mutex[Map[String, String]]
   // Peers whose digest sync has succeeded at least once (`"ws\0peerId" -> true`).
   peer_synced : Mutex[Map[String, Bool]]
+  // In-flight single-flight guard per `(ws, peerId)` so roster bursts do not stack concurrent `sync_peer` asks.
+  peer_inflight : Mutex[Map[String, Bool]]
   // Last background re-sync attempt timestamp per unsynced peer (`"ws\0peerId" -> ms`).
   peer_last_attempt : Mutex[Map[String, Int64]]
   // Last shared digest broadcast per workspace (`ws -> canonical JSON`) so unchanged digests are not resent.
@@ -121,7 +123,7 @@ pub fn ManagedMcp::start(w : World, s : Scope, data : String, plane : Option[hos
     plane: plane, peers: host_mesh::PeerQueue::new(), roster_latch: host_mesh::RosterLatch::new(),
     started_at: clock_now_ms(w),
     local_snapshots: Mutex::new(Map::new()), dynamic_snapshots: Mutex::new(Map::new()), peer_catalog: Mutex::new(Map::new()),
-    peer_synced: Mutex::new(Map::new()), peer_last_attempt: Mutex::new(Map::new()),
+    peer_synced: Mutex::new(Map::new()), peer_inflight: Mutex::new(Map::new()), peer_last_attempt: Mutex::new(Map::new()),
     last_broadcast: Mutex::new(Map::new()), persist_lock: Mutex::new(0),
     remote: Mutex::new(Map::new()), calls: AtomicInt::new(0),
   }

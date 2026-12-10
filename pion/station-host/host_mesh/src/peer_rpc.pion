@@ -425,7 +425,7 @@ fn PeerTransport::new() -> PeerTransport {
 fn background_peer_method(method : String) -> Bool {
   method.starts_with("lock.") || method.starts_with("memory.") || method.starts_with("ways.") || method.starts_with("stationMarks.") ||
   method == "meshScopes.exchange" || method == "meshRelays.exchange" || method == "sched.policy" || method.starts_with("plugin.") ||
-  method == "share.autoChats"
+  method == "share.autoChats" || method == "mcp.digest" || method == "mcp.changed" || method == "mcp.list"
 }
 
 fn priority_peer_method(method : String) -> Bool {
