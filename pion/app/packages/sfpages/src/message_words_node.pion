@@ -375,13 +375,13 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     // (Comma outgoing bubble flight: 4-channel damped spring morph from the composer shell — width, position, height,
     // surfacePulse around right-bottom, 0..150 ms material crossfade, 120 ms text color swap, and right-bottom anchored
     // shape & radius morph. Allocated ONLY when a plain-text Comma bubble actually launches from the composer.)
-    let comma_fly_geom : signals::Ref[Option[(Double, Double, Double, Double, Double, Double, Double, Double, Double)]] = signals::ref_new(Option::None)
+    let comma_fly_geom : signals::Signal[Option[(Double, Double, Double, Double, Double, Double, Double, Double, Double)]] = signals::signal(Option::None)
     let comma_fly_active = comma_bubble && !embedded_at_start && flies_from is Some(_)
     let comma_fly_t_ms = fn() -> Double {
       if !b.flying_now() {
         comma_send_duration_ms
       } else {
-        match comma_fly_geom.v {
+        match comma_fly_geom.get() {
           Some(g) => {
             let now = b.drawn_while(fn(t) { t < g.8 })
             sf::dclamp(now - g.7, 0.0, comma_send_duration_ms)
@@ -429,26 +429,35 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
             .points(.Is(false))
             .hides(.By(fn() { !b.flying_now() }), loc="src/sfpages/message_words_node.pion@stillfail")
             .width(.By(fn() {
-              match comma_fly_geom.v {
-                Some(g) if b.flying_now() => {
+              if !b.flying_now() {
+                return Option::None
+              }
+              match comma_fly_geom.get() {
+                Some(g) => {
                   let wp = comma_send_width_at(comma_fly_t_ms(), g.3 - g.0)
                   Some(sf::dmax(1.0, g.0 + (g.3 - g.0) * wp))
                 }
-                _ => Option::None
+                Option::None => Option::None
               }
             }), loc="src/sfpages/message_words_node.pion@stillfail")
             .height(.By(fn() {
-              match comma_fly_geom.v {
-                Some(g) if b.flying_now() => {
+              if !b.flying_now() {
+                return Option::None
+              }
+              match comma_fly_geom.get() {
+                Some(g) => {
                   let hp = comma_send_height_at(comma_fly_t_ms(), g.4 - g.1)
                   Some(sf::dmax(1.0, g.1 + (g.4 - g.1) * hp))
                 }
-                _ => Option::None
+                Option::None => Option::None
               }
             }), loc="src/sfpages/message_words_node.pion@stillfail")
             .offset(.By(fn() {
-              match comma_fly_geom.v {
-                Some(g) if b.flying_now() => {
+              if !b.flying_now() {
+                return (0.0, 0.0)
+              }
+              match comma_fly_geom.get() {
+                Some(g) => {
                   let t = comma_fly_t_ms()
                   let wp = comma_send_width_at(t, g.3 - g.0)
                   let hp = comma_send_height_at(t, g.4 - g.1)
@@ -456,12 +465,15 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
                   let ph = sf::dmax(1.0, g.1 + (g.4 - g.1) * hp)
                   (g.3 - pw, g.4 - ph)
                 }
-                _ => (0.0, 0.0)
+                Option::None => (0.0, 0.0)
               }
             }), loc="src/sfpages/message_words_node.pion@stillfail")
             .radius(.By(fn() {
-              match comma_fly_geom.v {
-                Some(g) if b.flying_now() => {
+              if !b.flying_now() {
+                return 20.0
+              }
+              match comma_fly_geom.get() {
+                Some(g) => {
                   let t = comma_fly_t_ms()
                   let wp = comma_send_width_at(t, g.3 - g.0)
                   let hp = comma_send_height_at(t, g.4 - g.1)
@@ -470,7 +482,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
                   let rp = sf::dclamp(sf::dmin(wp, hp), 0.0, 1.0)
                   sf::dmin(g.2 + (20.0 - g.2) * rp, sf::dmin(pw / 2.0, ph / 2.0))
                 }
-                _ => 20.0
+                Option::None => 20.0
               }
             }), loc="src/sfpages/message_words_node.pion@stillfail")
             .ground(.By(comma_fly_bg), loc="src/sfpages/message_words_node.pion@stillfail")
@@ -511,7 +523,7 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
               let dy = (sy + sh) - (to.1 + to.3)
               let text_dx = x - (to.0 + 13.0 + dx)
               let text_dy = y - (to.1 + 10.0 + dy)
-              comma_fly_geom.v = Some((sw, sh, sr, to.2, to.3, text_dx, text_dy, start_at, end_at))
+              comma_fly_geom.set(Some((sw, sh, sr, to.2, to.3, text_dx, text_dy, start_at, end_at)))
               Some((to.0 + dx, to.1 + dy, to.2, to.3))
             }, up_late=0.0, bare_from=false, particle=false)
           } else {
@@ -595,14 +607,17 @@ fn mine_bubble_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       if comma_fly_active {
         let words = person_words_node(b, m, found=found, found_at=found_at, lit=lit, cards?=cards, src=src, on_primary=true, on_primary_now=comma_fly_text_on_primary)
         words.offset(.By(fn() {
-          match comma_fly_geom.v {
-            Some(g) if b.flying_now() => {
+          if !b.flying_now() {
+            return (0.0, 0.0)
+          }
+          match comma_fly_geom.get() {
+            Some(g) => {
               let t = comma_fly_t_ms()
               let wp = comma_send_width_at(t, g.3 - g.0)
               let hp = comma_send_height_at(t, g.4 - g.1)
               (g.5 * (1.0 - wp), g.6 * (1.0 - hp))
             }
-            _ => (0.0, 0.0)
+            Option::None => (0.0, 0.0)
           }
         }), loc="src/sfpages/message_words_node.pion@stillfail") |> ignore
       } else {
