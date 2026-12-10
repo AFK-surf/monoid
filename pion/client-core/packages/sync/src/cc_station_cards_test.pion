@@ -709,7 +709,74 @@ test "feedback 429 cooldown halts remaining workspace feedback reads, allows for
   scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "force=true must bypass 429 cooldown: " + asked.join(","))
   asked.clear()
   rt.advance(60000)
-  scd_must(asked.length() == 2, "expected both deferred workspaces retried after 60s, got " + asked.length().to_string())
+  scd_must(asked == ["/v1/workspaces/" + ws2 + "/feedback"], "only remaining deferred ws2 retried after 60s (OPS_WS already succeeded): " + asked.join(","))
   let v = scd_sub(core, 76, "chatFeedback", ",\"session\":\"s1\"")
   scd_must(v.contains("\"latest\":\"Ok\""), "retried feedback populated: " + v)
+}
+
+test "feedback in-flight coalesces live events and forced self-replies without drops or out-of-order overwrites" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let ws2 = "01ARZ3NDEKTSV4RRFFQ69G5F24"
+  core.membership.set_role(ws2, "member")
+  let _ = core.handle_wire("{\"id\":80,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + OPS_WS + "\"}}")
+  let me_with = fn(latest_json : String) -> Unit {
+    let me = "{\"sub\":\"u-a\",\"workspaces\":[{\"id\":\"" + OPS_WS + "\",\"name\":\"W1\",\"role\":\"member\",\"created_at\":1,\"stations\":1,\"members\":1},{\"id\":\"" + ws2 + "\",\"name\":\"W2\",\"role\":\"member\",\"created_at\":1,\"stations\":0,\"members\":1}],\"feedback_latest\":" + latest_json + "}"
+    let _ = store::put_account_doc(core.db, "me", me)
+  }
+  let pending : Array[(String, (Result[CloudReply, protocol::CoreError]) -> Unit)] = []
+  let asked : Array[String] = []
+  core.set_cloud_lock_exec_with_dispatch(fn(_sub : String, _m : String, path : String, _body : Option[base_codec::Json], _may : () -> Bool, _on_sent : () -> Unit, k : (Result[CloudReply, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(path)
+    pending.push((path, k))
+  })
+  me_with("{\"" + OPS_WS + "\":\"1:12:1:r1\",\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  core.feedback_me_updated()
+  core.feedback_cloud_opened()
+  // 1. First GET for OPS_WS is held in flight; a live feedback event arrives mid-flight -> coalesced (still 1 in-flight).
+  scd_must(asked.length() == 1 && pending.length() == 1, "first GET in flight")
+  core.feedback_changed(OPS_WS)
+  scd_must(asked.length() == 1, "live event during in-flight does not launch concurrent GET")
+  // Complete GET #1 with r1 -> triggers follow-up GET #2 automatically; GET #2 returns r2.
+  let (_, k1) = pending[0]
+  pending.clear()
+  k1(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000}]}]}") }))
+  scd_must(asked.length() == 2 && pending.length() == 1, "follow-up GET #2 fired after GET #1 completed")
+  // While GET #2 is in flight, a forced self-reply also coalesces behind it (no concurrent GET / out-of-order overwrite).
+  core.feedback_changed(OPS_WS, force=true)
+  scd_must(asked.length() == 2, "forced self-reply serializes behind active GET")
+  // Even if GET #2 returns 429 (arming background cooldown), the coalesced forced self-reply still fires immediately!
+  let (_, k2) = pending[0]
+  pending.clear()
+  k2(Ok(CloudReply::{ status: 429, body: scd_json("{\"error\":\"rate_limited\"}") }))
+  scd_must(asked.length() == 3 && pending.length() == 1, "coalesced forced self-reply bypasses 429 cooldown")
+  let (_, k3) = pending[0]
+  pending.clear()
+  k3(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000},{\"id\":\"r2\",\"from\":\"team\",\"text\":\"Second\",\"created_at\":1790000100}]}]}") }))
+  let v2 = scd_sub(core, 81, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v2.contains("\"latestId\":\"r2\""), "coalesced follow-up updated cache to r2: " + v2)
+  // 2. Stale /v1/me (req_seq older than live_seq) with a NON-NULL mismatching token still triggers a fetch.
+  asked.clear()
+  me_with("{\"" + OPS_WS + "\":\"1:12:3:r3\",\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  rt.advance(60000)
+  asked.clear()
+  pending.clear()
+  core.feedback_me_updated(req_seq=1L)
+  scd_must(asked == ["/v1/workspaces/" + OPS_WS + "/feedback"], "non-null mismatching token fetches even if req_seq < live_seq: " + asked.join(","))
+  let (_, k4) = pending[0]
+  pending.clear()
+  k4(Ok(CloudReply::{ status: 200, body: scd_json("{\"feedback\":[{\"id\":\"FB12\",\"number\":12,\"station\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"text\":\"First\",\"created_at\":1790000000},{\"id\":\"r2\",\"from\":\"team\",\"text\":\"Second\",\"created_at\":1790000100},{\"id\":\"r3\",\"from\":\"team\",\"text\":\"Third\",\"created_at\":1790000200}]}]}") }))
+  // 3. Reconnect puts feedback_awaiting_me=true (e.g. /v1/me fails/429); switching to unsynced ws2 still fetches ws2
+  //    when disk me has a mismatching non-null token, without wiping cached OPS_WS.
+  asked.clear()
+  pending.clear()
+  me_with("{\"" + ws2 + "\":\"1:20:1:w2r1\"}")
+  core.feedback_cloud_opened()
+  scd_must(asked.length() == 0, "reconnect waits without clearing OPS_WS")
+  let _ = core.handle_wire("{\"id\":82,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"workspace\":\"" + ws2 + "\"}}")
+  core.feedback_sync_linked()
+  scd_must(asked == ["/v1/workspaces/" + ws2 + "/feedback"], "switching to ws2 while awaiting_me still fetches mismatching ws2: " + asked.join(","))
+  let v3 = scd_sub(core, 83, "chatFeedback", ",\"session\":\"s1\"")
+  scd_must(v3.contains("\"latestId\":\"r3\""), "OPS_WS cache preserved while awaiting_me: " + v3)
 }

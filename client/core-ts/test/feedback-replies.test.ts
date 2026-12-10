@@ -219,18 +219,21 @@ test("a 429 on /feedback halts remaining queued feedback reads for that account,
     await host.settle();
     assert.deepEqual(fbPaths(beforeForce), ["/v1/workspaces/w1/feedback"]);
 
-    // Background cooldown does not fire before FEEDBACK_LIMITED_MS.
+    // Background cooldown does not fire before FEEDBACK_LIMITED_MS (keep the events socket alive with a pong at 30s so
+    // SOCKET_IDLE_MS does not trigger an unrelated reconnect at 60s).
     const beforeWait = host.requests.length;
-    await host.time.pass(FEEDBACK_LIMITED_MS - 1_000, 1_000);
+    await host.time.pass(30_000, 1_000);
+    host.socketSend("/v1/events", "pong");
+    await host.time.pass(FEEDBACK_LIMITED_MS - 31_000, 1_000);
     await host.settle();
     assert.deepEqual(fbPaths(beforeWait), []);
 
-    // Once FEEDBACK_LIMITED_MS elapses, all 12 deferred workspaces retry and populate cache.
+    // Once FEEDBACK_LIMITED_MS elapses, the 11 remaining deferred workspaces retry (w1 already succeeded via forced self-reply).
     const beforeRetry = host.requests.length;
     await host.time.pass(1_100, 100);
     await host.settle();
     apply(host, values);
-    assert.equal(fbPaths(beforeRetry).length, 12);
+    assert.equal(fbPaths(beforeRetry).length, 11);
     assert.equal(v(values, 1).reports.length, 1);
   } finally {
     core.close();
@@ -242,10 +245,11 @@ test("unlinked workspace feedback event marks dirty and fetches on switch; stale
   host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
   const workspaces = [{ id: "w1", name: "W1" }, { id: "w2", name: "W2" }];
   let w2Kept: J = { feedback: [] };
+  let meLatest: Record<string, string> = {};
   host.onFetch((req) => {
     const path = req.url.replace("https://stillfail.test", "");
     if (path === "/v1/me") {
-      return jsonResponse(200, { user: { sub: "s1" }, workspaces, invitations: [], relay_url: "https://relay.test", feedback_latest: {} });
+      return jsonResponse(200, { user: { sub: "s1" }, workspaces, invitations: [], relay_url: "https://relay.test", feedback_latest: meLatest });
     }
     const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
     if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
@@ -304,6 +308,26 @@ test("unlinked workspace feedback event marks dirty and fetches on switch; stale
     apply(host, values);
     assert.equal(v(values, 1).reports.length, 1);
     assert.equal(v(values, 1).reports[0].latestId, "r22");
+
+    // Conversely, when /v1/me carries a non-null mismatching token (r23) while a prior live fetch completes with r22,
+    // the mismatch still triggers a fetch rather than being suppressed by liveSeq > meSeq.
+    w2Kept = { feedback: [report(21, "chat:c-2", [team("r21", "已收到"), team("r22", "已修复")])] };
+    const releaseFb2 = host.hold("/v1/workspaces/w2/feedback");
+    host.socketSend("/v1/events", '{"type":"feedback","workspace":"w2"}');
+    await host.settle();
+
+    meLatest = { w2: "1:21:3:r23" };
+    const releaseMe2 = host.hold("/v1/me");
+    host.sockets.at(-1)!.end();
+    await host.time.pass(5_000, 50);
+
+    releaseFb2();
+    await host.settle();
+    w2Kept = { feedback: [report(21, "chat:c-2", [team("r21", "已收到"), team("r22", "已修复"), team("r23", "已验证")])] };
+    releaseMe2();
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).reports[0].latestId, "r23");
   } finally {
     core.close();
   }

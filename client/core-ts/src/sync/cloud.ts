@@ -1733,16 +1733,17 @@ export class CloudSync {
   /// the cloud confirms the workspace has no team-replied reports.
   #needsFeedbackFetch(sub: string, id: string): boolean {
     if (this.#dirtyFeedback.has(id)) return true;
-    if (this.#feedbackInflight.has(id)) return false;
     const me = this.#meOf(sub);
     const latestMap = isObject(me) && isObject(me.feedback_latest) ? me.feedback_latest : null;
     if (latestMap === null) return true;
-    const meSeq = this.#meFeedbackSeq.get(sub) ?? 0;
-    if ((this.#feedbackLiveSeq.get(id) ?? 0) > meSeq) return false;
     const raw = latestMap[id];
     const expected = typeof raw === "string" && raw.length > 0 ? raw : null;
     const cachedRev = feedbackRevision(this.#core.data.record("feedback", id));
     if (expected === null) {
+      // Only guard cache clearing against a stale /v1/me racing with an in-flight or newer live feedback fetch;
+      // a non-null mismatch still fetches so an update missed by an earlier in-flight GET is never dropped.
+      const meSeq = this.#meFeedbackSeq.get(sub) ?? 0;
+      if (this.#feedbackInflight.has(id) || (this.#feedbackLiveSeq.get(id) ?? 0) > meSeq) return false;
       if (cachedRev !== null) this.#core.data.put("feedback", id, { feedback: [] });
       return false;
     }
@@ -1803,12 +1804,14 @@ export class CloudSync {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
+        this.#feedbackRetryIds.get(sub)?.delete(id);
         this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.put("feedback", id, isObject(answer.success) ? answer.success : { feedback: [] });
       } else if (answer.failure.status === 404 || answer.failure.status === 403) {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
+        this.#feedbackRetryIds.get(sub)?.delete(id);
         this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.forgetRecord("feedback", id);
         core.data.forgetRecord("feedbackDismissed", id);

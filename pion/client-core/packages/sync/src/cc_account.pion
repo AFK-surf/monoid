@@ -148,6 +148,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.feedback_synced.clear()
   self.feedback_dirty.clear()
   self.feedback_inflight.clear()
+  self.feedback_again.clear()
   self.feedback_live_seq.clear()
   self.feedback_me_seq = 0L
   self.feedback_me_fresh = false
