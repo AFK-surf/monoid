@@ -233,7 +233,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   // Set STATION_INTERNAL env var in parent process before opening Terminal A.
   let _ = setenv("STILLFAIL_MESH_FRONT".as_cstr(), "/tmp/r5-secret-front.sock".as_cstr(), 1)
 
-  let _ = host_connects::with_connects(w, data_dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_9 = host_connects::with_connects(w, data_dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r5 tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -458,7 +458,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
           let nl = rest.index_of("\n")
           if nl < 0 { rest } else { rest.slice(0, nl) }
         }
-        let ended = if sa.eof { "stream ended" } else { "15 s passed" }
+        let ended = "wait ended by " + sa.last_end + " (eof=" + sa.eof.to_string() + ", frame_err=" + sa.frame_err.to_string() + ")"
         err_msg = Some("R8 P1-1/P1-2: 320KiB backpressured paste + RESIZE(101,31) -> stty size order failed: said " + size_said +
           ", " + ended + ", paste written in " + ((r8_t1 - r8_t0) / 1000L).to_string() + " ms, waited " +
           ((clock_monotonic_us() - r8_t1) / 1000L).to_string() + " ms, peak pending " + peak_pending.to_string() + ", pending now " +
@@ -709,6 +709,10 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     if err_msg.is_some() { h.end_all_terminals() }
     tcp_close(w, listener)
   })
+  match ran_connects_9 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   let _ = unsetenv("STILLFAIL_MESH_FRONT".as_cstr())
   if err_msg.is_some() {
     if live_term_id != "" {
@@ -723,7 +727,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   let bad_dir = base + "/hub_r7_bad_meta"
   let _ = fs_mkdir_p(w, bad_dir + "/run")
   let _ = fs_write(w, bad_dir + "/run/terminals", "not-a-dir")
-  let _ = host_connects::with_connects(w, bad_dir, "", fn(h_bad : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_10 = host_connects::with_connects(w, bad_dir, "", fn(h_bad : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r7 bad_meta tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -759,6 +763,10 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     h_bad.end_all_terminals()
     tcp_close(w, listener)
   })
+  match ran_connects_10 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
   // ── (4c) R9/R10 P1-1: each refusal is answered by its own status and words (a runner refused as not ready, then the
@@ -767,7 +775,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   r5_bad_connect_case(w, base + "/hub_r9_bad_conn", head_rw, false)?
 
   // ── (5) P1-3: Restart Hub 2 on same data_dir -> adopts `live_term_id`, rejects `ended_term_id` (404) ──
-  let _ = host_connects::with_connects(w, data_dir, "", fn(h2 : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_11 = host_connects::with_connects(w, data_dir, "", fn(h2 : host_connects::ConnectsHandle) -> Unit {
     let listener = tcp_listen(w, "127.0.0.1", 0)
     if listener < 0 { err_msg = Some("r5 restart tcp_listen failed"); return }
     let port = tcp_local_port(w, listener)
@@ -850,5 +858,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
     h2.end_all_terminals()
     tcp_close(w, listener)
   })
+  match ran_connects_11 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }

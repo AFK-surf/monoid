@@ -14,7 +14,7 @@ fn test_terminal_hub_screen_past_4mib_line_keeps_terminal(w : World, base : Stri
       },
     }.to_json()
   }
-  let _ = host_connects::with_connects(w, base + "/hub_screen_line", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_1 = host_connects::with_connects(w, base + "/hub_screen_line", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let (cli_a, srv_a) = match host_runtime::socketpair(true) {
       Ok(p) => p
       Err(e) => { err_msg = Some("socketpair A failed: " + e); return }
@@ -92,12 +92,17 @@ fn test_terminal_hub_screen_past_4mib_line_keeps_terminal(w : World, base : Stri
     tcp_close(w, cli_a)
     h.end_all_terminals()
   })
+  match ran_connects_1 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }
 
-// A view looking at a big terminal that prints on is given its screen (past the view's bound alone) and then the
-// output as it comes: the screen is never counted as a backlog it is behind by (`view_behind`).
-fn test_terminal_hub_big_screen_on_active_terminal(w : World, base : String) -> Result[Unit, String] {
+// A view looking at a big terminal is given its screen (past the view's bound alone) and then output the test has the
+// terminal print only once that screen arrived: a smoke test of the path. Output arriving while a screen still sits
+// untaken in a view's mailbox, which this cannot time, is the hub's unit test's (terminal_hub_views_test.pion).
+fn test_terminal_hub_big_screen_then_output(w : World, base : String) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
   let head_of = fn(control : Bool, taken : Bool) -> String {
     terminals_proto::TerminalHead::{
@@ -106,7 +111,7 @@ fn test_terminal_hub_big_screen_on_active_terminal(w : World, base : String) -> 
       },
     }.to_json()
   }
-  let _ = host_connects::with_connects(w, base + "/hub_active_screen", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+  let ran_connects_2 = host_connects::with_connects(w, base + "/hub_active_screen", "", fn(h : host_connects::ConnectsHandle) -> Unit {
     let (cli_a, srv_a) = match host_runtime::socketpair(true) {
       Ok(p) => p
       Err(e) => { err_msg = Some("socketpair A failed: " + e); return }
@@ -115,10 +120,9 @@ fn test_terminal_hub_big_screen_on_active_terminal(w : World, base : String) -> 
     let a_h = h.clone()
     let a_tok = host_runtime::CancelToken::new()
     let a_done = AtomicInt::new(0)
-    // A ~2.3 MiB screen (a colour every 8 cells), then a line every 20 ms for a second or so after the cwd says so.
+    // A ~2.3 MiB screen (a colour every 8 cells).
     let fill = "awk 'BEGIN{for(r=0;r<499;r++){l=\"\"; for(c=0;c<1000;c++) l=l ((c%8)==0 ? sprintf(\"\\033[%dm\", 31+((c/8)%7)) : \"\") sprintf(\"%c\", 65+((c+r)%26)); print l}}'; " +
-    "printf '\\033]7;file://h/tmp/active-screen-%s\\007' done; " +
-    "(i=0; while [ $i -lt 50 ]; do printf 'TICK %04d\\n' $i; i=$((i+1)); sleep 0.02; done; printf '%s%s\\n' TICK_ DONE) &\n"
+    "printf '\\033]7;file://h/tmp/active-screen-%s\\007' done\n"
     let _ = tcp_write(w, cli_a, head_of(true, true) + "\n" + host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, fill))
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
@@ -158,8 +162,15 @@ fn test_terminal_hub_big_screen_on_active_terminal(w : World, base : String) -> 
       })
       let _ = tcp_set_nonblock(w, cli_b, true)
       let sb = HubStream::new(cli_b)
-      if !sb.wait_out(w, "TICK_DONE", HUB_OPEN_MS + 20000) || sb.screens != 1 || sb.screen_max <= host_connects::TERM_VIEW_MAX_BYTES {
-        err_msg = Some("looking view on an active big terminal was not kept (" + sb.diag() + ")")
+      // the screen first, then output printed after it
+      let got_screen = sb.pump_until(w, HUB_OPEN_MS, 512, fn() -> Bool { sb.screens >= 1 })
+      if !got_screen || sb.screen_max <= host_connects::TERM_VIEW_MAX_BYTES {
+        err_msg = Some("looking view was not given the big screen (" + sb.diag() + ")")
+      } else {
+        let _ = tcp_write(w, cli_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s\\n' AFTER_ SCREEN\n"))
+        if !sb.wait_out(w, "AFTER_SCREEN", HUB_OPEN_MS) || sb.screens != 1 {
+          err_msg = Some("looking view did not take output after its big screen (" + sb.diag() + ")")
+        }
       }
       host_runtime::cancel(b_tok)
       host_runtime::cancel(a_tok)
@@ -168,5 +179,9 @@ fn test_terminal_hub_big_screen_on_active_terminal(w : World, base : String) -> 
     tcp_close(w, cli_a)
     h.end_all_terminals()
   })
+  match ran_connects_2 {
+    Err(e) => return Err("with_connects failed: " + e)
+    Ok(_) => ()
+  }
   match err_msg { Some(m) => Err(m); None => Ok(()) }
 }

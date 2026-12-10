@@ -14,6 +14,8 @@ extern "C" fn open(path : Ptr, flags : Int) -> Int
 extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn close(fd : Int) -> Int
 extern "C" fn hc_signal_fifo(path : Ptr, buf : Ptr, len : Int) -> Int
+extern "C" fn hc_ldm_watch(on : Int) -> Int
+extern "C" fn hc_ldm_step(name : Ptr) -> Unit
 
 fn ldm_set_env(k : String, v : String) -> Unit {
   let _ = setenv(k.as_cstr(), v.as_cstr(), 1)
@@ -801,11 +803,31 @@ fn test_linux_mic_subprocess_e2e(w : World, base : String) -> Result[Unit, Strin
   }
 }
 
+// A step's start and end, with its time, said as it goes; one cut by `scripts/with-timeout.sh` is said by
+// native/ldm_watch.c (output only: no wait or deadline of the steps changes).
+fn ldm_step(w : World, name : String, run : () -> Result[Unit, String]) -> Result[Unit, String] {
+  hc_ldm_step(name.as_cstr())
+  io_eprintln(w, "[ldm] start " + name)
+  let t0 = clock_monotonic_us()
+  let res = run()
+  let ms = (clock_monotonic_us() - t0) / 1000L
+  io_eprintln(w, "[ldm] end " + name + (if res is Ok(_) { " ok" } else { " failed" }) + " after " + ms.to_string() + " ms")
+  res
+}
+
 fn test_linux_desktop_media_e2e_all(w : World, base : String) -> Result[Unit, String] {
   if station_sys::os_name() != "linux" { return Ok(()) }
-  test_linux_portal_subprocess_e2e(w, base)?
-  test_linux_session_discovery_and_native_fallback_e2e(w, base)?
-  test_linux_screen_tools_e2e_all(w, base)?
-  test_linux_mic_subprocess_e2e(w, base)?
+  let watch_rc = hc_ldm_watch(1)
+  if watch_rc != 0 { io_eprintln(w, "[ldm] no watch of a cut: " + watch_rc.to_string()) }
+  let res = ldm_steps(w, base)
+  let _ = hc_ldm_watch(0)
+  res
+}
+
+fn ldm_steps(w : World, base : String) -> Result[Unit, String] {
+  ldm_step(w, "portal subprocess", fn() -> Result[Unit, String] { test_linux_portal_subprocess_e2e(w, base) })?
+  ldm_step(w, "session discovery", fn() -> Result[Unit, String] { test_linux_session_discovery_and_native_fallback_e2e(w, base) })?
+  ldm_step(w, "screen tools", fn() -> Result[Unit, String] { test_linux_screen_tools_e2e_all(w, base) })?
+  ldm_step(w, "mic subprocess", fn() -> Result[Unit, String] { test_linux_mic_subprocess_e2e(w, base) })?
   Ok(())
 }

@@ -1,9 +1,9 @@
 import "host_runtime"
 
 let TERM_VIEW_MAILBOX_CAP : Int = 1024
-// What a view may hold unsent before it is behind; one frame more is still given it, so a screen larger than this
-// alone (a big terminal's) reaches a view that has taken what it held. A view holds at most this and one frame: an
-// `out` piece is at most the runner's 64 KiB, a screen at most what fits the runner's 4 MiB line.
+// What a view may hold unsent, apart from the last screen given it, before it is behind (`view_behind`); one frame
+// more is still given it. A view holds at most this, that screen and one frame: an `out` piece is at most the runner's
+// 64 KiB, a screen at most what fits a runner's line (`TERM_RUNNER_LINE_MAX`, 32 MiB).
 pub let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
 // Wakes a view whose mailbox the hub stopped filling (`lag_view`): never a frame, which starts with its kind.
@@ -589,44 +589,8 @@ fn run_terminals_hub_pump(
           HubCmd::RunnerScreen(term_id, at, data, cols, rows) => {
             match terms.get(term_id) {
               Some(t) => {
-                t.screen_inflight = false
-                let resp_gen = t.screen_req_gen
-                // Sync actual PTY geometry from runner's screen snapshot (1:1 with
-                // `station/src/terminals/terminals.ts:269-272`), e.g. after station restart.
-                if resp_gen == t.screen_gen && valid_terminal_size(cols, rows) && (cols != t.cols || rows != t.rows) {
-                  t.cols = cols
-                  t.rows = rows
-                  broadcast_state(t)
+                if screen_given(t, at, data, cols, rows) {
                   notify_terminals_changed(terms, events_sink, t.workspace)
-                }
-                let mut need_more = false
-                for v in t.views {
-                  if v.want_screen_gen >= 0 {
-                    if v.want_screen_gen <= resp_gen {
-                      v.want_screen_gen = -1
-                      v.shown_at = at
-                      send_view_nb(t, v, encode_terminal_frame(TERM_KIND_SCREEN, data))
-                      for item in v.pending {
-                        let (p_at, p_data) = item
-                        match past_screen(p_at, p_data, at) {
-                          Some(chunk) if chunk.length() > 0 => {
-                            send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, chunk))
-                          }
-                          _ => ()
-                        }
-                      }
-                      v.pending.clear()
-                    } else {
-                      need_more = true
-                    }
-                  }
-                }
-                if need_more && !t.ended && !t.detached {
-                  t.screen_inflight = true
-                  t.screen_req_gen = t.screen_gen
-                  if !send_runner_tx(t, RunnerTx::Screen) {
-                    t.screen_inflight = false
-                  }
                 }
               }
               None => ()
@@ -634,21 +598,7 @@ fn run_terminals_hub_pump(
           }
           HubCmd::RunnerScreenErr(term_id, _err) => {
             match terms.get(term_id) {
-              Some(t) => {
-                t.screen_inflight = false
-                for v in t.views {
-                  if v.want_screen_gen >= 0 {
-                    v.want_screen_gen = -1
-                    for item in v.pending {
-                      let (_, p_data) = item
-                      if p_data.length() > 0 {
-                        send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, p_data))
-                      }
-                    }
-                    v.pending.clear()
-                  }
-                }
-              }
+              Some(t) => screen_refused(t)
               None => ()
             }
           }

@@ -234,6 +234,77 @@ fn request_screen_for(t : ManagedTerminal, v : TermView) -> Unit {
   }
 }
 
+// Asks the runner once more for a screen where a view waits for one newer than the answer just come (a resize while
+// it was asked), never again for the one answered.
+fn ask_newer_screen(t : ManagedTerminal, resp_gen : Int) -> Unit {
+  let mut newer = false
+  for v in t.views {
+    if v.want_screen_gen > resp_gen { newer = true }
+  }
+  if newer && !t.ended && !t.detached {
+    t.screen_inflight = true
+    t.screen_req_gen = t.screen_gen
+    if !send_runner_tx(t, RunnerTx::Screen) {
+      t.screen_inflight = false
+    }
+  }
+}
+
+// The runner's screen came: each view waiting for this generation or an older one is given it and what came since;
+// one waiting for a newer is asked for again. Says whether the terminal's size changed (from the screen's own, as
+// `station/src/terminals/terminals.ts:269-272`, e.g. after a station restart).
+fn screen_given(t : ManagedTerminal, at : Int64, data : String, cols : Int, rows : Int) -> Bool {
+  t.screen_inflight = false
+  let resp_gen = t.screen_req_gen
+  let mut resized = false
+  if resp_gen == t.screen_gen && valid_terminal_size(cols, rows) && (cols != t.cols || rows != t.rows) {
+    t.cols = cols
+    t.rows = rows
+    broadcast_state(t)
+    resized = true
+  }
+  for v in t.views {
+    if v.want_screen_gen >= 0 && v.want_screen_gen <= resp_gen {
+      v.want_screen_gen = -1
+      v.shown_at = at
+      send_view_nb(t, v, encode_terminal_frame(TERM_KIND_SCREEN, data))
+      for item in v.pending {
+        let (p_at, p_data) = item
+        match past_screen(p_at, p_data, at) {
+          Some(chunk) if chunk.length() > 0 => {
+            send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, chunk))
+          }
+          _ => ()
+        }
+      }
+      v.pending.clear()
+    }
+  }
+  ask_newer_screen(t, resp_gen)
+  resized
+}
+
+// The runner could not give the screen asked (an error, or a line past `TERM_RUNNER_LINE_MAX`): each view waiting for
+// that generation or an older one is given what came meanwhile instead, never asked again for it; one waiting for a
+// newer (a resize while it was asked) is asked for once more, as a screen given would.
+fn screen_refused(t : ManagedTerminal) -> Unit {
+  t.screen_inflight = false
+  let resp_gen = t.screen_req_gen
+  for v in t.views {
+    if v.want_screen_gen >= 0 && v.want_screen_gen <= resp_gen {
+      v.want_screen_gen = -1
+      for item in v.pending {
+        let (_, p_data) = item
+        if p_data.length() > 0 {
+          send_view_nb(t, v, encode_terminal_frame(TERM_KIND_OUT, p_data))
+        }
+      }
+      v.pending.clear()
+    }
+  }
+  ask_newer_screen(t, resp_gen)
+}
+
 fn refresh_other_screens(t : ManagedTerminal, skip_view : Int) -> Unit {
   for v in t.views {
     if v.id != skip_view {

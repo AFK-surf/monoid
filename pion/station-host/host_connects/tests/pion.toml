@@ -31,10 +31,10 @@ crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "bec1de0f2d339506bc37bad778c25e523b38447b", subdir = "std/net" }
 
 [link.linux]
-c_sources = ["native/test_posix_helpers.c"]
+c_sources = ["native/test_posix_helpers.c", "native/ldm_watch.c"]
 
 [link.macos]
-c_sources = ["native/test_posix_helpers.c"]
+c_sources = ["native/test_posix_helpers.c", "native/ldm_watch.c"]
 
 [link.windows]
-c_sources = ["native/test_posix_helpers.c"]
+c_sources = ["native/test_posix_helpers.c", "native/ldm_watch.c"]
