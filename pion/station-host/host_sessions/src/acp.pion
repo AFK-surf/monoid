@@ -229,8 +229,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     kept.session.turn.busy = true
     if spec.runtime is Devin { devin_seed_usage(run, p, kept)? }
   }
-  // host_sessions has no stall reopen loop yet; keep the 15-minute ceiling here until it does, and gate
-  // backgrounded-call stall re-arming behind the profile's opt-in `agyFastReset` toggle (off by default).
+  // (Antigravity CLI on a profile with `agyFastReset`: a 4-minute silent-turn watchdog whose stall reopens the process
+  // and goes on, backgrounded calls re-arming it; every other ACP turn keeps the 15-minute ceiling, agy.ts `stallMs`,
+  // `autoReopenOnStall`, `backgroundCallsRearmStall`)
   let agy_fast_reset = if spec.runtime is Agy {
     match p.fast_reset {
       Some(v) => v
@@ -249,11 +250,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   } else {
     false
   }
-  let stall = station_drivers::AcpTurnGuard::with_stall_ms(
-    spec.runtime,
-    station_drivers::ACP_STALL_MS,
-    background_calls_rearm_stall=agy_fast_reset,
-  )
+  let stall = station_drivers::AcpTurnGuard::for_fast_reset(spec.runtime, agy_fast_reset)
+  // (whether the model said anything or called a tool in this turn: a stalled one that did not is given its prompt
+  // again, sessions_actors `stall_resend`)
+  let mut heard = prompt == ""
+  // (whether a call of its ended in this turn: progress, a stall after it the first in a row again)
+  let mut tooled = false
   stall.stop.busy = true
   if p.proxied { state.seed_proxy_reset() }
   let _ = stall.arm_stall(clock_monotonic_us()/1000L)
@@ -330,7 +332,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
       }
     }
-    if asked_stop < 0L && stall.tick(clock_monotonic_us()/1000L).is_some() { return Err("agent stalled while waiting for model output") }
+    if asked_stop < 0L {
+      match stall.tick(clock_monotonic_us()/1000L) { Some(why) => return Err(acp_stalled(stall, why, heard, tooled=tooled)); None => () }
+    }
     let lines : Array[Bytes] = if p.pending_lines.length() > 0 {
       let drained : Array[Bytes] = []
       for item in p.pending_lines { drained.push(item) }
@@ -364,6 +368,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         let chunk = acp_message_chunk_text(prop(frame,"params"))
         if chunk != "" { p.last_said = p.last_said + chunk }
         let up = prop(prop(frame,"params"),"update")
+        // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
+        if spec.runtime is Kiro && field(up,"sessionUpdate") == "config_option_update" {
+          match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
+        }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
           match station_drivers::kiro_option(prop(up, "configOptions"), "model") {
             Some(opt) => {
@@ -385,6 +393,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) },on_live=acp_emit_live(input,run.secrets),on_tools_lost=fn(why : String) -> Unit { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) })
       if p.proxied { state.reset_proxy_rearms() }
       acp_stall_on_frame(stall,frame,o.session,o.stage,o.waiting.id,clock_monotonic_us()/1000L)
+      if o.stage == 4 && method == "session/update" {
+        heard = true
+        let up = prop(prop(frame,"params"),"update")
+        let call = field(up,"sessionUpdate")
+        if (call == "tool_call" || call == "tool_call_update") && (field(up,"status") == "completed" || field(up,"status") == "failed") { tooled = true }
+      }
       if method != "" {
         if method == "session/update" {
           ()
@@ -435,7 +449,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         }
         if !o.waiting.optional {
           let now_ms = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
-          if spec.runtime is Agy && fail_kind.length() > 0 && p.sign_in_expired(now_ms) { fail_kind[0] = TurnFailKind::Auth }
+          if spec.runtime is Agy && p.sign_in_expired(now_ms) {
+            if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
+            if p.lent_expired(now_ms) { finish_chunk(idx,acked); return Err(ACP_LENT_REOPEN + refused) }
+          }
           finish_chunk(idx,acked)
           return Err(refused)
         }
@@ -464,6 +481,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
       } else if o.stage == 4 {
         let stop_reason = field(res,"stopReason")
@@ -490,7 +508,9 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
               let now_ms = match w { Some(world) => clock_now_ms(world); None => host_shim::wall_ms() }
               if p.sign_in_expired(now_ms) {
                 if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
-                return Err("Antigravity CLI sign-in expired")
+                // (a borrowed sign-in run out under a process open on it long enough: reopened on one lent anew and
+                // gone on with, past the once-only auth retry, across hourly expiries: agy.ts `lentExpired`)
+                return Err((if p.lent_expired(now_ms) { ACP_LENT_REOPEN } else { "" }) + "Antigravity CLI sign-in expired")
               }
               return Err("⚠ Agent execution terminated due to error.")
             }
@@ -577,6 +597,23 @@ fn acp_stall_on_frame(stall : station_drivers::AcpTurnGuard, frame : base_codec:
   }
   let _ = stall.arm_stall(now)
 }
+
+// What a turn whose process heard nothing for its stall's time ends with (acp.ts `exitOutcome`): where it reopens and
+// goes on (`autoReopenOnStall`, not while it waited on a backgrounded call), its words after `ACP_STALL_RESEND` (nothing
+// heard in it: its prompt given again) or `ACP_STALL_GO_ON`, then `ACP_STALL_PROGRESSED` where a call of its ended
+// (stall_reopen.pion `stall_reopened`).
+fn acp_stalled(stall : station_drivers::AcpTurnGuard, why : String, heard : Bool, tooled~ : Bool = false) -> String {
+  match stall.on_exited("", why) {
+    Some(station_drivers::TurnOutcome::Failed(_, msg, true)) => (if heard { ACP_STALL_GO_ON } else { ACP_STALL_RESEND }) + (if tooled { ACP_STALL_PROGRESSED } else { "" }) + msg
+    Some(station_drivers::TurnOutcome::Failed(_, msg, _)) => msg
+    _ => why
+  }
+}
+
+let ACP_STALL_GO_ON : String = "stall_retry: "
+let ACP_STALL_RESEND : String = "stall_resend: "
+let ACP_LENT_REOPEN : String = "auth_retry: "
+let ACP_STALL_PROGRESSED : String = "progressed: "
 
 // A permission the runtime asks for a step (acp.ts `permit`): the station's agents run unattended, so the one-time
 // allowance it offers is taken, else the request is cancelled.

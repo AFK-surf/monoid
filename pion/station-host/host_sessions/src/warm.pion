@@ -499,9 +499,9 @@ fn forget_runner(w : World, runners : String, id : String) -> Unit {
   for suffix in [".sock",".who",".json"] { let _ = fs_remove(w,runners + "/" + id + suffix) }
 }
 
-// The agents' runners the process before left running of the runtimes kept warm here (`claude-…`, `agy-…`, `dsh-…`,
-// never a person's terminal's): each taken up as its session goes on, or ended once it was not for as long as an idle
-// one is kept (hub.ts `endOrphans`, `warmMs`).
+// The agents' runners the process before left running (`claude-…`, `codex-…`, every runtime's, never a person's
+// terminal's): each taken up as its session (a Codex app-server, its profile's turns) goes on, or ended once it was not
+// for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).
 // Fails closed: distinguishes ENOENT from unreadable dir, and includes unreadable/corrupt/invalid-PID records.
 fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   let names = read_runners_dir_strict(runners)?
@@ -509,7 +509,7 @@ fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   for name in names {
     if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
-    if warm_kind_of_id(id).is_none() { continue }
+    if runner_kind_of_id(id).is_none() { continue }
     let raw = match station_sys::read_file_strict(runners + "/" + name) {
       Ok(b) => b.to_string()
       Err(NotFound) => continue
@@ -532,20 +532,18 @@ fn left_runners_sys(runners : String) -> Result[Array[String], String] {
   Ok(out)
 }
 
-// The runners of every other runtime the process before left (a Node station's `codex-`, another ACP runtime's):
-// this host follows no turn on them, so each is ended as nobody's (hub.ts `endOrphans`), before a turn it had is ended
-// here as cut off (adopt_turn.pion). Returns those that did not end, to be kept in `left` and tried again as due.
+// The runners the process before left that are no runtime's here (one a station of another release named otherwise):
+// nobody's to take up, each ended (hub.ts `endOrphans`: no driver owns it). Returns those that did not end, to be kept
+// in `left` and tried again as due. Every runtime's own are the take-up's (`take_up_left_from`), never ended here.
 fn end_foreign_runners(runners : String) -> Array[String] {
   let kept : Array[String] = []
   let names = match read_runners_dir_strict(runners) { Ok(v) => v; Err(_) => return kept }
   for name in names {
     if !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
-    let mut foreign = false
-    for k in station_drivers::runtime_kinds() {
-      if !is_warm_kind(k) && id.starts_with(station_drivers::runtime_kind_to_str(k) + "-") { foreign = true }
-    }
-    if foreign && end_left_runner_hard(runners,id).is_err() { kept.push(id) }
+    // (a person's terminal's is never an agent's: station_devices terminals, hub.ts `isTerminalRunner`)
+    if id.starts_with("term-") || runner_kind_of_id(id).is_some() { continue }
+    if end_left_runner_hard(runners,id).is_err() { kept.push(id) }
   }
   kept
 }
@@ -664,7 +662,7 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
   let held : Map[String,String] = Map::new()
   let rows_res = match runner_takeup_sessions(db, parts) {
     Ok(Some(rows)) => Ok(rows)
-    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE runtime IN ('claude','agy','dsh','devin','grok') AND archived_at IS NULL",[])
+    Ok(None) => db.all("SELECT key,runtime,archived_at FROM sessions WHERE runtime != 'codex' AND archived_at IS NULL",[])
     Err(e) => Err(e)
   }
   match rows_res {
@@ -679,7 +677,21 @@ fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int
     Err(_) => { for id in left { held.set(id,"") } }
   }
   let until = now+keep
+  // (a Codex app-server, its profile's: kept while a turn of one of its sessions is under way, followed as the station
+  // starts, codex_runner.pion; an idle one is nobody's)
+  let codex = codex_left_wanted(db, agents, live=left)
   for id in left {
+    if id.starts_with("codex-") {
+      match codex {
+        Some(wanted) => match wanted.get(id) {
+          Some(said) => owner.left.set(id,LeftRunner::{ due: until, key: "", agent: base_codec::json_stringify(said) })
+          None => if end_left_runner_hard(runners,id).is_err() { owner.keep_left(id, now) }
+        }
+        // (not read: none ended, each kept for its time, whose unknown)
+        None => owner.left.set(id,LeftRunner::{ due: until, key: "", agent: "" })
+      }
+      continue
+    }
     if held.contains(id) {
       owner.left.set(id,LeftRunner::{ due: until, key: held[id], agent: agents.get(held[id]).unwrap_or("") })
     } else if end_left_runner_hard(runners,id).is_err() {

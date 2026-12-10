@@ -28,10 +28,15 @@ fn proc_said(pid : Int, what : Int) -> Option[String] {
 fn identity_vars(kind : station_drivers::RuntimeKind) -> Array[String] {
   match kind {
     Agy => ["ANTIGRAVITY_GEMINI_DIR","GEMINI_API_KEY","GOOGLE_API_KEY","STILLFAIL_MCP_TOKEN"]
-    Codex => ["CODEX_HOME","OPENAI_API_KEY","CODEX_API_KEY","OPENCODE_GO_KEY","STILLFAIL_MCP_TOKEN"]
+    Codex => ["CODEX_HOME","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_API_KEY","OPENCODE_GO_KEY","STILLFAIL_MCP_TOKEN"]
     Devin => ["DEVIN_SESSIONS_DIR","WINDSURF_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Grok => ["GROK_HOME","XAI_API_KEY","GROK_CODE_XAI_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     Dsh => ["DSH_HOME","DEEPSEEK_API_KEY","STILLFAIL_DSH_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Hermes => ["HERMES_HOME","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Kiro => ["KIRO_HOME","KIRO_DATA_DIR","KIRO_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Cursor => ["STILLFAIL_CURSOR_HOME","CURSOR_API_KEY","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Copilot => ["STILLFAIL_COPILOT_TOKEN","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
+    Pi => ["PI_CODING_AGENT_DIR","STILLFAIL_PI_SETUP","STILLFAIL_MCP_TOKEN","STILLFAIL_PEER_HTTP"]
     _ => ["CLAUDE_CONFIG_DIR","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_API_KEY","ANTHROPIC_AUTH_TOKEN","ANTHROPIC_BASE_URL","STILLFAIL_MCP_TOKEN","CLAUDE_CODE_DISABLE_ARTIFACT"]
   }
 }
@@ -145,9 +150,10 @@ fn runs_as(runners : String, id : String, spec : station_drivers::DriverLaunchSp
   if runner == 0 { return false }
   let who = json_under(runners,id + ".who")
   if pid_of(who,"runner") == runner { return field(who,"digest") == identity_digest(spec,signature) }
-  // (DeepSeek Harness is told its model and level in its open, which neither its environment nor Node's snapshot says:
-  // one with no digest of this host's is not taken up, its session opened again on the settings asked now)
-  if spec.runtime is Dsh { return false }
+  // (DeepSeek Harness and GitHub Copilot are told their model and level in their open, which neither their environment
+  // nor Node's snapshot says: one with no digest of this host's is not taken up, its session opened again on the settings
+  // asked now; a turn under way on it is followed all the same, adopt_turn.pion)
+  if spec.runtime is Dsh || spec.runtime is Copilot { return false }
   if spec.runtime is Agy {
     let want_proxied = spec.bridge_script.is_some()
     match agy_runner_transport(doc, spec) {
