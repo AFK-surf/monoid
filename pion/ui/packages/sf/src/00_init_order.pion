@@ -948,6 +948,9 @@ let tile_h : Double = 36.0
 // origin: files.mbt:127:1:35:35
 let corner_remove_side : Double = 20.0
 
+// corner_remove_node.pion corner_remove_look: the dark ✕'s ground, the words' ink at 18% over the raised ground
+let corner_remove_dark_off : Double = 0.18
+
 // origin: files.mbt:131:1:33:33
 fn card_end_room() -> ui::Style {
   css_kept(57, "w=S6 h=S6 align=ACenter justify=JCenter")
@@ -5238,7 +5241,7 @@ fn select_ring_on() -> ui::Style {
 let select_ring_words : ui::TextStyle = ui::text_style(size=.Caption, weight=.Semibold, color=.OnPrimary, wrap=false)
 
 // origin: send_button_node.mbt:93:1:25:25
-let send_off : Double = 0.18
+let send_off : Double = 0.34
 
 // origin: send_button_node.mbt:96:1:25:25
 let send_hot : Double = 0.82
@@ -6181,7 +6184,7 @@ pub let medium_from : Double = 600.0
 pub let large_from : Double = 840.0
 
 // origin: tokens.mbt:915:1:31:31
-let light_palette : Palette = Palette::{ ..web_light, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
+let light_palette : Palette = Palette::{ ..web_light, code_ground: 0xFFFFFFFFL, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30
 /// The slate is the page's alone (bg, list, sidebar, the inks); what components stand on (canvas, raised, paper, card,

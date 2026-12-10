@@ -2972,3 +2972,42 @@ test "settings-vault-item-mine and settings-vault-mine, as their screens are dri
     if c.find("搜索") is Some(_) { panic("assertion failed at vault_wbtest.mbt: \{at}: settings-vault-mine duration menu should not show search") }
   }
 }
+
+///|
+test "全部密钥's row of what is hidden till it is unlocked: a closed eye where the others' marks are, level with its words, its words where their names are" {
+  for case in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = case
+    let t = setting_tester(.VaultItems, w, platform=platform)
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    t.run_for(ui::move_most_ms)
+    let hidden = "另有 1 条，解锁后显示"
+    scrolled_to(t, w, hidden)
+    t.run_for(ui::move_most_ms)
+    let words_of = fn(s : String) {
+      match collections::arr_iter(t.words()).find_first(fn(x) { x.0 == s && x.5 > 0.5 }) {
+        Some(x) => x
+        None => panic("abort: fail at vault_wbtest.mbt:2825: \{at}: \{s} not drawn")
+      }
+    }
+    let tree = collections::opt_unwrap(ui::view_tree())
+    // (the marks drawn on the row of `s`: left of its words, their middle within its line)
+    let marks_by = fn(s : String) {
+      let (_, x, y, _, h, _) = words_of(s)
+      collections::arr_filter(tree.drawn(), fn(d) { d.w > 0.0 && d.x + d.w <= x && d.y + d.h / 2.0 >= y && d.y + d.h / 2.0 <= y + h && tree.drawn_name(d.id).starts_with("/icon/") })
+    }
+    let eyes = collections::arr_filter(marks_by(hidden), fn(d) { tree.drawn_name(d.id) == "/icon/eye-off/" })
+    if !(eyes.length() == 1) { panic("assert_eq failed at vault_wbtest.mbt:2836: \{at}: no closed eye on the hidden row: \{eyes.length()}") }
+    let eye = eyes[0]
+    let (_, hx, hy, _, hh, _) = words_of(hidden)
+    // (level with its one line)
+    if !((eye.y + eye.h / 2.0 - (hy + hh / 2.0)).abs() <= 1.0) { panic("assertion failed at vault_wbtest.mbt:2840: \{at}: the eye not level with its words") }
+    if !(eye.w == vt_glyph) { panic("assert_eq failed at vault_wbtest.mbt:2841: \{at}: the eye \{dmath::format_double_shortest(eye.w)} wide") }
+    // (its words where the names are, the eye where their marks are)
+    scrolled_to(t, w, "部署机")
+    t.run_for(ui::move_most_ms)
+    let (_, nx, _, _, _, _) = words_of("部署机")
+    if !((nx - hx).abs() <= 0.5) { panic("assertion failed at vault_wbtest.mbt:2846: \{at}: its words at \{dmath::format_double_shortest(hx)}, the names at \{dmath::format_double_shortest(nx)}") }
+    let marks = marks_by("部署机")
+    if !(marks.length() >= 1 && (marks[0].x - eye.x).abs() <= 0.5) { panic("assertion failed at vault_wbtest.mbt:2848: \{at}: the eye not where the others' marks are") }
+  }
+}
