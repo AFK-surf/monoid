@@ -276,6 +276,11 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
   }
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
+      // (as the app asked it: what the boot pack keeps it by, `core.ts` `noteBootRaw`)
+      match base_codec::json_get(raw, "subscribe") {
+        Some(t) => boot_note_raw(topic, t)
+        None => ()
+      }
       // (a `have` or `from` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)
       let gen_ok = sess.core.sub_gen_ok(topic, gen)
       let have_now = if gen_ok { have } else { None }
@@ -290,6 +295,9 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       }
     }
     protocol::CoreRequest::Call(id, call_name, params, _) => {
+      if call_name == "client.focus" {
+        boot_focus_said(sess, params)
+      }
       if handle_comma_call(sess, id, call_name, params) {
         let _ = drain_and_emit(sess)
         return

@@ -37,6 +37,8 @@ pub struct Slice1Router {
   mut topic_evaluator : Option[(Int64, Topic) -> Option[CoreEvent]]
   /// A topic's `authGen` and `vaultGen` now (`AuthGenTracker::auth_gen_of` / `vault_gen_of`); none: both 0.
   mut gen_of : Option[(Topic) -> (Int64, Int64)]
+  /// Told as a topic the boot pack may keep goes out anew (`store.ts` `onBootSent`, `boot_kept.pion`).
+  pub mut on_boot_sent : Option[() -> Unit]
 }
 
 pub fn Slice1Router::new(
@@ -60,6 +62,7 @@ pub fn Slice1Router::new(
     kept: KeptValues::new(db.shell),
     topic_evaluator: None,
     gen_of: None,
+    on_boot_sent: None,
   }
 }
 
@@ -95,6 +98,7 @@ fn Slice1Router::note_sent(self : Slice1Router, sub : ActiveSub, value : Option[
   let (ag, vg) = self.gens(sub.topic)
   sub.auth_gen = ag
   sub.vault_gen = vg
+  self.boot_sent(sub.topic, value)
 }
 
 /// What subscription `fid` holds for one asked `from` it (`store.ts` `#firstFrom`'s `other`).
@@ -1274,7 +1278,7 @@ pub fn Slice1Router::active_kept_token(
   false
 }
 
-/// Take the kept value as the first answer goes. Look up `from` among the current subscriptions.
+/// Take the kept value as the first answer goes (`boot_kept.pion` `first_kept`).
 fn Slice1Router::first_of(
   self : Slice1Router,
   sub : ActiveSub,
@@ -1282,21 +1286,7 @@ fn Slice1Router::first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[CoreEvent] {
-  let (snapshot, active_token) = self.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, payload)
-  let had = match (snapshot, have) {
-    (None, Some(token)) if self.active_kept_token(sub.topic, token, sub.auth_gen, sub.vault_gen, payload) => Some(payload)
-    _ => snapshot
-  }
-  let from = match from_id {
-    Some(fid) => Some((fid, self.from_base(fid)))
-    None => None
-  }
-  let first = first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen)
-  match first {
-    Some(CoreEvent::Same(_)) => sub.kept_token = have
-    _ => sub.kept_token = active_token
-  }
-  first
+  self.first_kept(sub, payload, have, from_id)
 }
 
 pub fn Slice1Router::handle(self : Slice1Router, req : CoreRequest) -> Option[CoreEvent] {

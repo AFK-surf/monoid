@@ -93,7 +93,8 @@ pub fn KeptValues::take(
   match self.values.get(key) {
     Some(entry) => {
       self.remove(key)
-      if ag == entry.auth_gen && vg == entry.vault_gen {
+      // (what the boot pack said is of no generation: a boundary forgets what it covers, `store.ts` `#first`)
+      if (ag == entry.auth_gen && vg == entry.vault_gen) || entry.token == BOOT_HAVE {
         let had = if token == Some(entry.token) { Some(entry.value) } else { None }
         let active_token = if physical_equal(entry.value, current) || json_equal(entry.value, current) {
           Some(entry.token)

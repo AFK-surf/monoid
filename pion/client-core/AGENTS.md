@@ -5,7 +5,7 @@ Pure-Pion client core workspace (`pion.toml`) on top of `pion/base` and official
 1. Strongly typed, immutable internal domain structures, zero-write cold chat open, and zero-serialization `FrameOutbox[T]` ready to feed the Invar render thread directly.
 2. A removable thin JSON protocol adapter (`packages/protocol`) and C ABI bridge (`packages/core_abi/native/core_pion.c`) implementing all 6 functions of `client/hermes-host/core_api.h`, so an app built on that header mounts it in the TypeScript core's place without changing a line.
 
-This file holds rules only. What each source does, and which `client/core-ts` file and functions it is 1:1 with, is in that source's head comment: read it there (and `grep` the package) instead of listing files here. Never add a per-file inventory, a changelog or a wave's progress to this file.
+This file holds rules only. What each source does, and which `client/core-ts` file and functions it is 1:1 with, is in that source's head comment: read it there (and `grep` the package) instead of listing files here.
 
 ## Packages
 
@@ -32,7 +32,7 @@ This file holds rules only. What each source does, and which `client/core-ts` fi
 
 ### What is kept
 
-- A kept record that cannot be read, or is not of the shape written, is never taken as none: nothing is written over it, and what depends on it waits or refuses. A write reads again first, and a write that cannot be written down fails: it is never answered as done.
+- A kept record (not the boot pack `boot/v1`, a derived cache written over) that cannot be read, or is not of the shape written, is never taken as none: nothing is written over it, and what depends on it waits or refuses. A write reads again first, and a write that cannot be written down fails: it is never answered as done.
 - Writes of one record go one at a time, each in a turn of its own, each answered before the next. A read begun before a write never puts what it read over it.
 - Personal lock loading and ADB grant checks verify signatures through the vault's one strict cache (`vault_verify_host.pion`, the device's `device/verified`), never a cache of their own.
 - A key or seed is made only where none is kept, never where one could not be read. The box key (`user: true`) is never read in the background. Every secret in hand is wiped as it is let go of, as the account goes and as the session stops.

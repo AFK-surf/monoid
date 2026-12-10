@@ -288,6 +288,8 @@ export class Attend {
   inView: (shown: boolean) => void = () => {};
   /// Told whenever a UI's focus or workspace changes (after `inView`).
   onFocus: () => void = () => {};
+  /// A window said it went out of sight (`client.focus` `visible: false`): what is kept as it is seen goes now.
+  onHidden: () => void = () => {};
 
   #told(): void {
     this.inView(this.shown());
@@ -364,6 +366,7 @@ export class Attend {
       f.visible = call.visible;
       f.hid = !call.visible;
     }
+    if (call.visible === false) this.onHidden();
     if (call.focused !== null) f.focused = call.focused;
     if (call.left !== null && f.chat !== null && is(f.chat, call.left.station, call.left.thread, call.left.session)) f.chat = null;
     if (call.chat !== undefined) f.chat = call.chat;

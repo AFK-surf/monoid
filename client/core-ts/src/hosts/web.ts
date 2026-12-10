@@ -564,7 +564,8 @@ export function webIroh(load: () => Promise<IrohModule>): Iroh {
 /// A core in this worker: one client per port.
 /// `bytes`: those a page handed over beside a message (still.fail's app on the web, web/src/mbui/core.ts), as a native
 /// host's bridge hands them (bridge.ts).
-export type WebCore = { connect(): number; disconnect(client: number): void; receive(client: number, message: unknown, bytes?: Uint8Array): void };
+/// `connect(booted)`: whether that client was said the boot pack (`startWeb`'s `bootSaid`).
+export type WebCore = { connect(booted?: boolean): number; disconnect(client: number): void; receive(client: number, message: unknown, bytes?: Uint8Array): void };
 
 /// A core in this worker (as the Rust core's wasm `start` was): `emit(client, message)` gets what it says to each client;
 /// `testChannel` the page is the test channel's. A bug that ends a fiber ends it as a panic ended the Rust core's:
@@ -575,7 +576,7 @@ export type WebCore = { connect(): number; disconnect(client: number): void; rec
 /// what its device is on every platform but the browser (apps/mbui/src/sfcore/signin.mbt `tell_device`), so a web
 /// page's core said no build at all, and a station could not tell it from a core from before builds were said (the
 /// stable web refused by every station that held those to its floor, 2026-11-10, #5281).
-export function startWeb(emit: (client: ClientId, message: unknown) => void, testChannel: boolean, loadIroh: () => Promise<IrohModule>, onFatal: (reason: string, error: unknown) => void, loadSqlite: () => Promise<WasmSqlite>, onReport?: (error: Error) => void, build = "", builtAt = 0): Promise<WebCore> {
+export function startWeb(emit: (client: ClientId, message: unknown) => void, testChannel: boolean, loadIroh: () => Promise<IrohModule>, onFatal: (reason: string, error: unknown) => void, loadSqlite: () => Promise<WasmSqlite>, onReport?: (error: Error) => void, build = "", builtAt = 0, bootSaid?: (message: unknown) => void): Promise<WebCore> {
   service.name = "stillfail-web";
   service.os = "browser";
   if (build !== "") {
@@ -585,11 +586,12 @@ export function startWeb(emit: (client: ClientId, message: unknown) => void, tes
   }
   if (builtAt > 0) setOwnBuiltAt(builtAt);
   const host = new WebHost(emit, testChannel, loadSqlite, onReport);
-  return Core.create(host, { iroh: webIroh(loadIroh) }).then((core) => {
+  // (the first page as the device last showed it, said to this tab's page as the core starts: core/boot.ts)
+  return Core.create(host, { iroh: webIroh(loadIroh), ...(bootSaid ? { bootSaid: (boot: unknown) => bootSaid({ id: 0, boot }) } : {}) }).then((core) => {
     core.inner.runner.onDefect = (error) => void core.inner.data.damageKept().then(() => onFatal(t("core-misc.host.crashed", { reason: error instanceof Error ? error.message : String(error) }), error));
     core.keepTime();
     return {
-      connect: (): number => core.connect({ authHandshake: true, requireCallAuth: true }),
+      connect: (booted = false): number => core.connect({ authHandshake: true, requireCallAuth: true, booted }),
       disconnect: (client: number): void => core.disconnect(client),
       receive: (client: number, message: unknown, bytes?: Uint8Array): void => core.receiveRaw(client, message, bytes),
     };

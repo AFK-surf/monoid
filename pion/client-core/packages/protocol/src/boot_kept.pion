@@ -1,0 +1,88 @@
+// What the boot pack said to the app as the core started counts from (`client/core-ts/src/store.ts` `BOOT_HAVE`,
+// `seedBoot`, `#first`'s `have`, `bootHeld`, `onBootSent`): what was said of a topic is kept as the client's under the
+// token `BOOT_HAVE`, and a subscription asked with no `have` and from none answers counting from it. And what the
+// router holds now of the topics the pack may keep, for the core's writer (`core_runtime` `boot.pion`).
+
+import "base_codec"
+
+/// `store.ts` `BOOT_HAVE`.
+pub let BOOT_HAVE : String = "boot"
+
+/// `store.ts` `seedBoot`'s keeping of one topic: `value` said of `topic` is what the client holds of it.
+pub fn KeptValues::seed_boot(self : KeptValues, topic : Topic, value : base_codec::Json, ag : Int64, vg : Int64) -> Unit {
+  let _ = self.remember(topic, value, ag, vg, Some(BOOT_HAVE))
+}
+
+/// `store.ts` `#first`'s `have`: as asked, else `BOOT_HAVE` where what is kept of `topic` was said by the boot pack and
+/// it was asked from no other subscription.
+pub fn KeptValues::have_or_boot(self : KeptValues, topic : Topic, have : Option[String], from_id : Option[Int64]) -> Option[String] {
+  match have {
+    Some(h) => Some(h)
+    None => {
+      if from_id.is_some() {
+        return None
+      }
+      match self.values.get(topic_key(topic)) {
+        Some(e) if e.token == BOOT_HAVE => Some(BOOT_HAVE)
+        _ => None
+      }
+    }
+  }
+}
+
+/// `Slice1Router::first_of`: the kept value taken as the first answer goes, `from` looked up among the current
+/// subscriptions (`store.ts` `#first`).
+fn Slice1Router::first_kept(
+  self : Slice1Router,
+  sub : ActiveSub,
+  payload : base_codec::Json,
+  asked : Option[String],
+  from_id : Option[Int64],
+) -> Option[CoreEvent] {
+  let have = self.kept.have_or_boot(sub.topic, asked, from_id)
+  let (snapshot, active_token) = self.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, payload)
+  let had = match (snapshot, have) {
+    (None, Some(token)) if self.active_kept_token(sub.topic, token, sub.auth_gen, sub.vault_gen, payload) => Some(payload)
+    _ => snapshot
+  }
+  let from = match from_id {
+    Some(fid) => Some((fid, self.from_base(fid)))
+    None => None
+  }
+  let first = first_event(sub.id, sub.topic, sub.keyed, payload, have, had, from, sub.auth_gen, sub.vault_gen)
+  match first {
+    Some(CoreEvent::Same(_)) => sub.kept_token = have
+    _ => sub.kept_token = active_token
+  }
+  first
+}
+
+/// `store.ts` `#flushOf`'s `onBootSent`: a topic the pack may keep went out with a value.
+fn Slice1Router::boot_sent(self : Slice1Router, topic : Topic, value : Option[base_codec::Json]) -> Unit {
+  match (self.on_boot_sent, value) {
+    (Some(f), Some(_)) => if evaluate_topic_policy(topic).boot { f() }
+    _ => ()
+  }
+}
+
+/// `store.ts` `bootHeld`'s part the router holds: each topic subscribed to that the pack may keep, its value last sent,
+/// of the generations now (authorization and the workspace are read by the caller).
+pub fn Slice1Router::boot_held(self : Slice1Router) -> Array[(Topic, base_codec::Json)] {
+  let out : Array[(Topic, base_codec::Json)] = []
+  for id in self.sub_ids {
+    match self.subs.get(id) {
+      Some(sub) =>
+      match sub.last_value {
+        Some(v) => {
+          let (ag, vg) = self.gens(sub.topic)
+          if evaluate_topic_policy(sub.topic).boot && sub.auth_gen == ag && sub.vault_gen == vg {
+            out.push((sub.topic, v))
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+  }
+  out
+}

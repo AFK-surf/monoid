@@ -28,7 +28,9 @@ import { t } from "./i18n.ts";
 import { markdown } from "./markdown.ts";
 import { AHEAD_AFTER_MS, MdAhead } from "./md-ahead.ts";
 import * as prefs from "./prefs.ts";
-import { Beside, parseClientMessage, topicKey, type CallAuth, type ClientId, type ClientMessage, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
+import { BootKeep, readBoot, type BootEntry } from "./core/boot.ts";
+import { evaluateTopicPolicy } from "./topic-policy.ts";
+import { Beside, parseClientMessage, parseTopic, topicKey, type CallAuth, type ClientId, type ClientMessage, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
 import { TRACES } from "./route.ts";
 import { laterSleep, Runner } from "./runtime.ts";
 import { stationId } from "./station/addr.ts";
@@ -152,11 +154,22 @@ export type Options = {
   usage?: UsageSink | null;
   /// What the start spent before the core, where its host measured it.
   boot?: Boot;
+  /// Where the host can say a message to its UIs before they connect: the boot pack is read as the core starts and
+  /// said here (`{id: 0, boot}`, core/boot.ts), before the device's databases are read; none, it is neither read nor
+  /// kept (tests, a core no UI shows).
+  bootSaid?: (boot: { signedIn: true; entries: readonly BootEntry[] }) => void;
 };
 
 /// What the core holds: every module.
 export class Inner {
   host!: Host;
+  /// The boot pack said to the UIs as the core started (core/boot.ts), its entries each as the core reads its topic;
+  /// null where none was. What the first answers of a UI it was said to count from (`Core.connect`'s `booted`).
+  bootPack: { readonly entries: readonly { readonly raw: BootEntry["topic"]; readonly topic: Topic; readonly value: unknown }[] } | null = null;
+  /// Keeps the boot pack as what the pages hold changes (core/boot.ts); none where the host says no boot pack.
+  bootKeep: BootKeep | null = null;
+  /// Each topic the pack may keep as a UI last asked it, by its key (the app finds what it said by that).
+  readonly bootRaw = new Map<string, Readonly<Record<string, unknown>>>();
   runner!: Runner;
   tracer!: Tracer;
   /// What a start reads of this device's keys once (`signer`: views/lock.ts `install`; `box`: views/vault.ts `install`),
@@ -256,6 +269,49 @@ export class Inner {
   confirmWorkspaceAuth?: (ws: string, topic: Topic, readGen: number) => void;
 }
 
+/// How many topics as a UI asked them are remembered for the boot pack, the oldest forgotten.
+const BOOT_RAW_MOST = 64;
+
+/// A topic the boot pack may keep as the UI asked it (core/boot.ts): what the app finds what it said by.
+function noteBootRaw(inner: Inner, topic: Topic, raw: Readonly<Record<string, unknown>>): void {
+  if (!evaluateTopicPolicy(topic.topic, topic).boot) return;
+  const key = topicKey(topic);
+  inner.bootRaw.delete(key);
+  inner.bootRaw.set(key, raw);
+  if (inner.bootRaw.size > BOOT_RAW_MOST) inner.bootRaw.delete(inner.bootRaw.keys().next().value!);
+}
+
+/// Keeps the boot pack from now on (core/boot.ts): written as what the pages hold of the first page changes, taken away
+/// as the authorization of what it keeps changes.
+function keepBoot(inner: Inner): void {
+  const keep = new BootKeep({
+    host: inner.host,
+    subs: () => inner.accounts.list().map((a) => a.sub),
+    inView: () => {
+      const ws = prefs.lastWorkspace(inner.data);
+      const owner = ws === null ? null : inner.workspaces.owner(ws);
+      return ws === null || owner === null ? null : { ws, owner };
+    },
+    keepable: (ws) => {
+      if (inner.pendingAuthConfirm.has(ws)) return false;
+      try {
+        return !safeNow(inner, ws);
+      } catch {
+        return false;
+      }
+    },
+    held: (ws) => inner.store.bootHeld(ws).flatMap((h) => {
+      const raw = inner.bootRaw.get(topicKey(h.topic));
+      return raw === undefined ? [] : [{ raw, topic: h.topic, ok: h.ok }];
+    }),
+    fork: (effect) => inner.runner.fork(effect),
+  });
+  inner.bootKeep = keep;
+  inner.store.onBootSent = () => keep.changed();
+  inner.store.authGen.onBoundary(() => inner.runner.fork(keep.forget()));
+  inner.attention.attend.onHidden = () => keep.hidden();
+}
+
 /// The start's span (`core.start`): each step's ms as it ends (`step`); then, once the person's own lock of every account
 /// and this device's keys are read from the device, or `START_TOLD_MS` passed, or the core stopped first, how long each
 /// took from the start (`ownLock`) with what the core's parts spent meanwhile; what was spent before `Core.make`, where
@@ -347,8 +403,6 @@ export class Core {
       inner.host = new WakingHost(host, inner.wakes, HEDGE);
       Signer.bindRunner(inner.host, inner.runner);
       inner.driveKept = new DriveKept(inner.host);
-      // (the files kept for messages left behind a week)
-      inner.runner.fork(inner.driveKept.dropOldUploads());
       brand.setTestChannel(inner.host.testChannel());
       brand.setCloud(inner.host.cloudOrigin());
       fonts.setOrigin(inner.host.cloudOrigin(), inner.host.testChannel());
@@ -381,6 +435,24 @@ export class Core {
       inner.provider = yield* (options.account ?? stillfailAccountProvider)({ host: inner.host, tracer: inner.tracer, status: inner.status });
       inner.accounts = inner.provider.accounts;
       start.step("accounts");
+      // The first page as the device last showed it, said to the UIs before any database is read (core/boot.ts): read
+      // here, the read waited for (an IndexedDB answer would wait behind the databases' opening, synchronous on the
+      // web's worker), at most BOOT_READ_MOST_MS.
+      if (options.bootSaid !== undefined && inner.accounts.list().length > 0) {
+        const read = yield* readBoot({ host: inner.host }, inner.accounts.list().map((a) => a.sub));
+        const entries = "pack" in read ? read.pack.entries.flatMap((e) => {
+          const topic = parseTopic(e.topic);
+          return topic === null ? [] : [{ raw: e.topic, topic, value: e.value }];
+        }) : [];
+        if (entries.length > 0) {
+          inner.bootPack = { entries };
+          options.bootSaid({ signedIn: true, entries: entries.map((e) => ({ topic: e.raw, value: e.value })) });
+          start.set("stillfail.boot_entries", entries.length);
+        } else start.set("stillfail.boot_refused", "refused" in read ? read.refused : "absent");
+        start.step("boot");
+      }
+      // (the files kept for messages left behind a week: after the boot pack, its database opened behind it)
+      inner.runner.fork(inner.driveKept.dropOldUploads());
       // (what the device keeps of each person's own lock read beside the databases, not after them: views/vault.ts
       // `lockRead`)
       const early = new EarlyReads(inner.host, inner.runner, inner.accounts.list().map((a) => a.sub));
@@ -417,11 +489,13 @@ export class Core {
       // (an archive held for a station that left its workspace is never sent: local.ts `held`)
       inner.data.onForgotten = (station) => inner.views?.local.forgetStation(station);
       inner.data.onSignedOut = (sub, me) => {
+        if (inner.bootKeep !== null) inner.runner.fork(inner.bootKeep.forget());
         inner.cloudSync?.signedOut(sub, me);
         pluginModules.forgetAccount(inner, sub);
         vaultCalls.forgetAccount(inner);
       };
       inner.data.onWorkspaceDropped = (sub, ws) => {
+        if (inner.bootKeep !== null) inner.runner.fork(inner.bootKeep.forget());
         pluginModules.forgetWorkspace(inner, sub, ws);
         vaultCalls.forgetWorkspace(inner, ws);
       };
@@ -981,6 +1055,7 @@ export class Core {
       // What changed in still.fail: read now, and again each time an account's events socket opens (a release missed
       // while it was closed too).
       inner.scheduler.enqueue("cloud", "changelog", Priority.background, inner.changelog.read());
+      if (options.bootSaid !== undefined) keepBoot(inner);
       inner.cloudSync.onOpen = () => {
         inner.store.checkMoments();
         inner.views.checkMoments();
@@ -1095,9 +1170,15 @@ export class Core {
   /// A UI connected; its messages and emissions use this id.
   /// When `options.authHandshake` is true (all production hosts), registers the connection with a strictly
   /// monotonic cross-restart `connId` and schedules the initial `{ id: 0, auth }` snapshot.
-  connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean }): ClientId {
+  connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean; booted?: boolean }): ClientId {
     const client = this.#nextClient++;
     this.#connectedClients.add(client);
+    // (said the boot pack as the core started: its first answers count from it, those not to be shown taken back)
+    const pack = this.inner.bootPack;
+    if (options?.booted === true && pack !== null) {
+      const drop = this.inner.store.seedBoot(client, pack.entries);
+      if (drop.length > 0) this.inner.host.emit(client, { id: 0, boot: { drop: drop as Topic[] } });
+    }
     if (options?.authHandshake === true) {
       const connId = ++nextConnSeq;
       if (options?.requireCallAuth === true) {
@@ -1154,6 +1235,9 @@ export class Core {
   /// A message from a UI as an object; `bytes`, those a native host handed over beside it.
   receiveRaw(client: ClientId, raw: unknown, bytes?: Uint8Array): void {
     const message = parseClientMessage(raw, bytes);
+    if (!("invalid" in message) && message.kind === "subscribe" && this.inner.bootKeep !== null && isObject(raw) && isObject(raw.subscribe)) {
+      noteBootRaw(this.inner, message.subscribe, raw.subscribe);
+    }
     if ("invalid" in message) {
       const id = isObject(raw) && typeof raw.id === "number" && Number.isInteger(raw.id) && raw.id >= 0 ? raw.id : null;
       if (id !== null) this.inner.host.emit(client, { id, error: new CoreError("bad_message", t("core-misc.host.bad_message", { error: message.invalid })) });

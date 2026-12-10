@@ -312,6 +312,8 @@ fn sign_out_found(
   reply_sess : Option[RuntimeSession] = None,
 ) -> Unit {
   let sub = acct.sub
+  // (the boot pack taken away as an account signs out, `data.ts` `onSignedOut`)
+  boot_forget(sess)
   let reply_to = reply_sess.unwrap_or(sess)
   let req_session_gen = sess.session_gen
   // Withdrawal captures the departing routes before logout can unmount the account. Each operation holds its own block.

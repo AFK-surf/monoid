@@ -1,0 +1,308 @@
+// The boot pack as this core reads, says and keeps it, 1:1 with `client/core-ts/src/core.ts` (`Core.make`'s boot step,
+// `Core.connect`'s `booted`, `noteBootRaw`, `keepBoot`) and `client/core-ts/src/core/boot.ts` (`readBoot`,
+// `BootKeep`), on `sync`'s `boot_pack.pion` (the rule) and `protocol`'s `boot_kept.pion` (what it counts from).
+//
+// Read as the core starts, right after the accounts and before any database (`start_runtime`), and said to the app
+// at once (`{id: 0, boot}`); seeded as what the app holds before the handshake goes (`boot_seed`), those not
+// authorized now taken back (`{id: 0, boot: {drop}}`). Kept from then on: written a burst at a time and at once as
+// the app goes out of sight, taken away as an account signs out, the workspace is let go of or an authorization
+// changes. This core has one connection: the app said the pack to is the one it serves.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "shell_native"
+import "sync"
+
+/// `core.ts` `BOOT_RAW_MOST`: topics as the app asked them remembered for the pack, the oldest forgotten.
+let BOOT_RAW_MOST : Int = 64
+
+/// What the pack said of one topic: as the app asked it, as the core reads it, its value.
+struct BootSaid {
+  raw : base_codec::Json
+  topic : protocol::Topic
+  value : base_codec::Json
+}
+
+/// The pack's state for this core's run (`Inner.bootPack`, `Inner.bootRaw`, `BootKeep`'s fields).
+struct BootState {
+  mut said : Array[BootSaid]
+  raw : Map[String, base_codec::Json]
+  mut raw_order : Array[String]
+  mut live : Bool
+  mut waiting : Bool
+  mut turn : Int
+  mut first_at : Int64
+  mut last : Array[base_codec::Json]
+  mut gen : Int
+}
+
+fn new_boot_state() -> BootState {
+  BootState::{ said: [], raw: Map::new(), raw_order: [], live: false, waiting: false, turn: 0, first_at: 0L, last: [], gen: 0 }
+}
+
+fn boot_state() -> BootState {
+  ensure_worker_root().boot
+}
+
+/// `boot.ts` `readBoot` and `Core.make`'s boot step: the pack kept, read at most `BOOT_READ_MOST_MS`, said to the app
+/// where it holds anything for accounts `subs`, of this core's shapes (`BOOT_SHAPES`). Answers why none was said (`""`: said).
+fn boot_read_and_say(sh : shell::Shell, subs : Array[String]) -> String {
+  let st = boot_state()
+  let got : Array[Option[sync::HostStorageRead]] = [None]
+  let _ = sh.rt.fork_quiet_named("boot:pack", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    read_storage_json_state_k(sh, sync::BOOT_KEY, fn(r : sync::HostStorageRead) -> Unit {
+      got[0] = Some(r)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  // timer: a deadline: a start never waits longer for the pack than `BOOT_READ_MOST_MS` (`boot.ts` `readBoot`)
+  let _ = shell_native::drain_until(sh, fn() -> Bool { got[0].is_some() }, timeout_ms=sync::BOOT_READ_MOST_MS)
+  let kept = match got[0] {
+    None => return "timeout"
+    Some(sync::HostStorageRead::Found(j)) => Some(j)
+    Some(sync::HostStorageRead::Absent) => None
+    // (one not read is one that cannot be read: `readBoot`'s `orElseSucceed`)
+    Some(sync::HostStorageRead::ReadError(_)) => Some(base_codec::Json::Null)
+  }
+  let pack = match sync::boot_decode(kept, sync::BOOT_SHAPES, subs) {
+    sync::BootRead::Pack(p) => p
+    sync::BootRead::Refused(why) => return why
+  }
+  let said : Array[BootSaid] = []
+  for e in pack.entries {
+    match protocol::parse_topic(e.topic) {
+      Some(t) => said.push(BootSaid::{ raw: e.topic, topic: t, value: e.value })
+      None => ()
+    }
+  }
+  if said.length() == 0 {
+    return "absent"
+  }
+  st.said = said
+  let entries : Array[base_codec::Json] = []
+  for s in said {
+    entries.push(base_codec::json_obj([("topic", s.raw), ("value", s.value)]))
+  }
+  let boot = base_codec::json_obj([("signedIn", base_codec::json_bool(true)), ("entries", base_codec::json_arr(entries))])
+  emit_wire(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(0)), ("boot", boot)])), answers=false)
+  ""
+}
+
+/// `Core.connect`'s `booted` (`store.ts` `seedBoot`): what the pack said is what the app holds, under the token
+/// `BOOT_HAVE`, so each first answer counts from it; those not to be shown now (not authorized) taken back. Before
+/// the handshake goes.
+fn boot_seed(sess : RuntimeSession) -> Unit {
+  let st = boot_state()
+  if st.said.length() == 0 {
+    return
+  }
+  let subs = boot_subs(sess)
+  let drop : Array[base_codec::Json] = []
+  for s in st.said {
+    if protocol::evaluate_topic_policy(s.topic).sensitive || !sess.core.boot_authorized(s.topic, subs) {
+      drop.push(s.raw)
+      continue
+    }
+    // (of no generation: a boundary forgets what it covers, `#onAuthBoundary`, and the generations are seeded after)
+    sess.core.router.kept.seed_boot(s.topic, s.value, -1L, -1L)
+  }
+  if drop.length() > 0 {
+    let boot = base_codec::json_obj([("drop", base_codec::json_arr(drop))])
+    emit_wire(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(0)), ("boot", boot)])), answers=false)
+  }
+}
+
+fn boot_subs(sess : RuntimeSession) -> Array[String] {
+  let subs : Array[String] = []
+  for a in sess.accounts {
+    subs.push(a.sub)
+  }
+  subs
+}
+
+/// `core.ts` `noteBootRaw`: a topic the pack may keep as the app asked it.
+fn boot_note_raw(t : protocol::Topic, raw : base_codec::Json) -> Unit {
+  if !protocol::evaluate_topic_policy(t).boot {
+    return
+  }
+  let st = boot_state()
+  let key = protocol::topic_key(t)
+  let order : Array[String] = []
+  for k in st.raw_order {
+    if k != key { order.push(k) }
+  }
+  order.push(key)
+  st.raw.set(key, raw)
+  if order.length() > BOOT_RAW_MOST {
+    st.raw.remove(order[0])
+    let rest : Array[String] = []
+    for i in 1..<order.length() {
+      rest.push(order[i])
+    }
+    st.raw_order = rest
+    return
+  }
+  st.raw_order = order
+}
+
+/// `core.ts` `keepBoot`: kept from now on, as what is sent of the first page changes.
+fn boot_keep(sess : RuntimeSession) -> Unit {
+  let st = boot_state()
+  st.live = true
+  sess.core.router.on_boot_sent = Some(fn() { boot_changed(sess) })
+}
+
+/// A topic `t` went out with a value to the app (`store.ts` `onBootSent`).
+fn boot_sent(sess : RuntimeSession, t : protocol::Topic) -> Unit {
+  if protocol::evaluate_topic_policy(t).boot {
+    boot_changed(sess)
+  }
+}
+
+/// `BootKeep.changed`: a burst of changes written once it is quiet `BOOT_QUIET_MS`, at most `BOOT_MOST_WAIT_MS` after its
+/// first.
+fn boot_changed(sess : RuntimeSession) -> Unit {
+  let st = boot_state()
+  if !st.live {
+    return
+  }
+  let now = sess.sh.rt.now()
+  if !st.waiting {
+    st.first_at = now
+  }
+  st.waiting = true
+  st.turn += 1
+  let turn = st.turn
+  let left = st.first_at + sync::BOOT_MOST_WAIT_MS - now
+  let due = if left < 0L { 0L } else if left < sync::BOOT_QUIET_MS { left } else { sync::BOOT_QUIET_MS }
+  let _ = sess.core.rt.fork_quiet_named("boot:write", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: burst debouncing of the boot pack's write, held to BOOT_MOST_WAIT_MS after a burst's first change
+    effect::sleep_k(due.to_int(), fn(_ex : effect::Exit[Unit]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      if st.waiting && st.turn == turn {
+        boot_write(sess)
+      }
+    })
+  })
+}
+
+/// `BootKeep.hidden`: the app went out of sight (`client.focus` `visible: false`): what changed is written now.
+fn boot_hidden(sess : RuntimeSession) -> Unit {
+  if boot_state().waiting {
+    boot_write(sess)
+  }
+}
+
+/// `BootKeep.write`: the pack as the app holds it now, nothing where none of it changed; none where nothing of the
+/// workspace in view may be kept; the pack kept left as it is where the list has not come yet.
+fn boot_write(sess : RuntimeSession) -> Unit {
+  let st = boot_state()
+  st.waiting = false
+  st.turn += 1
+  let ws = sess.core.workspace
+  let owner = if ws == "" { None } else { sess.core.workspace_owner(ws) }
+  let owner_sub = match owner {
+    Some(o) => o
+    None => {
+      boot_forget(sess)
+      return
+    }
+  }
+  if !sess.core.boot_keepable(ws) {
+    boot_forget(sess)
+    return
+  }
+  let held = boot_held(sess, ws)
+  let mut same = held.length() == st.last.length()
+  if same {
+    for i in 0..<held.length() {
+      if !physical_equal(held[i].ok, st.last[i]) { same = false }
+    }
+  }
+  if same {
+    return
+  }
+  let values : Array[base_codec::Json] = []
+  for h in held {
+    values.push(h.ok)
+  }
+  st.last = values
+  let entries = sync::boot_select(held)
+  let mut listed = false
+  for e in entries {
+    if sync::boot_rank(e.topic) == 2 { listed = true }
+  }
+  // (a page whose list has not come yet writes nothing over the pack kept: the next start would show less)
+  if !listed {
+    return
+  }
+  let subs = boot_subs(sess)
+  subs.sort()
+  let pack = sync::BootPack::{ shapes: sync::BOOT_SHAPES, at: sess.sh.rt.now(), subs, workspace: ws, owner: owner_sub, entries }
+  let bytes = sync::boot_encode(pack).to_bytes()
+  let sh = sess.sh
+  let _ = sh.rt.fork_quiet_named("boot:storage.set", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.set", base_codec::json_obj([("key", base_codec::json_str(sync::BOOT_KEY))]), bytes=Some(bytes), fn(_ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// `BootKeep.forget`: the pack taken away (an account signed out, the workspace let go of, an authorization changed).
+fn boot_forget(sess : RuntimeSession) -> Unit {
+  let st = boot_state()
+  st.gen += 1
+  st.last = []
+  st.waiting = false
+  st.turn += 1
+  let sh = sess.sh
+  let _ = sh.rt.fork_quiet_named("boot:storage.delete", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(sync::BOOT_KEY))]), fn(_ex : effect::Exit[shell::Answer]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// `store.ts` `bootHeld` with `keepBoot`'s `held`: what the pack keeps of `ws` as the app holds it now, each with the
+/// topic as the app asked it, of the generations now and authorized.
+fn boot_held(sess : RuntimeSession, ws : String) -> Array[sync::BootHeld] {
+  let st = boot_state()
+  let subs = boot_subs(sess)
+  let all = sess.core.router.boot_held()
+  for s in sess.runtime_subs {
+    match s.last_val {
+      Some(v) => {
+        let (ag, vg) = runtime_gens(sess, s.topic)
+        if protocol::evaluate_topic_policy(s.topic).boot && s.auth_gen == ag && s.vault_gen == vg {
+          all.push((s.topic, v))
+        }
+      }
+      None => ()
+    }
+  }
+  let out : Array[sync::BootHeld] = []
+  for h in all {
+    if !sync::boot_keeps(h.0, ws) || !sess.core.boot_authorized(h.0, subs) {
+      continue
+    }
+    match st.raw.get(protocol::topic_key(h.0)) {
+      Some(raw) => out.push(sync::BootHeld::{ raw, topic: h.0, ok: h.1 })
+      None => ()
+    }
+  }
+  out
+}
+
+/// `attend.ts` `focus`'s `onHidden`: a window (not closed) said it went out of sight.
+fn boot_focus_said(sess : RuntimeSession, params : base_codec::Json) -> Unit {
+  let closed = match base_codec::json_get(params, "closed") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  match base_codec::json_get(params, "visible") {
+    Some(base_codec::Json::Bool(false)) => if !closed { boot_hidden(sess) }
+    _ => ()
+  }
+}

@@ -54,6 +54,8 @@ let leader: string | null = null;
 let queued: unknown[] = [];
 /** This page's client of the core when it runs here. */
 let mine: number | null = null;
+/** This page was said the boot pack as the core started here (core/boot.ts): its first client counts from it. */
+let booted = false;
 /** The other tabs' clients of the core running here, by their worker. */
 const remotes = new Map<string, number>();
 const clients = new Map<number, (message: unknown) => void>();
@@ -212,18 +214,25 @@ function local(data: unknown): void {
   if (typeof data === "object" && data !== null && "join" in data) {
     guard(() => {
       if (mine !== null) gone(mine);
-      mine = running.connect();
+      mine = running.connect(takeBooted());
       clients.set(mine, toPage);
     });
     return;
   }
   guard(() => {
     if (mine === null) {
-      mine = running.connect();
+      mine = running.connect(takeBooted());
       clients.set(mine, toPage);
     }
     running.receive(mine, ...unwrap(data));
   });
+}
+
+/** Whether this page's next client is the one the boot pack was said to: its first alone. */
+function takeBooted(): boolean {
+  const was = booted;
+  booted = false;
+  return was;
 }
 
 // ── the other workers ──
@@ -355,7 +364,12 @@ async function lead(): Promise<void> {
   ready = startWeb(emit, (globalThis as { name?: string }).name?.endsWith("-test") ?? false, loadIroh, (reason, error) => {
     if (!dead) fault(error);
     fatal(reason);
-  }, loadSqlite, fault, typeof __BUILD__ === "string" ? __BUILD__ : "", import.meta.env.DEV ? 0 : BUILT_AT);
+  }, loadSqlite, fault, typeof __BUILD__ === "string" ? __BUILD__ : "", import.meta.env.DEV ? 0 : BUILT_AT, followed ? undefined : (message) => {
+    // (the first page as this device last showed it, to this tab's page before the databases are read; a page that
+    // followed another tab's core holds what that one said)
+    booted = true;
+    toPage(message);
+  });
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;
   core = running;

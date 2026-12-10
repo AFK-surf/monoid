@@ -140,6 +140,8 @@ struct WorkerRoot {
   mut shadow_saying : Bool
   mut shadow_holding : Bool
   shadow_held : Map[String, Bool]
+  /// The boot pack's state for this run (`boot.pion`).
+  boot : BootState
 }
 
 extern "C" fn pion_core_worker_root_has() -> Int
@@ -158,6 +160,7 @@ fn new_worker_root() -> WorkerRoot {
     shadow_saying: false,
     shadow_holding: false,
     shadow_held: Map::new(),
+    boot: new_boot_state(),
   }
 }
 

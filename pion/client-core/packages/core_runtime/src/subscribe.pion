@@ -15,6 +15,7 @@ fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64
 
 /// Note `v` as what went to `sub` last (none: nothing, or a refusal), under the generations now.
 fn note_runtime_sent(sess : RuntimeSession, sub : RuntimeSub, v : Option[base_codec::Json]) -> Unit {
+  if v.is_some() { boot_sent(sess, sub.topic) }
   sub.last_val = v
   sub.kept_token = None
   sub.source = v
@@ -67,6 +68,8 @@ fn runtime_first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[protocol::CoreEvent] {
+  // (said by the boot pack and asked with no `have`: counted from what it said, `store.ts` `#first`)
+  let have = sess.core.router.kept.have_or_boot(sub.topic, have, from_id)
   let (snapshot, active_token) = sess.core.router.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, cur_val)
   let had = match (snapshot, have) {
     (None, Some(token)) if runtime_active_kept_token(sess, sub, token, cur_val) => Some(cur_val)
@@ -85,6 +88,8 @@ fn runtime_first_of(
 }
 
 fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEvent) -> Unit {
+  // (the boot pack taken away as an authorization changes, `core.ts` `keepBoot`)
+  boot_forget(sess)
   match ev.source() {
     sync::AuthBoundaryEvent::Workspace(ws, _) | sync::AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => {
       refresh_hub_workspace(sess, ws)
@@ -324,7 +329,10 @@ fn runtime_subscribe(
       } else if !(out_ev is protocol::CoreEvent::Same(_)) {
         finish_runtime_chat_opening(first_opening, sess.sh.rt.now(), began, err_opt.is_some())
       }
-      if val_opt.is_some() { pool_chats_sent(sess, topic) }
+      if val_opt.is_some() {
+        pool_chats_sent(sess, topic)
+        boot_sent(sess, topic)
+      }
       let _ = drain_and_emit(sess)
       return true
     }

@@ -25,6 +25,7 @@ import { t } from "./i18n.ts";
 import * as present from "./present.ts";
 import { topicDebug, topicKey, type ClientId, type CoreMessage, type RequestId, type Topic, type WireGen } from "./protocol.ts";
 import { AuthGenTracker, topicScopeOf, type AuthBoundaryEvent } from "./auth-gen.ts";
+import { bootKeeps } from "./core/boot.ts";
 import { DEVICE_GLOBAL_TOPIC_SET, evaluateTopicPolicy, isAdminTopic, isKnownTopic, KEPT_PER_CLIENT, sanitizeKeptValue, topicsWhere } from "./topic-policy.ts";
 import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type Span, type Tracer } from "./trace.ts";
@@ -69,6 +70,11 @@ const FLUSH_TOLD_EVERY_MS = 60_000;
 /// What an app acts on while none of its pages is in view (its notices, its icon's badge, a download ready saved, a
 /// copy between stations: the topics it watches whatever page shows): these go out then too. Derived from `topic-policy.ts`.
 const UNSEEN: ReadonlySet<string> = topicsWhere((p) => p.unseen === true);
+/// The topics the boot pack may keep (core/boot.ts), by name: what is sent of them is told (`onBootSent`).
+const BOOT_NAMES: ReadonlySet<string> = topicsWhere((_, name) => evaluateTopicPolicy(name, { topic: name }).boot);
+/// What a client said the boot pack to is remembered to keep (`seedBoot`), in place of the token a `have` says: its
+/// first answer counts from it, though it asked with none.
+const BOOT_HAVE = "boot";
 
 /// A topic's value's token (digest.ts `token`): of the value object, nothing of it read; one that is no object, of its
 /// content, hashed (counted: work.ts `versions`).
@@ -220,6 +226,8 @@ export class Store {
   /// One-shot callback invoked when a non-error `chats` topic value is emitted to an active subscriber;
   /// returning `true` consumes the hook (core.ts filters to the selected startup workspace).
   onFirstChats: ((scope: string) => boolean) | null = null;
+  /// Told as a topic the boot pack may keep is sent anew to a subscriber (core/boot.ts `BootKeep.changed`).
+  onBootSent: (() => void) | null = null;
   #clock = false;
   #clockOn = false;
   #shaped = false;
@@ -861,6 +869,46 @@ export class Store {
     if (kept.size > KEPT_PER_CLIENT) kept.delete(kept.keys().next().value!);
   }
 
+  /// Client `client` was said the boot pack (core/boot.ts) as the core started: what it said of each topic is what the
+  /// client holds of it, remembered as kept (#kept) so its first answer is `same` or what changed from it. Answers the
+  /// topics (as asked) not to be shown now: not authorized.
+  seedBoot(client: ClientId, entries: readonly { raw: unknown; topic: Topic; value: unknown }[]): unknown[] {
+    const drop: unknown[] = [];
+    let kept = this.#kept.get(client);
+    if (kept === undefined) this.#kept.set(client, (kept = new Map()));
+    for (const e of entries) {
+      if (evaluateTopicPolicy(e.topic.topic, e.topic).sensitive || !this.#isAuthorized(e.topic)) {
+        drop.push(e.raw);
+        continue;
+      }
+      kept.set(topicKey(e.topic), {
+        topic: e.topic,
+        ok: sanitizeKeptValue(e.topic.topic, e.value, e.topic),
+        v: BOOT_HAVE,
+        // (of no generation: a boundary forgets what is kept of what it covers, #onAuthBoundary, so what is left is of
+        // the generations its first answer goes under; those of a workspace are seeded after this, as the start reads it)
+        authGen: -1,
+        vaultGen: -1,
+      });
+      if (kept.size > KEPT_PER_CLIENT) kept.delete(kept.keys().next().value!);
+    }
+    return drop;
+  }
+
+  /// What the boot pack keeps of workspace `ws` as the pages hold it now (core/boot.ts `bootKeeps`): each topic a page
+  /// subscribes to, its value last sent, authorized and of the generations now.
+  bootHeld(ws: string): { topic: Topic; ok: unknown }[] {
+    const out: { topic: Topic; ok: unknown }[] = [];
+    for (const entry of this.#topics.values()) {
+      const sent = entry.sent;
+      if (entry.subscribers.length === 0 || sent === undefined || !("ok" in sent) || !BOOT_NAMES.has(entry.topic.topic)) continue;
+      if (!bootKeeps(entry.topic, ws) || !this.#isAuthorized(entry.topic)) continue;
+      if (entry.authGen !== this.authGen.authGenOf(entry.topic) || entry.vaultGen !== this.authGen.vaultGenOf(entry.topic)) continue;
+      out.push({ topic: entry.topic, ok: sent.ok });
+    }
+    return out;
+  }
+
   /// How many values are remembered for `client` (#kept), for tests.
   keptOf(client: ClientId): number {
     return this.#kept.get(client)?.size ?? 0;
@@ -1398,6 +1446,7 @@ export class Store {
     } else if (sent !== undefined && sameValue(sent, value)) out = keyedOut = null;
     else out = keyedOut = whole(value);
     now.sent = value;
+    if (this.onBootSent !== null && subscribers.length > 0 && "ok" in value && BOOT_NAMES.has(topic.topic)) this.onBootSent();
     // (its first value's opening taken before it goes out: a client let go of it as it is sent ends no opening twice)
     const opening = now.opening;
     now.opening = undefined;
@@ -1474,10 +1523,12 @@ export class Store {
   /// none of it after.
   #first(client: ClientId, id: RequestId, topic: Topic, keyed: boolean, value: Value, gen?: WireGen): CoreMessage | null {
     const at = `${client}/${id}`;
-    const have = this.#have.get(at);
-    this.#have.delete(at);
     const kept = this.#kept.get(client);
     const had = kept?.get(topicKey(topic));
+    // (the boot pack said to it holds what was said, asked with no `have`: core/boot.ts, the app's boot.pion; never one
+    // asked `from` another, which the app shows nothing of)
+    const have = this.#have.get(at) ?? (had?.v === BOOT_HAVE && !this.#from.has(at) ? BOOT_HAVE : undefined);
+    this.#have.delete(at);
     if (had !== undefined) kept!.delete(topicKey(topic));
     const known = isKnownTopic(topic.topic);
     const policy = known ? evaluateTopicPolicy(topic.topic, topic) : null;
@@ -1488,7 +1539,7 @@ export class Store {
     const curAuthGen = this.authGen.authGenOf(topic);
     const curVaultGen = this.authGen.vaultGenOf(topic);
     const allowKeep = policy === null || (policy.retention !== "live" && policy.keep > 0);
-    const validHad = allowKeep && had !== undefined && had.v === have && had.authGen === curAuthGen && had.vaultGen === curVaultGen ? had : undefined;
+    const validHad = allowKeep && had !== undefined && had.v === have && ((had.authGen === curAuthGen && had.vaultGen === curVaultGen) || had.v === BOOT_HAVE) ? had : undefined;
     // The value the client holds still (the same object in the same connection/authGen/vaultGen), nothing worked out;
     // else what changed from what it holds, where that is remembered (#kept). For `station`/`profiles`, `had.ok` is
     // sanitized so fresh sensitive fields are patched in via delta rather than skipped with `same: true`.

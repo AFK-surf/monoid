@@ -1,0 +1,39 @@
+// What the core reads of itself for the boot pack (`client/core-ts/src/core.ts` `keepBoot`'s `keepable` and `inView`,
+// `store.ts` `#isAuthorized` as `seedBoot` and `bootHeld` read it); `core_runtime`'s `boot.pion` keeps the pack.
+
+import "base_codec"
+import "protocol"
+
+/// `core.ts` `keepBoot`'s `keepable`: what is kept of `ws` may be kept, nothing of it awaiting confirmation, not in
+/// safe mode (`views/lock.ts` `safeNow`); a lock not read yet keeps nothing (`safeNow` throwing).
+pub fn ClientCore::boot_keepable(self : ClientCore, ws : String) -> Bool {
+  if self.membership.has_pending_auth_confirm(ws) {
+    return false
+  }
+  match self.evaluate_lock_topic(0L, protocol::Topic::{ name: "lock", params: [("workspace", base_codec::json_str(ws))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) =>
+    match base_codec::json_get(v, "locked") {
+      Some(base_codec::Json::Bool(false)) => true
+      _ => false
+    }
+    _ => false
+  }
+}
+
+/// `store.ts` `#isAuthorized` as the boot pack reads it: a workspace's topic only where its owner is one of `subs`,
+/// the accounts signed in, and nothing of it awaits confirmation; an account's only where it is signed in.
+pub fn ClientCore::boot_authorized(self : ClientCore, t : protocol::Topic, subs : Array[String]) -> Bool {
+  match protocol::topic_scope_of(t) {
+    protocol::TopicScope::Workspace(ws) => {
+      if ws == "" || ws == "all" || ws == "*" {
+        return true
+      }
+      match self.workspace_owner(ws) {
+        Some(owner) => subs.contains(owner) && !self.membership.has_pending_auth_confirm(ws)
+        None => false
+      }
+    }
+    protocol::TopicScope::Account(a) => a == "" || subs.contains(a)
+    _ => true
+  }
+}

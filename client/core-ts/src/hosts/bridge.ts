@@ -935,14 +935,28 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
     dead = true;
     onFatal(t("core-misc.host.crashed", { reason: error instanceof Error ? error.message : String(error) }));
   };
-  const ready = Core.create(host, { iroh: bridgeIroh(bridge), ...(boot !== undefined ? { boot } : {}) }).then((core) => {
+  // The first page as the device last showed it, said to the UIs connected while the core starts (core/boot.ts): those
+  // connected already at once, those after as they connect; each counted as said it as the core connects it.
+  let next = 1;
+  let bootSaid: string | null = null;
+  const booted = new Set<number>();
+  let started = false;
+  const sayBoot = (client: number) => {
+    if (bootSaid === null || started || booted.has(client)) return;
+    booted.add(client);
+    native.emit(client, bootSaid);
+  };
+  const ready = Core.create(host, { iroh: bridgeIroh(bridge), ...(boot !== undefined ? { boot } : {}), bootSaid: (said) => {
+    bootSaid = JSON.stringify({ id: 0, boot: said });
+    for (let c = 1; c < next; c++) sayBoot(c);
+  } }).then((core) => {
+    started = true;
     // A database found damaged on the way is marked first: the core that follows makes it again (data.ts).
     core.inner.runner.onDefect = (error) => void core.inner.data.damageKept().then(() => fatal(error));
     if (!dead) core.keepTime();
     return core;
   });
   ready.catch(fatal);
-  let next = 1;
   let closing: Promise<void> | null = null;
   let chain: Promise<unknown> = ready;
   // A file picked in the app as the core reads it: a part at a time (`picked.read`), let go of (`picked.release`),
@@ -964,7 +978,8 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
     bridge,
     connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean }): number {
       const id = next++;
-      later((core) => core.connect(options ?? { authHandshake: true, requireCallAuth: true }));
+      sayBoot(id);
+      later((core) => core.connect({ ...(options ?? { authHandshake: true, requireCallAuth: true }), booted: booted.delete(id) }));
       return id;
     },
     receive(client: number, json: string, bytes?: Uint8Array): void {

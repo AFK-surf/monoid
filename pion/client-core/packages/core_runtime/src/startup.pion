@@ -55,6 +55,16 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     startup_accounts(sync_accounts_dir(dir) == 0, fn() -> AccountsRead { read_accounts_file_sync(dir) })
   }
   let accounts_read = rt.now()
+  // The first page as the device last showed it, said to the app before any database is read (`boot.pion`,
+  // `core.ts` `Core.make`'s boot step).
+  if comma.is_none() && accounts.length() > 0 {
+    let subs : Array[String] = []
+    for a in accounts {
+      subs.push(a.sub)
+    }
+    let _ = boot_read_and_say(sh, subs)
+  }
+  let boot_read = rt.now()
   let tables = DeviceWrites::new(sh)
   // Account-owned DB lifecycle (Invariant 1):
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
@@ -221,7 +231,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
   if core.client_tracing() { begin_client_startup_trace(sess, began, [
     ("boot.shell_ms", shell_opened - began),
     ("ms.accounts", accounts_read - shell_opened),
-    ("ms.db", db_ready - accounts_read),
+    ("ms.boot", boot_read - accounts_read),
+    ("ms.db", db_ready - boot_read),
   ]) }
   wire_core_session_hooks(sess)
   if prefs_unread[0] {
@@ -265,6 +276,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
     open_startup_slots(sess, known_primary)
   }
   core.client_personal_loaded(fn() { client_startup_read(sess, "own_lock_ms") })
+  // (what the boot pack said is what the app holds, its first answers counting from it; kept from now on: `boot.pion`)
+  boot_seed(sess)
+  boot_keep(sess)
   // Emit authoritative startup handshake `{"id": 0, "auth": {"conn": N, ...}}` via host sink.
   let _ = core.emit_auth_handshake()
   if sess.startup_sync_pending {
@@ -1095,6 +1109,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
     let _ = bump_runtime_session_gen(sess)
   })
   core.set_on_workspace_dropped(fn(ws : String, stations : Array[String]) -> Unit {
+    boot_forget(sess)
     match sess.pool.histories.get(sess.core.membership.effective_sub()) {
       Some(history) => history.drop_workspace(ws)
       None => ()
