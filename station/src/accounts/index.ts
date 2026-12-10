@@ -310,6 +310,8 @@ export type AccountsDeps = {
   copilot?: () => { models(profile: Profile): Promise<string[]> } | undefined;
   /// Kiro CLI lists its available models via ACP session/new when checking env profiles or fallback.
   kiro?: () => { models(profile: Profile): Promise<string[]>; catalog?(profile: Profile): Promise<{ models: string[]; efforts?: Record<string, string[]>; defaults?: Record<string, string> }> } | undefined;
+  /// fx says the models it offers, and the levels of each it sets, in ACP session/new (no model turn).
+  fx?: () => { catalog(profile: Profile): Promise<{ models: string[]; efforts: Record<string, string[]> }> } | undefined;
   /// Whether someone follows the events or a turn runs (allowances are asked again on a round only then).
   following?: () => boolean;
   /// The station's environment (where the machine's logins are, and the CLIs found); process.env by default.
@@ -2478,6 +2480,20 @@ export class Accounts {
         if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
         if (previous?.modelEffortDefaults !== undefined) check.modelEffortDefaults = previous.modelEffortDefaults;
         log.warn("accounts", "could not list Kiro models", { profile: id, error: (e as Error).message });
+      }
+    }
+    // (fx's own check says whether its credential works; only a session opened to ask says its models' levels)
+    if (profile.runtime === "fx" && check.state === "ok" && this.deps.fx?.()) {
+      try {
+        const catalog = await this.deps.fx()!.catalog(profile);
+        if (catalog.models.length > 0) {
+          if (check.models === null) check.models = catalog.models;
+          check.modelEfforts = { fx: catalog.efforts };
+        }
+      } catch (e) {
+        const previous = this.checks.get(id);
+        if (previous?.modelEfforts !== undefined) check.modelEfforts = previous.modelEfforts;
+        log.warn("accounts", "could not list fx models", { profile: id, error: (e as Error).message });
       }
     }
     if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);

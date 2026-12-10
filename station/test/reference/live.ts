@@ -744,6 +744,8 @@ export function acpOutcome(answer: Json, classify: (text: string) => FailureReas
 /// Each ACP runtime's `classifyFailure` (agy.ts, grok.ts, devin.ts, hermes.ts), agy.ts `noticeFailure`.
 export function acpClassify(flavor: string, text: string): FailureReason {
   if (flavor === "grok") return failureOf(text, { auth: ["access token", "subscription"] });
+  // (fx 0.0.20's own words of its Google AI Ultra plan: parse_acp `classify`)
+  if (flavor === "fx") return text.toLowerCase().includes("plan allowance used up") ? "rate_limit" : failureOf(text, { auth: ["needs an active google ai ultra subscription", "plan is not signed in", "plan credential could not be loaded"] });
   if (flavor === "agy")
     return failureOf(text, { auth: ["authentication required", "not logged into antigravity", "authentication expired", "couldn't sign in", "invalid_grant", "unauthenticated", "token expired", "verification required"], limit: ["resource_exhausted", "quota"] });
   return failureOf(text);
@@ -847,6 +849,8 @@ export class AcpReference {
   live = new LiveFromAcp();
   private calls = new Map<string, Call>();
   private saidLast = "";
+  /// fx's: the message `saidLast` is of; fx says why a turn failed in a message of its own, its last.
+  private saidMsg = "";
   private said: { type: "assistant" | "thinking"; text: string } | null = null;
   private children = new Map<string, { live: LiveFromAcp; parent: string | undefined }>();
   readonly flavor: string;
@@ -939,6 +943,10 @@ export class AcpReference {
     if (this.loadReplayGuard && update?.sessionUpdate === "usage_update") this.flushStaged(events);
     const done = this.track(update);
     if (update?.sessionUpdate === "agent_message_chunk") {
+      if (this.flavor === "fx" && typeof update.messageId === "string") {
+        if (this.saidMsg !== "" && update.messageId !== this.saidMsg) this.saidLast = "";
+        this.saidMsg = update.messageId;
+      }
       if (typeof update.content?.text === "string") this.saidLast += update.content.text;
     } else if (turnStep(update)) this.saidLast = "";
     this.take(update, done, events);
@@ -1013,6 +1021,13 @@ export class AcpReference {
     let outcome = this.turn.aborting && answer.error !== undefined ? ({ kind: "aborted" } as TurnOutcome) : acpOutcome(answer, (text) => acpClassify(this.flavor, text));
     const said = this.saidLast.trim();
     this.saidLast = "";
+    // (fx answers `refusal` only for a turn that failed, why said in its last message: failed for what the failure words
+    // know of it, else the model's, in fx's words; parse_acp `Session::end_with`)
+    if (this.flavor === "fx" && answer?.result?.stopReason === "refusal" && said !== "") {
+      // (its notices share that message, a paragraph each, why it failed the last)
+      const why = said.slice(said.lastIndexOf("\n\n") + 1).trim();
+      if (why !== "") outcome = { kind: "failed", reason: acpClassify("fx", why), message: chars(why, 1000) };
+    }
     const failed = this.flavor === "agy" && outcome.kind === "completed" && said !== "" ? noticeFailure(said) : null;
     if (failed !== null) outcome = { kind: "failed", reason: failed, message: chars(said.slice(said.lastIndexOf("\n") + 1).trim(), 1000) };
     if (this.flavor === "agy" && this.loadReplayGuard && !this.turn.aborting && this.turn.steering.length === 0 && outcome.kind === "completed" && !hasTurnUsage(answer)) {
@@ -1144,6 +1159,7 @@ export class AcpReference {
       children: [...this.children].map(([id, c]) => [id, { live: c.live.state(), parent: c.parent ?? null }]),
       loading: this.loading,
       session: this.session,
+      ...(this.saidMsg !== "" ? { saidMsg: this.saidMsg } : {}),
     };
   }
 }

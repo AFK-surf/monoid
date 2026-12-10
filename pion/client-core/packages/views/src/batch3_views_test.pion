@@ -723,6 +723,11 @@ test "profiles: grouped as views/profiles.ts groups them, a model server its sta
     ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"},\"runtime\":\"pi\"}", "claude"),
     ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"runtime\":\"codex\"}", "chatgpt"),
     ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\"},\"runtime\":\"pi\"}", "key"),
+    // (fx as Pi: the plan's, a subscription saying none; another plan of fx's not; its own variables a key's)
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"runtime\":\"fx\"}", "agy"),
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"fx\"}", "agy"),
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"},\"runtime\":\"fx\"}", "claude"),
+    ("{\"access\":{\"kind\":\"env\"},\"runtime\":\"fx\"}", "key"),
   ]
   for c in cases {
     let got = profile_group_of_mpv(p(c.0), served)

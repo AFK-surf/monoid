@@ -1,6 +1,6 @@
 // The Google AI Ultra plan's allowance for third-party coding agents, by harness (station/src/accounts/ultra.ts): how a
 // runtime that can sign in to the plan signs in, says whether it is signed in and names the plan's models. A harness
-// is offered the plan by having an entry here (and its runtime driver); Pi is the only one wired up.
+// is offered the plan by having an entry here (and its runtime driver): Pi's and fx's.
 
 import "base_codec"
 import "station_common"
@@ -95,6 +95,46 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
         }
       },
       session_model: fn(m : String) -> String { provider + "/" + m },
+    },
+    // fx (0.0.20): `fx login google` prints the same link at accounts.google.com and reads the callback URL pasted on
+    // its input, a pipe as well as a terminal; its sign-in is kept in `FX_HOME` (`google-auth.json`). `fx status --json`
+    // says `auth` "missing" until it is signed in, asking Google nothing. One from before lists no `google` in its
+    // login's usage line, and its status refuses the provider. fx has other subscriptions: one naming no plan is none
+    // of the plan's.
+    UltraHarness::{
+      runtime: "fx",
+      provider: "google",
+      models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"],
+      min_version: "0.0.20",
+      planless: false,
+      program: "fx",
+      login_args: ["login", "google"],
+      check_args: ["status", "--json"],
+      terminal: false,
+      home_env: fn(home : String) -> Array[(String, String)] { [("FX_HOME", fx_home(home, "/"))] },
+      sign_in_files: ["fx/home/google-auth.json"],
+      quiet_env: [("FX_PROVIDER", "google"), ("FX_DISABLE_KEYCHAIN", "1"), ("FX_AUTO_UPGRADE", "0"), ("FX_NO_OPEN_BROWSER", "1")],
+      scrub: ["FX_HOME", "FX_PROVIDER", "FX_MODEL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+      is_link: fn(u : String) -> Bool {
+        u.starts_with("https://accounts.google.com/o/oauth2/") && u.contains("generative-language.peruserquota")
+      },
+      paste_marker: "paste the full callback url",
+      too_old: fn(said : String) -> Bool {
+        let lower = station_common::ascii_lower(said)
+        lower.contains("usage: fx login") && !lower.contains("google")
+      },
+      check_state: fn(stdout : String, stderr : String) -> String {
+        if station_common::ascii_lower(stderr).contains("unknown configured provider") { return "too_old" }
+        match base_codec::json_parse(stdout.trim()) {
+          Ok(j) if base_codec::json_get(j, "kind") is Some(Str("status")) => match base_codec::json_get(j, "auth") {
+            Some(Str("Google AI Ultra plan")) => "ok"
+            Some(Str(_)) => "login"
+            _ => "failed"
+          }
+          _ => "failed"
+        }
+      },
+      session_model: fn(m : String) -> String { m },
     },
   ]
 }
