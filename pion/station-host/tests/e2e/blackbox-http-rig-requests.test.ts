@@ -776,14 +776,14 @@ const ledChild = laneA(async () => {
     // 1. A child on this station, asked for by its parent: the card on the parent's chat, the grant the child's.
     const sameAsk = await tool("station_use", { station: "build-box", reason: "build child", chat: "same-kid" });
     assert.match(sameAsk.text, /^Your request rq_[0-9a-f]+ for child chat “Same Kid” \(chat:[^)]+\) to use build-box waits for its owner pat@example\.com to approve it on the card in your chat\./);
-    const sameCard = (await cardsOf()).find((c) => c.title === "Same Kid")!;
+    const sameCard = (await given("the card of sameCard", async () => (await cardsOf()).find((c) => c.title === "Same Kid") ?? null, w.live.a!.err))!;
     assert.notEqual(sameCard.session, parent, "the grant is the child's");
     assert.deepEqual([sameCard.station, sameCard.targetStation], [w.a.id, undefined]);
     const sameOk = await decide(sameCard.request, { allow: true, signed: grantFor(sameCard, w.a.id), chain: pat.entries });
     assert.deepEqual([sameOk.status, sameOk.json?.request?.status, sameOk.json?.request?.delivered], [200, "granted", true], sameOk.text);
     // (the parent's own grant beside it)
     const ownAsk = await tool("station_use", { station: "build-box", reason: "parent own" });
-    const ownCard = (await cardsOf()).find((c) => c.session === parent)!;
+    const ownCard = (await given("the card of ownCard", async () => (await cardsOf()).find((c) => c.session === parent) ?? null, w.live.a!.err))!;
     assert.match(ownAsk.text, new RegExp(ownCard.request));
     assert.equal((await decide(ownCard.request, { allow: true, signed: grantFor(ownCard, w.a.id), chain: pat.entries })).json?.request?.delivered, true);
 
@@ -798,7 +798,7 @@ const ledChild = laneA(async () => {
     //    brought through the child's station once the rig is back.
     const farAsk = await tool("station_use", { station: "build-box", reason: "remote child build", chat: farLink });
     assert.match(farAsk.text, /for child chat “Far Kid” \(chat:[^)]+\) to use build-box waits for its owner/);
-    const farCard = (await cardsOf()).find((c) => c.title === "Far Kid")!;
+    const farCard = (await given("the card of farCard", async () => (await cardsOf()).find((c) => c.title === "Far Kid") ?? null, w.live.a!.err))!;
     assert.deepEqual([farCard.station, farCard.targetStation], [w.c!.id, w.c!.id]);
     const oldApp = await decide(farCard.request, { allow: true, signed: grantFor(farCard, w.a.id), chain: pat.entries });
     assert.equal(oldApp.status, 422, oldApp.text);
