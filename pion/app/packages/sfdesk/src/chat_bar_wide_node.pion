@@ -209,10 +209,10 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
       .presses(.Is(true))
       .moves_window(.By(fn() { ui::window_inset() }))
       |> ignore
-      // (as tall as the bar and 16 more, faded out over all of it: the chat under it never cut off at a line; where glass
-      // is drawn solid (no blur: less see-through asked for), whole under the bar and faded out over its 16 past it, no
-      // words under it showing through the title)
-      wide_bar_scrim_node(bar, fn(_) { high() + 16.0 }, fn(s) { if s.glass_solid() { 16.0 } else { high() + 16.0 } }, ends.ground)
+      // (whole down to past the bar's title row's words, then faded out over `wide_bar_fade` to as far past the bar, so
+      // no words under it show through the title and the chat under it is never cut off at a line; where a scroll
+      // edge is drawn solid (no blur: less see-through asked for), whole under the bar and faded out over its 16 past)
+      wide_bar_scrim_node(bar, fn(_) { if ui::glass_edge_solid() { high() + 16.0 } else { high() + wide_bar_past } }, fn(_) { if ui::glass_edge_solid() { 16.0 } else { wide_bar_fade } }, ends.ground)
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width
       // it is laid out at, moved across as the column is on its way (sfbase's column_laid); none before the bar's start
       // room)
@@ -360,20 +360,29 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
     collections::arr_map(openers(), fn(o) { "\{o.chat.station}\u{1}\{o.chat.session}\u{1}\{o.chat.title}\u{1}\{o.archived}" }).join("\u{2}")
   }
   row.show(fn() { openers().length() > 0 }, at_once=true, fn(wrap) {
-    wrap.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+    // (the trailing `›` as far from the title as from the crumb before it: the row's gap less the crumb's own inset;
+    // and the crumbs' words down onto the title's baseline, the row lining its items up by their middles)
+    wrap
+    .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .margin(.Is((0.0, 0.0, wide_crumb_inset - 10.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    .offset(.By(fn() { (0.0, wide_crumb_drop(wrap)) }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    |> ignore
     wrap.pick(at_once=true, key_of, fn(bc, _) {
-      bc.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(2.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      bc.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
       let list = signals::untracked(openers)
       let n = list.length()
       guard n > 0 else { return }
-      let seg_max = fn() { sf::dmax(56.0, sf::dmin(140.0, across() * 0.16)) }
+      // (wide enough that a typical chat title shows whole, its telling end included, before it is cut)
+      let seg_max = fn() { sf::dmax(72.0, sf::dmin(260.0, across() * 0.26)) }
       let crumb_item = fn(p : view::View, o : sfbase::Opener, first : Bool) {
         let tip_text = if o.archived && o.note != "" { o.chat.title + " (" + o.note + ")" } else { o.chat.title }
         sf::action_box_node(p, fn() { o.chat.title }, fn(_) { sfbase::open_page(.Chat(o.chat)) }, fn(b) {
           b
           .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .height(.Is(Some(sf::bar_key_side)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .padding(.Is((6.0, 0.0, 6.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .gap(.Is(4.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -422,7 +431,7 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
           b
           .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .height(.Is(Some(sf::bar_key_side)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-          .padding(.Is((6.0, 0.0, 6.0, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          .padding(.Is((wide_crumb_inset, 0.0, wide_crumb_inset, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
           .radius(.Is(1.0e6), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -440,6 +449,33 @@ fn wide_bar_breadcrumb(row : view::View, view : () -> Option[sfbase::ChatView], 
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+}
+
+///|
+/// How far the bar's soft scroll edge reaches past the bar, and how much of its foot it fades out over (from its top
+/// 13pt down: under the title's words it hides near all of what scrolls under it).
+let wide_bar_past : Double = 44.0
+
+///|
+let wide_bar_fade : Double = 76.0
+
+///|
+/// A crumb's inset from its hover ground to its words (and the `›` after it, as far again from the title).
+let wide_crumb_inset : Double = 6.0
+
+///|
+/// How far the crumbs (`wide_crumb_words`, centred in their 32pt keys) go down so their words share the baseline of the
+/// title beside them (`chat_title_words`, centred in the row): the two lines' baselines below their middles, apart.
+fn wide_crumb_drop(v : view::View) -> Double {
+  v.words_redone() |> ignore
+  let th = ui::tree_theme()
+  let (t_sz, t_ln0) = th.text_size(.Title)
+  let t_ln = th.leading(.L6).unwrap_or(t_ln0)
+  let (c_sz, c_ln) = th.text_size(.Body)
+  let t_ln = sf::node_sp(v, t_ln)
+  let c_ln = sf::node_sp(v, c_ln)
+  let below = fn(ln : Double, sz : Double, weight : Int) { ui::line_baseline(ln, size=sf::node_sp(v, sz), weight=weight) - ln / 2.0 }
+  sf::dmax(0.0, below(t_ln, t_sz, 500) - below(c_ln, c_sz, 400))
 }
 
 ///|
