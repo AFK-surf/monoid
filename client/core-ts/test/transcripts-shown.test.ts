@@ -103,10 +103,11 @@ test("a_history_shown_is_read_and_kept_and_no_longer_read_once_closed_then_reope
     assert.equal(held(), 3);
     assert.ok(streamOf(s).includes("spare=1&open=k2"), streamOf(s));
     // Closed: at once (not once the page is let go of, EVICT_AFTER_MS), what its stream or summary says of it reads
-    // nothing, and what was read stays.
+    // nothing, and what was read stays. The stream that carries it goes on as it is (link.ts `covers`).
+    const carrying = streamOf(s);
     s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
     await s.host.time.pass(500, 10);
-    assert.ok(!streamOf(s).includes("open=k2"), streamOf(s));
+    assert.equal(streamOf(s), carrying);
     const asked = timelines(s.host).length;
     end = 5;
     s.push("session", { ...session("k2"), transcriptLength: 5 });
@@ -551,6 +552,37 @@ test("a_transcript_shown_is_asked_once_its_first_value_is_out_and_not_once_it_is
     assert.ok(values.has(2), "its first value went out");
     assert.deepEqual(timelines(s.host).slice(asked), ["/sessions/k2/timeline?before=1000000000000000&limit=200&brief=1"]);
     assert.ok(streamOf(s).includes("open=k2"), streamOf(s));
+  } finally {
+    s.core.close();
+  }
+});
+
+test("going_out_of_a_chat_into_another_and_back_opens_no_stream_for_one_carried_already", async () => {
+  // A stream opened again each time a chat was entered or left (a phone's 150 of 387 reopenings a day): one let go of
+  // stays on the stream, and the few asked last are asked again with a new one (link.ts `covers`, `OPEN_KEPT`).
+  const s = await started(threeSessions(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    f.gate.resumes = true;
+  });
+  const ui = s.core.connect();
+  const opened = () => s.streams.length;
+  try {
+    await s.host.time.pass(500, 10);
+    subscribe(s.core, ui, 1, { topic: "live", station: S, key: "k1" });
+    await s.host.time.pass(500, 10);
+    assert.ok(streamOf(s).includes("open=k1"), streamOf(s));
+    const intoA = opened();
+    s.core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
+    await s.host.time.pass(500, 10);
+    assert.equal(opened(), intoA, "leaving A opens nothing");
+    subscribe(s.core, ui, 2, { topic: "live", station: S, key: "k2" });
+    await s.host.time.pass(500, 10);
+    assert.equal(opened(), intoA + 1, "B, never carried, opens one");
+    assert.ok(streamOf(s).includes("open=k1") && streamOf(s).includes("open=k2"), streamOf(s));
+    s.core.receive(ui, { kind: "unsubscribe", id: 2, unsubscribe: true });
+    subscribe(s.core, ui, 3, { topic: "live", station: S, key: "k1" });
+    await s.host.time.pass(500, 10);
+    assert.equal(opened(), intoA + 1, "back into A opens nothing");
   } finally {
     s.core.close();
   }

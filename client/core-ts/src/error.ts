@@ -20,6 +20,9 @@ export class CoreError extends Error {
   status?: number;
   /// When it failed (`stamped`), ms.
   at?: number;
+  /// How long still.fail cloud said to wait before asking again (a 429's `Retry-After`, in whole seconds), ms; in memory
+  /// only, never in `toJSON()` (sync/limited.ts).
+  retryAfterMs?: number;
   /// Optional in-memory structured payload (e.g. 409 lock conflict `{ head, entries }`), never serialized in `toJSON()`.
   data?: unknown;
   /// The station's refusal as a code (`errorCode`: station/requests.ts `httpError`), which `message` is said from in this

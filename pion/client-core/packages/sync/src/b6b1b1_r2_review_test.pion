@@ -664,7 +664,7 @@ test "b6b1b1 r2 P2-1: independent 5s timeout + one-shot guard on second carried-
     k_p(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"chains\":[]}".to_bytes() }))
   }
   for k_c in parked_cloud {
-    k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]) }))
+    k_c(Ok(CloudReply::{ status: 200, body: base_codec::json_obj([("entries", base_codec::json_arr([]))]), retry_after_ms: None }))
   }
   let _ = w40.rt.run_ready()
   w40.rt.advance(500)

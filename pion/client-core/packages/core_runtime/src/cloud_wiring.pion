@@ -131,6 +131,32 @@ fn wire_live_cloud_sync(
       slots_changed(sess)
     }),
     on_me_not_beta=Some(fn(sub : String, seq : Int64) -> Unit { runtime_not_beta(sess, sub, seq) }),
+    // (the account's asks this minute used up: its background reads wait behind its gate, `cc_account_limited.pion`)
+    on_me_limited=Some(fn(retry_after_ms : Option[Int]) -> Unit {
+      if !sess.stopped {
+        sess.core.limited(retry_after_ms)
+      }
+    }),
+    // (an event's read of a workspace's view waits for that gate as `read_workspace_view` does, its 429 closes it and
+    // is read again as it opens, one taken lets go of what waited of it)
+    on_workspace_gate=Some(fn(ws : String) -> Bool {
+      if sess.stopped || !sess.core.limited_closed() {
+        return false
+      }
+      sess.core.limited_later("workspace/" + ws)
+      true
+    }),
+    on_workspace_answered=Some(fn(ws : String, status : Int, retry_after_ms : Option[Int]) -> Unit {
+      if sess.stopped {
+        return
+      }
+      if status == 429 {
+        sess.core.limited(retry_after_ms)
+        sess.core.limited_later("workspace/" + ws)
+      } else {
+        sess.core.limited_done("workspace/" + ws)
+      }
+    }),
     on_me_fetched=Some(fn(me : sync::CloudMe, req_seq : Int64) -> Unit {
       if sess.core.membership.is_session_invalidated() {
         return
@@ -693,6 +719,9 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                           cs.trigger_me_reconcile()
                         } else if herr.status == 401 {
                           handle_workspace_confirm_401(sess, wid, ws_boundary_id, ws_bearer_gen, req_session_gen, ws_seq)
+                        } else if herr.status == 429 {
+                          sess.core.limited(herr.retry_after_ms)
+                          sess.core.limited_later("workspace/" + wid)
                         } else {
                           workspace_view_read_lost(sess, req_session_gen, wid, ws_seq)
                         }
@@ -723,6 +752,7 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
                           }
                           Ok(true) => {
                             sess.ws_detail_fetched.set(req_session_gen.to_string() + "|" + ws.id, true)
+                            sess.core.limited_done("workspace/" + ws.id)
                             clear_ws_confirm_401_state(sess, ws.id, committed_req_seq=ws_seq)
                             sess.core.memberships_workspace_committed(ws.id)
                             let ok_ev = protocol::CoreEvent::Ok(id, base_codec::json_obj([
