@@ -115,6 +115,11 @@ async function askTab(tabId, at, searchEnd) {
   }
 }
 
+/** The chat already opened. Refusal to focus its window must not send the popup through its fallback. */
+async function focusWindow(id) {
+  if (id !== undefined) await chrome.windows.update(id, { focused: true }).catch(() => {});
+}
+
 /**
  * Open the chat in the most recent tab that accepts it. If none accepts, use a discarded tab or open a new tab.
  * Then close the share window.
@@ -135,19 +140,21 @@ async function openInApp(open, senderUrl, popup) {
     if (Date.now() >= searchEnd) break;
     if (tab.id === undefined || tab.discarded) continue;
     if (!await askTab(tab.id, at, searchEnd)) continue;
-    await chrome.tabs.update(tab.id, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
+    const active = await chrome.tabs.update(tab.id, { active: true });
+    await focusWindow(active?.windowId ?? tab.windowId);
     opened = true;
     break;
   }
   if (!opened && discarded) {
-    opened = await chrome.tabs.update(discarded.id, { active: true, url: at.href }).then(() => true, () => false);
-    if (opened) await chrome.windows.update(discarded.windowId, { focused: true });
+    opened = await chrome.tabs.update(discarded.id, { active: true, url: at.href }).then(async (active) => {
+      await focusWindow(active?.windowId ?? discarded.windowId);
+      return true;
+    }, () => false);
   }
   if (!opened) {
     const front = await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null);
-    await chrome.tabs.create({ url: at.href, active: true, ...(front?.id !== undefined ? { windowId: front.id } : {}) });
-    if (front?.id !== undefined) await chrome.windows.update(front.id, { focused: true });
+    const active = await chrome.tabs.create({ url: at.href, active: true, ...(front?.id !== undefined ? { windowId: front.id } : {}) });
+    await focusWindow(active?.windowId ?? front?.id);
   }
   if (popup !== undefined && await ownsPopup(popup)) {
     await forgetPopup(popup);
@@ -156,7 +163,7 @@ async function openInApp(open, senderUrl, popup) {
   }
 }
 
-// The small window's page, a chat picked (web/src/shareIn.ts openFromPopup).
+// The small window's page, a chat picked (web/src/mbui/share.ts openFromPopup).
 chrome.runtime.onMessageExternal.addListener((message, sender, reply) => {
   if (typeof message?.open !== "string") return false;
   openInApp(message.open, sender.url ?? sender.tab?.url, sender.tab?.windowId).then(() => reply({ ok: true }), (e) => reply({ ok: false, error: String(e) }));
