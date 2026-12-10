@@ -376,8 +376,9 @@ test("a chat is placed on the main station while its account has a session free,
     assert.ok(why !== undefined && why.detail.startsWith("8/8 "), JSON.stringify(spilled.trace.filteredOut));
     assert.equal(await placed(toA), w.b.id, "the main station itself sends the chat away");
     // (told to the hub as the count changed, turns begun together told together: never more than once a turn, and
-    // never the same count twice)
-    const counts = w.p.describesOf(w.a.id).map((d) => d.scheduling?.accountSummary?.[0]?.activeSessions).filter((n) => typeof n === "number") as number[];
+    // never the same count twice; a describe made as the hub welcomed the station before its first sample, its load
+    // "first sample pending", is followed by the sample's own, whatever the count: which comes first is the start's)
+    const counts = w.p.describesOf(w.a.id).filter((d) => d.load?.unavailable === undefined).map((d) => d.scheduling?.accountSummary?.[0]?.activeSessions).filter((n) => typeof n === "number") as number[];
     assert.ok(counts[0] === 0 && counts.at(-1) === 8 && counts.every((n, i) => i === 0 || n > counts[i - 1]!), `each describe a new count, rising to 8: ${JSON.stringify(counts)}`);
 
     // The standby moves to another egress group while its account stays bound to the east: no station may run the
