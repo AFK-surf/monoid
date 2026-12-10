@@ -10,8 +10,9 @@
 #   sh scripts/check.sh full <range>  full, on what the range changed
 #   sh scripts/check.sh all           full, as if every file changed
 #
-# STILLFAIL_CHECK_PART="<part> …" (ts, core-tests, station, station-tests, core) runs only those parts of it: ts the
-# icons, the clients' types and bindings, TypeScript, release notes and the tests run by node (web, scripts, cloud);
+# STILLFAIL_CHECK_PART="<part> …" (ts, cloud-tests, core-tests, station, station-tests, core) runs only those parts of
+# it: ts the icons, the clients' types and bindings, TypeScript, release notes and the tests run by node (web, scripts;
+# cloud's too when no part is named); cloud-tests the cloud's tests (cloud/test);
 # core-tests the core's own tests (client/core-ts/test), all of them or, with STILLFAIL_CORE_SHARD="<i>/<n>", the i-th
 # slice of n; station the station (station/: its typecheck) and its native parts' own
 # tests (station/native); station-tests the station's tests (station/test), all of them or, with
@@ -301,16 +302,30 @@ core_test_paths='^station/test/(fake-control-plane|hub-fakes|mock-hub)\.ts$|^cli
 core_test_inputs="client/core-ts pion/app/packages/settings/src/usage_real.pion pion/app/packages/sfrealsize/src client/i18n web/src/core web/public/avatars station/native/mesh station/src/api/admin.ts station/src/api/request.ts station/src/api/oldest.ts station/src/api/events.ts station/src/api/routes/presets.ts station/src/api/routes/stars.ts station/src/api/routes/board.ts station/src/api/routes/vault.ts station/src/cloud/state.ts station/src/cloud/key.ts station/src/cloud/vault-lock.ts station/src/mesh/credential.ts station/src/mesh/device-builds.ts station/src/mesh/serve.ts station/src/mesh/leaf.ts station/src/mesh/enrollment-door.ts station/src/mesh/scope-sync.ts station/src/mesh/hub-client.ts station/src/mesh/hub-stream-bridge.ts station/src/mesh/hub-compress.ts station/src/ops/fibers.ts station/src/sessions/presets.ts station/src/sessions/board-drafts.ts station/src/vault/crypto.ts station/src/vault/store.ts vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/revocations.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts station/test/fake-control-plane.ts station/test/hub-fakes.ts station/test/mock-hub.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-linear.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts pion/station-main pion/station-test-harness/build.sh pion/station-test-harness/pion.toml pion/station-test-harness/pion.lock pion/station-test-harness/packages/station_core_harness pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh pion/station/packages pion/rules/packages pion/base/packages/base_codec scripts/native.ts scripts/core-slice.sh"
 
 tests_ran=0
+# (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
+# (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
+# test/install.test.ts runs Unix' uninstall and move)
+# What the cloud's tests read, said once: the paths both select them (ts_cloud) and key what passed (cloud_inputs), a
+# directory with what is under it. Every file cloud/src and cloud/test import outside cloud/ is one of them
+# (test/check-parts.test.ts walks the imports): a file left out of the key let a branch skip the tests with a change to
+# it once it read main's markers (shared/release-keys.ts, which cloud/src/tui-feed-verify.ts imports, was selected and
+# not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither). shared/rules-runtime.ts loads
+# pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
+cloud_inputs="cloud client/i18n client/limits.ts client/core-ts/src/lock-form.ts client/core-ts/src/picture-relay.ts client/core-ts/src/plain.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts rules/js pion/rules/js bin/stillfail bin/stillfail.ps1"
+# paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
+# (a directory the change deleted whole is no directory any more, and its files are what git names).
+paths_re() {
+  for p in $1; do
+    printf '%s\n' "^$(printf '%s' "$p" | sed 's/[.]/\\./g')(/|\$)"
+  done | paste -sd '|' -
+}
+ts_cloud=$(paths_re "$cloud_inputs")
 if part ts; then
   ts_root='^(scripts|test|spike|shared|bin)/.*\.ts$|^(tsconfig\.json|package\.json|pnpm-lock\.yaml)$'
   ts_web='^web/'
   # (the core's own files the web imports and typechecks under its stricter settings: a change there alone, #2395's
   # util.ts import in error.ts, passed its own check and turned main red at the next change to the web, 8cb036d5)
   web_reads='^client/core-ts/src/'
-  # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
-  # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
-  # test/install.test.ts runs Unix' uninstall and move)
-  ts_cloud='^cloud/|^shared/(lock|log-keep|release-keys|revocations|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
   # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
   # their JS dependencies and the real wasm package even when no TS file changed.
@@ -322,8 +337,10 @@ if part ts; then
   if touches "$ts_cloud"; then
     prep cloud deps cloud
     prep cloud-types after_cloud_types
-    if [ $full = 1 ]; then
-      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/revocations.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
+    # (with a part named, the cloud's tests are part cloud-tests', below)
+    if [ $full = 1 ] && [ -z "${STILLFAIL_CHECK_PART:-}" ]; then
+      # shellcheck disable=SC2086 # the inputs are paths, split on purpose
+      remembered "tests: cloud" "$cloud_inputs" after cloud sh -c 'cd cloud && pnpm test'
     fi
   fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
@@ -394,6 +411,10 @@ if part ts; then
   if touches '^(cloud/src/|station/src/|shared/|client/|rules/|pion/tui/|scripts/plan)'; then
     prep station deps station
     step "what is deployed for each file" after station node scripts/plan-covers.ts
+  fi
+  # The L4ES images' scripts (station/l4es, cloud/l4es): the relay's start script, units, load wrapper and builder.
+  if touches '^(cloud/l4es/|station/l4es/|scripts/l4es-image\.sh$|cloud/relay-load\.sh$)'; then
+    step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
   fi
   # Every CI job may take 5 minutes at most (only scripts/ci-timeouts.py's LONGER 10), and says so (timeout-minutes).
   if touches '^\.github/workflows/|^scripts/ci-(timeouts|needs)\.py$'; then
@@ -951,6 +972,15 @@ if part ts; then
   # them may come to, a station's too, so it is run for a change to any (it parses only the few that name such a file).
   if touches '^client/core-ts/(src|scripts)/|^client/i18n/|^client/hermes-host/core/|^web/src/|\.[cm]?[jt]sx?$'; then prep core deps client/core-ts; step "core base stands apart" after core node client/core-ts/scripts/base.ts --check; fi
 
+fi
+# The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not
+# check-linux): there beside the root's tests the two shared its four vCPUs, 181 s together where each took 125 and 60
+# alone, and a run that changed CI (every test: range=all) passed check-linux's five minutes six times in eleven
+# (2026-12-10). Four files at a time on the job's four vCPUs, as in check-linux.
+if [ -n "${STILLFAIL_CHECK_PART:-}" ] && part cloud-tests && [ $full = 1 ] && touches "$ts_cloud"; then
+  prep cloud deps cloud
+  # shellcheck disable=SC2086 # the inputs are paths, split on purpose
+  remembered "tests: cloud" "$cloud_inputs" after cloud env STILLFAIL_NODE_TEST_JOBS=4 sh -c 'cd cloud && pnpm test'
 fi
 
 if [ $full = 1 ]; then

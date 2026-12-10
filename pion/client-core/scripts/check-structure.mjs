@@ -605,6 +605,19 @@ function checkListTopic(text, spec = LIST_TOPIC) {
 }
 
 /// Rule 7's names: `ops.ts`' `PARAMS` keys, and the names `handle_call` matches on in `cc_calls.pion`.
+// Rule 8: the runtimes a station's page and an account's `uses` list (`present_profile.pion` `PP_RUNTIMES`) are the
+// TypeScript core's (`format.ts` `RUNTIMES`), in its order: one left out lists no account of it and none of its models.
+function runtimesOf(text, name) {
+  const m = new RegExp(`${name}\\s*(?::[^=]*)?=\\s*\\[([^\\]]*)\\]`).exec(text);
+  return m === null ? null : [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+}
+function checkRuntimes(tsText, pionText) {
+  const ts = runtimesOf(tsText, "export const RUNTIMES");
+  const pion = runtimesOf(pionText, "let PP_RUNTIMES");
+  if (ts === null || pion === null) return ["rule 8: format.ts `RUNTIMES` or present_profile.pion `PP_RUNTIMES` not found"];
+  return ts.join() === pion.join() ? [] : [`rule 8: present_profile.pion PP_RUNTIMES [${pion.join(", ")}] is not format.ts RUNTIMES [${ts.join(", ")}]`];
+}
+
 function operationNames(opsText, callsText) {
   const names = new Set();
   const a = opsText.indexOf("export const PARAMS");
@@ -852,6 +865,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(checkWriteClasses(good, names, new Set(), 0).length === 1, "a put PUT_OPS leaves out fails");
   assert(checkWriteClasses({ ...good, put: [], todo: [], read: ["a.get", "a.set"] }, names, new Set(["a.set"]), 0).length === 1, "PUT_OPS naming one not a put fails");
   assert([...putOpsOf('let PUT_OPS : Array[String] = [\n  "a.set", "b.go",\n]')].join() === "a.set,b.go", "PUT_OPS read");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a", "b"]').length === 0, "rule 8: the same runtimes pass");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
+  assert(checkRuntimes('export const RUNTIMES = ["a", "b"];', 'let X = 1').length === 1, "rule 8: no list fails");
   console.log("check-structure self-test: ok");
 }
 
@@ -877,6 +893,7 @@ if (process.argv.includes("--self-test")) {
     ...writes,
     ...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read), ...checkBoundedViews(files, read),
     ...checkReached(shipped, (rel) => fs.readFileSync(path.join(appRoot, rel), "utf8")), ...checkListTopic(read(LIST_TOPIC.file)),
+    ...checkRuntimes(fs.readFileSync(path.resolve(root, "..", "..", "client", "core-ts", "src", "format.ts"), "utf8"), read("packages/present/src/present_profile.pion")),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));

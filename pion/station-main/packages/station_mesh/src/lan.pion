@@ -153,6 +153,15 @@ fn chosen_path(raw : base_codec::Json) -> Option[base_codec::Json] {
 /// Whether a connection's paths name one chosen (none: a connection gone, or not yet on any way).
 pub fn paths_chosen(raw : base_codec::Json) -> Bool { chosen_path(raw).is_some() }
 
+/// The chosen one of a connection's paths as said in a log line: its relay, else its address ("" for none).
+pub fn chosen_path_said(raw : base_codec::Json) -> String {
+  let p = match chosen_path(raw) { Some(p) => p; None => return "" }
+  match base_codec::json_get(p, "relay") {
+    Some(Str(r)) if r != "" => "relay " + r
+    _ => match base_codec::json_get(p, "ip") { Some(Str(a)) => a; _ => "" }
+  }
+}
+
 /// Whether the chosen one of a connection's paths goes direct, no relay, to an address of the local network
 /// (lan.ts `onLan`).
 pub fn paths_on_lan(raw : base_codec::Json) -> Bool {

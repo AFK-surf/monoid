@@ -21,6 +21,7 @@ import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome,
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { ultraCommand, ultraEnv, ultraHarness, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
+import { fxEnv, fxProvider } from "../agents/fx.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -173,6 +174,8 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
 
 function ownAccessKinds(runtime: Runtime): AccessKind[] {
   if (runtime === "hermes") return ["env"];
+  // fx: a Gateway or Gemini key, or its own variables (its Google AI Ultra plan sign-in aside, ultra.ts).
+  if (runtime === "fx") return ["env"];
   // Antigravity CLI: a Google account signed in to (its plan: Google AI Pro / Ultra), a Gemini key, or its own variables.
   if (runtime === "agy") return ["subscription", "api-provider", "env"];
   if (runtime === "claude") return ["subscription", "opencode-go", "anthropic-api", "api-provider", "env"];
@@ -552,7 +555,32 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
   }
+  if (o.kind === "env" && o.runtime === "fx") {
+    // `fx doctor auth` asks the provider whether the profile's credential works, and says which model it runs.
+    const env = fxEnv({ profile: o.profile ?? { id: "", home: o.home, runtime: "fx" }, route: "check", mcpUrl: "" });
+    const provider = fxProvider(o.profile ?? { id: "", home: o.home, runtime: "fx" }, env);
+    const output = await statusOf("fx", ["doctor", "auth", "--json"], provider !== null ? { ...env, FX_PROVIDER: provider } : env, o.env);
+    const said = fxDoctor(output.stdout);
+    if (said === null) throw new Error(`Command failed: fx doctor auth --json\n${`${output.stdout}${output.stderr}`.trim()}`);
+    if (said.auth === "missing") return check("failed", t("station.profile.fxNoKey", { detail: said.detail }), null);
+    if (!said.ok) return check("failed", t("station.profile.fxKeyRefused", { detail: said.detail }), null);
+    return check("ok", t("station.profile.signedIn"), null);
+  }
   return check("unknown", t("station.profile.envUnchecked"), null);
+}
+
+/// What `fx doctor auth --json` says of a credential: which (`auth`, "missing" for none), whether it works, and why not.
+/// Null: not fx's answer (another `fx` on the PATH, or none).
+export function fxDoctor(stdout: string): { auth: string; ok: boolean; detail: string } | null {
+  let said: Json = null;
+  try {
+    said = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (said?.kind !== "doctor" || !Array.isArray(said.checks)) return null;
+  const auth = said.checks.find((c: Json) => c?.name === "auth");
+  return { auth: typeof said.auth === "string" ? said.auth : "", ok: auth?.status === "ok", detail: typeof auth?.detail === "string" ? auth.detail : "" };
 }
 
 /// Environment for running `kiro-cli` account/probe commands against `home`.

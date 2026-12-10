@@ -128,7 +128,8 @@ pub fn peek_page_tile_node(parent : view::View, title : () -> String, url : () -
   parent.pick(fn() { picture() != "" }, fn(b, pictured) {
     // (in a hover card's room: its words the panel's padding and theirs in from the card's edges, what reaches out to its
     // corners concentric with it)
-    sf::corner_card_node(b, fn() { sf::r_menu }, inset=fn() { sf::panel_pad + peek_words_in })
+    let card_r = sf::look_corner(sf::r_menu)
+    sf::corner_card_node(b, fn() { card_r }, inset=fn() { sf::panel_pad + peek_words_in })
     if pictured {
       // (its picture over it, 16:9, in the card's top corners as the thumb is in its corner without one)
       sf::style_node(b, fn() { peek_with_picture() }, loc="src/sfbase/peek_cards_node.pion@stillfail")

@@ -467,10 +467,10 @@ fn StationEvents::upsert_chat_shared_in_burst(self : StationEvents, b : sql::Bur
   }
   let row = project_shared_chat_row(payload, named, quoted_only, local_admin, self.shared_lang, me, selves)
   let mark = fn(kind : String, key : String) -> Option[String] {
-    match held_marks {
+    self.shown_read_mark(kind, key, match held_marks {
       Some(marks) => marks.get(kind + ":" + key)
       None => read_shared_mark_in_burst(b, self.station, kind, key)
-    }
+    })
   }
   let projected = project_shared_marks(row, said, me, selves, mark, hidden_known, muted_known)
   upsert_chat_change_in_burst(b, self.station, projected, place=shared_row_place(row))
@@ -625,7 +625,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(m) => m
   }
-  let mark = fn(kind : String, key : String) -> Option[String] { marks.get(kind + ":" + key) }
+  let mark = fn(kind : String, key : String) -> Option[String] { self.shown_read_mark(kind, key, marks.get(kind + ":" + key)) }
   for i in 0..<chats.length() {
     let projected = project_shared_marks(held_rows[i], shared_object_from_sql(chats[i], 1), self.viewer_email, selves, mark, hidden_known, muted_known)
     let source = chats[i]

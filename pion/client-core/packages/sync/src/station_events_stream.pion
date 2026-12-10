@@ -31,7 +31,9 @@ pub fn StationEvents::apply_marks_to_db(
   if !valid_station_marks(answer) {
     return sql::SqlResult::Err(shell::ShellError::{ message: "malformed_chat_marks" })
   }
-  let payload = retell_station_marks(answer, journal)
+  // (what the station took of reads asked here never taken lower by an answer read before it; a read still on its way
+  // is not the station's: its rows are shown read again over this, `sync_viewer_marks_from_payload`)
+  let payload = floor_station_reads(retell_station_marks(answer, journal), self.woke.reads_confirmed, is_whole, scoped_threads)
   let staged = if is_whole { self.staged_shared } else { None }
   let ready = match staged {
     Some(snapshot) if snapshot.fence == shared_fence => Some(snapshot)
