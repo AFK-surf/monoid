@@ -1726,7 +1726,7 @@ fn a_wedged_listener_fails_over_on_missing_accept_ack_and_cools_down() {
         let serving = taking_streams(tokio::net::UnixListener::bind(&live).unwrap(), "served", said_to);
         // Listening socket whose process never calls accept() (exact #11295 wedged worker state): kernel connect()
         // succeeds into the listen backlog, but no PIPE_ACK is ever sent.
-        let _wedged_listener = tokio::net::UnixListener::bind(&wedged).unwrap();
+        let wedged_listener = tokio::net::UnixListener::bind(&wedged).unwrap();
         inner
             .run_sync(
                 "conn.routes",
@@ -1736,8 +1736,8 @@ fn a_wedged_listener_fails_over_on_missing_accept_ack_and_cools_down() {
                     "front": [live.to_str().unwrap(), wedged.to_str().unwrap()],
                     "routes": ["GET /served"],
                     "ack": true,
-                    "ackTimeoutMs": 80,
-                    "cooldownMs": 5000,
+                    "ackTimeoutMs": 250,
+                    "cooldownMs": 60_000,
                 }),
             )
             .unwrap();
@@ -1764,23 +1764,93 @@ fn a_wedged_listener_fails_over_on_missing_accept_ack_and_cools_down() {
         let mut got = vec![said.recv().await.unwrap(), said.recv().await.unwrap()];
         got.sort();
         assert_eq!(got, [("node", 3, 1, vec![]), ("served", 4, 1, routed.as_bytes().to_vec())]);
-        // Stream 2 (start=2) & Stream 3 (start=3 -> would hit wedged first): wedged is cooled down, so no 80ms stall.
-        let t0 = std::time::Instant::now();
+        // Stream 2 (start=2) & Stream 3 (start=3 -> would hit wedged first): wedged is cooled down and skipped.
         assert_eq!(ask(routed).await, "served");
         assert_eq!(ask(routed).await, "served");
-        assert!(t0.elapsed() < std::time::Duration::from_millis(75), "cooled wedged worker should be skipped without ack timeout stall: {:?}", t0.elapsed());
         for _ in 0..4 {
             let _ = said.recv().await.unwrap();
         }
-        // Now kill live too: only wedged (cooled) remains -> immediately falls back to Node without waiting.
+        // Now kill live too: only wedged (cooled) remains -> immediately falls back to Node without dialing wedged again.
         serving.abort();
         let _ = serving.await;
         std::fs::remove_file(&live).unwrap();
         assert_eq!(ask(routed).await, "node");
         assert_eq!(said.recv().await.unwrap(), ("node", 2, 4, routed.as_bytes().to_vec()));
+        // Deterministically verify wedged only ever received Stream 1's connection (streams 3 & 4 skipped it via cooldown).
+        let std_wedged = wedged_listener.into_std().unwrap();
+        std_wedged.set_nonblocking(true).unwrap();
+        assert!(std_wedged.accept().is_ok(), "stream 1 should have queued one connection on wedged");
+        assert_eq!(
+            std_wedged.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "cooled wedged worker must not receive further connects from streams 3 or 4"
+        );
         inner.run_sync("conn.routes", &json!({ "path": node.to_str().unwrap(), "remove": true })).unwrap();
         theirs.close(0u32.into(), b"bye");
         handing.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn routed_table_cooldown_skips_failed_and_recovers_deterministically() {
+    use std::time::Duration;
+    use crate::istream::{RouteSnapshot, RoutedTable};
+    let snap = RouteSnapshot::from_json(&json!({
+        "alpn": "6162",
+        "front": ["/tmp/w0.sock", "/tmp/w1.sock"],
+        "routes": ["GET /served"],
+        "ack": true,
+        "cooldownMs": 5000,
+    }));
+    let table = RoutedTable::new(snap);
+    let t0 = std::time::Instant::now();
+    assert!(table.matches_alpn("6162"));
+    assert!(!table.matches_alpn("6364"));
+    assert_eq!(table.pick_candidates(0, t0).1, vec!["/tmp/w0.sock", "/tmp/w1.sock"]);
+    assert_eq!(table.pick_candidates(1, t0).1, vec!["/tmp/w1.sock", "/tmp/w0.sock"]);
+
+    table.mark_failed("/tmp/w1.sock", t0);
+    assert_eq!(table.pick_candidates(1, t0 + Duration::from_millis(4999)).1, vec!["/tmp/w0.sock"]);
+    // Once cooldown expires at t0 + 5000ms, w1 is eligible again.
+    assert_eq!(table.pick_candidates(1, t0 + Duration::from_millis(5000)).1, vec!["/tmp/w1.sock", "/tmp/w0.sock"]);
+
+    // mark_ok clears an active cooldown; update prunes removed paths.
+    table.mark_failed("/tmp/w0.sock", t0);
+    table.mark_ok("/tmp/w0.sock");
+    assert_eq!(table.pick_candidates(0, t0 + Duration::from_millis(100)).1, vec!["/tmp/w0.sock", "/tmp/w1.sock"]);
+
+    table.mark_failed("/tmp/w0.sock", t0);
+    table.update(RouteSnapshot::from_json(&json!({
+        "alpn": "6162",
+        "front": ["/tmp/w1.sock"],
+        "routes": ["GET /served"],
+        "ack": true,
+        "cooldownMs": 5000,
+    })));
+    assert_eq!(table.pick_candidates(0, t0 + Duration::from_millis(100)).1, vec!["/tmp/w1.sock"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_unix_routed_ack_times_out_under_paused_clock() {
+    use std::time::Duration;
+    let dir = TempDir::new();
+    let wedged = dir.path().join("wedged-paused.sock");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+    rt.block_on(async move {
+        let _listener = tokio::net::UnixListener::bind(&wedged).unwrap();
+        let head = [0u8; 25];
+        let err = crate::net::open_unix_routed_ack(
+            wedged.to_str().unwrap(),
+            &head,
+            crate::istream::PIPE_ACK,
+            Duration::from_millis(1_500),
+        )
+        .await
+        .err()
+        .expect("wedged listener must time out waiting for PIPE_ACK");
+        assert!(err.contains("timed out"), "unexpected error: {err}");
     });
 }
 

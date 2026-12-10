@@ -282,17 +282,17 @@ const ROUTED_COOLDOWN_MS: u64 = 5_000;
 const PIPE_MOST: u32 = 1 << 20;
 
 #[derive(Clone, Debug)]
-struct RouteSnapshot {
-    alpn: Option<String>,
-    fronts: Vec<String>,
-    routes: Vec<String>,
-    ack: bool,
-    ack_timeout_ms: u64,
-    cooldown_ms: u64,
+pub(crate) struct RouteSnapshot {
+    pub(crate) alpn: Option<String>,
+    pub(crate) fronts: Vec<String>,
+    pub(crate) routes: Vec<String>,
+    pub(crate) ack: bool,
+    pub(crate) ack_timeout_ms: u64,
+    pub(crate) cooldown_ms: u64,
 }
 
 impl RouteSnapshot {
-    fn from_json(a: &Value) -> Self {
+    pub(crate) fn from_json(a: &Value) -> Self {
         let alpn = a.get("alpn").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         let fronts = a.get("front").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let routes = a.get("routes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -315,7 +315,7 @@ struct RoutedTableState {
 }
 
 impl RoutedTable {
-    fn new(snapshot: RouteSnapshot) -> Self {
+    pub(crate) fn new(snapshot: RouteSnapshot) -> Self {
         Self {
             state: Mutex::new(RoutedTableState {
                 snapshot: Arc::new(snapshot),
@@ -324,18 +324,18 @@ impl RoutedTable {
         }
     }
 
-    fn update(&self, snapshot: RouteSnapshot) {
+    pub(crate) fn update(&self, snapshot: RouteSnapshot) {
         let mut st = self.state.lock().unwrap();
         st.cooled_until.retain(|path, _| snapshot.fronts.iter().any(|f| f == path));
         st.snapshot = Arc::new(snapshot);
     }
 
-    fn matches_alpn(&self, conn_alpn: &str) -> bool {
+    pub(crate) fn matches_alpn(&self, conn_alpn: &str) -> bool {
         let st = self.state.lock().unwrap();
         st.snapshot.alpn.as_deref() == Some(conn_alpn)
     }
 
-    fn pick_candidates(&self, start: usize, now: Instant) -> (Arc<RouteSnapshot>, Vec<String>) {
+    pub(crate) fn pick_candidates(&self, start: usize, now: Instant) -> (Arc<RouteSnapshot>, Vec<String>) {
         let mut st = self.state.lock().unwrap();
         st.cooled_until.retain(|_, until| *until > now);
         let snap = st.snapshot.clone();
@@ -350,7 +350,7 @@ impl RoutedTable {
         (snap, out)
     }
 
-    fn mark_failed(&self, front: &str, now: Instant) {
+    pub(crate) fn mark_failed(&self, front: &str, now: Instant) {
         let mut st = self.state.lock().unwrap();
         let cooldown = st.snapshot.cooldown_ms;
         if cooldown > 0 && st.snapshot.fronts.iter().any(|f| f == front) {
@@ -358,7 +358,7 @@ impl RoutedTable {
         }
     }
 
-    fn mark_ok(&self, front: &str) {
+    pub(crate) fn mark_ok(&self, front: &str) {
         let mut st = self.state.lock().unwrap();
         st.cooled_until.remove(front);
     }
@@ -1086,13 +1086,20 @@ impl Inner {
             // (`istream.stopped`, `istream.reset`). Answered once the connection is gone.
             // What station/mb's front gives its Node, with no step of the program's for each stream.
             //
-            // With `front` (Unix sockets' paths, each taking the next in turn) and `routes` ("GET /admin/api/chats", …): a stream past the first
-            // whose head line (its first, read here) asks one of those, by its method and its path without the query,
-            // goes there instead, with what was read of it, and `path` is told its index went elsewhere (its head the
-            // ids, a 3 and the index): what the front answers itself. A route's segment `*` is any one segment. One
-            // of them that takes no connection (its program ended, the next not listening yet) is passed over for the
-            // next in turn; none taking it, the stream goes to `path` as any other does, with what was read of it, and
-            // Node answers it (`path` told nothing went elsewhere): a request is not reset for a program between two runs.
+            // With `front` (Unix sockets' paths, each taking the next in turn) and `routes` ("GET /admin/api/chats", …),
+            // either updated live for all open connections via `conn.routes` (keyed by `path`) or passed inline on
+            // `conn.hand` by older fronts: a stream past the first whose head line (its first, read here) asks one of
+            // those, by its method and its path without the query, goes there instead, with what was read of it, and
+            // `path` is told its index went elsewhere (its head the ids, a 3 and the index): what the front answers
+            // itself. A route's segment `*` is any one segment. When `ack` is true, the header uses `HEAD_KIND_ROUTED_ACK`
+            // (kind 4, without `PIPE_END`) and waits up to `ackTimeoutMs` (default 1500 ms) for the worker's 4-byte
+            // `PIPE_ACK` before sending `skip` and piping; closing pre-`PIPE_END` ensures zero duplicate execution. A
+            // worker that refuses connect or misses `PIPE_ACK` is cooled down for `cooldownMs` (default 5000 ms) and
+            // passed over for the next in turn; none taking it, the stream goes to `path` as any other does, with what
+            // was read of it, and Node answers it (`path` told nothing went elsewhere): a request is not reset for a
+            // program between two runs or wedged before `accept`. Note: `PIPE_ACK` proves `accept` + header read; a
+            // worker that stalls *after* returning `PIPE_ACK` holds that committed stream until the liveness watchdog
+            // terminates it.
             "conn.routes" => Ok(Answer::json(self.update_routes(&a)?)),
             "conn.hand" => {
                 let on = id_of(a)?;

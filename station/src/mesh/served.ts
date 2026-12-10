@@ -76,6 +76,19 @@ const PROBE_LEGACY_FRAME = (() => {
   return b;
 })();
 
+/// Minimal socket surface used by `probeUnixServe` so unit tests can drive deterministic fake sockets.
+export type ProbeSocket = {
+  once(event: "error", listener: (err: Error) => void): unknown;
+  once(event: "connect", listener: () => void): unknown;
+  once(event: "end", listener: () => void): unknown;
+  once(event: "close", listener: (hadError: boolean) => void): unknown;
+  on(event: "data", listener: (chunk: Buffer) => void): unknown;
+  write(chunk: Buffer): unknown;
+  end(chunk: Buffer): unknown;
+  resume(): unknown;
+  destroy(): unknown;
+};
+
 /// End-to-end liveness probe over the worker's own Unix listening socket: verifies `accept` + `read` + `write` +
 /// event-loop progress (unlike a stdin ping, which still replies when `tcp.accept` is lost).
 export function probeUnixServe(
@@ -83,10 +96,11 @@ export function probeUnixServe(
   ack: boolean,
   timeoutMs: number,
   after: (ms: number, f: () => void) => () => void = wall.after,
+  dial: (path: string) => ProbeSocket = (p) => connect(p),
 ): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false;
-    const socket = connect(path);
+    const socket = dial(path);
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;

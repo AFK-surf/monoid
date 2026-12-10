@@ -5,7 +5,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync } from "node:fs";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,6 +14,7 @@ import {
   SERVED_PROBE_EVERY_MS,
   SERVED_STEADY_MS,
   Served,
+  type ProbeSocket,
   type ServingProcess,
   probeUnixServe,
 } from "../src/mesh/served.ts";
@@ -338,51 +338,98 @@ test("routesAck is true only when every live worker announces ack: true", async 
   await s.close();
 });
 
-test("probeUnixServe passes for ack/legacy listeners and fails on a wedged listening socket", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "served-probe-"));
-  const ackPath = join(dir, "ack.sock");
-  const legacyPath = join(dir, "legacy.sock");
-  const wedgedPath = join(dir, "wedged.sock");
-
-  const ackServer = createServer((sock) => {
-    let buf = Buffer.alloc(0);
-    sock.on("data", (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      if (buf.length >= 25 && buf[16] === 5) {
-        const reply = Buffer.alloc(4);
-        reply.writeUInt32BE(0xffff_fffc, 0);
-        sock.end(reply);
-      }
-    });
-  });
-  await new Promise<void>((r) => ackServer.listen(ackPath, r));
-
-  const legacyServer = createServer((sock) => {
-    let buf = Buffer.alloc(0);
-    sock.on("data", (chunk) => {
-      buf = Buffer.concat([buf, chunk]);
-      if (buf.length >= 29 && buf.readUInt32BE(25) === 0xffff_fffe) {
-        sock.end();
-      }
-    });
-  });
-  await new Promise<void>((r) => legacyServer.listen(legacyPath, r));
-
-  // A listening socket whose server never answers or closes (simulates wedged worker whose kernel queue accepts connect())
-  const hungServer = createServer((_sock) => {
-    // intentionally never writes or closes
-  });
-  await new Promise<void>((r) => hungServer.listen(wedgedPath, r));
-
-  try {
-    assert.equal(await probeUnixServe(ackPath, true, 500), true);
-    assert.equal(await probeUnixServe(legacyPath, false, 500), true);
-    assert.equal(await probeUnixServe(wedgedPath, true, 120), false);
-    assert.equal(await probeUnixServe(wedgedPath, false, 120), false);
-    assert.equal(await probeUnixServe(join(dir, "missing.sock"), true, 200), false);
-  } finally {
-    ackServer.close();
-    legacyServer.close();
-    hungServer.close();
+class FakeProbeSocket extends EventEmitter implements ProbeSocket {
+  written: Buffer[] = [];
+  ended: Buffer[] = [];
+  resumed = false;
+  destroyed = false;
+  write(chunk: Buffer): boolean {
+    this.written.push(chunk);
+    return true;
   }
+  end(chunk?: Buffer): this {
+    if (chunk) this.ended.push(chunk);
+    return this;
+  }
+  resume(): this {
+    this.resumed = true;
+    return this;
+  }
+  destroy(): this {
+    this.destroyed = true;
+    return this;
+  }
+}
+
+test("probeUnixServe speaks kind-5 ack and legacy PIPE_END frames and fails deterministically on timeout or error", async () => {
+  const timers: { ms: number; f: () => void; cancelled: boolean }[] = [];
+  const after = (ms: number, f: () => void) => {
+    const entry = { ms, f, cancelled: false };
+    timers.push(entry);
+    return () => {
+      entry.cancelled = true;
+    };
+  };
+
+  // 1. Ack-capable worker: writes 25-byte kind=5 probe, succeeds when split 4-byte PIPE_ACK arrives.
+  const ackSock = new FakeProbeSocket();
+  const ackP = probeUnixServe("/fake/ack.sock", true, 5_000, after, () => ackSock);
+  ackSock.emit("connect");
+  assert.equal(ackSock.written.length, 1);
+  assert.equal(ackSock.written[0]!.length, 25);
+  assert.equal(ackSock.written[0]![16], 5);
+  ackSock.emit("data", Buffer.from([0xff, 0xff]));
+  ackSock.emit("data", Buffer.from([0xff, 0xfc]));
+  assert.equal(await ackP, true);
+  assert.equal(ackSock.destroyed, true);
+  assert.equal(timers.at(-1)!.cancelled, true);
+
+  // 2. Ack-capable worker returning wrong tag fails immediately.
+  const badAckSock = new FakeProbeSocket();
+  const badAckP = probeUnixServe("/fake/bad-ack.sock", true, 5_000, after, () => badAckSock);
+  badAckSock.emit("connect");
+  badAckSock.emit("data", Buffer.from([0xff, 0xff, 0xff, 0xfd]));
+  assert.equal(await badAckP, false);
+  assert.equal(badAckSock.destroyed, true);
+
+  // 3. Ack-capable worker closing without PIPE_ACK fails.
+  const closedAckSock = new FakeProbeSocket();
+  const closedAckP = probeUnixServe("/fake/closed-ack.sock", true, 5_000, after, () => closedAckSock);
+  closedAckSock.emit("connect");
+  closedAckSock.emit("close", false);
+  assert.equal(await closedAckP, false);
+
+  // 4. Legacy worker: sends 29-byte kind=0 + PIPE_END via end(), succeeds on clean end.
+  const legacySock = new FakeProbeSocket();
+  const legacyP = probeUnixServe("/fake/legacy.sock", false, 5_000, after, () => legacySock);
+  legacySock.emit("connect");
+  assert.equal(legacySock.resumed, true);
+  assert.equal(legacySock.ended.length, 1);
+  assert.equal(legacySock.ended[0]!.length, 29);
+  assert.equal(legacySock.ended[0]!.readUInt32BE(25), 0xffff_fffe);
+  legacySock.emit("end");
+  assert.equal(await legacyP, true);
+  assert.equal(legacySock.destroyed, true);
+  assert.equal(timers.at(-1)!.cancelled, true);
+
+  // 5. Wedged worker (connects into backlog, never replies): deterministic fake deadline expires -> false.
+  for (const ack of [true, false]) {
+    const wedgedSock = new FakeProbeSocket();
+    const wedgedP = probeUnixServe("/fake/wedged.sock", ack, 5_000, after, () => wedgedSock);
+    wedgedSock.emit("connect");
+    const t = timers.at(-1)!;
+    assert.equal(t.ms, 5_000);
+    assert.equal(t.cancelled, false);
+    t.f();
+    assert.equal(await wedgedP, false);
+    assert.equal(wedgedSock.destroyed, true);
+  }
+
+  // 6. Missing socket (connect error) fails immediately and cancels timer.
+  const errSock = new FakeProbeSocket();
+  const errP = probeUnixServe("/fake/missing.sock", true, 5_000, after, () => errSock);
+  errSock.emit("error", new Error("ENOENT"));
+  assert.equal(await errP, false);
+  assert.equal(errSock.destroyed, true);
+  assert.equal(timers.at(-1)!.cancelled, true);
 });

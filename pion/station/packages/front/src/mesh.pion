@@ -1579,14 +1579,11 @@ fn MeshRunner::dispatch_ask(self : MeshRunner, client_id : Int, asked : base_cod
       let key_bytes = mesh_unhex(key)
       self.enqueue_bind_lock(BindLockItem::Bind(client_id, ask_id, streams, key_bytes, options))
     }
-    front_wire::FrontAsk::Route(alpn, front, routes) => {
+    front_wire::FrontAsk::Route(alpn, front, routes, ack_opt) => {
       client.front = front
       client.routes = routes
       client.alpn = alpn
-      client.ack = match builders_core::json_get_last(asked, "ack") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      client.ack = ack_opt == Some(true)
       client.route_set = true
       self.sync_routes(client)
       self.reply(client_id, ask_id, op, Ok(base_codec::json_null()))
