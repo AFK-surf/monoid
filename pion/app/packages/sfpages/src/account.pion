@@ -130,7 +130,12 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       // of by itself, another added
       "accounts" =>
       sf::group_node(b, fn(g) {
+        // (its face off the card's top corner: as far from the card's top as the card's corner is round, so the corner
+        // rule asks nothing of it there; flush in the row's room it stood 22 from both edges of a 24 corner, and the
+        // rule asked the card for a 45 one. Its words and 退出登录 stay on the row's first line, the button in the
+        // card's corner: a face across the row's middle (face) would take them down off it)
         sf::link_row_node(g, name, fn() { }, note=fn() { here().email + " · " + how() }, strong=true, goes=false, lead=.LeadMade(fn(l) {
+          l.margin(.Is((0.0, own_face_clear(), 0.0, 0.0)), loc="src/sfpages/account.pion@stillfail") |> ignore
           own_face_node(l, core, fn() { here().sub }, fn() { here().email }, name, fn() { here().picture }, stint)
         }), control=fn(e) {
           // (in the card's top end corner, concentric with it: its lines under it the row's whole width)
@@ -200,6 +205,13 @@ pub fn me_node(v : view::View, core : settings::Core, here : () -> settings::Her
       }
     }
   })
+}
+
+///|
+/// How much room the first row's face keeps over it past the row's own: what brings it as far from its card's
+/// top as the card's corner is round (a card's row's words stand the list's pad and a row's inset in).
+fn own_face_clear() -> Double {
+  collections::cmp_maximum(0.0, sf::group_corner - sf::list_pad - sf::text_in)
 }
 
 ///|

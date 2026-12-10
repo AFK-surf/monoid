@@ -234,6 +234,22 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
 }
 
 ///|
+test "账号's own face on a phone (390 by 844, as settings-me is filmed): off the card's corner, as far from its top as the corner is round" {
+  let t = setting_tester(.Me, 390.0, platform=2, h=844.0)
+  let (fx, fy, fw, fh) = match t.query(view::Role::Button, label="更换头像") {
+    Some(f) => f.rect
+    Option::None => panic("abort: fail at account_wbtest.mbt:256: no face")
+  }
+  // (the card it is on: the ground round it, as wide as the page's)
+  let card = collections::arr_filter(t.drawn_rects(), fn(r) { r.0 <= fx && r.1 <= fy && r.0 + r.2 >= fx + fw && r.1 + r.3 >= fy + fh && r.2 > 300.0 })
+  if card.length() == 0 { panic("abort: fail at account_wbtest.mbt:260: no card round its face") }
+  let (cx, cy, _, _, _) = card[card.length() - 1]
+  // as far from the card's top as its corner is round, never in it (where the corner rule would ask the card to be as
+  // round as its face's distance and half: 22 in, a 45 corner, settings-me filmed)
+  if !(fy - cy >= sf::group_corner - 0.01) { panic("assertion failed at account_wbtest.mbt:264: its face \{dmath::format_double_shortest(fy - cy)} from the card's top, \{dmath::format_double_shortest(fx - cx)} from its side, in its \{dmath::format_double_shortest(sf::group_corner)} corner") }
+}
+
+///|
 test "the account page shows workspaces and can hide or restore another one" {
   for pair in [(390.0, 2), (1200.0, 0)] { let (width, platform) = pair;
     let t = setting_tester(.Me, width, platform=platform, h=1500.0)

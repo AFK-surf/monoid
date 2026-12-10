@@ -448,13 +448,14 @@ fn ws_you_node(parent : view::View, words : () -> String) -> Unit {
 
 ///|
 /// What a row does at its end (RowAction) in `e`: a quiet button as every row's on the settings' pages (账号's 退出),
-/// turning while it is under way, the failure mark before it a moment after (why in `tips`); `run` done as it is
+/// in red, as each takes someone or something away (移除, 撤回, a rig's 撤销), apart from the grey role over it, turning
+/// while it is under way, the failure mark before it a moment after (why in `tips`); `run` done as it is
 /// pressed.
 fn ws_row_action_node(e : view::View, words : String, core : settings::Core, calls : Array[String], on : () -> Array[(String, String)], tips : Option[sf::TipLayer], run : () -> Unit) -> Unit {
   e.row(.Is(true), loc="src/sfpages/workspace_page.pion@stillfail").gap(.Is(ws_tail_gap), loc="src/sfpages/workspace_page.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
   let failed = fn() { settings::failed_of(core, calls, on()) }
   e.show(fn() { failed() is Some(_) }, fn(d) { doing_mark_node(d, fn() { false }, failed, tips?=tips, size=ws_doing_mark) }, loc="src/sfpages/workspace_page.pion@stillfail")
-  sf::row_end_button_node(e, fn() { words }, run, busy=fn() { settings::is_doing(core, calls, on()) }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+  sf::row_end_button_node(e, fn() { words }, run, tone=.GhostDanger, busy=fn() { settings::is_doing(core, calls, on()) }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
 }
 
 ///|

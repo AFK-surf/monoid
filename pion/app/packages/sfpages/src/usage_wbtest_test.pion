@@ -127,6 +127,29 @@ test "usage: each day's bar 24 wide in the middle of its day, over its date, on 
 }
 
 ///|
+test "usage: the days' plot has the scale's $top and $top/2 as hairlines across it, faint but seen on the card, light and dark" {
+  let costs = [20.0, 16.0, 48.0, 80.0, 32.0, 24.0, 8.0]
+  let t = days_tester(usage_week(collections::arr_map(costs, fn(c) { [c] })))
+  // (the plot's top: the tallest bar's foot less the plot's height; its days' row as wide as the dates under it run)
+  let (_, top3, _, _) = usage_full_bars(t)[3]
+  let foot = top3 + 120.0
+  let plot_top = foot - sf::usage_plot
+  let mid = plot_top + dmath::round_half_up(sf::usage_plot / 2.0)
+  for dark in [false, true, false] {
+    sf::set_dark(Some(dark))
+    t.draw()
+    let hair = sf::alpha(sf::theme().p.text, if dark { 0.09 } else { 0.13 })
+    // (each hairline a stroke across the plot: its box a point high and its edge's blur round where it is drawn)
+    let hairs = collections::arr_filter(t.drawn_shapes(), fn(s) { s.5 == hair && s.2 > 200.0 && s.3 <= 4.0 })
+    let across = fn(y : Double) {
+      collections::arr_iter(hairs).any(fn(s) { s.1 <= y + 1.0 && s.1 + s.3 >= y - 1.0 })
+    }
+    if !(across(plot_top + 0.5)) { panic("assertion failed at usage_wbtest.mbt:157: dark \{dark}: no hairline at $top (\{dmath::format_double_shortest(plot_top)}), hairs \{hairs.length()}") }
+    if !(across(mid)) { panic("assertion failed at usage_wbtest.mbt:158: dark \{dark}: no hairline at $top/2 (\{dmath::format_double_shortest(mid)}), hairs \{hairs.length()}") }
+  }
+}
+
+///|
 test "usage: a finger slid across the days lets go on a day: it stays, the others faded; a day tapped, then tapped again, let go" {
   let costs = [20.0, 16.0, 48.0, 80.0, 32.0, 24.0, 8.0]
   let t = days_tester(usage_week(collections::arr_map(costs, fn(c) { [c] })))

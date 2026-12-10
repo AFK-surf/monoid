@@ -680,3 +680,19 @@ test "L4ES workspace settings open a panel that begins connecting, with no token
     sf::presenters_reset()
   }
 }
+
+///|
+test "the workspace's 移除 of one added and 撤回 of an invitation, light and dark: in red, apart from the grey roles over them" {
+  let t = setting_tester(.Workspace, 390.0, platform=2, h=2400.0)
+  for dark in [false, true, false] {
+    sf::set_dark(Some(dark))
+    t.draw()
+    let red = sf::theme().p.red
+    for label in ["移除", "撤回"] {
+      let (x, y, w, h) = t.get(.Button, label=label).rect
+      let inks = collections::arr_map(collections::arr_filter(t.drawn_glyphs(), fn(g) { g.0 >= x && g.0 < x + w && g.1 >= y && g.1 < y + h }), fn(g) { g.2 })
+      if inks.length() == 0 { panic("abort: fail at workspace_page_wbtest.mbt:712: dark \{dark}: \{label}'s words not drawn") }
+      if !(collections::arr_iter(inks).all(fn(k) { k == red })) { panic("assertion failed at workspace_page_wbtest.mbt:713: dark \{dark}: \{label} not in red") }
+    }
+  }
+}

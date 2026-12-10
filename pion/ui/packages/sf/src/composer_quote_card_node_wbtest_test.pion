@@ -1,4 +1,5 @@
 import "collections"
+import "dmath"
 import "signals"
 import "ui"
 import "view"
@@ -29,4 +30,27 @@ test "composer quote card: its words, the line under them the caller's, ✕ taki
   tt.click(.Button, label="移除引用")
   tt.draw()
   if !(removed.v == 1) { panic("assert_eq failed at composer_quote_card_node_wbtest.mbt:35") }
+}
+
+///|
+test "composer quote card: its words' room on their first line ends clear of its ✕ beside it" {
+  let tt = ui::Tester::new(fn(_c) { }, w=360.0, h=320.0, platform=2, loc="src/controls/composer_quote_card_node_wbtest.mbt:42:12-42:70@ui")
+  set_dark(Some(false))
+  ui::set_tree_theme(ui_theme_now)
+  let tips = TipLayer::new(fn() { Option::None })
+  let comment = ui::Field::new()
+  ui::set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.pad(.Is(24.0), loc="src/controls/composer_quote_card_node_wbtest.mbt:49:7-49:25@ui").width(.Is(Some(300.0)), loc="src/controls/composer_quote_card_node_wbtest.mbt:49:7-49:48@ui") |> ignore
+      composer_quote_card_node(page, tips, fn() { "agent" }, fn() { "先把列表的行高按估计值排好，等滚到时再量真实高度，量完再把下面的行挪到位" }, fn() { "" }, fn(b) { ui::field(b, comment, placeholder="说点什么", max_lines=1, enter_sends=true) |> ignore }, fn() { }, fn() { "移除引用" }, loc="src/controls/composer_quote_card_node_wbtest.mbt:50:7-50:80@ui")
+      |> ignore
+    }, loc="src/controls/composer_quote_card_node_wbtest.mbt:48:5-52:7@ui")
+    |> ignore
+  })
+  tt.draw()
+  let (bx, by, _, bh) = tt.get(.Button, label="移除引用").rect
+  // (its words' first line beside the ✕, and as far as they may run on it: their box's end, whatever words fill it)
+  let (qx, qy, qw, _) = collections::opt_unwrap(tt.rect_of("先把列表"))
+  if !(qy < by + bh) { panic("assertion failed at composer_quote_card_node_wbtest.mbt:58: its first line under its ✕, not beside it") }
+  if !(bx - (qx + qw) >= 6.0) { panic("assertion failed at composer_quote_card_node_wbtest.mbt:59: its words may run to \{dmath::format_double_shortest(bx - (qx + qw))} from its ✕") }
 }

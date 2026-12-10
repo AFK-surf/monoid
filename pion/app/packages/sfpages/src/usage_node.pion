@@ -738,6 +738,26 @@ fn usage_split_node(parent : view::View, v : () -> Option[codec::Json], choices_
 }
 
 ///|
+/// The days' plot's hairlines `w` wide: the scale's $top at its top and $top/2 at its middle, its $0 the rule under the
+/// plot. One point wide in the page's words' ink, about as faint as a line on the card may be (contrast_mark_least's
+/// 1.25:1): 1.28:1 on the card in either theme, where the workload plots' fainter grid (wl_grid_shapes') is under it.
+fn usage_hair_shapes(w : Double) -> Array[paint::Shape] {
+  if w <= 0.0 {
+    return []
+  }
+  let ink = usage_hair()
+  let mid_y = dmath::round_half_up(sf::usage_plot / 2.0)
+  [paint::shape_of([([0.0, 0.5, w, 0.5], false)], stroke=ink, width=1.0), paint::shape_of([([0.0, mid_y, w, mid_y], false)], stroke=ink, width=1.0)]
+}
+
+///|
+/// The ink of the days' plot's hairlines (usage_hair_shapes).
+fn usage_hair() -> Int64 {
+  let t = sf::theme()
+  sf::alpha(t.p.text, if t.dark { 0.09 } else { 0.13 })
+}
+
+///|
 /// Each day's cost as a bar on the days' foot (usage_chart's): the day seen alone in full, the others on the tint (all
 /// in full with none), what the most spent day spent over its bar (the one seen alone's, with one); a day pressed seen
 /// alone, pressed again all of them again; a finger slid across the days lets go on the one it ends on. Each day's
@@ -834,8 +854,11 @@ fn usage_chart_node(parent : view::View, v : () -> Option[codec::Json], filtered
     }, loc="src/sfpages/usage_node.pion@stillfail")
     area.box(fn(col) {
       col.grow(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/usage_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
-      col.box(fn(row) {
+      // (made by its room: the scale's $top and $top/2 as hairlines across it, under the bars, as wide as it is laid
+      // out (usage_hair_shapes); its $0 the rule under it)
+      col.by_room(fn(row, room) {
         row.row(.Is(true), loc="src/sfpages/usage_node.pion@stillfail").height(.Is(Some(sf::usage_plot)), loc="src/sfpages/usage_node.pion@stillfail").gap(.By(gap), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
+        row.shapes(.By(fn() { usage_hair_shapes(room.width()) }), loc="src/sfpages/usage_node.pion@stillfail") |> ignore
         row.each(daily, fn(d) { settings::text(Some(d), "day") }, fn(day, d) {
           let dv = fn() { Some(d.get()) }
           let key = fn() { settings::text(dv(), "day") }
