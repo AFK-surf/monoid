@@ -149,8 +149,9 @@ fn pd_roster_id(roster : PcRoster, id : String) -> Option[PcRosterStation] {
 }
 
 /// Station `address`'s head as an account's page reads it (`StationView`'s fields it reads), its overview its flags,
-/// the connects of `used` (at most `PD_CONNECTS`) as its page shows them.
-fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStation, used : Array[base_codec::Json]) -> base_codec::Json {
+/// the connects of `used` (at most `PD_CONNECTS`) as its page shows them, and its profile's quick ways to Google AI Ultra
+/// (`ultra`, `ultraEntries`) where it has any.
+fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStation, used : Array[base_codec::Json], ultra : Array[base_codec::Json]) -> base_codec::Json {
   let head = match store::pc_head_of(self.db, rs.address) {
     sql::SqlResult::Ok(Some(h)) => pc_parse(h)
     _ => base_codec::Json::Null
@@ -181,6 +182,9 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
     }
   }
   ov.push(("connects", base_codec::json_arr(connects)))
+  if ultra.length() > 0 {
+    ov.push(("ultra", base_codec::json_arr(ultra)))
+  }
   let fs : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(rs.address)),
     ("id", base_codec::json_str(rs.id)),
@@ -472,7 +476,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   }
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
-    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"))),
+    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), present::fm_ultra_entries(p, self.choose_overview_or_null(address), self.lang))),
     ("profile", p),
   ]
   let mut member_places : Array[String] = []

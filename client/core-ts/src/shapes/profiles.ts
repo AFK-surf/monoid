@@ -504,6 +504,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["claudeTokenSignIn", opt("bool"), { doc: "As Overview's." }],
     ["profileDisabledModels", opt("bool"), { doc: "As Overview's." }],
     ["profileWithheld", opt("bool"), { doc: "As Overview's." }],
+    ["ultra", vec("FlowOption"), { default: true, doc: "Its profile a person's own Google account of the Antigravity CLI's: a way to sign in to the Google AI Ultra plan\nfrom its page for each runtime of `ULTRA_RUNTIMES` its station runs, its id the Google tile's way (`ultra-<runtime>`, a\nprofile of its own) and its label its words." }],
   ], { doc: "What an account's page reads of its station's overview but its profiles." }),
   ProfileDetailAccount: struct([
     ["key", "String"],

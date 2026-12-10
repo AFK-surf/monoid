@@ -355,3 +355,69 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its page, a Pi too old, its check and quota" {
+  let root = "/tmp/sf-login-pi-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/homes"), "mkdir root")
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = 1800000000000L
+
+  // The command, in a terminal of its own, on the profile's pi/ (as Devin's).
+  let phome = root + "/homes/pi-1"
+  let penv : Array[String] = []
+  match prepare_cli_login_spec(root, "pi-1", "pi", phome, "", "", false, 3L, penv, words) {
+    Ok((prog, args, cwd, k_opt, a_opt)) => {
+      debug_assert(prog.ends_with("script") || prog == "/bin/sh", "pi sign-in wrapped in a terminal: " + prog)
+      debug_assert(args.join(" ").contains("auth") && args.join(" ").contains("google-ai-ultra"), "pi auth login google-ai-ultra: " + args.join(" "))
+      debug_assert(cwd == phome && k_opt.is_none() && a_opt.is_none(), "pi has no other steps")
+      debug_assert(penv.contains("PI_CODING_AGENT_DIR=" + phome + "/pi") && penv.contains("PI_TELEMETRY=0") && penv.contains("PI_SKIP_VERSION_CHECK=1"), "pi env: " + penv.join(","))
+      debug_assert(station_sys::lstat_raw(phome + "/pi").is_some(), "pi dir made")
+    }
+    Err((st, e)) => debug_assert(st == 400 && e == words.tr("station.login.piNoTerminal", []), "no terminal refused as Devin's: " + e)
+  }
+  for k in ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+    debug_assert(is_scrubbed_login_var(k), "scrubbed " + k)
+  }
+
+  // What Pi 1.9.0 says: its page once it asks for the final URL.
+  let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&state=s1"
+  let pp = ProfileLogin::{
+    id: "pi-1", runtime: "pi", service: "", home: phome, fresh: false, workspace: "ws-1",
+    state: "starting", url: None, user_code: None, error: None, started_at: now, expires_at: now + 60000L,
+    created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 30L,
+    out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
+    opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
+    kiro: None, agy: None, words: words,
+  }
+  pp.raw_output = "Open this URL to sign in:\r\n  " + url + "\r\nRequests on the Google AI Ultra plan follow Google's Unpaid Services terms: ...\r\n"
+  let (c1, e1) = profile_login_parse_output(pp, pp.raw_output)
+  debug_assert(!c1 && e1.is_none() && pp.state == "starting", "no page before Pi asks for the final URL")
+  pp.raw_output = pp.raw_output + "Continue with Google in your browser. If the browser is on another machine, paste the final URL from its address bar here: (http://127.0.0.1:45678/oauth2callback): "
+  let (c2, e2) = profile_login_parse_output(pp, "")
+  debug_assert(c2 && e2.is_none() && pp.state == "needs_code" && pp.url == Some(url), "pi -> needs_code with its page")
+  debug_assert(find_pi_auth_url("Open https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback").is_none(), "Antigravity's page is not Pi's")
+
+  // A Pi before 1.9.0 has no such provider: the person is told to update Pi.
+  debug_assert(pi_too_old_in("Unknown provider \"google-ai-ultra\".\nProviders: anthropic, google"), "unknown provider")
+  debug_assert(pi_too_old_in("Error: provider google-ai-ultra not found"), "google-ai-ultra not found")
+  debug_assert(!pi_too_old_in("Failed to log in to Google AI Ultra plan: Login cancelled"), "another failure is not a Pi too old")
+  let old = ProfileLogin::{ ..pp, id: "pi-old", state: "starting", url: None, raw_output: "Unknown provider \"google-ai-ultra\".\nProviders: anthropic\n", exit_code: Some(1) }
+  debug_assert(profile_login_exit_error(old) == words.tr("station.login.piTooOld", []), "pi too old says to update Pi")
+  let other = ProfileLogin::{ ..pp, id: "pi-other", state: "verifying", raw_output: "Failed to log in to Google AI Ultra plan: invalid_grant\n", exit_code: Some(1) }
+  debug_assert(profile_login_exit_error(other).contains("invalid_grant"), "another failure says what Pi said")
+
+  // `pi auth check --provider google-ai-ultra --json`.
+  debug_assert(pi_ultra_check_state("{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n") == "ok", "ready")
+  debug_assert(pi_ultra_check_state("{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"credentials_not_configured\"}") == "login", "not_ready")
+  debug_assert(pi_ultra_check_state("{\"status\":\"invalid\",\"provider\":\"google-ai-ultra\",\"reason\":\"invalid_state\"}") == "login", "invalid")
+  debug_assert(pi_ultra_check_state("{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"provider_not_found\"}") == "too_old", "a Pi too old for the provider")
+  debug_assert(pi_ultra_check_state("") == "failed" && pi_ultra_check_state("pi: command not found") == "failed", "anything else fails")
+
+  // No quota endpoint: unsupported, as Devin's.
+  match check_quota_static_dispatch("subscription", "pi", "", words, now) {
+    Some(q) => debug_assert(field(q, "state") == "unsupported" && field(q, "detail") == words.tr("station.quota.piUnsupported", []), "pi quota unsupported")
+    None => panic("pi subscription quota not answered")
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

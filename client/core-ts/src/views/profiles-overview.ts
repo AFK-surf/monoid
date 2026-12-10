@@ -554,7 +554,10 @@ function prepareOverviewItems(rawItems: J[]): PreparedOverview {
     return [find(ws, "gemini", "long"), find(ws, "gemini", "short")];
   };
   const gemini = active.filter((i) => {
-    if (groupOf(i) !== "agy" || i?.profile?.access?.kind === "service") return false;
+    // (a Google account signed in through another runtime than the Antigravity CLI (Google AI Ultra's, views/profiles.ts
+    // `ULTRA_RUNTIMES`) reads no Gemini allowance: none of the pool)
+    const runtime = i?.profile?.runtime;
+    if (groupOf(i) !== "agy" || i?.profile?.access?.kind === "service" || (typeof runtime === "string" && runtime !== "agy")) return false;
     const [long, short] = geminiOf(i);
     return !(long === null && short === null && i?.profile?.quota?.state === "ok" && !needsFix(i));
   });

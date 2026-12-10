@@ -398,6 +398,7 @@ const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
   devin: "station.profile.devinSubscription",
   agy: "station.profile.agySubscription",
   kiro: "station.profile.kiroSubscription",
+  pi: "station.profile.piSubscription",
 };
 
 /// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
@@ -1730,6 +1731,8 @@ export class Accounts {
       if (p.runtime === "devin") return tr(lang, "station.profile.devinSubscription");
       if (p.runtime === "agy") return tr(lang, "station.profile.agySubscription");
       if (p.runtime === "kiro") return tr(lang, "station.profile.kiroSubscription");
+      // (Pi keeps no email of its Google AI Ultra plan sign-in)
+      if (p.runtime === "pi") return tr(lang, "station.profile.piSubscription");
       return profileId;
     };
     const name = signedIn

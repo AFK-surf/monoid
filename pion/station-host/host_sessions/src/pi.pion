@@ -27,6 +27,21 @@ fn pi_prepare_launch(profile_home : String, skey : String, instr : String) -> Re
   Ok(())
 }
 
+// What `pi auth check --provider google-ai-ultra --json` says of a profile's Google AI Ultra sign-in as a check's state:
+// `too_old` a Pi with no such provider (before 1.9.0), `ok` ready (Pi renewed its token where it had to), `login` not
+// signed in or no longer valid, `failed` anything else.
+fn pi_ultra_check_state(stdout : String) -> String {
+  match base_codec::json_parse(stdout.trim()) {
+    Ok(j) if base_codec::json_get(j, "reason") is Some(Str("provider_not_found")) => "too_old"
+    Ok(j) => match base_codec::json_get(j, "status") {
+      Some(Str("ready")) => "ok"
+      Some(Str("not_ready")) | Some(Str("invalid")) => "login"
+      _ => "failed"
+    }
+    Err(_) => "failed"
+  }
+}
+
 fn pi_extract_session_id(spec : station_drivers::DriverLaunchSpec, fallback : String) -> String {
   match spec.opening_meta_json {
     Some(raw) if raw != "" => match base_codec::json_parse(raw) {

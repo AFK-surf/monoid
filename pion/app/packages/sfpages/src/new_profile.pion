@@ -322,9 +322,10 @@ fn providers_sample_node(b : view::View) -> Unit {
 
 ///|
 /// Whether a way to connect (the core's method id) is a sign-in, as against a key: a plan, Google's company plan and
-/// Colab, and each way a Kiro account is signed in to (`kiro-google`, `kiro-github`, `kiro-builder-id`).
+/// Colab, each way to Google AI Ultra (`ultra-<runtime>`) and each way a Kiro account is signed in to (`kiro-google`,
+/// `kiro-github`, `kiro-builder-id`).
 fn signs_in(way : String) -> Bool {
-  way == "plan" || way == "enterprise" || way == "colab" || way.starts_with("kiro-")
+  way == "plan" || way == "enterprise" || way == "colab" || way.starts_with("ultra-") || way.starts_with("kiro-")
 }
 
 ///|

@@ -1693,6 +1693,28 @@ async function allUp(t: ReturnType<typeof setup>, ids = ["a", "b", "c"]): Promis
   for (const id of ids) t.set(hostOf(`ws/${id}`), hostInfo(id));
 }
 
+test("a_persons_own_google_accounts_page_offers_signing_in_to_google_ai_ultra_with_pi_where_its_station_runs_pi", async () => {
+  // (`profileDetail`'s station head says its ways, `ultra`: each the Google tile's way of its id and its words)
+  const t = setup({ all: true });
+  const [mine, company, claude] = [ui(), ui(), ui()];
+  const agy = (id: string, access: J): J => profile(id, { runtime: "agy", runtimes: ["agy"], access });
+  const runs = (id: string): J => ({ id, name: id, installed: true, updatable: false, newer: false, state: "idle" });
+  const profiles = [agy("g", { kind: "subscription", key: "" }), agy("e", { kind: "subscription", key: "", enterprise: true }), profile("c")];
+  await allUp(t, ["a"]);
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy"), runs("pi")] });
+  t.subscribe(1, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "g" });
+  t.subscribe(2, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "e" });
+  t.subscribe(3, { topic: "profileDetail", scope: "ws", station: "ws/a", id: "c" });
+  await t.readAll([[mine, 1], [company, 2], [claude, 3]]);
+  assert.deepEqual(mine.value.station.overview.ultra, [{ id: "ultra-pi", label: "用 Pi 登录 Google AI Ultra" }]);
+  assert.deepEqual(company.value.station.overview.ultra, [], "a company's Google account: none");
+  assert.deepEqual(claude.value.station.overview.ultra, [], "a Claude account: none");
+  // A station that does not run Pi: none.
+  t.set(overview("ws/a"), { ...busyOverview(20, false), profiles, updates: [runs("agy")] });
+  await t.read(mine, 1);
+  assert.deepEqual(mine.value.station.overview.ultra, []);
+});
+
 test("a_list_of_stations_is_rows_one_station_its_page_and_the_models_are_the_cores_own", async () => {
   // Each model with each account's quota was most of a phone's list (463 KB, 25-86 ms each time it came, 2026-11-10):
   // a list's item is what its row shows, a station's page asks that station.

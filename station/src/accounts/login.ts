@@ -34,6 +34,11 @@
 //   (<home>/kiro/data/kiro-cli/data.sqlite3) is set aside before it starts, put back unless the sign-in is done, and
 //   removed once it is (never `kiro-cli logout`, which could end the account's sign-in elsewhere). One left set aside by
 //   a station that ended mid-sign-in is put back on start, check and session open whenever no sign-in is under way.
+// - Pi: `pi auth login google-ai-ultra` (Pi 1.9.0), in a terminal of its own as Devin's (its question reads only from
+//   one), its directory the profile's pi/ (agents/pi.ts piAuthEnv). It prints a link at accounts.google.com coming back
+//   to its own loopback port: opened in the station's browser, Pi takes it there and ends by itself, as Claude's; in the
+//   person's own, they paste the address it came back to (the final URL), typed in as Devin's code is. A Pi from before
+//   says it knows no such provider (`piTooOld`).
 // - OpenCode Go (`startConsole`): no command; the station asks the OpenCode Console for a code itself (console.ts) and
 //   keeps asking until it is approved, then leaves the tokens in the profile's home. The page shows it as Codex's.
 // - Kimi Code (`startKimi`): the same with Kimi's device grant (kimi.ts).
@@ -55,6 +60,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
+import { PI_ULTRA, piAuthEnv, piHome } from "../agents/pi.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
@@ -94,20 +100,20 @@ export type LoginJob = {
 const pageKey = (profile: string) => `profile:${profile}`;
 
 const TIMEOUT_MS = 15 * 60_000;
-/// How long Claude's and Devin's commands are given to take a pasted code and end: past it the sign-in fails, saying to
+/// How long Claude's, Devin's and Pi's commands are given to take a pasted code and end: past it the sign-in fails, saying to
 /// start again, rather than showing 正在完成登录 till the sign-in's own 15 minutes run out.
 export const VERIFY_WAIT_MS = 90_000;
 /// What `claude auth login` says of a pasted code it would not take (2.1.321: no `#`, or nothing on one side of it); it
 /// then waits for Enter and another code, never ending by itself.
 const CLAUDE_CODE_REFUSED = "make sure the full code was copied";
 /// Variables that would make the login command talk to something other than the subscription.
-const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "OPENAI_API_KEY", "GROK_HOME", "GROK_AUTH", "GROK_AUTH_PATH", "XAI_API_KEY", "WINDSURF_API_KEY", "XDG_DATA_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT", "ANTIGRAVITY_GEMINI_DIR", "KIRO_HOME", "KIRO_DATA_DIR", "KIRO_API_KEY", "KIRO_MODEL"];
+const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_HOME", "OPENAI_API_KEY", "GROK_HOME", "GROK_AUTH", "GROK_AUTH_PATH", "XAI_API_KEY", "WINDSURF_API_KEY", "XDG_DATA_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "AGY_ACCOUNT", "ANTIGRAVITY_GEMINI_DIR", "KIRO_HOME", "KIRO_DATA_DIR", "KIRO_API_KEY", "KIRO_MODEL", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"];
 /// The terminal Devin's login runs in: wide, so that its link is printed on one line.
 const DEVIN_COLS = 1000;
 const DEVIN_ROWS = 40;
 
 /// The login commands, by runtime.
-export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string };
+export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string; pi?: string };
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;
@@ -367,6 +373,7 @@ export class LoginManager {
       profile.runtime === "devin" ? await platform.terminalSoon(this.commands.devin ?? "devin", ["auth", "login", "--force-manual-token-flow"], DEVIN_COLS, DEVIN_ROWS)
       : profile.runtime === "agy" ? await platform.terminalSoon(this.commands.agy ?? "agy", [], DEVIN_COLS, DEVIN_ROWS)
       : profile.runtime === "kiro" ? await platform.terminalSoon(this.commands.kiro ?? "kiro-cli", ["login", "--use-device-flow"], DEVIN_COLS, DEVIN_ROWS)
+      : profile.runtime === "pi" ? await platform.terminalSoon(this.commands.pi ?? "pi", ["auth", "login", PI_ULTRA], DEVIN_COLS, DEVIN_ROWS)
       : null;
     this.cancel(profile.id);
     this.finished.delete(profile.id);
@@ -413,6 +420,12 @@ export class LoginManager {
       dirs.push(env.XDG_DATA_HOME);
       pathCommand = this.commands.devin ?? "devin";
       if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.devinNoTerminal"));
+      [command, args] = terminal;
+    } else if (profile.runtime === "pi") {
+      env = piAuthEnv(profile.home, env);
+      dirs.push(piHome(profile.home));
+      pathCommand = this.commands.pi ?? "pi";
+      if (terminal === null) return this.refused(profile.id, profile.runtime, tr(lang, "station.login.piNoTerminal"));
       [command, args] = terminal;
     } else if (stage !== null) {
       env.HOME = stage;
@@ -559,6 +572,7 @@ export class LoginManager {
       if (!current || current.run !== run) return;
       current.exited = true;
       if (code === 0) return this.finish(id, "done", null);
+      if (current.job.runtime === "pi" && piTooOld(current.output)) return this.finish(id, "failed", tr(lang, "station.login.piTooOld"));
       const after = current.said !== undefined ? lastLines(stripAnsi(current.said)) : "";
       const said = after !== "" ? after : lastLines(current.output);
       const shown = code !== null ? String(code) : signal ? "signal" : "signal";
@@ -803,7 +817,7 @@ export class LoginManager {
     return { ...failed };
   }
 
-  /// Claude and Devin: the code the browser showed after approving. The Antigravity CLI's company account with no
+  /// Claude and Devin: the code the browser showed after approving; Pi: the address its browser came back to. The Antigravity CLI's company account with no
   /// licence: its Google Cloud project, the same way (`needs_project`).
   async submitCode(profile: string, code: string, lang: Lang = stationLang()): Promise<LoginJob> {
     const running = this.jobs.get(profile);
@@ -838,7 +852,7 @@ export class LoginManager {
     running.stop = undefined;
     running.job.state = "verifying";
     if (running.job.runtime === "claude") running.said = "";
-    if (running.job.runtime === "claude" || running.job.runtime === "devin") {
+    if (running.job.runtime === "claude" || running.job.runtime === "devin" || running.job.runtime === "pi") {
       running.stop = this.background.after(VERIFY_WAIT_MS, () => { // timer: a deadline for the command to take the code
         if (this.jobs.get(profile) === running && running.job.state === "verifying") this.finish(profile, "failed", tr(running.lang, "station.login.verifyTimedOut"));
       });
@@ -847,8 +861,8 @@ export class LoginManager {
     await new Promise<void>((resolve, reject) => {
       const stdin = running.child?.stdin;
       if (!stdin || stdin.destroyed) return resolve();
-      // Devin and the Antigravity CLI read it in a terminal of their own, where Enter is a carriage return.
-      const terminal = running.job.runtime === "devin" || running.job.runtime === "agy";
+      // Devin, the Antigravity CLI and Pi read it in a terminal of their own, where Enter is a carriage return.
+      const terminal = running.job.runtime === "devin" || running.job.runtime === "agy" || running.job.runtime === "pi";
       stdin.write(`${clean}${terminal ? "\r" : "\n"}`, (error) => (error ? reject(error) : resolve()));
     });
     if (running.job.runtime === "agy") this.awaitAgy(profile, running);
@@ -1286,6 +1300,14 @@ export function parse(job: LoginJob, output: string, kiro: KiroMethod = "builder
       job.state = "needs_code";
       return true;
     }
+  } else if (job.runtime === "pi") {
+    // (its scope asks for the plan's allowance: no other Google sign-in's link)
+    const url = urls.find((u) => u.startsWith("https://accounts.google.com/o/oauth2/") && u.includes("generative-language.peruserquota"));
+    if (url !== undefined && output.toLowerCase().includes("paste the final url")) {
+      job.url = url;
+      job.state = "needs_code";
+      return true;
+    }
   } else if (job.runtime === "kiro") {
     const url = urls.find((u) => kiroLink(kiro, u));
     const code = deviceCode(output);
@@ -1361,6 +1383,12 @@ export function agyCallbackCode(tabUrl: string | null, authUrl: string | null): 
   } catch {}
   if (state !== "" && back.searchParams.get("state") !== state) return null;
   return code;
+}
+
+/// Whether what `pi auth login` said on failing is a Pi from before 1.9.0's: it knows no Google AI Ultra provider.
+export function piTooOld(output: string): boolean {
+  const lower = output.toLowerCase();
+  return lower.includes("unknown provider") || (lower.includes(PI_ULTRA) && lower.includes("not found"));
 }
 
 /// A one-time code like ABCD-12345: four capitals or digits, a dash, four to six more.

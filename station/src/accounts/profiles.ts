@@ -19,6 +19,7 @@ import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./c
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
 import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
+import { PI_ULTRA, PI_ULTRA_MODELS, piAuthEnv, piHome } from "../agents/pi.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
@@ -166,9 +167,11 @@ export function accessKinds(runtime: Runtime): AccessKind[] {
   // Antigravity CLI: a Google account signed in to (its plan: Google AI Pro / Ultra), a Gemini key, or its own variables.
   if (runtime === "agy") return ["subscription", "api-provider", "env"];
   if (runtime === "claude") return ["subscription", "opencode-go", "anthropic-api", "api-provider", "env"];
-  // DeepSeek Harness has no subscription to sign in to here: an account of its own is set up by variables. Neither has
-  // Pi here (its own sign-ins are not offered yet): it runs on the same keys, on pi-ai as DeepSeek Harness's routes do.
-  if (runtime === "dsh" || runtime === "pi") return ["opencode-go", "anthropic-api", "api-provider", "env"];
+  // DeepSeek Harness has no subscription to sign in to here: an account of its own is set up by variables.
+  if (runtime === "dsh") return ["opencode-go", "anthropic-api", "api-provider", "env"];
+  // Pi: the Google AI Ultra plan signed in to (its only sign-in offered here, Pi's own: agents/pi.ts), or the same keys
+  // as DeepSeek Harness, on pi-ai as its routes do.
+  if (runtime === "pi") return ["subscription", "opencode-go", "anthropic-api", "api-provider", "env"];
   // Grok Build: SuperGrok signed in to, an xAI key, or its own variables.
   if (runtime === "grok") return ["subscription", "api-provider", "env"];
   // Cursor: a Cursor account signed in to (it takes no provider's key), or its own variables (CURSOR_API_KEY).
@@ -193,7 +196,7 @@ export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runt
   if (kind === "opencode-go") return ["claude", "codex", "dsh", "pi"];
   if (kind === "anthropic-api") return ["claude", "dsh", "pi"];
   if (kind === "api-provider") return [];
-  if (kind === "subscription" && (runtime === "dsh" || runtime === "pi")) return [];
+  if (kind === "subscription" && runtime === "dsh") return [];
   return runtime ? [runtime] : [];
 }
 
@@ -201,7 +204,7 @@ export function runtimesOf(kind: AccessKind, runtime: Runtime | undefined): Runt
 export const runtimesFor = (access: Json, runtime: unknown): Runtime[] => profileRuntimes({ id: "", home: "", runtime: runtime as Runtime, access });
 
 /// The command to sign a subscription profile in, run on the station's machine.
-/// None for DeepSeek Harness, which has no subscription here. One on the machine's own login (`machine`) is signed in
+/// None for DeepSeek Harness, which has no subscription here. Pi's signs in to the Google AI Ultra plan. One on the machine's own login (`machine`) is signed in
 /// where the machine's is, its usual home (machine-logins.ts): its own home holds no login, so signing that in changes
 /// nothing it uses.
 export const loginCommand = (runtime: Runtime | undefined, home: string, machine = false, os: string = platform.os) =>
@@ -212,6 +215,7 @@ export const loginCommand = (runtime: Runtime | undefined, home: string, machine
   : runtime === "grok" ? `GROK_HOME=${join(home, "grok")} grok login --device-auth`
   : runtime === "devin" ? `XDG_DATA_HOME=${devinData(home)} devin auth login --force-manual-token-flow`
   : runtime === "agy" ? `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=${AGY_FILE_TOKENS.AGY_CLI_FORCE_FILE_TOKEN_STORAGE} SSH_CLIENT='${AGY_FILE_TOKENS.SSH_CLIENT}' HOME=${agyHome(home)} agy`
+  : runtime === "pi" ? `PI_CODING_AGENT_DIR=${piHome(home)} pi auth login ${PI_ULTRA}`
   : runtime === "kiro" ? (os === "macos" ? `HOME=${kiroMacAuthHome(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow` : `XDG_DATA_HOME=${kiroData(home)} KIRO_HOME=${kiroHome(home)} kiro-cli login --use-device-flow`)
   : runtime === "copilot" ? ""
   : "";
@@ -520,6 +524,21 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
       if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
+  }
+  if (o.kind === "subscription" && o.runtime === "pi") {
+    // `pi auth check` in the profile's Pi directory says whether its Google AI Ultra plan sign-in is ready (renewing
+    // one run out and writing it back): exit 0 ready, 1 not_ready, 2 invalid, the JSON on stdout either way. The plan
+    // lists no models: Pi's catalog's are its.
+    const output = await statusOf("pi", ["auth", "check", "--provider", PI_ULTRA, "--json"], piAuthEnv(o.home, o.env));
+    let said: Json = null;
+    try {
+      said = JSON.parse(output.stdout);
+    } catch {}
+    // A Pi from before 1.9.0 knows no such provider.
+    if (said?.reason === "provider_not_found") return check("failed", t("station.login.piTooOld"), null);
+    if (said?.status === "ready") return check("ok", t("station.profile.signedIn"), [...PI_ULTRA_MODELS]);
+    if (said?.status === "not_ready" || said?.status === "invalid") return check("login", t("station.profile.signedOut"), null);
+    throw new Error(`Command failed: pi auth check\n${`${output.stdout}${output.stderr}`.trim()}`);
   }
   return check("unknown", t("station.profile.envUnchecked"), null);
 }

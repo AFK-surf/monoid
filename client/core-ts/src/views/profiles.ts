@@ -56,12 +56,17 @@ function account(p: J): string | null {
 export const GROUPS = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"] as const;
 const GROUP_ORDER = new Map<string, number>(GROUPS.map((g, i) => [g, i]));
 
+/// The runtimes whose subscription is the Google AI Ultra plan's separate allowance for third-party coding agents: a Google
+/// account signed in through one is Google's (`agy`'s group), Google's tile offers a way of each the station runs
+/// (`ultra-<runtime>`), and a Google account's page a quick way to each. Every one of those decisions is of this list.
+export const ULTRA_RUNTIMES: readonly string[] = ["pi"];
+
 export function group(p: J): (typeof GROUPS)[number] {
   if (p.access?.kind === "service") return (p.access?.service ?? p.service) === "colab" ? "colab" : "service";
   if (p.access?.login === true) return p.access?.provider === "kimi-code" ? "kimi" : "opencode";
   if (p.access?.kind === "api-provider" && provider(String(p.access?.provider ?? ""))?.served === true) return "local";
   if (p.access?.kind !== "subscription") return "key";
-  return p.runtime === "codex" ? "chatgpt" : p.runtime === "grok" ? "grok" : p.runtime === "cursor" ? "cursor" : p.runtime === "devin" ? "devin" : p.runtime === "copilot" ? "copilot" : p.runtime === "kiro" ? "kiro" : p.runtime === "agy" ? "agy" : "claude";
+  return p.runtime === "codex" ? "chatgpt" : p.runtime === "grok" ? "grok" : p.runtime === "cursor" ? "cursor" : p.runtime === "devin" ? "devin" : p.runtime === "copilot" ? "copilot" : p.runtime === "kiro" ? "kiro" : p.runtime === "agy" || ULTRA_RUNTIMES.includes(p.runtime) ? "agy" : "claude";
 }
 
 /// A kind of account in words: Claude 订阅.

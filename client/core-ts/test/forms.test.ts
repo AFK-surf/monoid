@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, Tokens } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, Tokens, ultraEntries } from "../src/forms.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -901,6 +901,63 @@ test("Google Vertex AI is offered as a way under the Google tile when google-ver
   view = flows.value(topic);
   assert.equal(view.step, "method");
   assert.deepEqual(view.choices.map((c: J) => c.id), ["plan", "enterprise", "vertex"]);
+});
+
+test("google_ai_ultra_in_pi_is_a_way_of_the_google_tile_where_the_station_runs_pi_and_signs_in_pi", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  // A station that runs Pi (and the Antigravity CLI): Ultra beside the plan, the company plan and the key.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }, { id: "pi", name: "Pi", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  let view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.equal(view.step, "method");
+  assert.deepEqual(view.choices.map((c: J) => c.id), ["plan", "enterprise", "ultra-pi", "key"]);
+  assert.deepEqual(view.choices[2], { id: "ultra-pi", title: "Google AI Ultra（Pi）", hint: "用 Ultra 给第三方编程工具的单独额度，在 Pi 里跑 Gemini 4" });
+  // (the plan of the Antigravity CLI as it was)
+  assert.deepEqual(view.choices[0].title, "订阅 · Google AI");
+  flows.change(topic, 1, "edit", { method: "ultra-pi" });
+  view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.deepEqual([view.step, view.method, view.canSubmit, view.usesLine], ["connect", "ultra-pi", false, "添加后可用于：Pi"]);
+  assert.deepEqual(view.signIn, { runtime: "pi", provider: "Google", kind: "google" });
+  // Back goes to the ways, the plan's sign-in is still the Antigravity CLI's.
+  flows.change(topic, 1, "edit", { back: true });
+  assert.equal(flows.value(topic).step, "method");
+  flows.change(topic, 1, "edit", { method: "plan" });
+  assert.deepEqual(flows.value(topic).signIn, { runtime: "agy", provider: "Google", kind: "google" });
+  // Pi listed but not installed: installed first, the sign-in after.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "pi", name: "Pi", installed: false, updatable: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["ultra-pi", "key"]);
+  flows.change(topic, 1, "edit", { method: "ultra-pi" });
+  view = flows.value(topic);
+  assert.equal(view.signIn, null);
+  assert.equal(view.install?.state, "missing");
+  // A station that does not list Pi: no Ultra.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["plan", "enterprise", "key"]);
+  // A profile signed in so names Google as whom it signs in to, as the Antigravity CLI's does.
+  assert.deepEqual(signInOf("pi"), { provider: "Google", kind: "google" });
+});
+
+test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_it_only_for_a_persons_own_google_account_where_pi_runs", () => {
+  const updates = [{ id: "agy", installed: true }, { id: "pi", installed: true }];
+  const own = { runtime: "agy", access: { kind: "subscription", key: "" } };
+  assert.deepEqual(ultraEntries(own, { updates }), [{ id: "ultra-pi", label: "用 Pi 登录 Google AI Ultra" }]);
+  assert.deepEqual(ultraEntries({ ...own, access: { kind: "subscription", key: "", enterprise: true } }, { updates }), [], "a company's");
+  assert.deepEqual(ultraEntries({ ...own, access: { kind: "api-provider", key: "k", provider: "google-vertex" } }, { updates }), [], "a key");
+  assert.deepEqual(ultraEntries({ runtime: "pi", access: { kind: "subscription", key: "" } }, { updates }), [], "Pi's own");
+  assert.deepEqual(ultraEntries(own, { updates: [{ id: "agy", installed: true }] }), [], "no Pi on the station");
+  // What its page sends as it opens the add page (`profile.flow.edit`): the Google tile and its entry's way at once.
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates } });
+  flows.change(topic, 1, "edit", { provider: "google", method: "ultra-pi" });
+  const view = flows.value(topic);
+  assert.deepEqual([view.step, view.method], ["connect", "ultra-pi"]);
+  assert.deepEqual(view.signIn, { runtime: "pi", provider: "Google", kind: "google" });
 });
 
 test("a_connect_opened_with_its_platform_chosen_begins_on_that_platforms_first_step_and_closes_back_to_where_it_was_chosen", () => {

@@ -24,6 +24,7 @@ import { merge } from "../entries.ts";
 import { lowerBound } from "../ordered.ts";
 import { CoreError } from "../error.ts";
 import * as format from "../format.ts";
+import { ultraEntries } from "../forms.ts";
 import { current as lang, t } from "../i18n.ts";
 import * as jobs from "../jobs.ts";
 import * as looks from "../looks.ts";
@@ -6038,6 +6039,10 @@ export class Views implements Owner {
       if (v !== undefined) head[k] = v;
     }
     head.connects = used.flatMap((u) => connects.filter((c) => get(c, "id") === u));
+    // (of the station's overview as it said it, as the add-profile pages read it: its page's profile keeps no company mark)
+    const said = this.ok({ topic: "overview", station: address });
+    const ultra = ultraEntries(arr(get(said, "profiles")).find((p) => get(p, "id") === pid) ?? profile, said);
+    if (ultra.length > 0) head.ultra = ultra;
     const station: Record<string, unknown> = { station: address, id: get(page.ok, "id"), name: get(page.ok, "name"), online: get(page.ok, "online") === true };
     if (get(page.ok, "unprotected") === true) station.unprotected = true;
     if (isObject(get(page.ok, "safeModeBlock"))) station.safeModeBlock = get(page.ok, "safeModeBlock");

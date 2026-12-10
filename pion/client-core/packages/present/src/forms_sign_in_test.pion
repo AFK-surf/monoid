@@ -31,6 +31,7 @@ test "signInOf: each runtime's subscription, Kiro's ways, OpenCode Go, Kimi Code
     ("claude", "kiro-github", "", "Claude|claude"),
     ("agy", "", "", "Google|google"),
     ("agy", "agy-enterprise", "", "Google|google"),
+    ("pi", "", "", "Google|google"),
     ("claude", "opencode-go", "", "OpenCode|opencode"),
     ("claude", "kimi-code", "", "Kimi|kimi"),
     ("", "", "colab", "Google Colab|colab"),
@@ -52,6 +53,8 @@ test "signInFor: the sign-in a connect step starts carries its kind beside its p
   si_must(copilot == "{\"runtime\":\"copilot\",\"provider\":\"GitHub\",\"kind\":\"copilot\"}", "copilot: " + copilot)
   let kiro = base_codec::json_stringify(fm_sign_in_for(Some("kiro"), access=Some("kiro-builder-id")))
   si_must(kiro == "{\"runtime\":\"kiro\",\"access\":\"kiro-builder-id\",\"provider\":\"AWS Builder ID\",\"kind\":\"kiro\"}", "kiro: " + kiro)
+  let pi = base_codec::json_stringify(fm_sign_in_for(Some("pi")))
+  si_must(pi == "{\"runtime\":\"pi\",\"provider\":\"Google\",\"kind\":\"google\"}", "pi: " + pi)
   let colab = base_codec::json_stringify(fm_sign_in_for(None, service=Some("colab")))
   si_must(colab == "{\"service\":\"colab\",\"provider\":\"Google Colab\",\"kind\":\"colab\"}", "colab: " + colab)
 }

@@ -93,6 +93,33 @@ test "accounts-models parity: Pi and DSH Pi-route launches honor catalog model_s
   debug_assert(!pi_unknown.setup_json.unwrap_or("").contains("\"image\""), "unknown text model must stay text-only")
 }
 
+test "accounts parity: a Pi subscription runs Pi's own Google AI Ultra provider, no route of the station's" {
+  let ultra = Profile::{ ..Profile::default("p-ultra", Some(RuntimeKind::Pi), "/tmp/ultra-home"), access_kind: AccessKind::Subscription }
+  let rts = profile_runtimes(ultra)
+  debug_assert(rts.length() == 1 && runtime_kind_eq(rts[0], RuntimeKind::Pi), "a Pi subscription runs Pi")
+  debug_assert(pi_route(ultra).is_none(), "no route of the station's")
+  let dsh_sub = Profile::{ ..Profile::default("p-dsh-sub", Some(RuntimeKind::Dsh), "/tmp/dsh-sub"), access_kind: AccessKind::Subscription }
+  debug_assert(profile_runtimes(dsh_sub).length() == 0, "DeepSeek Harness stays without a subscription")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"u\",\"home\":\"homes/u\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}]}") == "accepted", "pi subscription accepted")
+  debug_assert(check_cfg_err("{\"profiles\":[{\"id\":\"d\",\"home\":\"homes/d\",\"runtime\":\"dsh\",\"access\":{\"kind\":\"subscription\"}}]}") != "accepted", "dsh subscription still refused")
+  let base = OpenOptions::new("chat:c-ultra", ultra, "/tmp/ws", "http://127.0.0.1:9/mcp", "tok", "/tmp/h", fn(_) { false }, fn() { "33333333-3333-4333-8333-333333333333" })
+  let model_arg = fn(spec : DriverLaunchSpec) -> String {
+    for i in 0..<(spec.args.length() - 1) { if spec.args[i] == "--model" { return spec.args[i + 1] } }
+    ""
+  }
+  let plain = match build_pi_launch(OpenOptions::{ ..base, effort: Some("high") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(model_arg(plain) == "google-ai-ultra/gemini-4-hydrogen", "the plan's default model: " + model_arg(plain))
+  debug_assert(plain.args.contains("--thinking") && plain.args.contains("high"), "effort as today")
+  debug_assert(plain.args.contains("--offline") && plain.args.contains("--no-extensions"), "the rest unchanged")
+  debug_assert(!plain.setup_json.unwrap_or("").contains("\"provider\""), "no provider registered by the bridge")
+  debug_assert(pair_val(plain.env, PI_KEY) is None, "no key in the environment")
+  debug_assert(pair_val(plain.env, "PI_CODING_AGENT_DIR") == Some("/tmp/ultra-home/pi"), "Pi's directory the home's pi/")
+  let own = match build_pi_launch(OpenOptions::{ ..base, profile: Profile::{ ..ultra, model: Some("gemini-4-carbon") } }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(model_arg(own) == "google-ai-ultra/gemini-4-carbon", "the profile's model")
+  let asked = match build_pi_launch(OpenOptions::{ ..base, model: Some("gemini-3.5-flash-lite") }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(model_arg(asked) == "google-ai-ultra/gemini-3.5-flash-lite", "the session's model")
+}
+
 fn pair_val(pairs : Array[(String, String)], key : String) -> Option[String] {
   for p in pairs {
     if p.0 == key { return Some(p.1) }

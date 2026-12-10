@@ -436,6 +436,7 @@ fn fm_sign_in_runtime(runtime : String) -> (String, String) {
     "copilot" => ("GitHub", "copilot")
     "kiro" => ("Kiro", "kiro")
     "agy" => ("Google", "google")
+    r if ch_has(ULTRA_RUNTIMES, r) => ("Google", "google")
     _ => ("", "")
   }
 }

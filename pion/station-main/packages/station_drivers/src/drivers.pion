@@ -1220,6 +1220,11 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
       args.push("--model")
       args.push("stillfail/" + m)
     }
+    // The Google AI Ultra plan signed in to: Pi's own provider, which finds its sign-in in Pi's directory.
+    None if access_kind_eq(opts.profile.access_kind, AccessKind::Subscription) => {
+      args.push("--model")
+      args.push(PI_ULTRA_PROVIDER + "/" + model.unwrap_or(PI_ULTRA_MODELS[0]))
+    }
     None => match model {
       Some(m) => {
         args.push("--model")

@@ -334,6 +334,7 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "WINDSURF_API_KEY" || k == "XDG_DATA_HOME" || k == "GEMINI_API_KEY" || k == "GOOGLE_API_KEY" ||
   k == "AGY_ADC_AUTH" || k == "AGY_ACCOUNT" || k == "ANTIGRAVITY_GEMINI_DIR" ||
   k == "KIRO_HOME" || k == "KIRO_DATA_DIR" || k == "KIRO_API_KEY" || k == "KIRO_MODEL" || k == "SSH_CONNECTION" ||
+  k == "PI_CODING_AGENT_DIR" || k == "PI_CODING_AGENT_SESSION_DIR" ||
   k == "BROWSER" || k == "GH_BROWSER" || k == "STILLFAIL_LOGIN_OPENED" || k == "TERM"
 }
 
@@ -394,7 +395,7 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
 }
 
 fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : String, home : String, fresh : Bool, workspace : String = "", email : String = "", kiro_method : String = "", agy_enterprise : Bool = false, words : Option[host_upkeep::Words] = None) -> host_http::Reply {
-  if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" {
+  if runtime != "codex" && runtime != "claude" && runtime != "grok" && runtime != "devin" && runtime != "kiro" && runtime != "agy" && runtime != "pi" {
     return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
   }
   let now = host_shim::wall_ms()
@@ -586,7 +587,7 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
   if clean.contains("\u{0}") || clean.contains("\n") || clean.contains("\r") || clean.length() > 16384 {
     return (said(400,"invalid sign-in code"),false)
   }
-  let eol = if p.runtime == "devin" || p.runtime == "agy" { "\r" } else { "\n" }
+  let eol = if p.runtime == "devin" || p.runtime == "agy" || p.runtime == "pi" { "\r" } else { "\n" }
   match p.child {
     Some(ch) if ch.write_stdin((clean + eol).to_bytes()) => ()
     _ => return (said(400,not_waiting),false)
@@ -738,7 +739,7 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
     p.create_error = Some("cannot move login home")
     return
   }
-  let display_name = match email { Some(e) => e; None => p.runtime }
+  let display_name = match email { Some(e) => e; None => if p.runtime == "pi" { p.words.tr("station.profile.piSubscription", []) } else { p.runtime } }
   let acc_fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("subscription"))]
   match p.agy { Some(st) if st.enterprise => acc_fields.push(("enterprise", base_codec::json_bool(true))); _ => () }
   match p.kiro { Some(ks) => kiro_note_account(dest, "", ks.method); None => () }

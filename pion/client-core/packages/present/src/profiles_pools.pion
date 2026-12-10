@@ -997,7 +997,11 @@ fn ov_pool_rows(items0 : Array[base_codec::Json], now : Double) -> Array[OvPoolR
   own("chatgpt", "Codex", None)
   let gemini : Array[base_codec::Json] = []
   for i in active {
-    if ov_str(i, "group") != "agy" || ov_str(cj_at(cj_at(i, "profile"), "access"), "kind") == "service" {
+    // (a Google account signed in through another runtime than the Antigravity CLI (Google AI Ultra's, `ULTRA_RUNTIMES`)
+    // reads no Gemini allowance: none of the pool)
+    let runtime = ov_str(cj_at(i, "profile"), "runtime")
+    if ov_str(i, "group") != "agy" || ov_str(cj_at(cj_at(i, "profile"), "access"), "kind") == "service" ||
+    (runtime != "" && runtime != "agy") {
       continue
     }
     let ws = ov_windows_of(i)

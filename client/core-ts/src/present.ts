@@ -21,7 +21,7 @@ import { arr as arrU, equal, get as getU, isObject, shaped, str, u64 } from "./u
 import { SHAPES, TOPIC_SHAPES } from "./shapes/schema.ts";
 import * as clock from "./clock.ts";
 import { untracked } from "./reactive.ts";
-import { GROUPS as PROFILE_GROUPS, group as profileGroup, groupTitle as profileGroupTitle } from "./views/profiles.ts";
+import { GROUPS as PROFILE_GROUPS, group as profileGroup, groupTitle as profileGroupTitle, ULTRA_RUNTIMES } from "./views/profiles.ts";
 import { codexQuotaFailure } from "./codex-quota.ts";
 import { linkShown, peekShown } from "./peek-pictures.ts";
 import { isStationAuthor } from "./titles.ts";
@@ -1342,6 +1342,7 @@ const SIGN_IN: Record<string, [string, string]> = {
   copilot: ["GitHub", "copilot"],
   kiro: ["Kiro", "kiro"],
   agy: ["Google", "google"],
+  ...Object.fromEntries(ULTRA_RUNTIMES.map((r) => [r, ["Google", "google"] as [string, string]])),
 };
 /// How a Kiro account is signed in to (`login.new` access), as the steps name it.
 export const KIRO_SIGN_IN: Record<string, string> = { "kiro-google": "Google", "kiro-github": "GitHub", "kiro-builder-id": "AWS Builder ID" };
