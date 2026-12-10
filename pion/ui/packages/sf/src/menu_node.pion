@@ -243,7 +243,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
           Option::None => 0.0
         }
         leaving_snap.set(Some(prev_lv))
-        slide_way.go_from(layer, 0.0, 1.0, motion::moved(points=slide_w.v), loc="src/controls/menu_node.pion@ui")
+        slide_way.go_from(layer, 0.0, 1.0, comma_move_unit(points=slide_w.v), loc="src/controls/menu_node.pion@ui")
         rest_end.v = dmax(rest_end.v, layer.cause_at() + dur)
         slide_gen.v += 1
         let gen = slide_gen.v
