@@ -3,6 +3,7 @@
 // ways, OpenCode Go, Kimi Code and Colab, and none for a runtime with no subscription or a name an object's prototype has.
 
 import "base_codec"
+import "views"
 
 fn si_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -56,7 +57,7 @@ test "signInFor: the sign-in a connect step starts carries its kind beside its p
   let pi = base_codec::json_stringify(fm_sign_in_for(Some("pi")))
   si_must(pi == "{\"runtime\":\"pi\",\"provider\":\"Google\",\"kind\":\"google-ultra\"}", "pi: " + pi)
   // (its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not)
-  let ultra = base_codec::json_stringify(fm_sign_in_for(Some("pi"), plan=Some(ULTRA_PLAN)))
+  let ultra = base_codec::json_stringify(fm_sign_in_for(Some("pi"), plan=Some(views::ULTRA_PLAN)))
   si_must(ultra == "{\"runtime\":\"pi\",\"plan\":\"google-ai-ultra\",\"provider\":\"Google\",\"kind\":\"google-ultra\"}", "ultra: " + ultra)
   si_must(fm_sign_in_of("pi", "", "", plan="chatgpt") == ("", ""), "another plan of Pi's")
   let colab = base_codec::json_stringify(fm_sign_in_for(None, service=Some("colab")))

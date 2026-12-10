@@ -6,32 +6,10 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// `profiles.ts` `GROUPS`: the kinds of account a station's list has a section each for, in their order.
 let PP_GROUPS : Array[String] = ["claude", "chatgpt", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "agy", "colab", "key", "local", "service"]
-
-/// `profiles.ts` `ULTRA_RUNTIMES`: the runtimes whose subscription is the Google AI Ultra plan's separate allowance for
-/// third-party coding agents (a Google account's group, Google's tile's `ultra-<runtime>` ways, an account's page's quick
-/// ways to it). Every one of those decisions is of this list.
-pub let ULTRA_RUNTIMES : Array[String] = ["pi"]
-
-/// `profiles.ts` `ULTRA_PLAN`: the plan a profile signed in to Google AI Ultra carries (`access.plan`, `login.new` plan).
-pub let ULTRA_PLAN : String = "google-ai-ultra"
-
-/// `profiles.ts` `isUltra`: a profile signed in to the Google AI Ultra plan, as its `access.plan` says, or (a station's
-/// before it said the plan) a subscription that says none, of a runtime of `ULTRA_RUNTIMES`.
-pub fn is_ultra(p : base_codec::Json) -> Bool {
-  let access = cj_at(p, "access")
-  match cj_string(access, "plan") {
-    Some(plan) if plan != "" => plan == ULTRA_PLAN
-    _ =>
-    cj_string(access, "kind") == Some("subscription") &&
-    (match cj_string(p, "runtime") {
-      Some(r) => ch_has(ULTRA_RUNTIMES, r)
-      None => false
-    })
-  }
-}
 
 /// `profiles.ts` `group`: the kind of account a profile is listed under.
 pub fn profile_group(p : base_codec::Json) -> String {
@@ -60,7 +38,7 @@ pub fn profile_group(p : base_codec::Json) -> String {
     Some("copilot") => "copilot"
     Some("kiro") => "kiro"
     Some("agy") => "agy"
-    _ if is_ultra(p) => "agy"
+    _ if views::is_ultra(p) => "agy"
     _ => "claude"
   }
 }

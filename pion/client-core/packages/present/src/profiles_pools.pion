@@ -6,6 +6,7 @@
 // TypeScript core makes, in the same order of operations; letters' case folded in ASCII.
 
 import "base_codec"
+import "views"
 
 let OV_HOUR_MS : Double = 3600000.0
 let OV_QUARTER_MS : Double = 900000.0
@@ -1000,7 +1001,7 @@ fn ov_pool_rows(items0 : Array[base_codec::Json], now : Double) -> Array[OvPoolR
     // (a Google account signed in to the Google AI Ultra plan (`access.plan`, `is_ultra`; one that says no plan, through
     // another runtime than the Antigravity CLI) reads no Gemini allowance: none of the pool)
     let runtime = ov_str(cj_at(i, "profile"), "runtime")
-    let ultra = ov_str(cj_at(cj_at(i, "profile"), "access"), "plan") == ULTRA_PLAN || (runtime != "" && runtime != "agy")
+    let ultra = ov_str(cj_at(cj_at(i, "profile"), "access"), "plan") == views::ULTRA_PLAN || (runtime != "" && runtime != "agy")
     if ov_str(i, "group") != "agy" || ov_str(cj_at(cj_at(i, "profile"), "access"), "kind") == "service" || ultra {
       continue
     }

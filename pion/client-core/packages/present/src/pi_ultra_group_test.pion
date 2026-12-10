@@ -3,6 +3,7 @@
 // account, but none of the Gemini pool, having no allowance read.
 
 import "base_codec"
+import "views"
 
 fn pu_json(source : String) -> base_codec::Json {
   match base_codec::json_parse(source) {
@@ -25,10 +26,10 @@ test "a Pi profile signed in to Google AI Ultra is a Google account, but none of
   pu_must(profile_group(key) == "key", "a key of Pi's: " + profile_group(key))
   // (its plan says it, whichever runtime; one that says none, of a runtime of `ULTRA_RUNTIMES`, is read as it)
   let planned = pu_json("{\"id\":\"p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
-  pu_must(profile_group(planned) == "agy" && is_ultra(planned) && is_ultra(pi), "its plan google-ai-ultra")
+  pu_must(profile_group(planned) == "agy" && views::is_ultra(planned) && views::is_ultra(pi), "its plan google-ai-ultra")
   let other = pu_json("{\"id\":\"p\",\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"}}")
-  pu_must(!is_ultra(other), "another plan of Pi's is not Ultra")
-  pu_must(!is_ultra(pu_json("{\"id\":\"c\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")), "a Claude subscription")
+  pu_must(!views::is_ultra(other), "another plan of Pi's is not Ultra")
+  pu_must(!views::is_ultra(pu_json("{\"id\":\"c\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}")), "a Claude subscription")
   // (now: half past hour 500000; the Antigravity account's week back in 50 hours)
   let now = 1800001800000L
   let agy = pu_json(

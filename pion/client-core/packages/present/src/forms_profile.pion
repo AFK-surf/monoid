@@ -5,6 +5,7 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "views"
 
 /// A draft of the add-profile pages (`ProfileDraft`).
 pub struct FormProfile {
@@ -309,7 +310,7 @@ fn fm_ultra_section(ultra : Array[String], lang : String) -> base_codec::Json {
 fn fm_ultra_runtimes(tile : base_codec::Json, runtimes : Array[String]) -> Array[String] {
   let out : Array[String] = []
   if cj_string(tile, "id") == Some("google") {
-    for r in ULTRA_RUNTIMES {
+    for r in views::ULTRA_RUNTIMES {
       if ch_has(runtimes, r) {
         out.push(r)
       }
@@ -320,7 +321,7 @@ fn fm_ultra_runtimes(tile : base_codec::Json, runtimes : Array[String]) -> Array
 
 /// `ultraOf`: the runtime of a way to the Google AI Ultra plan (`ultra-<runtime>`), none where it is no such way.
 fn fm_ultra_of(method : String) -> Option[String] {
-  for r in ULTRA_RUNTIMES {
+  for r in views::ULTRA_RUNTIMES {
     if FM_ULTRA + r == method {
       return Some(r)
     }
@@ -350,7 +351,7 @@ pub fn fm_ultra_entries(p : base_codec::Json, overview : base_codec::Json, lang 
     return out
   }
   let runs = fm_station_runtimes(overview)
-  for r in ULTRA_RUNTIMES {
+  for r in views::ULTRA_RUNTIMES {
     if ch_has(runs, r) {
       out.push(base_codec::json_obj([("id", base_codec::json_str(FM_ULTRA_ALONE)), ("label", base_codec::json_str(i18n::tr(lang, "core-views.profile.ultra")))]))
       return out
@@ -472,7 +473,7 @@ fn fm_plan_of(runtime : String) -> String {
     "copilot" => "GitHub Copilot"
     "kiro" => "Kiro"
     "agy" => "Google AI"
-    r if ch_has(ULTRA_RUNTIMES, r) => "Google AI Ultra"
+    r if ch_has(views::ULTRA_RUNTIMES, r) => "Google AI Ultra"
     _ => "Claude"
   }
 }
@@ -632,7 +633,7 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
       }
       // (what Google may do with what is sent on that plan, said where it is signed in to: the page's hint)
       set("hint", s(i18n::tr(lang, "core-views.flow.ultra_terms")))
-      set("signIn", fm_sign_in_for(Some(ultra), plan=Some(ULTRA_PLAN)))
+      set("signIn", fm_sign_in_for(Some(ultra), plan=Some(views::ULTRA_PLAN)))
       return base_codec::json_obj(fields)
     }
     _ => ()
