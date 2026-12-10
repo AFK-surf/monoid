@@ -214,7 +214,7 @@ fn settings_parts_of(core : settings::Core, here : settings::Here, bars~ : Bool,
     "dark" => sf::t("android-settings.theme.dark")
     _ => sf::t("android-settings.theme.system")
   }
-  // notifications as the core's `notify` says, or as switched while `notify.set` is out; refused by the system, in red
+  // notifications as the core's `notify` says, or as switched until the core's `notify` says the same; refused by the system, in red
   let notify = (core.topic)("notify", collections::ordered_map_new()).get().value
   let on = settings::notify_on(notify, notify is None || settings::flag(notify, "on"))
   let refused = settings::text(notify, "permission") == "denied"

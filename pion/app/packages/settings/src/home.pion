@@ -144,6 +144,10 @@ pub fn legal_url(page : String) -> String {
 // moved to 00_init_order.pion: notify_switched
 
 ///|
+/// Whether a `notify.set` toggle from `use_notify` is still in flight (cleared once the call answers).
+// moved to 00_init_order.pion: notify_sending
+
+///|
 /// Whether notifications are on: as switched here a moment ago, else as the core's `notify` says (`kept`). The switch
 /// is dropped once `notify` says the same, not when `notify.set` answers: the topic comes after the answer, and the
 /// frame between would show the old value.
@@ -168,7 +172,9 @@ pub fn use_notify(core : Core, on : Bool) -> Unit {
     (core.notify_ask)()
   }
   notify_switched.set(Some(on))
+  notify_sending.set(true)
   (core.call)("notify.set", obj([("on", (if on { codec::Json::True } else { codec::Json::False }))]), fn(r) {
+    notify_sending.set(false)
     match r {
       Ok(v) =>
       (core.push_sync)(
