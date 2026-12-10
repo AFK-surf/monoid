@@ -9,7 +9,7 @@ Rules only; the root `pion/client-core/AGENTS.md` holds the rest.
 
 ## The core's thread
 
-- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): the logs counted `COUNT_ROWS_STEP` rows of one station a step (`count_logs_step` from `cache_usage_turn`; its cursor `pc_log_count` and triggers stand only while a station is counted in parts, so `log_bytes*` stay as the TypeScript core makes them), the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
+- Work that grows with what the account keeps goes a bounded step a turn, after the app's messages (`app_waits`; `core_pion.c` runs queued messages first, a wake after `CORE_MSG_FIRST_CAP`): what the database keeps up (indexes left to after the first views, tables made again, backfills, the logs counted, jobs let go of, the room given back, trees read again) is a task of the register (`cc_maint.pion`, `store`'s maint.pion and `maint_gen.pion`, 1:1 with `client/core-ts/src/db/maintenance.ts`), run a step a wake by `core_runtime`'s `maint_wake` under a budget, never a fiber or loop of its own; the topics a frame says again one a step (`core_runtime`'s `drain.pion` `FrameRefreshes`).
 
 ## What is read of a station
 

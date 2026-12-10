@@ -511,13 +511,23 @@ export class LogsStore {
 
   /// A transcript's items let go for room: they are read again when its history is opened. Its session stays.
   evict(station: string, session: string): void {
+    this.#env.write(() => this.letGo(station, session, this.evictIn(station, session)));
+  }
+
+  /// A transcript's items deleted and it marked let go of, in the caller's transaction (a step of the register's:
+  /// `AccountDb.evictStep`): how many went. What is kept of it in memory goes once that is committed (`letGo`).
+  evictIn(station: string, session: string): number {
+    const n = this.#env.sql.run("DELETE FROM transcript WHERE station = ? AND session = ?", [station, session]);
+    this.#env.sql.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", [station, session]);
+    return n;
+  }
+
+  /// A transcript let go of (`evictIn`, `gone` its items deleted): what is kept of it in memory let go of too.
+  letGo(station: string, session: string, gone: number): void {
     this.#evicted.add(K("transcript", station, session));
-    this.#env.write(() => {
-      // (its items alone: every chat's messages read lately stay)
-      this.#logCache.deletePrefix(`${K("transcript", station, session)}\u0001`);
-      if (this.#env.sql.run("DELETE FROM transcript WHERE station = ? AND session = ?", [station, session]) > 0) this.tellLog("transcript", station, session);
-      this.#env.sql.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", [station, session]);
-    });
+    // (its items alone: every chat's messages read lately stay)
+    this.#logCache.deletePrefix(`${K("transcript", station, session)}\u0001`);
+    if (gone > 0) this.tellLog("transcript", station, session);
   }
 
   // ── a thread's entries and a session's transcript ──

@@ -14,6 +14,12 @@ pub fn Burst::new(db : Sql) -> Burst {
   Burst::{ db: db, open: false, begun_count: 0, committed_count: 0 }
 }
 
+/// A burst of a step the host opened (`within_step`): its writes go in that step's transaction, which it neither
+/// begins nor commits (never `in_tx` or `commit` it: the host's `sql.end` does).
+pub fn Burst::in_step(db : Sql) -> Burst {
+  Burst::{ db: db, open: true, begun_count: 0, committed_count: 0 }
+}
+
 pub fn Burst::is_open(self : Burst) -> Bool {
   self.open
 }

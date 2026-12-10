@@ -179,6 +179,8 @@ pub struct ClientCore {
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
   jobs_kept : JobsKeptState
+  /// What the database keeps up after its first views (cc_maint.pion).
+  maint : MaintState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
   // read-position reconciliation & focus-driven read recovery (cc_read_recovery.pion): the account's
@@ -589,6 +591,7 @@ pub fn ClientCore::new(
     ws_renames: WsRenames::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
+    maint: MaintState::new(),
     history: HistoryState::new(),
     read_recovery: ReadRecoveryState::new(),
     chat_open_sync: ChatOpenSyncState::new(),
