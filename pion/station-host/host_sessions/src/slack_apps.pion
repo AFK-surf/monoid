@@ -512,17 +512,6 @@ fn save_config_token(w : World, data : String, kept : base_codec::Json) -> Resul
   }
 }
 
-fn config_token(w : World, data : String, by : String, team : String) -> Result[String,SlackFail] {
-  config_token_core(
-    clock_now_ms(w),
-    fn() -> base_codec::Json { base_codec::json_obj(read_config_obj(w,data)) },
-    fn(kept : base_codec::Json) -> Result[Unit,String] { save_config_token(w,data,kept) },
-    fn(m : String, tok : String, ps : Array[(String,String)]) -> Result[base_codec::Json,SlackFail] { slack_app(w,m,tok,ps) },
-    by,
-    team,
-  )
-}
-
 // A call about an app with `by`'s token that owns it: when a cached owner exists, calls only that
 // owner (falling back only if Slack says `app_not_found`, never overwriting real errors like `invalid_manifest`).
 fn for_app_core(

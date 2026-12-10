@@ -6,7 +6,6 @@ import "host_mesh"
 import "host_shim"
 import "host_vault"
 import "sql_db"
-import "station_store"
 import "station_sys"
 
 // secret_list and secret_run (vault/tool.ts), run by the grants' pool; and the commands with a grant this station
@@ -343,39 +342,6 @@ fn taken_from(away : Mutex[Map[String,Away]], id : String, peer : String, ws : S
   if take && found.is_some() { let _ = held.remove(id) }
   away.unlock()
   found
-}
-
-fn post_system_card(w : World, db : sql_db::Db, session : String, text : String, card_json : String) -> Result[String, String] {
-  let now = clock_now_ms(w)
-  let res = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
-    let th = match t.first(
-      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
-      [base_codec::json_str(session)],
-    )? {
-      Some(r) => r
-      None => return Err(reject("unknown chat"))
-    }
-    let tid = row_id(th, "id")?
-    let msg = station_store::NewMessage::{
-      thread: tid,
-      ts: None,
-      author_kind: "agent",
-      author: session,
-      agent_identity: None,
-      text: Some(text),
-      attachments: None,
-      quotes: None,
-      declared: None,
-      client: None,
-      card: Some(card_json),
-      options: None,
-      proposal: None,
-      at: now,
-    }
-    let (n, _) = station_store::insert_message_in_tx(t, msg)?
-    Ok(station_store::format_message_ts(now, n))
-  })
-  match res { Ok(ts) => Ok(ts); Err(e) => Err(e.message) }
 }
 
 // secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):

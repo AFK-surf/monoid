@@ -430,67 +430,6 @@ pub fn SseLines::new() -> SseLines {
   SseLines::{ carry: "" }
 }
 
-pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
-  self.carry = self.carry + chunk
-  let out : Array[SseEvent] = []
-  while true {
-    let end = str_index_of(self.carry, "\n\n", 0)
-    if end < 0 {
-      break
-    }
-    let block = station_common::slice_bytes_str((self.carry).to_bytes(), 0, end)
-    self.carry = station_common::slice_bytes_str((self.carry).to_bytes(), end + 2, self.carry.to_bytes().length())
-    let mut ev = ""
-    let data_lines : Array[String] = []
-    let mut ev_id : Option[String] = None
-    let lines = str_split(block, "\n")
-    for i in 0..<lines.length() {
-      let line = lines[i]
-      if station_common::str_has_prefix(line, ":") {
-        continue
-      }
-      let colon = str_index_of(line, ":", 0)
-      let (field, fval) = if colon < 0 {
-        (line, "")
-      } else {
-        let f = station_common::slice_bytes_str((line).to_bytes(), 0, colon)
-        let raw_v = station_common::slice_bytes_str((line).to_bytes(), colon + 1, line.to_bytes().length())
-        let v = if station_common::str_has_prefix(raw_v, " ") {
-          station_common::slice_bytes_str((raw_v).to_bytes(), 1, raw_v.to_bytes().length())
-        } else {
-          raw_v
-        }
-        (f, v)
-      }
-      if field == "event" {
-        ev = fval
-      } else if field == "data" {
-        data_lines.push(fval)
-      } else if field == "id" {
-        ev_id = Some(fval)
-      }
-    }
-    if ev == "" && data_lines.length() > 0 {
-      ev = "message"
-    }
-    let has_id = match ev_id {
-      Some(_) => true
-      None => false
-    }
-    if ev != "" || has_id {
-      let sb = StringBuilder::new()
-      for i in 0..<data_lines.length() {
-        if i > 0 {
-          sb.write_string("\n")
-        }
-        sb.write_string(data_lines[i])
-      }
-      out.push(SseEvent::{ event: ev, data: sb.to_string(), id: ev_id })
-    }
-  }
-  out
-}
-
 // ---------------------------------------------------------------------------
 // Group IM Connector (Ed25519 verified inbound + `im/2` outbound)
 // ---------------------------------------------------------------------------

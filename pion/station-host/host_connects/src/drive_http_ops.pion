@@ -335,10 +335,6 @@ fn resolve_drive_root_with_prot(data : String, prot : Array[String], viewer : Dr
   Ok(root_real)
 }
 
-pub fn resolve_drive_root(w : World, data : String, viewer : DriveViewer, root : String, anywhere : Bool) -> Result[String, DriveErr] {
-  resolve_drive_root_with_prot(data, protected_dirs(w, data), viewer, root, anywhere)
-}
-
 fn resolve_drive_target_with_prot(
   data : String,
   prot : Array[String],

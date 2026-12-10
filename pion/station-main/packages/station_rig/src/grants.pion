@@ -1024,33 +1024,6 @@ fn RigGrants::purge_stale_person_state_tracked(self : RigGrants, workspace : Str
   (changed, removed_devs)
 }
 
-pub fn RigGrants::purge_stale_workspace_records(self : RigGrants, ws : String) -> Result[Bool, Refusal] {
-  let self_ws = match (self.deps.self_for)(ws) { Some(s) => s; None => return self.clear_workspace(ws) }
-  match self.kept.ws_persons.get(ws) {
-    Some(bound) if bound != self_ws.person => return self.clear_workspace(ws)
-    _ => ()
-  }
-  if self.held_flag { return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover")) }
-  let (changed, removed_devs) = self.purge_stale_person_state_tracked(ws, self_ws)
-  if !changed { return Ok(false) }
-  let res = self.save()
-  self.enforce_stop_and_cut_after_purge(ws, removed_devs)
-  self.look()
-  match res { Ok(_) => Ok(true); Err(e) => Err(e) }
-}
-
-pub fn RigGrants::has_pending_clear(self : RigGrants, ws : String) -> Bool { self.pending_clears.contains(ws) }
-
-pub fn RigGrants::flush_pending_clears(self : RigGrants) -> Result[Array[String], Refusal] {
-  if self.pending_clears.length() == 0 { return Ok([]) }
-  if self.held_flag { return Err(refusal_err(RefusalCode::IoError, "rig grants held pending handover")) }
-  let ks = self.pending_clears.keys()
-  match self.save() {
-    Ok(_) => { self.pending_clears.clear(); self.look(); Ok(ks) }
-    Err(e) => Err(e)
-  }
-}
-
 pub fn RigGrants::clear_workspace(self : RigGrants, ws : String) -> Result[Bool, Refusal] {
   let running = (self.deps.running)()
   for i in 0..<running.length() {

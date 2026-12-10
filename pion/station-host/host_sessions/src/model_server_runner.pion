@@ -690,40 +690,6 @@ fn run_prepared_model_server_runner(
   }
 }
 
-/// Spawns a model server's runner (blocking until runner ready) and returns its `Send`-safe `ModelRunnerInfo`.
-fn spawn_model_server_runner_info(
-  w : World,
-  stop : host_runtime::CancelToken,
-  data : String,
-  assets : String,
-  recipe : ModelServerRecipe,
-  port : Int,
-  resolved : Option[ModelServerCommand],
-  spawn_override~ : Option[(String) -> Result[ModelRunnerInfo, String]] = None,
-) -> Result[ModelRunnerInfo, String] {
-  let (dir, id, cmd) = prepare_model_server_spawn(data, recipe, port, resolved)?
-  match spawn_override {
-    Some(sp) => sp(id)
-    None => run_prepared_model_server_runner(w, stop, assets, dir, id, cmd.program, cmd.args.to_imm(), cmd.env.to_imm())
-  }
-}
-
-/// Starts a model server's runner: writes `<data>/run/model-runner-ports.json` BEFORE spawning.
-fn start_model_server_runner(
-  w : World,
-  s : Scope,
-  stop : host_runtime::CancelToken,
-  data : String,
-  assets : String,
-  recipe : ModelServerRecipe,
-  port : Int,
-  resolved : Option[ModelServerCommand],
-  spawn_override~ : Option[(String) -> Result[ModelRunnerInfo, String]] = None,
-) -> Result[ServerProcess, String] {
-  let info = spawn_model_server_runner_info(w, stop, data, assets, recipe, port, resolved, spawn_override=spawn_override)?
-  Ok(attach_model_runner(w, s, stop, info))
-}
-
 struct FoundModelServer {
   process : ServerProcess
   port : Int

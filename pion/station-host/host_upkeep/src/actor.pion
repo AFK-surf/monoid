@@ -316,12 +316,6 @@ pub fn UpkeepHandle::confirm(self : UpkeepHandle,key : String,id : String) -> Re
   reply.recv().unwrap_or(Err("upkeep stopped"))
 }
 
-pub fn UpkeepHandle::profiles_changed(self : UpkeepHandle,profiles : Array[BorrowedProfile]) -> Result[Unit,String] {
-  let reply : Channel[Result[Unit,String]] = Channel::new(1)
-  if !self.input.send(Borrowed(profiles.to_imm(),reply)) { return Err("upkeep stopped") }
-  reply.recv().unwrap_or(Err("upkeep stopped"))
-}
-
 pub fn UpkeepHandle::follow(self : UpkeepHandle,w : World,s : Scope,attempt : (host_runtime::CancelToken) -> Result[Unit,String]) -> Unit {
   spawn(s,fn() -> Unit {
     match follow_lock(w,self.token,move attempt) { Err(e) => io_eprintln(w,e); Ok(_) => () }
