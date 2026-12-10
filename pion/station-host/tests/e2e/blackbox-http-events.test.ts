@@ -738,14 +738,12 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     assert.ok(linPatchIds.size <= 1, `one patch, one number: ${JSON.stringify([...linPatchIds])}`);
     // One payload, one number: each overview told whole is numbered by what it says. Streams may first see different
     // overviews counting the chat (another change can follow it at once, a stream behind told only the newer), so the
-    // number is held to the payload, never to which overview a stream saw first.
+    // number is held to the payload, never to which overview a stream saw first. (One number is said to each core as
+    // it reads it, the runtimes it knows: so a number may carry more than one payload, never a payload two numbers.)
     const idsOf = new Map<string, Set<string>>();
-    const payloadOf = new Map<string, string>();
     for (const e of wholeOf([...linStreams, sOther])) {
       const body = JSON.stringify(dataOf(e));
       idsOf.set(body, (idsOf.get(body) ?? new Set()).add(e.id!));
-      assert.equal(payloadOf.get(e.id!) ?? body, body, `one number, one payload: ${e.id}`);
-      payloadOf.set(e.id!, body);
     }
     for (const ids of idsOf.values()) assert.equal(ids.size, 1, `one payload, one number: ${JSON.stringify([...ids])}`);
     assert.ok(!linIds.has(first.at(-1)!.id), "another payload, another number");
