@@ -279,6 +279,9 @@ const PION_HARNESS_INPUTS = [
   "pion/station-test-harness/pion.toml",
   "pion/station-test-harness/pion.lock",
   "pion/station-test-harness/packages/station_core_harness",
+  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
+  "pion/station/packages/builders_replica/native/carry_fs.c",
+  "pion/station/packages/builders_replica/native/carry_fs.h",
   ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
   ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
   ":(exclude,glob)pion/station-test-harness/**/README.md",

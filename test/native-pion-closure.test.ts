@@ -8,7 +8,7 @@
 // transitively. A package reached only through `[dev-dependencies]` is built into tests alone and stays out of the key,
 // so a change to a test helper never builds a release's binaries again.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import test from "node:test";
@@ -98,11 +98,83 @@ for (const { part, script, pkg } of PRODUCTS) {
   });
 }
 
+// The files a build script hands the C compiler or linker itself, not through a package's pion.toml: each
+// `"$<DIR>/….c|.h|.o|.a|.rs"` whose directory variable names a place in the repository (`VAR="$ROOT/<path>"`, the
+// script's own directory or its parent through `dirname "$0"`), then every `#include "…"` they reach. The toolchain's
+// runtime ($PION_RT_DIR: the pinned TOOLCHAIN) and what the build made or fetched ($work, the shell's library: another
+// part, its key in the recipe) are no files of the repository.
+function scriptFiles(script: string): string[] {
+  const text = read(script);
+  const dirs = new Map<string, string>();
+  for (const m of text.matchAll(/^([A-Z_]+_DIR)="\$ROOT\/([^"]+)"$/gm)) dirs.set(m[1]!, m[2]!);
+  for (const m of text.matchAll(/^([A-Z_]+_DIR)="\$\(cd "\$\(dirname "\$0"\)(\/\.\.)?" && pwd\)"$/gm)) {
+    dirs.set(m[1]!, m[2] ? posix.dirname(posix.dirname(script)) : posix.dirname(script));
+  }
+  for (const m of text.matchAll(/^([A-Z_]+_DIR)="\$\(cd "\$([A-Z_]+_DIR)\/\.\." && pwd\)"$/gm)) {
+    const base = dirs.get(m[2]!);
+    if (base) dirs.set(m[1]!, posix.dirname(base));
+  }
+  const found = new Set<string>();
+  for (const m of text.matchAll(/"\$([A-Za-z_]+)\/([^"$]+\.(?:c|h|o|a|rs))"/g)) {
+    if (m[1] === "PION_RT_DIR" || m[1] === "work" || m[1] === "shell_dir") continue;
+    const dir = dirs.get(m[1]!);
+    assert.ok(dir, `${script}: $${m[1]} names no directory this test knows; teach scriptFiles it`);
+    found.add(posix.join(dir, m[2]!));
+  }
+  const queue = [...found];
+  while (queue.length > 0) {
+    const f = queue.shift()!;
+    assert.ok(existsSync(join(root, f)), `${script}: ${f} is not in the repository`);
+    if (!/\.[ch]$/.test(f)) continue;
+    for (const m of read(f).matchAll(/^\s*#\s*include\s+"([^"]+)"/gm)) {
+      const next = posix.normalize(posix.join(posix.dirname(f), m[1]!));
+      if (existsSync(join(root, next)) && !found.has(next)) {
+        found.add(next);
+        queue.push(next);
+      }
+    }
+  }
+  return [...found].sort();
+}
+
+for (const { part, script } of PRODUCTS) {
+  test(`${part}: every file its build script compiles or links itself, and what those include, is in its key`, () => {
+    const inKey = pathspec(inputsOf(part))!;
+    assert.deepEqual(scriptFiles(script).filter((f) => !inKey(f)), [], `add these to ${part}'s inputs in scripts/native.ts`);
+  });
+}
+
+test("the scripts' own C files are seen: the harness links the replica carry's", () => {
+  const harness = scriptFiles("pion/station-test-harness/build.sh");
+  for (const f of [
+    "pion/station/packages/builders_replica/native/carry_fs.c",
+    "pion/station/packages/builders_replica/native/carry_fs.h",
+    "pion/station/packages/host_shim/native/job_memory_fence.h",
+  ]) assert.ok(harness.includes(f), f);
+});
+
 test("the walk sees what the station's key once lacked, and what only tests use", () => {
   const station = closure("pion/station-host/host_main");
   for (const d of ["pion/sched/packages/sched_plugin", "pion/base/packages/wire"]) assert.ok(station.built.includes(d), `${d} is built into the station`);
   assert.ok(station.testOnly.includes("pion/base/packages/prop"), "prop is a test dependency alone");
   assert.ok(!station.built.includes("pion/base/packages/prop"), "prop is never built into the station");
+});
+
+test("a change to one of what the station's key took in deploys it and runs its platform checks", () => {
+  const station = closure("pion/station-host/host_main");
+  const files = [
+    ...station.manifests,
+    "pion/sched/packages/sched_plugin/src/runtime.pion",
+    "pion/base/packages/wire/src/wire.pion",
+  ];
+  for (const m of ["pion/base/pion.toml", "pion/plugin_registry/pion.toml", "pion/sched/pion.toml", "pion/station/pion.toml"]) {
+    assert.ok(station.manifests.includes(m), `${m} is a manifest the station's build resolves through`);
+  }
+  for (const f of files) {
+    const r = spawnSync("bash", ["scripts/plan.sh"], { cwd: root, encoding: "utf8", input: `${f}\n`, env: { ...process.env, GITHUB_REF: "refs/heads/x", GITHUB_EVENT_NAME: "push" } });
+    assert.equal(r.status, 0, r.stderr);
+    for (const k of ["station", "station_host_macos", "station_host_sessions"]) assert.match(r.stdout, new RegExp(`^${k}=true$`, "m"), `${f}: ${k}`);
+  }
 });
 
 test("every part whose inputs name Pion packages is walked here", () => {
