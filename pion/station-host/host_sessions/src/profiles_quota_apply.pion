@@ -80,18 +80,19 @@ fn ProfileDoor::quota_answer_current(self : ProfileDoor, id : String, ticket : I
 
 // A login its allowance's reading finds over is checked again, once (accounts/index.ts `readQuota` :2923-2957: the
 // answer applied first, `codexLogin` saying sign in, then `signedOut && state !== "login"` checks again): only an answer
-// still current, applied, asks it; one a newer reading or a sign-in passed by asks nothing, as it changes nothing.
-// `prev_check` is the check kept before the answer was applied. Whether a check was asked.
+// `apply_quota_checked` applied asks it (`applied`, its first answer: a signed-out one applied is always so). One it
+// left as it was (a newer reading or a sign-in passed it by, a restricted block standing) asks nothing, as it changed
+// nothing. `prev_check` is the check kept before the answer was applied. Whether a check was asked.
 fn ProfileDoor::recheck_quota_over(
   self : ProfileDoor,
   db : sql_db::Db,
   id : String,
   text : String,
-  current : Bool,
+  applied : Bool,
   prev_check : Option[base_codec::Json],
   profile : Option[base_codec::Json],
 ) -> Bool {
-  if !current { return false }
+  if !applied { return false }
   let over = match base_codec::json_parse(text) { Ok(q) => prop(q, "signedOut") is Bool(true); Err(_) => false }
   let said_login = match prev_check { Some(c) => field(c, "state") == "login"; None => false }
   match profile {
