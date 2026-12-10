@@ -531,7 +531,8 @@ test "the sheet's last workspace held on 小屏 under a phone's status bar, its 
       let (x, y) = sd_in_sheet(t, "第三个")
       let (px, py) = (x + 4.0, y + 4.0)
       t.press_at(px, py)
-      t.run_for(ui::move_most_ms * 2.0)
+      // (held short of a long press, which lifts the row to put it in another order: sfpages' ListReorder)
+      t.run_for(ui::long_press_ms - 50.0)
       // (the ripple's disc (a shadow's kind, 2) cut to the row pressed: its clip round it, a row's height; its corners
       // 24-27)
 
