@@ -19,10 +19,11 @@ import "view"
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
 /// The Comma look's corner of a control (a button, a field: Comma's radius-md), of what floats (a menu, a dialog:
-/// radius-xl) and of a card (radius-2xl).
+/// radius-xl), of a card (radius-2xl), and of an expanded composer box (radius-3xl: 20 pt).
 pub let comma_control_corner : Double = 8.0
 pub let comma_float_corner : Double = 12.0
 pub let comma_card_corner : Double = 16.0
+pub let comma_composer_corner : Double = 20.0
 
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w

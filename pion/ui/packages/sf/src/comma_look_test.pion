@@ -148,6 +148,7 @@ test "comma look: bar_pill_group buttons match Comma corners on hover instead of
 test "comma look: menu items use 6pt corner matching 12pt menu container, send button stays circular, pill morph is symmetric and fast" {
   set_comma_look(true)
   comma_look_must(menu_item_corner() == 6.0, "menu_item_corner is 6pt in Comma look")
+  comma_look_must(composer_box_corner(card_corner) == 20.0, "expanded composer corner is 20pt (radius-3xl) in Comma look")
   comma_look_must(menu_row_reach(theme().rows.pick) == 0.0, "menu_row_reach is 0 in Comma look")
   comma_look_must(look_corner(r_menu) == comma_float_corner, "menu container is 12pt")
   comma_look_must(comma_morph_open_ms == 160.0 && comma_morph_close_ms == 130.0, "Comma pill morph open/close durations")

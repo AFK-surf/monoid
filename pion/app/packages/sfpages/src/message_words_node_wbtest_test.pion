@@ -884,3 +884,42 @@ test "comma look: outgoing primary bubble uses on_primary for find underline, qu
     panic("expected on_primary passage flash tint on Comma primary bubble, not blue accent")
   }
 }
+
+///|
+test "comma look: outgoing bubble 4-channel spring model matches Comma motionMessageSend" {
+  let w_end = comma_channel_end_ms(0.34, 0.86, 3.4, 0.0)
+  let p_end = comma_channel_end_ms(0.44, 0.99, 0.0, 20.0)
+  let h_end = comma_channel_end_ms(0.38, 0.96, 0.0, 0.0)
+  let pulse_end = comma_channel_end_ms(0.76, 0.93, 0.0, 0.0)
+  if (w_end - comma_send_w_end_ms).abs() > 0.01 {
+    panic("width end mismatch: \{w_end} vs \{comma_send_w_end_ms}")
+  }
+  if (p_end - comma_send_p_end_ms).abs() > 0.01 {
+    panic("position end mismatch: \{p_end} vs \{comma_send_p_end_ms}")
+  }
+  if (h_end - comma_send_h_end_ms).abs() > 0.01 {
+    panic("height end mismatch: \{h_end} vs \{comma_send_h_end_ms}")
+  }
+  if (pulse_end - comma_send_pulse_end_ms).abs() > 0.01 {
+    panic("surfacePulse end mismatch: \{pulse_end} vs \{comma_send_pulse_end_ms}")
+  }
+  if comma_send_pos_at(20.0, 240.0) != 0.0 {
+    panic("position channel must hold at 0 through 20ms delay")
+  }
+  if comma_send_width_at(20.0, -400.0) <= 0.05 {
+    panic("width channel must start immediately at t=0 with v0=3.4")
+  }
+  if comma_send_width_at(260.0, -400.0) > 1.0 {
+    panic("width channel maxOvershootPx=0 must not overshoot 1.0")
+  }
+  if comma_send_pos_at(comma_send_p_end_ms, 240.0) != 1.0 {
+    panic("position channel must settle to 1.0 at p_end")
+  }
+  let s_mid = comma_send_pulse_scale(120.0)
+  if !(s_mid < 0.8 && s_mid >= 0.69) {
+    panic("surfacePulse scale must squeeze around peak velocity, got \{s_mid}")
+  }
+  if comma_send_pulse_scale(comma_send_pulse_end_ms) != 1.0 {
+    panic("surfacePulse scale must return to 1.0 at end")
+  }
+}
