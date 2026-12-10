@@ -853,6 +853,12 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
       ("workspace", base_codec::json_str(s[1])),
       ("station", base_codec::json_str(s[3])),
     ])
+  } else if s.length() == 3 && s[0] == "w" && s[2] == "security" && s[1].length() > 0 {
+    // a workspace's 设置 › 安全, as the cloud's push of a newcomer waiting to be let in opens it (asks.ts)
+    return base_codec::json_obj([
+      ("opens", base_codec::json_str("security")),
+      ("workspace", base_codec::json_str(s[1])),
+    ])
   } else if s.length() == 5 && s[0] == "w" && s[2] == "s" && s[4] == "profiles" {
     return base_codec::json_obj([
       ("opens", base_codec::json_str("profiles")),

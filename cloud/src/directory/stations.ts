@@ -539,15 +539,7 @@ export class DirectoryStations {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
-    const registration = (r: Record<string, unknown>): PushRegistration => {
-      const lang = langOf(r.lang as string | null);
-      const shows = typeof r.shows === "string" ? showsOf(JSON.parse(r.shows) as Record<string, unknown>) : null;
-      const id = r.id as string;
-      if (r.kind === "web") return { id, lang, shows, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
-      const app = typeof r.app === "string" ? { app: r.app } : {};
-      if (r.kind === "apns") return { id, lang, shows, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
-      return { id, lang, shows, kind: "fcm", token: r.token as string, ...app };
-    };
+    const registration = pushRegistration;
     const devices: Record<string, PushRegistration[]> = {};
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
@@ -566,6 +558,20 @@ export class DirectoryStations {
     return { workspace, devices, ...(includeManagers ? { managers } : {}) };
   }
 }
+
+/** A row of `push` (its columns as `PUSH_COLUMNS` reads them) as a registration to push to. */
+export function pushRegistration(r: Record<string, unknown>): PushRegistration {
+  const lang = langOf(r.lang as string | null);
+  const shows = typeof r.shows === "string" ? showsOf(JSON.parse(r.shows) as Record<string, unknown>) : null;
+  const id = r.id as string;
+  if (r.kind === "web") return { id, lang, shows, kind: "web", endpoint: r.endpoint as string, p256dh: r.p256dh as string, auth: r.auth as string };
+  const app = typeof r.app === "string" ? { app: r.app } : {};
+  if (r.kind === "apns") return { id, lang, shows, kind: "apns", token: r.token as string, sandbox: r.sandbox === 1, ...app };
+  return { id, lang, shows, kind: "fcm", token: r.token as string, ...app };
+}
+
+/** The columns of `push` a registration is made of (`pushRegistration`), as `p`. */
+export const PUSH_COLUMNS = "p.id, p.kind, p.endpoint, p.p256dh, p.auth, p.token, p.sandbox, p.lang, p.shows, p.app";
 
 function provisionView(r: Row): ProvisionKeyView {
   return {

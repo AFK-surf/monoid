@@ -28,7 +28,7 @@ import { DirectoryAdmin } from "./directory/admin";
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
-import { DirectoryLocks } from "./directory/locks";
+import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryRelays } from "./directory/relays";
@@ -411,6 +411,14 @@ export class Directory extends DurableObject<Env> {
 
   requestLock(sub: string, workspace: string, input: Record<string, unknown>): Promise<LockRequestView> {
     return this.#locks.requestLock(sub, workspace, input);
+  }
+
+  lockRequestNotify(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true } {
+    return this.#locks.lockRequestNotify(sub, workspace, base);
+  }
+
+  readyLockRequest(sub: string, workspace: string, base: string): { notify?: LockRequestNotify; cooled?: true; off?: true } {
+    return this.#locks.readyLockRequest(sub, workspace, base);
   }
 
   lockRequests(sub: string, workspace: string): Promise<{ requests: LockRequestView[] }> {

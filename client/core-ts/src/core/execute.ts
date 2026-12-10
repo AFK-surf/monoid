@@ -36,6 +36,9 @@ export const hooks: {
   /// (views/lock.ts).
   lockRefused?: (inner: Inner, workspace: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown; why?: unknown }) => CoreError | null;
   lockWaiting?: (inner: Inner, workspace: string, station: string) => CoreError | null;
+  /// The cloud said the asks to be let into a workspace's lock changed (its `requests` event): an owner's or admin's
+  /// device reads them (views/lock.ts `newcomersRead`).
+  lockRequests?: (inner: Inner, workspace: string) => void;
   /// A member about to be taken out of a workspace or given another role, or a station taken out: so in its lock
   /// first, by this device's signature where it signs there (views/lock.ts).
   roster?: (inner: Inner, sub: string, workspace: string, what: Roster) => Effect.Effect<unknown, CoreError>;
