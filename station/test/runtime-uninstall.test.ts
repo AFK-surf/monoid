@@ -159,7 +159,7 @@ exit 0
   mkdirSync(app, { recursive: true });
   writeFileSync(join(app, "BUILD"), "1300");
   const updates = new Updates({
-    app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1",
+    app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1",
     env: { PATH: `${join(node, "bin")}:${join(dir, "bin")}:/usr/bin:/bin`, HOME: dir }, ...more,
   });
   return { updates, node, asked };
@@ -235,7 +235,7 @@ describe("POST /updates/uninstall", () => {
     const app = join(dir, "app");
     mkdirSync(app, { recursive: true });
     writeFileSync(join(app, "BUILD"), "1300");
-    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
+    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
     t.after(() => updates.close());
     const ask = rig(updates);
     assert.deepEqual(await ask({ id: "claude" }, "member"), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时" }]);
