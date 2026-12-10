@@ -72,9 +72,14 @@ struct ProfileLogins {
   mut next_event : Int64
   mut next_run_id : Int64
   mut dirty : Bool
-  // The console's sign-in on this pool station (pool_logins.pion), and what was last told the share actor of it.
+  // The console's sign-in on this pool station (pool_logins.pion), what was last told the share actor of it, the ended
+  // ones kept for an id asked again (`<data>/share/pool-logins.json`, read once), and how often this station had left
+  // the pool's role as last heard.
   mut pool_login : Option[PoolLoginEntry]
   mut pool_said : String
+  mut pool_recent : Array[base_codec::Json]
+  mut pool_recent_read : Bool
+  mut pool_seen_left : Int64
 }
 
 fn open_profile_logins(
@@ -100,6 +105,9 @@ fn open_profile_logins(
     dirty: false,
     pool_login: None,
     pool_said: "",
+    pool_recent: [],
+    pool_recent_read: false,
+    pool_seen_left: 0L,
   }
 }
 
@@ -768,6 +776,8 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
   let dest = self.data + "/homes/" + profile_id
   if !station_sys::rename(p.home, dest) {
     p.create_error = Some("cannot move login home")
+    // (its home, which no profile has, removed: accounts/index.ts `pendingFailed`)
+    self.cleanup_home_async(p.home)
     return
   }
   let (plan_name, acc_fields) = login_plan_of(p)

@@ -170,20 +170,17 @@ export type PoolSide = { state(): Promise<unknown>; put(config: PoolConfig): Pro
 const POOL_CONFIG_MOST = 512 << 10;
 const POOL_LOGIN_MOST = 16 << 10;
 
+/// The body, or null past `most` bytes: the rest read and let go, so the answer (413) reaches the asker.
 function readBody(req: IncomingMessage, most: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let size = 0;
     req.on("data", (b: Buffer) => {
       size += b.length;
-      if (size > most) {
-        resolve(null);
-        req.destroy();
-        return;
-      }
-      parts.push(b);
+      if (size <= most) parts.push(b);
+      else parts.length = 0;
     });
-    req.on("end", () => resolve(Buffer.concat(parts)));
+    req.on("end", () => resolve(size > most ? null : Buffer.concat(parts)));
     req.on("error", reject);
   });
 }
@@ -239,7 +236,7 @@ async function answerPoolLogin(req: IncomingMessage, res: ServerResponse, pool: 
   }
   try {
     if (ask.kind === "start") return answerJson(res, 200, await logins.start(parsePoolLoginStart(body)));
-    if (ask.kind === "get") return answerJson(res, 200, logins.get(ask.id));
+    if (ask.kind === "get") return answerJson(res, 200, await logins.get(ask.id));
     if (ask.kind === "code") {
       const { code, seq } = parsePoolLoginCode(body);
       return answerJson(res, 200, await logins.code(ask.id, code, seq));

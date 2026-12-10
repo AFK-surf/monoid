@@ -513,6 +513,9 @@ export class Accounts {
   /// The sign-ins for new profiles being settled (pendingChanged), by id: whether it was told again meanwhile.
   private settling = new Map<string, boolean>();
   private pending = new Map<string, Pending>();
+  /// The sign-ins a pool's console runs on this station (share/pool-login.ts), by the id each runs under: never in what a
+  /// member is shown (`loginsView`, a profile's `login`), as the Pion station shows none of its console's to members.
+  private poolKeys = new Set<string>();
   /// Ids of profiles being made (their home moved or linked, not yet saved): taken, as a saved one's.
   private readonly making = new Set<string>();
   /// Profiles whose default placeholder name is being upgraded to their discovered account email.
@@ -1457,7 +1460,9 @@ export class Accounts {
   }
 
   /// POST /profiles/:id/login: a subscription profile signed in (again).
-  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<LoginJob> {
+  async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<LoginJob> {
+    if (pool) this.poolKeys.add(id);
+    else this.poolKeys.delete(id);
     const profile = this.profile(id);
     if (!profile) throw new Refusal(404, `unknown profile ${id}`);
     const kind = accessKind(profile);
@@ -1508,8 +1513,9 @@ export class Accounts {
   /// signed in that way (`runtime: "kiro"` alone, as cores before the choice send: AWS Builder ID). `plan:
   /// "google-ai-ultra"`: the runtime's harness signed in to the Google AI Ultra plan (ultra.ts; a runtime whose only
   /// subscription here is that plan's is signed in to it with none named, as cores before `plan` send).
-  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<{ id: string; job: LoginJob }> {
+  async newLogin(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang(), pool = false): Promise<{ id: string; job: LoginJob }> {
     const id = `login-${randomBytes(4).toString("hex")}`;
+    if (pool) this.poolKeys.add(id);
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
       const adapter = this.services.get(input.service);
@@ -1568,6 +1574,7 @@ export class Accounts {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
+    this.poolKeys.delete(id);
     this.logins.cancel(id);
     this.changed();
     if (pending.created === null) await rm(pending.home, { recursive: true, force: true });
@@ -1795,9 +1802,13 @@ export class Accounts {
     this.background.after(PENDING_KEPT_MS, () => void this.dropLogin(id));
   }
 
+  /// A sign-in for a new profile that made none: why kept for its page, its home (no profile's) removed.
   private pendingFailed(id: string, error: string) {
     const p = this.pending.get(id);
-    if (p) p.error = error;
+    if (p) {
+      p.error = error;
+      void rm(p.home, { recursive: true, force: true }).catch(() => {});
+    }
     this.changed();
   }
 
@@ -3437,7 +3448,7 @@ export class Accounts {
         check: checkView,
         // One on a model server the station starts itself: the server's state (absent for every other profile).
         ...(servedBy(p) !== undefined ? { serving: this.deps.modelServers?.view(servedBy(p)!) ?? { state: "cold" } } : {}),
-        login: this.logins.get(p.id),
+        login: viewer !== undefined && this.poolKeys.has(p.id) ? null : this.logins.get(p.id),
         quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
         share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
@@ -3965,8 +3976,8 @@ export class Accounts {
   }
 
   /// The overview's `logins`: sign-ins for new profiles.
-  loginsView(_viewer?: Viewer): Json[] {
-    return [...this.pending.entries()].map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
+  loginsView(viewer?: Viewer): Json[] {
+    return [...this.pending.entries()].filter(([id]) => viewer === undefined || !this.poolKeys.has(id)).map(([id, p]) => ({ id, runtime: p.runtime ?? null, ...(p.service !== undefined ? { service: p.service } : {}), job: this.logins.get(id), created: p.created, error: p.error }));
   }
 
   /// The overview's `machineLogins`.

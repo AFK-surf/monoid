@@ -1,8 +1,10 @@
 import "base_codec"
+import "host_http"
 import "host_connects"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -47,9 +49,14 @@ fn plt_login(id : String, fresh : Bool, home : String, state : String, ev : Int6
   }
 }
 
-fn plt_entry(id : String, key : String, fresh : Bool) -> PoolLoginEntry {
-  let now = host_shim::wall_ms()
-  PoolLoginEntry::{ id: id, runtime: "claude", key: key, profile: if fresh { "" } else { key }, fresh: fresh, started_at: now, expires_at: now + 900000L, applied: 0L, code_error: None, ended: None, ended_at: -1L }
+// The pool's entry for sign-in `p` (its run: `p`'s start).
+fn plt_entry(id : String, p : ProfileLogin) -> PoolLoginEntry {
+  PoolLoginEntry::{ id: id, runtime: "claude", key: p.id, run: p.started_at, profile: if p.fresh { "" } else { p.id }, fresh: p.fresh, started_at: p.started_at, expires_at: p.expires_at, applied: 0L, code_error: None, ended: None, ended_at: -1L }
+}
+
+// A config put as the share actor hands it on: how often the station had left the pool's role, and its `login`.
+fn plt_put(door : ProfileDoor, w : host_upkeep::Words, q : host_upkeep::ShareEventQueue, left : Int64, text : String) -> Unit {
+  door.pool_configured(w, q, left, [], text, [])
 }
 
 fn plt_body(r : host_http::Reply) -> base_codec::Json { match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => panic("not JSON: " + r.body) } }
@@ -78,21 +85,21 @@ test "pool logins: only a pool signs in for its console, a lendable subscription
   let q = host_upkeep::ShareEventQueue::new()
   let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   for kind in ["start", "get", "code", "cancel"] {
-    let r = door.pool_login_route(w, q, kind, "plg_1", "{not json")
+    let r = door.pool_login_route(w, q, kind, "plg_1", "{not json", kind == "code")
     debug_assert(r.status == 409 && field(plt_body(r), "error") == host_upkeep::POOL_NOT_POOL, kind + " off a pool: " + r.body)
   }
   q.set_pool(true)
-  debug_assert(door.pool_login_route(w, q, "start", "", "{not json").status == 400, "not JSON")
-  debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"runtime\":\"claude\",\"refresh_token\":\"x\"}").status == 400, "a token field")
+  debug_assert(door.pool_login_route(w, q, "start", "", "{not json", false).status == 400, "not JSON")
+  debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"runtime\":\"claude\",\"refresh_token\":\"x\"}", false).status == 400, "a token field")
   let cases = [("nobody", 404, "unknown profile"), ("borrowed", 409, "borrowed"), ("keyed", 409, "only a subscription"), ("grok-sub", 409, "only claude, codex, agy, copilot"), ("machine", 409, "machine")]
   for c in cases {
     let (pid, status, words) = c
-    let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"profile_id\":\"" + pid + "\"}")
+    let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"profile_id\":\"" + pid + "\"}", false)
     debug_assert(r.status == status && field(plt_body(r), "error").contains(words), pid + ": " + r.body)
   }
   debug_assert(door.logins.pending.length() == 0 && door.logins.pool_login.is_none(), "none of them started")
-  debug_assert(door.pool_login_route(w, q, "get", "p1", "").status == 404, "none kept")
-  let gone = door.pool_login_route(w, q, "cancel", "p1", "")
+  debug_assert(door.pool_login_route(w, q, "get", "p1", "", false).status == 404, "none kept")
+  let gone = door.pool_login_route(w, q, "cancel", "p1", "", false)
   debug_assert(gone.status == 200 && prop(plt_body(gone), "login") is Null, "a cancel of none answered alike")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
@@ -105,46 +112,46 @@ test "pool logins: one at a time, a code once by its sequence, verifying until t
   let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let p = plt_login("login-aa", true, root + "/homes/login-aa", "needs_code", 9001L)
   door.logins.pending.set("login-aa", p)
-  door.logins.pool_login = Some(plt_entry("plg_1", "login-aa", true))
-  let got = door.pool_login_route(w, q, "get", "plg_1", "")
+  door.logins.pool_login = Some(plt_entry("plg_1", p))
+  let got = door.pool_login_route(w, q, "get", "plg_1", "", false)
   debug_assert(got.status == 200 && plt_keys(plt_body(got)) == PLT_KEYS, "the snapshot's fields alone: " + got.body)
   debug_assert(field(plt_body(got), "url").starts_with("https://claude.ai/oauth/authorize?") && field(plt_body(got), "state") == "needs_code", got.body)
   // The same id again: the same sign-in; another while it waits: refused, saying the one under way.
-  debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_1\",\"runtime\":\"claude\"}").status == 200 && door.logins.pending.length() == 1, "nothing started again")
-  let busy = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_2\",\"runtime\":\"codex\"}")
+  debug_assert(door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_1\",\"runtime\":\"claude\"}", false).status == 200 && door.logins.pending.length() == 1, "nothing started again")
+  let busy = door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_2\",\"runtime\":\"codex\"}", false)
   debug_assert(busy.status == 409 && field(plt_body(busy), "error") == host_upkeep::POOL_LOGIN_BUSY && field(prop(plt_body(busy), "login"), "id") == "plg_1", busy.body)
   // A code Claude's own check refuses: counted, why said, the sign-in still waiting; the same seq again not typed in.
-  let bad = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"wrong#bad_state\",\"seq\":1}")
+  let bad = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"wrong#bad_state\",\"seq\":1}", false)
   debug_assert(bad.status == 400 && field(prop(plt_body(bad), "login"), "state") == "needs_code", bad.body)
-  let after = plt_body(door.pool_login_route(w, q, "get", "plg_1", ""))
+  let after = plt_body(door.pool_login_route(w, q, "get", "plg_1", "", false))
   debug_assert(field(after, "error") != "" && base_codec::json_stringify(prop(after, "code_seq_applied")) == "1", base_codec::json_stringify(after))
-  let again = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"wrong#bad_state\",\"seq\":1}")
+  let again = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"wrong#bad_state\",\"seq\":1}", false)
   debug_assert(again.status == 200 && p.state == "needs_code", "the same seq answered as it stands: " + again.body)
   // The next: typed in, its error gone.
-  let ok = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"ok#good_state\",\"seq\":2}")
+  let ok = door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"ok#good_state\",\"seq\":2}", false)
   debug_assert(ok.status == 200 && field(plt_body(ok), "state") == "verifying" && prop(plt_body(ok), "error") is Null && prop(plt_body(ok), "url") is Null, ok.body)
-  debug_assert(door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"ok#good_state\",\"seq\":3}").status == 409, "not waiting for one now")
+  debug_assert(door.pool_login_route(w, q, "code", "plg_1", "{\"code\":\"ok#good_state\",\"seq\":3}", false).status == 409, "not waiting for one now")
   // Done but no profile made yet: verifying; made: done with it.
   p.state = "done"
-  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "plg_1", "")), "state") == "verifying", "verifying until made")
+  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "plg_1", "", false)), "state") == "verifying", "verifying until made")
   p.created = Some("lin-example-com")
-  let done = plt_body(door.pool_login_route(w, q, "get", "plg_1", ""))
+  let done = plt_body(door.pool_login_route(w, q, "get", "plg_1", "", false))
   debug_assert(field(done, "state") == "done" && field(done, "profile_id") == "lin-example-com", base_codec::json_stringify(done))
   // Told the share actor once; said there as it stands.
   door.pool_login_publish(q)
   debug_assert(field(q.pool_login_said(host_shim::wall_ms()), "state") == "done", "said on to the share actor")
   // Forgotten ten minutes after it ended.
   match door.logins.pool_login { Some(e) => e.ended_at = host_shim::wall_ms() - host_upkeep::POOL_LOGIN_KEPT_MS - 1L; None => panic("kept") }
-  debug_assert(door.pool_login_route(w, q, "get", "plg_1", "").status == 404, "forgotten")
+  debug_assert(door.logins.pool_said_now().is_none(), "no longer said in the state (its id still answered from the ended ones)")
   door.pool_login_publish(q)
   debug_assert(q.pool_login_said(host_shim::wall_ms()) is Null, "forgotten there too")
   // A command's error is said redacted.
   let f = plt_login("login-bb", true, root + "/homes/login-bb", "failed", 9002L)
   f.error = Some("exit 1: " + PLT_ACCESS)
   door.logins.pending.set("login-bb", f)
-  door.logins.pool_login = Some(plt_entry("plg_3", "login-bb", true))
-  let failed = plt_body(door.pool_login_route(w, q, "get", "plg_3", ""))
-  debug_assert(field(failed, "error") == "exit 1: [redacted]" && !base_codec::json_stringify(failed).contains("sk-ant"), base_codec::json_stringify(failed))
+  door.logins.pool_login = Some(plt_entry("plg_3", f))
+  let failed = plt_body(door.pool_login_route(w, q, "get", "plg_3", "", false))
+  debug_assert(field(failed, "error") == host_upkeep::POOL_WORD_FAILED && !base_codec::json_stringify(failed).contains("sk-ant"), base_codec::json_stringify(failed))
   match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   match f.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
@@ -158,40 +165,177 @@ test "pool logins: a cancel ends it and removes a new account's home; a config d
   let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   let home = root + "/homes/login-cc"
   debug_assert(station_sys::mkdir_p(home), "its home")
-  door.logins.pending.set("login-cc", plt_login("login-cc", true, home, "needs_code", 9003L))
-  door.logins.pool_login = Some(plt_entry("plg_1", "login-cc", true))
-  let c = door.pool_login_route(w, q, "cancel", "plg_1", "")
+  let cc = plt_login("login-cc", true, home, "needs_code", 9003L)
+  door.logins.pending.set("login-cc", cc)
+  door.logins.pool_login = Some(plt_entry("plg_1", cc))
+  let c = door.pool_login_route(w, q, "cancel", "plg_1", "", false)
   debug_assert(c.status == 200 && field(prop(plt_body(c), "login"), "state") == "cancelled", c.body)
   debug_assert(!door.logins.pending.contains("login-cc"), "its sign-in dropped")
-  debug_assert(field(prop(plt_body(door.pool_login_route(w, q, "cancel", "plg_1", "")), "login"), "state") == "cancelled", "idempotent")
+  debug_assert(field(prop(plt_body(door.pool_login_route(w, q, "cancel", "plg_1", "", false)), "login"), "state") == "cancelled", "idempotent")
   // A config's code waits until the sign-in waits for one, then is typed in once however often it is put.
   let p = plt_login("login-dd", true, root + "/homes/login-dd", "starting", 9004L)
   door.logins.pending.set("login-dd", p)
-  door.logins.pool_login = Some(plt_entry("plg_2", "login-dd", true))
+  door.logins.pool_login = Some(plt_entry("plg_2", p))
   let put = "{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"claude\",\"code_seq\":1,\"code\":\"ok#good_state\"}"
-  door.pool_configured(w, q, put)
+  plt_put(door, w, q, 0L, put)
   debug_assert(p.state == "starting", "kept until it waits")
   p.state = "needs_code"
-  door.pool_configured(w, q, put)
+  plt_put(door, w, q, 0L, put)
   debug_assert(p.state == "verifying", "typed in")
   p.state = "needs_code"
-  door.pool_configured(w, q, put)
+  plt_put(door, w, q, 0L, put)
   debug_assert(p.state == "needs_code", "never typed in again")
   // Another id put while it waits: not started, the one under way said.
-  door.pool_configured(w, q, "{\"id\":\"plg_9\",\"action\":\"run\",\"runtime\":\"codex\"}")
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_9\",\"action\":\"run\",\"runtime\":\"codex\"}")
   debug_assert(door.logins.pending.length() == 1 && field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_2", "busy")
   // Out of the pool's role: the one under way ended, a login put meanwhile said failed.
   q.set_pool(false)
-  door.pool_configured(w, q, "")
+  plt_put(door, w, q, 1L, "")
   debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "state") == "cancelled" && !door.logins.pending.contains("login-dd"), "ended")
-  door.pool_configured(w, q, "{\"id\":\"plg_5\",\"action\":\"run\",\"runtime\":\"claude\"}")
+  plt_put(door, w, q, 1L, "{\"id\":\"plg_5\",\"action\":\"run\",\"runtime\":\"claude\"}")
   let off = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
   debug_assert(field(off, "id") == "plg_5" && field(off, "state") == "failed" && field(off, "error") == host_upkeep::POOL_NOT_POOL, base_codec::json_stringify(off))
   // One that cannot start is said failed, why, in place of one that ended.
   q.set_pool(true)
-  door.pool_configured(w, q, "{\"id\":\"plg_6\",\"action\":\"run\",\"profile_id\":\"keyed\"}")
+  plt_put(door, w, q, 1L, "{\"id\":\"plg_6\",\"action\":\"run\",\"profile_id\":\"keyed\"}")
   let keyed = door.logins.pool_said_now().unwrap_or(base_codec::json_null())
   debug_assert(field(keyed, "id") == "plg_6" && field(keyed, "error") == "only a subscription is signed in for the pool", base_codec::json_stringify(keyed))
   match p.child { Some(ch) => { let _ = ch.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: an id ended within ten minutes is answered as it ended, never started again, across a restart too" {
+  let root = plt_root("recent")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let a = plt_login("login-aa", true, root + "/homes/login-aa", "needs_code", 9101L)
+  door.logins.pending.set("login-aa", a)
+  door.logins.pool_login = Some(plt_entry("plg_a", a))
+  debug_assert(door.pool_login_route(w, q, "code", "plg_a", "{\"code\":\"ok#good_state\",\"seq\":3}", false).status == 200, "a code")
+  a.state = "failed"
+  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "plg_a", "", false)), "state") == "failed", "ended")
+  // B under way and ended after it.
+  let b = plt_login("login-bb", true, root + "/homes/login-bb", "done", 9102L)
+  b.created = Some("lin-example-com")
+  door.logins.pending.set("login-bb", b)
+  door.logins.pool_login = Some(plt_entry("plg_b", b))
+  debug_assert(field(plt_body(door.pool_login_route(w, q, "get", "plg_b", "", false)), "state") == "done", "B done")
+  // A asked again, its code with it: as it ended, its codes kept, nothing started; a newer code refused.
+  let again = plt_body(door.pool_login_route(w, q, "start", "", "{\"id\":\"plg_a\",\"runtime\":\"claude\",\"code\":\"ok#good_state\",\"code_seq\":3}", false))
+  debug_assert(field(again, "state") == "failed" && base_codec::json_stringify(prop(again, "code_seq_applied")) == "3" && prop(again, "url") is Null, base_codec::json_stringify(again))
+  debug_assert(door.logins.pending.length() == 2, "nothing started")
+  plt_put(door, w, q, 0L, "{\"id\":\"plg_a\",\"action\":\"run\",\"runtime\":\"claude\"}")
+  debug_assert(door.logins.pending.length() == 2, "a config naming it starts nothing either")
+  debug_assert(door.pool_login_route(w, q, "code", "plg_a", "{\"code\":\"x#good_state\",\"seq\":4}", false).status == 409, "a newer code refused")
+  // Kept beside pool.json in Node's format; a station started again reads them back.
+  let kept = match station_sys::read_file_strict(root + "/share/pool-logins.json") { Ok(bytes) => bytes.to_string(); Err(_) => panic("not kept") }
+  debug_assert(kept.contains("\"code_seq_applied\":3,\"ended_at\":") && !kept.contains("\"url\"") && !kept.contains("user_code"), kept)
+  let restarted = plt_door(root)
+  debug_assert(field(plt_body(restarted.pool_login_route(w, q, "get", "plg_a", "", false)), "state") == "failed", "A after a restart")
+  debug_assert(field(plt_body(restarted.pool_login_route(w, q, "get", "plg_b", "", false)), "profile_id") == "lin-example-com", "B after a restart")
+  // Past its ten minutes: forgotten.
+  let old = "{\"recent\":[{\"id\":\"plg_z\",\"runtime\":\"claude\",\"profile_id\":null,\"state\":\"failed\",\"error\":null,\"started_at\":1,\"expires_at\":1,\"code_seq_applied\":0,\"ended_at\":" + (host_shim::wall_ms() - host_upkeep::POOL_LOGIN_KEPT_MS - 1L).to_string() + "}]}\n"
+  debug_assert(station_sys::write_file_atomic(root + "/share/pool-logins.json", old.to_bytes(), mode=384), "an old one")
+  debug_assert(plt_door(root).pool_login_route(w, q, "get", "plg_z", "", false).status == 404, "forgotten")
+  match a.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  match b.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: a person's sign-in over the pool's replaces it untouched; a cancel the accounts are finishing is followed on" {
+  let root = plt_root("replaced")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let r = door.pool_login_route(w, q, "start", "", "{\"id\":\"p1\",\"runtime\":\"codex\",\"profile_id\":\"lin-example-com\"}", false)
+  debug_assert(r.status == 409 && field(plt_body(r), "error").contains("not a codex subscription"), r.body)
+  let mine = plt_login("lin-example-com", false, root + "/homes/lin-example-com", "needs_code", 9201L)
+  door.logins.pending.set("lin-example-com", mine)
+  door.logins.pool_login = Some(plt_entry("p1", mine))
+  // A person signs the profile in again here: another run in its place.
+  let theirs = plt_login("lin-example-com", false, root + "/homes/lin-example-com", "needs_code", 9202L)
+  let theirs2 = ProfileLogin::{ ..theirs, started_at: mine.started_at + 1000L }
+  door.logins.pending.set("lin-example-com", theirs2)
+  let s = plt_body(door.pool_login_route(w, q, "get", "p1", "", false))
+  debug_assert(field(s, "state") == "failed" && field(s, "error") == host_upkeep::POOL_WORD_REPLACED && prop(s, "url") is Null, base_codec::json_stringify(s))
+  debug_assert(door.pool_login_route(w, q, "code", "p1", "{\"code\":\"ok#good_state\",\"seq\":1}", false).status == 409, "never typed into")
+  let _ = door.pool_login_route(w, q, "cancel", "p1", "", false)
+  debug_assert(door.logins.pending.contains("lin-example-com") && theirs2.state == "needs_code", "never cancelled")
+  // A Copilot sign-in its worker is already writing (409 from drop_login): not said cancelled, followed until it ends.
+  let cp = plt_login("login-cp", true, root + "/homes/login-cp", "verifying", 9203L)
+  door.logins.pending.set("login-cp", cp)
+  let gate = LoginCommitGate::new()
+  let tok = host_runtime::CancelToken::new()
+  debug_assert(gate.try_begin_commit(tok), "the worker took it")
+  door.logins.interactive.set("login-cp", InteractiveLoginState::{ kind: InteractiveLoginKind::Copilot, provider: "copilot", run_id: 1L, cancel: tok, gate: gate, device_code: "", device_id: "", cursor_uuid: "", cursor_verifier: "", poll_interval_ms: 5000L, next_poll_at: 0L, in_flight: true, words: None })
+  door.logins.pool_login = Some(PoolLoginEntry::{ ..plt_entry("plg_cp", cp), runtime: "copilot" })
+  let c = plt_body(door.pool_login_route(w, q, "cancel", "plg_cp", "", false))
+  debug_assert(field(prop(c, "login"), "state") == "verifying", base_codec::json_stringify(c))
+  cp.state = "done"
+  cp.created = Some("copilot-sub")
+  let done = plt_body(door.pool_login_route(w, q, "get", "plg_cp", "", false))
+  debug_assert(field(done, "state") == "done" && field(done, "profile_id") == "copilot-sub", base_codec::json_stringify(done))
+  // A profile that could not be saved: failed, its home (no profile's) removed from the disk.
+  let home = root + "/homes/login-sv"
+  debug_assert(station_sys::mkdir_p(home), "its home")
+  let sv = plt_login("login-sv", true, home, "done", 9204L)
+  sv.create_error = Some("cannot move login home")
+  door.logins.pending.set("login-sv", sv)
+  door.logins.pool_login = Some(plt_entry("plg_sv", sv))
+  let saved = plt_body(door.pool_login_route(w, q, "get", "plg_sv", "", false))
+  debug_assert(field(saved, "state") == "failed" && field(saved, "error") == host_upkeep::POOL_WORD_SAVE_FAILED, base_codec::json_stringify(saved))
+  debug_assert(station_sys::read_dir(home).is_none(), "its home gone")
+  for l in [mine, theirs, sv] { match l.child { Some(ch) => { let _ = ch.kill(station_sys::SIG_KILL, false) }; None => () } }
+  match cp.child { Some(ch) => { let _ = ch.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: a station that left the pool ends the sign-in though it came back; a put's answer says its login; one too large 413" {
+  let root = plt_root("left")
+  let door = plt_door(root)
+  let q = host_upkeep::ShareEventQueue::new()
+  q.set_pool(true)
+  let w = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let p = plt_login("login-ll", true, root + "/homes/login-ll", "needs_code", 9301L)
+  door.logins.pending.set("login-ll", p)
+  door.logins.pool_login = Some(plt_entry("plg_l", p))
+  // pool -> none -> pool between two turns: still ended.
+  let ch : Channel[host_http::Reply] = Channel::new(2)
+  door.pool_configured(w, q, 1L, [], "", [("{\"role\":\"pool\",\"login\":null}", host_http::Pending::waiting(ch))])
+  debug_assert(!door.logins.pending.contains("login-ll"), "ended")
+  match ch.recv() {
+    Some(r) => debug_assert(r.status == 200 && field(prop(plt_body(r), "login"), "state") == "cancelled" && field(plt_body(r), "role") == "pool", r.body)
+    None => panic("no answer")
+  }
+  // A cancel never hidden by a newer login of another id in the same turn.
+  let p2 = plt_login("login-l2", true, root + "/homes/login-l2", "needs_code", 9302L)
+  door.logins.pending.set("login-l2", p2)
+  door.logins.pool_login = Some(plt_entry("plg_m", p2))
+  door.pool_configured(w, q, 1L, ["plg_m"], "{\"id\":\"plg_n\",\"action\":\"run\",\"profile_id\":\"keyed\"}", [])
+  debug_assert(!door.logins.pending.contains("login-l2"), "the cancel taken")
+  debug_assert(field(door.logins.pool_said_now().unwrap_or(base_codec::json_null()), "id") == "plg_n", "then the newest login")
+  let big = door.pool_login_route(w, q, "code", "plg_n", "", true)
+  debug_assert(big.status == 413, big.body)
+  q.set_pool(false)
+  debug_assert(door.pool_login_route(w, q, "code", "plg_n", "", true).status == 409, "off a pool 409 first")
+  match p.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  match p2.child { Some(c) => { let _ = c.kill(station_sys::SIG_KILL, false) }; None => () }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "pool logins: an Antigravity CLI profile signed in by a company's account signs in again that way (agy.ts agyCompany)" {
+  let root = plt_root("agy")
+  let home = root + "/homes/agy-sub"
+  let tok = station_drivers::agy_token_path(home, "/")
+  let dir = tok.slice(0, tok.length() - "/antigravity-oauth-token".length())
+  debug_assert(station_sys::mkdir_p(dir), "its sign-in's directory")
+  debug_assert(!agy_company_signed_in(home), "none")
+  for c in [("{\"auth_method\":\"enterprise\"}", true), ("{\"auth_method\":\"company\"}", true), ("{\"auth_method\":\"consumer\"}", false), ("{\"auth_method\":\"oauth\"}", false), ("{\"auth_method\":\"\"}", false), ("not json", false)] {
+    debug_assert(station_sys::write_file_atomic(tok, c.0.to_bytes(), mode=384), "write")
+    debug_assert(agy_company_signed_in(home) == c.1, c.0)
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

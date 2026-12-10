@@ -1,29 +1,41 @@
 import "base_codec"
+import "host_http"
 import "host_shim"
 import "station_common"
 
 // A pool station's subscriptions signed in from its machine's console (station/src/share/pool-login.ts): the requests
-// as the status socket takes them (`/v1/pool/logins*`, a config's `login`), what is ever said of a sign-in (its link
-// over HTTP(S) alone, a short device code, why it failed with every run of a token's characters redacted), and what the
-// share actor and the sessions actor say each other of it through `ShareEventQueue` (share_status.pion): whether this
-// station is a pool now, the sign-in as the sessions actor says it, and each config's `login` handed on. The sign-ins
-// themselves are host_sessions' (pool_logins.pion).
+// as the status socket takes them (`/v1/pool/logins*`, a config's `login`), what is ever said of a sign-in (its
+// runtime's own sign-in link over HTTPS, a device code, why it failed in a few fixed words), and what the share actor
+// and the sessions actor say each other of it through `ShareEventQueue` (share_status.pion): whether this station is a
+// pool now and how often it left the pool's role (`pool_left_gen`), what the configs put since asked (the ids
+// cancelled, the newest `login`) with the answers they wait for, and the sign-in as the sessions actor says it. The
+// sign-ins themselves are host_sessions' (pool_logins.pion).
 
 pub let POOL_LOGIN_KEPT_MS : Int64 = 600000L
 pub let POOL_LOGIN_CODE_MOST : Int = 2048
 pub let POOL_NOT_POOL : String = "machine is not a pool host"
 pub let POOL_LOGIN_BUSY : String = "pool_login_busy"
+pub let POOL_LOGIN_RECENT_MOST : Int = 16
+pub let POOL_LOGINS_FILE : String = "pool-logins.json"
 let POOL_LOGIN_URL_MOST : Int = 4096
-let POOL_LOGIN_USER_CODE_MOST : Int = 64
-let POOL_LOGIN_ERROR_MOST : Int = 500
-let POOL_LOGIN_TOKEN_RUN : Int = 40
-let POOL_LOGIN_DIRECTIVES_MOST : Int = 16
+// The most cancels and answers kept between two turns of the sessions actor (an answer past it given at once).
+let POOL_LOGIN_ASKED_MOST : Int = 64
+
+// Every reason a snapshot ever says (pool-login.ts `POOL_LOGIN_WORDS`): never what a command printed.
+pub let POOL_WORD_TIMED_OUT : String = "sign-in timed out"
+pub let POOL_WORD_INVALID_CODE : String = "invalid verification code"
+pub let POOL_WORD_SAVE_FAILED : String = "could not save profile"
+pub let POOL_WORD_FAILED : String = "sign-in failed"
+pub let POOL_WORD_REPLACED : String = "sign-in was replaced on this station"
+pub let POOL_WORD_GONE : String = "sign-in is no longer on this station"
+pub let POOL_WORD_NOT_STARTED : String = "sign-in could not start"
 
 // The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
 pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
 
 // A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
-// account of `runtime`, or `profile_id` signed in again ("" for none), with a code to apply at once.
+// account of `runtime`, or `profile_id` signed in again ("" for none; its `runtime` checked against the profile's where
+// both are given), with a code to apply at once.
 pub struct PoolLoginAsk {
   pub id : String
   pub action : String
@@ -80,7 +92,7 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
   let id = match pl_get(o, "id") { Str(s) if pl_is_id(s, false) => s; _ => return Err(what + ": id must be an id of at most 128 characters") }
   let rt_j = pl_get(o, "runtime")
   let pf_j = pl_get(o, "profile_id")
-  if (rt_j is Null) == (pf_j is Null) { return Err(what + ": give runtime (a new account) or profile_id (one signed in again)") }
+  if (rt_j is Null) && (pf_j is Null) { return Err(what + ": give runtime (a new account) or profile_id (one signed in again)") }
   let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, copilot") }
   let profile_id = match pf_j { Null => ""; Str(p) if pl_is_id(p, true) => p; _ => return Err(what + ": profile_id must be a profile id") }
   let enterprise = match pl_get(o, "enterprise") {
@@ -88,16 +100,14 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
     Bool(b) => b
     _ => return Err(what + ": enterprise must be a boolean")
   }
-  if enterprise && runtime != "agy" { return Err(what + ": enterprise is only for a new agy account") }
+  if enterprise && runtime != "agy" { return Err(what + ": enterprise is only for an agy account") }
+  // (a sequence alone, 0 before any code or once the console let a code go, asks no code typed in: §3.2)
   let code_seq = match pl_get(o, "code_seq") { Null => None; v => Some(pl_seq(v, what + ": code_seq")?) }
   let code = match pl_get(o, "code") {
-    Null => {
-      if code_seq.is_some() { return Err(what + ": code_seq goes with a code") }
-      None
-    }
+    Null => None
     v => {
       let c = pl_code(v)?
-      if need_seq && code_seq.is_none() { return Err(what + ": a code goes with its code_seq") }
+      if need_seq && (match code_seq { Some(n) => n < 1L; None => true }) { return Err(what + ": a code goes with its code_seq of 1 or more") }
       Some(c)
     }
   }
@@ -155,52 +165,63 @@ fn pl_printable(s : String) -> Bool {
   true
 }
 
-// A link said only where it is one a browser opens over HTTP(S), printable ASCII alone, at most 4096 long
-// (pool-login.ts `saidUrl`).
-pub fn pool_said_url(u : Option[String]) -> Option[String] {
+// The hosts each runtime's sign-in sends a person to, a host or one under it (pool-login.ts `POOL_LOGIN_HOSTS`).
+fn pl_hosts(runtime : String) -> Array[String] {
+  match runtime {
+    "claude" => ["claude.ai", "claude.com", "anthropic.com"]
+    "codex" => ["openai.com", "chatgpt.com"]
+    "agy" => ["accounts.google.com"]
+    "copilot" => ["github.com"]
+    _ => []
+  }
+}
+
+fn pl_first_of(s : String, from : Int, chars : String) -> Int {
+  for i in from..<s.length() { if chars.contains(s.slice(i, i + 1)) { return i } }
+  -1
+}
+
+// A link said only where it is `runtime`'s own sign-in page (pool-login.ts `saidUrl`): `https://`, printable ASCII, no
+// user or port, its host one of `pl_hosts` or under one, no secret parameter in its query or fragment.
+pub fn pool_said_url(u : Option[String], runtime : String) -> Option[String] {
   let s = match u { Some(x) => x; None => return None }
-  if s.length() > POOL_LOGIN_URL_MOST || !pl_printable(s) { return None }
-  let lower = station_common::ascii_lower(if s.length() > 8 { s.slice(0, 8) } else { s })
-  let rest = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
-  if rest == 0 || s.length() == rest || s.code_unit_at(rest) == 47 { return None }
+  if s.length() > POOL_LOGIN_URL_MOST || s.length() < 8 || !pl_printable(s) { return None }
+  if station_common::ascii_lower(s.slice(0, 8)) != "https://" { return None }
+  let end = pl_first_of(s, 8, "/?#")
+  let host = station_common::ascii_lower(s.slice(8, if end < 0 { s.length() } else { end }))
+  if host == "" || host.contains("@") || host.contains(":") { return None }
+  let mut known = false
+  for d in pl_hosts(runtime) { if host == d || host.ends_with("." + d) { known = true } }
+  if !known { return None }
+  if end >= 0 {
+    let tail = s.slice(end, s.length())
+    let q = tail.index_of("?")
+    let h = tail.index_of("#")
+    let query = if q < 0 { "" } else { tail.slice(q + 1, if h > q { h } else { tail.length() }) }
+    let frag = if h < 0 { "" } else { tail.slice(h + 1, tail.length()) }
+    for part in (query + "&" + frag).replace(";", "&").split("&") {
+      let eq = part.index_of("=")
+      let name = station_common::ascii_lower(if eq < 0 { part } else { part.slice(0, eq) })
+      if ["access_token", "refresh_token", "code_verifier", "id_token", "cookie", "password", "client_secret", "token"].contains(name) { return None }
+    }
+  }
   Some(s)
 }
 
-// A device code said only where it is a short printable one (pool-login.ts `saidUserCode`).
+// A device code said only where it is one (pool-login.ts `saidUserCode`): groups of 3 to 16 capitals or digits, up to
+// four, joined by `-`.
 pub fn pool_said_user_code(c : Option[String]) -> Option[String] {
-  match c {
-    Some(s) if s.length() >= 1 && s.length() <= POOL_LOGIN_USER_CODE_MOST && pl_printable(s) => Some(s)
-    _ => None
-  }
-}
-
-fn pl_token_char(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45 || c == 46 || c == 126 || c == 43 || c == 47 || c == 61 || c == 37
-}
-
-// Why a sign-in failed, as said (pool-login.ts `saidError`): control characters made spaces, every run of 40 or more of
-// a token's characters said as `[redacted]`, at most 500 UTF-16 units long.
-pub fn pool_said_error(e : Option[String]) -> Option[String] {
-  let s = match e { Some(x) if x != "" => x; _ => return None }
-  let raw = s.to_bytes()
-  let out = StringBuilder::new()
-  let mut run_start = -1
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    if pl_token_char(c) {
-      if run_start < 0 { run_start = i }
-      continue
+  let s = match c { Some(x) => x; None => return None }
+  let groups = s.split("-")
+  if groups.length() > 4 { return None }
+  for g in groups {
+    if g.length() < 3 || g.length() > 16 { return None }
+    for i in 0..<g.length() {
+      let x = g.code_unit_at(i)
+      if !((x >= 48 && x <= 57) || (x >= 65 && x <= 90)) { return None }
     }
-    if run_start >= 0 {
-      out.write_string(if i - run_start >= POOL_LOGIN_TOKEN_RUN { "[redacted]" } else { station_common::slice_bytes_str(raw, run_start, i) })
-      run_start = -1
-    }
-    if c < 0x20 || c == 0x7f { out.write_byte((32).to_byte()) } else { out.write_byte(raw[i]) }
   }
-  if run_start >= 0 {
-    out.write_string(if raw.length() - run_start >= POOL_LOGIN_TOKEN_RUN { "[redacted]" } else { station_common::slice_bytes_str(raw, run_start, raw.length()) })
-  }
-  Some(station_common::truncate_utf16(out.to_string(), POOL_LOGIN_ERROR_MOST))
+  Some(s)
 }
 
 // ── between the share actor and the sessions actor (ShareEventQueue, share_status.pion) ──
@@ -213,8 +234,11 @@ pub fn ShareEventQueue::is_pool(self : ShareEventQueue) -> Bool {
   v
 }
 
+// (each time it leaves the pool's role counted: the sessions actor ends the sign-in under way for it, whatever came
+// after, pool_logins.pion `pool_configured`)
 pub fn ShareEventQueue::set_pool(self : ShareEventQueue, v : Bool) -> Unit {
   let st = self.inner.lock()
+  if st.pool_is && !v { st.pool_left_gen = st.pool_left_gen + 1L }
   st.pool_is = v
   self.inner.unlock()
 }
@@ -237,17 +261,27 @@ pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> 
   match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
 }
 
-// A config put: its `login` ("" for none) handed on, the oldest let go past POOL_LOGIN_DIRECTIVES_MOST.
-fn ShareEventQueue::push_pool_login(self : ShareEventQueue, text : String) -> Unit {
+// A config put: its `login` ("" for none) handed on, a cancel kept apart (`pool_cancels`) so a newer `login` never
+// hides it, and its answer (the state, `done`) given by the sessions actor once it took the `login`; false where the
+// answers kept are many (the caller answers itself).
+fn ShareEventQueue::push_pool_login(self : ShareEventQueue, text : String, answer : Option[(String, host_http::Pending)]) -> Bool {
   let st = self.inner.lock()
-  if st.pool_logins.length() >= POOL_LOGIN_DIRECTIVES_MOST {
-    let kept : Array[String] = []
-    for i in 1..<st.pool_logins.length() { kept.push(st.pool_logins[i]) }
-    st.pool_logins.clear()
-    for k in kept { st.pool_logins.push(k) }
+  match base_codec::json_parse(text) {
+    Ok(j) if jstr(j, "action") == "cancel" => {
+      let id = jstr(j, "id")
+      if !st.pool_cancels.contains(id) && st.pool_cancels.length() < POOL_LOGIN_ASKED_MOST { st.pool_cancels.push(id) }
+      match base_codec::json_parse(st.pool_latest) { Ok(l) if jstr(l, "id") == id => st.pool_latest = ""; _ => () }
+    }
+    Ok(_) => st.pool_latest = text
+    Err(_) => ()
   }
-  st.pool_logins.push(text)
+  st.pool_configured = true
+  let kept = match answer {
+    Some(a) if st.pool_answers.length() < POOL_LOGIN_ASKED_MOST => { st.pool_answers.push(a); true }
+    _ => false
+  }
   self.inner.unlock()
+  kept
 }
 
 fn Sharing::pool_said_role(self : Sharing) -> Unit {
@@ -255,15 +289,17 @@ fn Sharing::pool_said_role(self : Sharing) -> Unit {
 }
 
 // What a config put hands the sessions actor (pool-login.ts `configured`): its `login` unless the put was of an older
-// revision ("": none), the sessions actor woken.
-fn Sharing::pool_configured(self : Sharing, login : String) -> Unit {
+// revision ("": none), the sessions actor woken; with `answer`, the put's answer (its state), which the sessions actor
+// gives once it took the `login`, its `login` then as it stands. True: the answer is the sessions actor's to give.
+fn Sharing::pool_configured(self : Sharing, login : String, answer : Option[(String, host_http::Pending)]) -> Bool {
   match self.lending.events {
     Some(q) => {
       q.set_pool(self.pool_role() == "pool")
-      q.push_pool_login(login)
+      let kept = q.push_pool_login(login, answer)
       self.wake_sessions()
+      kept
     }
-    None => ()
+    None => false
   }
 }
 

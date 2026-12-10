@@ -868,9 +868,11 @@ fn Sharing::pool_asked(self : Sharing, w : Option[World], config : Option[String
         let stale = match (jget(cfg, "revision"), jget(self.pool, "revision")) { (Num(a, _), Num(b, _)) => a < b; _ => false }
         let got = self.put_pool_config(w, cfg)
         let login = match (got, jget(cfg, "login")) { (Ok(_), Obj(f)) if !stale => base_codec::json_stringify(base_codec::json_obj(f)); _ => "" }
-        self.pool_configured(login)
+        // (its answer the sessions actor's once it took the login, so it says what the put did: index.ts `putPoolConfig`)
+        let answer = match got { Ok(v) => Some((base_codec::json_stringify(v), done)); Err(_) => None }
+        let given = self.pool_configured(login, answer)
         match got {
-          Ok(v) => { let _ = done.send(reply_json(200, v)) }
+          Ok(v) => if !given { let _ = done.send(reply_json(200, v)) }
           Err(e) => { let _ = done.send(reply_json(if e == POOL_CONSUMER_UNSUPPORTED { 501 } else if e == POOL_NOT_KEPT { 500 } else { 400 }, base_codec::json_obj([("error", base_codec::json_str(e))]))) }
         }
       }

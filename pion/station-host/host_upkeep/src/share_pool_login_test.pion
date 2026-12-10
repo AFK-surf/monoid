@@ -32,11 +32,11 @@ test "a pool login's requests are taken only of their shape" {
   let long_id = pl_rep("x", 129)
   let long_code = pl_rep("x", 2049)
   for bad in [
-    "null", "[]", "{\"id\":\"plg_1\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"profile_id\":\"p\"}", "{\"id\":\"a/b\",\"runtime\":\"claude\"}",
+    "null", "[]", "{\"id\":\"plg_1\"}", "{\"id\":\"a/b\",\"runtime\":\"claude\"}",
     "{\"id\":\"" + long_id + "\",\"runtime\":\"claude\"}", "{\"id\":\"plg_1\",\"runtime\":\"grok\"}", "{\"id\":\"plg_1\",\"runtime\":\"kiro\"}",
     "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"enterprise\":true}", "{\"id\":\"plg_1\",\"runtime\":\"agy\",\"enterprise\":\"yes\"}",
     "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"access_token\":\"x\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"refresh_token\":\"" + PL_REFRESH + "\"}",
-    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code_seq\":1}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"\",\"code_seq\":1}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"\",\"code_seq\":1}",
     "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"" + long_code + "\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"c\",\"code_seq\":-1}",
     "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"c\",\"code_seq\":1.5}", "{\"id\":\"plg_1\",\"profile_id\":\"a b\"}",
   ] {
@@ -48,8 +48,18 @@ test "a pool login's requests are taken only of their shape" {
     debug_assert(parse_pool_login_code(pl_json(bad)).is_err(), "code refused: " + bad)
   }
   match parse_pool_login_directive(pl_json("{\"id\":\"plg_1\",\"action\":\"cancel\"}")) { Ok(a) => debug_assert(a.action == "cancel", "a cancel"); Err(e) => panic(e) }
+  // §3.2's shapes as the console relays them: none asks a code typed in, none refused.
+  for shape in [
+    ("{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"enterprise\":false,\"code_seq\":0}", "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code_seq\":0}"),
+    ("{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"profile_id\":\"p_1\",\"code_seq\":0}", "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"profile_id\":\"p_1\",\"code_seq\":0}"),
+    ("{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code_seq\":1,\"code\":null}", "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code_seq\":1}"),
+  ] {
+    match parse_pool_login_directive(pl_json(shape.0)) { Ok(a) => debug_assert(base_codec::json_stringify(pool_login_ask_json(a)) == shape.1, shape.0); Err(e) => panic(shape.0 + ": " + e) }
+  }
+  match parse_pool_login_start(pl_json("{\"id\":\"plg_1\",\"runtime\":\"claude\",\"profile_id\":\"p_1\",\"code_seq\":0}")) { Ok(a) => debug_assert(a.runtime == "claude" && a.profile_id == "p_1" && a.code.is_none(), "both named"); Err(e) => panic(e) }
   for bad in [
     "{\"id\":\"plg_1\",\"action\":\"stop\"}", "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code\":\"c\"}", "{\"id\":\"plg_1\",\"action\":\"run\"}",
+    "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code\":\"c\",\"code_seq\":0}",
     "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"verifier\":\"" + PL_VERIFIER + "\"}",
   ] {
     debug_assert(parse_pool_login_directive(pl_json(bad)).is_err(), "directive refused: " + bad)
@@ -66,21 +76,27 @@ test "a pool login's requests are taken only of their shape" {
   }
 }
 
-test "what a pool login says is never a credential: links over HTTP(S) alone, device codes short, token runs redacted" {
-  debug_assert(pool_said_url(Some("https://claude.com/cai/oauth/authorize?code=true&state=y")) == Some("https://claude.com/cai/oauth/authorize?code=true&state=y"), "an https link")
-  debug_assert(pool_said_url(Some("HTTP://accounts.example/x")) == Some("HTTP://accounts.example/x"), "an http link")
-  for bad in ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "https://", "https:///x", "https://a b", "https://ex\u{e4}mple.com", "ftp://x", "https://x\n", "https://" + pl_rep("a", 4096)] {
-    debug_assert(pool_said_url(Some(bad)).is_none(), "not said: " + bad)
+test "what a pool login says is never a credential: its runtime's own sign-in link over HTTPS, a device code" {
+  for ok in [
+    ("claude", "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y&code_challenge=c&redirect_uri=https%3A%2F%2Fplatform.claude.com"),
+    ("claude", "https://claude.ai/oauth/authorize?state=y"), ("claude", "https://console.anthropic.com/oauth"),
+    ("codex", "https://auth.openai.com/codex/device"), ("codex", "https://chatgpt.com/auth"),
+    ("agy", "https://accounts.google.com/o/oauth2/auth?client_id=x&scope=openid"), ("copilot", "https://github.com/login/device"),
+  ] {
+    debug_assert(pool_said_url(Some(ok.1), ok.0) == Some(ok.1), "said: " + ok.1)
   }
-  debug_assert(pool_said_url(None).is_none(), "none")
-  debug_assert(pool_said_user_code(Some("ABCD-12345")) == Some("ABCD-12345"), "a device code")
-  for bad in ["", "AB CD", pl_rep("x", 65), "ABC\u{0}"] { debug_assert(pool_said_user_code(Some(bad)).is_none(), "code not said: " + bad) }
-  debug_assert(pool_said_error(None).is_none() && pool_said_error(Some("")).is_none(), "nothing to say")
-  debug_assert(pool_said_error(Some("OAuth error: invalid code")) == Some("OAuth error: invalid code"), "words kept")
-  let said = pool_said_error(Some("refresh=" + PL_REFRESH + " access " + PL_ACCESS + "\nverifier:" + PL_VERIFIER)).unwrap_or("")
-  debug_assert(said == "[redacted] access [redacted] verifier:[redacted]", said)
-  debug_assert(pool_said_error(Some(pl_rep("x", 2000))).unwrap_or("").length() <= 500, "at most 500")
-  debug_assert(pool_said_error(Some("a\u{7}b\tc")) == Some("a b c"), "control characters made spaces")
+  for bad in [
+    ("claude", "http://claude.com/cai/oauth/authorize"), ("claude", "https://user:pass@claude.com/x"), ("claude", "https://claude.com:8443/x"),
+    ("claude", "https://claude.com.evil.example/x"), ("claude", "https://evilclaude.com/x"), ("claude", "https://x@login.claude.ai/x"), ("claude", "http://xclaude.ai/x"), ("claude", "https://evil.example/claude.com"), ("claude", "https://github.com/login/device"),
+    ("codex", "https://auth.openai.com/cb?access_token=x"), ("codex", "https://auth.openai.com/cb#refresh_token=x"), ("agy", "https://accounts.google.com/x?code_verifier=v"),
+    ("copilot", "https://github.com/x?a=1;id_token=y"), ("claude", "javascript:alert(1)"), ("claude", "https://claude.ai/a b"), ("claude", "https://claude.ai/\u{e4}"),
+    ("claude", "https://claude.ai/" + pl_rep("a", 4096)),
+  ] {
+    debug_assert(pool_said_url(Some(bad.1), bad.0).is_none(), "not said: " + bad.1)
+  }
+  debug_assert(pool_said_url(None, "claude").is_none(), "none")
+  for code in ["ABCD-12345", "ABCD-EFGH", "WDJB-MJHT", "ABC"] { debug_assert(pool_said_user_code(Some(code)) == Some(code), "a device code: " + code) }
+  for bad in ["", "abcd-1234", "AB", "AB CD", pl_rep("A", 17), "ABC-DEF-GHI-JKL-MNO", "ABC\u{0}", "ABC--DEF"] { debug_assert(pool_said_user_code(Some(bad)).is_none(), "code not said: " + bad) }
 }
 
 test "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it" {
@@ -92,21 +108,36 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   sharing.lending.events = Some(q)
   sharing.pool_said_role()
   debug_assert(!q.is_pool(), "no pool yet")
-  // A config put through the socket's route: the pool said, its login handed on as it was normalized.
-  let ch : Channel[host_http::Reply] = Channel::new(1)
+  // A config put through the socket's route: the pool said, its login handed on as it was normalized, and its answer
+  // left for the sessions actor to give once it took the login (its state, the login filled in then).
+  let ch : Channel[host_http::Reply] = Channel::new(4)
   let put = "{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}}"
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config(put))), host_http::Pending::waiting(ch))
-  let first = match ch.recv() { Some(r) => r; None => panic("no answer") }
-  debug_assert(first.status == 200, first.body)
-  debug_assert(jget(pl_json(first.body), "login") is Null, "nothing said before the sessions actor tells it")
+  match ch.try_recv() { Ok(Some(r)) => panic("answered before the sessions actor took it: " + r.body); _ => () }
   debug_assert(q.is_pool(), "a pool now")
   let evs = q.drain()
   debug_assert(evs.length() == 1, "one config handed on")
-  match evs[0] { PoolConfigured(t) => debug_assert(t == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}", t); _ => panic("not a config") }
-  // One of an older revision: its login never handed on, the sessions actor told all the same ("").
+  match evs[0] {
+    PoolConfigured(left, cancels, latest, answers) => {
+      debug_assert(left == 0L && cancels.length() == 0 && latest == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}", latest)
+      debug_assert(answers.length() == 1 && jstr(pl_json(answers[0].0), "role") == "pool", "its answer waits")
+    }
+    _ => panic("not a config")
+  }
+  // One of an older revision: its login never handed on; a cancel never hidden by a newer login; the role left counted
+  // though it came back.
   sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_9\",\"action\":\"cancel\"}}"))), host_http::Pending::waiting(ch))
-  let _ = ch.recv()
-  match q.drain()[0] { PoolConfigured(t) => debug_assert(t == "", "stale: " + t); _ => panic("not a config") }
+  match q.drain()[0] { PoolConfigured(_, cancels, latest, _) => debug_assert(cancels.length() == 0 && latest == "", "stale: " + latest); _ => panic("not a config") }
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":3,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_1\",\"action\":\"cancel\"}}"))), host_http::Pending::waiting(ch))
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":4,\"role\":\"none\"}"))), host_http::Pending::waiting(ch))
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":5,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_2\",\"action\":\"run\",\"runtime\":\"codex\"}}"))), host_http::Pending::waiting(ch))
+  match q.drain()[0] {
+    PoolConfigured(left, cancels, latest, answers) => {
+      debug_assert(left == 1L && q.is_pool(), "left once, a pool again")
+      debug_assert(cancels == ["plg_1"] && latest.contains("plg_2") && answers.length() == 3, latest)
+    }
+    _ => panic("not a config")
+  }
   // The sign-in the sessions actor told: said, then forgotten once it ended longer than its ten minutes ago.
   let now = host_shim::wall_ms()
   q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)
@@ -115,16 +146,9 @@ test "the share actor says whether it is a pool, hands each config's login on, a
   debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "ended a while ago: said")
   q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)
   debug_assert(jget(sharing.pool_state(None), "login") is Null, "ended longer ago: forgotten")
-  // Out of the pool's role: said so with the put.
-  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":3,\"role\":\"none\"}"))), host_http::Pending::waiting(ch))
-  let _ = ch.recv()
-  debug_assert(!q.is_pool(), "no pool any more")
-  // Configs heard faster than they are taken: the newest 16 kept, in order.
-  for i in 0..<20 { q.push_pool_login("l" + i.to_string()) }
-  let kept = q.drain()
-  debug_assert(kept.length() == 16, "16 kept")
-  match kept[0] { PoolConfigured(t) => debug_assert(t == "l4", t); _ => panic("not a config") }
-  match kept[15] { PoolConfigured(t) => debug_assert(t == "l19", t); _ => panic("not a config") }
+  // A config not taken is answered at once.
+  sharing.pool_asked(None, Some("{\"revision\":6,\"role\":\"consumer\",\"leases\":[],\"trusted_hosts\":[{\"station\":\"" + SP_C + "\",\"workspace\":\"pool-ws\"}]}"), host_http::Pending::waiting(ch))
+  match ch.try_recv() { Ok(Some(r)) => debug_assert(r.status == 501, r.body); _ => panic("a refusal waits") }
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 

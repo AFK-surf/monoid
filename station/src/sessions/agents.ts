@@ -904,13 +904,18 @@ export const AgentsLive = (control: Control) =>
           return { check: h.check ?? null, quota: h.quota ?? null };
         },
         poolLogins: {
-          newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER),
-          startLogin: (id) => accounts.startLogin(id, POOL_LOGIN_VIEWER),
+          newLogin: (input) => accounts.newLogin(input, POOL_LOGIN_VIEWER, undefined, true),
+          startLogin: (id) => accounts.startLogin(id, POOL_LOGIN_VIEWER, undefined, true),
           dropLogin: (key) => accounts.dropLogin(key),
           cancel: (key) => accounts.logins.cancel(key),
           job: (key) => accounts.logins.get(key),
           pending: (key) => accounts.pendingOf(key),
           submitCode: (key, code) => accounts.logins.submitCode(key, code),
+          changes: (f) => {
+            const offLogins = accounts.logins.changes(f);
+            const offAccounts = accounts.onChange(f);
+            return () => { offLogins(); offAccounts(); };
+          },
         },
       });
       hub.setSlotCoordinator(sharing);

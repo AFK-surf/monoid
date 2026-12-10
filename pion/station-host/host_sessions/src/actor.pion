@@ -1027,8 +1027,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
                     rep
                   }
-                  PoolLogin(kind, id, body) => {
-                    let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body)
+                  PoolLogin(kind, id, body, too_large) => {
+                    let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body, too_large)
                     if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
                     profiles.pool_login_publish(owner.borrow.share_events)
                     rep

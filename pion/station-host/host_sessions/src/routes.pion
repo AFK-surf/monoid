@@ -52,8 +52,9 @@ pub enum Command {
   PostLogin(String)
   DeleteLogin(String)
   SubmitLoginCode(String, String)
-  // A pool sign-in's request on the status socket (pool_logins.pion): which (start, get, code, cancel), its id, its body.
-  PoolLogin(String, String, String)
+  // A pool sign-in's request on the status socket (pool_logins.pion): which (start, get, code, cancel), its id, its body,
+  // and whether that was past POOL_LOGIN_BODY_MOST (not taken).
+  PoolLogin(String, String, String, Bool)
   PostMachineProfile(String)
   // `/git-identities` on the station's own door: its method, query and body.
   GitIdentities(String, String, String)
@@ -227,20 +228,27 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
 // The local status socket's pool sign-ins (`/v1/pool/logins*`, api/status.ts), the sessions actor's (pool_logins.pion).
 pub fn register_pool_logins(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/v1/pool/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("start", "", text), done) })
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("start", "", text), done) })
   }))
   routes.pattern("GET","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
-    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("get", id, ""), done) })
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("get", id, "", false), done) })
   }))
   routes.pattern("DELETE","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
-    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("cancel", id, ""), done) })
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("cancel", id, "", false), done) })
   }))
   routes.pattern("POST","/v1/pool/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
-    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("code", id, text), done) })
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, pool_login_command("code", id, text), done) })
   }))
+}
+
+// The most a pool sign-in's request may be (api/status.ts `POOL_LOGIN_MOST`): one past it handed on without its body.
+let POOL_LOGIN_BODY_MOST : Int = 16384
+
+fn pool_login_command(kind : String, id : String, text : String) -> Command {
+  if text.length() > POOL_LOGIN_BODY_MOST { Command::PoolLogin(kind, id, "", true) } else { Command::PoolLogin(kind, id, text, false) }
 }
 
 // Registers `POST /mcp`, `/mcp/core`, and `/mcp/x/:server` (shared by the TCP agents' door and `<data>/run/mcp.sock`).
