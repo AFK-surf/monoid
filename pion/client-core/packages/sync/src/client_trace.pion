@@ -156,9 +156,12 @@ pub fn ClientCore::client_span_count(self : ClientCore) -> Int {
 }
 
 /// `route.ts` `queryKeys`: the names a request path's query asks by, in order, each once (`after,limit`, `from,to`):
-/// what read it was without what it read (no value, no id).
+/// what read it was without what it read (no value, no id). None of a preview's: the service behind it owns its query.
 fn client_trace_query_keys(path : String) -> String {
   let q = path.split("#")[0]
+  if q.starts_with("/preview/") || q.starts_with("/admin/api/preview/") {
+    return ""
+  }
   let parts = q.split("?")
   if parts.length() < 2 {
     return ""

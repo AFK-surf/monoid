@@ -286,6 +286,9 @@ test("query_keys_name_the_read_without_its_values", () => {
   assert.equal(queryKeys("/admin/api/threads/42/entries?limit=50&"), "limit");
   assert.equal(queryKeys("/admin/api/events"), "");
   assert.equal(queryKeys("/admin/api/events#a?b=1"), "");
+  // (a preview's query is the service's behind it: none of it named)
+  assert.equal(queryKeys("/admin/api/preview/5180/accounts/budget.pdf?access=demo"), "");
+  assert.equal(queryKeys("/preview/5180/x?sk_live_secret"), "");
 });
 
 function exported(bodies: unknown[]) {

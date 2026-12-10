@@ -39,10 +39,23 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if !drained && slots.length() == 1 {
     return next_due
   }
+  // (the app's messages waiting: the fibers the frames readied run in a later turn, after them)
+  if app_waits() {
+    return Some(dev.sh.rt.now())
+  }
   // Draining notifications can enqueue fibers (including the contact commit timer).
   // Report their wake after the drain, even when the shell's turn found no timer.
   let _ = dev.sh.rt.run_ready()
-  client_telemetry_turn(dev, dev.sh.rt.next_timer())
+  earlier_due(next_due, client_telemetry_turn(dev, dev.sh.rt.next_timer()))
+}
+
+/// The earlier of two times something is due (none: nothing).
+fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(if x < y { x } else { y })
+    (Some(x), None) => Some(x)
+    (None, other) => other
+  }
 }
 
 /// One slot's frame after the shell's turn: its core's events forwarded and the topics they touch told again. False

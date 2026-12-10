@@ -308,10 +308,11 @@ fn runtime_subscribe(
         None => ev
       }
       let first_opening = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
-      let emit_from = sess.core.spent_from()
+      let timed_emit = topic.name == "chat"
+      let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
       emit_event_wire(out_ev, out_j, out_b)
-      if topic.name == "chat" { sess.core.spent_to("chat.emit", emit_from) }
+      if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
       if waiting {
         match opening {
           Some(t) => {

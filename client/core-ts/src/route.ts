@@ -11,9 +11,11 @@ export const TRACES: TraceNames = { scope: "stillfail-core", own: "stillfail.", 
 export const route = routeBy(["sessions", "threads", "connects", "profiles", "logins", "workspaces", "stations", "members", "enrollments", "accounts", "asks"]);
 
 /// The names a request path's query asks by, in order, each once (`after,limit`, `from,to`): what read it was without
-/// what it read (no value, no id), so a span tells one read of a thread's entries from another.
+/// what it read (no value, no id), so a span tells one read of a thread's entries from another. None of a preview's:
+/// the service behind it owns its query.
 export function queryKeys(path: string): string {
   const q = path.split("#")[0]!;
+  if (q.startsWith("/preview/") || q.startsWith("/admin/api/preview/")) return "";
   const at = q.indexOf("?");
   if (at < 0) return "";
   const keys: string[] = [];

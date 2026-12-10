@@ -266,6 +266,7 @@ static void drain_queue_locked(void) {
     g_head = NULL;
     g_tail = NULL;
     __atomic_store_n(&g_queued, 0, __ATOMIC_RELEASE);
+    g_taken_wait_ms = 0;
     while (cur != NULL) {
         core_msg_node_t *next = cur->next;
         free_msg_node(cur);
@@ -436,6 +437,8 @@ static void *core_worker_main(void *arg) {
                 (void)mb_core_emit(no_drv, sizeof(no_drv) - 1, NULL, 0);
             }
             free_msg_node(node);
+            // (what the message waited is its own: anything run after it, a wake or a routed delivery, says none)
+            g_taken_wait_ms = 0;
             pthread_mutex_lock(&g_lock);
             // `on_send` may have scheduled timers: ask `on_wake` for the new deadline once the queue
             // is drained (the queue is checked first, so a burst coalesces into one call).
