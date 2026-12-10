@@ -4,7 +4,8 @@
 // Each table keeps the station's payload of a row as JSON (`json`), passed through as it is, so a field a station adds
 // needs no migration; next to it, the columns the core finds, sorts and filters rows by, and the fields that change
 // often on their own (a thread's read position), which are columns only and updated in place.
-import { type StepCtx, type Stepped, VACUUM_FREE_BYTES, VACUUM_FREE_OF } from "./maintenance.ts";
+import type { StepCtx, Stepped } from "./maintenance.ts";
+import TASKS_JSON from "./maintenance.json" with { type: "json" };
 import type { Sql } from "../host.ts";
 
 /// The version this core writes.
@@ -1531,6 +1532,11 @@ export const ROOM_BACK_PAGES = 256;
 export function roomRewritten(sql: Sql): boolean {
   return Number(sql.all("PRAGMA auto_vacuum")[0]?.[0] ?? 0) === 2;
 }
+
+/// `room.vacuum` is worth its rewrite where the free pages come to this many bytes, or to one page in `VACUUM_FREE_OF`
+/// (maintenance.json: read here, never through maintenance.ts, so what reads the schema alone needs no Effect).
+export const VACUUM_FREE_BYTES = (TASKS_JSON as { vacuumWorth: { freeBytes: number } }).vacuumWorth.freeBytes;
+export const VACUUM_FREE_OF = (TASKS_JSON as { vacuumWorth: { freeOf: number } }).vacuumWorth.freeOf;
 
 /// Whether rewriting the database (`room.vacuum`) gives enough back to be worth its IO: its free pages come to
 /// `VACUUM_FREE_BYTES`, or to a `VACUUM_FREE_OF`th of its pages.

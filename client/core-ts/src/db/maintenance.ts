@@ -53,9 +53,6 @@ export const STEP_MS = (TASKS_JSON as { budget: { ms: number } }).budget.ms;
 export const STEP_MS_WEB = (TASKS_JSON as { budget: { msWeb: number } }).budget.msWeb;
 /// A whole task in a quiet: what it may take before it is interrupted (where it gives way, more often).
 export const WHOLE_MS = (TASKS_JSON as { budget: { wholeMs: number } }).budget.wholeMs;
-/// `room.vacuum` is worth its rewrite where the free pages come to this many bytes, or to one page in `VACUUM_FREE_OF`.
-export const VACUUM_FREE_BYTES = (TASKS_JSON as { vacuumWorth: { freeBytes: number } }).vacuumWorth.freeBytes;
-export const VACUUM_FREE_OF = (TASKS_JSON as { vacuumWorth: { freeOf: number } }).vacuumWorth.freeOf;
 /// Steps that held before a step's size doubles again.
 export const GROW_AFTER = 4;
 /// A step at its least interrupted this often in a row: its task goes to the back.

@@ -23,7 +23,7 @@ import { Runner } from "../src/runtime.ts";
 import { FakeHost, flush } from "../src/testing.ts";
 import { run } from "./run.ts";
 import { work, workSince } from "../src/work.ts";
-import { VACUUM_FREE_OF } from "../src/db/maintenance.ts";
+import { VACUUM_FREE_OF } from "../src/db/schema.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
