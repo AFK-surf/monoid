@@ -107,8 +107,43 @@ fn ClientCore::vault_read_station(self : ClientCore, address : String, force : B
   self.vault_read_station_k(address, force, fn() -> Unit { () })
 }
 
-/// `readStation`, `done` told once as it ends, whatever came of it (what was asked under gone among it).
+/// `readStation`, `done` told once as it ends, whatever came of it (what was asked under gone among it): one read a
+/// station at a time, as `scheduler.enqueue(address, \`${address} vault\`, …)` runs it; one asked while it runs read
+/// once after it, every such ask sharing that read (`VaultStationRead`), so stations told at once, a link opening and
+/// an event never read a station's vault, and each of its vaults' uses, twice side by side.
 fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force : Bool, done : () -> Unit) -> Unit {
+  match self.vault.station_reads.get(address) {
+    Some(r) => {
+      r.again = true
+      r.again_force = r.again_force || force
+      r.again_dones.push(done)
+      return
+    }
+    None => ()
+  }
+  let r = VaultStationRead::{ again: false, again_force: false, again_dones: [] }
+  self.vault.station_reads.set(address, r)
+  self.vault_read_station_once(address, force, fn() -> Unit {
+    let mine = match self.vault.station_reads.get(address) {
+      Some(cur) => physical_equal(cur, r)
+      None => false
+    }
+    if mine {
+      self.vault.station_reads.remove(address)
+    }
+    done()
+    // (asked while it ran: read once more, after it; let go of with the account, those waiting told already)
+    if mine && r.again {
+      let dones = r.again_dones
+      self.vault_read_station_k(address, r.again_force, fn() -> Unit {
+        for d in dones { d() }
+      })
+    }
+  })
+}
+
+/// One `readStation` of `address`.
+fn ClientCore::vault_read_station_once(self : ClientCore, address : String, force : Bool, done : () -> Unit) -> Unit {
   let ended = [false]
   let done = fn() -> Unit {
     if !ended[0] {
@@ -652,15 +687,41 @@ fn ClientCore::vault_read_items_r_k(self : ClientCore, address : String, id : St
   }
 }
 
-/// The uses of a vault's items a station keeps (`readUses`); one from before keeps none to say.
+/// The uses of a vault's items a station keeps (`readUses`); one from before keeps none to say. One read a station's
+/// vault at a time (`<address> vault-uses/<vault>`): one asked while it runs read once after it, never beside it.
 fn ClientCore::vault_read_uses(self : ClientCore, address : String, vault_id : String) -> Unit {
+  let key = address + " " + vault_id
+  match self.vault.uses_reads.get(key) {
+    Some(r) => {
+      r.again = true
+      return
+    }
+    None => ()
+  }
+  let r = VaultUsesRead::{ again: false }
+  self.vault.uses_reads.set(key, r)
+  let ended = fn() -> Unit {
+    match self.vault.uses_reads.get(key) {
+      Some(cur) if physical_equal(cur, r) => {
+        self.vault.uses_reads.remove(key)
+        if r.again {
+          self.vault_read_uses(address, vault_id)
+        }
+      }
+      _ => ()
+    }
+  }
   let (ws, station) = self.vault_station_of(address)
-  let _ = self.vault_get(address, "/vault/uses?vault=" + encode_uri_component(vault_id), fn(st : Int, said : base_codec::Json) -> Unit {
+  let sent = self.vault_get(address, "/vault/uses?vault=" + encode_uri_component(vault_id), fn(st : Int, said : base_codec::Json) -> Unit {
     if vault_ok_status(st) {
       let uses = vj_arr(base_codec::json_get(said, "uses"))
       let _ = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit { h.set_in("uses", station + "/" + vault_id, Some(base_codec::json_arr(uses))) })
     }
-  })
+    ended()
+  }, on_drop=ended)
+  if !sent {
+    ended()
+  }
 }
 
 /// The uses of this person's own vaults' items another workspace's agents made on a station (`readCrossUses`): none

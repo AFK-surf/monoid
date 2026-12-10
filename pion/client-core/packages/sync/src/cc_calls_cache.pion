@@ -46,23 +46,18 @@ fn ClientCore::cache_usage_answer(self : ClientCore) -> base_codec::Json {
       None => if self.can_read_station(f.station) { loose.push(chat_kept_json(f, true)) }
     }
   }
-  let all = fn(c : CacheShown) -> Int64 {
+  let totals : Array[Int64] = []
+  for c in chats {
     let mut n = c.chat.bytes
     for f in c.files {
       n = n + f.bytes
     }
-    n
+    totals.push(n)
   }
-  // (the one keeping most first, those keeping as much in the order they came: a stable sort)
+  // (the one keeping most first, those keeping as much in the order they came: a stable sort, O(n log n))
   let sorted : Array[CacheShown] = []
-  for c in chats {
-    sorted.push(c)
-    let mut at = sorted.length() - 1
-    while at > 0 && all(sorted[at - 1]) < all(c) {
-      sorted[at] = sorted[at - 1]
-      at -= 1
-    }
-    sorted[at] = c
+  for i in cache_order_by_most(totals) {
+    sorted.push(chats[i])
   }
   let out : Array[base_codec::Json] = []
   for c in sorted {
@@ -93,6 +88,40 @@ fn ClientCore::cache_usage_answer(self : ClientCore) -> base_codec::Json {
   ])
 }
 
+/// The places of `totals`, the most first and those as many in the order they came: a bottom-up merge sort.
+fn cache_order_by_most(totals : Array[Int64]) -> Array[Int] {
+  let mut from : Array[Int] = []
+  for i in 0..<totals.length() {
+    from.push(i)
+  }
+  let n = from.length()
+  let mut width = 1
+  while width < n {
+    let to : Array[Int] = []
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      let mut a = lo
+      let mut b = mid
+      while a < mid || b < hi {
+        // (the left one first where as many: what came first stays first)
+        if b >= hi || (a < mid && totals[from[a]] >= totals[from[b]]) {
+          to.push(from[a])
+          a += 1
+        } else {
+          to.push(from[b])
+          b += 1
+        }
+      }
+      lo = hi
+    }
+    from = to
+    width = width * 2
+  }
+  from
+}
+
 /// Whether the account is signed in for a call of what it keeps.
 fn ClientCore::cache_signed_in(self : ClientCore) -> Bool {
   !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated()
@@ -108,10 +137,13 @@ fn ClientCore::call_cache_usage(self : ClientCore, id : Int64) -> Option[protoco
   None
 }
 
-/// Take one outstanding log count after the host delivers the page's requests.
-/// Calls waiting for the same account snapshot share the count and its answer.
+/// One step of counting the logs a turn (`store::count_logs_step`, a bounded part of one station's) for what waits on
+/// it: the outstanding `cache.usage` calls, answered once all is counted (those of one account share the count and its
+/// answer), and the transcripts' room (`transcript_count_then_keep`), kept once it is. The runtime takes it once a wake
+/// after the page's messages, so a count of a large database never holds the core's thread or the app's messages.
 pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
-  if self.cache_usage_requests.length() == 0 { return false }
+  let room = self.transcripts.room.count_waiting
+  if self.cache_usage_requests.length() == 0 && room.is_none() { return false }
   let signed_in = self.cache_signed_in()
   let current : Array[(Int64, Int64)] = []
   for req in self.cache_usage_requests {
@@ -122,13 +154,21 @@ pub fn ClientCore::cache_usage_turn(self : ClientCore) -> Bool {
     }
   }
   self.cache_usage_requests.clear()
+  if current.length() == 0 && room.is_none() { return true }
+  if store::count_logs_step(self.db) {
+    for req in current { self.cache_usage_requests.push(req) }
+    return true
+  }
   if current.length() > 0 {
-    if store::count_logs_step(self.db) {
-      for req in current { self.cache_usage_requests.push(req) }
-    } else {
-      let value = self.cache_usage_answer()
-      for req in current { self.reply_later(protocol::CoreEvent::Ok(req.0, value, None)) }
+    let value = self.cache_usage_answer()
+    for req in current { self.reply_later(protocol::CoreEvent::Ok(req.0, value, None)) }
+  }
+  match room {
+    Some(epoch) => {
+      self.transcripts.room.count_waiting = None
+      self.transcript_keep_counted(epoch)
     }
+    None => ()
   }
   true
 }

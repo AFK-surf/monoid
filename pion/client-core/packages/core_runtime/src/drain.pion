@@ -14,6 +14,120 @@ fn app_waits() -> Bool {
   mb_core_queued() > 0L
 }
 
+/// A topic a frame says again (`emit_topic_refresh`'s arguments), waiting its turn.
+struct FrameRefresh {
+  name : String
+  only : (protocol::Topic) -> Bool
+  changed_keys : Option[Array[(String, String)]]
+  header_only : Bool
+  touched_threads : Option[Map[String, Bool]]
+  unresolved_chat_ids : Option[Map[Int64, Bool]]
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]]
+}
+
+/// The topics the frames drained said again, in the order they were said, under the account they were said of: each
+/// made in a step of its own (`run_frame_refreshes`), the app's messages taken between them, so a frame touching many
+/// pages never holds a `subscribe` the app sent meanwhile. What waits is only which topic and what of it to read again:
+/// each is read as it runs, so one made late says what is now, never what was.
+struct FrameRefreshes {
+  waiting : Array[FrameRefresh]
+  mut head : Int
+  mut epoch : Int64
+}
+
+fn FrameRefreshes::new() -> FrameRefreshes {
+  FrameRefreshes::{ waiting: [], head: 0, epoch: 0L }
+}
+
+/// How many wait.
+fn FrameRefreshes::left(self : FrameRefreshes) -> Int {
+  self.waiting.length() - self.head
+}
+
+/// More waiting than this are made at once, the app's messages or not: what waits stays bounded under a flood of them.
+let FRAME_REFRESHES_MOST : Int = 64
+
+/// `name` said again after the frame, in its turn (`emit_topic_refresh`'s arguments).
+fn refresh_later(
+  sess : RuntimeSession,
+  name : String,
+  only : (protocol::Topic) -> Bool = fn(_topic) { true },
+  changed_keys : Option[Array[(String, String)]] = None,
+  header_only : Bool = false,
+  touched_threads : Option[Map[String, Bool]] = None,
+  unresolved_chat_ids : Option[Map[Int64, Bool]] = None,
+  focus_targets : Option[Array[(String, Option[Int], Option[String])]] = None,
+) -> Unit {
+  let q = sess.refreshes
+  if q.epoch != sess.core.account_epoch {
+    // (said of another account: let go of, that account's switch said every topic again)
+    q.waiting.clear()
+    q.head = 0
+    q.epoch = sess.core.account_epoch
+  }
+  q.waiting.push(FrameRefresh::{ name, only, changed_keys, header_only, touched_threads, unresolved_chat_ids, focus_targets })
+}
+
+/// Every topic `cause` reads again (`sync::topics_for_refresh`), in its order, each in its turn.
+fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit {
+  for told in sync::refresh_scoped(cause) {
+    let (name, only) = told
+    refresh_later(sess, name, only=only)
+  }
+}
+
+/// The topics waiting made, the first at once, then each while the app sends nothing (or while more than
+/// `FRAME_REFRESHES_MOST` wait); whether any is left for a later turn.
+fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
+  let q = sess.refreshes
+  if q.epoch != sess.core.account_epoch || sess.stopped {
+    q.waiting.clear()
+    q.head = 0
+    return false
+  }
+  let mut first = true
+  while q.head < q.waiting.length() {
+    if !first && app_waits() && q.left() <= FRAME_REFRESHES_MOST {
+      break
+    }
+    first = false
+    let r = q.waiting[q.head]
+    q.head += 1
+    emit_topic_refresh(
+      sess,
+      r.name,
+      changed_keys=r.changed_keys,
+      header_only=r.header_only,
+      touched_threads=r.touched_threads,
+      focus_targets=r.focus_targets,
+      unresolved_chat_ids=r.unresolved_chat_ids,
+      only=r.only,
+    )
+    // (its account moved on while it was made: what waits is of the one before)
+    if q.epoch != sess.core.account_epoch {
+      q.waiting.clear()
+      q.head = 0
+      return false
+    }
+  }
+  if q.head >= q.waiting.length() {
+    q.waiting.clear()
+    q.head = 0
+    return false
+  }
+  true
+}
+
+/// Whether a slot's frame left topics to say again in a later turn.
+fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
+  for s in slots {
+    if !s.stopped && s.refreshes.left() > 0 && s.refreshes.epoch == s.core.account_epoch {
+      return true
+    }
+  }
+  false
+}
+
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
@@ -36,6 +150,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       drained = true
     }
   }
+  // (topics a frame said again left for a later turn, the app's messages first: that turn comes at once after them)
+  let next_due = if frame_refreshes_left(slots) { earlier_due(next_due, Some(dev.sh.rt.now())) } else { next_due }
   if !drained && slots.length() == 1 {
     return next_due
   }
@@ -131,10 +247,10 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     }
     for told in sess.core.station_tally_refresh(st, t, chat_subs) {
       match told {
-        sync::ChatRefresh::Topic(name, only) => emit_topic_refresh(sess, name, only=only)
-        sync::ChatRefresh::Chat(threads, unresolved) => emit_topic_refresh(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
-        sync::ChatRefresh::Chats(keys) => emit_topic_refresh(sess, "chats", changed_keys=keys)
-        sync::ChatRefresh::ChatsHead => emit_topic_refresh(sess, "chats", changed_keys=Some([]), header_only=true)
+        sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=only)
+        sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
+        sync::ChatRefresh::Chats(keys) => refresh_later(sess, "chats", changed_keys=keys)
+        sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {
           for one in sent {
             let (topic, ev) = one
@@ -158,12 +274,12 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   }
   for told in sess.core.choose_touched_refresh(preset_overview=preset_overview) {
     let (name, only) = told
-    emit_topic_refresh(sess, name, only=only)
+    refresh_later(sess, name, only=only)
   }
   // the faces' files, the files' tabs, where a drive's files were left, a shared thing's sheet and the composer it
   // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
   for name in sess.core.take_device_touched() {
-    emit_topic_refresh(sess, name)
+    refresh_later(sess, name)
   }
   // the stations whose down cause moved as the cloud's socket went or came (`recause_station_links`): their pages told
   // as a link moving tells them, so none goes on blaming the station or its relays while it is this device that is
@@ -171,45 +287,45 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   for st in sess.core.take_links_recaused() {
     for told in sess.core.link_surface_refresh(st) {
       let (name, only) = told
-      emit_topic_refresh(sess, name, only=only)
+      refresh_later(sess, name, only=only)
     }
   }
   let focus_targets = sess.core.take_focus_chats_touched()
   if focus_targets.length() > 0 {
-    emit_topic_refresh(sess, "chat", focus_targets=Some(focus_targets))
+    refresh_later(sess, "chat", focus_targets=Some(focus_targets))
   }
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   for told in sess.core.changelog_touched_refresh() {
     let (name, only) = told
-    emit_topic_refresh(sess, name, only=only)
+    refresh_later(sess, name, only=only)
   }
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
   // the password manager's state, a station's requests of it, or how a chat's password card is answered
   // (`passwords.ts` `notifyChanged`: the topic and the chats' cards, `views.ts` `passwordsChanged`)
   if sess.core.take_passwords_touched() {
-    emit_topic_refresh(sess, "passwords")
-    emit_topic_refresh(sess, "chat")
+    refresh_later(sess, "passwords")
+    refresh_later(sess, "chat")
   }
   if sess.core.take_ways_touched() {
-    emit_refresh_for(sess, sync::RefreshCause::WaysChanged)
+    refresh_later_for(sess, sync::RefreshCause::WaysChanged)
     // (the links to its stations go the ways they keep now, `ways-stations.ts` `keep`'s `mesh.setWays`)
     retune_station_ways(sess)
   }
   // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
   if sess.core.take_lock_draft_touched() {
-    emit_topic_refresh(sess, "lockDraft")
+    refresh_later(sess, "lockDraft")
   }
   // approving face to face moved on (`lockSeen.touch`): the new devices showing this one's code, this one's own try
   let (pair_prompts, pair_lock) = sess.core.take_pair_touched()
   if pair_prompts {
-    emit_topic_refresh(sess, "lockPrompts")
+    refresh_later(sess, "lockPrompts")
   }
   if pair_lock {
-    emit_topic_refresh(sess, "lock")
-    emit_topic_refresh(sess, "rigs")
+    refresh_later(sess, "lock")
+    refresh_later(sess, "rigs")
     // (whether this device signs for an owner moved with the lock: `views/plugins.ts` `viewerOf`)
-    emit_topic_refresh(sess, "plugins")
-    emit_topic_refresh(sess, "plugin")
+    refresh_later(sess, "plugins")
+    refresh_later(sess, "plugin")
   }
   // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
   if pair_lock {
@@ -217,13 +333,13 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   }
   // a station's machine said, how it is reached read anew, or one gone silent (`cc_station_host.pion`)
   for name in sess.core.host_touched_refresh() {
-    emit_topic_refresh(sess, name)
+    refresh_later(sess, name)
   }
   // what was read or told since (a transcript, a session's detail, Slack, the vaults, all of a chat, a thread's entries,
   // the bug reports' replies, a job's log and a station's cards, its jobs: `sync`'s `cc_touched_refresh.pion`)
   for told in sess.core.touched_refresh() {
     let (name, only) = told
-    emit_topic_refresh(sess, name, only=only)
+    refresh_later(sess, name, only=only)
   }
   // a workspace renamed from here, shown at once or let go of (`cc_ws_renames.pion`): its page, and every account's list
   // of workspaces (the primary's, which puts the others' in: `wire_workspaces_merge`)
@@ -236,18 +352,19 @@ fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
     }
   }
   if sess.core.take_adb_touched() {
-    emit_topic_refresh(sess, "adbShare")
+    refresh_later(sess, "adbShare")
     // (a station's card says the lending the app's switch made, whichever account's slot holds it: every slot's)
     for s in all_slots(sess) {
       if !s.stopped {
-        emit_topic_refresh(s, "adbCard")
+        refresh_later(s, "adbCard")
       }
     }
   }
   // a station's cloud moved: the lock's `monoidHint` (`cc_lock_brands.pion`)
   if sess.core.take_lock_brands_touched() {
-    emit_topic_refresh(sess, "lock")
+    refresh_later(sess, "lock")
   }
-  if sess.db.take_full_changed() { emit_topic_refresh(sess, "status") }
+  if sess.db.take_full_changed() { refresh_later(sess, "status") }
+  let _ = run_frame_refreshes(sess)
   true
 }

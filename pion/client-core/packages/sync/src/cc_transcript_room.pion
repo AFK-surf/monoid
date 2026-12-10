@@ -38,10 +38,12 @@ pub struct TranscriptRoom {
   mut agains : Int
   // the transcripts let go of since the room was last made (for the tests: `evicted` as `#keepWithin` went)
   gone : Array[String]
+  // the room's keeping (its `transcripts.epoch`) waiting on the logs counted, a step a turn (`cache_usage_turn`)
+  mut count_waiting : Option[Int64]
 }
 
 pub fn TranscriptRoom::new() -> TranscriptRoom {
-  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_loaded: false, agains: 0, gone: [] }
+  TranscriptRoom::{ cap: None, kept_at: None, kept_until: None, keeping: false, owed: false, evicted: Map::new(), evicted_loaded: false, agains: 0, gone: [], count_waiting: None }
 }
 
 pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
@@ -53,6 +55,7 @@ pub fn TranscriptRoom::clear(self : TranscriptRoom) -> Unit {
   self.evicted_loaded = false
   self.agains = 0
   self.gone.clear()
+  self.count_waiting = None
 }
 
 /// The room the transcripts may take as the caller says it (`DataOptions.kept`), `None` for the device's own.
@@ -233,28 +236,34 @@ fn ClientCore::transcript_keep_within(self : ClientCore) -> Unit {
   })
 }
 
-/// The transcripts' counts made where they are not yet, a step a turn, then the room kept.
+/// The transcripts' counts made where they are not yet, then the room kept: the count goes a bounded step a turn of the
+/// core (`cache_usage_turn`), never in this fiber, which a turn would run through to its end.
 fn ClientCore::transcript_count_then_keep(self : ClientCore, epoch : Int64, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
   if self.transcripts.epoch != epoch {
     fk(effect::Exit::Succeeded(()))
     return
   }
-  if !store::transcripts_counted(self.db) && store::count_logs_step(self.db) {
-    let _ = self.rt.fork_quiet_named("transcript-room-count", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      self.transcript_count_then_keep(epoch, k)
-    })
+  if !store::transcripts_counted(self.db) {
+    self.transcripts.room.count_waiting = Some(epoch)
     fk(effect::Exit::Succeeded(()))
+    return
+  }
+  self.transcript_keep_counted(epoch)
+  fk(effect::Exit::Succeeded(()))
+}
+
+/// The room kept once the transcripts are counted (or could not be: then as `transcripts_past` reads what is not).
+fn ClientCore::transcript_keep_counted(self : ClientCore, epoch : Int64) -> Unit {
+  if self.transcripts.epoch != epoch {
     return
   }
   let cap = self.transcript_room_cap()
   if !self.transcripts_past(cap) {
     self.transcript_keep_ended(epoch, false)
-    fk(effect::Exit::Succeeded(()))
     return
   }
   let to = room_kept_to(cap)
   self.transcript_keep_batch(epoch, to, store::transcripts_used(self.db), 50, Map::new())
-  fk(effect::Exit::Succeeded(()))
 }
 
 /// The transcripts least recently used asked for, `most` at once: those no page shows or reads let go of one a turn

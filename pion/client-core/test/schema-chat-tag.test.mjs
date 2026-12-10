@@ -409,6 +409,134 @@ test("the transcripts' room: counted once each station, kept by the triggers, le
   sql.close();
 });
 
+// The logs counted a bounded part at a time (`transcript_room.pion` `count_logs_step`): a step reads at most its rows of
+// one station's log by the primary key, however many the station keeps, and what is written between steps (before or
+// after its cursor, put, replaced, changed or deleted) is counted once all the same; the shared triggers stay as
+// `schema.ts` makes them, and what counts in parts is let go of as the station is whole, or counted by another core.
+const putE = (sql, st, thread, n, json) => sql.run("INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", [st, thread, n, JSON.stringify(json)]);
+const summedE = (sql) => sql.all("SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY station, thread HAVING sum(length(json)) <> 0 ORDER BY station, thread").map((r) => r.map(num));
+const inParts = (sql) => sql.all("SELECT name FROM sqlite_master WHERE name LIKE 'pc_log_count%' AND type = 'trigger' ORDER BY name").map((r) => String(r[0]));
+// SQLite's own `length` counted as it is called: what a step reads of the logs' JSON.
+function lengthCounted(sql) {
+  const seen = { n: 0 };
+  sql.raw.function("length", { deterministic: true }, (v) => {
+    seen.n++;
+    if (v === null) return null;
+    if (typeof v === "string") return [...v].length;
+    if (v instanceof Uint8Array) return v.byteLength;
+    return String(v).length;
+  });
+  return seen;
+}
+
+test("the logs counted a bounded part at a time: each step at most its rows, writes between steps counted once", async () => {
+  const sql = nodeSql(path.join(dir, "room-parts.db"));
+  await pion.open(sql);
+  const tsMade = roomOf(sql);
+  seedRows(sql, () => {
+    for (const s of ["s1", "s2", "s3"]) for (let i = 0; i < 7; i++) putT(sql, "w/a", s, i, { text: `${s}-${i}-` + "x".repeat(i * 13) });
+    putT(sql, "w/b", "s9", 0, { text: "早上好" });
+    for (let th = 1; th <= 3; th++) for (let n = 1; n <= 5; n++) putE(sql, "w/a", th, n, { n, text: "e".repeat(th * n) });
+  });
+  const reads = lengthCounted(sql);
+  const step = async () => {
+    const before = reads.n;
+    const r = await pion.call(sql, "l5real.room", { what: "count", rows: 4, most: 1 });
+    assert.ok(reads.n - before <= 4, `a step reads at most its rows (${reads.n - before})`);
+    return r.steps;
+  };
+  // entry's station w/a: 15 rows, four to a step
+  assert.equal(await step(), 1);
+  assert.deepEqual(inParts(sql), ["pc_log_count_entry_drop", "pc_log_count_entry_put", "pc_log_count_entry_set", "pc_log_count_entry_was"]);
+  // what the TypeScript core makes of the room stays as it made it, and it counts nothing again for what counts in parts
+  ensureLogBytes(sql);
+  assert.deepEqual(roomOf(sql), tsMade, "the shared triggers as schema.ts makes them");
+  // written between steps: before the cursor (replaced, changed, deleted, put) and after it
+  putE(sql, "w/a", 1, 2, { replaced: true });
+  sql.run("UPDATE entry SET json = ? WHERE station = 'w/a' AND thread = 1 AND n = 1", [JSON.stringify({ t: "changed" })]);
+  sql.run("DELETE FROM entry WHERE station = 'w/a' AND thread = 1 AND n = 3");
+  putE(sql, "w/a", 1, 0, { early: true });
+  putE(sql, "w/a", 3, 9, { late: true });
+  for (let again = 0; (await step()) === 1; again++) {
+    putT(sql, "w/a", "s1", 0, { again });
+    sql.run("DELETE FROM transcript WHERE station = 'w/a' AND session = 's2' AND i = 6");
+    putT(sql, "w/a", "s3", 99, { late: 1 });
+  }
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "entry"), summedE(sql), "entry's counts are its rows' JSON");
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "transcript's counts are its rows' JSON");
+  assert.deepEqual(inParts(sql), [], "what counts in parts let go of with the station whole");
+  assert.deepEqual(sql.all("SELECT count(*) FROM pc_log_count").map((r) => num(r[0])), [0]);
+  assert.deepEqual(sql.all("SELECT tbl, station FROM log_bytes_done ORDER BY tbl").map((r) => r.map(String)), [["entry", ""], ["transcript", ""]]);
+  // kept by the shared triggers alone after
+  putT(sql, "w/a", "s1", 3, { after: true });
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
+  sql.close();
+});
+
+test("a station counted in parts that another core counted whole meanwhile is let go of, never counted twice", async () => {
+  const sql = nodeSql(path.join(dir, "room-parts-ts.db"));
+  await pion.open(sql);
+  seedRows(sql, () => {
+    for (let i = 0; i < 9; i++) putT(sql, "w/a", "s1", i, { i, text: "t".repeat(i) });
+  });
+  await pion.call(sql, "l5real.room", { what: "count", rows: 4 });
+  sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
+  // entry counted; transcript's w/a half way
+  assert.equal((await pion.call(sql, "l5real.room", { what: "count", rows: 4, most: 2 })).steps, 2);
+  assert.equal(inParts(sql).length, 4);
+  // the TypeScript core counted it whole (`countLogs`)
+  sql.exec("BEGIN");
+  sql.run("DELETE FROM log_bytes WHERE tbl = 'transcript'");
+  sql.run("INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session");
+  sql.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', 'w/a')");
+  sql.exec("COMMIT");
+  putT(sql, "w/a", "s1", 0, { replaced: "x".repeat(40) });
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "the shared triggers alone count it");
+  await pion.call(sql, "l5real.room", { what: "count", rows: 4 });
+  assert.deepEqual(inParts(sql), []);
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
+  // and a trigger made again lets go of a station counted in parts with every count
+  sql.exec("DELETE FROM log_bytes; DELETE FROM log_bytes_done;");
+  assert.equal((await pion.call(sql, "l5real.room", { what: "count", rows: 4, most: 2 })).steps, 2);
+  sql.exec("DROP TRIGGER log_bytes_transcript_put; CREATE TRIGGER log_bytes_transcript_put AFTER INSERT ON transcript BEGIN SELECT 1; END");
+  await pion.open(sql);
+  assert.deepEqual(inParts(sql), []);
+  assert.deepEqual(sql.all("SELECT count(*) FROM pc_log_count").map((r) => num(r[0])), [0]);
+  await pion.call(sql, "l5real.room", { what: "count" });
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
+  sql.close();
+});
+
+test("counting a large station: every step reads at most COUNT_ROWS_STEP rows, sought by the primary key", async () => {
+  const sql = nodeSql(path.join(dir, "room-large.db"));
+  await pion.open(sql);
+  const ROWS = 3000;
+  seedRows(sql, () => {
+    for (let i = 0; i < ROWS; i++) putT(sql, "w/big", `s${Math.floor(i / 40)}`, i % 40, { i, text: "z".repeat(i % 97) });
+  });
+  const reads = lengthCounted(sql);
+  let steps = 0;
+  let most = 0;
+  for (;;) {
+    const before = reads.n;
+    pion.ran = [];
+    const r = await pion.call(sql, "l5real.room", { what: "count", most: 1 });
+    most = Math.max(most, reads.n - before);
+    for (const q of pion.ran.filter((q) => /length\(json\) FROM transcript/.test(q))) {
+      const plan = sql.all(`EXPLAIN QUERY PLAN ${q}`, q.includes("> (?, ?)") ? ["w/big", "s1", 0, 256] : ["w/big", 256]).map((p) => String(p[3])).join("\n");
+      assert.match(plan, /SEARCH transcript USING PRIMARY KEY/, plan);
+      assert.doesNotMatch(plan, /TEMP B-TREE/, plan);
+    }
+    if (r.steps === 0) break;
+    steps++;
+  }
+  assert.equal(most, 256, "a step reads at most COUNT_ROWS_STEP rows' JSON, whatever the station keeps");
+  // (entry's none, transcript's 3000 rows in 12 parts, then every station's)
+  assert.equal(steps, 1 + Math.ceil((ROWS + 1) / 256) + 1);
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
+  sql.close();
+});
+
 // What a station's history has yet to bring (`store`'s `history_reads.pion` against `client/core-ts/src/db/sessions-threads.ts`
 // on the same real database): the threads brought first (its latest, those unread, those pinned) and every other,
 // those behind, the sessions at work last and every other, and which of their details are to be read again.

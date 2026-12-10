@@ -1,0 +1,56 @@
+// `drain.pion`'s `FrameRefreshes`: the topics a frame says again made one a step while the app's messages wait on the
+// core thread (`app_waits`), the first at once, the rest in later turns that come at once after the messages, in the
+// order they were said, none lost; let go of with the account they were said of.
+
+import "protocol"
+
+fn frt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+test "runtime: a frame's topics said again one a step while the app's messages wait, in order, none lost" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":40,\"subscribe\":{\"topic\":\"status\"}}")
+  let _ = drain_and_emit(sess)
+  let seen : Array[String] = []
+  let said = fn(tag : String) -> (protocol::Topic) -> Bool {
+    fn(_topic : protocol::Topic) -> Bool {
+      if seen.length() == 0 || seen[seen.length() - 1] != tag {
+        seen.push(tag)
+      }
+      true
+    }
+  }
+  for tag in ["a", "b", "c", "d"] {
+    refresh_later(sess, "status", only=said(tag))
+  }
+  // the app's messages wait: the first made, the rest left for the turns after them, which come at once
+  pion_rt_test_set_queued(1L, 0L)
+  let due = drain_and_emit(sess)
+  frt_must(seen.join("") == "a", "the first at once: " + seen.join(""))
+  frt_must(sess.refreshes.left() == 3, "the rest wait: " + sess.refreshes.left().to_string())
+  frt_must(due == Some(h.rt.now()), "a turn due at once for them")
+  let _ = drain_and_emit(sess)
+  frt_must(seen.join("") == "ab", "one a turn while messages wait: " + seen.join(""))
+  // nothing waits: the rest made, in order
+  pion_rt_test_set_queued(0L, 0L)
+  let _ = drain_and_emit(sess)
+  frt_must(seen.join("") == "abcd", "all, in the order said: " + seen.join(""))
+  frt_must(sess.refreshes.left() == 0, "none left")
+  // a flood of messages never lets more than `FRAME_REFRESHES_MOST` wait
+  seen.clear()
+  pion_rt_test_set_queued(1L, 0L)
+  for _ in 0..<(FRAME_REFRESHES_MOST + 5) {
+    refresh_later(sess, "status", only=said("x"))
+  }
+  let _ = drain_and_emit(sess)
+  frt_must(sess.refreshes.left() <= FRAME_REFRESHES_MOST, "bounded: " + sess.refreshes.left().to_string())
+  // the account moved on: what waited of the one before let go of
+  sess.core.account_epoch += 1L
+  let _ = drain_and_emit(sess)
+  frt_must(sess.refreshes.left() == 0, "let go of with its account")
+  pion_rt_test_set_queued(0L, 0L)
+}
