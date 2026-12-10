@@ -5981,3 +5981,17 @@ test("R2-E1: post-outbox chat.send interrupt or deliver cancelled/auth_stale emi
     assert.deepEqual(core.inner.data.db("s2")!.locals("outbox"), [], "no outbox row written before close");
   }
 });
+
+test("an AccountDb's open times each of its steps (core.start's stillfail.ensure.<step>)", () => {
+  const sql = new NodeSql(new DatabaseSync(":memory:"), true);
+  const runner = new Runner(new FakeHost().time.clock);
+  let at = 0;
+  const db = new AccountDb("s1", "account-s1", sql, runner, chatDerive, () => (at += 1));
+  const steps = ["migrate", "readSchemaSnapshot", "ensureLetters", "ensureLogNumbersOnOpen", "openMoved", "openSharedSidecar", "openSaid", "openParts", "openDetail", "kept.open", "ensureChatColumns", "slack.open", "openEvicted", "openLogBytes", "openMediaTables"];
+  assert.deepEqual(Object.keys(db.openSteps).sort(), [...steps].sort());
+  for (const step of steps) assert.equal(db.openSteps[step], 1, step);
+  // (none timed where no clock is given)
+  assert.deepEqual(new AccountDb("s1", "account-s1", sql, runner, chatDerive).openSteps, {});
+  db.close();
+  runner.shutdown();
+});

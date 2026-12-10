@@ -3246,8 +3246,8 @@ fn SimStation::transport(self : SimStation) -> StationTransport {
         }
         return
       }
-      if method_name == "GET" && path.starts_with("/threads/") && path.ends_with("/entries") {
-        let mid = path.slice(9, path.length() - 8)
+      if method_name == "GET" && path.starts_with("/threads/") && path.contains("/entries") {
+        let mid = path.slice(9, path.index_of("/entries"))
         let th = match base_codec::parse_int64_str(mid) {
           Some(v) => v.to_int()
           None => 0
@@ -4710,9 +4710,9 @@ test "E2E 13: Batch 2 & Batch 3 wiring in ClientCore (auth.begin, accounts, pres
     None => sim_station_must(false, "expected accounts")
   }
 
-  // 3. preset.copy (the station's `presets` topic is its own list, read of it: `cc_station_presets_test.pion`)
-  match core.handle_wire("{\"id\":4,\"call\":\"preset.copy\",\"params\":{\"id\":\"pr-bob\",\"newId\":\"pr-mine-1\",\"name\":\"My Copy\"}}") {
-    Some((txt, _)) => sim_station_must(txt.contains("pr-mine-1") && txt.contains("\"editable\":true"), "preset.copy")
+  // 3. preset.copy names the station it is made on, as `views/presets.ts` `run` asks (its copies: `presets_calls_test.pion`)
+  match core.handle_wire("{\"id\":4,\"call\":\"preset.copy\",\"params\":{\"id\":\"pr-bob\",\"name\":\"My Copy\"}}") {
+    Some((txt, _)) => sim_station_must(txt.contains("\"error\""), "preset.copy with no station refused: " + txt)
     None => sim_station_must(false, "expected preset.copy")
   }
 
@@ -4929,11 +4929,15 @@ test "E2E 15: ClientCore wires missed -> fetch_snapshot_k, chat-mark -> viewer_m
   rt.advance(50)
   let mut saw_thread_fetch = false
   for i in reqs_before..<station.requests_seen.length() {
-    if station.requests_seen[i] == "GET /threads/7/entries" {
+    if station.requests_seen[i].starts_with("GET /threads/7/entries?") {
       saw_thread_fetch = true
     }
   }
-  sim_station_must(saw_thread_fetch, "dirty thread MUST trigger ClientCore fetch_thread_k (GET /threads/7/entries)")
+  sim_station_must(saw_thread_fetch, "dirty thread MUST trigger ClientCore fetch_thread_k (GET /threads/7/entries?…)")
+  // (a page after what is held, never the thread's log whole)
+  for i in reqs_before..<station.requests_seen.length() {
+    sim_station_must(station.requests_seen[i] != "GET /threads/7/entries", "never the thread whole: " + station.requests_seen[i])
+  }
   core.stop()
 }
 

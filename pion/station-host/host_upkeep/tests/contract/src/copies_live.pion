@@ -113,6 +113,15 @@ fn cl_rosters_json(station : String, home : String, peers : Array[String]) -> ba
   ])
 }
 
+// The plane's message as these fake planes answer it: a backup's counted ask (`ask_metered`) is the ask it carries, its
+// meter left as nothing went (no stream here).
+fn cl_asked(m : Option[host_mesh::PlaneMessage]) -> Option[host_mesh::PlaneMessage] {
+  match m {
+    Some(host_mesh::PlaneMessage::AskMetered(ws, peer, req, raw, reply, _)) => Some(host_mesh::PlaneMessage::Ask(ws, peer, req, raw, false, reply))
+    other => other
+  }
+}
+
 fn cl_run_exporter_ok(exp : builders_replica::Exporter, ask : host_upkeep::ExportAsk) -> Bool {
   let req = match js_json::parse(ask.line) { Ok(v) => v; Err(e) => { let _ = ask.reply.send(Err(e)); return false } }
   let typ = cl_jstr(req, "type")
@@ -238,7 +247,7 @@ fn test_export_bounded_live(w : World, root : String) -> Unit {
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
         while true {
-          match plane.input.recv() {
+          match cl_asked(plane.input.recv()) {
             None => break
             Some(host_mesh::PlaneMessage::Rosters(reply)) => {
               reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, []), None)))
@@ -391,7 +400,7 @@ fn test_low_disk_live_failover(w : World, root : String) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while true {
-        match plane.input.recv() {
+        match cl_asked(plane.input.recv()) {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, [CL_P1, CL_P2, CL_P3]), None)))
@@ -505,7 +514,7 @@ fn test_stations_live_handover(w : World, root : String) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while true {
-        match plane.input.recv() {
+        match cl_asked(plane.input.recv()) {
           None => break
           Some(host_mesh::PlaneMessage::WatchRostersLatch(latch)) => { let _ = latch_ch.send(latch) }
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
@@ -620,7 +629,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while true {
-        match plane.input.recv() {
+        match cl_asked(plane.input.recv()) {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, []), None)))
@@ -668,7 +677,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
     scope(w, fn(s : Scope) -> Unit {
       spawn(s, fn() -> Unit {
         while true {
-          match pl.input.recv() {
+          match cl_asked(pl.input.recv()) {
             None => break
             Some(host_mesh::PlaneMessage::Rosters(reply)) => {
               reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, []), None)))
@@ -712,7 +721,7 @@ fn test_transcript_stop_clean(w : World, root : String) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
       while true {
-        match pl_ok.input.recv() {
+        match cl_asked(pl_ok.input.recv()) {
           None => break
           Some(host_mesh::PlaneMessage::Rosters(reply)) => {
             reply.tell(Ok(host_mesh::PeerAnswer::of(cl_rosters_json(CL_ORIGIN, CL_HOME, ["st-k1"]), None)))

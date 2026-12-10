@@ -22,15 +22,16 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
   self.remember_focus_place(params)
   // (the stations the pages show looked at again: one shown now active at once, `sync.ts` `focusMoved`)
   self.station_shown_now(None)
-  // (the chat the sync raises: the call's own `thread` fetched as before; else that of the windows still in view, so a
-  // window closed, left or saying no `thread` takes no other window's away)
+  // (the chat the sync raises: the call's own `thread`; else that of the windows still in view, so a window closed,
+  // left or saying no `thread` takes no other window's away. Raised only, as `attention.ts` `focus` raises it: what the
+  // page shows is read by its own topic after what it holds, never the thread's log again at each focus)
   // (a window closed raises nothing of its own, whatever `thread` it names)
   let closed = match base_codec::json_get(params, "closed") {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
   match proto_int(params, "thread") {
-    Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th) }
+    Some(th) => if closed { self.sync.focus_thread(self.focus_sync_thread()) } else { self.focus_chat(th, fetch=false) }
     None => self.sync.focus_thread(self.focus_sync_thread())
   }
   self.composers.flush_draft_saves()

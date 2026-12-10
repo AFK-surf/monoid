@@ -18,11 +18,13 @@ import "view"
 /// theme follows it.
 let comma_look_set : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 
-/// The Comma look's corner of a control (a button, a field: Comma's radius-md), of what floats (a menu, a dialog:
-/// radius-xl) and of a card (radius-2xl).
+/// The Comma look's corner of a menu row/search (radius-sm: 6 pt), a control (a button, a field: Comma's radius-md: 8 pt),
+/// of what floats (a menu, a dialog: radius-xl: 12 pt), of a card (radius-2xl: 16 pt), and of an expanded composer box (radius-3xl: 20 pt).
+pub let comma_menu_row_corner : Double = 6.0
 pub let comma_control_corner : Double = 8.0
 pub let comma_float_corner : Double = 12.0
 pub let comma_card_corner : Double = 16.0
+pub let comma_composer_corner : Double = 20.0
 
 // origin: accent_pick.mbt:295:1:31:31
 let hue_thumb_room : Double = glass::slider_thumb_w
@@ -568,7 +570,7 @@ fn news_card_close() -> ui::Style {
 }
 
 // origin: check_node.mbt:97:1:27:27
-let check_side : Double = 18.0
+pub let check_side : Double = 18.0
 
 // origin: check_node.mbt:100:1:29:29
 let check_corner : Double = 6.0
@@ -580,10 +582,10 @@ let check_disabled_alpha : Double = 0.45
 let check_tick_in : motion::Spec = motion::tween(160.0, ease=.Out)
 
 // origin: check_node.mbt:138:1:51:51
-let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
+pub let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
 
 // origin: check_node.mbt:141:1:29:29
-let check_tick_w : Double = 2.0
+pub let check_tick_w : Double = 2.0
 
 // origin: chip_node.mbt:72:1:25:25
 let chip_off : Double = 0.35
@@ -1850,7 +1852,7 @@ let loupe_side : Double = 8.0
 let loupe_grow : Double = 1.0
 
 // origin: markdown.mbt:31:1:32:32
-let paragraph_after : Double = 8.0
+pub let paragraph_after : Double = 8.0
 
 // origin: markdown.mbt:36:5:69:108
 pub let markdown_read : signals::Ref[Option[(String, (Option[codec::Json]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
@@ -1914,13 +1916,13 @@ let image_row_most : Double = 200.0
 let image_row_gap : Double = 8.0
 
 // origin: markdown.mbt:478:1:28:28
-let md_marker_w : Double = 20.0
+pub let md_marker_w : Double = 20.0
 
 // origin: markdown.mbt:481:1:30:30
-let md_marker_gap : Double = 5.0
+pub let md_marker_gap : Double = 5.0
 
 // origin: markdown.mbt:485:1:26:26
-let task_room : Double = 25.0
+pub let task_room : Double = 25.0
 
 // origin: markdown.mbt:612:1:27:27
 let code_key_h : Double = 24.0
@@ -1929,7 +1931,7 @@ let code_key_h : Double = 24.0
 let code_tray_icon : Double = 14.0
 
 // origin: markdown.mbt:618:1:28:28
-let code_room_y : Double = 12.0
+pub let code_room_y : Double = 12.0
 
 // origin: markdown.mbt:623:1:31:31
 let code_line_wide : Double = 12.0 * 1.6
@@ -1938,10 +1940,10 @@ let code_line_wide : Double = 12.0 * 1.6
 let code_lang_wide : Double = 11.0
 
 // origin: markdown.mbt:694:1:29:29
-let table_cell_x : Double = 12.0
+pub let table_cell_x : Double = 12.0
 
 // origin: markdown.mbt:697:1:29:29
-let table_cell_y : Double = 7.0
+pub let table_cell_y : Double = 7.0
 
 // origin: markdown_node.mbt:23:5:48:48
 pub let md_typography_default : MdTypography = MdTypography::{
@@ -1967,16 +1969,16 @@ fn code_tray_key_look() -> ui::Style {
 let code_keys_gap : Double = 4.0
 
 // origin: markdown_node.mbt:1802:1:29:29
-let md_quote_bar : Double = 2.0
+pub let md_quote_bar : Double = 2.0
 
 // origin: markdown_node.mbt:1805:1:28:28
-let md_quote_in : Double = 10.0
+pub let md_quote_in : Double = 10.0
 
 // origin: markdown_node.mbt:1809:1:26:26
-let md_rule_h : Double = 1.0
+pub let md_rule_h : Double = 1.0
 
 // origin: markdown_node.mbt:1813:1:29:29
-let md_task_side : Double = 13.0
+pub let md_task_side : Double = 13.0
 
 // origin: markdown_node.mbt:1958:5:71:78
 pub let md_lits : view::Lent[() -> Array[(String, Int64, Option[String])]] = view::Lent::new()
@@ -5120,12 +5122,24 @@ pub let run_begun_by_app : signals::Ref[() -> Bool] = signals::ref_new(fn() { fa
 
 // origin: search_input_node.mbt:273:1:39:39
 fn panel_search_ground() -> ui::Style {
-  css_kept(291, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=Tint")
+  style_kept(291, fn() {
+    if comma_look_set.untracked() {
+      ui::css("row w=Full px=S3 gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_menu_row_corner)))
+    } else {
+      ui::css("row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=Tint")
+    }
+  })
 }
 
 // origin: search_input_node.mbt:278:1:43:43
 fn panel_search_ground_hot() -> ui::Style {
-  css_kept(292, "row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=TintStrong")
+  style_kept(292, fn() {
+    if comma_look_set.untracked() {
+      ui::css("row w=Full px=S3 gap=S2 align=ACenter bg=Raised").then(ui::style(radius=.Exact(comma_menu_row_corner)))
+    } else {
+      ui::css("row w=Full px=S3 gap=S2 align=ACenter radius=Full bg=TintStrong")
+    }
+  })
 }
 
 // origin: secret_field_node.mbt:9:5:36:36
@@ -6207,9 +6221,9 @@ let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
-let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xD92D20FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x092FC0FFL, code_ground: 0xF5F5F6FFL }
+let comma_light_palette : Palette = Palette::{ ..web_light, bg: 0xFFFFFFFFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, sidebar: 0xF5F5F6FFL, list: 0xF5F5F6FFL, text: 0x1A1B1DFFL, muted: 0x494C50FFL, subtle: 0x5B5E62FFL, line: 0xDFE0E2FFL, line_strong: 0xB6B8BBFFL, hover: 0x1A1B1D0FL, selected: 0xE8E9EBFFL, paper: 0xFAFAFAFFL, accent: 0x205BFFFFL, accent_text: 0x092FC0FFL, accent_bg: alpha(0x092FC0FFL, tone_light), green: 0x079455FFL, green_ink: 0x067647FFL, warn_ink: 0xB54708FFL, red: 0xD92D20FFL, red_bg: alpha(0xD92D20FFL, tone_light), green_bg: alpha(0x067647FFL, tone_light), blue_bg: alpha(0x092FC0FFL, tone_light), amber_bg: alpha(0xB54708FFL, tone_light), neutral_bg: 0x1A1B1D13L, secondary_bg: 0x1A1B1D17L, overlay: 0x11121466L, shadow: 0x1018281AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0xF5F5F6FFL, card2: 0xF1F1F2FFL, chip: 0xE8E9EBFFL, blue: 0x3B7CFFFFL, code_ink: 0x1A1B1DFFL, code_ground: 0xF5F5F6FFL }
 
-let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x8CBFFFFFL, code_ground: 0x18191BFFL }
+let comma_dark_palette : Palette = Palette::{ ..web_dark, bg: 0x0E0F11FFL, canvas: 0x18191BFFL, raised: 0x26282BFFL, sidebar: 0x18191BFFL, list: 0x18191BFFL, text: 0xF6F6F7FFL, muted: 0xD0D1D3FFL, subtle: 0xA3A5A9FFL, line: 0x333538FFL, line_strong: 0x53565AFFL, hover: 0xFFFFFF14L, selected: 0x26282BFFL, paper: 0x18191BFFL, accent: 0x3B7CFFFFL, accent_text: 0x8CBFFFFFL, accent_bg: alpha(0x8CBFFFFFL, tone_dark), green: 0x47CD89FFL, green_ink: 0x47CD89FFL, warn_ink: 0xFDB022FFL, red: 0xF97066FFL, red_bg: alpha(0xF97066FFL, tone_dark), green_bg: alpha(0x47CD89FFL, tone_dark), blue_bg: alpha(0x8CBFFFFFL, tone_dark), amber_bg: alpha(0xFDB022FFL, tone_dark), neutral_bg: 0xF6F6F718L, secondary_bg: 0xF6F6F71EL, overlay: 0x00000099L, shadow: 0x0000007AL, primary: 0x205BFFFFL, primary_hover: 0x1040F2FFL, on_primary: 0xFFFFFFFFL, card: 0x18191BFFL, card2: 0x26282BFFL, chip: 0x333538FFL, blue: 0x619EFFFFL, code_ink: 0xF6F6F7FFL, code_ground: 0x18191BFFL }
 
 // origin: tokens.mbt:1008:1:33:33
 let narrow_control_h : Double = 44.0

@@ -560,3 +560,141 @@ test "hub return: the backoff's waits" {
   }
   hub_must(hub_return_delay_ms(1000) == HUB_RETURN_MOST_MS, "capped however many")
 }
+
+// ── A read fallen back with the Hub down races its dial against the Hub coming back (`hub_race_k`) ──
+//
+// G1–G3, 1:1 with the TypeScript core's `hub-fallback-race.test.ts`: a read (a GET, a `stillfail-reads` POST) handed to
+// the P2P link while no link to the station is up goes on the Hub as it serves the station again, its hung dial let go
+// of; a write keeps its dial; a Hub that loses each read as it comes back is asked again `HUB_REGAIN_MOST` times at most.
+
+/// A wrapping whose P2P link is not up and whose every request dials and hangs until let go of (`dials`: each one's
+/// path, `ends`: how it ended), on a FakeHub whose socket served once and is gone, its next dials refused.
+struct GrRig {
+  h : FakeHub
+  station : HubWrappedStation
+  dials : Array[String]
+  ends : Array[effect::Exit[HttpReply]]
+}
+
+fn GrRig::new() -> GrRig {
+  let h = FakeHub::new()
+  let dials : Array[String] = []
+  let ends : Array[effect::Exit[HttpReply]] = []
+  let tr = StationTransport::{
+    request_k: fn(_m : String, path : String, _hs : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      dials.push(path)
+      let open : effect::Deferred[HttpReply] = effect::Deferred::new()
+      open.wait_k(fn(ex : effect::Exit[HttpReply]) -> Unit {
+        ends.push(ex)
+        k(ex)
+      })
+    },
+    stream_k: h.station.mesh_transport.stream_k,
+  }
+  let station = HubWrappedStation::new(h.pool, "a", "station", fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    tr, streams_over(tr), h.station.mesh_events)
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  hub_must(hub_test_status(warm, 0) == 200, "the socket is up and serving")
+  h.end_socket()
+  GrRig::{ h, station, dials, ends }
+}
+
+/// The Hub ends the socket, and refuses it again for now.
+fn FakeHub::end_socket(self : FakeHub) -> Unit {
+  let receive = self.receive
+  self.receive = 0L
+  self.refuse_open = true
+  self.sh.answer(receive, base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  self.drain()
+}
+
+fn GrRig::ask(self : GrRig, method : String, path : String, headers : Array[(String, String)], out : Array[effect::Exit[HttpReply]]) -> Unit {
+  let tr = self.station.transport()
+  let _ = self.h.rt.fork_quiet_named("read", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)(method, path, headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  self.h.drain()
+}
+
+fn GrRig::opens(self : GrRig) -> Int {
+  let mut n = 0
+  for f in self.h.sent {
+    if f.kind == HUB_OPEN { n += 1 }
+  }
+  n
+}
+
+/// The Hub let back in: its probe's retry dials it (within its longest backoff), and it serves the station.
+fn GrRig::hub_back(self : GrRig) -> Unit {
+  self.h.refuse_open = false
+  let opened = self.h.opened
+  let mut waited = 0
+  while self.h.opened == opened && waited < 31000 {
+    self.h.rt.advance(500)
+    self.h.drain()
+    waited += 500
+  }
+  hub_must(self.h.opened == opened + 1, "the Hub's probe dials it again")
+  self.h.welcome()
+}
+
+test "hub regain G1: a read fallen back with the Hub down goes on the Hub as it comes back, its dial let go of" {
+  let reads : Array[(String, Array[(String, String)])] = [("GET", []), ("POST", [("stillfail-reads", "1")])]
+  for read in reads {
+    let r = GrRig::new()
+    let out : Array[effect::Exit[HttpReply]] = []
+    r.ask(read.0, "/changed/shared", read.1, out)
+    hub_must(r.dials.length() == 1 && out.length() == 0, read.0 + ": fell back to the P2P link, its dial hung")
+    let opens = r.opens()
+    r.hub_back()
+    hub_must(r.ends.length() == 1 && r.ends[0] is effect::Exit::Interrupted, read.0 + ": its dial let go of as the Hub came back")
+    hub_must(r.opens() == opens + 1 && j_str(r.h.meta(r.h.sent.length() - 1), "path") == "/admin/api/changed/shared", read.0 + ": asked of the Hub again")
+    r.h.frame(hub_test_res(r.h.sent[r.h.sent.length() - 1].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "hub".to_bytes()))
+    hub_must(out.length() == 1 && hub_test_status(out, 0) == 200 && r.dials.length() == 1, read.0 + ": answered by the Hub, dialed once")
+    match out[0] {
+      effect::Exit::Succeeded(reply) => hub_must(reply.body == "hub".to_bytes(), read.0 + ": the Hub's answer")
+      _ => panic("answered")
+    }
+    r.h.stop()
+  }
+}
+
+test "hub regain G2: a write fallen back keeps its dial however soon the Hub comes back" {
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  r.ask("POST", "/threads/x/send", [("idempotency-key", "k")], out)
+  hub_must(r.dials.length() == 1, "fell back to the P2P link")
+  let opens = r.opens()
+  r.hub_back()
+  r.h.rt.advance(60000)
+  r.h.drain()
+  hub_must(r.opens() == opens && r.ends.length() == 0 && out.length() == 0, "never asked of the Hub again, its dial still waited on")
+  r.h.stop()
+}
+
+test "hub regain G3: a Hub that loses each read as it comes back is asked again HUB_REGAIN_MOST times, then the dial alone answers" {
+  let r = GrRig::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  r.ask("GET", "/overview", [], out)
+  let opens = r.opens()
+  for _ in 0..<(HUB_REGAIN_MOST + 2) {
+    let before = r.opens()
+    r.hub_back()
+    if r.opens() == before {
+      break
+    }
+    // (the Hub ends the socket as the read comes, refused again for now: the read goes on the P2P link again)
+    r.h.end_socket()
+  }
+  hub_must(r.opens() - opens == HUB_REGAIN_MOST, "asked of the Hub again " + (r.opens() - opens).to_string() + " times, not HUB_REGAIN_MOST")
+  hub_must(r.dials.length() == HUB_REGAIN_MOST + 1, "dialed " + r.dials.length().to_string() + " times")
+  hub_must(r.ends.length() == HUB_REGAIN_MOST && out.length() == 0, "each dial but the last let go of, the last waited on alone")
+  r.h.stop()
+}

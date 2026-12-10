@@ -547,12 +547,6 @@ pub fn ask_stop_all_jobs(box : host_runtime::Mailbox[Request], why : String, don
   dispatch_later(box, Command::StopAllJobs(why), done)
 }
 
-pub fn register_upkeep(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
-  routes.add("POST","/parts/ask/upkeep",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
-    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobUpkeep, done) })
-  }))
-}
-
 fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }

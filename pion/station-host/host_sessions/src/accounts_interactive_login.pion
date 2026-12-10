@@ -420,10 +420,6 @@ fn random_uuid_v4_with(hex_res : Result[String, String]) -> Result[String, Strin
   )
 }
 
-fn random_uuid_v4() -> Result[String, String] {
-  random_uuid_v4_with(station_sys::random_hex(16))
-}
-
 fn cursor_handshake_with(
   urls : CursorUrls,
   verifier_res : Result[Bytes, String],

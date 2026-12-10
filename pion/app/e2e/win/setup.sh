@@ -1,7 +1,7 @@
 #!/bin/bash
 # The installer (pion/app/windows/setup.c, pion/app/scripts/win.sh setup) end to end on Windows (preview.yml's windows
 # and windows-arm64-setup jobs): put into a folder of this run's (/D=), as the desktop app's updater runs it (/S
-# --updated); its files there (no ghostty-vt.dll: the pure-Pion app links none), its uninstall entry, its start menu's
+# --updated); its files there (ghostty-vt.dll among them: the app's terminals), its uninstall entry, its start menu's
 # shortcut; then run again over what it put there (an update); then the uninstaller's copy
 # taking it all away (--uninstall-from, as the uninstaller in the folder starts it from the temporary folder). Says what
 # it checked in out/setup/result.txt; fails on the first that does not hold.
@@ -79,7 +79,7 @@ running() { powershell.exe -NoProfile -Command "@(Get-Process | Where-Object { \
 check "nothing opened (/S, no --force-run)" '[ "$(running)" = 0 ]'
 SLOT=$(ls -d "$INTO"/releases/[0-9]* 2>/dev/null | head -1)
 check "thin stub, updater, and verified immutable release slot in the folder" \
-  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
+  '[ -f "$INTO/$EXE.exe" ] && [ -f "$INTO/stillfail-updater.exe" ] && [ -n "$SLOT" ] && [ -f "$SLOT/$EXE.exe" ] && [ -f "$SLOT/stillfail_engine.dll" ] && [ -f "$SLOT/stillfail_shell.dll" ] && [ -f "$SLOT/ghostty-vt.dll" ] && [ -f "$SLOT/core.hbc" ] && [ -f "$SLOT/.updater-slot-verified" ]'
 check "its uninstaller beside them, the program alone" '[ -f "$INTO/Uninstall $NAME.exe" ] && [ $(wc -c < "$INTO/Uninstall $NAME.exe") -lt 2000000 ]'
 # (正在安装 as UTF-16 in the program: its source's UTF-8 read in another code page compiles to other words)
 zh_words=$'\x63\x6b\x28\x57\x89\x5b\xc5\x88'
@@ -165,14 +165,37 @@ cat > "$SLOTE2E/src/slot_probe.c" <<'CEOF'
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-int wmain(void) {
+static int same_dir_id(const wchar_t *a, const wchar_t *b) {
+  HANDLE ha = CreateFileW(a, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  HANDLE hb = CreateFileW(b, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+  int eq = 0;
+  if (ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE) {
+    BY_HANDLE_FILE_INFORMATION ia, ib;
+    if (GetFileInformationByHandle(ha, &ia) && GetFileInformationByHandle(hb, &ib)) {
+      eq = (ia.dwVolumeSerialNumber == ib.dwVolumeSerialNumber &&
+            ia.nFileIndexHigh == ib.nFileIndexHigh &&
+            ia.nFileIndexLow == ib.nFileIndexLow);
+    }
+  }
+  if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+  if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+  return eq;
+}
+int wmain(int argc, wchar_t **argv) {
   wchar_t self[MAX_PATH * 2], dir[MAX_PATH * 2], cfg[MAX_PATH * 2], root[MAX_PATH * 2], logp[MAX_PATH * 2];
+  wchar_t cwd[MAX_PATH * 2] = L"", ntpath[MAX_PATH * 2] = L"";
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  GetCurrentDirectoryW(MAX_PATH * 2, cwd);
+  DWORD ntlen = MAX_PATH * 2;
+  QueryFullProcessImageNameW(GetCurrentProcess(), PROCESS_NAME_NATIVE, ntpath, &ntlen);
   lstrcpynW(dir, self, MAX_PATH * 2);
   wchar_t *s = wcsrchr(dir, L'\\'); if (s) *s = 0;
   lstrcpynW(root, dir, MAX_PATH * 2);
   s = wcsrchr(root, L'\\'); if (s) *s = 0;
   s = wcsrchr(root, L'\\'); if (s) *s = 0;
+  int cwd_ok = same_dir_id(cwd, root);
   _snwprintf(cfg, MAX_PATH * 2, L"%ls\\slot.cfg", dir);
   char mode[64] = "ok"; int build = 0;
   FILE *f = _wfopen(cfg, L"r");
@@ -180,9 +203,23 @@ int wmain(void) {
   wchar_t nonce[256] = L"", sdir[MAX_PATH * 2] = L"";
   GetEnvironmentVariableW(L"STILLFAIL_UPDATER_NONCE", nonce, 256);
   GetEnvironmentVariableW(L"STILLFAIL_UPDATER_STATE_DIR", sdir, MAX_PATH * 2);
+  const wchar_t *arg1 = (argc > 1 && argv[1]) ? argv[1] : L"";
+  HANDLE hold_ev = NULL;
+  if (argc > 1 && !wcscmp(argv[1], L"--hold-event") && argc > 2 && argv[2][0]) {
+    hold_ev = CreateEventW(NULL, TRUE, FALSE, argv[2]);
+  }
   _snwprintf(logp, MAX_PATH * 2, L"%ls\\ran.log", root);
   FILE *lf = _wfopen(logp, L"a");
-  if (lf) { fprintf(lf, "run-%d mode=%s nonce=%ls\n", build, mode, nonce); fclose(lf); }
+  if (lf) {
+    fprintf(lf, "run-%d pid=%lu mode=%s cwd_ok=%d path=%ls nt=%ls arg=%ls nonce=%ls\n",
+            build, (unsigned long)GetCurrentProcessId(), mode, cwd_ok, self, ntpath, arg1, nonce);
+    fclose(lf);
+  }
+  if (hold_ev) {
+    WaitForSingleObject(hold_ev, 60000);
+    CloseHandle(hold_ev);
+    return 0;
+  }
   if (!strcmp(mode, "crash")) return 1;
   if (!strcmp(mode, "commit") && nonce[0] && sdir[0]) {
     wchar_t updater[MAX_PATH * 2], cmd[MAX_PATH * 6];
@@ -194,12 +231,23 @@ int wmain(void) {
       WaitForSingleObject(pi.hProcess, 10000);
       CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     }
-    Sleep(300);
   }
   return 0;
 }
 CEOF
-(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
+SYS_NATIVE="$D/../../../updater/packages/updater_sys/native"
+(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS -I"$(w "$SYS_NATIVE")" \
+  "$(w "$SYS_NATIVE/updater_sys_test.c")" "$(w "$SYS_NATIVE/updater_sys_win.c")" "$(w "$SYS_NATIVE/updater_sys.c")" \
+  winhttp.lib bcrypt.lib userenv.lib shell32.lib advapi32.lib -Fe"$(w "$SLOTE2E/src/updater_sys_test.exe")" > "$OUT/sys-test-build.log" 2>&1)
+sys_build_rc=$?
+sys_run_rc=1
+if [ $sys_build_rc = 0 ]; then
+  "$SLOTE2E/src/updater_sys_test.exe" > "$OUT/sys-test-run.log" 2>&1
+  sys_run_rc=$?
+fi
+check "compiled and passed Windows native updater_sys_test.exe (NTFS hardlink, retry rename, exe_in_use + Toolhelp32)" \
+  '[ $sys_build_rc = 0 ] && [ $sys_run_rc = 0 ] && grep -Fq "updater_sys_test: ALL PASS" "$OUT/sys-test-run.log"'
+(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 -D_CRT_SECURE_NO_WARNINGS slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
 probe_rc=$?
 check "compiled real Windows slot_probe.exe for updater E2E" '[ $probe_rc = 0 ] && [ -f "$SLOTE2E/src/slot_probe.exe" ]'
 if [ $probe_rc = 0 ]; then
@@ -207,27 +255,29 @@ if [ $probe_rc = 0 ]; then
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2001/slot_probe.exe"
   printf '2000 ok\n' > "$SLOTE2E/root/releases/2000/slot.cfg"
   printf '2001 commit\n' > "$SLOTE2E/root/releases/2001/slot.cfg"
+  mkdir -p "$SLOTE2E/root/releases/current.staging-999999"
 
   "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --build 2000 --exe slot_probe.exe > "$OUT/slot-e2e.log" 2>&1
   "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --build 2001 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1
   "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
-    --exe slot_probe.exe --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
+    --exe slot_probe.exe --run-dir current --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
   win_commit_rc=$?
-  check "real Windows launch-slot propagated env nonce, committed build 2001, preserved 2000, and GC'd 1999 + stale staging" \
-    '[ $win_commit_rc = 0 ] && grep -q "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"build\":2001" "$SLOTE2E/state/lkg.json" && [ -d "$SLOTE2E/root/releases/2000" ] && [ ! -d "$SLOTE2E/root/releases/1999" ] && [ ! -d "$SLOTE2E/root/releases/1999.staging-999999" ]'
+  check "real Windows launch-slot --run-dir current ran from releases\\current, set cwd=root, committed 2001, and GC'd 1999 + stale staging" \
+    '[ $win_commit_rc = 0 ] && grep -Fq "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -Fq "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -Fq "\"build\":2001" "$SLOTE2E/state/lkg.json" && grep -q "run-2001 pid=[0-9]* mode=commit cwd_ok=1 path=.*\\\\releases\\\\current\\\\slot_probe\\.exe nt=.*\\\\releases\\\\current\\\\slot_probe\\.exe " "$SLOTE2E/root/ran.log" && [ -d "$SLOTE2E/root/releases/current" ] && [ -d "$SLOTE2E/root/releases/2000" ] && [ ! -d "$SLOTE2E/root/releases/1999" ] && [ ! -d "$SLOTE2E/root/releases/1999.staging-999999" ] && [ ! -d "$SLOTE2E/root/releases/current.staging-999999" ]'
 
+  P2001=$(sed -n 's/^run-2001 pid=\([0-9]*\) .*/\1/p' "$SLOTE2E/root/ran.log" | tail -1)
   mkdir -p "$SLOTE2E/root/releases/2002"
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2002/slot_probe.exe"
   printf '2002 crash\n' > "$SLOTE2E/root/releases/2002/slot.cfg"
   "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --build 2002 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1
   "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
-    --exe slot_probe.exe --health-timeout-ms 5000 >> "$OUT/slot-e2e.log" 2>&1
+    --exe slot_probe.exe --run-dir current --wait-pid "${P2001:-0}" --health-timeout-ms 5000 >> "$OUT/slot-e2e.log" 2>&1
   win_rb_rc=$?
-  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "rollback relaunch of 2001" \
-    --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 mode=commit nonce=$' > /dev/null
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "rollback relaunch of 2001 from current" \
+    --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 pid=[0-9]+ mode=commit cwd_ok=1 .*\\releases\\current\\slot_probe\.exe .* nonce=$' > /dev/null
   wait_rb_rc=$?
   if "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --build 2002 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1; then
@@ -235,8 +285,37 @@ if [ $probe_rc = 0 ]; then
   else
     quarantine_rejected=1
   fi
-  check "real Windows crashing build 2002 rolled back to 2001, relaunched 2001, quarantined 2002, and refused restaging 2002" \
-    '[ $win_rb_rc = 0 ] && [ $wait_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"badBuilds\":\[2002\]" "$SLOTE2E/state/state.json"'
+  check "real Windows crashing build 2002 rolled back to 2001 in releases\\current, quarantined 2002, and refused restaging 2002" \
+    '[ $win_rb_rc = 0 ] && [ $wait_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -Fq "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -Fq "\"badBuilds\":[2002]" "$SLOTE2E/state/state.json"'
+
+  # Real Windows live-instance Staged deferral: keep 2001 running from releases\current\slot_probe.exe, stage 2003,
+  # invoke launch-slot with passthrough arg -> must defer without quarantining 2003; after 2001 exits, 2003 commits.
+  HOLD_EV="Local\\stillfail-slot-probe-hold-$$"
+  "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --exe slot_probe.exe --run-dir current -- --hold-event "$HOLD_EV" >> "$OUT/slot-e2e.log" 2>&1
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 10 --what "live 2001 holding releases\\current" \
+    --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 pid=[0-9]+ .*arg=--hold-event ' > /dev/null
+  HOLD_PID=$(sed -n 's/^run-2001 pid=\([0-9]*\) .*arg=--hold-event .*/\1/p' "$SLOTE2E/root/ran.log" | tail -1)
+  mkdir -p "$SLOTE2E/root/releases/2003"
+  cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2003/slot_probe.exe"
+  printf '2003 commit\n' > "$SLOTE2E/root/releases/2003/slot.cfg"
+  "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --build 2003 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1
+  "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --exe slot_probe.exe --run-dir current --health-timeout-ms 4000 -- "monoid://live-arg" >> "$OUT/slot-e2e.log" 2>&1
+  defer_rc=$?
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 10 --what "forwarded arg to live 2001" \
+    --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 pid=[0-9]+ .*\\releases\\current\\slot_probe\.exe .*arg=monoid://live-arg nonce=$' > /dev/null
+  defer_fwd_rc=$?
+  check "real Windows live-instance Staged launch deferred 2003 without quarantine and forwarded arg to 2001" \
+    '[ $defer_rc = 0 ] && [ $defer_fwd_rc = 0 ] && grep -Fq "\"phase\":\"staged\"" "$SLOTE2E/state/state.json" && grep -Fq "\"pendingBuild\":2003" "$SLOTE2E/state/state.json" && grep -Fq "\"badBuilds\":[2002]" "$SLOTE2E/state/state.json"'
+  powershell.exe -NoProfile -Command "\$ErrorActionPreference='Stop'; ([Threading.EventWaitHandle]::OpenExisting('$HOLD_EV')).Set() | Out-Null" > /dev/null 2>&1
+  ev_set_rc=$?
+  "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --exe slot_probe.exe --run-dir current --wait-pid "${HOLD_PID:-0}" --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
+  post_defer_rc=$?
+  check "real Windows staged 2003 activated and committed in releases\\current once 2001 exited" \
+    '[ $ev_set_rc = 0 ] && [ $post_defer_rc = 0 ] && grep -Fq "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -Fq "\"currentBuild\":2003" "$SLOTE2E/state/state.json" && grep -q "run-2003 pid=[0-9]* mode=commit cwd_ok=1 .*\\\\releases\\\\current\\\\slot_probe\\.exe " "$SLOTE2E/root/ran.log"'
 fi
 fi
 
@@ -267,13 +346,23 @@ if [ $probe_rc = 0 ] && [ -n "$B" ]; then
   "$MIG/stillfail-updater.exe" stage-slot --root "$(w "$MIG")" --state-dir "$(w "$MIG_STATE")" \
     --build "$CRASH_B" --exe "$EXE.exe" > "$OUT/mig-rb.log" 2>&1
   "$MIG/stillfail-updater.exe" launch-slot --root "$(w "$MIG")" --state-dir "$(w "$MIG_STATE")" \
-    --exe "$EXE.exe" --health-timeout-ms 5000 >> "$OUT/mig-rb.log" 2>&1
+    --exe "$EXE.exe" --run-dir current --health-timeout-ms 5000 >> "$OUT/mig-rb.log" 2>&1
   mig_rb_rc=$?
   node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "Electron legacy rollback relaunch" \
-    --log "$(w "$MIG/ran.log")" --line 'run-1 mode=ok nonce=$' > /dev/null
+    --log "$(w "$MIG/ran.log")" --line "run-1 pid=[0-9]+ mode=ok cwd_ok=1 path=.*\\\\releases\\\\1\\\\$EXE\\.exe .* nonce=\$" > /dev/null
   mig_wait_rc=$?
-  check "crashing post-migration build rolled back to preserved Electron slot 1 and relaunched it" \
-    '[ $mig_rb_rc = 0 ] && [ $mig_wait_rc = 0 ] && [ -f "$MIG/releases/1/resources/app.asar" ] && grep -q "\"currentBuild\":1" "$MIG_STATE/state.json" && grep -q "\"badBuilds\":\['"$CRASH_B"'\]" "$MIG_STATE/state.json"'
+  check "crashing post-migration build rolled back to preserved Electron slot 1 (falling back out of current) and relaunched it" \
+    '[ $mig_rb_rc = 0 ] && [ $mig_wait_rc = 0 ] && [ -f "$MIG/releases/1/resources/app.asar" ] && [ ! -f "$MIG/releases/current/.updater-slot-verified" ] && grep -Fq "\"currentBuild\":1" "$MIG_STATE/state.json" && grep -Fq "\"badBuilds\":['"$CRASH_B"']" "$MIG_STATE/state.json"'
+  # Also verify missing-helper fallback via real launcher_stub.exe NEVER resurrects quarantined CRASH_B from current!
+  rm -f "$MIG/stillfail-updater.exe"
+  : > "$MIG/ran.log"
+  "$MIG/$EXE.exe" --fallback-check > "$OUT/mig-stub-fallback.log" 2>&1
+  mig_stub_rc=$?
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 10 --what "launcher_stub fallback boots LKG Electron slot 1" \
+    --log "$(w "$MIG/ran.log")" --line "run-1 pid=[0-9]+ mode=ok cwd_ok=1 path=.*\\\\releases\\\\1\\\\$EXE\\.exe .*arg=--fallback-check nonce=\$" > /dev/null
+  mig_stub_wait_rc=$?
+  check "launcher_stub fallback without updater boots LKG Electron slot 1 and never resurrects quarantined build $CRASH_B" \
+    '[ $mig_stub_rc = 0 ] && [ $mig_stub_wait_rc = 0 ]'
   cp "$MIG/Uninstall $NAME.exe" "$RUNNER_TEMP/mig-uninstall.exe" 2> /dev/null &&
     "$RUNNER_TEMP/mig-uninstall.exe" --uninstall-from "$(w "$MIG")" /S > "$OUT/mig-uninstall.log" 2>&1
   rm -rf "$MIG" "$MIG_STATE"

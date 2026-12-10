@@ -629,20 +629,6 @@ fn reconcile_rig_snapshot(
   }
 }
 
-fn handle_rig_heard_and_flush(
-  store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
-  ws : String,
-  rig_id : String,
-  describe_json : String,
-  now_ms : Int64,
-) -> Unit {
-  handle_rig_heard_and_flush_with(store, rig_reqs, outbox, ws, rig_id, describe_json, now_ms, fn(w : String, r : String, fields : Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String] {
-    forward_rig_rpc_raw(store.rig_host_bridge, w, r, fields)
-  })
-}
-
 fn handle_rig_heard_and_flush_with(
   store : DevicesStore,
   rig_reqs : RigReqHostState,

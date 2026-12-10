@@ -145,22 +145,6 @@ fn session_open_profile_refusal_with_cfg(
   None
 }
 
-fn workspace_profile_refusal(
-  w : World,
-  data : String,
-  lang : String,
-  mode : String,
-  wanted : Array[String],
-  ws : Option[String],
-  home : Option[String],
-) -> Option[host_http::Reply] {
-  let cfg = match disk_json(w, data + "/config.json") { Ok(c) => c; Err(_) => return None }
-  let (key, args) = match workspace_profile_refusal_code(cfg, data, mode, wanted, ws, home) { Some(v) => v; None => return None }
-  let words0 = host_upkeep::config_lang(w, data)
-  let words = if lang != "" { words0.in_lang(lang) } else { words0 }
-  Some(said_coded(words, 400, key, args=args))
-}
-
 fn workspace_profile_refusal_text(
   w_opt : Option[World],
   data : String,

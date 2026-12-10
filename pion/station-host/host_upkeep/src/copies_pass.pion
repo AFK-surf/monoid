@@ -57,7 +57,16 @@ fn Copies::told_json(self : Copies) -> base_codec::Json {
     ("marks",base_codec::json_arr(self.marks.copy())),
   ]
   if self.want_transcripts { fields.push(("transcripts",base_codec::json_bool(true))) }
+  // (no place wants the transcripts: the export packs none, copies.ts `#wantsTranscripts`)
+  fields.push(("noTranscripts",base_codec::json_bool(!self.wants_transcripts())))
   base_codec::json_obj(fields)
+}
+
+// Whether any place wants this station's transcripts: only an S3 target with `includeTranscripts` (keepers hold the
+// chats alone, copies.ts `#wantsTranscripts`).
+fn Copies::wants_transcripts(self : Copies) -> Bool {
+  for t in self.backup.s3 { if t.include_transcripts { return true } }
+  false
 }
 
 fn Copies::told_clear(self : Copies) -> Unit {
@@ -102,10 +111,6 @@ fn Copies::retry_after_failure_at(self : Copies, now : Int64) -> Unit {
   let wait = RETRY_MS * (1L << (if self.export_tries > 7 { 7 } else { self.export_tries }))
   self.export_tries += 1
   self.retry_at = now + (if wait > RETRY_MOST_MS { RETRY_MOST_MS } else { wait })
-}
-
-fn Copies::retry_after_failure(self : Copies, w : World) -> Unit {
-  self.retry_after_failure_at(self.now_ms(w))
 }
 
 fn Copies::pass_export_with(

@@ -1,0 +1,103 @@
+# Daily security scans (SOC 2): verified secrets in the whole history (TruffleHog), known-vulnerable OS and library
+# dependencies (Trivy), and CodeQL's static analysis of the TypeScript and JavaScript the parts are built from (15
+# minutes, the job says why). CodeQL and Trivy upload their SARIF to code scanning, whose alerts only people with write
+# access see (never an artifact: the repository is public); none blocks a push or a pull request. CodeQL's Rust does
+# not fit 5 minutes even unbuilt (`build-mode: none` loads every Cargo workspace's dependencies: 3.5 minutes and not
+# through them), so Rust is left to Trivy and Dependabot until it is made to fit. Third-party actions are pinned to a
+# commit (a moved tag runs nothing new; Dependabot bumps the pin). Run by hand: `gh workflow run security-checks.yml`.
+name: security-checks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL
+    runs-on: ubuntu-24.04
+    # scripts/ci-timeouts.py's LONGER: 9m57s on ubuntu-24.04 (analysis 8.5 minutes, tests left out), 15 for 5 minutes'
+    # margin; a daily or by-hand run holds no push back.
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+          # Left out: tests and side tests, vendor/ (patched upstream code, its README), rules/js (built from rules/'s
+          # MoonBit). With them extraction alone took 3 minutes.
+          config: |
+            paths-ignore:
+              - vendor
+              - rules/js
+              - "**/node_modules"
+              - "**/test"
+              - "**/tests"
+              - "**/side"
+              - "**/*.test.*"
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:javascript-typescript
+
+  secret-scan:
+    name: Secret Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: TruffleHog verified secret scan
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          path: ./
+          version: 3.100.1
+          extra_args: --results=verified
+
+  filesystem-vulnerability-scan:
+    name: Filesystem Vulnerability Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          # vendor/ is patched upstream code pinned on purpose (its README): its alerts are its upstream's, not ours.
+          skip-dirs: vendor
+          format: sarif
+          output: trivy-results.sarif
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          limit-severities-for-sarif: true
+          exit-code: "0"
+          # The repository's Actions cache sits full; the vulnerability database is fetched each run.
+          cache: false
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-results.sarif
+          category: /trivy-filesystem

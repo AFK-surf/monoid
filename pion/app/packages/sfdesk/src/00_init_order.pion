@@ -144,10 +144,10 @@ let update_key_side : Double = 32.0
 let update_key_mark : Double = 16.0
 
 // origin: chat_bar_wide_node.mbt:486:1:40:40
-let wide_crumb_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted, wrap=false, w=.Cut)
+let wide_crumb_words : ui::TextStyle = ui::text_style(size=.Body, color=.Muted, wrap=false, w=.Cut)
 
 // origin: chat_bar_wide_node.mbt:490:1:44:44
-let wide_crumb_words_hot : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
+let wide_crumb_words_hot : ui::TextStyle = ui::text_style(size=.Body, color=.Fg, wrap=false, w=.Cut)
 
 // origin: chat_bar_wide_node.mbt:494:1:43:43
 let wide_subchats_count : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Muted, wrap=false, tabular=true)
@@ -241,7 +241,7 @@ let chat_title_least : Double = 80.0
 let chat_title_part : Double = 0.42
 
 // origin: chat_page.mbt:429:1:40:40
-let chat_title_words : ui::TextStyle = ui::text_style(size=.Title, weight=.Semibold, color=.Fg, leading=.L6, wrap=false, w=.Cut)
+let chat_title_words : ui::TextStyle = ui::text_style(size=.Title, weight=.Medium, color=.Fg, leading=.L6, wrap=false, w=.Cut)
 
 // origin: chat_page.mbt:433:1:42:42
 let chat_station_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Fg, wrap=false)
@@ -520,9 +520,6 @@ let side_own : Double = 240.0
 
 // origin: frame.mbt:117:5:28:28
 pub let wide : WideFrame = wide_new()
-
-// origin: frame.mbt:346:1:30:30
-let side_stations : Double = 280.0
 
 // origin: frame.mbt:349:5:29:29
 pub let side_min : Double = 180.0

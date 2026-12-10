@@ -69,8 +69,10 @@ export type SlotCoordinator = {
   remoteActive(profileId: string): number;
   remoteCap?(profileId: string): number | undefined;
   needsRemoteSlot(profile: Profile): boolean;
-  claimBorrowedSlot(profile: Profile, session: string, force?: boolean): Promise<SlotClaimResult>;
-  adoptBorrowedSlot(profile: Profile, session: string): void;
+  /// `ws`: the workspace of this station's the session's chat is in (null: the home one), which an account pool's
+  /// copy holds its slot as.
+  claimBorrowedSlot(profile: Profile, session: string, force?: boolean, ws?: string | null): Promise<SlotClaimResult>;
+  adoptBorrowedSlot(profile: Profile, session: string, ws?: string | null): void;
   hasBorrowedSlot(session: string): boolean;
   releaseBorrowedSlot(session: string): void;
   /// Local active sessions changed for these accounts (`Accounts.accountKeyOf`), or for any when none are given.
@@ -3436,7 +3438,7 @@ export class Hub {
       else this.runningProfiles.delete(key);
       if (this.slotCoordinator && !hasBorrowed && profileId) {
         const profile = this.config().profiles.find((p) => p.id === profileId);
-        if (profile && this.slotCoordinator.needsRemoteSlot(profile)) this.slotCoordinator.adoptBorrowedSlot(profile, key);
+        if (profile && this.slotCoordinator.needsRemoteSlot(profile)) this.slotCoordinator.adoptBorrowedSlot(profile, key, this.store.getSession(key)?.ws ?? null);
       }
     } else {
       this.runningProfiles.delete(key);
@@ -3500,7 +3502,7 @@ export class Hub {
       this.inFlightClaims.set(key, profile.id);
       let claimed: SlotClaimResult;
       try {
-        claimed = await coord.claimBorrowedSlot(profile, key, force);
+        claimed = await coord.claimBorrowedSlot(profile, key, force, initialRow.ws);
       } catch (e) {
         this.dropInFlight(key);
         restoreInitial();

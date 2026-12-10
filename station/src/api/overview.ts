@@ -238,6 +238,8 @@ export async function overview(d: OverviewDeps, viewer: Viewer, lang: Lang, roun
   const processes = await processesPromise;
   // (what each profile's home says read off the thread first: accounts/index.ts `homeSays`)
   await roundCached(round, "st:homes", () => d.accounts?.homesReadSoon?.());
+  // (and which chats' tasks hold its Colab profiles' machines, each told only to a viewer of that chat's workspace)
+  await roundCached(round, "st:colabHeld", () => d.accounts?.colabHeldSoon?.());
   const profileBundle = roundCached(round, `ws:profiles:${wsScope}`, () => {
     const profiles = d.accounts?.profilesView(viewer) ?? [];
     return {

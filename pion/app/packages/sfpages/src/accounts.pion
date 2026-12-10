@@ -1,3 +1,4 @@
+import "base_codec"
 import "codec"
 import "collections"
 import "dmath"
@@ -362,18 +363,33 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   let machines_told = signals::computed(fn(was) {
     was == Some(true) || settings::items(settings::field(p(), "quota"), "machines").length() > 0
   }, loc="src/sfpages/accounts.pion@stillfail")
+  // (a subscription whose plan includes API credits (Google AI Ultra, Claude Max and Ultra, ChatGPT Pro): what its own
+  // page's core says of them; its room only where told, kept once told, as the machines' is)
+  let credits = fn() { settings::field(detail(), "apiCredits") }
+  let credits_told = signals::computed(fn(was) {
+    was == Some(true) || credits() is Some(codec::Json::Object(_))
+  }, loc="src/sfpages/accounts.pion@stillfail")
   sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, open, stint, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, p, open, stint) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
+      let keys = ["sign-in", "trouble", "protection", "quota"]
       if machines_told.get() {
-        ["sign-in", "trouble", "protection", "quota", "machines", "station", "settings"]
-      } else {
-        ["sign-in", "trouble", "protection", "quota", "station", "settings"]
+        keys.push("machines")
       }
+      if credits_told.get() {
+        keys.push("credits")
+      }
+      keys.push("station")
+      keys.push("settings")
+      keys
     }, fn(b, key) {
-      b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
-        profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
-      }, loc="src/sfpages/accounts.pion@stillfail")
+      if key == "credits" {
+        b.show(fn() { credits() is Some(codec::Json::Object(_)) }, fn(r) { profile_credits_node(r, core, credits) }, loc="src/sfpages/accounts.pion@stillfail")
+      } else {
+        b.show(fn() { profile_keys(core, here, o, p, entry).contains(key) }, fn(r) {
+          profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, key)
+        }, loc="src/sfpages/accounts.pion@stillfail")
+      }
   })
 }
 
@@ -2078,18 +2094,64 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
 /// The machines a Colab account runs now (its quota's `machines`, as the core words them) in node `b`: a section of their
 /// own under its allowance, a row each: what it runs on, the rest of it under that, and as its value what it has cost
 /// (how long it ran, about how much it used, its rate), on a line of its own under its title where the row has not the
-/// room, never cut; only to be seen, nothing on it pressed.
+/// room, never cut. One a chat's task holds (the core's `chat`) names that chat first in its note and opens it as it is
+/// pressed; the rest open nothing.
 fn profile_machines_node(b : view::View, p : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { sf::t("android-settings.quota.machines") }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      g.each(fn() { settings::items(settings::field(p(), "quota"), "machines") }, fn(m) { settings::text(Some(m), "id") }, fn(x, ms) {
+      // (a machine's row by its key and the chat its task is of: one that comes to name a chat, or names none any more,
+      // is drawn again as a row that opens it, or one that opens nothing)
+      g.each(fn() { settings::items(settings::field(p(), "quota"), "machines") }, fn(m) {
+        settings::text(Some(m), "id") + "\n" + match machine_chat_of(Some(m)) { Some(c) => c.station + "\n" + c.session; None => "" }
+      }, fn(x, ms) {
         // (this machine alone: another's change wakes nothing of it)
         let mv_now = signals::computed(fn(_) { Some(ms.get()) }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
         let mv = fn() { mv_now.get() }
-        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() { }, note=fn() { settings::text(mv(), "note") }, value=fn() { settings::text(mv(), "usage") }, goes=false, value_wraps=true, loc="src/sfpages/accounts.pion@stillfail")
+        let opens = machine_chat_of(signals::untracked(mv)).is_some()
+        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() {
+          match machine_chat_of(signals::untracked(mv)) {
+            Some(c) => sfbase::open_chat(c)
+            None => ()
+          }
+        }, note=fn() { machine_note(mv()) }, value=fn() { settings::text(mv(), "usage") }, goes=opens, value_wraps=true, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+///|
+/// The chat a machine's task is of, as an account's page names it (the core's `chat`: told only to a viewer of that
+/// chat's workspace, and only where the device's lists have it); None where it names none.
+fn machine_chat_of(m : Option[codec::Json]) -> Option[sfbase::ChatRef] {
+  let c = settings::field(m, "chat")
+  let station = settings::text(c, "station")
+  let session = settings::text(c, "session")
+  if station == "" || session == "" {
+    return None
+  }
+  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "" })
+}
+
+///|
+/// Under a machine's name: the chat its task is of first, where the page names one, then the rest of it.
+fn machine_note(m : Option[codec::Json]) -> String {
+  let chat = match machine_chat_of(m) {
+    Some(c) => sf::t("android-settings.quota.machineChat", args=[("title", c.title)])
+    None => ""
+  }
+  collections::arr_filter([chat, settings::text(m, "note")], fn(w) { w != "" }).join(" · ")
+}
+
+///|
+/// The API credits a subscription's plan includes (its page's `apiCredits`, as the core words them) in node `b`: a
+/// section of their own titled by whose API they are for, one row that opens the page they are claimed on, with how much
+/// as its value, and where and how under the section.
+fn profile_credits_node(b : view::View, core : settings::Core, credits : () -> Option[codec::Json]) -> Unit {
+  sf::section_node(b, fn() { settings::text(credits(), "title") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { settings::text(credits(), "claim") }, fn() { (core.open_link)(settings::text(signals::untracked(credits), "url")) }, value=fn() { settings::text(credits(), "amount") }, out=true, loc="src/sfpages/accounts.pion@stillfail")
+    }, loc="src/sfpages/accounts.pion@stillfail")
+  }, about=fn() { settings::text(credits(), "text") }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|
@@ -2739,6 +2801,123 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
   }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
+// ── each series' newest (「只选最新」) ─────────────────────────────────────────────
+
+let NEWEST_NOISE : Array[String] = ["low", "medium", "high", "xhigh", "minimal", "preview", "latest", "exp"]
+let NEWEST_LESSER : Array[String] = ["mini", "nano", "lite", "flash", "spark", "small", "tiny"]
+
+///|
+/// Whether word `w` of a model's id is a version (`5`, `4.1`, `v4`, `k2.5`, `4o`, `120b`, a date).
+fn newest_version_word(w : String) -> Bool {
+  let n = w.length()
+  let letter = fn(u : Int) { (u >= 97 && u <= 122) || (u >= 65 && u <= 90) }
+  let digit = fn(u : Int) { u >= 48 && u <= 57 }
+  let mut i = 0
+  let mut end = n
+  if n > 1 && letter(w.code_unit_at(0)) && digit(w.code_unit_at(1)) {
+    i = 1
+  }
+  if end - i > 1 && letter(w.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if i >= end || !digit(w.code_unit_at(i)) {
+    return false
+  }
+  for j in i..<end {
+    let u = w.code_unit_at(j)
+    if !digit(u) && u != 46 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Model `m`'s line: its id's words without its version, thinking level, preview mark or context (`gemini-4-neon` and
+/// `gemini-4.1-neon` are one line, `gemini-4-argon` another; `claude-opus-5-5[1m]` is `claude-opus`'s).
+fn newest_line(m : String) -> Array[String] {
+  let base = base_codec::mn_split(base_codec::model_key(m), 91)[0]
+  let words = base_codec::mn_words(base)
+  let out : Array[String] = []
+  for i in 0..<words.length() {
+    let w = words[i]
+    if i == 0 {
+      let head = base_codec::mn_strip_version_tail(w)
+      if head != "" {
+        out.push(head)
+      }
+    } else if !newest_version_word(w) && !NEWEST_NOISE.contains(w) {
+      out.push(w)
+    }
+  }
+  out
+}
+
+///|
+/// The first number in model `m`'s id (its generation: 4 for `gemini-4.1-carbon`); -1 where it has none.
+fn newest_generation(m : String) -> Int {
+  let k = base_codec::model_key(m)
+  let mut n = -1
+  for i in 0..<k.length() {
+    let u = k.code_unit_at(i)
+    if u >= 48 && u <= 57 {
+      n = (if n < 0 { 0 } else { n }) * 10 + (u - 48)
+      if n > 100000 {
+        return n
+      }
+    } else if n >= 0 {
+      return n
+    }
+  }
+  n
+}
+
+///|
+/// Whether model `m` is of a family known here: the core's `family` (`model.ts`) puts every other one in one 其他 series,
+/// whose models are of no one line or generation.
+fn newest_known(m : String) -> Bool {
+  base_codec::named_model_with(base_codec::mn_split(base_codec::model_key(m), 91)[0], [], fn(_) { None }).is_some()
+}
+
+///|
+/// The strongest models of each series (each newest first, as the core lists them): within a series the newest of each
+/// line of its newest generation (Gemini 4's Neon, Argon, Hydrogen and Carbon, whose versions cannot be compared, each
+/// its own line; Opus one line), its smaller lines (Mini, Flash, Lite…) only where it has nothing else, and with each
+/// of those its other context windows (`[1m]`).
+fn newest_models(series : Array[(String, Array[String])]) -> Array[String] {
+  let out : Array[String] = []
+  for s in series {
+    // (a model of no known family, in the core's 其他 with every other such one: each its own series, so on as it is)
+    let models = collections::arr_filter(s.1, newest_known)
+    for m in s.1 {
+      if !newest_known(m) && !out.contains(m) {
+        out.push(m)
+      }
+    }
+    if models.is_empty() {
+      continue
+    }
+    let strong = collections::arr_filter(models, fn(m) { !collections::arr_iter(newest_line(m)).any(fn(w : String) { NEWEST_LESSER.contains(w) }) })
+    let pool = if strong.is_empty() { [models[0]] } else { strong }
+    let generation = newest_generation(pool[0])
+    let lines : Array[String] = []
+    let picked : Array[String] = []
+    for m in pool {
+      let line = base_codec::mn_join(newest_line(m), "-")
+      if !lines.contains(line) && newest_generation(m) == generation {
+        lines.push(line)
+        picked.push(base_codec::mn_split(base_codec::model_key(m), 91)[0])
+      }
+    }
+    for m in models {
+      if picked.contains(base_codec::mn_split(base_codec::model_key(m), 91)[0]) && !out.contains(m) {
+        out.push(m)
+      }
+    }
+  }
+  out
+}
+
 // ── its models' panel (a presenter's, made as nodes) ─────────────────────────
 
 ///|
@@ -2834,6 +3013,26 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
     let what = sf::t(if want_on { "web-pages.profiles.enableAllModels" } else { "web-pages.profiles.disableAllModels" })
     models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), what)
   }
+  // (the strongest of each series on, every other off)
+  let newest = fn() -> Array[String] { newest_models(shown_series()) }
+  let only_newest = fn() -> Bool {
+    let keep = newest()
+    let dis = disabled_models()
+    !keep.is_empty() && collections::arr_iter(visible_models()).all(fn(m : String) { keep.contains(m) == !dis.contains(m) })
+  }
+  let set_newest = fn() {
+    let pv = signals::untracked(p)
+    let all = signals::untracked(visible_models)
+    let keep = signals::untracked(newest)
+    let cur = models_sync.current_untracked(pv, ov_ver).0
+    let next = collections::arr_filter(cur, fn(y) { !keep.contains(y) })
+    for m in all {
+      if !keep.contains(m) && !next.contains(m) {
+        next.push(m)
+      }
+    }
+    models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), sf::t("web-pages.profiles.enableNewestModels"))
+  }
   // (one more named by hand over them, where it can be: under them it stood in the panel's corner)
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
@@ -2850,9 +3049,15 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
     }, loc="src/sfpages/accounts.pion@stillfail")
     body.show(at_once=true, fn() { !copy() && can_filter() && total_count() > 0 }, fn(bar) {
       sf::style_node(bar, fn() { pf_models_bar() }, loc="src/sfpages/accounts.pion@stillfail")
+      // (where the count and the three presses have not the room on one line (390 wide, in English), the presses on
+      // under it, and each one whole)
+      bar.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
       sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       bar.box(fn(actions) {
         sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
+        actions.wraps(.Is(Some(4.0)), loc="src/sfpages/accounts.pion@stillfail").wraps_at_least(.Is(true), loc="src/sfpages/accounts.pion@stillfail") |> ignore
+        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=only_newest, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=none_enabled, loc="src/sfpages/accounts.pion@stillfail")

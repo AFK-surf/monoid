@@ -4,7 +4,6 @@
 
 import "base_codec"
 import "station_common"
-import "builders_core"
 import "crypto"
 import "form"
 import "js_json"
@@ -396,23 +395,6 @@ pub fn bodies_path(data : String, ws : String, sep : String = "/") -> String {
 
 pub fn person_chains_path(data : String, sep : String = "/") -> String {
   nodepath::join(sep, [mesh_dir(data, sep=sep), "person-chains.json"])
-}
-
-/// Build a production signature verifier backed by `client/shell`'s `libcrux` `crypto.verify` op.
-pub fn shell_verifier_of_client(
-  client : builders_core::ShellClient,
-) -> (String, Bytes, Bytes, Bytes) -> Bool {
-  station_rules_bridge::shell_verifier(fn(op : String, args_json : String) -> String {
-    let args = match base_codec::json_parse(args_json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-    }
-    // sync: delegate cryptographic signature verification to client/shell libcrux
-    match client.shell_sync_json(op, args) {
-      Ok(v) => base_codec::json_stringify(base_codec::json_obj([("value", v)]))
-      Err(_) => "{\"value\":false}"
-    }
-  })
 }
 
 // ── Filesystem capability (in-memory for tests, ShellClient for production) ──
@@ -2895,75 +2877,6 @@ pub fn CloudStore::syncing_moved(
   false
 }
 
-/// Whether `peer` is excluded by an in-force `station.remove` statement in `ws` (1:1 with Node `Cloud.outOf`:
-/// checks `roster_moved`'s `in_force` removals and verifies leaving them out restores `peer` to `stations`, so
-/// cancelled, unauthorized, or historical non-in-force removals never block a legitimate station from bootstrapping).
-pub fn CloudStore::is_removed_station(
-  self : CloudStore,
-  now_secs : Double,
-  peer : String,
-  ws : Option[String] = None,
-) -> Bool {
-  if peer.length() == 0 {
-    return false
-  }
-  let kl = match self.chain(ws=ws) {
-    Some(l) => l
-    None => return false
-  }
-  match kl.state {
-    Some(s) if s.moved is Some(_) => ()
-    _ => return false
-  }
-  let eff = match self.locked(now_secs, ws=ws) {
-    Some(e) => e
-    None => return false
-  }
-  if eff.waiting {
-    return false
-  }
-  match eff.state {
-    Some(st) => if st.stations.contains(peer) { return false }
-    None => return false
-  }
-  let id = self.id_of(ws)
-  let chains : Array[Array[form::Json]] = []
-  for i in 0..<self.person_chains.length() {
-    chains.push(self.person_chains[i].1)
-  }
-  let bodies_store = self.bodies(ws=ws)
-  let kept_bodies = bodies_store.values()
-  let r0 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, [], verify_fn=self.verify_fn)
-  let removals : Array[String] = []
-  for i in 0..<r0.in_force.length() {
-    let (_, bh) = r0.in_force[i]
-    match bodies_store.get(bh) {
-      Some(b) => {
-        let is_rem = match form::json_field(Some(b), "kind") {
-          Some(form::Json::Str(k)) => k == "station.remove"
-          _ => false
-        }
-        if is_rem {
-          match form::json_field(Some(b), "key") {
-            Some(form::Json::Str(k)) if k == peer => {
-              if !station_common::str_array_contains(removals, bh) {
-                removals.push(bh)
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      None => ()
-    }
-  }
-  if removals.length() == 0 {
-    return false
-  }
-  let r1 = station_rules_bridge::roster_moved(id, kl.entries, chains, kept_bodies, removals, verify_fn=self.verify_fn)
-  station_common::str_array_contains(r1.stations, peer)
-}
-
 /// Effective roster state for `ws`: while a moved workspace is `waiting`, falls back to the pinned
 /// pre-move chain's roster so stations can still sync logs and bodies (`Cloud.rosterOf`).
 pub fn CloudStore::roster_of(
@@ -3436,22 +3349,6 @@ pub fn CloudStore::membership(self : CloudStore, ws : String, now_secs : Double)
     i = i + 1
   }
   None
-}
-
-pub fn CloudStore::is_rig_only(self : CloudStore, now_secs : Double) -> Bool {
-  let ms = self.memberships(now_secs)
-  if ms.length() == 0 {
-    return false
-  }
-  let mut i = 0
-  while i < ms.length() {
-    match ms[i].rig {
-      None => return false
-      Some(_) => ()
-    }
-    i = i + 1
-  }
-  true
 }
 
 pub fn CloudStore::full_memberships(self : CloudStore, now_secs : Double) -> Array[Membership] {

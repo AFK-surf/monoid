@@ -123,3 +123,29 @@ fn chat_tag_must(cond : Bool, msg : String) -> Unit {
     panic("check failed: " + msg)
   }
 }
+
+test "an index left to later that cannot be made is let go of this run: the queue goes on, its reads stay without it" {
+  let db = FakeDb::new()
+  let s = match sql::Sql::open(db.shell, "acct") {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => {
+      chat_tag_must(false, "open: " + e.to_string())
+      return
+    }
+  }
+  // (the fake refuses every CREATE INDEX of these: as a full disk would)
+  s.indexes_later.set("chat_recent", true)
+  s.indexes_later.set("chat_group", true)
+  let first = ensure_chat_later_step(s, 0)
+  chat_tag_must(first is Some((1, false)), "chat_recent tried once, the next slot after it")
+  let second = match first { Some((next, _)) => ensure_chat_later_step(s, next); None => None }
+  chat_tag_must(second is Some((4, false)), "chat_group tried next, chat_recent not again")
+  let third = match second { Some((next, _)) => ensure_chat_later_step(s, next); None => None }
+  chat_tag_must(third is None, "nothing left: no remake marked, the queue ends")
+  chat_tag_must(s.indexes_later.contains("chat_recent") && s.indexes_later.contains("chat_group"), "both still left to later")
+  chat_tag_must(
+    s.as_built("SELECT c.id FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0") ==
+    "SELECT c.id FROM chat AS c  WHERE c.archived = 0",
+    "their reads still go without them",
+  )
+}

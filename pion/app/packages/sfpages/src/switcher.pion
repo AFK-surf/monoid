@@ -815,7 +815,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
           } else {
             let cur = height_way.value_at(l.cause_at())
             if (h - cur).abs() > 0.5 {
-              height_way.go(l, h, motion::moved(points=(h - cur).abs()), loc="src/sfpages/switcher.pion:list_h_go@stillfail")
+              height_way.go(l, h, sf::comma_move_px(points=(h - cur).abs()), loc="src/sfpages/switcher.pion:list_h_go@stillfail")
             } else {
               height_way.put(h, loc="src/sfpages/switcher.pion:list_h_put_snap@stillfail")
             }

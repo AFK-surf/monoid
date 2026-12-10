@@ -128,6 +128,8 @@ pub enum McpTold {
   // A server's tools changed (`notifications/tools/list_changed` of an HTTP server's): listed again.
   Changed(String, Int)
   Sync
+  PeersSync
+  PeersSyncPeer(String, String, String)
   Reload(String)
   Halt
 }
@@ -415,10 +417,6 @@ pub fn utf8_bytes_tail(b : Bytes, max_bytes : Int) -> String {
   let out = Bytes::new(valid.length())
   for j in 0..<valid.length() { out[j] = valid[j] }
   out.to_string()
-}
-
-pub fn utf8_tail_bytes(s : String, max_bytes : Int) -> String {
-  utf8_bytes_tail(s.to_bytes(), max_bytes)
 }
 
 fn stderr_tail_bytes(raw : Bytes) -> String {

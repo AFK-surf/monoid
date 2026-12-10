@@ -142,6 +142,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "password.signinFill" => return self.call_passwords(id, call_name, params)
     "password.saveFromVault" => return self.call_passwords(id, call_name, params)
     "preset.setProject" => return self.call_preset_set_project(id, params)
+    "preset.add" | "preset.put" | "preset.delete" | "preset.copy" => return self.call_presets(id, call_name, params)
     "history.tool" => return self.call_steps(id, call_name, params)
     "chat.publishPreview" => return self.call_steps(id, call_name, params)
     "history.older" => return self.call_history_older(id, params)
@@ -231,6 +232,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     Some(answer) => return answer
     None => ()
   }
+  if call_name == "workspace.rename" {
+    match self.call_workspace_rename(id, params) {
+      Some(answer) => return answer
+      None => ()
+    }
+  }
   if is_picker_call(call_name) {
     return self.call_picker(id, call_name, params, bytes)
   }
@@ -275,7 +282,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "auth.begin" => self.call_auth_begin(req, id, params)
     "auth.complete" => self.call_auth_complete(req, id, params)
     "auth.cancel" => self.call_auth_cancel(req, id)
-    "preset.copy" => self.call_preset_copy(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)
     "keys.set" => self.call_keys_set(id, params)

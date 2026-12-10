@@ -357,6 +357,10 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     for name in self.room_triggers.keys() {
       rows.push(base_codec::json_arr([base_codec::json_str(name), base_codec::json_str(self.room_triggers.get(name).unwrap_or(""))]))
     }
+  } else if stmt == "SELECT 1 FROM chat LIMIT 1" {
+    // (taken as empty: this fake makes `chat`'s indexes at once, never leaving them to later, `ensure_chat_tag`'s
+    // `later` on real SQLite is held by `test/schema-chat-tag.test.mjs`)
+    ()
   } else if stmt == "SELECT 1 FROM chat WHERE " + sql_chat_unmade() + " LIMIT 1" {
     if self.derived_chats < self.chats.length() { rows.push(base_codec::json_arr([base_codec::json_int(1)])) }
   } else if stmt == "SELECT rowid, json_extract(json, '$.agents') FROM chat WHERE " + sql_chat_unmade() + " LIMIT 256" {

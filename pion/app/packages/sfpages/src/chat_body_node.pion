@@ -1420,6 +1420,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     let drop_sent_from = fn(k : String) {
       sfbase::sent_from_take(k) |> ignore
       sfbase::sent_words_room_take(k) |> ignore
+      sfbase::sent_box_take(k) |> ignore
       sfbase::sent_quote_ids_take(k) |> ignore
       sfbase::sent_delay_take(k) |> ignore
       for p in sfbase::sent_parts_flying(k) {
@@ -2278,7 +2279,7 @@ fn ask_again_ms(fails : Int) -> Double {
 /// one between the oldest and the newest it had taken out (deleted), what was sent from here come or gone, an agent at
 /// work begun or done, where the chat stands changed at its foot (none newer to come). Their change goes its way, the
 /// list's and what its blocks hold in it (@view.transition within `v`); none of it before the chat is first there
-/// (its thread come), nor while it is not shown or the window is not: the older or newer pages read in, what was caught
+/// (chat_list_there), nor while it is not shown or the window is not: the older or newer pages read in, what was caught
 /// up, its first value or one come from a cache are there at once.
 fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : signals::Ref[Bool], unalias : (String) -> String) -> (Array[String]) -> Unit {
   let tracker = motion::StageOriginTracker::new(is_anchor=fn(k) { chat_key_hold_as_anchor(unalias(k)) })
@@ -2323,7 +2324,7 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     }
     judged.v = Some(ks)
     let view = signals::untracked(here.view)
-    let origin = tracker.classify(ks, view.thread is Some(_), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
+    let origin = tracker.classify(ks, chat_list_there(view.thread, ks), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
     if !kinds.is_empty() {
       let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for k in ks {
@@ -2338,6 +2339,16 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     guard origin.animates() && signals::untracked(shows) && signals::untracked(ui::app_visible) else { return }
     view::transition(within=v, fn() { })
   }
+}
+
+///|
+/// Whether a chat is there, so that what comes to its list after comes its way (chat_live_causes): its thread come, or
+/// its list showing anything. What was sent to a chat with no thread yet shows before the thread comes (a chat being
+/// made, ChatView.pending; one made whose own view is not read yet; an agent's session never written to from
+/// still.fail), and what comes with the thread (its agent's row at work) comes as to a chat that was there, not as
+/// its first value: that put what was sent up by the row's height in one frame.
+fn chat_list_there(thread : Option[Double], keys : Array[String]) -> Bool {
+  thread is Some(_) || !keys.is_empty()
 }
 
 ///|

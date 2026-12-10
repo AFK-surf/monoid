@@ -239,12 +239,6 @@ pub fn ConnectsHandle::handle_browser_json(self : ConnectsHandle, raw : String) 
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
-pub fn ConnectsHandle::handle_sign_in_json(self : ConnectsHandle, raw : String) -> Result[String, String] {
-  let ch : Channel[Result[String, String]] = Channel::new(1)
-  if !self.browser.try_send(BrowserCmd::HandleSignIn(raw, ch)) { return Err("connects actor stopped") }
-  ch.recv().unwrap_or(Err("connects actor stopped"))
-}
-
 // The browser tabs each chat has open now (its key, how many: `GET /status` `edge.browser.running`).
 pub fn ConnectsHandle::browsers_running(self : ConnectsHandle) -> Array[(String,Int)] {
   let snapshot = self.running_browsers.lock()

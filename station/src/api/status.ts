@@ -8,6 +8,11 @@
 //   GET /v1/status?watch=1  a stream of them (NDJSON): one now, then one each time it changes (a session's turn
 //                           starts or ends, the station joins or leaves its workspace), a burst said once
 //   GET /healthz            200 once the station serves
+//   GET /v1/pool/state      what it lends or borrows of an account pool across workspaces (share/pool.ts), never a
+//                           credential
+//   PUT /v1/pool/config     the pool's desired state, as the machine's agent puts it: taken whole and idempotent by
+//                           its `revision`, answered with the state; 400 for one not of its shape (no field the
+//                           contract does not name, so no credential is ever taken in)
 //
 // `curl --unix-socket "$STILLFAIL_DATA/run/status.sock" http://station/v1/status` reads it.
 import { chmod, mkdir, rename, rm } from "node:fs/promises";
@@ -20,6 +25,7 @@ import { platform } from "../platform/index.ts";
 import { version } from "../ops/version.ts";
 import type { FrontLink } from "../ops/health.ts";
 import { AgentsSide, ControlPlane, MeshNative, Paths, Store } from "../services.ts";
+import { parsePoolConfig, type PoolConfig, PoolConfigError, PoolNotKept } from "../share/pool.ts";
 
 /// Where the socket is.
 export const statusSocket = (data: string) => join(data, "run", "status.sock");
@@ -114,20 +120,82 @@ export function statusOf(i: StatusInput): LocalStatus {
   };
 }
 
-/// What a request on the socket is answered: the status, a stream of it, or nothing.
-export type StatusRoute = "status" | "watch" | "health" | null;
+/// What a request on the socket is answered: the status, a stream of it, the account pool's state or config, or
+/// nothing.
+export type StatusRoute = "status" | "watch" | "health" | "poolState" | "poolConfig" | null;
 export function routeOf(method: string | undefined, url: string | undefined): StatusRoute {
-  if (method !== "GET") return null;
   const u = new URL(url ?? "/", "http://station");
+  if (method === "PUT" && u.pathname === "/v1/pool/config") return "poolConfig";
+  if (method !== "GET") return null;
+  if (u.pathname === "/v1/pool/state") return "poolState";
   if (u.pathname === "/healthz") return "health";
   if (u.pathname !== "/v1/status") return null;
   const watch = u.searchParams.get("watch");
   return watch !== null && watch !== "0" && watch !== "false" ? "watch" : "status";
 }
 
+/// The account pool's side of the socket (share/index.ts `poolState`, `putPoolConfig`); none while the station starts
+/// (503).
+export type PoolSide = { state(): Promise<unknown>; put(config: PoolConfig): Promise<unknown> };
+
+/// The most a pool config put may be.
+const POOL_CONFIG_MOST = 512 << 10;
+
+function readBody(req: IncomingMessage, most: number): Promise<Buffer | null> {
+  return new Promise((resolve, reject) => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    req.on("data", (b: Buffer) => {
+      size += b.length;
+      if (size > most) {
+        resolve(null);
+        req.destroy();
+        return;
+      }
+      parts.push(b);
+    });
+    req.on("end", () => resolve(Buffer.concat(parts)));
+    req.on("error", reject);
+  });
+}
+
+const answerJson = (res: ServerResponse, status: number, body: unknown) =>
+  void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(`${JSON.stringify(body)}\n`);
+
+async function answerPool(route: "poolState" | "poolConfig", req: IncomingMessage, res: ServerResponse, pool: () => PoolSide | null) {
+  const side = pool();
+  if (route === "poolConfig") {
+    const body = await readBody(req, POOL_CONFIG_MOST);
+    if (body === null) return answerJson(res, 413, { error: "the pool config is too large" });
+    let config: PoolConfig;
+    try {
+      config = parsePoolConfig(JSON.parse(body.toString("utf8") || "null"));
+    } catch (e) {
+      return answerJson(res, 400, { error: e instanceof PoolConfigError ? e.message : "the pool config is not JSON" });
+    }
+    if (side === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
+    try {
+      return answerJson(res, 200, await side.put(config));
+    } catch (e) {
+      if (e instanceof PoolConfigError) return answerJson(res, 400, { error: e.message });
+      if (e instanceof PoolNotKept) return answerJson(res, 500, { error: e.message });
+      log.warn("status", "the pool config was not taken", { error: (e as Error).message });
+      return answerJson(res, 500, { error: "the pool config was not taken" });
+    }
+  }
+  if (side === null) return answerJson(res, 503, { error: "the station is starting; ask again" });
+  try {
+    return answerJson(res, 200, await side.state());
+  } catch (e) {
+    log.warn("status", "the pool state was not made", { error: (e as Error).message });
+    return answerJson(res, 503, { error: "the station is starting; ask again" });
+  }
+}
+
 /// The socket's server: `now` makes the status; `changed` registers a listener for anything it is made of changing
-/// (the store's, the control plane's) and gives back how to take it off; `time` the debounce's clock.
-export function statusServer(now: () => LocalStatus, changed: (f: () => void) => () => void, time: Fibers) {
+/// (the store's, the control plane's) and gives back how to take it off; `time` the debounce's clock; `pool` the
+/// account pool's side (none: 503).
+export function statusServer(now: () => LocalStatus, changed: (f: () => void) => () => void, time: Fibers, pool: () => PoolSide | null = () => null) {
   const watchers = new Set<ServerResponse>();
   let last = "";
   let pending: (() => void) | null = null;
@@ -147,6 +215,12 @@ export function statusServer(now: () => LocalStatus, changed: (f: () => void) =>
     const route = routeOf(req.method, req.url);
     if (route === null) return void res.writeHead(404, { "content-type": "application/json" }).end(`{"error":"not found"}`);
     if (route === "health") return void res.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
+    if (route === "poolState" || route === "poolConfig") {
+      void answerPool(route, req, res, pool).catch(() => {
+        if (!res.headersSent) answerJson(res, 500, { error: "the pool request failed" });
+      });
+      return;
+    }
     let text: string;
     try {
       text = JSON.stringify(now());
@@ -334,7 +408,10 @@ export const StatusLive = Layer.effectDiscard(
     const own = `${path}.${process.pid}`;
     yield* Effect.acquireRelease(
       Effect.promise(async () => {
-        const s = statusServer(now, changed, time);
+        const s = statusServer(now, changed, time, () => {
+          const sharing = side.current?.sharing;
+          return sharing ? { state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c) } : null;
+        });
         await mkdir(join(data, "run"), { recursive: true });
         await rm(own, { force: true });
         await new Promise<void>((resolve) => {

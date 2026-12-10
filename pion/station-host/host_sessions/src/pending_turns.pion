@@ -308,12 +308,18 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
   }
 }
 
-// Handles `Request::Read(key, turn)`: clears `unread` for the active turn and returns true when a queued message,
-// letter, or notice can now steer the active turn.
+// Handles `Request::Read(key, turn)`: clears `unread` for the active turn, clears any earlier declared
+// turn state (parity with `sessions_actors` `undeclare_k`: a steered message read after the turn said its
+// state invalidates that state), and returns true when queued input can now steer the active turn.
 fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
       r.clear_unread()
+      cancel_mid_turn_wait(owner, key)
+      let _ = db.run(
+        "UPDATE turns SET declared=NULL, wait_seconds=NULL WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NOT NULL",
+        [base_codec::json_str(turn), base_codec::json_str(key)],
+      )
       should_deliver_after_turn_ack(db, owner, key, r)
     }
     _ => false

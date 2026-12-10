@@ -332,12 +332,6 @@ struct ProductCell {
 
 let g_station_product : ProductCell = ProductCell::{ current: stillfail_product() }
 
-/// Current process-wide station brand product (updated by `I18nState::set_station_cloud`
-/// and `set_station_cloud`).
-pub fn station_product() -> Product {
-  g_station_product.current
-}
-
 pub fn set_station_cloud(origin : Option[String]) -> Product {
   let p = match origin {
     Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
