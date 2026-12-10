@@ -1,3 +1,4 @@
+import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
@@ -80,6 +81,28 @@ fn r5_http_viewer(req : host_http::Request) -> host_connects::TerminalViewer {
   host_connects::TerminalViewer::{ name: "alice-r5", email: "alice@example.com", workspace: "ws-r5", read_only: false }
 }
 
+// A terminal view refused before its stream opens: its head line's status and its body's error
+// (`send_term_json_reply`), each read as itself.
+fn r5_refusal_of(resp : String) -> (Int, String) {
+  let nl = resp.index_of("\n")
+  if nl < 0 { return (0, "") }
+  let status = match base_codec::json_parse(resp.slice(0, nl)) {
+    Ok(v) => match base_codec::json_get(v, "status") {
+      Some(Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    Err(_) => 0
+  }
+  let error = match base_codec::json_parse(resp.slice(nl + 1, resp.length()).trim()) {
+    Ok(v) => match base_codec::json_get(v, "error") {
+      Some(Str(e)) => e
+      _ => ""
+    }
+    Err(_) => ""
+  }
+  (status, error)
+}
+
 // R9/R10 P1-1: spawn_term_runner kills BOTH pty_pgid (separate session) and runner_pid on connect failure.
 fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_ready : Bool) -> Result[Unit, String] {
   let mut err_msg : Option[String] = None
@@ -90,8 +113,9 @@ fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_r
   // (its session leader started by perl, which starts in milliseconds: python3's cold start on a loaded machine could
   // outlast the host's TERM_RUNNER_READY_MS, the host then refusing it as not ready, before it wrote its pids; the
   // parent writes the leader's pid only once the child said, through a pipe, that its own session is made, so the host
-  // kills a whole group. `not_ready`: the mock exits saying nothing, as a runner the host refuses as not ready.)
-  let mock_script = if not_ready { "#!/bin/sh\nexit 0\n" } else { "#!/bin/sh\nperl -MPOSIX -e 'pipe(my $r, my $w) or die; my $p = fork(); if ($p == 0) { close($r); POSIX::setsid(); syswrite($w, \"x\"); close($w); open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); exec(\"sleep\", \"30\") } close($w); sysread($r, my $b, 1); open(my $f, \">\", $ARGV[0]); print $f $p; close($f)' \"" + pty_pid_file + "\"\nsleep 30 </dev/null >/dev/null 2>&1 &\nrp=$!\necho \"$rp\" > \"" + runner_pid_file + "\"\npp=$(cat \"" + pty_pid_file + "\")\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d,\"pid\":%d,\"pgid\":%d}\\n' \"" + bad_conn_dir + "\" \"$rp\" \"$pp\" \"$pp\"\n" }
+  // kills a whole group; anything of that failing ends the mock before it says ready. `not_ready`: the mock exits
+  // saying nothing, as a runner the host refuses as not ready.)
+  let mock_script = if not_ready { "#!/bin/sh\nexit 0\n" } else { "#!/bin/sh\nperl -MPOSIX -e 'pipe(my $r, my $w) or exit 1; my $p = fork(); defined($p) or exit 1; if ($p == 0) { close($r); POSIX::setsid() > 0 or POSIX::_exit(1); syswrite($w, \"x\") == 1 or POSIX::_exit(1); close($w); open(STDIN, \"<\", \"/dev/null\"); open(STDOUT, \">\", \"/dev/null\"); open(STDERR, \">\", \"/dev/null\"); exec(\"sleep\", \"30\"); POSIX::_exit(1) } close($w); my $b = \"\"; (sysread($r, $b, 1) == 1 && $b eq \"x\") or exit 1; open(my $f, \">\", $ARGV[0]) or exit 1; print $f $p; close($f) or exit 1' \"" + pty_pid_file + "\" || exit 1\nsleep 30 </dev/null >/dev/null 2>&1 &\nrp=$!\necho \"$rp\" > \"" + runner_pid_file + "\"\npp=$(cat \"" + pty_pid_file + "\")\nprintf '{\"ready\":true,\"socket\":\"%s/nonexistent.sock\",\"runner\":%d,\"pid\":%d,\"pgid\":%d}\\n' \"" + bad_conn_dir + "\" \"$rp\" \"$pp\" \"$pp\"\n" }
   let _ = fs_write(w, mock_runner, mock_script)
   let _ = chmod(mock_runner.as_cstr(), 493)
   let prev_runner = env_get(w, "STILLFAIL_RUNNER").unwrap_or("")
@@ -120,8 +144,12 @@ fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_r
       if ready.recv() == Some(true) {
         let req_bc = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_rw + "\n"
         match http_req_all(w, port, req_bc) {
-          Ok(resp) => if !resp.contains("503") || !resp.contains("cannot connect to stillfail-runner socket") {
-            err_msg = Some("R10 P1-1: expected 503 on failed runner connect, got: " + resp)
+          Ok(resp) => {
+            let (status, error) = r5_refusal_of(resp)
+            let want = if not_ready { "stillfail-runner did not become ready" } else { "cannot connect to stillfail-runner socket" }
+            if status != 503 || error != want {
+              err_msg = Some("R10 P1-1: expected 503 \"" + want + "\", got " + status.to_string() + " \"" + error + "\": " + resp)
+            }
           }
           Err(e) => { err_msg = Some("R10 P1-1: http_req_all failed: " + e) }
         }
@@ -139,6 +167,7 @@ fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_r
   }
   // (what the host answered first: a refusal for another cause leaves no pids, and must read as that cause)
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
+  if not_ready { return Ok(()) }
   let orphan_runner = atoi(fs_read(w, runner_pid_file).unwrap_or("").trim().as_cstr())
   let orphan_pty = atoi(fs_read(w, pty_pid_file).unwrap_or("").trim().as_cstr())
   if orphan_runner <= 1 || orphan_pty <= 1 || orphan_runner == orphan_pty {
@@ -698,12 +727,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
   })
   if err_msg.is_some() { return Err(err_msg.unwrap_or("unknown")) }
 
-  // ── (4c) R9/R10 P1-1: a runner refused as not ready reads as such, then the connect failure case itself ──
-  match r5_bad_connect_case(w, base + "/hub_r10_not_ready", head_rw, true) {
-    Err(e) if e.contains("expected 503 on failed runner connect") && e.contains("did not become ready") => ()
-    Err(e) => return Err("R10 P1-1: a runner refused as not ready was not reported as such: " + e)
-    Ok(_) => return Err("R10 P1-1: a runner refused as not ready passed as a failed connect")
-  }
+  // ── (4c) R9/R10 P1-1: each refusal is answered by its own status and words (a runner refused as not ready, then the
+  // failed connect whose runner and session group must be killed) ──
+  r5_bad_connect_case(w, base + "/hub_r10_not_ready", head_rw, true)?
   r5_bad_connect_case(w, base + "/hub_r9_bad_conn", head_rw, false)?
 
   // ── (5) P1-3: Restart Hub 2 on same data_dir -> adopts `live_term_id`, rejects `ended_term_id` (404) ──
