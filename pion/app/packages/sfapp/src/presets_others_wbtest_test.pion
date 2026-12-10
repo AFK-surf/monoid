@@ -6,6 +6,7 @@ import "sffixture"
 import "signals"
 import "ui"
 import "utf16"
+import "view"
 
 // The new chat's presets' menu (sfpages presets.mbt) as a person's own and the other members' (the user, 2026-11-14:
 // 「用户默认只能看到自己的预设，想要查看别人的预设需要额外操作」): the menu lists one's own; 其他成员的预设 under its
@@ -143,7 +144,7 @@ test "copy action on someone else's preset copies it into one's own, picks the c
 }
 
 ///|
-test "a control the other's preset holds offers 复制「X」为我的预设 and 不用预设, never 编辑" {
+test "a control the other's preset holds opens its pick as one's own preset's does, never 编辑 or a menu saying it is held" {
   new_run()
   sffixture::new_fix.preset = "p-ops"
   sffixture::new_fix.bound = true
@@ -154,8 +155,10 @@ test "a control the other's preset holds offers 复制「X」为我的预设 and
 
       t.click(.Button, has="Willow")
       t.run_for(ui::move_most_ms)
-      if !(shows_start(t, "Station 已被 ") && shows(t, "复制「线上排障」为我的预设") && shows(t, "不用预设")) { panic("assertion failed at presets_others_wbtest.mbt:147: " + runs(t)) }
-      if shows_start(t, "编辑「") { panic("assertion failed at presets_others_wbtest.mbt:148: " + runs(t)) }
+      // (another's preset is a default as one's own is: its station pressed opens the stations to set it aside for
+      // this chat alone; copying it stays the capsule's)
+      if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at presets_others_wbtest.mbt:147: " + runs(t)) }
+      if shows_start(t, "Station 已被 ") || shows_start(t, "编辑「") || shows(t, "不用预设") { panic("assertion failed at presets_others_wbtest.mbt:148: " + runs(t)) }
     }
     _ => { { panic("abort: fail at presets_others_wbtest.mbt:144: no Willow: \{runs(t)}\n\{t.semantics_dump()}") } }
   }
