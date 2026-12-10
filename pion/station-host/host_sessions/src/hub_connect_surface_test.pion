@@ -96,4 +96,19 @@ test "parity(hub-connector): a slack_api write through the Hub claims its thread
     obj([("ok", base_codec::json_bool(true)), ("channel", str("C1")), ("ts", str("200.3"))]),
   )
   debug_assert(held.length() == 2, "set refused, read back, nothing more")
+
+  // No owner (a single-session connect, a station that does not know itself): nothing is asked.
+  let none : Array[String] = []
+  hub_route_slack_write(
+    fn(kind : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      none.push(kind)
+      Ok(obj([]))
+    },
+    "",
+    "sl",
+    "chat.postMessage",
+    obj([("channel", str("C1")), ("thread_ts", str("100.2"))]),
+    obj([("ok", base_codec::json_bool(true)), ("channel", str("C1")), ("ts", str("200.4"))]),
+  )
+  debug_assert(none.length() == 0, "no route asked with no owner")
 }

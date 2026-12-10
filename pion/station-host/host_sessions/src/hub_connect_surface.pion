@@ -125,9 +125,11 @@ fn hub_connect_api(job : ConnectApiJob, plane : host_mesh::PlaneInbox, params : 
   if job.is_slack {
     let r = hub_surface_call(job.stop,plane,job.want_ws,id,"api",args)?
     let answer = prop(prop(r,"result"),"answer")
+    // (a single-session connect has one route for all its threads: never one a thread)
+    let single = match remote_connect_of(job.data, job.connect_id) { Some((_, desc)) => field(desc, "mode") == "single-session"; None => false }
     hub_route_slack_write(
       fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(job.stop, job.want_ws, kind, req) },
-      here_of(plane).0,
+      if single { "" } else { here_of(plane).0 },
       id,
       job.method_arg,
       params,
