@@ -1393,3 +1393,171 @@ test("runtime move drops an incompatible draft or borrowed model (including Devi
   choose.save(station, "new", { runtime: "devin" });
   assert.deepEqual([view().pick.value.model, view().pick.value.runtime], ["fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin"]);
 });
+
+// ── R2-3: intent-first new chats ──
+
+const claudeAccount = (id: string, spent = false): J => ({
+  id, name: `${id}@example.com`, runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5", "claude-sonnet-5-5"],
+  access: { kind: "subscription" }, check: { state: "ok", checkedAt: 10 },
+  quota: spent ? { state: "ok", checkedAt: 20, windows: [{ label: "每周", usedPercent: 100, resetsAt: 1_800_000_000_000 }] } : { state: "ok", checkedAt: 20, windows: [] },
+});
+
+test("automatic assignment takes every station but one excluded; a station from before only where it opted in", () => {
+  const { setStations, view } = makeAllowlistRig();
+  setStations([
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: 2 } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: 1 } } },
+    // (excluded by its managers, or a station from before never opted in: says no autoPool)
+    { id: "prover", station: "ws1/prover", name: "Prover", online: true, overview: { counts: { running: 0 } } },
+    { id: "rig1", station: "ws1/rig1", name: "Rig", online: true, mode: "tasks", autoPool: true, overview: { counts: { running: 0 } } },
+  ]);
+  const v = view();
+  // (none picked by hand: the page is in automatic assignment by itself, no allowlist asked for)
+  assert.equal(v.autoStation, true);
+  assert.equal(v.autoPoolCount, 2);
+  assert.equal(v.station.id, "willow");
+  assert.notEqual(v.blocked, "auto_empty");
+});
+
+test("autoPoolOf: every station but one excluded; a station from before (no `excluded`) only where it opted in", async () => {
+  const { autoPoolOf } = await import("../src/views/views.ts");
+  assert.equal(autoPoolOf({ enabled: false, excluded: false }), true);
+  assert.equal(autoPoolOf({ enabled: true, excluded: false }), true);
+  assert.equal(autoPoolOf({ enabled: false, excluded: true }), false);
+  assert.equal(autoPoolOf({ enabled: true }), true);
+  assert.equal(autoPoolOf({ enabled: false }), false);
+  assert.equal(autoPoolOf(undefined), false);
+});
+
+test("a model picked in automatic assignment is the person's: a move to another station by load keeps it", () => {
+  const { choose, setStations, setOverview, view } = makeAllowlistRig();
+  const rows = (maple: number, willow: number) => [
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: maple } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: willow } } },
+  ];
+  setOverview("maple", [claudeAccount("maple-claude")]);
+  setOverview("willow", [claudeAccount("willow-claude")]);
+  setStations(rows(0, 3));
+  assert.equal(view().station.id, "maple");
+  choose.pickNew("ws1", { model: "claude-sonnet-5-5", effort: "high" });
+  assert.equal(view().pick.value.model, "claude-sonnet-5-5");
+  // Maple gets busy: Willow is shown, with what was picked on Maple (never Willow's own last pick)
+  setStations(rows(5, 0));
+  const v = view();
+  assert.equal(v.station.id, "willow");
+  assert.equal(v.pick.value.model, "claude-sonnet-5-5");
+  assert.equal(v.effort, "high");
+});
+
+test("a preset's model and stations are a default: another picked sets them aside for this chat alone", () => {
+  const { choose, data, setStations, setOverview, view } = makeAllowlistRig();
+  setStations([
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: 0 } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: 1 } } },
+  ]);
+  setOverview("maple", [claudeAccount("maple-claude")]);
+  setOverview("willow", [claudeAccount("willow-claude")]);
+  data.put("choice", "ws:ws1:preset", { id: "p1", station: "ws1/maple", record: { id: "p1", home: "maple", name: "Shop", dirs: [], stations: ["maple"], model: { model: "claude-opus-5-5", runtime: "claude" } } }, false);
+  let v = view();
+  assert.equal(v.presetModel, true);
+  assert.equal(v.presetStations, true);
+  assert.equal(v.pick.value.model, "claude-opus-5-5");
+  // Another model: not refused, the preset set aside for its model alone
+  choose.pickNew("ws1", { model: "claude-sonnet-5-5" });
+  v = view();
+  assert.equal(v.presetModel, false);
+  assert.equal(v.presetStations, true);
+  assert.equal(v.presetOverride, true);
+  assert.equal(v.pick.value.model, "claude-sonnet-5-5");
+  // Another station than it names: set aside too
+  choose.pickNew("ws1", { station: "willow" });
+  v = view();
+  assert.equal(v.station.id, "willow");
+  assert.equal(v.presetStations, false);
+  // What is asked of the station carries neither binding set aside
+  const ask = choose.create("ws1/willow");
+  assert.equal(ask.model, "claude-sonnet-5-5");
+  assert.equal(ask.presetCopy.model, undefined);
+  assert.equal(ask.presetCopy.stations, undefined);
+  // Made: the next chat is held to the preset again
+  choose.used("ws1/willow", ask, view().next);
+  v = view();
+  assert.equal(v.presetOverride, undefined);
+  assert.equal(v.presetModel, true);
+  assert.equal(v.pick.value.model, "claude-opus-5-5");
+});
+
+test("automatic assignment passes over a station with no account of the model left, and one picked by hand is offered another", () => {
+  const { choose, setStations, setOverview, view } = makeAllowlistRig();
+  setStations([
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: 0 } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: 2 } } },
+    { id: "oak", station: "ws1/oak", name: "Oak", online: true, autoPool: true, overview: { counts: { running: 4 } } },
+  ]);
+  setOverview("maple", [claudeAccount("maple-claude", true)]);
+  setOverview("willow", []);
+  setOverview("oak", [claudeAccount("oak-claude")]);
+  let v = view();
+  // Maple's every account is spent and Willow has none: Oak, busier though it is
+  assert.equal(v.station.id, "oak");
+  assert.equal(v.spent, undefined);
+  assert.equal(v.elsewhere, undefined);
+  // Picked by hand: Willow stays, its page offering Oak
+  choose.pickNew("ws1", { station: "willow" });
+  v = view();
+  assert.equal(v.station.id, "willow");
+  assert.equal(v.blocked, "profile");
+  assert.equal(v.elsewhere?.id, "oak");
+  // Maple by hand: spent, Oak offered
+  choose.pickNew("ws1", { station: "maple" });
+  v = view();
+  assert.equal(v.station.id, "maple");
+  assert.ok(typeof v.spent === "string");
+  assert.equal(v.elsewhere?.id, "oak");
+});
+
+test("automatic assignment goes first where a folder of the preset's repository is, and says so", () => {
+  const { data, setStations, setOverview, view } = makeAllowlistRig();
+  setStations([
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: 3 } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: 0 } } },
+  ]);
+  setOverview("maple", [claudeAccount("maple-claude")]);
+  setOverview("willow", [claudeAccount("willow-claude")]);
+  assert.equal(view().station.id, "willow");
+  data.put("choice", "ws:ws1:preset", { id: "p2", station: "ws1/willow", record: { id: "p2", home: "willow", name: "Shop", dirs: [{ path: "/Users/lin/shop", repo: "github.com/example/shop", station: "ws1/maple" }] } }, false);
+  const v = view();
+  assert.equal(v.station.id, "maple");
+  assert.equal(v.autoRepo, "github.com/example/shop");
+});
+
+test("repoOf: a preset's repository first, else a GitHub repository its first words link to", async () => {
+  const { repoOf } = await import("../src/choose-place.ts");
+  assert.equal(repoOf({ p: { dirs: [{ path: "/a" }, { path: "/b", repo: "github.com/example/shop" }] } }, "https://github.com/example/api"), "github.com/example/shop");
+  assert.equal(repoOf(null, "fix https://github.com/example/api.git/issues/3 please"), "github.com/example/api");
+  assert.equal(repoOf(null, "see https://www.github.com/example/web/pull/9"), "github.com/example/web");
+  assert.equal(repoOf(null, "https://github.com/orgs/example"), null);
+  assert.equal(repoOf(null, "http://x https://github.com/a"), null);
+  assert.equal(repoOf(null, "see https://github.com/orgs/acme, then https://github.com/acme/app/pull/2"), "github.com/acme/app");
+  assert.equal(repoOf(null, "no link"), null);
+});
+
+test("passing over a spent station goes first to one with the model's runtime installed, in automatic assignment and as the one offered", () => {
+  const { choose, store, setStations, setOverview, view } = makeAllowlistRig();
+  setStations([
+    { id: "maple", station: "ws1/maple", name: "Maple", online: true, autoPool: true, overview: { counts: { running: 0 } } },
+    { id: "willow", station: "ws1/willow", name: "Willow", online: true, autoPool: true, overview: { counts: { running: 1 } } },
+    { id: "oak", station: "ws1/oak", name: "Oak", online: true, autoPool: true, overview: { counts: { running: 4 } } },
+  ]);
+  setOverview("maple", [claudeAccount("maple-claude", true)]);
+  setOverview("willow", [claudeAccount("willow-claude")]);
+  setOverview("oak", [claudeAccount("oak-claude")]);
+  // (Willow, less busy, says Claude Code is not installed there)
+  store.set({ topic: "overview", station: "ws1/willow" }, { ok: { profiles: [claudeAccount("willow-claude")], updates: [{ id: "claude", installed: false }] } });
+  assert.equal(view().station.id, "oak");
+  // Maple by hand: spent, Oak offered, not Willow
+  choose.pickNew("ws1", { station: "maple" });
+  const v = view();
+  assert.equal(v.station.id, "maple");
+  assert.equal(v.elsewhere?.id, "oak");
+});

@@ -897,7 +897,42 @@ pub fn fix_new_chat(f : Fixture) -> codec::Json {
 }
 
 ///|
+/// The page as the made-up core says it, with what automatic assignment by repository, a preset set aside for one
+/// chat and another station to start on add to it (MBUI_FIXTURE=newchat-auto-repo: placed on Willow for its clone of
+/// the preset's repository, the preset's model set aside; newchat-spent-elsewhere: Maple picked by hand, its accounts'
+/// allowance spent, Willow offered; newchat-noprofile-elsewhere: Maple with no account, Willow offered).
 fn fix_new_chat_of(f : Fixture) -> codec::Json {
+  let more : Array[(String, codec::Json)] = match f.mode {
+    "newchat-auto-repo" => [("autoStation", codec::Json::True), ("autoRepo", codec::Json::String("github.com/acme/app")), ("presetOverride", codec::Json::True)]
+    "newchat-spent-elsewhere" => [("autoStation", codec::Json::False), ("station", fix_station("st2")), ("kept", codec::Json::String("st2")), ("spent", codec::Json::String("Opus 5.5 的账号额度均已用完，约 3 小时后恢复")), ("elsewhere", fix_elsewhere())]
+    "newchat-noprofile-elsewhere" => [("station", fix_station("st2")), ("kept", codec::Json::String("st2")), ("elsewhere", fix_elsewhere())]
+    _ => return fix_new_chat_base(f)
+  }
+  // (its preset picked: the second of the person's, web-app + backend)
+  if f.mode == "newchat-auto-repo" && new_fix.preset == "" {
+    new_fix.preset = "p-tc"
+  }
+  let base = fix_new_chat_base(if f.mode == "newchat-noprofile-elsewhere" { Fixture::{ ..f, mode: "newchat-noprofile" } } else { f })
+  match base {
+    codec::Json::Object(o) => {
+      let m = o.copy()
+      for kv in more {
+        m.set(kv.0, kv.1)
+      }
+      codec::Json::Object(m)
+    }
+    _ => base
+  }
+}
+
+///|
+/// Willow, offered where the station picked by hand cannot run the chat (NewChatView's `elsewhere`).
+fn fix_elsewhere() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("id", codec::Json::String("st1")), ("name", codec::Json::String("Willow"))]))
+}
+
+///|
+fn fix_new_chat_base(f : Fixture) -> codec::Json {
   let n = new_fix
   // its stations read stations_slow_ms after the page first asks (MBUI_FIXTURE=stations-slow: Home, for the films of
   // what shows meanwhile)

@@ -209,9 +209,11 @@ fn build_overview_fields(
     // (its managed third-party MCP servers, masked, as they are now: overview.ts `mcpServers`)
     ("mcpServers", base_codec::json_arr(match owner.mcp { Some(m) => m.managed.view(w); None => host_upkeep::managed_mcp_view(cfg) })),
     ("archiving", base_codec::json_obj(arch_fields)),
-    // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
+    // (whether it takes chats assigned automatically, config.json `acceptAutoChats`, and whether its managers took it out
+    // of automatic assignment, `excluded`: false said in so many words; its managers change it: overview.ts autoChatsView)
     ("autoChats", base_codec::json_obj([
       ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
+      ("excluded", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(false))),
       ("canEdit", base_codec::json_bool(manages)),
     ])),
     // (runtimes turned off on this station, config.json `disabledRuntimes`; its managers change it: PUT /runtimes)

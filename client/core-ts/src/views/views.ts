@@ -148,7 +148,7 @@ export const chatDerive: Derive = {
 };
 
 /// A station's overview and host reading as its row and its page show them (Views `#stationShownOf`).
-type StationShown = { full: Derived<J>; profile: Derived<J>; settings: Derived<J>; host: Derived<J>; row: Derived<J>; acceptAutoChats: Derived<boolean>; hostRow: Derived<J>; unreadable: Derived<boolean>; offered: Derived<J[]>; judge: (o: J) => boolean };
+type StationShown = { full: Derived<J>; profile: Derived<J>; settings: Derived<J>; host: Derived<J>; row: Derived<J>; acceptAutoChats: Derived<boolean>; autoPool: Derived<boolean>; hostRow: Derived<J>; unreadable: Derived<boolean>; offered: Derived<J[]>; judge: (o: J) => boolean };
 
 /// A station of a scope, as the workspace lists it.
 /// `joined`: the station's home is another workspace, this one it joined.
@@ -6284,6 +6284,8 @@ export class Views implements Owner {
         ...(s.joined ? { joined: true, home: this.#core.homeName?.(scope, s.id) ?? null } : {}),
         mine: mine(s.id),
         ...((row ? !parts.unreadable.get() && parts.acceptAutoChats.get() : get(get(overview, "autoChats"), "enabled") === true) ? { acceptAutoChats: true } : {}),
+        // (in automatic assignment's pool though not opted in: said only where it is not `acceptAutoChats` already)
+        ...((row ? !parts.unreadable.get() && parts.autoPool.get() && !parts.acceptAutoChats.get() : autoPoolOf(get(overview, "autoChats")) && get(get(overview, "autoChats"), "enabled") !== true) ? { autoPool: true } : {}),
       };
       if (row) return item;
       const serving = overview !== undefined ? servingIn(overview, scope, s.joined === true) : overview;
@@ -6437,6 +6439,7 @@ export class Views implements Owner {
         return isObject(o) ? asShaped("OverviewRow", rowOf(o)) : undefined;
       }),
       acceptAutoChats: computed(() => get(get(this.#core.data.overviewRow(station), "autoChats"), "enabled") === true),
+      autoPool: computed(() => autoPoolOf(get(this.#core.data.overviewRow(station), "autoChats"))),
       hostRow: computed(() => {
         const h = kept!.host.get();
         return h === null ? null : asShaped("HostRow", { identity: h.identity, os: h.os, meters: h.meters, egressText: h.egressText ?? "" });
@@ -8825,4 +8828,12 @@ export function answeredAt(agents: J[], messages: J[], outbox: J[]): J[] {
     const began = u64(get(get(a.session, "lastTurn"), "startedAt"));
     return began !== null && began >= since ? a : { ...a, status: "queued" };
   });
+}
+
+/// Whether a station takes new chats by automatic assignment, by its overview's `autoChats`: every station does but
+/// one its managers took out of it (`excluded`, config.json `acceptAutoChats: false`); a station from before, which
+/// says no `excluded`, only where it opted in (`enabled`), as before.
+export function autoPoolOf(autoChats: unknown): boolean {
+  if (get(autoChats, "enabled") === true) return true;
+  return get(autoChats, "excluded") === false;
 }

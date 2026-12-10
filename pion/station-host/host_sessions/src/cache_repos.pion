@@ -1,0 +1,88 @@
+import "nodepath"
+import "station_sys"
+
+// The repositories this station keeps a clone of in its cache (`<data>/repos`, the clones presets and agents work in),
+// as `describe` says them (`cacheRepos`, `host/owner/name` as `repoName` makes an origin): pion/sched scores a chat
+// about one where it is cloned (`cache_affinity`). Clones are found as upkeep finds them (station_jobs
+// `discover_shared_clones`, station/src/ops/repo-branches.ts `listSharedClones`): directories down to
+// `CACHE_REPOS_DEPTH` deep (`<org>/<repo>` and the like), a clone where its `.git` is (a directory, or a worktree's
+// file naming its clone), a bare repository where `HEAD` and `objects` are, never descending into one; one being cloned
+// (a name starting with `.`) or a link is not looked at. Read by the load sampler as
+// it samples the machine, and only where a directory it looked through changed since (a clone made, renamed or
+// removed changes its parent): at most `CACHE_REPOS_MOST` clones, `CACHE_REPOS_ENTRIES` entries a read, in bytewise
+// order, so a cache of thousands costs a sample no more. station/src/sessions/presets.ts `cacheRepos` is 1:1 with it.
+
+let CACHE_REPOS_MOST : Int = 64
+let CACHE_REPOS_DEPTH : Int = 4
+let CACHE_REPOS_ENTRIES : Int = 1024
+
+// What the cache said when last read: each directory looked through and its stat, and the repositories it held then.
+pub struct CacheRepos {
+  mut seen : Array[(String, String)]
+  mut repos : Array[String]
+}
+
+pub fn CacheRepos::new() -> CacheRepos { CacheRepos::{ seen: [], repos: [] } }
+
+// The repositories of `<data>/repos` now: read again only where a directory looked through changed since.
+pub fn CacheRepos::now(self : CacheRepos, data : String) -> Array[String] {
+  let dir = data + "/repos"
+  if self.seen.length() > 0 {
+    let mut same = true
+    for d in self.seen {
+      if station_sys::lstat_raw(d.0).unwrap_or("none") != d.1 { same = false; break }
+    }
+    if same { return self.repos }
+  }
+  let (seen, repos) = cache_repos_in(dir)
+  self.seen = seen
+  self.repos = repos
+  self.repos
+}
+
+// The directories looked through under `root` (each with its stat) and the origins of the clones found there, in
+// bytewise order, each once.
+fn cache_repos_in(root : String) -> (Array[(String, String)], Array[String]) {
+  let seen : Array[(String, String)] = []
+  let found : Array[String] = []
+  let root_stat = station_sys::lstat_raw(root).unwrap_or("none")
+  seen.push((root, root_stat))
+  if !root_stat.starts_with("dir|") { return (seen, found) }
+  let queue : Array[(String, Int)] = [(root, 0)]
+  let mut qi = 0
+  let mut visited = 0
+  let mut clones = 0
+  while qi < queue.length() && visited < CACHE_REPOS_ENTRIES && clones < CACHE_REPOS_MOST {
+    let (dir, depth) = queue[qi]
+    qi += 1
+    let names = station_sys::read_dir(dir).unwrap_or([])
+    names.sort()
+    for name in names {
+      if visited >= CACHE_REPOS_ENTRIES || clones >= CACHE_REPOS_MOST { break }
+      visited += 1
+      if name == "" || name.starts_with(".") { continue }
+      let path = nodepath::join("/",[dir,name])
+      let st = station_sys::lstat_raw(path).unwrap_or("")
+      if !st.starts_with("dir|") { continue }
+      let git = station_sys::lstat_raw(path + "/.git").unwrap_or("")
+      let origin = if git.starts_with("dir|") || git.starts_with("file|") {
+        repo_origin_of(path)
+      } else if station_sys::lstat_raw(path + "/HEAD").unwrap_or("").starts_with("file|") && station_sys::lstat_raw(path + "/objects").unwrap_or("").starts_with("dir|") {
+        repo_origin_in(path)
+      } else {
+        if depth + 1 < CACHE_REPOS_DEPTH {
+          queue.push((path, depth + 1))
+          seen.push((path, st))
+        }
+        continue
+      }
+      clones += 1
+      match origin {
+        Some(r) if r != "" && !found.contains(r) => found.push(r)
+        _ => ()
+      }
+    }
+  }
+  found.sort()
+  (seen, found)
+}

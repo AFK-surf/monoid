@@ -4,26 +4,38 @@ import "base_codec"
 // `scheduling`: config.json's checked `scheduling` (host_sessions `station_scheduling_of`), null where none is set, as
 // read when `scheduling_generation` was `read_at`: one said since (`set_host_scheduling`) is newer and kept.
 // `host`: the machine as members read it (host_sessions `host_json_of`, the `host` of a `host=1` stream), null until made.
-pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null(), read_at : Int = -1, host : base_codec::Json = base_codec::json_null()) -> Unit {
+// `cache_repos`: the repositories the station keeps a clone of in its cache (`host/owner/name`, host_sessions
+// `cache_repos_of`), said in `describe` as `cacheRepos` so a chat about one is placed where it is cloned (pion/sched
+// `cache_affinity`); none said where it keeps none.
+pub fn PlaneInbox::set_host_description(self : PlaneInbox, load : base_codec::Json, disk_low : Bool, accepts : Bool, sandboxes : base_codec::Json, pressure : String, connector_models : base_codec::Json = base_codec::json_null(), scheduling : base_codec::Json = base_codec::json_null(), read_at : Int = -1, host : base_codec::Json = base_codec::json_null(), cache_repos : Array[String] = [], auto_pool : Bool = false) -> Unit {
   let old = self.host_description.lock()
   let prior = decoded(old)
   let scheduling = if read_at >= 0 && read_at != self.scheduling_generation.load() { base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null()) } else { scheduling }
   let raw = base_codec::json_stringify(base_codec::json_obj([
     ("load",load), ("diskLow",base_codec::json_bool(disk_low)),
-    ("acceptAutoChats",base_codec::json_bool(accepts)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
+    ("acceptAutoChats",base_codec::json_bool(accepts)), ("autoPool",base_codec::json_bool(auto_pool)), ("sandboxes",sandboxes), ("pressure",base_codec::json_str(pressure)),
     ("connectorModels",connector_models), ("scheduling",scheduling), ("host",host),
+    ("cacheRepos",repos_json(cache_repos)),
   ]))
   self.host_description.set(raw)
   self.host_description.unlock()
   let pressure_json = base_codec::json_stringify(base_codec::json_str(pressure))
   if (base_codec::json_get(prior,"diskLow") is Some(Bool(true))) != disk_low ||
   (base_codec::json_get(prior,"acceptAutoChats") is Some(Bool(true))) != accepts ||
+  (base_codec::json_get(prior,"autoPool") is Some(Bool(true))) != auto_pool ||
   base_codec::json_stringify(base_codec::json_get(prior,"connectorModels").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(connector_models) ||
   base_codec::json_stringify(base_codec::json_get(prior,"sandboxes").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(sandboxes) ||
   base_codec::json_stringify(base_codec::json_get(prior,"scheduling").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(scheduling) ||
-  base_codec::json_stringify(base_codec::json_get(prior,"pressure").unwrap_or(base_codec::json_null())) != pressure_json {
+  base_codec::json_stringify(base_codec::json_get(prior,"pressure").unwrap_or(base_codec::json_null())) != pressure_json ||
+  base_codec::json_stringify(base_codec::json_get(prior,"cacheRepos").unwrap_or(base_codec::json_arr([]))) != base_codec::json_stringify(base_codec::json_get(decoded(raw),"cacheRepos").unwrap_or(base_codec::json_arr([]))) {
     let _ = self.description_generation.fetch_add(1)
   }
+}
+
+fn repos_json(repos : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for r in repos { out.push(base_codec::json_str(r)) }
+  base_codec::json_arr(out)
 }
 
 // The station's scheduling changed (PUT /scheduling/station): said at once in the kept snapshot, the rest of it as the
@@ -187,6 +199,12 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
   let snapshot = self.host_snapshot()
   base_codec::json_obj_set(fields,"load",base_codec::json_get(snapshot,"load").unwrap_or(load_pending()))
   base_codec::json_obj_set(fields,"acceptAutoChats",base_codec::json_bool(base_codec::json_get(snapshot,"acceptAutoChats") is Some(Bool(true))))
+  // (in automatic assignment's pool: every station but one its managers took out of it, config.json `acceptAutoChats`
+  // false; what places a connect's chat and the default policy's `auto` pool go by, never what a shared account reaches)
+  match base_codec::json_get(snapshot,"autoPool") {
+    Some(Bool(b)) => base_codec::json_obj_set(fields,"autoPool",base_codec::json_bool(b))
+    _ => ()
+  }
   if base_codec::json_get(snapshot,"diskLow") is Some(Bool(true)) { base_codec::json_obj_set(fields,"diskLow",base_codec::json_bool(true)) }
   match base_codec::json_get(snapshot,"sandboxes") {
     Some(boxes) => match base_codec::json_get(boxes,workspace) {
@@ -206,12 +224,17 @@ fn PlaneInbox::add_host_description(self : PlaneInbox, fields : Array[(String,ba
     Obj(sched) => base_codec::json_obj_set(fields,"scheduling",base_codec::json_obj(sched))
     _ => ()
   }
+  // (the repositories it keeps a clone of, once it found any: one from before, or keeping none, says nothing)
+  match base_codec::json_get(snapshot,"cacheRepos") {
+    Some(Arr(repos)) if repos.length() > 0 => base_codec::json_obj_set(fields,"cacheRepos",base_codec::json_arr(repos))
+    _ => ()
+  }
 }
 
 pub fn described_station(row : base_codec::Json, answer : base_codec::Json) -> base_codec::Json {
   match row {
     Obj(fields) => {
-      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure"] {
+      for key in ["protocol","version","os","arch","tasks","sessions","messages","reads","files","chats","acceptAutoChats","autoPool","sync","smallTasks","fileChunkBytes","maxFileBytes","diskLow","load","sandboxes","rescueId","rescueBindSig","rescueDirectAddrs","rescueDirectExpiryMs","scheduling","pressure","cacheRepos"] {
         match base_codec::json_get(answer,key) { Some(v) => base_codec::json_obj_set(fields,key,v); None => () }
       }
       row

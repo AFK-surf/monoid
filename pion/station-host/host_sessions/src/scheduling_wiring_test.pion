@@ -90,7 +90,7 @@ fn wire_described(scheduling : String, pressure : String, turns : Int, summary :
     Some(accounts) => sched_must(plane.set_host_account_summary(base_codec::json_stringify(base_codec::json_obj([("summaries", base_codec::json_obj([("w1", account_summary_of(accounts))]))]))), "the summary said")
     None => ()
   }
-  own_described(plane, true, ws="w1")
+  own_described(plane, true, true, ws="w1")
 }
 
 fn wire_place(policy : base_codec::Json, rows : Array[base_codec::Json], request : base_codec::Json) -> String {

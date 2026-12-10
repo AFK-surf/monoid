@@ -78,7 +78,7 @@ export function installChoose(inner: Inner): Choose {
           return Effect.as(attempt(() => choose.pickNew(field("scope"), params)), null);
         case "newChat.place":
           // (where a new chat's first words go before anything of them does: choose-place.ts)
-          return Effect.map(placeNew(inner, choose, field("scope"), field("station"), field("key"), field("of") || "new"), (p) => ({ station: p.station, name: p.name }));
+          return Effect.map(placeNew(inner, choose, field("scope"), field("station"), field("key"), field("of") || "new", field("text")), (p) => ({ station: p.station, name: p.name }));
         case "newChat.migrate":
           return Effect.as(attempt(() => choose.migrate(params)), null);
         case "newChat.create":

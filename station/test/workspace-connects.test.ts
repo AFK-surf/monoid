@@ -1357,6 +1357,27 @@ test("autoStation: dispatches only to online stations with acceptAutoChats===tru
   await none.close();
 });
 
+test("autoStation: a station saying `autoPool` is in the pool without opting in, one excluded (`autoPool: false`) is not though it opted in", async () => {
+  const { h, s1, s2, close } = multiWorkspace({
+    [H]: () => ({ sessions: true, acceptAutoChats: false, autoPool: false, load: { running: { turns: 0 }, memory: { totalBytes: 100, availableBytes: 95 } } }),
+    // (never opted in, never excluded: in by default; busier)
+    [S]: () => ({ sessions: true, acceptAutoChats: false, autoPool: true, load: { running: { turns: 2 }, memory: { totalBytes: 100, availableBytes: 50 } } }),
+    // (idle, but its managers took it out)
+    [S2]: () => ({ sessions: true, acceptAutoChats: false, autoPool: false, load: { running: { turns: 0 }, memory: { totalBytes: 100, availableBytes: 90 } } }),
+  });
+  const entry = h.rig.raw.connects.find((c: Json) => c.id === "cl");
+  entry.autoStation = true;
+  delete entry.station;
+  delete entry.stations;
+  const m = message({ text: "<@UBOT> auto pool", threadTs: "4101.1", ts: "4101.1" });
+  await h.connects.receive("cl", { type: "message", message: m });
+  await settle();
+  assert.equal(h.rig.store.connectThreadStation("cl", m.channel, m.threadTs), S);
+  assert.ok(s1.rig.store.getSession(sessionKey(`cl@${H}`, m.channel, m.threadTs)));
+  assert.equal(s2.rig.store.listSessions().length, 0, "an excluded station takes none");
+  await close();
+});
+
 test("autoStation: a station with fewer agents but its CPUs full is passed over for a quieter one; when every one is full, the least busy still takes it", async () => {
   let s1Busy = 0.97;
   let s2Busy = 0.1;

@@ -14,7 +14,7 @@ import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 // workspace is its agents' (chat_create `preset`) and opens a chat here, whoever's and wherever it was made; an app
 // from before is listed only those made here (`home`), so that one carried to three stations is not shown three times.
 import type { Dirent } from "node:fs";
-import { mkdir, open, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -279,6 +279,80 @@ export function originIn(config: string): string | null {
   if (at < 0) return null;
   const url = /^\s*url\s*=\s*(.+)$/m.exec(config.slice(at))?.[1]?.trim();
   return url ? repoName(url) : null;
+}
+
+/// How many clones, levels and entries of the cache `cacheRepos` looks at (pion/station-host cache_repos.pion
+/// `CACHE_REPOS_MOST`, `CACHE_REPOS_DEPTH`, `CACHE_REPOS_ENTRIES`): a cache of thousands costs a `describe` no more.
+const CACHE_REPOS_MOST = 64;
+const CACHE_REPOS_DEPTH = 4;
+const CACHE_REPOS_ENTRIES = 1024;
+
+/// A path's kind and stamp as the cache's look compares them (none: not there).
+async function cacheStamp(path: string): Promise<string> {
+  const st = await lstat(path).catch(() => null);
+  if (st === null) return "none";
+  return `${st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : st.isFile() ? "file" : "other"}|${st.mtimeMs}|${st.ino}`;
+}
+
+/// The repositories the cache `reposDir` keeps a clone of (`repoName` of each origin), in bytewise order, once, as
+/// `describe` says them (`cacheRepos`, pion/sched `cache_affinity`). Clones are found as upkeep finds them
+/// (ops/repo-branches.ts `listSharedClones`): directories down to `CACHE_REPOS_DEPTH` deep (`<org>/<repo>`), a clone
+/// where its `.git` is (a directory, or a worktree's file naming its clone), a bare repository where `HEAD` and
+/// `objects` are, never descending into one; one being cloned (a name starting with `.`) or a link is not looked at.
+/// Read again only where a directory it looked through changed since (a clone made, renamed or removed changes its
+/// parent). pion/station-host cache_repos.pion is 1:1 with it.
+export function cacheRepos(): (reposDir: string) => Promise<string[]> {
+  let seen: [string, string][] = [];
+  let repos: string[] = [];
+  return async (reposDir) => {
+    if (seen.length > 0) {
+      let same = true;
+      for (const [dir, stamp] of seen) if ((await cacheStamp(dir)) !== stamp) { same = false; break; }
+      if (same) return repos;
+    }
+    const looked: [string, string][] = [];
+    const found = new Set<string>();
+    const rootStamp = await cacheStamp(reposDir);
+    looked.push([reposDir, rootStamp]);
+    if (rootStamp.startsWith("dir|")) {
+      const queue: [string, number][] = [[reposDir, 0]];
+      let qi = 0;
+      let visited = 0;
+      let clones = 0;
+      while (qi < queue.length && visited < CACHE_REPOS_ENTRIES && clones < CACHE_REPOS_MOST) {
+        const [dir, depth] = queue[qi++]!;
+        const names = (await readdir(dir).catch(() => [] as string[])).sort();
+        for (const name of names) {
+          if (visited >= CACHE_REPOS_ENTRIES || clones >= CACHE_REPOS_MOST) break;
+          visited++;
+          if (name === "" || name.startsWith(".")) continue;
+          const path = join(dir, name);
+          const st = await cacheStamp(path);
+          if (!st.startsWith("dir|")) continue;
+          const git = await cacheStamp(join(path, ".git"));
+          let config: string;
+          if (git.startsWith("dir|") || git.startsWith("file|")) {
+            const at = await gitDir(path);
+            config = at === null ? "" : await readFile(join(at, "config"), "utf8").catch(() => "");
+          } else if ((await cacheStamp(join(path, "HEAD"))).startsWith("file|") && (await cacheStamp(join(path, "objects"))).startsWith("dir|")) {
+            config = await readFile(join(path, "config"), "utf8").catch(() => "");
+          } else {
+            if (depth + 1 < CACHE_REPOS_DEPTH) {
+              queue.push([path, depth + 1]);
+              looked.push([path, st]);
+            }
+            continue;
+          }
+          clones++;
+          const repo = originIn(config);
+          if (repo !== null && repo !== "") found.add(repo);
+        }
+      }
+    }
+    seen = looked;
+    repos = [...found].sort();
+    return repos;
+  };
 }
 
 /// A worktree's `.git` is a file naming its directory in the clone it was made from: the clone's own then.

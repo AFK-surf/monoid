@@ -408,9 +408,9 @@ export function recordPresetUsage(history: J[], id: string, weight: number, now:
   return out.slice(0, 50);
 }
 
-/// What preset `p` binds a new chat to (the user, 2026-11-13: what a preset names, its chats run with, and the page does
-/// not change it; to run otherwise is to edit the preset or open the chat with none): the model's configuration it
-/// names (null: any), and the ids of the stations its chats may start on (null: any up, `autoStation` too).
+/// What preset `p` binds a new chat to: the model's configuration it names (null: any), and the ids of the stations its
+/// chats may start on (null: any up, `autoStation` too). A default: another picked on the page sets it aside for the
+/// next chat alone (`Choose` `#free`), never another model in its place unasked.
 function presetBinds(p: J): { model: J | null; stations: string[] | null } {
   const pm = get(p, "model");
   const model = isObject(pm) && text(get(pm, "model")) !== null ? pm : null;
@@ -795,6 +795,10 @@ export class Choose implements Owner {
   /// The station automatic assignment last showed per workspace: kept while another is not a whole step less busy, so a
   /// CPU sample crossing a quarter (every 10 s) does not swap the station, and with it the model, under the person.
   readonly #autoShown = new Map<string, string>();
+  /// What of the picked preset's bindings the person set aside for the scope's next chat alone (`newChat.pick` of
+  /// another model or station: a preset is a default, the page saying 已覆盖预设 · 仅本次), by the preset's id: dropped
+  /// as that chat is made (`used`) or another preset is picked.
+  readonly #free = new Map<string, { preset: string; model: boolean; stations: boolean }>();
   /// Where `newChat.place` put a new chat (choose-place.ts), by the key it is to be made under: the station's address,
   /// whether the workspace's scheduler chose it (`policy`) and what was picked for it on the station shown (`carry`).
   /// Taken by `newChat.create` of that key on that station alone.
@@ -863,13 +867,42 @@ export class Choose implements Owner {
     return this.#env.data.record(TABLE, key);
   }
 
-  #choice(scope: string, id: string): J {
-    const kept = this.#record(`ws:${scope}:station:${id}`) ?? this.#record(`station:${id}`) ?? {};
+  #choice(scope: string, id: string, options?: J[]): J {
+    const atStation = this.#record(`ws:${scope}:station:${id}`) ?? this.#record(`station:${id}`);
+    const kept = this.#intentOn(scope, id, options) ?? atStation ?? {};
     const pm = this.#bound(scope)?.model;
     if (pm !== null && pm !== undefined) return boundChoice(pm, kept);
     const station = address(scope, id);
     const supported = get(this.#modelOverview(station), "claudeTui") === true;
     return { ...kept, tui: supported && (this.#next.get(scope)?.tui ?? (this.#record("defaultTui") === true)) };
+  }
+
+  /// What the person last picked for the scope's new chats (`ws:<scope>:intent`: the workspace's and the person's, not
+  /// a station's, so automatic assignment moving to another station keeps it) as it runs on station `id`: none where
+  /// nothing was picked yet, or where that station's models (`options`, as its caller made them: none given, not
+  /// looked at) do not have its model (the station's own last pick, `ws:<scope>:station:<id>`, stands in then). Its
+  /// account is of the station it was picked on (`at`) alone.
+  #intentOn(scope: string, id: string, options?: J[]): J {
+    const intent = this.#record(`ws:${scope}:intent`);
+    if (!isObject(intent)) return undefined;
+    const m = text(get(intent, "model"));
+    if (m !== null && options !== undefined && options.length > 0 && optionOf(options, m) === undefined) return undefined;
+    return get(intent, "at") === id ? intent : { ...intent, profile: "", profiles: null };
+  }
+
+  /// What preset `p` binds the scope's new chats to (`presetBinds`), but for what the person set aside for the next
+  /// chat alone (`#free`).
+  #binds(scope: string, p: J): { model: J | null; stations: string[] | null } {
+    const b = presetBinds(p);
+    const f = this.#free.get(scope);
+    if (f === undefined || f.preset !== (text(get(p, "id")) ?? "")) return b;
+    return { model: f.model ? null : b.model, stations: f.stations ? null : b.stations };
+  }
+
+  /// Whether the person set aside some of the picked preset's bindings for the scope's next chat (`#free`).
+  #freed(scope: string, p: J | undefined): boolean {
+    const f = this.#free.get(scope);
+    return p !== undefined && f !== undefined && f.preset === (text(get(p, "id")) ?? "") && (f.model || f.stations);
   }
 
   /// What the preset picked for the scope's new chats binds them to (`presetBinds`), with its name; none for none. Every
@@ -878,7 +911,7 @@ export class Choose implements Owner {
   /// stations).
   #bound(scope: string): { name: string; model: J | null; stations: string[] | null } | undefined {
     const p = this.#pickedOne(scope)?.p;
-    return p === undefined ? undefined : { name: text(get(p, "name")) ?? "", ...presetBinds(p) };
+    return p === undefined ? undefined : { name: text(get(p, "name")) ?? "", ...this.#binds(scope, p) };
   }
 
   /// Whether a new chat of `scope` may start on station `id` as the preset picked binds it.
@@ -906,8 +939,8 @@ export class Choose implements Owner {
     return runtimes.length === 0 || runtimes.some((r) => typeof r === "string" && runtimeInstalled(overview, r));
   }
 
-  #keepChoice(scope: string, id: string, choice: J, key = `ws:${scope}:station:${id}`): void {
-    const kept: J = {};
+  #keepChoice(scope: string, id: string, choice: J, key = `ws:${scope}:station:${id}`, extra: J = {}): void {
+    const kept: J = { ...extra };
     for (const f of FIELDS) {
       if (f === "tui") {
         if (choice.tui === true) kept.tui = true;
@@ -943,24 +976,55 @@ export class Choose implements Owner {
     this.#env.data.put(TABLE, `ws:${scope}:last`, id, false);
   }
 
-  /// Online stations in `online` explicitly opted into automatic assignment (never tasks-only rigs).
+  /// Online stations in `online` automatic assignment may start a chat on (never tasks-only rigs): every station but one
+  /// its managers took out of it (views.ts `autoPoolOf`: `autoPool`), one from before only where it opted in.
   #allowlisted(online: J[]): J[] {
-    return online.filter((s) => s.acceptAutoChats === true && s.mode !== "tasks");
+    return online.filter((s) => (s.autoPool === true || s.acceptAutoChats === true) && s.mode !== "tasks");
+  }
+
+  /// The stations the picked preset's folders are on that are of a repository (each folder's station, else the
+  /// preset's own), by id, and that repository: where automatic assignment goes first, a clone of it being there.
+  #repoAt(picked: { p: J; station: string } | undefined): { repo: string; ids: string[] } | null {
+    if (picked === undefined) return null;
+    let repo: string | null = null;
+    const ids: string[] = [];
+    for (const d of arr(get(picked.p, "dirs"))) {
+      const r = text(get(d, "repo"));
+      if (r === null || (repo !== null && r !== repo)) continue;
+      repo = r;
+      const at = stationId(text(get(d, "station")) ?? picked.station);
+      if (at !== "" && !ids.includes(at)) ids.push(at);
+    }
+    return repo === null ? null : { repo, ids };
+  }
+
+  /// Whether station row `s` runs model `m` (any where null) for the scope's new chat now (S0-4): its profiles read and
+  /// some open to the workspace, the model among what it runs there and not every account of it spent.
+  #runsNow(scope: string, s: J, m: string | null, made?: J[]): boolean {
+    if (typeof s?.station !== "string") return false;
+    const shown = this.#profilesShown(s.station);
+    if (!Array.isArray(shown) || arr(servingIn({ profiles: shown }, scope, s.joined === true).profiles).length === 0) return false;
+    // (its models as its caller made them, else as a new chat there runs them)
+    const options = made ?? this.#stationOptions(s.station);
+    if (m === null) return options.some((o) => !isObject(get(o, "spent")));
+    const o = optionOf(options, m);
+    return o !== undefined && !isObject(get(o, "spent"));
   }
 
   /// The least busy station in `pool` (shared/station-busy.ts: agents running and CPU) that runs `pm` (or any station in `pool` when `pm` is null, without reading other stations' overviews).
-  #pickBest(pool: J[], scope: string, pm: J | null = null): J | undefined {
+  #pickBest(pool: J[], scope: string, pm: J | null = null, prefer: string[] = []): J | undefined {
     const runs = (s: J) => pm === null || (typeof s.station === "string" && this.#runsBound(s.station, pm));
     const list = pool.filter(runs);
     if (list.length === 0) return undefined;
     const recent = this.#autoRecent.get(scope);
     const shown = this.#autoShown.get(scope);
-    // Full ones last (shared/station-busy.ts), then by weight, the one shown ahead by a step and a half unless just used.
+    // Full ones last (shared/station-busy.ts), then one a clone of the preset's repository is on (`prefer`), then by
+    // weight, the one shown ahead by a step and a half unless just used.
     const rank = new Map<J, [number, number]>();
     for (const s of list) {
       const b = busyOf(s);
       const f = full(b);
-      rank.set(s, [f ? 1 : 0, weight(b) - (!f && s.id === shown && s.id !== recent ? 1.5 : 0)]);
+      rank.set(s, [(f ? 2 : 0) + (prefer.includes(s.id) ? 0 : 1), weight(b) - (!f && s.id === shown && s.id !== recent ? 1.5 : 0)]);
     }
     const sorted = [...list].sort((a, b) => {
       const [fa, wa] = rank.get(a)!;
@@ -981,8 +1045,8 @@ export class Choose implements Owner {
   /// Pick the best allowlisted station in automatic assignment mode. If the initially picked station explicitly
   /// reports the resolved runtime as not installed (`overview.updates`: `{ id, installed: false }`), prefer an
   /// allowlisted station that has that runtime installed (falling back to the initial pick if none does).
-  #pickAuto(allowlisted: J[], scope: string, pm: J | null): J | undefined {
-    const station = this.#pickBest(allowlisted, scope, pm);
+  #pickAuto(allowlisted: J[], scope: string, pm: J | null, prefer: string[] = []): J | undefined {
+    const station = this.#pickBest(allowlisted, scope, pm, prefer);
     if (station === undefined || typeof station.station !== "string" || typeof station.id !== "string") return station;
     const addr = station.station;
     const raw: J = this.#modelOverview(addr);
@@ -992,7 +1056,7 @@ export class Choose implements Owner {
     if (!Array.isArray(shownProfiles)) return station;
     const served = servingIn(raw, scope, station.joined === true);
     const options = stationModels(served, this.#env.now()) as J[];
-    const r = resolve(options, this.#choice(scope, station.id), get(raw, "accountSubsets") === true);
+    const r = resolve(options, this.#choice(scope, station.id, options), get(raw, "accountSubsets") === true);
     const wanted = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null;
     if (wanted === null || runtimeInstalled(raw, wanted)) return station;
     const installedPool = allowlisted.filter((s) => {
@@ -1000,12 +1064,12 @@ export class Choose implements Owner {
       const ov = this.#modelOverview(s.station);
       return runtimeInstalled(ov, wanted);
     });
-    return this.#pickBest(installedPool, scope, pm) ?? station;
+    return this.#pickBest(installedPool, scope, pm, prefer) ?? station;
   }
 
   /// Whether `scope`'s new chats are currently load-balanced across the workspace's allowlisted stations.
   #isAutoMode(scope: string, online: J[], picked = this.#pickedOne(scope)): boolean {
-    const binds = picked === undefined ? null : presetBinds(picked.p);
+    const binds = picked === undefined ? null : this.#binds(scope, picked.p);
     if (binds !== null && binds.stations !== null) return false;
     const kept = this.#kept(scope);
     if (kept === AUTO_STATION) return true;
@@ -1044,13 +1108,16 @@ export class Choose implements Owner {
     const allowlisted = this.#allowlisted(online);
     view.autoPoolCount = this.#autoPool(online, allowlisted).length;
     const picked = this.#pickedOne(scope);
-    const binds = picked === undefined ? null : presetBinds(picked.p);
+    const binds = picked === undefined ? null : this.#binds(scope, picked.p);
     const autoMode = this.#isAutoMode(scope, online, picked);
     view.autoStation = autoMode;
+    // (where a clone of the preset's repository is: automatic assignment goes there first)
+    const repoAt = this.#repoAt(picked);
+    const prefer = repoAt?.ids ?? [];
     let station: J;
     if (autoMode) {
       // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `#autoPool`)
-      station = this.#pickBest(this.#autoPool(online, allowlisted), scope, binds?.model ?? null);
+      station = this.#pickBest(this.#autoPool(online, allowlisted), scope, binds?.model ?? null, prefer);
       view.down = false;
       view.stations = online;
     } else {
@@ -1074,6 +1141,7 @@ export class Choose implements Owner {
       view.presetMarks = picked === undefined ? [] : this.#marks(picked.p, picked.station);
       view.presetModel = binds !== null && binds.model !== null;
       view.presetStations = binds !== null && binds.stations !== null;
+      if (this.#freed(scope, picked?.p)) view.presetOverride = true;
       return view;
     }
     let id = typeof station.id === "string" ? station.id : "";
@@ -1088,7 +1156,19 @@ export class Choose implements Owner {
     let overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
     let served = servingIn(raw, scope, station.joined === true);
     let options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
-    let r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+    let r = resolve(options, this.#choice(scope, id, options), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+    const moveTo = (alt: J) => {
+      station = alt;
+      id = typeof station.id === "string" ? station.id : "";
+      name = typeof station.name === "string" ? station.name : "";
+      addr = typeof station.station === "string" ? station.station : "";
+      raw = this.#modelOverview(addr);
+      shownProfiles = this.#profilesShown(addr);
+      overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
+      served = servingIn(raw, scope, station.joined === true);
+      options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
+      r = resolve(options, this.#choice(scope, id, options), raw !== undefined ? get(raw, "accountSubsets") === true : true);
+    };
     if (autoMode && typeof r.runtime === "string" && r.runtime !== "" && !runtimeInstalled(raw, r.runtime)) {
       const wanted = r.runtime;
       const installedPool = allowlisted.filter((s) => {
@@ -1096,20 +1176,24 @@ export class Choose implements Owner {
         const ov = this.#modelOverview(s.station);
         return runtimeInstalled(ov, wanted);
       });
-      const alt = this.#pickBest(installedPool, scope, binds?.model ?? null);
-      if (alt !== undefined) {
-        station = alt;
-        id = typeof station.id === "string" ? station.id : "";
-        name = typeof station.name === "string" ? station.name : "";
-        addr = typeof station.station === "string" ? station.station : "";
-        raw = this.#modelOverview(addr);
-        shownProfiles = this.#profilesShown(addr);
-        overview = Array.isArray(shownProfiles) ? { profiles: shownProfiles } : null;
-        served = servingIn(raw, scope, station.joined === true);
-        options = overview !== null ? stationModels(served, this.#env.now()) as J[] : [];
-        r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
-      }
+      const alt = this.#pickBest(installedPool, scope, binds?.model ?? null, prefer);
+      if (alt !== undefined) moveTo(alt);
     }
+    // No account to run it there, or every one of them spent: automatic assignment goes to a station up that has one
+    // with some left (S0-4), the model picked kept; a station picked by hand stays, a press away from one that has
+    // (`elsewhere`).
+    const wantedModel = r.entry !== null ? String(r.entry.model) : text(get(this.#record(`ws:${scope}:intent`), "model"));
+    if (overview !== null && !this.#runsNow(scope, station, wantedModel, options)) {
+      // (the stations a preset names are a default: another is offered too; one with the runtime installed first)
+      const others = (autoMode ? this.#autoPool(online, allowlisted) : online.filter((s) => s.mode !== "tasks"))
+        .filter((s) => s !== station && this.#runsNow(scope, s, wantedModel));
+      const wantedRuntime = typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null;
+      const installed = wantedRuntime === null ? others : others.filter((s) => runtimeInstalled(this.#modelOverview(s.station), wantedRuntime));
+      const alt = this.#pickBest(installed.length > 0 ? installed : others, scope, binds?.model ?? null, prefer);
+      if (alt !== undefined && autoMode) moveTo(alt);
+      else if (alt !== undefined) view.elsewhere = { station: alt.station, id: alt.id, name: typeof alt.name === "string" ? alt.name : "" };
+    }
+    if (autoMode && repoAt !== null && prefer.includes(id)) view.autoRepo = repoAt.repo;
     const safeModeBlock = this.#safeModeBlock(addr, station);
     if (safeModeBlock !== null) view.safeModeBlock = safeModeBlock;
     view.frequent = frequentCombos(arr(this.#record(`ws:${scope}:frequent`)), options, r, null, false,
@@ -1196,16 +1280,13 @@ export class Choose implements Owner {
     view.presetStation = picked?.station ?? "";
     view.presetName = picked === undefined ? "" : (text(get(picked.p, "name")) ?? "");
     view.presetMarks = picked === undefined ? [] : this.#marks(picked.p, picked.station);
-    // What it binds the page to: its model control shows the preset's and does not open; its stations are those it names.
+    // What it binds the page to: its model control shows the preset's, every station up offered beside it (a default:
+    // another picked is set aside for this chat alone).
     view.presetModel = binds !== null && binds.model !== null;
     view.presetStations = binds !== null && binds.stations !== null;
-    if (binds !== null && binds.stations !== null) {
-      const named = binds.stations;
-      view.stations = arr(view.stations).filter((s) => s === station || named.includes(typeof s.id === "string" ? s.id : ""));
-    }
+    if (this.#freed(scope, picked?.p)) view.presetOverride = true;
     if (binds !== null && binds.model !== null) {
       const pm = binds.model;
-      view.stations = arr(view.stations).filter((s) => s === station || (typeof s.station === "string" && this.#runsBound(s.station, pm)));
       if (overview !== null && !this.#runsBound(addr, pm)) {
         // its control shows the preset's model as it names it, never the station's own first one in its place
         const m = String(pm.model);
@@ -1224,7 +1305,7 @@ export class Choose implements Owner {
     const overview = this.#modelOverview(addr);
     const options = this.#stationOptions(addr);
     const subsets = overview === undefined || get(overview, "accountSubsets") === true;
-    return [options, resolve(options, this.#choice(ofAddress(addr), stationId(addr)), subsets)];
+    return [options, resolve(options, this.#choice(ofAddress(addr), stationId(addr), options), subsets)];
   }
 
   /// The models station `addr` runs for its workspace's chats (`#onStation`'s, without what is picked there), the same
@@ -1271,7 +1352,7 @@ export class Choose implements Owner {
   #face(station: string, options: J[]): J {
     const overview = this.#modelOverview(station);
     if (overview === undefined) return null;
-    const r = resolve(options, this.#choice(ofAddress(station), stationId(station)), get(overview, "accountSubsets") === true);
+    const r = resolve(options, this.#choice(ofAddress(station), stationId(station), options), get(overview, "accountSubsets") === true);
     const value = picked(r);
     const multiRuntime = new Set(options.flatMap((o) => arr(o.runtimes))).size > 1;
     return {
@@ -1572,8 +1653,11 @@ export class Choose implements Owner {
     if (!Array.isArray(found)) throw CoreError.invalid(t("core-logic.choose.error.no_stations_yet"));
     const online = found[0];
     const picked = this.#pickedOne(scope);
-    const current = this.#isAutoMode(scope, online, picked)
-      ? this.#pickAuto(this.#autoPool(online, this.#allowlisted(online)), scope, picked === undefined ? null : presetBinds(picked.p).model)
+    // (in automatic assignment the one the page shows: where `#newChat` last put it, while it is still in the pool)
+    const pool = this.#isAutoMode(scope, online, picked) ? this.#autoPool(online, this.#allowlisted(online)) : null;
+    const shown = this.#autoShown.get(scope);
+    const current = pool !== null
+      ? (pool.find((s) => s.id === shown) ?? this.#pickAuto(pool, scope, picked === undefined ? null : this.#binds(scope, picked.p).model, this.#repoAt(picked)?.ids ?? []))
       : (this.#held(scope) ?? online[0]);
     if (current === undefined) throw CoreError.invalid(t(this.#isAutoMode(scope, online, picked) ? "core-logic.choose.error.auto_empty" : "core-logic.choose.error.none_online"));
     return typeof current.id === "string" ? current.id : "";
@@ -1583,23 +1667,25 @@ export class Choose implements Owner {
   pickNew(scope: string, params: J): void {
     const station = text(get(params, "station"));
     const autoStation = get(params, "autoStation") === true;
-    // (what the preset picked binds is not changed here: the page offers no other, and one asked for is refused saying
-    // how to have it)
+    // (what the preset picked binds is a default: another model or station picked here sets it aside for the next chat
+    // alone, `#free`, the page saying so, never refused; the preset itself is not changed. A station picked that does
+    // not run its model keeps the model the preset's, the page saying so (`preset_model_missing`), never another model
+    // in its place unasked: only a model picked sets the preset's aside)
     const bound = typeof get(params, "preset") === "string" ? undefined : this.#bound(scope);
-    if (bound !== undefined && bound.model !== null && FIELDS.some((f) => get(params, f) !== undefined)) {
-      throw CoreError.invalid(t("core-logic.choose.error.preset_model", { name: bound.name }));
-    }
-    if (bound !== undefined && bound.stations !== null && (autoStation || (station !== null && !bound.stations.includes(station)))) {
-      throw CoreError.invalid(t("core-logic.choose.error.preset_station", { name: bound.name }));
-    }
-    if (bound !== undefined && bound.model !== null && station !== null && !this.#runsBound(address(scope, station), bound.model)) {
-      throw CoreError.invalid(t("core-logic.choose.error.preset_model_station", { name: bound.name, model: model.name(String(bound.model.model)) }));
+    const boundId = text(get(this.#pickedOne(scope)?.p, "id")) ?? "";
+    const freeModel = bound !== undefined && bound.model !== null && FIELDS.some((f) => get(params, f) !== undefined);
+    const freeStations = bound !== undefined && bound.stations !== null && (autoStation || (station !== null && !bound.stations.includes(station)));
+    if (freeModel || freeStations) {
+      const was = this.#free.get(scope);
+      const same = was !== undefined && was.preset === boundId;
+      this.#free.set(scope, { preset: boundId, model: freeModel || (same && was.model), stations: freeStations || (same && was.stations) });
     }
     if (autoStation) this.#keepStation(scope, AUTO_STATION);
     else if (station !== null) this.#keepStation(scope, station);
     // the preset, whichever station it is of (`presetStation`, its address; "" for none)
     const preset = get(params, "preset");
     if (typeof preset === "string") {
+      this.#free.delete(scope);
       const prevPreset = text(get(this.#record(`ws:${scope}:preset`), "id")) ?? "";
       const presetStation = text(get(params, "presetStation")) ?? "";
       // (someone else's: kept with its content as read now, so that the page and what it binds hold with its station
@@ -1615,7 +1701,7 @@ export class Choose implements Owner {
         const picked = this.#pickedOne(scope);
         if (picked !== undefined) {
           const p = picked.p;
-          const pm = presetBinds(p).model;
+          const pm = this.#binds(scope, p).model;
           const runs = (s: J) => pm === null || (typeof s.station === "string" && this.#runsBound(s.station, pm));
           let targetStationId: string | null = null;
           const singleStation = text(get(p, "station"));
@@ -1696,7 +1782,11 @@ export class Choose implements Owner {
       if (next.runtime === "claude" && typeof params.tui === "boolean") {
         this.#pending(scope).tui = params.tui;
       }
-      this.#keepChoice(scope, id, next);
+      // (the person's, kept for the workspace: automatic assignment moving to another station keeps it, S0-2; the
+      // station's own only where one was picked by hand, what a station not running it falls back to)
+      this.#keepChoice(scope, id, next, `ws:${scope}:intent`, { at: id });
+      const found = this.#online(scope);
+      if (station !== null || !(Array.isArray(found) && this.#isAutoMode(scope, found[0]))) this.#keepChoice(scope, id, next);
     }
     this.#changed();
   }
@@ -1876,7 +1966,7 @@ export class Choose implements Owner {
     // that lists it (as before: one from before `presetCopy` opens the chat with none).
     // (the preset picked as the scheduler was asked, where it was: carried, never what is picked meanwhile)
     const picked = carry !== undefined && "picked" in carry ? (carry.picked as { p: J; station: string; before: string | null } | null) ?? undefined : this.#pickedOne(scope);
-    const bound = picked === undefined ? undefined : { name: text(get(picked.p, "name")) ?? "", ...presetBinds(picked.p) };
+    const bound = picked === undefined ? undefined : { name: text(get(picked.p, "name")) ?? "", ...this.#binds(scope, picked.p) };
     if (bound !== undefined && bound.stations !== null && !bound.stations.includes(sid)) {
       throw CoreError.invalid(t("core-logic.choose.error.preset_station", { name: bound.name }));
     }
@@ -1887,7 +1977,9 @@ export class Choose implements Owner {
     if (picked !== undefined) {
       const id = text(get(picked.p, "id"));
       const before = heldOf(this.#env.data, scope).before;
-      if (picked.before === station || this.#listedBefore(scope, station, before).some((x) => get(x, "id") === id)) ask.preset = id;
+      // (by its id the station holds the chat to what the preset binds: one set aside goes as its copy without it)
+      const freed = this.#freed(scope, picked.p);
+      if (!freed && (picked.before === station || this.#listedBefore(scope, station, before).some((x) => get(x, "id") === id))) ask.preset = id;
       else {
         // each folder where it is: this station's as they are, another's said to be there (by its name)
         const names = new Map(online.map((s) => [typeof s.station === "string" ? s.station : "", typeof s.name === "string" ? s.name : ""]));
@@ -1925,6 +2017,8 @@ export class Choose implements Owner {
   used(station: string, choice: J, acceptedKey?: string): void {
     const scope = ofAddress(station);
     if (acceptedKey !== undefined && (acceptedKey === "" || this.#next.get(scope)?.key === acceptedKey)) this.#next.delete(scope);
+    // (what of the preset was set aside was for this chat alone)
+    if (acceptedKey !== undefined) this.#free.delete(scope);
     const found = this.#online(scope);
     if (Array.isArray(found) && this.#isAutoMode(scope, found[0])) {
       this.#autoRecent.set(scope, stationId(station));

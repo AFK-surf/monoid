@@ -79,6 +79,11 @@ fn sched_default_stations(rows : Array[base_codec::Json], cfg : base_codec::Json
     let accepts = match prop(row,"acceptAutoChats") { Bool(b) => b; _ => here && prop(cfg,"acceptAutoChats") is Bool(true) }
     let rig = field(row,"mode") == "tasks" || prop(row,"sessions") is Bool(false) || !(prop(row,"rig") is Null)
     let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("acceptAutoChats",base_codec::json_bool(accepts))]
+    // (in automatic assignment's pool as it says, else as this station's config.json does: one from before says none)
+    match prop(row,"autoPool") {
+      Bool(b) => fields.push(("autoPool",base_codec::json_bool(b)))
+      _ => if here { fields.push(("autoPool",base_codec::json_bool(!(prop(cfg,"acceptAutoChats") is Bool(false))))) }
+    }
     if rig { fields.push(("mode",base_codec::json_str("tasks"))) }
     out.push(base_codec::json_obj(fields))
   }
@@ -101,7 +106,7 @@ fn sched_default_policy_of(rows : Array[base_codec::Json], cfg : base_codec::Jso
 // The row this station says of itself where the directory cannot be read (its `mode` as config.json says one, so a
 // station running tasks alone stays out of the chats' pool): no `GET /scheduling/policy` waits on it.
 fn sched_here_row(here : String, cfg : base_codec::Json) -> base_codec::Json {
-  let row : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(here)),("here",base_codec::json_bool(true)),("acceptAutoChats",base_codec::json_bool(prop(cfg,"acceptAutoChats") is Bool(true)))]
+  let row : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(here)),("here",base_codec::json_bool(true)),("acceptAutoChats",base_codec::json_bool(prop(cfg,"acceptAutoChats") is Bool(true))),("autoPool",base_codec::json_bool(!(prop(cfg,"acceptAutoChats") is Bool(false))))]
   if field(cfg,"mode") != "" { row.push(("mode",base_codec::json_str(field(cfg,"mode")))) }
   base_codec::json_obj(row)
 }

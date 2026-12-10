@@ -13,7 +13,8 @@ import "view"
 // Workspace profiles overview (Profile 汇总页):
 // Minimal, graphic-first summary for staggered account reset schedules:
 // - Wide (`宽排法`): default view of `Place("profiles")`, listed first in the profiles sidebar (`概览`).
-// - Narrow (`窄排法`): `账号 | 概览` switch at the top of `Profiles` (defaults to the original `账号` list).
+// - Narrow (`窄排法`): the settings' list leads here first (settings_list.pion), the accounts' list (`Profiles`) a
+//   step back.
 // Two charts per model pool, both the core's (`profilesOverview`), hour by hour:
 // 1. `额度与恢复`: what the pool had left the last 48 hours as its accounts were read, and the week on as foreseen
 //    (refills stepping up, red where it goes without);
@@ -1458,8 +1459,14 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   }, loc="src/sfpages/profiles_overview.pion@stillfail")
   let alerts = v.keyed_by(fn() { alerts_list.get() }, fn(x) { x.0 }, same=ov_alert_same)
   // (its blocks, worked out once: what reads them is told only as one comes or goes)
+  // (a page of its own, the settings' list leading here first on a small screen: the accounts' list a row away, so
+  // adding or managing one is never a dead end; the profiles' place beside it on a wide one has its own list)
+  let to_accounts = open_profile is Option::None
   let blocks_now = signals::computed(fn(_) {
     let out : Array[String] = []
+    if to_accounts {
+      out.push("accounts")
+    }
     if pools().length() > 0 || balance_keys().length() > 0 {
       out.push("pools")
     }
@@ -1511,7 +1518,13 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
       _ => ov_alert_block(b, core, open_profile, alerts, kind, key)
     }
   }, fn() { blocks_now.get() }, fn(b, key) {
-    if key == "pools" {
+    if key == "accounts" {
+      sf::group_node(b, fn(card) {
+        sf::link_row_node(card, fn() { sf::t("web-pages.profiles.overview.accounts") }, fn() { (core.push)(.Profiles("")) }, note=fn() {
+          sf::t("android-settings.count", args=[("n", list().length().to_string())])
+        }, lead=.LeadLine(fn(l) { sf::icon_node(l, "quota", pl_logo, .By(fn() { sf::theme().p.text }), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore }), loc="src/sfpages/profiles_overview.pion@stillfail")
+      }, loc="src/sfpages/profiles_overview.pion@stillfail")
+    } else if key == "pools" {
       b.box(fn(sec) {
         sec.padding(.Is((0.0, 0.0, 0.0, 24.0)), loc="src/sfpages/profiles_overview.pion@stillfail") |> ignore
         ov_pools_card_node(sec, core, open_profile, pools, balance_keys, fn() { pool_share_open(core, fn() { here().workspace }) }, tips)

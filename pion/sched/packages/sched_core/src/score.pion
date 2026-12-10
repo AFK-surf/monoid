@@ -101,11 +101,20 @@ pub fn default_scorers(kind : String) -> Array[Scorer] {
 ///| any difference of locality, billing or wakefulness, which move it.
 pub let chat_sticky_weight : Double = 2.5
 
+///| What a chat placement's `prefer.cacheRepo` is worth by default on a station that keeps a clone of that repository
+///| (`cacheRepos`): more than any lead of load (`least_turns_per_core`, 10 points at most) and stickiness together, so
+///| a chat about a repository goes where it is cloned and its dependencies are warm, and less than a difference of
+///| locality, billing or wakefulness (a sleeping station against a hot one is 27 points), which still move it.
+pub let chat_cache_weight : Double = 15.0
+
 ///| The default scorers of a request: its workload's, with `sticky_station` (`chat_sticky_weight`) added to a chat
-///| placement that names a sticky station (one that names none would only ever score it 0, so the trace stays as it
-///| was).
+///| placement that names a sticky station and `cache_affinity` (`chat_cache_weight`) to one that names a repository
+///| (one that names none would only ever score them 0, so the trace stays as it was).
 pub fn default_scorers_for(req : Request) -> Array[Scorer] {
   let out = default_scorers(req.kind)
+  if req.kind == "chat_placement" && req.cache_repo != "" {
+    out.push(Scorer::{ name: "cache_affinity", weight: chat_cache_weight })
+  }
   if req.kind == "chat_placement" && req.sticky_station != "" {
     out.push(Scorer::{ name: "sticky_station", weight: chat_sticky_weight })
   }

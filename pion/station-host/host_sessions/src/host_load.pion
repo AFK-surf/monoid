@@ -156,6 +156,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
   let os_label = host_upkeep::host_os_label(w,stop)
   let sample_ms = host_load_sample_ms(env_get(w,"STILLFAIL_TEST_LOAD_SAMPLE_MS"))
   let mut gpus = base_codec::json_null()
+  let clones = CacheRepos::new()
   while !host_runtime::cancelled(stop) {
     if db.is_none() { db = match sql_db::Db::attach(data+"/stillfail.db",wait_ms=100) { Ok(d) => Some(d); Err(_) => None } }
     match db { Some(d) => counts = running_load(d).unwrap_or(counts); None => () }
@@ -183,6 +184,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
       }
     }
     let accepts = prop(cfg,"acceptAutoChats") is Bool(true)
+    let pool = !(prop(cfg,"acceptAutoChats") is Bool(false))
     let boxes = colab_advertisements(data,cfg,cloud,fn(id : String) -> base_codec::Json { match db { Some(d) => quota_kept(d,id); None => base_codec::json_null() } })
     let scheduling = host_upkeep::station_scheduling_of(cfg)
     let models = if plane.has_hub_connectors() {
@@ -191,7 +193,8 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     } else { base_codec::json_null() }
     // (the machine as members read it, made here as GET /host makes it: the elastic VM's dom0 asked on this thread)
     let mut host = sampled_host_json(w,stop,data,match sample.cpu_busy { Some(b) => Some(b.share); None => None })
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    let repos = clones.now(data)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host,cache_repos=repos,auto_pool=pool)
     gpus = host_upkeep::probe_host_gpus(w,stop)
     match info { Obj(fields) => base_codec::json_obj_set(fields,"gpus",gpus); _ => () }
     // (before the CPUs were followed a while: the host page's own look, two readings a moment apart, said with no span,
@@ -218,7 +221,7 @@ pub fn run_host_load(w : World, data : String, plane : host_mesh::PlaneInbox, st
     // `read_at`)
     let read_at = plane.scheduling_read_at()
     let scheduling = host_upkeep::station_scheduling_of(disk_json(w,data+"/config.json").unwrap_or(base_codec::json_null()))
-    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host)
+    plane.set_host_description(info,disk_low,accepts,boxes,pressure,connector_models=models,scheduling=scheduling,read_at=read_at,host=host,cache_repos=repos,auto_pool=pool)
     // timer: sample changes to the local machine at the same cadence as the Node host.
     match poll.wait(w,sample_ms) { Ok(_) => (); Err(_) => break }
   }

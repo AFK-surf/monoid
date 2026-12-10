@@ -195,7 +195,9 @@ fn parse_station_load_candidate(
 ) -> Option[StationCandidate] {
   if !is_obj(described) { return None }
   if field(described, "mode") == "tasks" || prop(described, "sessions") is Bool(false) { return None }
-  if auto_mode && !(prop(described, "acceptAutoChats") is Bool(true)) { return None }
+  // (in automatic assignment's pool: as it says, `autoPool`, else as a station from before opted in)
+  let in_pool = match prop(described, "autoPool") { Bool(b) => b; _ => prop(described, "acceptAutoChats") is Bool(true) }
+  if auto_mode && !in_pool { return None }
   let load = prop(described, "load")
   let base_turns = match base_codec::json_get(prop(load, "running"), "turns") {
     Some(Num(d, _)) if d >= 0.0 => d.to_int()
@@ -491,11 +493,12 @@ fn probe_stations_concurrent(
 /// This station as it would describe itself to another, of what routing a connect's chat reads: a full station taking
 /// sessions, whether it takes chats assigned automatically, and what the plane keeps of the host (its load, and its
 /// scheduling in workspace `ws` and memory pressure where it says them).
-fn own_described(plane : host_mesh::PlaneInbox, accepts : Bool, ws : String = "") -> base_codec::Json {
+fn own_described(plane : host_mesh::PlaneInbox, accepts : Bool, pool : Bool, ws : String = "") -> base_codec::Json {
   let own : Array[(String, base_codec::Json)] = [
     ("mode", base_codec::json_str("full")),
     ("sessions", base_codec::json_bool(true)),
     ("acceptAutoChats", base_codec::json_bool(accepts)),
+    ("autoPool", base_codec::json_bool(pool)),
     ("load", plane.host_load()),
     ("os", base_codec::json_str(station_sys::os_name())),
     ("arch", base_codec::json_str(station_sys::arch_name())),
@@ -519,7 +522,9 @@ fn describe_stations_concurrent(
   pool : Array[String],
 ) -> Map[Int, base_codec::Json] {
   let describe_req = build_connect_describe_request(ws)
-  let cfg_accepts = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats") is Bool(true)
+  let cfg_auto = prop(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), "acceptAutoChats")
+  let cfg_accepts = cfg_auto is Bool(true)
+  let cfg_pool = !(cfg_auto is Bool(false))
   let described_by_idx : Map[Int, base_codec::Json] = Map::new()
   let mut pending_remote = 0
   let cap = if pool.length() > 0 { pool.length() } else { 1 }
@@ -527,7 +532,7 @@ fn describe_stations_concurrent(
   for idx in 0..<pool.length() {
     let st = pool[idx]
     if st == here {
-      described_by_idx.set(idx, own_described(plane, cfg_accepts, ws=ws))
+      described_by_idx.set(idx, own_described(plane, cfg_accepts, cfg_pool, ws=ws))
     } else if !host_runtime::cancelled(stop) {
       let _ = plane.ask_to(Some(ws), st, describe_req, None, host_mesh::Reply::{ queue, token: idx.to_int64(), wake: 0L })
       pending_remote = pending_remote + 1

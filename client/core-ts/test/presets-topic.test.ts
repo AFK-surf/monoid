@@ -300,7 +300,7 @@ test("what_a_preset_binds_is_not_changed_on_the_page_nor_sent_otherwise", async 
   assert.equal(v(values, 2).pick.value.model, "claude-opus-5-5");
   assert.equal(v(values, 2).presetModel, false);
 
-  // Its model: shown as the preset's, the control not to open, a pick of another refused saying how to have it.
+  // Its model: shown as the preset's; another picked sets it aside for this chat alone, the page saying so.
   call(core, ui, 3, "newChat.pick", { scope: "ws", preset: "review", presetStation: S });
   await host.settle();
   apply(host, values);
@@ -310,16 +310,24 @@ test("what_a_preset_binds_is_not_changed_on_the_page_nor_sent_otherwise", async 
   assert.equal(v(values, 2).pick.value.effort, "high");
   call(core, ui, 4, "newChat.pick", { scope: "ws", station: "st", model: "claude-opus-5-5" });
   await host.settle();
-  const refused = answered(4) as { error?: { message: string } };
-  assert.match(refused.error?.message ?? "", /Code Review/);
-  assert.equal(v(values, 2).pick.value.model, "claude-sonnet-5-5", "nothing changed");
+  assert.equal((answered(4) as { error?: unknown }).error, undefined, "not refused");
+  apply(host, values);
+  assert.equal(v(values, 2).pick.value.model, "claude-opus-5-5");
+  assert.equal(v(values, 2).presetModel, false);
+  assert.equal(v(values, 2).presetOverride, true);
   call(core, ui, 5, "newChat.create", { station: S, key: v(values, 2).next });
   await host.settle();
   const made = host.requests.find((r) => r.method === "POST" && r.url.endsWith("/admin/api/sessions"));
   const body = JSON.parse(new TextDecoder().decode(made!.body!));
-  assert.equal(body.model, "claude-sonnet-5-5");
-  assert.equal(body.effort, "high");
-  assert.equal(body.preset, "review");
+  assert.equal(body.model, "claude-opus-5-5");
+  // (its folders and instructions as its copy, without the model set aside, which its id would hold the chat to)
+  assert.equal(body.preset, undefined);
+  assert.equal(body.presetCopy.id, "review");
+  assert.equal(body.presetCopy.model, undefined);
+  apply(host, values);
+  assert.equal(v(values, 2).presetOverride, undefined, "for that chat alone");
+  assert.equal(v(values, 2).presetModel, true);
+  assert.equal(v(values, 2).pick.value.model, "claude-sonnet-5-5");
 
   // None picked: the person's own choice again, never written over by the preset's.
   call(core, ui, 6, "newChat.pick", { scope: "ws", preset: "", presetStation: "" });
@@ -334,14 +342,25 @@ test("what_a_preset_binds_is_not_changed_on_the_page_nor_sent_otherwise", async 
   apply(host, values);
   assert.equal(v(values, 2).presetStations, true);
   assert.deepEqual(v(values, 2).stations.map((s: { id: string }) => s.id), ["st"], "the one it is on, held while no other is up");
-  call(core, ui, 8, "newChat.pick", { scope: "ws", station: "st" });
-  await host.settle();
-  assert.match(((answered(8) as { error?: { message: string } }).error?.message) ?? "", /Far/);
   const before = host.requests.length;
   call(core, ui, 9, "newChat.create", { station: S, key: v(values, 2).next });
   await host.settle();
   assert.ok("error" in (answered(9) ?? {}), "refused before anything is asked of the station");
   assert.equal(host.requests.slice(before).filter((r) => r.method === "POST" && r.url.endsWith("/admin/api/sessions")).length, 0);
+  // This one picked by hand: its stations set aside for this chat alone, made here with its copy naming none.
+  call(core, ui, 8, "newChat.pick", { scope: "ws", station: "st" });
+  await host.settle();
+  assert.equal((answered(8) as { error?: unknown }).error, undefined, "not refused");
+  apply(host, values);
+  assert.equal(v(values, 2).presetStations, false);
+  assert.equal(v(values, 2).presetOverride, true);
+  call(core, ui, 10, "newChat.create", { station: S, key: v(values, 2).next });
+  await host.settle();
+  const there = host.requests.slice(before).filter((r) => r.method === "POST" && r.url.endsWith("/admin/api/sessions"));
+  assert.equal(there.length, 1);
+  const copy = JSON.parse(new TextDecoder().decode(there[0].body!)).presetCopy;
+  assert.equal(copy.id, "far");
+  assert.equal(copy.stations, undefined);
   core.close();
 });
 
@@ -395,11 +414,17 @@ test("a_preset_that_binds_a_model_starts_only_on_stations_that_run_it_never_on_a
   await host.settle();
   apply(host, values);
   assert.equal(work.models - made, 0, "none made again: the overviews are as they were");
-  // Mini is not offered, and asked for it is refused saying why, the page as it was.
-  assert.deepEqual(v(values, 1).stations.map((s: { id: string }) => s.id), ["st"]);
+  // Mini is offered (the preset a default); picked, it is not refused, but its model stays the preset's, never mini's own
+  // in its place, the page saying mini does not run it.
+  assert.deepEqual(v(values, 1).stations.map((s: { id: string }) => s.id).sort(), ["st", "st2"]);
   call(core, ui, 4, "newChat.pick", { scope: "ws", station: "st2" });
   await host.settle();
-  assert.match(answered(4)?.error?.message ?? "", /Code Review/);
+  apply(host, values);
+  assert.equal(v(values, 1).station.id, "st2", "not refused");
+  assert.equal(v(values, 1).pick.value.model, "claude-sonnet-5-5");
+  assert.match(v(values, 1).problem, /Code Review/);
+  call(core, ui, 40, "newChat.pick", { scope: "ws", station: "st" });
+  await host.settle();
   apply(host, values);
   assert.equal(v(values, 1).station.id, "st");
 
