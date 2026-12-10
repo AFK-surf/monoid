@@ -94,7 +94,10 @@ test "ordinary asks past a station's slot budget wait for a slot in order instea
   let failed = slots_dials(p, peer)[0]
   let _ = p.peer_completed(host_shim::ShellDone::{ id: failed, error: "connect failed", json: "{}", bytes: None }, 1000L + SLOT_WAIT_MS, secs)
   let gone = slots_replies(q)
-  debug_assert(gone.length() == 2, "the failed dial and the ask waiting behind it are both answered")
+  debug_assert(gone.length() == 1, "the failed dial answers itself at once")
+  p.slot_waits_tick(1000L + SLOT_WAIT_MS, secs)
+  for r in slots_replies(q) { gone.push(r) }
+  debug_assert(gone.length() == 2, "the ask waiting behind it is answered with it on the next tick")
   for r in gone {
     match r.result {
       Err(e) => debug_assert(r.unreached && e.contains("could not be reached") && e != PEER_TRANSPORT_BUSY, "a real failure keeps its own words, got: " + e)
@@ -155,7 +158,8 @@ test "an ordinary ask over a Hub with no fallback waits for the Hub's slot" {
   p.slot_waits_tick(1050L, 1000L)
   debug_assert(p.net.bus.slot_waiting.length() == 1 && p.hub.outbox.length() == outbox, "nothing sent while the Hub's slots stay full")
   // (a direct dial to the station failing leaves it waiting: the Hub may still reach the station)
-  p.fail_slot_waits(peer, "the other station could not be reached: connect failed")
+  p.net.bus.dial_failed.set(peer, "the other station could not be reached: connect failed")
+  p.slot_waits_tick(1060L, 1000L)
   debug_assert(p.net.bus.slot_waiting.length() == 1 && slots_replies(q).length() == 0, "a Hub ask outlives a failed direct dial")
   let _ = p.hub.asks.remove("h0")
   p.slot_waits_tick(1100L, 1000L)
@@ -190,4 +194,73 @@ test "a station's notifications never wait behind its ordinary asks, and none wa
   p.ask(Some("w1"), peer, slots_req("sync.changes", "after-stop"), None, None, Reply::{ queue: q, token: 50L, wake: 0L }, 1004L, secs)
   let got = slots_replies(q)
   debug_assert(got.length() == 1 && got[0].token == 50L && p.net.bus.slot_waiting.length() == 2, "an ask made while stopping is refused, not queued")
+}
+
+// A dial failing says the station was not reached; a stream reset on a pooled connection or one ask's own short
+// deadline (`LIST_MS`) says nothing of it, though both end their exchange with no connection (`peer_pool.pion`).
+test "only a failed direct dial answers the asks waiting for its station" {
+  let peer = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let p = stream_test_plane(spool_scratch("slots-dial-failed"), peer, true)
+  let secs = 1800000000L
+  p.attach_transport(11L, 1000L, secs)
+  let q = ReplyQueue::new(16)
+  for i in 0..<(MAX_NORMAL_PER_PEER + 2) {
+    p.ask(Some("w1"), peer, slots_req("sync.changes", "k" + i.to_string()), None, None, Reply::{ queue: q, token: i.to_int64(), wake: 0L }, 1000L, secs)
+  }
+  debug_assert(p.net.bus.slot_waiting.length() == 2, "two wait")
+  // A pooled stream reset and a timed-out listed ask: no connection left, yet no dial failed.
+  for why in ["the other station could not open stream before write: stream reset", "the other station did not answer: its connection timed out"] {
+    let id = slots_dials(p, peer)[0]
+    let ex = match p.net.active.get(id) { Some(x) => x; None => panic("a dial under way") }
+    p.remove_active(ex)
+    ex.connection = -1L
+    p.end_unreached(ex, why, 1100L, stopped=false)
+    p.slot_waits_tick(1100L, secs)
+  }
+  let told = slots_replies(q)
+  debug_assert(told.length() == 2 && p.net.bus.dial_failed.length() == 0, "only the two ended exchanges are told")
+  debug_assert(p.net.bus.slot_waiting.length() == 0 && slots_dials(p, peer).length() == MAX_NORMAL_PER_PEER, "both waiting asks took the freed slots")
+}
+
+test "a failed direct dial answers a waiting ask the Hub does not carry, never one it carries now" {
+  let peer = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  let p = stream_test_plane(spool_scratch("slots-hub-dial"), peer, true)
+  p.net.endpoint = 1L
+  p.hub.handle = Some(1)
+  p.hub.sending = 1L
+  p.hub.settings = Some(station_mesh::HubSettings::{ url: "wss://hub.example/v1/hub/ws", mode: "resident", token: None, fallback: false })
+  p.hub.workspaces.push("w1")
+  p.hub.machine.welcomed = true
+  p.hub.announced.push("w1")
+  let qh = ReplyQueue::new(8)
+  for i in 0..<MAX_NORMAL_PER_PEER {
+    p.hub.asks.set("h" + i.to_string(), HubAsk::{
+      ws: "w1", peer: peer, request: slots_req("task.stop", "h" + i.to_string()), listed: None,
+      answer: Reply::{ queue: qh, token: i.to_int64(), wake: 0L }, fallback: false, telling: false, background: false, deadline: 30000L,
+    })
+  }
+  let q = ReplyQueue::new(16)
+  // The direct slots taken by asks with bytes (never the Hub's).
+  for i in 0..<MAX_NORMAL_PER_PEER {
+    p.ask(Some("w1"), peer, slots_req("file.put", "b" + i.to_string()), Some(Bytes::new(4)), None, Reply::{ queue: q, token: (10 + i).to_int64(), wake: 0L }, 1000L, 1000L)
+  }
+  debug_assert(slots_dials(p, peer).length() == MAX_NORMAL_PER_PEER, "four direct dials")
+  // One the Hub carries, one only iroh carries (`whole`: `hub_iroh_only`).
+  p.ask(Some("w1"), peer, slots_req("sync.changes", "via-hub"), None, None, Reply::{ queue: q, token: 1L, wake: 0L }, 1000L, 1000L)
+  let whole = base_codec::json_obj([("method", base_codec::json_str("file.get")), ("workspace", base_codec::json_str("w1")), ("whole", base_codec::json_bool(true))])
+  p.ask(Some("w1"), peer, whole, None, None, Reply::{ queue: q, token: 2L, wake: 0L }, 1000L, 1000L)
+  debug_assert(p.net.bus.slot_waiting.length() == 2 && slots_replies(q).length() == 0, "both wait")
+  let id = slots_dials(p, peer)[0]
+  let _ = p.peer_completed(host_shim::ShellDone::{ id: id, error: "connect failed", json: "{}", bytes: None }, 1100L, 1000L)
+  p.slot_waits_tick(1100L, 1000L)
+  let told = slots_replies(q)
+  let mut iroh_failed = false
+  for r in told { if r.token == 2L { iroh_failed = r.unreached && (match r.result { Err(e) => e.contains("could not be reached"); Ok(_) => false }) } }
+  debug_assert(told.length() == 2 && iroh_failed, "the failed dial and the iroh-only ask are answered with the dial's failure")
+  debug_assert(p.net.bus.slot_waiting.length() == 1 && station_common::json_str_field(p.net.bus.slot_waiting[0].request, "key") == Some("via-hub"), "the ask the connected Hub carries keeps waiting")
+  // With the Hub down (no fallback) it is taken up at once and told so, never left waiting.
+  p.hub.machine.welcomed = false
+  p.slot_waits_tick(1200L, 1000L)
+  let hub_told = slots_replies(q)
+  debug_assert(hub_told.length() == 1 && p.net.bus.slot_waiting.length() == 0, "a Hub that went down is said at once")
 }

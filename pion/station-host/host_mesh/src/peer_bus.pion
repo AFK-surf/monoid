@@ -28,6 +28,8 @@ struct PeerBus {
   pending : Array[PendingAsk]
   // Ordinary asks waiting for a local outbound slot, in the order asked (peer_slots.pion).
   slot_waiting : Array[PendingAsk]
+  // Stations a direct dial just failed to reach, and why, until the slot tick answers what waits for them.
+  dial_failed : Map[String,String]
 }
 
 fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
@@ -35,6 +37,7 @@ fn PeerBus::new(wait_ms : Int64 = MESH_WAIT_MS) -> PeerBus {
     wait_ms: wait_ms,
     pending: [],
     slot_waiting: [],
+    dial_failed: Map::new(),
   }
 }
 

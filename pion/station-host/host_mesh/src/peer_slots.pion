@@ -77,38 +77,26 @@ fn refuse_slot(ask : PendingAsk) -> Unit {
   ask.answer.tell_unreached(PEER_TRANSPORT_BUSY)
 }
 
-// Answers every ask waiting for a slot to `peer` with `why` (a direct dial to it just failed): slots held by asks
-// that cannot reach it free no sooner than their dials fail, and each waiting one would only dial it again. One the
-// Hub may carry (no bytes, a Hub configured) is left waiting: the Hub may still reach the station.
-fn Plane::fail_slot_waits(self : Plane, peer : String, why : String) -> Unit {
-  let bus = self.net.bus
-  let hub = self.hub.settings.is_some()
-  let doomed = fn(q : PendingAsk) -> Bool { q.peer == peer && !(hub && q.body.is_none() && q.source.is_none()) }
-  let mut any = false
-  for q in bus.slot_waiting { if doomed(q) { any = true } }
-  if !any { return }
-  let kept : Array[PendingAsk] = []
-  for q in bus.slot_waiting {
-    if doomed(q) {
-      match q.source { Some(f) => { let _ = f.close() }; None => () }
-      q.answer.tell_unreached(why)
-    } else {
-      kept.push(q)
-    }
-  }
-  bus.slot_waiting.clear()
-  for q in kept { bus.slot_waiting.push(q) }
+// Whether the Hub, connected now, carries `ask` (no bytes, `hub_ask`'s routing): a direct dial failing says nothing
+// of it.
+fn Plane::hub_takes(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
+  ask.body.is_none() && ask.source.is_none() && self.hub_route(ask.wanted, ask.peer, ask.request, secs).is_some() &&
+  self.hub_up(self.hub_ws(ask.wanted, ask.request))
 }
 
 // Whether `ask` might find a slot now, in the budget it would take as `hub_ask` routes it: the Hub's alone with no
-// fallback, the direct one where the Hub does not carry it, either with a fallback.
+// fallback (or none while the Hub is down: `hub_ask` then says so at once), the direct one where the Hub does not
+// carry it, the Hub's while it is up or else the direct one with a fallback.
 fn Plane::slot_may_be_free(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
   let method = station_common::json_str_field(ask.request,"method").unwrap_or("")
   let direct = fn() -> Bool { self.net.below_capacity(ask.peer,Some(priority_peer_method(method))) }
   if ask.body.is_some() || ask.source.is_some() { return direct() }
   match self.hub_route(ask.wanted,ask.peer,ask.request,secs) {
     None => direct()
-    Some(fallback) => self.hub_below_capacity(ask.peer,method) || (fallback && direct())
+    Some(fallback) => {
+      let up = self.hub_up(self.hub_ws(ask.wanted,ask.request))
+      if fallback { (up && self.hub_below_capacity(ask.peer,method)) || direct() } else { !up || self.hub_below_capacity(ask.peer,method) }
+    }
   }
 }
 
@@ -116,6 +104,11 @@ fn Plane::slot_may_be_free(self : Plane, ask : PendingAsk, secs : Int64) -> Bool
 // behind it; one past its deadline is refused.
 fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let bus = self.net.bus
+  // (stations a direct dial just failed to reach: an ask waiting for one would only dial it again, so it is answered
+  // with that failure, unless the Hub carries it now)
+  let failed : Map[String,String] = Map::new()
+  for peer in bus.dial_failed.keys() { failed.set(peer, bus.dial_failed[peer]) }
+  bus.dial_failed.clear()
   // (a stopping station answered what waited, `fail_all_pending`, and takes none up)
   if bus.slot_waiting.length() == 0 || self.inbox.stopping.load() != 0 { return }
   let queued : Array[PendingAsk] = []
@@ -123,6 +116,14 @@ fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   bus.slot_waiting.clear()
   let blocked : Map[String,Bool] = Map::new()
   for q in queued {
+    match failed.get(q.peer) {
+      Some(why) if !self.hub_takes(q,secs) => {
+        match q.source { Some(f) => { let _ = f.close() }; None => () }
+        q.answer.tell_unreached(why)
+        continue
+      }
+      _ => ()
+    }
     if q.deadline_ms <= now { refuse_slot(q); continue }
     let lane = ask_lane(q)
     if blocked.contains(lane) || !self.slot_may_be_free(q,secs) {

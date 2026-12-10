@@ -512,9 +512,9 @@ fn Plane::end_unreached(
   stopping : Bool = false,
   relay_disabled : Bool = false,
   secs : Int64 = 0L,
+  dial_failed : Bool = false,
 ) -> Unit {
-  let dial_failed = q.connection < 0L && q.answer.is_some()
-  if dial_failed {
+  if q.connection < 0L && q.answer.is_some() {
     self.inbox.peer_rtts.on_dial_failed(q.peer)
   }
   q.let_go()
@@ -538,8 +538,8 @@ fn Plane::end_unreached(
     }
     None => ()
   }
-  // (the station was not reached: what waits for a slot to it would only dial it again)
-  if dial_failed { self.fail_slot_waits(q.peer, why) }
+  // (a direct dial to the station failed: what waits for a slot to it would only dial it again, peer_slots.pion)
+  if dial_failed { self.net.bus.dial_failed.set(q.peer, why) }
 }
 
 fn decoded(raw : String) -> base_codec::Json {
