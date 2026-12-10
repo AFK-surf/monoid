@@ -22,6 +22,7 @@ let TOK_READ : Int = 3
 let TOK_WRITE_CLOSE : Int = 4
 let TOK_RELAY_WRITE : Int = 5
 let TOK_IGNORE : Int = 6
+let TOK_ACK_WRITE : Int = 7
 
 // MuxToken::Zstd(stream_id, kind) kinds:
 let ZSTD_COMPRESS_WHOLE : Int = 1
@@ -797,7 +798,12 @@ fn ServeRunner::on_done(
               return
             }
             self.listen_id = Some(lid)
-            self.say(base_codec::json_obj([("listening", base_codec::json_str(self.socket))]))
+            self.say(
+              base_codec::json_obj([
+                ("listening", base_codec::json_str(self.socket)),
+                ("ack", base_codec::json_bool(true)),
+              ]),
+            )
             self.start_accept(lid)
           }
         }
@@ -879,6 +885,11 @@ fn ServeRunner::on_done(
         }
         st.relay_busy = false
         self.pump_relay(owner_id)
+      } else if kind == TOK_ACK_WRITE {
+        let _ = self.outbox.on_complete(self.mux, owner_id, done.id)
+        if done.error.length() > 0 {
+          self.close_stream(owner_id)
+        }
       } else if kind == TOK_IGNORE {
         ()
       }
@@ -1000,6 +1011,29 @@ fn ServeRunner::advance_stream_read(self : ServeRunner, stream_id : Int) -> Unit
         return
       }
       let head = st.take_have(25)
+      let head_kind = head[16].to_int() & 0xFF
+      if head_kind == HEAD_KIND_PROBE {
+        st.phase = PHASE_WRITING_CLOSE
+        let _ = self.outbox.send(
+          self.mux,
+          stream_id,
+          builders_core::MuxToken::Tagged(stream_id, TOK_WRITE_CLOSE, 0.to_int64()),
+          "tcp.write",
+          base_codec::json_obj([("id", st.sock_id)]),
+          Some(be32(PIPE_ACK)),
+        )
+        return
+      }
+      if head_kind == HEAD_KIND_ROUTED_ACK {
+        let _ = self.outbox.send(
+          self.mux,
+          stream_id,
+          builders_core::MuxToken::Tagged(stream_id, TOK_ACK_WRITE, 0.to_int64()),
+          "tcp.write",
+          base_codec::json_obj([("id", st.sock_id)]),
+          Some(be32(PIPE_ACK)),
+        )
+      }
       let conn_i64 = be_u(head, 0, 8)
       st.conn = sql_db::double_to_json(conn_i64.to_double())
       st.conn_key = conn_key_of(st.conn)

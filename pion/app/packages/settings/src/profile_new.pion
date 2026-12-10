@@ -98,9 +98,11 @@ pub fn pending_login(core : Core, station : String, id : String) -> Option[codec
 }
 
 ///|
-/// A plan's sign-in started for the page (`login.new` with what it signs in to).
-pub fn start_login(core : Core, station : String, n : NewProfile, runtime : String, access : String, service? : String) -> Unit {
+/// A plan's sign-in started for the page (`login.new` with what it signs in to, and the plan where its runtime signs in to
+/// more than one: `plan`).
+pub fn start_login(core : Core, station : String, n : NewProfile, runtime : String, access : String, service? : String, plan? : String) -> Unit {
   let service = match service { Some(x) => x, None => "" }
+  let plan = match plan { Some(x) => x, None => "" }
 
   n.asked = true
   n.error.set("")
@@ -112,6 +114,9 @@ pub fn start_login(core : Core, station : String, n : NewProfile, runtime : Stri
   }
   if access != "" {
     p.push(("access", str(access)))
+  }
+  if plan != "" {
+    p.push(("plan", str(plan)))
   }
   (core.call)("login.new", obj(p), fn(r) {
     match r {

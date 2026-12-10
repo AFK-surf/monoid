@@ -284,7 +284,8 @@ static int sf_wd_tick(sf_wd_state *st, int active, uint64_t now_uptime_ms, uint6
 
 /// A kept report as its `$exception` event, as `account` (the signed-in account's id), with `here`'s properties (the
 /// app and device now: what the report itself does not say) under what the report says of the build and device it
-/// came from. kept: {"kind": "crash" | "hang" | "watchdog_hang", "at": ms, "hang_ms": ms, "diagnostic": MetricKit's JSON}.
+/// came from. kept: {"kind": "crash" | "hang" | "watchdog_hang", "at": ms, "hang_ms": ms, "diagnostic": MetricKit's JSON;
+/// a watchdog hang's "frames", "app_version" and "app_build" instead of a diagnostic}.
 static NSDictionary *sf_report_event(NSDictionary *kept, NSString *rid, NSString *account, NSDictionary *here) {
   NSString *kind = sf_string(kept[@"kind"]);
   NSString *uuid = sf_report_uuid(rid);
@@ -832,6 +833,210 @@ __attribute__((unused)) static void sf_mem_runaway_finish_live_clear(
   if (t->liveGen != gen || t->liveDetail != nil) return;
   [state removeObjectForKey:@"memory_runaway_pending"];
   [state removeObjectForKey:@"memory_runaway_detail"];
+}
+
+/// What Cloud Trace is told of one kept report (`host_detail("native_crash")`, `host_detail("watchdog_hang")`), as
+/// Windows' `sf_win_format_trace_detail` says it, so one parser reads both: `key=value` words split by spaces, no path,
+/// user name or other personal data (module base names and offsets, the exception's, signal's and termination's names
+/// and codes, a hang's length), at most SF_DETAIL_MAX bytes, at most SF_DETAIL_FRAMES frames (from the crashing frame
+/// out), frames left out whole where they do not fit.
+///   crash:          exc=EXC_BAD_ACCESS(0x1) sig=SIGSEGV at=stillfail+0x12ab0 frames=stillfail+0x12ab0,libsystem_c.dylib+0x45f0
+///                   exc=EXC_CRASH(0x0) sig=SIGABRT objc=NSInvalidArgumentException term=SIGNAL:0x6 at=... frames=...
+///   watchdog_hang:  hang_ms=5200 frames=stillfail+0x12ab0,CoreFoundation+0x1f00
+/// Each also says the app's version and build that crashed or hung (`app=0.1.163(163)`, `app=0.1.163`, `app=(163)`): a
+/// crash comes the next start, perhaps in a newer app, and its offsets are read against its own build's binary.
+/// (`sig`, `objc`, `term`, `app`, `at` and `frames` only where said; none at all: nil, and the app says
+/// `detected_on_launch`.)
+static const NSUInteger SF_DETAIL_MAX = 480;
+static const NSUInteger SF_DETAIL_FRAMES = 6;
+
+/// A module's base name of `[A-Za-z0-9._+-]` alone (anything else `_`), at most 48 bytes; "unknown" for none.
+static NSString *sf_detail_module(id name) {
+  NSString *s = sf_string(name);
+  NSRange slash = [s rangeOfString:@"/" options:NSBackwardsSearch];
+  if (slash.location != NSNotFound) s = [s substringFromIndex:slash.location + 1];
+  if (!s.length || [s isEqual:@"???"]) return @"unknown";
+  NSMutableString *out = [NSMutableString string];
+  for (NSUInteger i = 0; i < s.length && out.length < 48; i++) {
+    unichar c = [s characterAtIndex:i];
+    BOOL ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+              c == '+' || c == '-';
+    [out appendFormat:@"%C", (unichar)(ok ? c : '_')];
+  }
+  return out;
+}
+
+/// A name of `[A-Za-z0-9_.]` alone (anything else `_`; upper-cased with `upper`), at most `most` bytes; nil for none.
+static NSString *sf_detail_token(id v, BOOL upper, NSUInteger most) {
+  NSString *s = sf_string(v);
+  if (!s.length) return nil;
+  NSMutableString *out = [NSMutableString string];
+  for (NSUInteger i = 0; i < s.length && out.length < most; i++) {
+    unichar c = [s characterAtIndex:i];
+    if (upper && c >= 'a' && c <= 'z') c = (unichar)(c - 'a' + 'A');
+    BOOL ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (!upper && ((c >= 'a' && c <= 'z') || c == '.'));
+    [out appendFormat:@"%C", (unichar)(ok ? c : '_')];
+  }
+  return out;
+}
+
+/// A termination reason's namespace and code alone ("Namespace SPRINGBOARD, Code 0x8badf00d" → "SPRINGBOARD:0x8badf00d"),
+/// nil for one not said so: the rest of its text may name other processes or the person's things.
+static NSString *sf_detail_term(id reason) {
+  NSString *s = sf_string(reason);
+  if (!s.length) return nil;
+  static NSRegularExpression *re;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    re = [NSRegularExpression regularExpressionWithPattern:@"Namespace\\s+([A-Za-z_]+),\\s*Code\\s+(0x[0-9A-Fa-f]+|[0-9]+)"
+                                                   options:0
+                                                     error:nil];
+  });
+  NSTextCheckingResult *m = [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)];
+  if (!m) return nil;
+  NSString *ns = sf_detail_token([s substringWithRange:[m rangeAtIndex:1]], YES, 24);
+  NSString *code = [[s substringWithRange:[m rangeAtIndex:2]] lowercaseString];
+  if (code.length > 18) code = [code substringToIndex:18];
+  return [NSString stringWithFormat:@"%@:%@", ns, code];
+}
+
+/// The app's version and build as one word (`app=0.1.163(163)`, either alone), of `[A-Za-z0-9._]`; nil for neither.
+static NSString *sf_detail_app(id version, id build) {
+  NSString *v = sf_detail_token(version, NO, 24), *b = sf_detail_token(build, NO, 16);
+  if (!v && !b) return nil;
+  return b ? [NSString stringWithFormat:@"app=%@(%@)", v ?: @"", b] : [@"app=" stringByAppendingString:v];
+}
+
+/// One frame as `module+0xoffset` (`sf_frames`', `sf_wd_frames`').
+static NSString *sf_detail_frame(NSDictionary *f) {
+  unsigned long long off = [f[@"offset"] isKindOfClass:NSNumber.class] ? [f[@"offset"] unsignedLongLongValue] : 0;
+  return [NSString stringWithFormat:@"%@+0x%llx", sf_detail_module(f[@"binary"]), off];
+}
+
+/// `head` and then ` frames=a,b,…`, as many whole frames as fit SF_DETAIL_MAX (and SF_DETAIL_FRAMES).
+static NSString *sf_detail_with_frames(NSString *head, NSArray<NSDictionary *> *frames) {
+  NSMutableString *out = [(head.length > SF_DETAIL_MAX ? [head substringToIndex:SF_DETAIL_MAX] : head) mutableCopy];
+  NSUInteger put = 0;
+  for (NSDictionary *f in frames) {
+    if (put >= SF_DETAIL_FRAMES) break;
+    NSString *word = [(put == 0 ? (out.length ? @" frames=" : @"frames=") : @",") stringByAppendingString:sf_detail_frame(f)];
+    if (out.length + word.length > SF_DETAIL_MAX) break;
+    [out appendString:word];
+    put++;
+  }
+  return out;
+}
+
+/// A kept MetricKit crash's detail (`{"kind": "crash", "diagnostic": …}`): its Mach exception and code, its signal, an
+/// uncaught Objective-C exception's name, its termination's namespace and code (the fields `sf_report_event` reads),
+/// where it crashed and the crashed thread's frames (`sf_frames`); nil when MetricKit said none of them.
+static NSString *sf_crash_trace_detail(NSDictionary *kept) {
+  NSDictionary *d = sf_dict(kept[@"diagnostic"]);
+  if (!d) return nil;
+  NSDictionary *meta = sf_dict(d[@"diagnosticMetaData"]) ?: @{};
+  NSMutableArray<NSString *> *words = [NSMutableArray array];
+  if ([meta[@"exceptionType"] isKindOfClass:NSNumber.class]) {
+    NSString *mach = sf_detail_token(sf_mach_name([meta[@"exceptionType"] longValue]), YES, 40);
+    if ([meta[@"exceptionCode"] isKindOfClass:NSNumber.class])
+      [words addObject:[NSString stringWithFormat:@"exc=%@(0x%llx)", mach, [meta[@"exceptionCode"] unsignedLongLongValue]]];
+    else
+      [words addObject:[@"exc=" stringByAppendingString:mach]];
+  }
+  if ([meta[@"signal"] isKindOfClass:NSNumber.class])
+    [words addObject:[@"sig=" stringByAppendingString:sf_detail_token(sf_signal_name([meta[@"signal"] longValue]), YES, 16)]];
+  NSDictionary *objc = sf_dict(meta[@"objectiveCexceptionReason"]) ?: sf_dict(meta[@"exceptionReason"]);
+  NSString *name = sf_detail_token(sf_string(objc[@"exceptionName"]) ?: sf_string(objc[@"className"]), NO, 40);
+  if (name) [words addObject:[@"objc=" stringByAppendingString:name]];
+  NSString *term = sf_detail_term(meta[@"terminationReason"]);
+  if (term) [words addObject:[@"term=" stringByAppendingString:term]];
+  NSString *app = sf_detail_app(meta[@"appVersion"], meta[@"appBuildVersion"]);
+  if (app) [words addObject:app];
+  NSArray<NSDictionary *> *frames = sf_frames(sf_dict(d[@"callStackTree"]));
+  if (frames.count) [words addObject:[@"at=" stringByAppendingString:sf_detail_frame(frames.firstObject)]];
+  if (!words.count) return nil;
+  return sf_detail_with_frames([words componentsJoinedByString:@" "], frames);
+}
+
+/// A kept watchdog hang's detail (`{"kind": "watchdog_hang", "hang_ms": ms, "app_version", "app_build", "frames": …}`):
+/// how long the main thread was held, the app that hung and its frames (`sf_wd_frames`, never their symbols); nil
+/// without a length.
+static NSString *sf_watchdog_trace_detail(NSDictionary *kept) {
+  id raw = kept[@"hang_ms"];
+  double ms = [raw isKindOfClass:NSNumber.class] ? [raw doubleValue] : 0;
+  if (!(ms >= 1 && ms < 1e12)) return nil;
+  NSString *head = [NSString stringWithFormat:@"hang_ms=%llu", (unsigned long long)ms];
+  NSString *app = sf_detail_app(kept[@"app_version"], kept[@"app_build"]);
+  if (app) head = [head stringByAppendingFormat:@" %@", app];
+  return sf_detail_with_frames(head, sf_wd_frames(kept[@"frames"]));
+}
+
+/// `crash_pending`'s bit for a kept report's kind: 1 crash, 2 watchdog_hang, 4 memory_runaway, 8 hang (MetricKit's).
+static int32_t sf_kept_bit(NSDictionary *kept) {
+  NSString *kind = sf_string(kept[@"kind"]);
+  if ([kind isEqual:@"crash"]) return 1;
+  if ([kind isEqual:@"watchdog_hang"]) return 2;
+  if ([kind isEqual:@"memory_runaway"]) return 4;
+  if ([kind isEqual:@"hang"]) return 8;
+  return 0;
+}
+
+/// At most this many kept reports' ids remembered as told to Cloud Trace (reports.json's `mirrored`, as `sent`): far
+/// more than are ever kept at once (SF_MOST), so one is forgotten only long after its file went.
+static const NSUInteger SF_MIRRORED = 200;
+
+/// What a start's `crash_pending` finds: its bits, the latest new crash's and watchdog hang's details, and the ids it
+/// told (`fresh`, for `sf_mirrored_add`).
+@interface SFPendingScan : NSObject {
+ @public
+  int32_t mask;
+  NSString *crashDetail;
+  NSString *hangDetail;
+  NSArray<NSString *> *fresh;
+}
+@end
+@implementation SFPendingScan
+@end
+
+/// The kept reports (`{"id": its file's name, "kept": its JSON}`) not yet told (`mirrored`, reports.json's): each is
+/// told once, whether or not PostHog has it yet (its file stays until PostHog takes it, `report_kept`). Of each kind the
+/// latest's detail is said, as Windows' scan does.
+static SFPendingScan *sf_pending_scan(NSArray *reports, id mirrored) {
+  SFPendingScan *out = [SFPendingScan new];
+  NSMutableSet *seen = [NSMutableSet setWithArray:sf_array(mirrored) ?: @[]];
+  NSMutableArray<NSDictionary *> *fresh = [NSMutableArray array];
+  for (id r in sf_array(reports)) {
+    NSString *rid = sf_string(sf_dict(r)[@"id"]);
+    NSDictionary *kept = sf_dict(sf_dict(r)[@"kept"]);
+    if (!rid || !kept || [seen containsObject:rid] || !sf_kept_bit(kept)) continue;
+    [seen addObject:rid];
+    [fresh addObject:@{@"id" : rid, @"kept" : kept}];
+  }
+  // (oldest first, by when each was kept: the latest's detail is the one left)
+  [fresh sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    id x = a[@"kept"][@"at"], y = b[@"kept"][@"at"];
+    double ax = [x isKindOfClass:NSNumber.class] ? [x doubleValue] : 0, by = [y isKindOfClass:NSNumber.class] ? [y doubleValue] : 0;
+    return ax < by ? NSOrderedAscending : ax > by ? NSOrderedDescending : NSOrderedSame;
+  }];
+  NSMutableArray<NSString *> *ids = [NSMutableArray array];
+  for (NSDictionary *r in fresh) {
+    int32_t bit = sf_kept_bit(r[@"kept"]);
+    out->mask |= bit;
+    [ids addObject:r[@"id"]];
+    NSString *detail = bit == 1 ? sf_crash_trace_detail(r[@"kept"]) : bit == 2 ? sf_watchdog_trace_detail(r[@"kept"]) : nil;
+    if (detail.length && bit == 1) out->crashDetail = detail;
+    if (detail.length && bit == 2) out->hangDetail = detail;
+  }
+  out->fresh = ids;
+  return out;
+}
+
+/// Remembers `ids` as told (reports.json's `mirrored`), the newest SF_MIRRORED.
+static void sf_mirrored_add(NSMutableDictionary *state, NSArray<NSString *> *ids) {
+  NSMutableArray *told = [sf_array(state[@"mirrored"]) mutableCopy] ?: [NSMutableArray array];
+  for (NSString *rid in ids)
+    if (![told containsObject:rid]) [told addObject:rid];
+  if (told.count > SF_MIRRORED) [told removeObjectsInRange:NSMakeRange(0, told.count - SF_MIRRORED)];
+  state[@"mirrored"] = told;
 }
 
 static const int64_t SF_MIB = 1024LL * 1024LL;
@@ -1462,7 +1667,8 @@ static NSString *sf_files_dir(void) {
 
 static NSString *sf_kept_dir(void) { return [sf_files_dir() stringByAppendingPathComponent:@"crashes"]; }
 
-/// reports.json: {"reporting": false when turned off, "account": the last report's, "sent": ids}. A file of the app's
+/// reports.json: {"reporting": false when turned off, "account": the last report's, "sent": ids, "mirrored": the kept
+/// reports' ids told to Cloud Trace (`sf_pending_scan`)}. A file of the app's
 /// own, not NSUserDefaults (one of Apple's required-reason APIs); read and changed under state_lock, from the UI's
 /// thread too (the settings' switch), never behind reports_queue (a send waits there).
 static NSObject *state_lock;
@@ -1723,6 +1929,10 @@ static void sf_watchdog_record(uint64_t hang_ms) {
   NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
   NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
   if (frames.count) kept[@"frames"] = frames;
+  // (the app that hung, as a MetricKit report says its own: the next start may be a newer one)
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  if (sf_string(info[@"CFBundleShortVersionString"])) kept[@"app_version"] = info[@"CFBundleShortVersionString"];
+  if (sf_string(info[@"CFBundleVersion"])) kept[@"app_build"] = info[@"CFBundleVersion"];
   NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
   [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
   NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
@@ -1982,25 +2192,41 @@ static void sf_hang(NSString *json, NSString *name) {
   });
 }
 
+/// The latest new crash's and watchdog hang's Cloud Trace details `crash_pending` found, each taken once
+/// (`sf_take_detail`); under state_lock.
+static NSString *pending_crash_detail, *pending_hang_detail;
+
 /// Scans kept crash/watchdog/MetricKit hang files (read-only, without touching PostHog delivery) and any persisted
 /// MemoryRunaway marker, returning a bitmask once per process: 1=crash, 2=watchdog_hang, 4=memory_runaway, 8=metric_hang.
+/// A kept file counts once (`sf_pending_scan`), however long it waits for PostHog.
 static int32_t sf_scan_crash_pending_mask(void) {
   if (!sf_has_key() || !sf_reporting()) return 0;
   if (atomic_exchange(&sf_crash_pending_read, 1) != 0) return 0;
-  int32_t mask = 0;
+  NSMutableArray *reports = [NSMutableArray array];
   NSString *dir = sf_kept_dir();
   for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
     if (![name hasSuffix:@".json"]) continue;
-    NSString *path = [dir stringByAppendingPathComponent:name];
-    NSData *d = [NSData dataWithContentsOfFile:path];
+    NSData *d = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:name]];
     NSDictionary *k = d ? sf_dict([NSJSONSerialization JSONObjectWithData:d options:0 error:nil]) : nil;
-    if (!k) continue;
-    NSString *kind = sf_string(k[@"kind"]);
-    if ([kind isEqual:@"crash"]) mask |= 1;
-    else if ([kind isEqual:@"watchdog_hang"]) mask |= 2;
-    else if ([kind isEqual:@"memory_runaway"]) mask |= 4;
-    else if ([kind isEqual:@"hang"]) mask |= 8;
+    if (k) [reports addObject:@{@"id" : [name stringByDeletingPathExtension], @"kept" : k}];
   }
+  SFPendingScan *scan;
+  @synchronized(state_lock) {
+    scan = sf_pending_scan(reports, state_read()[@"mirrored"]);
+    pending_crash_detail = scan->crashDetail;
+    pending_hang_detail = scan->hangDetail;
+  }
+  int32_t mask = scan->mask;
+  // (remembered as told once the app's spans had time to go, as `memory_runaway_live`'s clear: a start ended before
+  // that tells them again)
+  NSArray<NSString *> *fresh = scan->fresh;
+  if (fresh.count)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, SF_MEM_LIVE_CLEAR_DELAY_SEC * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                     state_change(^(NSMutableDictionary *state) {
+                       sf_mirrored_add(state, fresh);
+                     });
+                   });
   __block BOOL hadPending = NO;
   @synchronized(state_lock) {
     if (mem_tracker->triggeredThisRun) {
@@ -2095,6 +2321,15 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
 }
 
 static NSString *sf_take_detail(NSString *what) {
+  BOOL crash = [what isEqual:@"native_crash"];
+  if (crash || [what isEqual:@"watchdog_hang"]) {
+    @synchronized(state_lock) {
+      NSString *out = crash ? pending_crash_detail : pending_hang_detail;
+      if (crash) pending_crash_detail = nil;
+      else pending_hang_detail = nil;
+      return out;
+    }
+  }
   if ([what isEqual:@"memory_runaway"]) {
     @synchronized(state_lock) {
       return sf_mem_runaway_take_launch_detail(mem_tracker);

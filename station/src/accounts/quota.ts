@@ -31,6 +31,7 @@ import { agyQuota } from "./agy-quota.ts";
 import { kiroQuota } from "./kiro-quota.ts";
 import { copilotToken } from "../agents/copilot.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
+import { ultraOf } from "./ultra.ts";
 
 type Json = any;
 
@@ -411,6 +412,8 @@ export async function checkQuota(profile: Profile, env: Env, codexRateLimits: Co
     }
     if (kind === "anthropic-api" || kind === "api-provider") return quota("unsupported", [], tr(lang, "station.quota.payAsYouGo"));
     if (kind === "env") return quota("unsupported", [], tr(lang, "station.quota.envUnsupported"));
+    // Nor does Google of the Google AI Ultra plan's allowance for third-party agents (ultra.ts).
+    if (ultraOf(profile.runtime, profile.access) !== undefined) return quota("unsupported", [], tr(lang, "station.quota.ultraUnsupported"));
     if (kind === "subscription" && profile.runtime === "grok") return await grokQuota(profile, env, lang);
     // Cursor's API says no allowance of an account's plan to a key.
     if (kind === "subscription" && profile.runtime === "cursor") return quota("unsupported", [], tr(lang, "station.quota.cursorUnsupported"));

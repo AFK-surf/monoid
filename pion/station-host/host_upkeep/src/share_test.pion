@@ -196,6 +196,16 @@ test "an account's sign-in goes whole with it, by how it signs in; a file not of
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}") == ".credentials.json,.claude.json","Claude Code")
   debug_assert(files("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}") == "cursor/auth.json","Cursor")
   debug_assert(files("{\"runtime\":\"agy\",\"access\":{\"kind\":\"subscription\"}}") == "agy/.gemini/antigravity-cli/antigravity-oauth-token,agy/account.json","Antigravity CLI")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}") == "pi/auth.json","Pi Google AI Ultra")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\"}}") == "pi/auth.json","Pi planless subscription")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"}}") == "","Pi other plan has no sign-in files")
+  debug_assert(files("{\"runtime\":\"pi\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"k\"}}") == "","Pi key profile has no sign-in files")
+  let pi = share_json("{\"runtime\":\"pi\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
+  match sign_ins_of(pi,share_json("{\"pi/auth.json\":\"" + base_codec::base64_encode("{\"google-ai-ultra\":{}}".to_bytes()) + "\"}")) {
+    Ok(fs) => { let (name,b) = fs[0]; debug_assert(fs.length() == 1 && name == "pi/auth.json" && b.to_string() == "{\"google-ai-ultra\":{}}","Pi taken") }
+    Err(e) => panic(e)
+  }
+  debug_assert(sign_ins_of(pi,share_json("{\"pi/models.json\":\"e30=\"}")).is_err(),"Pi non-auth file refused")
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"opencode-go\",\"login\":true}}") == "opencode-console.json","OpenCode Console")
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true}}") == "kimi-code.json,kimi-code.token","Kimi Code")
   debug_assert(files("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}") == "colab-auth.json","Colab")

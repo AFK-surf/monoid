@@ -333,7 +333,7 @@ fn ops_preset_profile_request(op : String, params : base_codec::Json) -> OpResul
     })
   }
   if op == "login.new" {
-    return make_station_op(params, "POST", "/logins", Some(p_pick(params, ["runtime", "access", "service"])), OpEffect::Login(None, None))
+    return make_station_op(params, "POST", "/logins", Some(p_pick(params, ["runtime", "access", "service", "plan"])), OpEffect::Login(None, None))
   }
   if op == "login.code" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
