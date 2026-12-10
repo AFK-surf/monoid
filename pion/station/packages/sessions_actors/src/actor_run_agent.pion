@@ -384,9 +384,9 @@ pub fn ActorsGen::rpc_open_k(
                         ])
                       }
                       // (tried again by itself while it has tries left: actor_run_transient.pion `after_open_timeout`;
-                      // one whose model is not reached, or that timed out while its runtime's is not, waits on it as a
-                      // turn that could not reach it does, `net_failures`)
-                      let net_wait = unreached || self.net_probes.contains(a.runtime)
+                      // one whose model is not reached, or that timed out while a session of its runtime waits on that
+                      // model now, waits on it as a turn that could not reach it does, `net_failures`)
+                      let net_wait = unreached || self.model_waited_on(a)
                       let open_retry = if net_wait {
                         transient_step("unreached", false, false, false, false, a.net_failures) is TransientStep::TryStartAgain(_)
                       } else {

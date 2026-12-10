@@ -1253,11 +1253,10 @@ export const AGY_CATALOG_RETRY_MS = [1000, 2000, 4000];
 const AGY_MODEL_UNSUPPORTED_RE = /\bunknown model id\b|\bmodel not supported\b|\bunsupported model\b|\bmodel_not_found\b/i;
 
 /// What an opening that offered no models fails with: the network's words (`failureOf`), so its caller keeps the
-/// conversation it was resuming and says the network failed.
+/// conversation it was resuming and says the network failed. Not `unreached`: an empty catalog is also what a key or
+/// an endpoint set wrong gives, so its start goes to a person after `START_RETRY_MOST` tries. A process that could not
+/// reach its model service says so in its log first (`AgyUnreached`).
 export class AgyNoCatalog extends Error {
-  /// Its model service not reached (sessions mb-actor.ts `errorOf`): the session waits on that service as a turn that
-  /// could not reach it does, never counted as a startup that timed out.
-  readonly unreached = true;
   constructor() {
     super("Antigravity CLI could not load its model catalog: connection failed");
   }
@@ -1276,13 +1275,15 @@ export class AgyUnreached extends Error {
 
 /// The line of an Antigravity CLI process's startup log (`--log-file`) that says it could not dial its model service,
 /// before it opened a conversation; null for any other. Only an error or warning naming a dial that failed (an address
-/// not resolved or not answering, refused), never one to this machine (the station's own tools).
+/// not resolved or not answering, refused) to its model service, a `googleapis.com` host (Google's Code Assist backend
+/// for subscriptions, the Gemini API for keys): a dial that failed to any other host (a person's own MCP server, a
+/// proxy) or to this machine (the station's own tools) does not keep it from opening, so it never gives its opening up.
 export function agyUnreached(log: string): string | null {
   let found: string | null = null;
   for (const line of log.split("\n")) {
     if (line.includes("Created conversation")) return null;
     if (found !== null || !/^[EW]\d{4} /.test(line)) continue;
-    if (!/dial tcp|i\/o timeout|connection refused/.test(line)) continue;
+    if (!/dial tcp|i\/o timeout|connection refused/.test(line) || !line.includes("googleapis.com")) continue;
     if (/127\.0\.0\.1|localhost|\[::1\]|unix:/.test(line)) continue;
     const at = line.indexOf("] ");
     found = (at >= 0 ? line.slice(at + 2) : line).trim().slice(0, 300);
@@ -1902,14 +1903,22 @@ export class AgySession extends AcpSession {
     return raw.subarray(Math.max(0, raw.length - AGY_STARTUP_LOG_MAX)).toString("utf8");
   }
 
-  /// An opening given up before its process opened (its deadline, a stop, a dial that failed): the errors its startup
-  /// log ended on, logged before the log goes with its state directory. Timestamps and errors only, never a prompt.
-  async #tellUnopened() {
+  /// An opening given up before its process opened (its deadline, a stop, a dial that failed, its process gone by
+  /// itself): the errors its startup log ended on, logged once, before the log goes with its state directory
+  /// (`#removeStateDir` waits on this read). Timestamps and errors only, never a prompt. What it says of a dial to its
+  /// model service that failed (`agyUnreached`), or null.
+  #tellUnopened(): Promise<string | null> {
+    if (this.#unopened !== null) return this.#unopened;
     const dir = this.#stateDir;
-    if (dir === null) return;
-    const lines = agyUnopenedLines(await this.#startupLog(dir));
-    if (lines.length > 0) log.warn("agents::agy", "a process ended before it opened; its log's last errors", { lines });
+    if (dir === null) return Promise.resolve(null);
+    this.#unopened = this.#startupLog(dir).then((text) => {
+      const lines = agyUnopenedLines(text);
+      if (lines.length > 0) log.warn("agents::agy", "a process ended before it opened; its log's last errors", { lines });
+      return agyUnreached(text);
+    });
+    return this.#unopened;
   }
+  #unopened: Promise<string | null> | null = null;
 
   /// Restores the per-process state directory discovered during crash recovery before `adopted()` reads it.
   setStateDir(dir: string) {
@@ -2041,7 +2050,10 @@ export class AgySession extends AcpSession {
     const dir = this.#stateDir;
     this.#stateDir = null;
     if (dir === null) return Promise.resolve();
+    const reading = this.#unopened;
     const removal = (async () => {
+      // (its startup log read first where an opening given up reads it, `#tellUnopened`)
+      await reading?.catch(() => null);
       await rm(dir, { recursive: true, force: true }).catch(() => {});
       await rmdir(dirname(dir)).catch(() => {});
     })();
@@ -2146,8 +2158,20 @@ export class AgySession extends AcpSession {
     this.#closed = true;
     this.#exited = true;
     this.#unwatchState();
-    void this.#removeStateDir();
-    return super.exited(said, stderr);
+    this.#unwatchOpening();
+    if (this.#opened || this.#stateDir === null) {
+      void this.#removeStateDir();
+      return super.exited(said, stderr);
+    }
+    // (gone by itself before it opened: its startup log read before its state directory goes, and a dial to its model
+    // service that failed is what its opening fails with, before the exit's own words)
+    return this.#tellUnopened()
+      .catch(() => null)
+      .then((dialed) => {
+        if (dialed !== null) this.gaveUp(new AgyUnreached(dialed));
+        void this.#removeStateDir();
+        return super.exited(said, stderr);
+      });
   }
 
   #cleanupTextOnly(): Promise<void> {

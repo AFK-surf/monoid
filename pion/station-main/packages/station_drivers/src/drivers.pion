@@ -830,7 +830,9 @@ fn agy_log_level_line(line : String, fatal : Bool) -> Bool {
 
 /// The line of an Antigravity CLI process's startup log (`--log-file`) saying it could not dial its model service,
 /// before it opened a conversation; None for any other (agy.ts `agyUnreached`, one rule for both stations): only an
-/// error or warning naming a dial that failed, never one to this machine (the station's own tools).
+/// error or warning naming a dial that failed to its model service, a `googleapis.com` host (Code Assist for
+/// subscriptions, the Gemini API for keys). A dial that failed to any other host (a person's own MCP server, a proxy)
+/// or to this machine (the station's own tools) does not keep it from opening, so it never gives an opening up.
 pub fn agy_unreached(log_text : String) -> Option[String] {
   let mut found : Option[String] = None
   for line in log_text.split("\n") {
@@ -841,6 +843,9 @@ pub fn agy_unreached(log_text : String) -> Option[String] {
       continue
     }
     if !line.contains("dial tcp") && !line.contains("i/o timeout") && !line.contains("connection refused") {
+      continue
+    }
+    if !line.contains("googleapis.com") {
       continue
     }
     if line.contains("127.0.0.1") || line.contains("localhost") || line.contains("[::1]") || line.contains("unix:") {

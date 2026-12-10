@@ -715,7 +715,10 @@ fn acp_sync_terminal_notice(spec : station_drivers::DriverLaunchSpec, p : AcpPro
 // waits on its model service as such a turn does (agy.ts `AgyUnreached`, `#tellUnopened`; net_retry.pion).
 fn acp_agy_unopened(w : Option[World], run : AcpRun) -> Option[String] {
   let path = match run.agy_log { Some(p) => p; None => return None }
-  let text = match station_sys::read_file_strict_capped(path, 2097152L) { Ok(b) => b.to_string(); Err(_) => return None }
+  // (its end, as agy.ts `#startupLog` reads it: a log of any length still read)
+  let size = match file_size(path) { Some(s) => s; None => return None }
+  let from = if size > AGY_STARTUP_LOG_MAX { size - AGY_STARTUP_LOG_MAX } else { 0L }
+  let text = match station_sys::read_range(path, from, size - from) { Some(b) => b.to_string(); None => return None }
   let lines = station_drivers::agy_unopened_lines(text)
   match w {
     Some(world) if lines.length() > 0 => io_eprintln(world, "agy: a process ended before it opened; its log's last errors: " + lines.join(" | "))

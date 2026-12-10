@@ -8,9 +8,10 @@
 //   others wait on it. A turn on that runtime reaching its model (`reached_model`) wakes them all, one after another,
 //   with nothing more to wait on (`net_ended`).
 // - A startup that timed out is tried again `START_RETRY_MOST` times after `retry_after` (`after_open_timeout`). One that
-//   did not reach its model service (its process said so, `unreached`), or timed out while its runtime's model is not
-//   reached (`net_probes`), waits on its model as such a turn does (`netWait`): counted in `net_failures`, one session
-//   of its runtime trying at a time (`fire_open_retry_k`), woken as a turn there reaches its model (`net_ended`).
+//   did not reach its model service (its process said so, `unreached`), or timed out while a session of its runtime
+//   waits on that model now (`model_waited_on`: never by `net_probes` alone, which outlives a wait stopped or given up),
+//   waits on its model as such a turn does (`netWait`): counted in `net_failures`, one session of its runtime trying
+//   at a time (`fire_open_retry_k`), woken as a turn there reaches its model (`net_ended`).
 // Its chat is told once for a run of them (the notice is posted only when the last thing there is not that notice).
 
 import "base_codec"
@@ -57,6 +58,22 @@ pub fn ActorsGen::net_retry_of(
     self.net_probes.set(a.runtime, "")
   }
   Some(secs)
+}
+
+/// Whether a session of `a`'s runtime (`a` too) waits on that runtime's model now: one stopped, closed, given up or
+/// left for a person waits no more, whatever `net_probes` still holds for the runtime.
+pub fn ActorsGen::model_waited_on(self : ActorsGen, a : Actor) -> Bool {
+  for key in self.actors.keys() {
+    match self.actors.get(key) {
+      Some(b) => {
+        if b.runtime == a.runtime && b.net_waiting && b.phase != "closed" {
+          return true
+        }
+      }
+      None => ()
+    }
+  }
+  false
 }
 
 /// Whether another session's turn on `a`'s runtime is trying its model again now, so `a` waits on it.
@@ -207,6 +224,10 @@ pub fn ActorsGen::cancel_open_retry(self : ActorsGen, a : Actor) -> Unit {
 /// counted anew for the next; any other failure is left as it is said, never tried again by an older timer.
 pub fn ActorsGen::after_open_timeout(self : ActorsGen, a : Actor, e : effect::EffectError) -> Unit {
   if !open_timed_out(e) {
+    // (left for a person: no longer waiting on its model either)
+    a.net_failures = 0
+    a.net_waiting = false
+    self.net_probe_let_go(a)
     self.cancel_open_retry(a)
     return
   }

@@ -7,8 +7,9 @@
 // - A start that failed in the network's words before its prompt went, or timed out (`open_timeout`), is started again
 //   with what waited on it after `retry_after`, `START_RETRY_MOST` times: a few, as a CLI not signed in or set up wrongly
 //   says the network's words too and is left for a person soon.
-// - A start whose process said it could not dial its model service (`unreached`: agy.ts `AgyUnreached`, an empty agy
-//   catalog once its sign-in was found good) waits on that service as a turn does: `NET_RETRY_MOST` times in a row.
+// - A start whose process said it could not dial its model service (`unreached`: agy.ts `AgyUnreached`, host_sessions
+//   `AGY_UNREACHED_ERR`; never an empty agy catalog alone, which a key or an endpoint set wrong gives too) waits on that
+//   service as a turn does: `NET_RETRY_MOST` times in a row.
 // - Anything else, or a turn stopped by a person, is left for a person as before.
 // - Its chat is told once for a run of them: only when the last thing there is not that notice already.
 

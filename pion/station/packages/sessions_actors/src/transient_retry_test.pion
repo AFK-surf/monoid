@@ -44,6 +44,8 @@ struct TransientSim {
   mut hold_open : Bool
   /// Its next startups fail so, saying its model service was not reached (agy.ts `AgyUnreached` as Node says it).
   mut unreached : Int
+  /// Its next startups fail so, for a reason that is not the network (a sign-in refused).
+  mut refused : Int
 }
 
 fn TransientSim::new() -> TransientSim {
@@ -65,6 +67,7 @@ fn TransientSim::new() -> TransientSim {
     next_n: 0,
     hold_open: false,
     unreached: 0,
+    refused: 0,
   }
 }
 
@@ -281,6 +284,10 @@ fn TransientSim::respond(
           ]),
         ),
       )
+    }
+    if self.refused > 0 {
+      self.refused = self.refused - 1
+      return Some(Err(base_codec::json_obj([("message", sessions_core::jstr("Antigravity CLI is not signed in"))])))
     }
     self.next_gen = self.next_gen + 1
     self.gens.set(key, self.next_gen)
