@@ -180,9 +180,12 @@ fn sql_with_no_budget_nothing_changes_but_the_meter() {
 #[test]
 fn sql_a_step_whose_budget_is_spent_before_its_begin_is_out() {
     let f = fixture();
-    for budget in [json!({ "steps": 0 }), json!({ "ms": 0 })] {
+    for (budget, by) in [(json!({ "steps": 0 }), "steps"), (json!({ "ms": 0 }), "ms"), (json!({ "yield": true }), "yield")] {
+        // (giving way, the app's messages already waiting)
+        f.ask("sql.meter", json!({ "waiting": by == "yield" }));
         let out = f.ask("sql.begin", json!({ "budget": budget }));
-        assert!(out["preempted"]["by"].is_string(), "{out}");
+        f.ask("sql.meter", json!({ "waiting": false }));
+        assert_eq!(out["preempted"]["by"], by, "{out}");
         // (nothing open: the connection goes on, a step begins again)
         assert_eq!(f.count(), 0);
         assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } })), json!({ "value": null }));

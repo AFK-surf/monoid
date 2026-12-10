@@ -161,13 +161,18 @@ test("a take begins the table again: past its 512 fingerprints, a new one has it
   assert.equal(after.other.calls, 0);
 });
 
-test("a step whose budget is spent before its BEGIN is out, nothing left open", () => {
+test("a step whose budget is spent as it begins runs no BEGIN and is out, nothing written", () => {
   const { sql } = fresh();
-  for (const budget of [{ steps: 0 }, { ms: 0 }]) {
-    assert.ok("preempted" in sql.step!(budget, () => 1));
+  const write = () => sql.run("INSERT INTO t (k) VALUES ('spent')");
+  for (const [budget, by] of [[{ steps: 0 }, "steps"], [{ ms: 0 }, "ms"]] as const) {
+    const out = sql.step!(budget, write);
+    assert.ok("preempted" in out && out.preempted.by === by, JSON.stringify(out));
     assert.equal(count(sql), 0);
-    assert.deepEqual(sql.step!({ steps: 1_000_000 }, () => 2), { done: 2 });
   }
+  // giving way is never spent here: the worker sees no message of the page's wait (`Armed`)
+  assert.deepEqual(sql.step!({ yield: true }, () => 2), { done: 2 });
+  assert.deepEqual(sql.step!({ steps: 1_000_000 }, write), { done: 1 });
+  assert.equal(count(sql), 1);
 });
 
 test("a table full and never taken spills: a new fingerprint's turn says its own", () => {

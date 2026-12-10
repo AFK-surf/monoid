@@ -237,6 +237,8 @@ static int budget_look(void *arg) {
     return 1;
 }
 
+static int query_busy_timeout_ms(sqlite3 *db, int fallback_ms);
+
 // Waiting on another's lock under a budget: given up (SQLITE_BUSY, `by` the budget's) once its time is out or the app
 // waits for a budget that gives way, else as the connection's own busy timeout would, a few ms at a time.
 static int budget_busy(void *arg, int count) {
@@ -296,9 +298,12 @@ int32_t stq_budget_arm(int64_t db_h, int64_t steps, int64_t ms, int32_t give_way
     b->by = 0;
     sqlite3_progress_handler(db, (int)b->every, budget_look, b);
     if (ms >= 0 || b->give_way) {
+        // (the connection's busy timeout as it is now, `PRAGMA busy_timeout` too, put back as the budget is let go of)
         int32_t own = 0;
         (void)lookup_db(db_h, &own);
-        b->busy_ms = own;
+        sqlite3_progress_handler(db, 0, NULL, NULL);
+        b->busy_ms = query_busy_timeout_ms(db, (int)own);
+        sqlite3_progress_handler(db, (int)b->every, budget_look, b);
         b->busy_held = 1;
         sqlite3_busy_handler(db, budget_busy, b);
     }
@@ -358,6 +363,12 @@ int32_t stq_meter_off(void) {
 
 void stq_set_waiting(const int64_t *word) {
     g_waiting = word;
+}
+
+// Whether the app's messages wait now (the word `stq_set_waiting` gave above 0): a budget that gives way is spent.
+int32_t stq_waiting_now(void) {
+    const int64_t *w = g_waiting;
+    return w != NULL && __atomic_load_n(w, __ATOMIC_ACQUIRE) > 0;
 }
 
 
@@ -941,13 +952,18 @@ int32_t stq_close(int64_t db_h) {
     if (!decode_handle(db_h, STQ_MAX_DBS, &slot, &gen)) {
         return STQ_SQLITE_MISUSE;
     }
+    // (its sums told while the slot is still this connection's, so an open reusing the slot never meets them nor has
+    // its own taken away, and outside the table's lock, which every call's handle takes: a handle is closed by one
+    // caller alone, as every handle of `sqlite_ffi` is; the closed sums' and the slot meter's locks are never held
+    // with the table's)
+    if (lookup_db(db_h, NULL) == NULL) {
+        return STQ_SQLITE_MISUSE;
+    }
+    meter_close((int32_t)slot);
     sqlite3 *db = NULL;
     stq_lock(&g_table_lock);
     if (g_dbs[slot].ptr != NULL && g_dbs[slot].gen == gen) {
         db = g_dbs[slot].ptr;
-        // (its sums told while the slot is still this connection's: an open reusing the slot never meets them, nor
-        // has its own taken away; locks taken in this order alone: the table's, the closed sums', the slot's meter)
-        meter_close((int32_t)slot);
         g_dbs[slot].ptr = NULL;
         g_dbs[slot].gen = bump_gen(g_dbs[slot].gen);
         g_dbs[slot].busy_timeout_ms = 0;

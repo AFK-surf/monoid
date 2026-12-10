@@ -41,6 +41,8 @@ struct sqlite3_stmt {
     int reset_count;
     int clear_count;
     int vm_steps;
+    struct sqlite3 *db;
+    int pragma_busy; // `PRAGMA busy_timeout`: one row, the connection's busy timeout
 };
 
 typedef struct sqlite3 sqlite3;
@@ -151,8 +153,10 @@ int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLo
 }
 
 int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) {
-    (void)db;
     (void)tail;
+    if (sql != NULL && bytes < 0) {
+        bytes = (int)strlen(sql); // as SQLite reads -1: to its NUL
+    }
     if (sql == NULL || bytes <= 0) {
         *stmt = NULL;
         return 1;
@@ -169,6 +173,8 @@ int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **s
         }
     }
     s->param_count = qmarks;
+    s->db = db;
+    s->pragma_busy = sql != NULL && strcmp(sql, "PRAGMA busy_timeout") == 0;
     *stmt = s;
     return 0;
 }
@@ -194,6 +200,7 @@ int sqlite3_clear_bindings(sqlite3_stmt *stmt) {
 int sqlite3_step(sqlite3_stmt *stmt) {
     if (stmt == NULL) return 21;
     stmt->vm_steps++;
+    if (stmt->pragma_busy && stmt->vm_steps == 1) return 100; // SQLITE_ROW
     return 101; // SQLITE_DONE
 }
 
@@ -262,9 +269,8 @@ int sqlite3_column_type(sqlite3_stmt *stmt, int i) {
 }
 
 int64_t sqlite3_column_int64(sqlite3_stmt *stmt, int i) {
-    (void)stmt;
     (void)i;
-    return 0;
+    return stmt != NULL && stmt->pragma_busy ? stmt->db->busy_timeout : 0;
 }
 
 double sqlite3_column_double(sqlite3_stmt *stmt, int i) {
@@ -340,11 +346,13 @@ static void test_budgets(void) {
     __atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);
     REQUIRE(run_steps(conn, 5000) == 1000);
     REQUIRE(stq_budget_disarm(db) == 3);
+    REQUIRE(stq_waiting_now() == 1);
     // A budget that did not run out says so.
     REQUIRE(stq_budget_arm(db, 1000000, 60000, 0) == 0);
     REQUIRE(run_steps(conn, 5000) == -1);
     REQUIRE(stq_budget_disarm(db) == 0);
     stq_set_waiting(NULL);
+    REQUIRE(stq_waiting_now() == 0);
     // A budget of time bounds waiting on another's lock: given up at once past its deadline (by ms), the connection's
     // own busy timeout put back as it is let go of; one of steps alone leaves the busy timeout as it is.
     int64_t waits = stq_open("busy.db", 2 | 64 | 32768, 250);
@@ -360,6 +368,11 @@ static void test_budgets(void) {
     REQUIRE(stq_budget_arm(waits, 100, -1, 0) == 0);
     REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
     REQUIRE(stq_budget_disarm(waits) == 0);
+    // (a busy timeout set since the open, as `PRAGMA busy_timeout` sets it: the one put back)
+    wconn->busy_timeout = 400;
+    REQUIRE(stq_budget_arm(waits, -1, 0, 0) == 0);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 400);
     REQUIRE(stq_close(waits) == 0);
     conn->cache_misses = 7;
     REQUIRE(stq_cache_misses(db) == 7);

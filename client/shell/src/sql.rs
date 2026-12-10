@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::sql_meter::{Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, by_name, hex, turn_json};
+use crate::sql_meter::{BY_MS, BY_STEPS, BY_YIELD, Budget, ConnMeter, Cost, Gate, MeterSlot, Print, QuickMap, Sums, Waiting, by_name, hex, turn_json};
 use crate::{Answer, Done, Inner, err, id_of, str_of};
 
 /// How long a statement on an account's database waits while another connection holds it.
@@ -365,7 +365,9 @@ impl Inner {
 
     /// `sql.begin {id, budget}`: a step of the core's own, `BEGIN IMMEDIATE` with its budget armed till `sql.end`;
     /// refused while a transaction another opened is pending (a burst of the core's waiting for its commit), which an
-    /// interrupted write would roll back with it.
+    /// interrupted write would roll back with it. A budget bounds the steps SQLite runs, not a wait for another's lock:
+    /// an account's database is opened alone (EXCLUSIVE), but on one `sql.attach` opened (another process writes it
+    /// too) a step waits for that process's lock as long as its busy timeout says, its budget aside.
     fn begin(&self, c: &mut Conn, a: &Value) -> Result<Value, SqlFail> {
         if !matches!(c.step, Step::None) {
             return Err(SqlFail::Refused("step_open"));
@@ -376,10 +378,19 @@ impl Inner {
         let gate = c.gate(&self.waiting);
         let started = Instant::now();
         let budget = Budget::of(a).unwrap_or_default();
-        // (a budget with nothing left is out before its BEGIN: the handler looks only every EVERY steps, past a BEGIN)
-        if budget.steps == Some(0) || budget.deadline.is_some_and(|d| d <= Instant::now()) {
-            let by = if budget.steps == Some(0) { "steps" } else { "ms" };
-            return Err(SqlFail::Preempted(json!({ "by": by, "steps": 0, "ms": 0, "fp": "" })));
+        // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host: spent is no
+        // steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
+        let spent = if budget.steps == Some(0) {
+            Some(BY_STEPS)
+        } else if budget.deadline.is_some_and(|d| d <= Instant::now()) {
+            Some(BY_MS)
+        } else if budget.give_way && self.waiting.now() {
+            Some(BY_YIELD)
+        } else {
+            None
+        };
+        if let Some(by) = spent {
+            return Err(SqlFail::Preempted(json!({ "by": by_name(by), "steps": 0, "ms": 0, "fp": "" })));
         }
         gate.arm(&budget);
         if let Err(e) = c.conn.as_ref().expect("open").execute_batch("BEGIN IMMEDIATE") {

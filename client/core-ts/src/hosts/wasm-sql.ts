@@ -386,8 +386,9 @@ export class WasmSql implements Sql {
     if (this.#capi === undefined) return { refused: "no_budgets" };
     if (this.#step !== null || this.#stepOut !== null) return { refused: "step_open" };
     if (!this.#capi.autocommit(this.#db.pointer!)) return { refused: "in_transaction" };
-    // (a budget with nothing left is out before its BEGIN: the handler looks only every EVERY steps, past a BEGIN)
-    if (budget.steps === 0 || budget.ms === 0) return { preempted: { by: budget.steps === 0 ? "steps" : "ms", steps: 0, ms: 0, fp: "" } };
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host: spent is no steps
+    // left or its time already out (`ms: 0`); giving way never is here, the worker seeing no message wait (`Armed`).
+    if (budget.steps === 0 || (budget.ms !== undefined && budget.ms <= 0)) return { preempted: { by: budget.steps === 0 ? "steps" : "ms", steps: 0, ms: 0, fp: "" } };
     const armed = new Armed(budget);
     const t0 = performance.now();
     armed.start(t0);

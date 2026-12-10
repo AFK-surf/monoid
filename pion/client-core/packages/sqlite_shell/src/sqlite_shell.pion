@@ -255,6 +255,20 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
     if conn.step != 0 { return shell_err(shell::ASK_REFUSED + "step_open") }
     if !db.autocommit() { return shell_err(shell::ASK_REFUSED + "in_transaction") }
     let b = budget_arg(args)
+    // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host (sql.rs `begin`):
+    // spent is no steps left, its time already out (`ms: 0`), or giving way with the app's messages already waiting.
+    let spent = if b.0 == 0L {
+      sqlite_ffi::BY_STEPS
+    } else if b.1 == 0L {
+      sqlite_ffi::BY_MS
+    } else if b.2 && sqlite_ffi::waiting_now() {
+      sqlite_ffi::BY_YIELD
+    } else {
+      0
+    }
+    if spent != 0 {
+      return shell_err(shell::ASK_PREEMPTED + base_codec::json_stringify(told_out(spent, 0L, 0L, "")))
+    }
     let t0 = clock_monotonic_us()
     let _ = db.budget_arm(b.0, b.1, b.2)
     match db.exec("BEGIN IMMEDIATE") {

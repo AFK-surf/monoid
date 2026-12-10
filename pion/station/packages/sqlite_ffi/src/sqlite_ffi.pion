@@ -30,6 +30,7 @@ extern "C" fn stq_budget_disarm(db : Int64) -> Int
 extern "C" fn stq_budget_by(db : Int64) -> Int
 extern "C" fn stq_budget_steps(db : Int64) -> Int64
 extern "C" fn stq_set_waiting(word : Ptr) -> Unit
+extern "C" fn stq_waiting_now() -> Int
 extern "C" fn stq_set_strict(steps : Int64) -> Unit
 extern "C" fn stq_strict() -> Int64
 extern "C" fn stq_set_meter_off(off : Int) -> Unit
@@ -261,6 +262,11 @@ pub fn Db::cache_misses(self : Db) -> Int64 {
 /// Where the process counts what waits for it: an aligned 64-bit word read atomically, alive while any budget is.
 pub fn set_waiting(word : Ptr) -> Unit {
   stq_set_waiting(word)
+}
+
+/// Whether the app's messages wait now (`set_waiting`'s word above 0).
+pub fn waiting_now() -> Bool {
+  stq_waiting_now() != 0
 }
 
 pub fn Db::wal_checkpoint(self : Db, mode : Int) -> CheckpointResult {

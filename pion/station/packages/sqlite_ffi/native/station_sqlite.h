@@ -52,6 +52,7 @@ int32_t stq_budget_by(int64_t db);
 int64_t stq_budget_steps(int64_t db);
 // Where the process counts what waits for it (an aligned 64-bit word read atomically, alive while any budget is).
 void stq_set_waiting(const int64_t *word);
+int32_t stq_waiting_now(void);
 // A test's ceiling on every statement's steps outside a budget (0: none).
 void stq_set_strict(int64_t steps);
 int64_t stq_strict(void);

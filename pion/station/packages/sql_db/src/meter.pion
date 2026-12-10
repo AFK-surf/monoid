@@ -160,6 +160,21 @@ fn Db::begin_failed[T](self : Db, e : SqlError, t0 : Int64) -> Within[T] {
   }
 }
 
+/// Why a step's budget is spent as it begins (`sqlite_ffi::BY_*`), or 0: no steps left, its time already out, or
+/// giving way with the app's messages already waiting. Such a step runs no BEGIN and is out at once, as on every host
+/// (client/shell `sql.rs` `begin`, client/core-ts `WasmSql.step`).
+fn spent_at_start(b : Budget) -> Int {
+  if b.steps == 0L {
+    sqlite_ffi::BY_STEPS
+  } else if b.ms == 0L {
+    sqlite_ffi::BY_MS
+  } else if b.give_way && sqlite_ffi::waiting_now() {
+    sqlite_ffi::BY_YIELD
+  } else {
+    0
+  }
+}
+
 fn Db::arm(self : Db, b : Budget) -> Unit {
   let _ = self.raw.budget_arm(b.steps, b.ms, b.give_way)
   self.armed = true
@@ -185,6 +200,10 @@ pub fn Db::tx_within[T](self : Db, b : Budget, f : (Db) -> Result[T, SqlError]) 
   }
   if !self.raw.autocommit() {
     return Within::Refused("in_transaction")
+  }
+  let spent = spent_at_start(b)
+  if spent != 0 {
+    return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
   }
   let t0 = clock_monotonic_us()
   self.arm(b)
@@ -279,6 +298,10 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   }
   if !self.raw.autocommit() {
     return Within::Refused("in_transaction")
+  }
+  let spent = spent_at_start(b)
+  if spent != 0 {
+    return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
   }
   let t0 = clock_monotonic_us()
   self.arm(b)

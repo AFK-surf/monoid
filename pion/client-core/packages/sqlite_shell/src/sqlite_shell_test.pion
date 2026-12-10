@@ -225,12 +225,25 @@ test "a take begins the table again: past its 512 fingerprints, a new one has it
   s.dispose()
 }
 
-test "a step's BEGIN stopped by its own budget is the step out of it, nothing left open" {
+test "a step whose budget is spent as it begins runs no BEGIN and is out, nothing written" {
   let s = SqliteShell::new(effect::Runtime::new())
   let db = kernel_db(s)
-  let w = db.within_step(sql::budget(steps=Some(0L)), fn(_d : sql::Sql) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) })
-  must(out_by(w) == "steps", "begin out: " + out_by(w))
-  must(count_t(db) == 0, "the connection goes on")
+  let write = fn(d : sql::Sql) -> sql::SqlResult[Unit] {
+    match d.run("INSERT INTO t (k) VALUES ('spent')") { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  }
+  must(out_by(db.within_step(sql::budget(steps=Some(0L)), write)) == "steps", "steps 0")
+  must(out_by(db.within_step(sql::budget(ms=Some(0L)), write)) == "ms", "ms 0")
+  // (giving way, the app's messages already waiting)
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  let w = db.within_step(sql::budget(give_way=true), write)
+  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  must(out_by(w) == "yield", "give way: " + out_by(w))
+  must(count_t(db) == 0, "nothing written")
+  match db.within_step(sql::budget(steps=Some(1000000L)), write) {
+    sql::Within::Done(_) => ()
+    other => panic("a step goes on after: " + out_by(other))
+  }
+  must(count_t(db) == 1, "the connection goes on")
   s.dispose()
 }
 
