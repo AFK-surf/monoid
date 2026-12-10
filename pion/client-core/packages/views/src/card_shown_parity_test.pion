@@ -4,6 +4,13 @@
 
 import "base_codec"
 
+fn csp_field(card : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(card, k) {
+    Some(v) => base_codec::json_stringify(v)
+    None => ""
+  }
+}
+
 test "every kind of card a station posts is shown as the TypeScript core shows it" {
   let failed : Array[String] = []
   for c in csp_cards() {
@@ -15,6 +22,24 @@ test "every kind of card a station posts is shown as the TypeScript core shows i
     let got = base_codec::json_stringify(shown)
     if got != c.1 {
       failed.push("card " + c.0 + "\n  ts:   " + c.1 + "\n  pion: " + got)
+    }
+    // (a card already shown keeps the asks it shows: `card_ask_shown`'s second way; its options are said again as
+    // `optionsShown` says any, a station approval's `closes` not read back, in both cores)
+    let (again, _) = project_card(shown, lang="en")
+    for k in ["type", "assignee", "assigneeText", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "placeholder", "login", "station"] {
+      let was = csp_field(shown, k)
+      let now = csp_field(again, k)
+      if was != now {
+        failed.push("shown again, " + k + " " + was + " as " + now)
+      }
+    }
+    // (an ask is a system card, never settled by a message sent from the device; nothing else is)
+    let mut asks = c.1.contains("\"type\":\"login\"")
+    for k in ["\"vault\":", "\"vaultAsk\":", "\"passwordAsk\":", "\"signinAsk\":", "\"phoneAsk\":", "\"rigAsk\":", "\"pluginAsk\":"] {
+      asks = asks || c.1.contains(k)
+    }
+    if is_shown_system_card(shown) != asks {
+      failed.push("system card " + asks.to_string() + " for " + got)
     }
   }
   if failed.length() > 0 {
