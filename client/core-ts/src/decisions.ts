@@ -668,7 +668,9 @@ function quoteOf(card: J): J[] | null {
   const message = get(card, "message");
   if (!isObject(message)) return null;
   const text = str(message.text) ?? "";
-  const author = str(message.authorName) || "agent";
+  // (named as its message's head names it: by the model it said it with, else the name it was given, else `agent`)
+  const identity = get(message, "agentIdentity");
+  const author = (isObject(identity) ? format.agentLabel(str(identity.model), str(identity.effort)) : null) || str(message.authorName) || "agent";
   const quote: J = { author, text, comment: "", role: "agent" };
   const ts = str(message.ts);
   if (ts) quote.ts = ts;
