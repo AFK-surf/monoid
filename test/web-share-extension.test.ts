@@ -10,7 +10,7 @@ const path = "/o/ws/st/chat?entry=12";
 type Tab = { id: number; windowId: number; lastAccessed: number; ready: boolean; discarded?: boolean; stalled?: boolean };
 type Reply = (result: { ok: boolean }) => void;
 
-function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boolean } = {}) {
+function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boolean; refuseActivate?: boolean } = {}) {
   const navigated: Array<[number, unknown]> = [];
   const opened: Array<{ url: string; windowId?: number; active: boolean }> = [];
   const activated: number[] = [];
@@ -42,6 +42,7 @@ function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boole
     tabs: {
       query: async () => tabs,
       update: async (id: number, update: { active: boolean; url?: string }) => {
+        if (options.refuseActivate && !update.url) throw new Error("Tabs cannot be edited right now");
         if (update.active) activated.push(id);
         if (update.url) navigated.push([id, update.url]);
         const tab = tabs.find((tab) => tab.id === id);
@@ -160,6 +161,19 @@ test("sharing reports success if the chat opened but the browser refused window 
     t.mock.timers.tick(1200);
     assert.deepEqual(app.closed, [10]);
   }
+});
+
+test("sharing reports success if a tab took the chat but the browser refused to activate it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = extension([{ id: 1, windowId: 8, lastAccessed: 1, ready: true }], { refuseActivate: true });
+  app.showPopup();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(await app.share(10), true);
+  assert.deepEqual(app.navigated, [[1, path]]);
+  assert.deepEqual(app.opened, []);
+  assert.deepEqual(app.focused, [8]);
+  t.mock.timers.tick(1200);
+  assert.deepEqual(app.closed, [10]);
 });
 
 test("sharing reloads the most recent discarded tab when no live tab accepts the chat", async () => {

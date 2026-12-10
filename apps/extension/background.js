@@ -140,9 +140,10 @@ async function openInApp(open, senderUrl, popup) {
     if (Date.now() >= searchEnd) break;
     if (tab.id === undefined || tab.discarded) continue;
     if (!await askTab(tab.id, at, searchEnd)) continue;
-    const active = await chrome.tabs.update(tab.id, { active: true });
-    await focusWindow(active?.windowId ?? tab.windowId);
+    // The tab took the chat. A refusal to activate it (a tab being dragged) is not a failed share either.
     opened = true;
+    const active = await chrome.tabs.update(tab.id, { active: true }).catch(() => undefined);
+    await focusWindow(active?.windowId ?? tab.windowId);
     break;
   }
   if (!opened && discarded) {
