@@ -67,7 +67,7 @@ pub fn parse_tools_result(result : base_codec::Json) -> (Array[McpTool], Option[
 }
 
 // `parseCallResult`: a tool's reply (`{content, isError?}`), its content bounded.
-pub fn parse_call_result(result : Option[base_codec::Json]) -> base_codec::Json {
+pub fn parse_call_result(result : Option[base_codec::Json], max_bytes : Int = station_tools::MAX_RESULT_BYTES) -> base_codec::Json {
   let items : Array[station_tools::ContentItem] = []
   match result {
     Some(r) => match base_codec::json_get(r, "content") {
@@ -77,7 +77,7 @@ pub fn parse_call_result(result : Option[base_codec::Json]) -> base_codec::Json 
     None => items.push(station_tools::ContentItem::Text(""))
   }
   let content : Array[base_codec::Json] = []
-  for c in station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES) { content.push(station_tools::content_item_to_json(c)) }
+  for c in station_tools::truncate_content(items, max_bytes) { content.push(station_tools::content_item_to_json(c)) }
   let out : Array[(String, base_codec::Json)] = [("content", base_codec::json_arr(content))]
   match result { Some(r) => if base_codec::json_get(r, "isError") is Some(Bool(true)) { out.push(("isError", base_codec::json_bool(true))) }; None => () }
   base_codec::json_obj(out)

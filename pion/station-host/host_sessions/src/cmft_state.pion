@@ -247,10 +247,11 @@ fn CmftState::tools(self : CmftState, key : String) -> Array[(String, String, St
       for t in srv.tools {
         if field(t, "name") != orig { continue }
         let d = field(t, "description")
+        let (aug_desc, aug_schema) = cmft_augment_vfs_tool(orig, d, prop(t, "inputSchema"))
         let decl = base_codec::json_obj([
           ("name", base_codec::json_str(exported)),
-          ("description", base_codec::json_str("[" + name + "] " + (if d != "" { d } else { orig }))),
-          ("inputSchema", prop(t, "inputSchema")),
+          ("description", base_codec::json_str("[" + name + "] " + (if aug_desc != "" { aug_desc } else { orig }))),
+          ("inputSchema", aug_schema),
         ])
         out.push((exported, name, orig, decl))
       }
@@ -309,7 +310,8 @@ fn cmft_call(db : sql_db::Db, owner : TurnOwner, key : String, rid : String, too
     if srv.failed || srv.conn.is_dead() { return Some(Some(text_result("MCP server " + server + " is closed", true))) }
     match owner.cmft.turns.get(key) { Some(t) => t.tool_calls = t.tool_calls + 1; None => () }
     let meta = match cmft_call_meta(db, owner, key) { Some(m) => Some(base_codec::json_stringify(m)); None => None }
-    if owner.cmft.submit(srv.conn, CmftMcpWork::Call(orig, base_codec::json_stringify(args), meta, rid), Some(done)) { return Some(None) }
+    let workspace_dir = session_workspace_dir(db, key)
+    if owner.cmft.submit(srv.conn, CmftMcpWork::Call(orig, base_codec::json_stringify(args), meta, rid, workspace_dir), Some(done)) { return Some(None) }
     return Some(Some(text_result("the station is busy; try again shortly", true)))
   }
   None

@@ -1,0 +1,277 @@
+import "base_codec"
+import "nodepath"
+import "station_sys"
+import "station_tools"
+
+fn cmft_vfs_test_dir(tag : String) -> String {
+  let sep = cmft_vfs_sep()
+  let d = nodepath::join(sep, [station_sys::tmpdir(), "cmft-vfs-" + tag + "-" + clock_monotonic_us().to_string()])
+  debug_assert(station_sys::mkdir_p(d), "mkdir temp dir")
+  d
+}
+
+fn cmft_vfs_reply_text(reply : base_codec::Json) -> String {
+  match cmft_vfs_first_text(reply) {
+    Some(t) => t
+    None => ""
+  }
+}
+
+fn cmft_vfs_reply_is_err(reply : base_codec::Json) -> Bool {
+  base_codec::json_get(reply, "isError") is Some(Bool(true))
+}
+
+test "cmft_augment_vfs_tool adds local_path and drops content from write required" {
+  let write_schema = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    (
+      "properties",
+      base_codec::json_obj([
+        ("path", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+        ("content", base_codec::json_obj([("type", base_codec::json_str("string"))])),
+      ]),
+    ),
+    ("required", base_codec::json_arr([base_codec::json_str("path"), base_codec::json_str("content")])),
+  ])
+  let (wdesc, wschema) = cmft_augment_vfs_tool("cft_vfs_write", "Write VFS.", write_schema)
+  debug_assert(wdesc.contains("local_path"), "write description mentions local_path")
+  debug_assert(base_codec::json_get(prop(wschema, "properties"), "local_path").is_some(), "write schema has local_path")
+  let wreq = match base_codec::json_get(wschema, "required") { Some(Arr(xs)) => xs; _ => [] }
+  debug_assert(wreq.length() == 1 && (wreq[0] is Str("path")), "content removed from required")
+
+  let read_schema = base_codec::json_obj([
+    ("type", base_codec::json_str("object")),
+    ("properties", base_codec::json_obj([("path", base_codec::json_obj([("type", base_codec::json_str("string"))]))])),
+    ("required", base_codec::json_arr([base_codec::json_str("path")])),
+  ])
+  let (rdesc, rschema) = cmft_augment_vfs_tool("cft_vfs_read", "Read VFS.", read_schema)
+  debug_assert(rdesc.contains("local_path"), "read description mentions local_path")
+  debug_assert(base_codec::json_get(prop(rschema, "properties"), "local_path").is_some(), "read schema has local_path")
+
+  let (odesc, oschema) = cmft_augment_vfs_tool("cft_tool_call", "Call CFT", read_schema)
+  debug_assert(odesc == "Call CFT", "non-VFS description untouched")
+  debug_assert(base_codec::json_get(prop(oschema, "properties"), "local_path").is_none(), "non-VFS schema untouched")
+
+  // Verify CmftState::tools applies augmentation to mounted session tools.
+  let state = CmftState::new()
+  let key = "channel:c:comma-2:cmft:router:vfs-schema"
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
+  state.mount(key, [spec], 1000L)
+  let srv = state.servers[key]["cft"]
+  let _ = srv.conn.outcome.lock()
+  srv.conn.outcome.set(
+    Some(
+      Ok(
+        "[{\"name\":\"cft_vfs_write\",\"description\":\"Write VFS\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"content\":{\"type\":\"string\"}},\"required\":[\"path\",\"content\"]}}]",
+      ),
+    ),
+  )
+  srv.conn.outcome.unlock()
+  let _ = state.settle_outcomes(1100L)
+  let listed = state.tools(key)
+  debug_assert(listed.length() == 1, "one tool listed")
+  let decl = listed[0].3
+  debug_assert(field(decl, "description").contains("local_path"), "mounted cft_vfs_write description augmented")
+  debug_assert(base_codec::json_get(prop(prop(decl, "inputSchema"), "properties"), "local_path").is_some(), "mounted cft_vfs_write schema augmented")
+}
+
+test "cmft_vfs_call write uploads relative and absolute local_path and validates errors" {
+  let ws = cmft_vfs_test_dir("write")
+  let sep = cmft_vfs_sep()
+  let shots = nodepath::join(sep, [ws, "shots"])
+  debug_assert(station_sys::mkdir_p(shots), "mkdir shots")
+  let file_path = nodepath::join(sep, [shots, "ui.png"])
+  let raw = Bytes::new(11)
+  raw[0] = 0x89 as Byte
+  raw[1] = 0x50 as Byte
+  raw[2] = 0x4E as Byte
+  raw[3] = 0x47 as Byte
+  raw[4] = 0x0D as Byte
+  raw[5] = 0x0A as Byte
+  raw[6] = 0x1A as Byte
+  raw[7] = 0x0A as Byte
+  raw[8] = 0x00 as Byte
+  raw[9] = 0xFF as Byte
+  raw[10] = 0x42 as Byte
+  debug_assert(station_sys::write_file_atomic(file_path, raw, mode=-1), "write sample png")
+  let expected_b64 = base_codec::base64_encode(raw)
+
+  let mut called = 0
+  let mut seen_content = ""
+  let mut seen_encoding = ""
+  let mut has_local = false
+  let invoke = fn(_name : String, args : base_codec::Json, _max : Int) -> base_codec::Json {
+    called = called + 1
+    seen_content = field(args, "content")
+    seen_encoding = field(args, "encoding")
+    has_local = base_codec::json_get(args, "local_path").is_some()
+    text_result("{\"ok\":true}", false)
+  }
+
+  // Relative local_path
+  let r1 = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/out/ui.png")), ("local_path", base_codec::json_str("shots/ui.png"))]),
+    ws,
+    invoke,
+  )
+  debug_assert(!cmft_vfs_reply_is_err(r1), "relative write succeeds")
+  debug_assert(called == 1 && seen_content == expected_b64 && seen_encoding == "base64" && !has_local, "base64 forwarded and local_path stripped")
+
+  // Absolute local_path
+  let r2 = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/out/abs.png")), ("local_path", base_codec::json_str(file_path))]),
+    ws,
+    invoke,
+  )
+  debug_assert(!cmft_vfs_reply_is_err(r2) && called == 2 && seen_content == expected_b64, "absolute write succeeds")
+
+  // Passthrough without local_path
+  let r3 = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/out/a.txt")), ("content", base_codec::json_str("hi")), ("encoding", base_codec::json_str("text"))]),
+    ws,
+    invoke,
+  )
+  debug_assert(!cmft_vfs_reply_is_err(r3) && called == 3 && seen_content == "hi" && seen_encoding == "text", "passthrough untouched")
+
+  // Validation errors must not invoke upstream
+  let before_errs = called
+  let e_both = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/a")), ("local_path", base_codec::json_str("shots/ui.png")), ("content", base_codec::json_str("x"))]),
+    ws,
+    invoke,
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_both) && cmft_vfs_reply_text(e_both).contains("not both"), "reject both local_path and content")
+
+  let e_missing = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/a")), ("local_path", base_codec::json_str("missing.png"))]),
+    ws,
+    invoke,
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_missing) && cmft_vfs_reply_text(e_missing).contains("not found"), "reject missing file")
+
+  let e_dir = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/a")), ("local_path", base_codec::json_str(shots))]),
+    ws,
+    invoke,
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_dir) && cmft_vfs_reply_text(e_dir).contains("not a regular file"), "reject directory")
+
+  let e_non_str = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/a")), ("local_path", base_codec::json_int(42))]),
+    ws,
+    invoke,
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_non_str) && cmft_vfs_reply_text(e_non_str).contains("non-empty string"), "reject non-string local_path")
+
+  let big_path = nodepath::join(sep, [ws, "too-big.bin"])
+  let big_bytes = Bytes::new(CMFT_VFS_MAX_WRITE_BYTES + 1)
+  debug_assert(station_sys::write_file_atomic(big_path, big_bytes, mode=-1), "write >8MiB file")
+  let e_big = cmft_vfs_call(
+    "cft_vfs_write",
+    base_codec::json_obj([("path", base_codec::json_str("/a")), ("local_path", base_codec::json_str(big_path))]),
+    ws,
+    invoke,
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_big) && cmft_vfs_reply_text(e_big).contains("8 MiB"), "reject >8 MiB file")
+  debug_assert(called == before_errs, "validation errors never invoke upstream")
+}
+
+test "cmft_vfs_call read saves >256 KiB binary and text files and handles errors" {
+  let ws = cmft_vfs_test_dir("read")
+  let sep = cmft_vfs_sep()
+  let n = 350 * 1024
+  let big = Bytes::new(n)
+  for i in 0..<n {
+    big[i] = (i & 0xFF) as Byte
+  }
+  let big_b64 = base_codec::base64_encode(big)
+
+  let mut seen_max = 0
+  let mut saw_local = false
+  let r_big = cmft_vfs_call(
+    "cft_vfs_read",
+    base_codec::json_obj([("path", base_codec::json_str("/vfs/big.png")), ("local_path", base_codec::json_str("nested/big.png"))]),
+    ws,
+    fn(_name : String, args : base_codec::Json, max_bytes : Int) -> base_codec::Json {
+      seen_max = max_bytes
+      saw_local = base_codec::json_get(args, "local_path").is_some()
+      let body = base_codec::json_obj([
+        ("path", base_codec::json_str("/vfs/big.png")),
+        ("mime", base_codec::json_str("image/png")),
+        ("size", base_codec::json_int(n)),
+        ("encoding", base_codec::json_str("base64")),
+        ("content", base_codec::json_str(big_b64)),
+        ("file_ref", base_codec::json_obj([("id", base_codec::json_str("fil_1"))])),
+      ])
+      text_result(base_codec::json_stringify(body), false)
+    },
+  )
+  debug_assert(!cmft_vfs_reply_is_err(r_big), "big binary read succeeds")
+  debug_assert(seen_max == CMFT_VFS_MAX_RESULT_BYTES && !saw_local, "uses 12 MiB max_bytes and strips local_path")
+  let meta = match base_codec::json_parse(cmft_vfs_reply_text(r_big)) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(base_codec::json_get(meta, "saved") is Some(Bool(true)), "saved true")
+  debug_assert(field(meta, "path") == "/vfs/big.png" && field(meta, "mime") == "image/png", "metadata preserved")
+  debug_assert(base_codec::json_get(meta, "content").is_none(), "no content echoed back")
+  let saved_path = nodepath::join(sep, [ws, "nested", "big.png"])
+  let on_disk = match station_sys::read_file_strict_capped(saved_path, (n + 1024).to_int64()) { Ok(b) => b; Err(_) => panic("read saved file") }
+  debug_assert(on_disk.length() == n && on_disk[0] == big[0] && on_disk[n - 1] == big[n - 1], "exact bytes written")
+
+  // Text file read
+  let r_txt = cmft_vfs_call(
+    "cft_vfs_read",
+    base_codec::json_obj([("path", base_codec::json_str("/vfs/note.txt")), ("local_path", base_codec::json_str("note.txt"))]),
+    ws,
+    fn(_name : String, _args : base_codec::Json, _max : Int) -> base_codec::Json {
+      let body = base_codec::json_obj([
+        ("path", base_codec::json_str("/vfs/note.txt")),
+        ("encoding", base_codec::json_str("text")),
+        ("content", base_codec::json_str("hello world")),
+      ])
+      text_result(base_codec::json_stringify(body), false)
+    },
+  )
+  debug_assert(!cmft_vfs_reply_is_err(r_txt), "text read succeeds")
+  let txt_on_disk = match station_sys::read_file_strict_capped(nodepath::join(sep, [ws, "note.txt"]), 1024L) { Ok(b) => b.to_string(); Err(_) => panic("read txt") }
+  debug_assert(txt_on_disk == "hello world", "text bytes written")
+
+  // Existing directory rejected before upstream call
+  let existing_dir = nodepath::join(sep, [ws, "adir"])
+  debug_assert(station_sys::mkdir_p(existing_dir), "mkdir adir")
+  let mut dir_called = 0
+  let e_dir = cmft_vfs_call(
+    "cft_vfs_read",
+    base_codec::json_obj([("path", base_codec::json_str("/vfs/a")), ("local_path", base_codec::json_str(existing_dir))]),
+    ws,
+    fn(_n : String, _a : base_codec::Json, _m : Int) -> base_codec::Json { dir_called = dir_called + 1; text_result("{}", false) },
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_dir) && cmft_vfs_reply_text(e_dir).contains("directory") && dir_called == 0, "reject existing dir")
+
+  // Upstream error passes through without writing file
+  let e_up = cmft_vfs_call(
+    "cft_vfs_read",
+    base_codec::json_obj([("path", base_codec::json_str("/vfs/miss")), ("local_path", base_codec::json_str("miss.bin"))]),
+    ws,
+    fn(_n : String, _a : base_codec::Json, _m : Int) -> base_codec::Json { text_result("not found", true) },
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_up) && cmft_vfs_reply_text(e_up) == "not found", "upstream error preserved")
+  debug_assert(station_sys::stat_raw(nodepath::join(sep, [ws, "miss.bin"])).is_none(), "no file written on upstream error")
+
+  // Invalid base64 (and non-ASCII base64) rejected
+  let e_b64 = cmft_vfs_call(
+    "cft_vfs_read",
+    base_codec::json_obj([("path", base_codec::json_str("/vfs/bad")), ("local_path", base_codec::json_str("bad.bin"))]),
+    ws,
+    fn(_n : String, _a : base_codec::Json, _m : Int) -> base_codec::Json {
+      let body = base_codec::json_obj([("path", base_codec::json_str("/vfs/bad")), ("encoding", base_codec::json_str("base64")), ("content", base_codec::json_str("!!!bad!!!"))])
+      text_result(base_codec::json_stringify(body), false)
+    },
+  )
+  debug_assert(cmft_vfs_reply_is_err(e_b64) && cmft_vfs_reply_text(e_b64).contains("invalid base64"), "invalid base64 rejected")
+}
