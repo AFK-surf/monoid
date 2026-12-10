@@ -17,7 +17,7 @@ pub struct ProfilesBatch {
   busy : signals::Signal[Bool]
   /// A batch of 分享 / 停止分享 runs (its button's progress; it locks nothing), and those asked meanwhile, in order.
   sharing : signals::Signal[Bool]
-  share_waiting : Array[() -> Unit]
+  share_waiting : Array[ShareBatch]
 }
 
 ///|
@@ -236,7 +236,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       let now = signals::untracked(picked)
       let any_shared = collections::arr_iter(now).any(fn(r) { can_share_row(r) && settings::flag(Some(r), "shared") })
       let any_cap = collections::arr_iter(now).any(fn(r) { profile_max_sessions(settings::field(Some(r), "profile")) })
-      sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.sharing, batch.share_waiting, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap, further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
+      sf::menu([Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() { stop_sharing_many(core, now, batch.sharing, batch.share_waiting, finished, still_here=still_here) }, icon="share", disabled=!any_shared),), Some(sf::menu_item_of(sf::t("web-pages.profiles.maxConcurrentSessions"), fn() { set_max_sessions_many(core, now, batch.busy, finished, still_here=still_here) }, icon="settings", disabled=!any_cap || signals::untracked(fn() { batch.sharing.get() }), further=true),)], from=sf::Beside::Node(at), side=view::Side::Top)
     }, fn(btn) {
       let bh = sf::button_height()
       sf::style_node(btn, fn() { pb_more_btn().then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")

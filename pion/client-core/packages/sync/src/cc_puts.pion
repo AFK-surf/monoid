@@ -417,7 +417,7 @@ fn ClientCore::puts_memory_shown(self : ClientCore, station : String, said : bas
   for x in present::cj_arr(said, "skills") {
     let key = puts_key(station, PutAt::Skill(present::cj_text(x, "name").unwrap_or("")))
     skills.push(match self.put_shown_now(key) {
-      Some(sh) => put_fields_over(sh, x, whole=false)
+      Some(sh) => put_fields_over(sh, x)
       None => x
     })
   }
@@ -448,14 +448,18 @@ fn ClientCore::put_read_after(self : ClientCore, station : String, at : PutAt, a
 
 /// What reads station `station`'s overview told again (its pages, its parts, its lists, the accounts' pages), in this
 /// turn, and the runtime told it as it is told a profile's models shown.
-fn ClientCore::puts_told(self : ClientCore, station : String) -> Unit {
+fn ClientCore::puts_told(self : ClientCore, station : String, memory : Bool = false) -> Unit {
+  // (a skill's sharing is the agents' memory's alone: that page told, nothing of the overview made again)
+  if memory {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "memory" && topic_text(t, "station") == station })
+    return
+  }
   self.overview_cache.drop_station(station)
   self.forget_profile_rows_workspace(self.membership.station_workspace(station, fallback_ws=self.workspace))
   self.outbox.tell(CoreEvent::OverlayApplied(station, "overview", "overview"))
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     match t.name {
       "profileDetail" | "profilePlaces" | "profile" | "profiles" | "profilesOverview" | "station" | "stationPart" | "stations" | "overview" | "connects" | "connect" => true
-      "memory" => topic_text(t, "station") == station
       _ => false
     }
   })
@@ -508,7 +512,7 @@ fn ClientCore::call_put(self : ClientCore, id : Int64, name : String, params : b
       None => sh.fields.set(s.field, [x])
     }
   }
-  self.puts_told(station)
+  self.puts_told(station, memory=plan.at.of_memory())
   let ask = PutAsk::{ id, at: plan.at, op: name, params, sets: plan.sets, seq, ws, gen }
   match self.puts.waiting.get(key) {
     Some(q) => q.push(ask)
@@ -595,7 +599,7 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
           Some(after) => self.put_mark(key, ask.seq, 1, after)
           None => {
             self.put_drop(key, ask.seq)
-            self.puts_told(station)
+            self.puts_told(station, memory=ask.at.of_memory())
           }
         }
         self.puts_known(station)
@@ -605,7 +609,7 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
         if put_refused(e) {
           // (refused: what it showed let go of; what was asked before it and is not yet known shown again)
           self.put_drop(key, ask.seq)
-          self.puts_told(station)
+          self.puts_told(station, memory=ask.at.of_memory())
           self.puts_known(station)
           self.put_failed_said(ask.op, ask.params, e)
         } else {
@@ -615,7 +619,7 @@ fn ClientCore::put_next(self : ClientCore, station : String, key : String) -> Un
             Some(after) => self.put_mark(key, ask.seq, 2, after)
             None => {
               self.put_drop(key, ask.seq)
-              self.puts_told(station)
+              self.puts_told(station, memory=ask.at.of_memory())
             }
           }
         }
@@ -871,6 +875,7 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
   }
   let memory_done = self.memory_docs.answered.get(station).unwrap_or(0L).to_int()
   let mut gone = false
+  let mut gone_memory = false
   let mut again = false
   for key in self.puts.shown.keys() {
     if !key.starts_with(prefix) {
@@ -882,7 +887,7 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
     }
     if self.auth.workspace_auth_gen(sh.ws) != sh.gen {
       self.puts.shown.remove(key)
-      gone = true
+      if sh.at.of_memory() { gone_memory = true } else { gone = true }
       continue
     }
     let thing = put_thing_said(base, sh.at, memory~)
@@ -901,7 +906,7 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
           let read_after = x.known_by > 0 && (if sh.at.of_memory() { memory_done } else { done }) >= x.known_by
           if put_said(sh.at, thing, f, x) || read_after {
             sh.fields.remove(f)
-            gone = true
+            if sh.at.of_memory() { gone_memory = true } else { gone = true }
           } else if !sh.at.of_memory() && next > x.known_by {
             // (the read it waited on said what came meanwhile over it, not the station's word alone: read again)
             x.known_by = next
@@ -920,5 +925,43 @@ fn ClientCore::puts_known(self : ClientCore, station : String) -> Unit {
   }
   if gone {
     self.puts_told(station)
+  }
+  if gone_memory {
+    self.puts_told(station, memory=true)
+  }
+}
+
+/// Station `station`'s stream open again: a skill's sharing whose read of the agents' memory never came (it may have
+/// been made) read again, so it is let go of by the station's word, never held for good.
+fn ClientCore::puts_memory_again(self : ClientCore, station : String) -> Unit {
+  if self.puts.shown.length() == 0 {
+    return
+  }
+  let prefix = station + "\nskill\u{1}"
+  let done = self.memory_docs.answered.get(station).unwrap_or(0L).to_int()
+  let waits : Array[PutField] = []
+  for key in self.puts.shown.keys() {
+    if !key.starts_with(prefix) {
+      continue
+    }
+    match self.puts.shown.get(key) {
+      Some(sh) => {
+        for f in sh.fields.keys() {
+          match sh.fields.get(f) {
+            Some(xs) => if xs.length() > 0 && xs[xs.length() - 1].state != 0 && xs[xs.length() - 1].known_by > done { waits.push(xs[xs.length() - 1]) }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if waits.length() == 0 {
+    return
+  }
+  self.read_memory_doc(station)
+  let seq = self.memory_docs.seqs.get(station).unwrap_or(0L).to_int()
+  for x in waits {
+    x.known_by = seq
   }
 }

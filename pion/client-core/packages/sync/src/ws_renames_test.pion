@@ -136,3 +136,41 @@ test "workspace.rename: a picture sent as the icon is the cloud's to keep; asked
   ch_must(core.ws_renames.shown.length() == 0 && cloud.asked.length() == 1, "sent, nothing shown")
   ch_must(core.doing.count() == 1, "waited on as before")
 }
+
+test "workspace.rename: two answered, the later said by the cloud's view first: the view never goes back to the older" {
+  let rt = effect::Runtime::new()
+  let cloud = WrnCloud::{ asked: [], done: [], reads: [] }
+  let core = wrn_core(rt, cloud)
+  let _ = wrn_rename(core, 1, "\"name\":\"Team\"")
+  let _ = wrn_rename(core, 2, "\"name\":\"Crew\"")
+  (cloud.done[0])(Ok(base_codec::json_obj([])))
+  let _ = rt.run_ready()
+  (cloud.done[1])(Ok(base_codec::json_obj([])))
+  let _ = rt.run_ready()
+  // (the view saying the later comes before the read after the first answer ends)
+  wrn_commit(core, "Crew")
+  ch_must(present::cj_text(wrn_view(core), "name") == Some("Crew"), "never back to the older: " + base_codec::json_stringify(wrn_view(core)))
+  ch_must(core.ws_renames.shown.length() == 0, "both let go of: the cloud took them in order")
+  (cloud.reads[0].1)()
+  ch_must(present::cj_text(wrn_view(core), "name") == Some("Crew"), "still the cloud's word")
+}
+
+test "workspace.rename: the workspace dropped here lets go of its renames, the one waiting told" {
+  let rt = effect::Runtime::new()
+  let cloud = WrnCloud::{ asked: [], done: [], reads: [] }
+  let core = wrn_core(rt, cloud)
+  let _ = wrn_rename(core, 1, "\"name\":\"Team\"")
+  let _ = wrn_rename(core, 2, "\"name\":\"Crew\"")
+  let _ = sp_answers(core)
+  let _ = core.take_ws_renames_touched()
+  let _ = core.drop_workspace(CH_WS)
+  ch_must(core.ws_renames.shown.length() == 0 && core.ws_renames.waiting.length() == 0, "nothing of it shown or waiting")
+  ch_must(core.take_ws_renames_touched(), "the runtime told to say the lists again")
+  match sp_answers(core).get(2) {
+    Some(a) => ch_must(present::cj_get(a, "error").is_some(), "the waiting caller told")
+    None => ch_must(false, "the waiting caller was never told")
+  }
+  (cloud.done[0])(Ok(base_codec::json_obj([])))
+  let _ = rt.run_ready()
+  ch_must(cloud.asked.length() == 1 && core.ws_renames.shown.length() == 0, "the late answer sends and shows nothing")
+}

@@ -5,6 +5,8 @@
 import "base_codec"
 import "effect"
 import "present"
+import "sql"
+import "store"
 
 fn pcl_call(core : ClientCore, id : Int, name : String, params : String) -> Option[base_codec::Json] {
   let r = ch_call(core, id, name, "{\"station\":\"" + ch_st("st1") + "\"," + params + "}")
@@ -70,4 +72,20 @@ test "preset.copy: one's own copied anew as one's own, named as asked; one nothi
     Some(f) => ch_must(base_codec::json_stringify(f).contains("http_404"), "none: " + base_codec::json_stringify(f))
     None => ch_must(false, "answered at once")
   }
+}
+
+test "preset.add: the device's records unreadable: never written over, refused, nothing carried" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", "{not json")
+  match pcl_call(core, 1, "preset.add", "\"name\":\"App\",\"dirs\":[\"/w/app\"]") {
+    Some(f) => ch_must(present::cj_get(f, "error").is_some(), "refused: " + base_codec::json_stringify(f))
+    None => ch_must(false, "answered at once")
+  }
+  match store::get_workspace_pref(core.db, CH_WS, "presetRecords") {
+    sql::SqlResult::Ok(Some(raw)) => ch_must(raw == "{not json", "kept as it was: " + raw)
+    _ => ch_must(false, "the record kept")
+  }
+  ch_must(st1.count("GET", "/presets/kept") == 0, "nothing carried")
 }

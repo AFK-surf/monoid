@@ -222,3 +222,59 @@ test "the account let go of with writes waiting: each waiting caller told, after
   }
   ch_must(!core.puts_shown(), "nothing shown")
 }
+
+/// Maple's agents' memory held with skill `review` shared from here as `share` says.
+fn pmx_memory(core : ClientCore, st1 : ChStation, share : String) -> Unit {
+  core.read_memory_doc(ch_st("st1"))
+  let _ = core.rt.run_ready()
+  st1.answer("GET", "/memory", 200, "{\"skills\":[{\"name\":\"review\",\"share\":" + share + "}]}")
+  let _ = core.rt.run_ready()
+}
+
+fn pmx_share(core : ClientCore) -> base_codec::Json {
+  present::cj_at(core.put_thing_shown(ch_st("st1"), PutAt::Skill("review")), "share")
+}
+
+test "skill.share: a skill shared with every station given a list of its own shows that list at once" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pmx_core(rt, st1)
+  // (shared from here with no list of its own: its share has no `allow`)
+  pmx_memory(core, st1, "{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\"}")
+  let _ = pmx_call(core, 1, "skill.share", "\"name\":\"review\",\"on\":true,\"allow\":[\"st2\"]")
+  ch_must(base_codec::json_stringify(present::cj_at(pmx_share(core), "allow")) == "[\"st2\"]", "its list shown at once: " + base_codec::json_stringify(pmx_share(core)))
+}
+
+test "skill.share: the read after the answer refused, or never answered and read again as the stream opens: never held for good" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = pmx_core(rt, st1)
+  pmx_memory(core, st1, "{\"id\":\"s1\",\"role\":\"host\",\"host\":\"st1\",\"allow\":[\"st2\"]}")
+  let _ = pmx_call(core, 1, "skill.share", "\"name\":\"review\",\"on\":false")
+  st1.answer("POST", "/skills/review/share", 200, "{}")
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown(), "waiting on the read after the answer")
+  st1.answer("GET", "/memory", 500, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "the read ended refused: the station's word, let go of")
+  // (again, its read never answered: read again as the station's stream opens)
+  let _ = pmx_call(core, 2, "skill.share", "\"name\":\"review\",\"on\":false")
+  st1.answer("POST", "/skills/review/share", 200, "{}")
+  let _ = rt.run_ready()
+  let reads = st1.count("GET", "/memory")
+  for i in 0..<st1.asked.length() {
+    let (m, p, _, k) = st1.asked[i]
+    if !st1.answered[i] && m == "GET" && p == "/memory" {
+      st1.answered[i] = true
+      k(effect::Exit::Failed(effect::EffectError::Custom("reset")))
+    }
+  }
+  let _ = rt.run_ready()
+  ch_must(core.puts_shown(), "never answered: still shown, it may have been made")
+  core.station_choices_opened(ch_st("st1"))
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/memory") == reads + 1, "read again as the stream opens")
+  st1.answer("GET", "/memory", 200, "{\"skills\":[{\"name\":\"review\"}]}")
+  let _ = rt.run_ready()
+  ch_must(!core.puts_shown(), "said: let go of")
+}

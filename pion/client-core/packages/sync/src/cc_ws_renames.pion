@@ -35,6 +35,9 @@ struct WsRename {
 
 /// Every workspace's renames shown (in the order asked) and those waiting to be sent: the account's.
 pub struct WsRenames {
+  /// Whether what is shown changed since the runtime last said the `workspaces` of every account again (`core_runtime`'s
+  /// drain, `take_ws_renames_touched`): a slot beside the primary tells only its own router.
+  mut touched : Bool
   shown : Map[String, Array[WsRename]]
   waiting : Map[String, Array[WsRename]]
   /// The rename of each workspace on its way, by its number.
@@ -43,7 +46,7 @@ pub struct WsRenames {
 }
 
 pub fn WsRenames::new() -> WsRenames {
-  WsRenames::{ shown: Map::new(), waiting: Map::new(), busy: Map::new(), seq: 0 }
+  WsRenames::{ touched: false, shown: Map::new(), waiting: Map::new(), busy: Map::new(), seq: 0 }
 }
 
 /// All let go of (the account gone): the calls of the renames waiting, never to be sent, answered by the caller.
@@ -58,6 +61,29 @@ fn WsRenames::clear(self : WsRenames) -> Array[Int64] {
   self.waiting.clear()
   self.busy.clear()
   ids
+}
+
+/// What of workspace `ws` is let go of (the workspace dropped here): what it shows, the one on its way (its answer
+/// then shows nothing) and those waiting, whose calls are given back to be answered by the caller.
+fn WsRenames::drop_workspace(self : WsRenames, ws : String) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  for a in self.waiting.get(ws).unwrap_or([]) {
+    ids.push(a.id)
+  }
+  if self.shown.contains(ws) {
+    self.touched = true
+  }
+  self.shown.remove(ws)
+  self.waiting.remove(ws)
+  self.busy.remove(ws)
+  ids
+}
+
+/// Whether what a rename shows changed since this was last asked; taken.
+pub fn ClientCore::take_ws_renames_touched(self : ClientCore) -> Bool {
+  let t = self.ws_renames.touched
+  self.ws_renames.touched = false
+  t
 }
 
 /// What of a rename is shown at once: its name as the cloud keeps one (trimmed, no run of white space, at most 80),
@@ -153,6 +179,7 @@ fn ClientCore::ws_renamed_list(self : ClientCore, value : base_codec::Json) -> b
 
 /// The pages that show a workspace's name told again.
 fn ClientCore::ws_renames_told(self : ClientCore, ws : String) -> Unit {
+  self.ws_renames.touched = true
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     t.name == "workspaces" || (t.name == "workspace" && (topic_text(t, "workspace") == ws || topic_text(t, "workspace").length() == 0))
   })
@@ -325,12 +352,14 @@ fn ClientCore::ws_renames_known(self : ClientCore, ws : String) -> Unit {
     _ => base_codec::Json::Null
   }
   let gen = self.auth.workspace_auth_gen(ws)
-  let kept : Array[WsRename] = []
+  // (the last answered rename the view says whole: it and every answered one before it let go of, the cloud having
+  // taken them in order, so an older one never shows over what the view says now)
+  let mut upto = -1
   for x in xs {
-    if x.gen != gen {
+    if x.gen != gen || x.state == 0 {
       continue
     }
-    let mut all = x.state != 0
+    let mut all = true
     for f in x.fields {
       let has = present::cj_text(said, f.0)
       let same = match f.1 {
@@ -339,9 +368,16 @@ fn ClientCore::ws_renames_known(self : ClientCore, ws : String) -> Unit {
       }
       all = all && same
     }
-    if !all {
-      kept.push(x)
+    if all && x.seq > upto {
+      upto = x.seq
     }
+  }
+  let kept : Array[WsRename] = []
+  for x in xs {
+    if x.gen != gen || (x.state != 0 && x.seq <= upto) {
+      continue
+    }
+    kept.push(x)
   }
   if kept.length() != xs.length() {
     if kept.length() == 0 { self.ws_renames.shown.remove(ws) } else { self.ws_renames.shown.set(ws, kept) }

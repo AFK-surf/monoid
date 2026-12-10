@@ -383,6 +383,8 @@ pub fn ClientCore::drop_workspace(
     Ok(_) => ()
   }
   let stations_hint = self.collect_stations_to_purge(ws)
+  // (its renames shown at once let go of, those waiting told: what they were asked under is gone)
+  self.puts_let_go(self.ws_renames.drop_workspace(ws))
   let res = self.drop_workspace_locked(ws, emit_boundary=emit_boundary)
   self.membership.leave_commit_guard()
   // Asynchronous host mirror & runtime callbacks run strictly OUTSIDE the commit critical section!

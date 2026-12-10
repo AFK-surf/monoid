@@ -9,6 +9,7 @@ import "base_codec"
 import "i18n"
 import "present"
 import "protocol"
+import "sql"
 import "store"
 
 /// `presetId`: a preset id made here, as a station makes one (`p-` and ten hexadecimal digits).
@@ -146,15 +147,30 @@ fn preset_made(base : base_codec::Json, p : base_codec::Json, dirs : Array[base_
   }
 }
 
-/// `keep`: record `r` put among the device's records of `ws` (as they are now), the presets' topics told, carried.
-fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json) -> Unit {
-  let held = self.stars_held_record(ws)
+/// `keep`: record `r` put among the device's records of `ws` (as they are now), the presets' topics told, carried. A kept
+/// record that cannot be read is never written over, and one that cannot be written down fails: neither is answered
+/// as done, nor told or carried.
+fn ClientCore::preset_keep(self : ClientCore, ws : String, r : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  let unkept = fn(why : String) -> protocol::CoreError { protocol::CoreError::{ code: "sql_error", message: why } }
+  let held = match store::get_workspace_pref(self.db, ws, "presetRecords") {
+    sql::SqlResult::Ok(None) => base_codec::json_obj([])
+    sql::SqlResult::Ok(Some(raw)) =>
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) if present::cj_is_obj(j) => j
+      _ => return Err(unkept("presetRecords: not readable"))
+    }
+    sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
+  }
   let existing = if present::cj_is_obj(present::cj_at(held, "records")) { present::cj_fields(present::cj_at(held, "records")).copy() } else { [] }
   base_codec::json_obj_set(existing, cj_string(r, "id").unwrap_or(""), r)
   let kept = views::records_kept_json(base_codec::json_obj(existing))
-  let _ = store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept)))
+  match store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, "records", kept))) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => return Err(unkept(e.to_string()))
+  }
   self.choose_changed()
   self.carry_all_presets(ws)
+  Ok(())
 }
 
 /// `writeBefore`: a change of a preset a station from before lists, written there the old way too (its own folders by
@@ -273,9 +289,10 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
         Err(e) => return fail(e)
       }
       match preset_made(fresh(base_codec::json_obj([])), params, dirs) {
-        Ok(r) => {
-          self.preset_keep(ws, r)
-          Some(protocol::CoreEvent::Ok(id, r, None))
+        Ok(r) =>
+        match self.preset_keep(ws, r) {
+          Ok(_) => Some(protocol::CoreEvent::Ok(id, r, None))
+          Err(e) => fail(e)
         }
         Err(e) => fail(e)
       }
@@ -295,10 +312,13 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
         Err(e) => return fail(e)
       }
       match preset_made(base, params, dirs) {
-        Ok(r) => {
-          self.preset_keep(ws, r)
-          self.preset_write_before(ws, r)
-          Some(protocol::CoreEvent::Ok(id, r, None))
+        Ok(r) =>
+        match self.preset_keep(ws, r) {
+          Ok(_) => {
+            self.preset_write_before(ws, r)
+            Some(protocol::CoreEvent::Ok(id, r, None))
+          }
+          Err(e) => fail(e)
         }
         Err(e) => fail(e)
       }
@@ -315,9 +335,13 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
         ("gone", base_codec::json_bool(true)),
         ("updatedAt", base_codec::json_int64(now)),
       ])
-      self.preset_keep(ws, gone)
-      self.preset_write_before(ws, gone)
-      Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+      match self.preset_keep(ws, gone) {
+        Ok(_) => {
+          self.preset_write_before(ws, gone)
+          Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+        }
+        Err(e) => fail(e)
+      }
     }
     _ => {
       // (`copy`: one's own, someone else's as last read, or the one picked, made one's own anew)
@@ -350,9 +374,10 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
         _ => ()
       }
       match preset_made(fresh(from), given, present::cj_arr(from, "dirs")) {
-        Ok(r) => {
-          self.preset_keep(ws, r)
-          Some(protocol::CoreEvent::Ok(id, r, None))
+        Ok(r) =>
+        match self.preset_keep(ws, r) {
+          Ok(_) => Some(protocol::CoreEvent::Ok(id, r, None))
+          Err(e) => fail(e)
         }
         Err(e) => fail(e)
       }

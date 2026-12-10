@@ -14,7 +14,7 @@ test "share batches: the second asked while the first goes waits its turn, then 
   let base = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
   let core = settings::Core::{ ..base, call: fn(name, params, done) { calls.push((name, params, done)) }, say: fn(_) { () } }
   let sharing = signals::signal(false)
-  let waiting : Array[() -> Unit] = []
+  let waiting : Array[ShareBatch] = []
   let finished : Array[Int] = []
   let one = fn(id : String, on : Bool) -> (String, String, codec::Json) {
     (id, "profile.share", settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("on", if on { codec::Json::True } else { codec::Json::False })]))

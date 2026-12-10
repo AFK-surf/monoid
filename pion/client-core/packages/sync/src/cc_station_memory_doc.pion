@@ -88,6 +88,9 @@ fn ClientCore::read_memory_doc(self : ClientCore, st : String) -> Unit {
           // (a skill's sharing shown at once: let go of where this read says it)
           self.puts_known(st)
         } else {
+          // (the read ended, refused: what waited on it is the station's word now, as it holds it)
+          self.memory_docs.answered.set(st, seq)
+          self.puts_known(st)
           // (a refusal held only where nothing the station said is: `!link.memory.has(MEMORY)`)
           match self.memory_doc_now(st) {
             Some(d) => if d.said.is_some() { return }
