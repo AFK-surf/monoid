@@ -935,6 +935,8 @@ export async function threadHistory(hub: Hub, key: string, thread: ThreadRow, co
     const pending = hub.historyPendingCard ? await hub.historyPendingCard(thread.id) : hub.store.pendingCard(thread.id)?.[0].n;
     const current = pending == null ? undefined : cards.get(pending);
     if (current) current.pending = true;
+    // Every system card still waiting is pending too: several wait at once (a vault's secrets asked one after another).
+    for (const n of hub.store.systemCardsWaiting(thread.id, [...cards.keys()])) cards.get(n)!.pending = true;
     // A choice that closed a card sent no message: said on the card, as nothing else in the thread says it.
     for (const [n, c] of hub.store.cardChoices(thread.id, [...cards.keys()])) {
       const name = (await chat?.userName?.(c.by).catch(() => null)) ?? null;
