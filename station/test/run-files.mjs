@@ -36,8 +36,11 @@ const out = stream.compose(spec);
 out.on("end", () => {
   if (process.env.GITHUB_ACTIONS !== "true" && process.env.STILLFAIL_TEST_TIMING !== "1") return;
   const listed = new Map();
+  let coreWeighted = new Set();
   try {
-    for (const m of readFileSync("../scripts/station-slice.sh", "utf8").matchAll(/(test\/[\w.-]+):(\d+)/g)) listed.set(m[1], Number(m[2]));
+    const table = readFileSync("../scripts/station-slice.sh", "utf8");
+    for (const m of table.matchAll(/(test\/[\w.-]+):(\d+)/g)) listed.set(m[1], Number(m[2]));
+    coreWeighted = new Set((table.match(/^core_weighted="([^"]*)"/m)?.[1] ?? "").split(/\s+/).filter(Boolean));
   } catch {}
   const rows = [...fileMs].map(([f, ms]) => [f, ms / 1000]).sort((a, b) => b[1] - a[1]);
   const slice = process.env.STATION_SLICE || process.env.STILLFAIL_STATION_SHARD || "all";
@@ -47,7 +50,13 @@ out.on("end", () => {
   for (let i = 0; i < long.length; i += 8) {
     process.stdout.write(`[timing]   ${long.slice(i, i + 8).map(([f, s]) => `${f}:${Math.round(s)}`).join(" ")}\n`);
   }
-  const stale = long.filter(([f, s]) => { const w = listed.get(f); return w === undefined ? true : s > 2 * w || s < w / 2; });
+  // Off both ways: a listed file that took more than twice or less than half its weight, whatever it took; an unlisted
+  // one (dealt at 2) that took 5 s or more. The model files dealt at core-seconds are left out (their wall is not that).
+  const stale = rows.filter(([f, s]) => {
+    if (coreWeighted.has(f)) return false;
+    const w = listed.get(f);
+    return w === undefined ? s >= 5 : s > 2 * w || s < w / 2;
+  });
   if (stale.length) {
     process.stdout.write(`[timing] station-slice.sh off by more than 2x (took / dealt at): ${stale.map(([f, s]) => `${f}:${Math.round(s)}/${listed.get(f) ?? 2}`).join(" ")}\n`);
   }

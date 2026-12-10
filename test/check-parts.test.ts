@@ -3,8 +3,12 @@
 // its parts, so none runs everything, and one names cloud-tests, so an `all` run (a change to CI) runs them once,
 // neither skipped nor twice. A change to the parts or to check.sh's two gates fails here first.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
@@ -28,11 +32,82 @@ test("the cloud's tests run in exactly one of them", () => {
 });
 
 test("check.sh gates them so: part ts only with no part named, part cloud-tests only with parts named", () => {
-  const steps = [...check.matchAll(/^(.*)\n(?:.*\n){0,2}?.*remembered "tests: cloud"/gm)];
   assert.equal((check.match(/remembered "tests: cloud"/g) ?? []).length, 2, "two places name the step");
   assert.match(check, /if \[ \$full = 1 \] && \[ -z "\$\{STILLFAIL_CHECK_PART:-\}" \]; then\n(?:\s*#.*\n)*\s*remembered "tests: cloud"/,
     "part ts runs them only when no part is named");
   assert.match(check, /if \[ -n "\$\{STILLFAIL_CHECK_PART:-\}" \] && part cloud-tests && \[ \$full = 1 \] && touches "\$ts_cloud"; then\n(?:.*\n){0,3}\s*remembered "tests: cloud"/,
     "part cloud-tests runs them only when parts are named");
-  void steps;
+});
+
+// --- what the cloud's tests read, said once in check.sh (cloud_inputs: the selection and the markers' key) -----------
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const cloudInputs = check.match(/^cloud_inputs="([^"]+)"$/m)![1]!.split(/\s+/);
+const covered = (file: string) => cloudInputs.some((p) => file === p || file.startsWith(p + "/"));
+
+// Every file cloud/src and cloud/test reach by a relative import or `new URL(…, import.meta.url)`, outside cloud/.
+function outsideCloud() {
+  const seen = new Set<string>(), outside = new Set<string>();
+  const exts = ["", ".ts", ".tsx", ".mts", ".js", ".mjs", "/index.ts", "/index.js"];
+  const resolveFrom = (from: string, spec: string) => {
+    if (!spec.startsWith(".")) return null;
+    const base = resolve(dirname(from), spec);
+    for (const e of exts) if (existsSync(base + e) && statSync(base + e).isFile()) return base + e;
+    return null;
+  };
+  const walk = (f: string) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    const rel = relative(root, f).replaceAll("\\", "/");
+    if (!rel.startsWith("cloud/")) outside.add(rel);
+    if (!/\.m?[jt]sx?$/.test(f)) return;
+    const src = readFileSync(f, "utf8");
+    const re = /(?:import|export)\s[^"']*?from\s*["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|import\s+["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url/g;
+    for (const m of src.matchAll(re)) {
+      const next = resolveFrom(f, (m[1] ?? m[2] ?? m[3] ?? m[4])!);
+      if (next) walk(next);
+    }
+  };
+  const list = (d: string): string[] =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === "node_modules" ? [] : list(join(d, e.name))) : [join(d, e.name)]));
+  for (const d of ["cloud/src", "cloud/test"]) for (const f of list(join(root, d))) if (/\.m?[jt]sx?$/.test(f)) walk(f);
+  return [...outside].sort();
+}
+
+test("every file the cloud's code and tests import from outside cloud/ is in cloud_inputs", () => {
+  const out = outsideCloud();
+  assert.ok(out.includes("shared/release-keys.ts"), `the walk reaches shared/release-keys.ts: ${out}`);
+  const missing = out.filter((f) => !covered(f));
+  assert.deepEqual(missing, [], "add these to cloud_inputs in scripts/check.sh");
+});
+
+test("the cloud's selection is made from cloud_inputs, not written apart", () => {
+  assert.match(check, /^ts_cloud=\$\(paths_re "\$cloud_inputs"\)$/m);
+  assert.doesNotMatch(check, /^\s*ts_cloud='/m, "no hand-written ts_cloud");
+});
+
+test("a change to one file outside cloud/ that the tests read changes their markers' key", () => {
+  // check.sh's inputs_key is `git ls-tree HEAD -- <inputs> scripts/check.sh` (and the tools' versions), cksummed.
+  const dir = mkdtempSync(join(tmpdir(), "check-parts-"));
+  try {
+    const git = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    git("init", "-q");
+    git("config", "user.email", "lin@example.com");
+    git("config", "user.name", "lin");
+    mkdirSync(join(dir, "shared"), { recursive: true });
+    mkdirSync(join(dir, "cloud"), { recursive: true });
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "cloud", "a.ts"), "export {};\n");
+    writeFileSync(join(dir, "scripts", "check.sh"), "#\n");
+    writeFileSync(join(dir, "shared", "release-keys.ts"), "export const k = 1;\n");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    const key = () => git("ls-tree", "HEAD", "--", ...cloudInputs, "scripts/check.sh");
+    const before = key();
+    writeFileSync(join(dir, "shared", "release-keys.ts"), "export const k = 2;\n");
+    git("commit", "-qam", "2");
+    assert.notEqual(key(), before, "shared/release-keys.ts is in the key");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

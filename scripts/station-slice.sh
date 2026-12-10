@@ -68,6 +68,8 @@ fi
 # workspace-connects 35 at 17), and the slices of today's runs ran 105-215 s. mb-reader-usage-page alone holds a
 # slice at 114-189 s whatever the deal. run-files.mjs's `[timing]` lines name each run's files off this list by more
 # than twice.
+# The model files dealt at their core-seconds, not their wall (run-files.mjs leaves them out of its comparison):
+core_weighted="test/rules-fork.test.ts test/rules-fork-person-a.test.ts test/lock-roster4.test.ts test/rules-fork-person-c.test.ts test/rules-fork-person-b.test.ts test/lock-fork-choice.test.ts test/lock-roster.test.ts"
 long="test/rules-fork.test.ts:170 test/mb-reader-usage-page.test.ts:151"
 long="$long test/rules-fork-person-a.test.ts:130 test/lock-roster4.test.ts:120"
 long="$long test/rules-fork-person-c.test.ts:109 test/rules-fork-person-b.test.ts:106 test/hub.test.ts:94"
