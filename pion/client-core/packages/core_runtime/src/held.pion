@@ -1,0 +1,109 @@
+// A turn of the core's thread that held it long, told (`core.held`, at most one a minute, as `core.flush` is): what
+// the turn was doing and the statements of the most steps in it, so a wait for the core (`queued_ms`) has a holder.
+// 1:1 with client/core-ts store.ts `heldTurn`.
+
+import "base_codec"
+import "sql"
+
+/// A turn this long is held.
+let HELD_MS : Int64 = 100L
+/// At most one `core.held` this often, saying how many there were and the worst of them.
+let HELD_TOLD_EVERY_MS : Int64 = 60000L
+/// The fingerprints of the most steps since the last one told, said beside it.
+let HELD_WINDOW_MOST : Int = 8
+
+struct HeldTurns {
+  mut rounds : Int
+  mut ms : Int64
+  mut worst_ms : Int64
+  mut worst_holder : String
+  mut worst_top : base_codec::Json
+  mut sent_at : Option[Int64]
+}
+
+fn HeldTurns::new() -> HeldTurns {
+  HeldTurns::{ rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_top: base_codec::json_arr([]), sent_at: None }
+}
+
+/// What the app's message `raw` asks, as a turn's holder: `call:<name>`, `subscribe:<topic>`, or its kind.
+fn held_holder(raw : base_codec::Json) -> String {
+  match base_codec::json_get(raw, "call") {
+    Some(base_codec::Json::Str(name)) => return "call:" + name
+    _ => ()
+  }
+  match base_codec::json_get(raw, "subscribe") {
+    Some(sub) =>
+    match base_codec::json_get(sub, "topic") {
+      Some(base_codec::Json::Str(t)) => return "subscribe:" + t
+      _ => return "subscribe"
+    }
+    None => ()
+  }
+  if base_codec::json_get(raw, "unsubscribe").is_some() { "unsubscribe" } else { "message" }
+}
+
+/// The meter's `entries` as `core.held` says them: fingerprint, text, calls, steps and µs.
+fn held_entries(entries : base_codec::Json, most : Int) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  let list = match entries {
+    base_codec::Json::Arr(l) => l
+    _ => []
+  }
+  for e in list {
+    if out.length() >= most { break }
+    let pick : Array[(String, base_codec::Json)] = []
+    for k in ["fp", "text", "calls", "steps", "us"] {
+      match base_codec::json_get(e, k) {
+        Some(v) => pick.push((k, v))
+        None => ()
+      }
+    }
+    out.push(base_codec::json_obj(pick))
+  }
+  base_codec::json_arr(out)
+}
+
+/// A turn that began at `t0_us` (the monotonic clock's) has ended, handling the app's message `raw` (or a wake):
+/// counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it asked
+/// of the shell then (a turn shorter makes and asks nothing).
+fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
+  let ms = (clock_monotonic_us() - t0_us) / 1000L
+  if ms < HELD_MS || sess.core.client_reporting() == Some(false) {
+    return
+  }
+  let holder = if wake { "wake" } else { match raw { Some(r) => held_holder(r); None => "message" } }
+  let h = sess.held
+  h.rounds += 1
+  h.ms += ms
+  if ms > h.worst_ms {
+    h.worst_ms = ms
+    h.worst_holder = holder
+    h.worst_top = match sql::turn_top(sess.sh, ms) {
+      sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "top").unwrap_or(base_codec::json_arr([])), 3)
+      sql::SqlResult::Err(_) => base_codec::json_arr([])
+    }
+  }
+  let now = sess.sh.rt.now()
+  match h.sent_at {
+    Some(at) if now - at < HELD_TOLD_EVERY_MS => return
+    _ => ()
+  }
+  let window = match sql::meter(sess.sh, take=true) {
+    sql::SqlResult::Ok(j) => held_entries(base_codec::json_get(j, "entries").unwrap_or(base_codec::json_arr([])), HELD_WINDOW_MOST)
+    sql::SqlResult::Err(_) => base_codec::json_arr([])
+  }
+  sess.core.client_span("core.held", [
+    ("stillfail.rounds", base_codec::json_int(h.rounds)),
+    ("stillfail.rounds_ms", base_codec::json_int64(h.ms)),
+    ("stillfail.held_ms", base_codec::json_int64(h.worst_ms)),
+    ("stillfail.holder", base_codec::json_str(h.worst_holder)),
+    ("stillfail.sql.turn", base_codec::json_str(base_codec::json_stringify(h.worst_top))),
+    ("stillfail.sql.window", base_codec::json_str(base_codec::json_stringify(window))),
+  ])
+  h.rounds = 0
+  h.ms = 0L
+  h.worst_ms = 0L
+  h.worst_holder = ""
+  h.worst_top = base_codec::json_arr([])
+  h.sent_at = Some(now)
+}

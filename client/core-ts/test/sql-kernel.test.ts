@@ -1,0 +1,162 @@
+// The statement budget and meter on the web's host (hosts/wasm-sql.ts) over SQLite's official WASM build, the cases
+// client/shell's sql_tests.rs, pion/client-core sqlite_shell's tests and the station's harness hold the other hosts to;
+// and the fingerprint every host makes, held to the shared vectors.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { fnv1aHex, normalizeSql, printOf } from "../src/hosts/sql-meter.ts";
+import { type WasmDb, WasmSql, setWebSqlStrict, wasmCapiOf } from "../src/hosts/wasm-sql.ts";
+import { SqlMeter } from "../src/hosts/sql-meter.ts";
+import type { SqlWithin } from "../src/host.ts";
+
+const ENDLESS = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r";
+const ENDLESS_WRITE = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r";
+
+const sqlite3 = await (await import("@sqlite.org/sqlite-wasm")).default();
+const capi = wasmCapiOf(sqlite3);
+
+function fresh(meter = new SqlMeter()): { sql: WasmSql; meter: SqlMeter } {
+  const db = new sqlite3.oo1.DB(":memory:") as unknown as WasmDb;
+  const sql = new WasmSql(db, capi, meter);
+  sql.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER)");
+  return { sql, meter };
+}
+
+const by = <T>(w: SqlWithin<T>): string => ("done" in w ? "done" : "preempted" in w ? w.preempted.by : `refused:${w.refused}`);
+const count = (sql: WasmSql) => sql.all("SELECT count(*) FROM t")[0]![0];
+
+test("every host's fingerprint is the shared vectors'", () => {
+  const vectors = JSON.parse(readFileSync(new URL("../../shell/tests/sql_fingerprints.json", import.meta.url), "utf8")) as { sql: string; text: string; fp: string }[];
+  assert.ok(vectors.length > 10);
+  for (const v of vectors) {
+    assert.equal(normalizeSql(v.sql), v.text, v.sql);
+    assert.equal(fnv1aHex(v.text), v.fp, v.sql);
+  }
+  // the station's harness says the same vectors (pion/station-test-harness sql_kernel_selftest.pion)
+  const harness = readFileSync(new URL("../../../pion/station-test-harness/packages/station_readops_harness/src/sql_kernel_selftest.pion", import.meta.url), "utf8");
+  for (const [, sql, text] of harness.matchAll(/\("((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)"\),/g)) {
+    const v = vectors.find((x) => x.sql === JSON.parse(`"${sql}"`));
+    assert.ok(v, `the harness's ${sql} is a shared vector`);
+    assert.equal(JSON.parse(`"${text}"`), v.text);
+  }
+  assert.ok(printOf("/* c */ -- d\n SELECT 1").select);
+  assert.ok(!printOf("PRAGMA user_version").select);
+  assert.ok(printOf("SELECT 1; DELETE FROM t").multi);
+  assert.ok(!printOf("SELECT ';' ;  ").multi);
+});
+
+test("the WASM build exports what a budget and the meter take", () => {
+  assert.ok(capi, "sqlite3_progress_handler, sqlite3_stmt_status, sqlite3_db_status");
+});
+
+test("a budget interrupts an endless read by steps and by time; giving way is the native hosts' alone", () => {
+  const { sql } = fresh();
+  const out = sql.allWithin!({ steps: 50_000 }, ENDLESS);
+  assert.equal(by(out), "steps");
+  assert.ok("preempted" in out && out.preempted.steps >= 50_000 && out.preempted.steps <= 51_000, JSON.stringify(out));
+  assert.equal(by(sql.allWithin!({ ms: 0 }, ENDLESS)), "ms");
+  // (the worker sees no page's message while SQLite runs: a budget that gives way runs to its steps)
+  assert.equal(by(sql.allWithin!({ yield: true, steps: 20_000 }, ENDLESS)), "steps");
+  assert.deepEqual(sql.allWithin!({ steps: 1000 }, "SELECT 1"), { done: [[1]] });
+});
+
+test("an interrupted write rolls back, and a step out of its budget rolls back whole and holds till it ends", () => {
+  const { sql } = fresh();
+  sql.run("INSERT INTO t (k) VALUES ('a')");
+  assert.equal(by(sql.runWithin!({ steps: 30_000 }, ENDLESS_WRITE)), "steps");
+  assert.equal(count(sql), 1);
+  const after: string[] = [];
+  const w = sql.step!({ steps: 30_000 }, () => {
+    sql.run("INSERT INTO t (k) VALUES ('in-step')");
+    try {
+      sql.run(ENDLESS_WRITE);
+    } catch (e) {
+      after.push((e as Error).message);
+    }
+    try {
+      sql.run("INSERT INTO t (k) VALUES ('after')");
+      after.push("ran after");
+    } catch (e) {
+      after.push((e as Error).message);
+    }
+  });
+  assert.equal(by(w), "steps");
+  assert.deepEqual(after, ["out of its budget (steps)", "out of its budget (steps)"]);
+  assert.equal(count(sql), 1);
+  assert.deepEqual(sql.step!({ steps: 1_000_000 }, () => sql.run("INSERT INTO t (k) VALUES ('fits')")), { done: 1 });
+  assert.equal(count(sql), 2);
+});
+
+test("a budget never rolls back another transaction, and runs one statement alone", () => {
+  const { sql } = fresh();
+  sql.exec("BEGIN IMMEDIATE");
+  sql.run("INSERT INTO t (k) VALUES ('pending')");
+  const b = { steps: 30_000 };
+  assert.equal(by(sql.runWithin!(b, "INSERT INTO t (k) VALUES ('x')")), "refused:in_transaction");
+  assert.equal(by(sql.allWithin!(b, "PRAGMA user_version")), "refused:in_transaction");
+  assert.equal(by(sql.allWithin!(b, "SAVEPOINT s")), "refused:in_transaction");
+  assert.equal(by(sql.step!(b, () => 1)), "refused:in_transaction");
+  assert.equal(by(sql.allWithin!(b, ENDLESS)), "steps");
+  assert.deepEqual(sql.allWithin!(b, "/* lead */ -- line\n WITH x(k) AS (SELECT k FROM t) SELECT k FROM x"), { done: [["pending"]] });
+  sql.exec("COMMIT");
+  assert.equal(count(sql), 1);
+  assert.equal(by(sql.allWithin!(b, "SELECT 1; DELETE FROM t")), "refused:multiple_statements");
+  const bare = new WasmSql(new sqlite3.oo1.DB(":memory:") as unknown as WasmDb);
+  assert.equal(by(bare.allWithin!(b, "SELECT 1")), "refused:no_budgets");
+});
+
+test("every statement is measured as SQLite counts it, its values never told; a turn sums by fingerprint", () => {
+  const { sql, meter } = fresh();
+  sql.run("INSERT INTO t VALUES (?, ?)", ["secret-param", 1]);
+  const q = "SELECT k, n FROM t WHERE n >= ? OR k = 'secret-text' ORDER BY n";
+  // (kept and run again: each run counts its own steps alone)
+  sql.all(q, [0]);
+  sql.all(q, [0]);
+  const table = meter.table(true);
+  const told = JSON.stringify(table);
+  assert.ok(!told.includes("secret"), told);
+  const e = table.entries.find((x) => x.text === "SELECT k, n FROM t WHERE n >= ? OR k = ? ORDER BY n")!;
+  assert.equal(e.calls, 2);
+  const own = new sqlite3.oo1.DB(":memory:");
+  own.exec("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER); INSERT INTO t VALUES ('secret-param', 1)");
+  const st = own.prepare(q);
+  st.bind([0]);
+  while (st.step());
+  const steps = sqlite3.capi.sqlite3_stmt_status(st.pointer!, 4, 0);
+  const sorts = sqlite3.capi.sqlite3_stmt_status(st.pointer!, 2, 0);
+  st.finalize();
+  assert.equal(e.steps, steps * 2);
+  assert.equal(e.stepsMax, steps);
+  assert.equal(e.sorts, sorts * 2);
+  assert.equal(e.fp.length, 16);
+  for (let i = 0; i < 50; i++) sql.all("SELECT k FROM t WHERE k = ?", [String(i)]);
+  const top = meter.turn(0);
+  assert.equal(top.top.find((x) => x.text === "SELECT k FROM t WHERE k = ?")?.calls, 50, JSON.stringify(top));
+});
+
+test("a test's ceiling fails a statement over it, naming its fingerprint; a step's budget and its own stand", () => {
+  const { sql } = fresh();
+  setWebSqlStrict(10_000);
+  try {
+    assert.throws(() => sql.all(ENDLESS), (e: Error) => e.message.startsWith("over the test budget of 10000 steps: ") && e.message.endsWith("SELECT count(*) FROM r"));
+    assert.deepEqual(sql.all("SELECT 1"), [[1]]);
+    // a budget of its own is the statement's, not the ceiling
+    assert.equal(by(sql.allWithin!({ steps: 30_000 }, ENDLESS)), "steps");
+  } finally {
+    setWebSqlStrict(0);
+  }
+  assert.equal(by(sql.allWithin!({ steps: 30_000 }, ENDLESS)), "steps");
+});
+
+test("a take begins the table again: past its 512 fingerprints, a new one has its own entry after", () => {
+  const { sql, meter } = fresh();
+  meter.table(true);
+  for (let i = 0; i < 520; i++) sql.all(`SELECT 1 AS c_${i}`);
+  meter.table(true);
+  assert.deepEqual(meter.turn(0).top, [], "the last statements let go of with the take");
+  sql.all("SELECT 2 AS fresh");
+  sql.all("SELECT 1 AS c_519");
+  const after = meter.table(true);
+  assert.ok(after.entries.some((e) => e.text === "SELECT ? AS fresh") && after.entries.some((e) => e.text === "SELECT ? AS c_519"), JSON.stringify(after));
+  assert.equal(after.other.calls, 0);
+});

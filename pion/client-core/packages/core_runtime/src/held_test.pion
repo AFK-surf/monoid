@@ -1,0 +1,31 @@
+import "base_codec"
+
+fn held_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("held: " + what)
+  }
+}
+
+test "a held turn's holder is what the app's message asked, as the TypeScript core names it" {
+  let call = base_codec::json_obj([("id", base_codec::json_int(1)), ("call", base_codec::json_str("cache.usage")), ("params", base_codec::json_obj([]))])
+  held_must(held_holder(call) == "call:cache.usage", "call")
+  let sub = base_codec::json_obj([("id", base_codec::json_int(2)), ("subscribe", base_codec::json_obj([("topic", base_codec::json_str("chat"))]))])
+  held_must(held_holder(sub) == "subscribe:chat", "subscribe")
+  held_must(held_holder(base_codec::json_obj([("unsubscribe", base_codec::json_int(2))])) == "unsubscribe", "unsubscribe")
+}
+
+test "what a held turn says of the meter is its fingerprints, texts and sums alone, at most so many" {
+  let e = fn(fp : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("fp", base_codec::json_str(fp)), ("text", base_codec::json_str("SELECT ?")), ("calls", base_codec::json_int(2)),
+      ("steps", base_codec::json_int(40)), ("us", base_codec::json_int(7)), ("hist", base_codec::json_arr([])),
+      ("stepsMax", base_codec::json_int(20)),
+    ])
+  }
+  let out = held_entries(base_codec::json_arr([e("a"), e("b"), e("c")]), 2)
+  held_must(
+    base_codec::json_stringify(out) == "[{\"fp\":\"a\",\"text\":\"SELECT ?\",\"calls\":2,\"steps\":40,\"us\":7},{\"fp\":\"b\",\"text\":\"SELECT ?\",\"calls\":2,\"steps\":40,\"us\":7}]",
+    base_codec::json_stringify(out),
+  )
+  held_must(base_codec::json_stringify(held_entries(base_codec::json_null(), 3)) == "[]", "none")
+}

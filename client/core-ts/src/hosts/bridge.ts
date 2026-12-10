@@ -64,7 +64,7 @@ import { FileSource } from "../file-source.ts";
 import { HostError } from "../error.ts";
 import type { CloseReason, Iroh, IrohAddr, IrohConnection, IrohEndpoint, IrohPath, IrohStats, IrohStream } from "../iroh.ts";
 import { createAccessCache } from "../iroh-access.ts";
-import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError } from "../host.ts";
+import { SOCKET_PING, SOCKET_PING_MS, type DbRange, type DuplexSocket, type Host, type HttpRequest, type HttpResponse, type LoopbackRequest, type Pull, type Sql, type SqlRow, type SqlValue, type StreamResponse, type TcpConnection, type SqlError, type Unzstd, sqlError, type SqlBudget, type SqlPreempted, type SqlWithin, type SqlMeterTable, type SqlTurnTop, SqlOutOfBudget } from "../host.ts";
 import type { ClientId, CoreMessage } from "../protocol.ts";
 import { t } from "../i18n.ts";
 import { service } from "../trace.ts";
@@ -138,8 +138,11 @@ export class Bridge {
 
   sync(op: string, json: unknown): unknown {
     const out = this.native.callSync(op, JSON.stringify(json ?? {}));
-    const parsed = JSON.parse(out) as { error?: string; value?: unknown };
+    const parsed = JSON.parse(out) as { error?: string; value?: unknown; preempted?: SqlPreempted; refused?: string };
     if (typeof parsed.error === "string") throw new HostError(parsed.error);
+    // (only a call that gave a budget, or one inside a step that ran out: sql.rs `SqlFail`)
+    if (parsed.preempted !== undefined) throw new SqlOutOfBudget(parsed.preempted);
+    if (typeof parsed.refused === "string") throw new SqlRefused(parsed.refused);
     return parsed.value;
   }
 
@@ -569,6 +572,26 @@ export class BridgeHost implements Host {
     });
   }
 
+  sqlMeter(take = false): SqlMeterTable | null {
+    try {
+      return this.#bridge.sync("sql.meter", { take }) as SqlMeterTable;
+    } catch {
+      return null;
+    }
+  }
+
+  sqlTurn(ms: number): SqlTurnTop | null {
+    try {
+      return this.#bridge.sync("sql.turn", { ms }) as SqlTurnTop;
+    } catch {
+      return null;
+    }
+  }
+
+  sqlStrict(steps: number): void {
+    this.#bridge.sync("sql.meter", { strict: steps });
+  }
+
   openDb(name: string): Effect.Effect<Sql, HostError | SqlError> {
     return Effect.try({ try: () => new BridgeSql(this.#bridge, name), catch: (e) => sqlError(e) });
   }
@@ -605,6 +628,26 @@ export class BridgeHost implements Host {
   }
 }
 
+/// A budget the shell would not run (`refused`): it would have rolled back a transaction another opened.
+class SqlRefused extends Error {
+  readonly why: string;
+  constructor(why: string) {
+    super(`refused: ${why}`);
+    this.why = why;
+  }
+}
+
+/// A call under a budget, as `Sql`'s `*Within` say how it ended.
+function within<T>(run: () => T): SqlWithin<T> {
+  try {
+    return { done: run() };
+  } catch (e) {
+    if (e instanceof SqlOutOfBudget) return { preempted: e.preempted };
+    if (e instanceof SqlRefused) return { refused: e.why };
+    throw e;
+  }
+}
+
 /// An account's database in the shell (SQLite, its statements prepared once there and kept), asked synchronously.
 export class BridgeSql implements Sql {
   readonly #bridge: Bridge;
@@ -620,8 +663,32 @@ export class BridgeSql implements Sql {
     try {
       return this.#bridge.sync(op, json);
     } catch (e) {
+      if (e instanceof SqlRefused) throw e;
       throw sqlError(e);
     }
+  }
+
+  allWithin(budget: SqlBudget, sql: string, params: readonly SqlValue[] = []): SqlWithin<SqlRow[]> {
+    return within(() => this.#ask("sql.all", { id: this.#id, sql, params, budget }) as SqlRow[]);
+  }
+
+  runWithin(budget: SqlBudget, sql: string, params: readonly SqlValue[] = []): SqlWithin<number> {
+    return within(() => this.#ask("sql.run", { id: this.#id, sql, params, budget }) as number);
+  }
+
+  step<T>(budget: SqlBudget, fn: () => T): SqlWithin<T> {
+    const begun = within(() => this.#ask("sql.begin", { id: this.#id, budget }));
+    if (!("done" in begun)) return begun as SqlWithin<T>;
+    let out: { ok: T } | { err: unknown };
+    try {
+      out = { ok: fn() };
+    } catch (e) {
+      out = { err: e };
+    }
+    const end = this.#ask("sql.end", { id: this.#id, commit: "ok" in out }) as { preempted?: SqlPreempted } | null;
+    if (end?.preempted !== undefined) return { preempted: end.preempted };
+    if ("err" in out) throw out.err;
+    return { done: out.ok };
   }
 
   exec(sql: string): void {

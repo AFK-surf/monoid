@@ -38,6 +38,10 @@ struct KeptStmt {
   stmt : sqlite_ffi::Stmt
   names : Array[String]
   reads_only : Bool
+  /// Its SQL's fingerprint (meter.pion) and its entry in the connection's meter, made as it is prepared and again
+  /// after each take of the meter (`meter_done`).
+  print : sqlite_ffi::Print
+  mut entry : Int
 }
 
 pub struct Db {
@@ -54,6 +58,19 @@ pub struct Db {
   mut snapshot_depth : Int
   mut schema_cache : Option[Map[String, Option[String]]]
   mut iter_depth : Int
+  /// A budget armed on the connection by a call `*_within` (meter.pion's contract): no test ceiling armed beside it.
+  mut armed : Bool
+  /// The test's ceiling armed for the statement stepping now (`meter_start`), and whether it ran out.
+  mut strict_armed : Bool
+  mut strict_out : Option[String]
+  /// The fingerprints of `exec`'s statements and of those run under a budget, with their meter entries (`print_for`).
+  exec_prints : Map[String, (sqlite_ffi::Print, Int)]
+  /// When the statement measured last ended (µs, -1 once read): the timing's end (`timing_end`), one clock read for both.
+  mut ended_us : Int64
+  /// An armed budget ran out (`*_within`): till the call that armed it ends, every new query and write fails
+  /// (`preempted_error`) and only what closes a transaction runs, so a read that swallowed the error makes no answer
+  /// of what it did not read.
+  mut sticky : Bool
 }
 
 fn Db::enter_schema_snapshot(self : Db) -> Unit {
@@ -508,6 +525,12 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int) -> Result[Db, SqlErr
     snapshot_depth: 0,
     schema_cache: None,
     iter_depth: 0,
+    armed: false,
+    strict_armed: false,
+    strict_out: None,
+    exec_prints: Map::new(),
+    ended_us: -1L,
+    sticky: false,
   }
   match db.exec("PRAGMA synchronous = NORMAL;") {
     Ok(_) => Ok(db)
@@ -545,6 +568,12 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     snapshot_depth: 0,
     schema_cache: None,
     iter_depth: 0,
+    armed: false,
+    strict_armed: false,
+    strict_out: None,
+    exec_prints: Map::new(),
+    ended_us: -1L,
+    sticky: false,
   }
 }
 
@@ -580,14 +609,36 @@ pub fn Db::total_changes(self : Db) -> Int64 {
 }
 
 pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
+  if self.sticky && !closes_tx(sql) {
+    return Err(preempted_error())
+  }
   self.changed = self.changed + 1
   self.invalidate_schema_cache_if_needed(sql)
-  let t0 = self.timing_now()
   match self.observer {
     Some(cb) => cb(sql, [], 0, 0)
     None => ()
   }
-  match self.raw.exec(sql) {
+  let off = sqlite_ffi::meter_off()
+  let began = if off { -1L } else { clock_monotonic_us() }
+  let t0 = self.timing_t0(began * 2L)
+  let done = self.raw.exec(sql)
+  if !off {
+    // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
+    let by = if self.armed { self.raw.budget_by() } else { 0 }
+    let failed_rc = match done { Ok(_) => 0; Err(e) => e.code }
+    let ended = clock_monotonic_us()
+    self.ended_us = ended
+    let (p, entry) = self.print_for(sql)
+    let steps = if self.armed { self.raw.budget_steps() } else { 0L }
+    let out = failed_rc == sqlite_ffi::SQLITE_INTERRUPT && by != 0
+    if self.raw.meter_note_exec(entry, steps, ended - began, ended, out) == sqlite_ffi::METER_STALE {
+      // (the meter taken since its entry was looked up: looked up again, for this one and those after)
+      let again = self.raw.meter_entry(p)
+      self.exec_prints.set(sql, (p, again))
+      let _ = self.raw.meter_note_exec(again, steps, ended - began, ended, out)
+    }
+  }
+  match done {
     Ok(_) => {
       self.timing_finish("exec", sql, t0, -1, None)
       Ok(())
@@ -624,6 +675,9 @@ fn bind_number(stmt : sqlite_ffi::Stmt, at : Int, d : Double, repr : String) -> 
 // un-normalized `base_codec::json_parse` output, which keeps `repr` on `1.0` and
 // would bind it as REAL).
 fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[KeptStmt, SqlError] {
+  if self.sticky {
+    return Err(preempted_error())
+  }
   let kept = match self.kept.get(sql) {
     Some(k) => k
     None => {
@@ -645,7 +699,8 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
         self.kept = Map::new()
         self.kept_list = []
       }
-      let k = KeptStmt::{ stmt: stmt, names: names, reads_only: stmt.readonly() }
+      let p = sqlite_ffi::print_of(sql)
+      let k = KeptStmt::{ stmt: stmt, names: names, reads_only: stmt.readonly(), print: p, entry: self.raw.meter_entry(p) }
       self.kept.set(sql, k)
       self.kept_list.push(k)
       k
@@ -713,7 +768,8 @@ fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> bas
 pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Result[Int, SqlError] {
   self.changed = self.changed + 1
   self.invalidate_schema_cache_if_needed(sql)
-  let t0 = self.timing_now()
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -721,19 +777,13 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.meter_abort(ms0)
       self.timing_finish("run", sql, t0, -1, Some(e.message))
       return Err(e)
     }
   }
-  if self.observer.is_some() {
-    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  }
   let rc = kept.stmt.step()
-  let obs_vm = if self.observer.is_some() {
-    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  } else {
-    0
-  }
+  let obs_vm = self.meter_done(kept, ms0, rc)
   let outcome : Result[Int, SqlError] = if rc == sqlite_ffi::SQLITE_ROW {
     Err(
       SqlError::{
@@ -742,7 +792,7 @@ pub fn Db::run(self : Db, sql : String, params : Array[base_codec::Json]) -> Res
       },
     )
   } else if rc != sqlite_ffi::SQLITE_DONE {
-    Err(SqlError::{ code: rc, message: self.errmsg() })
+    Err(self.stmt_error(rc))
   } else {
     Ok(self.raw.changes())
   }
@@ -772,7 +822,8 @@ fn Db::all_timed(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Map[String, base_codec::Json]], SqlError] {
-  let t0 = self.timing_now()
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -780,6 +831,7 @@ fn Db::all_timed(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.meter_abort(ms0)
       self.timing_finish(op, sql, t0, -1, Some(e.message))
       return Err(e)
     }
@@ -788,9 +840,6 @@ fn Db::all_timed(
     self.changed = self.changed + 1
   }
   self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
-  if self.observer.is_some() {
-    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Map[String, base_codec::Json]] = []
   let ncols = kept.names.length()
@@ -805,7 +854,8 @@ fn Db::all_timed(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
-      let err = SqlError::{ code: rc, message: self.errmsg() }
+      let _ = self.meter_done(kept, ms0, rc)
+      let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
@@ -813,11 +863,7 @@ fn Db::all_timed(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
-  let obs_vm = if self.observer.is_some() {
-    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  } else {
-    0
-  }
+  let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
@@ -971,7 +1017,8 @@ pub fn Db::all_rows(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Array[base_codec::Json]], SqlError] {
-  let t0 = self.timing_now()
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -979,6 +1026,7 @@ pub fn Db::all_rows(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.meter_abort(ms0)
       self.timing_finish("all", sql, t0, -1, Some(e.message))
       return Err(e)
     }
@@ -987,9 +1035,6 @@ pub fn Db::all_rows(
     self.changed = self.changed + 1
   }
   self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
-  if self.observer.is_some() {
-    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[base_codec::Json]] = []
   let ncols = kept.names.length()
@@ -1004,7 +1049,8 @@ pub fn Db::all_rows(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
-      let err = SqlError::{ code: rc, message: self.errmsg() }
+      let _ = self.meter_done(kept, ms0, rc)
+      let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
@@ -1012,11 +1058,7 @@ pub fn Db::all_rows(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
-  let obs_vm = if self.observer.is_some() {
-    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  } else {
-    0
-  }
+  let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)
@@ -1033,7 +1075,8 @@ pub fn Db::all_ordered(
   sql : String,
   params : Array[base_codec::Json],
 ) -> Result[Array[Array[(String, base_codec::Json)]], SqlError] {
-  let t0 = self.timing_now()
+  let ms0 = self.meter_start()
+  let t0 = self.timing_t0(ms0)
   let kept = match self.prepared(sql, params) {
     Ok(k) => k
     Err(e) => {
@@ -1041,6 +1084,7 @@ pub fn Db::all_ordered(
         Some(obs) => obs(sql, params, -1, 0)
         None => ()
       }
+      self.meter_abort(ms0)
       self.timing_finish("all", sql, t0, -1, Some(e.message))
       return Err(e)
     }
@@ -1049,9 +1093,6 @@ pub fn Db::all_ordered(
     self.changed = self.changed + 1
   }
   self.invalidate_schema_cache_for_prepared(sql, kept.reads_only)
-  if self.observer.is_some() {
-    let _ = kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  }
   let len_buf = sqlite_ffi::alloc_len_buf()
   let rows : Array[Array[(String, base_codec::Json)]] = []
   let ncols = kept.names.length()
@@ -1078,7 +1119,8 @@ pub fn Db::all_ordered(
     } else if rc == sqlite_ffi::SQLITE_DONE {
       break
     } else {
-      let err = SqlError::{ code: rc, message: self.errmsg() }
+      let _ = self.meter_done(kept, ms0, rc)
+      let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
@@ -1086,11 +1128,7 @@ pub fn Db::all_ordered(
     }
   }
   sqlite_ffi::free_ptr(len_buf)
-  let obs_vm = if self.observer.is_some() {
-    kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_VM_STEP, true)
-  } else {
-    0
-  }
+  let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   match self.observer {
     Some(obs) => obs(sql, params, rows.length(), obs_vm)

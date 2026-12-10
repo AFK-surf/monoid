@@ -42,6 +42,34 @@ int32_t stq_stmt_status(int64_t stmt, int32_t op, int32_t reset);
 // Single-owner thread contract: caller must serialize all calls on the same db/stmt handle.
 int32_t stq_bind_parameter_count(int64_t stmt);
 
+// A budget on a connection (single owner thread, as the connection): at most `steps` VM steps (< 0: none), `ms`
+// milliseconds from now (< 0: none), and (`give_way`) none while the process's waiting word is above 0. Checked by
+// SQLite's progress handler, installed only while armed: a statement over it fails SQLITE_INTERRUPT. `disarm` says why
+// it ran out (1 steps, 2 ms, 3 yield; 0 it did not); `steps` what it has seen (to within its look interval).
+int32_t stq_budget_arm(int64_t db, int64_t steps, int64_t ms, int32_t give_way);
+int32_t stq_budget_disarm(int64_t db);
+int32_t stq_budget_by(int64_t db);
+int64_t stq_budget_steps(int64_t db);
+// Where the process counts what waits for it (an aligned 64-bit word read atomically, alive while any budget is).
+void stq_set_waiting(const int64_t *word);
+// A test's ceiling on every statement's steps outside a budget (0: none).
+void stq_set_strict(int64_t steps);
+int64_t stq_strict(void);
+// The meter off (a benchmark's baseline alone).
+void stq_set_meter_off(int32_t off);
+int32_t stq_meter_off(void);
+// The connection's page cache misses so far (`SQLITE_DBSTATUS_CACHE_MISS`).
+int64_t stq_cache_misses(int64_t db);
+// The meter, a table a connection (station_sqlite.c says how it is kept): a fingerprint's entry, a statement counted
+// to it, the process's sums (JSON, `take` zeroes them), and one connection's last statements by fingerprint.
+int32_t stq_meter_entry(int64_t db, int64_t hash, const uint8_t *text, int32_t len);
+int64_t stq_meter_note(int64_t stmt, int64_t db, int32_t idx, int64_t us, int64_t ended_us, int32_t preempted);
+int32_t stq_meter_note_exec(int64_t db, int32_t idx, int64_t steps, int64_t us, int64_t ended_us, int32_t preempted);
+void *stq_meter_take(int32_t take, int64_t *out_len);
+void *stq_meter_turn(int64_t db, int64_t since_us, int32_t most, int64_t *out_len);
+// The calling thread's CPU time (ns), for a benchmark alone.
+int64_t stq_thread_cpu_ns(void);
+
 int32_t stq_bind_null(int64_t stmt, int32_t index);
 int32_t stq_bind_int64(int64_t stmt, int32_t index, int64_t value);
 int32_t stq_bind_double(int64_t stmt, int32_t index, double value);

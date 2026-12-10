@@ -61,6 +61,8 @@ struct RuntimeSession {
   pool : AccountDbPool
   core : sync::ClientCore
   telemetry : ClientTelemetry
+  /// The turns that held the core since `core.held` was last told (held.pion), the device's.
+  held : HeldTurns
   mut startup_trace : Option[ClientStartupTrace]
   refresh_coord : sync::AccountRefreshCoordinator
   accounts : Array[AccountInfo]
@@ -573,6 +575,7 @@ fn new_runtime_session(
     db: db,
     pool: pool,
     core: core,
+    held: HeldTurns::new(),
     telemetry: ClientTelemetry::new(),
     startup_trace: None,
     refresh_coord: refresh_coord,

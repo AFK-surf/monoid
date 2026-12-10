@@ -1,0 +1,456 @@
+//! The budget, the meter and the connections' locks of `sql.*` (sql.rs, sql_meter.rs): the conformance cases every
+//! host of the contract answers alike (pion/station sql_db's `meter_test.pion`, pion/client-core sqlite_shell's,
+//! client/core-ts `test/sql-kernel.test.ts` for the web's).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde_json::{Value, json};
+
+use crate::Shell;
+
+/// A query with no end: it counts until something stops it.
+const ENDLESS: &str = "WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT count(*) FROM r";
+/// A write with no end, inside a statement of its own.
+const ENDLESS_WRITE: &str = "INSERT INTO t (k) WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) SELECT 'w' || x FROM r";
+
+struct Fixture {
+    _dir: TempDir,
+    shell: Shell,
+    id: u64,
+}
+
+struct TempDir(std::path::PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fixture() -> Fixture {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!("sf-sql-kernel-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let shell = Shell::start(dir.clone(), complete, std::ptr::null_mut()).unwrap();
+    let id = shell.inner.sql("sql.open", &json!({ "name": "kernel" })).unwrap()["id"].as_u64().unwrap();
+    let f = Fixture { _dir: TempDir(dir), shell, id };
+    assert_eq!(f.ask("sql.exec", json!({ "sql": "CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER)" })), json!({ "value": null }));
+    f
+}
+
+extern "C" fn complete(_: *mut std::ffi::c_void, _: u64, _: *const u8, _: usize, _: *const u8, _: usize, _: *const u8, _: usize, _: u8) {}
+
+impl Fixture {
+    /// `op` on the fixture's database, as a core asks it (`call_sync`'s envelope).
+    fn ask(&self, op: &str, mut a: Value) -> Value {
+        if a.get("id").is_none() && !matches!(op, "sql.meter" | "sql.turn") {
+            a["id"] = json!(self.id);
+        }
+        serde_json::from_slice(&self.shell.call_sync(op, a.to_string().as_bytes())).unwrap()
+    }
+
+    fn count(&self) -> i64 {
+        self.ask("sql.all", json!({ "sql": "SELECT count(*) FROM t" }))["value"][0][0].as_i64().unwrap()
+    }
+
+    fn entry(&self, text_starts: &str) -> Value {
+        let m = self.ask("sql.meter", json!({}))["value"].clone();
+        m["entries"].as_array().unwrap().iter().find(|e| e["text"].as_str().unwrap().starts_with(text_starts)).cloned().unwrap_or(Value::Null)
+    }
+}
+
+#[test]
+fn sql_budget_steps_interrupts_an_endless_read() {
+    let f = fixture();
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "steps": 50_000 } }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    let steps = out["preempted"]["steps"].as_u64().unwrap();
+    assert!((50_000..=51_000).contains(&steps), "{out}");
+    let e = f.entry("WITH RECURSIVE");
+    assert_eq!(e["preempted"], 1, "{e}");
+    assert_eq!(e["calls"], 1);
+}
+
+#[test]
+fn sql_budget_ms_and_yield_interrupt_an_endless_read() {
+    let f = fixture();
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "ms": 0 } }));
+    assert_eq!(out["preempted"]["by"], "ms", "{out}");
+    // nothing waits: a budget that gives way runs on (bounded by its steps here)
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "yield": true, "steps": 20_000 } }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    // the app's messages waiting: it gives way at the first look
+    f.ask("sql.meter", json!({ "waiting": true }));
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "yield": true } }));
+    assert_eq!(out["preempted"]["by"], "yield", "{out}");
+    assert!(out["preempted"]["steps"].as_u64().unwrap() <= 1000, "{out}");
+    f.ask("sql.meter", json!({ "waiting": false }));
+    // the host's own word, as the core's host gives it
+    let word = Box::leak(Box::new(std::sync::atomic::AtomicI64::new(1)));
+    unsafe { crate::ffi::sf_shell_set_waiting(&f.shell, word.as_ptr()) };
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "yield": true } }));
+    assert_eq!(out["preempted"]["by"], "yield", "{out}");
+    word.store(0, Ordering::Release);
+    let out = f.ask("sql.all", json!({ "sql": "SELECT 1", "budget": { "yield": true } }));
+    assert_eq!(out["value"], json!([[1]]), "{out}");
+}
+
+#[test]
+fn sql_an_interrupted_write_rolls_back() {
+    let f = fixture();
+    f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('a')" }));
+    let out = f.ask("sql.run", json!({ "sql": ENDLESS_WRITE, "budget": { "steps": 30_000 } }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    assert_eq!(f.count(), 1);
+    assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], false);
+}
+
+#[test]
+fn sql_a_step_out_of_budget_rolls_back_whole_and_holds_till_it_ends() {
+    let f = fixture();
+    assert_eq!(f.ask("sql.begin", json!({ "budget": { "steps": 30_000 } })), json!({ "value": null }));
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('in-step')" }))["value"], 1);
+    let out = f.ask("sql.run", json!({ "sql": ENDLESS_WRITE }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    // every statement after it refused, never run outside the transaction meant for it
+    let after = f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('after')" }));
+    assert!(after["preempted"].is_object(), "{after}");
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert_eq!(end["value"]["preempted"]["by"], "steps", "{end}");
+    assert_eq!(f.count(), 0);
+    assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], false);
+    // a step that fits commits
+    f.ask("sql.begin", json!({ "budget": { "steps": 1_000_000 } }));
+    f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('fits')" }));
+    let end = f.ask("sql.end", json!({ "commit": true }));
+    assert!(end["value"]["steps"].is_u64(), "{end}");
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn sql_a_budget_never_rolls_back_another_transaction() {
+    let f = fixture();
+    f.ask("sql.exec", json!({ "sql": "BEGIN IMMEDIATE" }));
+    f.ask("sql.run", json!({ "sql": "INSERT INTO t (k) VALUES ('pending')" }));
+    let budget = json!({ "steps": 30_000 });
+    for (op, sql) in [("sql.run", ENDLESS_WRITE), ("sql.exec", "COMMIT"), ("sql.all", "PRAGMA user_version"), ("sql.exec", "VACUUM"), ("sql.all", "SAVEPOINT s")] {
+        let out = f.ask(op, json!({ "sql": sql, "budget": budget }));
+        assert_eq!(out, json!({ "refused": "in_transaction" }), "{sql}: {out}");
+    }
+    assert_eq!(f.ask("sql.begin", json!({ "budget": budget })), json!({ "refused": "in_transaction" }));
+    // a read alone runs, and SQLite leaves the transaction as it was when it is interrupted
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS, "budget": budget }));
+    assert_eq!(out["preempted"]["by"], "steps", "{out}");
+    assert_eq!(f.ask("sql.inTransaction", json!({}))["value"], true);
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT k FROM t", "budget": budget }))["value"], json!([["pending"]]));
+    f.ask("sql.exec", json!({ "sql": "COMMIT" }));
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn sql_with_no_budget_nothing_changes_but_the_meter() {
+    let f = fixture();
+    // the same statements as ever, answered as ever
+    assert_eq!(f.ask("sql.run", json!({ "sql": "INSERT INTO t VALUES (?, ?)", "params": ["a", 1] })), json!({ "value": 1 }));
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT k, n FROM t WHERE k = ?", "params": ["a"] })), json!({ "value": [["a", 1]] }));
+    assert!(f.ask("sql.run", json!({ "sql": "INSERT INTO t VALUES (?, ?)", "params": ["a", 2] }))["error"].is_string());
+    // measured as SQLite counts it: the same statement on a connection of the test's own gives the same steps
+    let sql = "SELECT k, n FROM t WHERE n >= ? ORDER BY n";
+    f.ask("sql.all", json!({ "sql": sql, "params": [0] }));
+    let e = f.entry("SELECT k, n FROM t WHERE n >= ?");
+    // (the database is the shell's alone, EXCLUSIVE: counted on a copy of its schema and rows)
+    let copy = rusqlite::Connection::open_in_memory().unwrap();
+    copy.execute_batch("CREATE TABLE t (k TEXT PRIMARY KEY, n INTEGER); INSERT INTO t VALUES ('a', 1);").unwrap();
+    let mut st = copy.prepare(sql).unwrap();
+    let _ = st.query_map([0], |_| Ok(())).unwrap().count();
+    assert_eq!(e["steps"].as_i64().unwrap(), i64::from(st.get_status(rusqlite::StatementStatus::VmStep)), "{e}");
+    assert_eq!(e["sorts"].as_i64().unwrap(), i64::from(st.get_status(rusqlite::StatementStatus::Sort)), "{e}");
+    assert_eq!(e["fullscan"].as_i64().unwrap(), i64::from(st.get_status(rusqlite::StatementStatus::FullscanStep)), "{e}");
+    assert_eq!(e["fp"].as_str().unwrap().len(), 16);
+    assert_eq!(e["calls"], 1);
+    // no value it was given, nor one written into its text, is in what it says
+    f.ask("sql.all", json!({ "sql": "SELECT n FROM t WHERE k = 'secret-in-text' OR k = ?", "params": ["secret-param"] }));
+    let all = f.ask("sql.meter", json!({ "take": true }))["value"].to_string();
+    assert!(!all.contains("secret"), "{all}");
+    assert!(all.contains("SELECT n FROM t WHERE k = ? OR k = ?"), "{all}");
+    assert_eq!(f.ask("sql.meter", json!({}))["value"]["entries"], json!([]));
+}
+
+#[test]
+fn sql_a_take_begins_the_table_again() {
+    let f = fixture();
+    f.ask("sql.meter", json!({ "take": true }));
+    // a connection's table full (ENTRIES_MOST fingerprints), then taken
+    for i in 0..512 {
+        f.ask("sql.all", json!({ "sql": format!("SELECT 1 AS c_{i}") }));
+    }
+    let full = f.ask("sql.meter", json!({ "take": true }))["value"].clone();
+    assert_eq!(full["entries"].as_array().unwrap().len(), 512);
+    assert_eq!(full["other"]["calls"], 0, "{}", full["other"]);
+    assert_eq!(f.ask("sql.turn", json!({ "ms": 60_000 }))["value"]["top"], json!([]), "the last statements let go of with the take");
+    // a fingerprint new since has an entry of its own, and one seen before (its index of the generation before) too
+    f.ask("sql.all", json!({ "sql": "SELECT 2 AS fresh" }));
+    f.ask("sql.all", json!({ "sql": "SELECT 1 AS c_7" }));
+    let after = f.ask("sql.meter", json!({ "take": true }))["value"].clone();
+    let texts: Vec<&str> = after["entries"].as_array().unwrap().iter().map(|e| e["text"].as_str().unwrap()).collect();
+    assert!(texts.contains(&"SELECT ? AS fresh") && texts.contains(&"SELECT ? AS c_7"), "{after}");
+    assert_eq!(after["other"]["calls"], 0, "{after}");
+}
+
+#[test]
+fn sql_strict_fails_a_statement_over_the_tests_ceiling() {
+    let f = fixture();
+    f.ask("sql.meter", json!({ "strict": 10_000 }));
+    let out = f.ask("sql.all", json!({ "sql": ENDLESS }));
+    assert!(out["error"].as_str().unwrap().starts_with("over the test budget of 10000 steps"), "{out}");
+    assert_eq!(f.ask("sql.all", json!({ "sql": "SELECT 1" })), json!({ "value": [[1]] }));
+    f.ask("sql.meter", json!({ "strict": 0 }));
+}
+
+#[test]
+fn sql_turn_tells_the_statements_of_the_most_steps() {
+    let f = fixture();
+    f.ask("sql.all", json!({ "sql": "SELECT 1" }));
+    f.ask("sql.all", json!({ "sql": ENDLESS, "budget": { "steps": 5_000 } }));
+    let top = f.ask("sql.turn", json!({ "ms": 60_000 }))["value"].clone();
+    assert!(top["top"][0]["text"].as_str().unwrap().starts_with("WITH RECURSIVE"), "{top}");
+    assert!(top["top"].as_array().unwrap().len() <= 3);
+    // a statement run many times shows once, its calls and steps summed
+    for i in 0..50 {
+        f.ask("sql.all", json!({ "sql": "SELECT k FROM t WHERE k = ?", "params": [i.to_string()] }));
+    }
+    let top = f.ask("sql.turn", json!({ "ms": 60_000 }))["value"].clone();
+    let many = top["top"].as_array().unwrap().iter().find(|e| e["text"] == "SELECT k FROM t WHERE k = ?").cloned().unwrap();
+    assert_eq!(many["calls"], 50, "{top}");
+}
+
+#[test]
+fn sql_a_budget_runs_one_statement_alone() {
+    let f = fixture();
+    let out = f.ask("sql.all", json!({ "sql": "SELECT 1; DELETE FROM t", "budget": { "steps": 1000 } }));
+    assert_eq!(out, json!({ "refused": "multiple_statements" }), "{out}");
+    let out = f.ask("sql.all", json!({ "sql": "/* lead */ -- line\n SELECT 1;", "budget": { "steps": 1000 } }));
+    assert_eq!(out, json!({ "value": [[1]] }), "{out}");
+}
+
+#[test]
+fn sql_delete_removes_the_files_only_once_the_statement_on_them_ended() {
+    let f = fixture();
+    let file = f._dir.0.join("databases/kernel.db");
+    let held = f.shell.inner.sqls.lock().unwrap().get(&f.id).map(|e| e.1.clone()).unwrap();
+    let guard = held.lock().unwrap();
+    let released = Arc::new(AtomicBool::new(false));
+    let (inner, seen, path) = (f.shell.inner.clone(), released.clone(), file.clone());
+    let deleter = std::thread::spawn(move || {
+        inner.sql("sql.delete", &json!({ "name": "kernel" })).unwrap();
+        assert!(seen.load(Ordering::Acquire), "deleted under a running statement");
+        assert!(!path.exists());
+    });
+    while f.shell.inner.sqls.lock().unwrap().contains_key(&f.id) {
+        std::thread::yield_now();
+    }
+    assert!(file.exists(), "removed before the statement ended");
+    released.store(true, Ordering::Release);
+    drop(guard);
+    deleter.join().unwrap();
+}
+
+#[test]
+fn sql_a_long_statement_on_one_connection_holds_no_other() {
+    let f = fixture();
+    let other = f.shell.inner.sql("sql.open", &json!({ "name": ":memory:" })).unwrap()["id"].as_u64().unwrap();
+    // hold the first connection as a statement running on it does
+    let held = f.shell.inner.sqls.lock().unwrap().get(&f.id).map(|e| e.1.clone()).unwrap();
+    let guard = held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let inner = f.shell.inner.clone();
+    let worker = std::thread::spawn(move || {
+        let _ = tx.send(inner.sql("sql.all", &json!({ "id": other, "sql": "SELECT 7" })).unwrap());
+    });
+    let answer = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("another connection waited on the one held");
+    assert_eq!(answer, json!([[7]]));
+    worker.join().unwrap();
+    drop(guard);
+}
+
+#[test]
+fn sql_close_waits_for_the_statement_running_on_it() {
+    let f = fixture();
+    let held = f.shell.inner.sqls.lock().unwrap().get(&f.id).map(|e| e.1.clone()).unwrap();
+    let guard = held.lock().unwrap();
+    let released = Arc::new(AtomicBool::new(false));
+    let (inner, id, seen) = (f.shell.inner.clone(), f.id, released.clone());
+    let closer = std::thread::spawn(move || {
+        inner.sql("sql.close", &json!({ "id": id })).unwrap();
+        // closed only once the statement let go of it
+        assert!(seen.load(Ordering::Acquire), "closed under a running statement");
+    });
+    // the closer has taken it out of the map (no new statement finds it) before it waits
+    while f.shell.inner.sqls.lock().unwrap().contains_key(&f.id) {
+        std::thread::yield_now();
+    }
+    released.store(true, Ordering::Release);
+    drop(guard);
+    closer.join().unwrap();
+    assert!(held.lock().unwrap().conn_closed());
+    assert!(f.ask("sql.all", json!({ "sql": "SELECT 1" }))["error"].as_str().unwrap().contains("no database"));
+}
+
+/// The calling thread's CPU time (ns): a benchmark's measure, steadier than the wall's on a loaded machine.
+fn thread_cpu_ns() -> u128 {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a valid out-pointer for the call.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    ts.tv_sec as u128 * 1_000_000_000 + ts.tv_nsec as u128
+}
+
+/// The modes' order for the `k`th turn of a benchmark: forwards, then backwards.
+fn turn_order(modes: usize, k: usize) -> Vec<usize> {
+    let order: Vec<usize> = (0..modes).collect();
+    if k % 2 == 0 { order } else { order.into_iter().rev().collect() }
+}
+
+/// What the meter and an armed budget cost a statement, against the same statements unmetered, as the core asks them
+/// (`call_sync` and its answer read): a point read, a 100-row range read and an insert, `N` a round (the range a tenth
+/// as many), in the thread's CPU time, ns a statement. The requests are written before they are timed, and the modes
+/// take turns every `BATCH` statements (forwards, then backwards), so a machine's load drifting meanwhile and a place
+/// in the turn weigh on each alike; each mode's ns is the median of `ROUNDS` rounds. A tool to run by hand: `cargo test
+/// --release --lib sql_bench -- --ignored --nocapture`; no check asserts on it.
+#[test]
+#[ignore]
+fn sql_bench_meter_overhead() {
+    const N: usize = 100_000;
+    const ROUNDS: usize = 9;
+    const BATCH: usize = 500;
+    let f = fixture();
+    f.ask("sql.exec", json!({ "sql": "BEGIN" }));
+    for i in 0..10_000 {
+        f.ask("sql.run", json!({ "sql": "INSERT INTO t VALUES (?, ?)", "params": [format!("k{i:05}"), i] }));
+    }
+    f.ask("sql.exec", json!({ "sql": "COMMIT" }));
+    let point = |i: usize| json!({ "id": f.id, "sql": "SELECT k, n FROM t WHERE k = ?", "params": [format!("k{:05}", i % 10_000)] });
+    let range = |i: usize| json!({ "id": f.id, "sql": "SELECT k, n FROM t WHERE k >= ? ORDER BY k LIMIT 100", "params": [format!("k{:05}", i % 9_000)] });
+    let insert = |i: usize| json!({ "id": f.id, "sql": "INSERT OR REPLACE INTO t VALUES (?, ?)", "params": [format!("w{:05}", i % 5_000), i] });
+    type Make<'a> = &'a dyn Fn(usize) -> Value;
+    let cases: [(&str, &str, Make, usize); 3] = [("point read", "sql.all", &point, N), ("100-row range", "sql.all", &range, N / 10), ("insert", "sql.run", &insert, N)];
+    let modes = [("unmetered", true, false), ("metered", false, false), ("metered+budget", false, true)];
+    for (name, op, make, n) in cases {
+        let asks: Vec<Vec<String>> = modes
+            .iter()
+            .map(|(_, _, armed)| {
+                (0..n)
+                    .map(|i| {
+                        let mut a = make(i);
+                        if *armed {
+                            a["budget"] = json!({ "steps": 1_000_000_000u64, "ms": 600_000 });
+                        }
+                        a.to_string()
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut rounds: [Vec<u128>; 3] = Default::default();
+        for _ in 0..ROUNDS {
+            let mut ns = [0u128; 3];
+            for from in (0..n).step_by(BATCH) {
+                // (in turn forwards, then backwards: a place in the turn weighs on each mode alike)
+                for m in turn_order(3, from / BATCH) {
+                    let off = modes[m].1;
+                    super::sql::METER_OFF.store(off, Ordering::Relaxed);
+                    let t = thread_cpu_ns();
+                    for a in &asks[m][from..(from + BATCH).min(n)] {
+                        let out = f.shell.call_sync(op, a.as_bytes());
+                        assert!(out.starts_with(b"{\"value\""), "{}", String::from_utf8_lossy(&out));
+                    }
+                    ns[m] += thread_cpu_ns() - t;
+                }
+            }
+            for m in 0..3 {
+                rounds[m].push(ns[m] / n as u128);
+            }
+        }
+        super::sql::METER_OFF.store(false, Ordering::Relaxed);
+        let median = |v: &mut Vec<u128>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let ns: Vec<u128> = rounds.iter_mut().map(median).collect();
+        let base = ns[0] as i128;
+        let lines: Vec<String> = modes
+            .iter()
+            .enumerate()
+            .map(|(m, (mode, _, _))| {
+                let d = ns[m] as i128 - base;
+                if m == 0 { format!("{mode} {} ns", ns[m]) } else { format!("{mode} {} ns ({d:+} ns, {:+.1}%)", ns[m], d as f64 * 100.0 / base as f64) }
+            })
+            .collect();
+        println!("BENCH shell {name} x{n} x{ROUNDS}: {}", lines.join(" | "));
+    }
+}
+
+/// What the meter costs a chat opened, on real files: the statements the client core read as it opened a chat on the
+/// real-size workspace (client/core-ts test/cold-open.test.ts with `COLD_OPEN_TRACE=<dir>`: each database as it stood
+/// before, `open.json` the statements, their parameters and the database each read), replayed as the core asks them,
+/// unmetered and metered in turn every replay, `REPLAYS` replays a round, in the thread's CPU time, the median of
+/// `ROUNDS` rounds. A tool to run by hand: `SQL_OPEN_TRACE=<dir> cargo test --release --lib sql_bench_open -- --ignored
+/// --nocapture`; no check asserts on it.
+#[test]
+#[ignore]
+fn sql_bench_open_trace() {
+    const REPLAYS: usize = 2_000;
+    const ROUNDS: usize = 9;
+    let Ok(trace) = std::env::var("SQL_OPEN_TRACE") else { return println!("BENCH shell chat open: SQL_OPEN_TRACE not set") };
+    let trace = std::path::PathBuf::from(trace);
+    let read: Vec<Value> = serde_json::from_slice(&std::fs::read(trace.join("open.json")).unwrap()).unwrap();
+    let f = fixture();
+    // (each database the trace read, copied in as one of the shell's own files and opened as the core opens it)
+    let mut ids = std::collections::HashMap::<String, u64>::new();
+    for r in &read {
+        let db = r["db"].as_str().unwrap().to_string();
+        if ids.contains_key(&db) {
+            continue;
+        }
+        let name = format!("open{}", ids.len());
+        std::fs::copy(trace.join(format!("{db}.db")), f._dir.0.join("databases").join(format!("{name}.db"))).unwrap();
+        let id = f.shell.inner.sql("sql.open", &json!({ "name": name })).unwrap()["id"].as_u64().unwrap();
+        ids.insert(db, id);
+    }
+    let asks: Vec<String> = read.iter().map(|r| json!({ "id": ids[r["db"].as_str().unwrap()], "sql": r["sql"], "params": r["params"] }).to_string()).collect();
+    // (the two modes in turn every replay, each round's ns a replay summed over its replays, the median of the rounds)
+    let mut rounds: [Vec<u128>; 2] = Default::default();
+    for _ in 0..ROUNDS {
+        let mut ns = [0u128; 2];
+        for k in 0..REPLAYS {
+            for m in turn_order(2, k) {
+                super::sql::METER_OFF.store(m == 0, Ordering::Relaxed);
+                let t = thread_cpu_ns();
+                for a in &asks {
+                    let out = f.shell.call_sync("sql.all", a.as_bytes());
+                    assert!(out.starts_with(b"{\"value\""), "{}", String::from_utf8_lossy(&out));
+                }
+                ns[m] += thread_cpu_ns() - t;
+            }
+        }
+        for m in 0..2 {
+            rounds[m].push(ns[m] / REPLAYS as u128);
+        }
+    }
+    super::sql::METER_OFF.store(false, Ordering::Relaxed);
+    let ns: Vec<u128> = rounds
+        .iter_mut()
+        .map(|v| {
+            v.sort();
+            v[v.len() / 2]
+        })
+        .collect();
+    let d = ns[1] as i128 - ns[0] as i128;
+    println!(
+        "BENCH shell chat open ({} statements, files) x{REPLAYS} x{ROUNDS}: unmetered {} ns | metered {} ns ({d:+} ns, {:+.2}%, {:+} ns a statement)",
+        asks.len(),
+        ns[0],
+        ns[1],
+        d as f64 * 100.0 / ns[0] as f64,
+        d / asks.len().max(1) as i128
+    );
+}
