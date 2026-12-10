@@ -28,21 +28,13 @@ let ROUTER_CONNECTS_SQL : String = "SELECT connect FROM comma_router_connects WH
 
 let TASK_PARTICIPANTS_SQL : String = "SELECT connect, email FROM comma_task_participants WHERE thread = ? ORDER BY connect, email LIMIT 128"
 
-let THREAD_PEOPLE_BATCH_SQL : String = "SELECT CAST(p.thread AS TEXT) AS thread, p.author FROM json_each(?1) j CROSS JOIN thread_people p ON p.thread = CAST(j.value AS INTEGER)"
-
-let ROUTER_CONNECTS_BATCH_SQL : String = "SELECT CAST(c.thread AS TEXT) AS thread, c.connect FROM json_each(?1) j CROSS JOIN comma_router_connects c ON c.thread = CAST(j.value AS INTEGER)"
-
-let TASK_PARTICIPANTS_BATCH_SQL : String = "SELECT CAST(p.thread AS TEXT) AS thread, p.connect, p.email FROM json_each(?1) j CROSS JOIN comma_task_participants p ON p.thread = CAST(j.value AS INTEGER)"
-
 let UNREAD_SAID_COVERING_SQL : String = "SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL WHERE t.thread = ?"
 
 let UNREAD_SAID_LEGACY_SQL : String = "SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread = ?"
 
-let UNREAD_SAID_BATCH_COVERING_SQL : String = "SELECT CAST(t.thread AS TEXT) AS thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL"
+let UNREAD_SAID_BATCH_COVERING_SQL : String = "SELECT t.thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL"
 
-let UNREAD_SAID_BATCH_LEGACY_SQL : String = "SELECT CAST(t.thread AS TEXT) AS thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e ON e.thread = t.thread AND e.n = t.said_n"
-
-let UNREAD_READS_BATCH_SQL : String = "SELECT CAST(json_extract(p.value, '$[0]') AS TEXT) AS thread, r.n FROM json_each(?1) p CROSS JOIN reads r ON r.viewer = json_extract(p.value, '$[1]') AND r.thread = CAST(json_extract(p.value, '$[0]') AS INTEGER)"
+let UNREAD_SAID_BATCH_LEGACY_SQL : String = "SELECT t.thread, e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
 
 /// /^[^\s@]+@[^\s@]+$/
 pub fn participant_email_like(s : String) -> Bool {
@@ -87,8 +79,9 @@ fn person_cached(
 
 /// outflow.ts `participantsOf`: the human participant emails of a chat (its creator if a valid email, plus anyone who
 /// spoke in it via `thread_people`, excluding the Comma Router and non-email ids), lowercase, distinct, at most 32.
-fn outflow_participants_from(
-  authors : Array[String],
+fn outflow_participants(
+  db : sql_db::Db,
+  thread_id : base_codec::Json,
   surface : base_codec::Json,
   connect : Option[String],
   creator_email : Option[String],
@@ -113,11 +106,18 @@ fn outflow_participants_from(
     None => ()
   }
   let is_chat = readops_chats::mb_json_eq(surface, base_codec::json_str("chat"))
-  for i in 0..<authors.length() {
+  let rows = match db.all(PARTICIPANTS_SQL, [thread_id]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  for i in 0..<rows.length() {
     if out.length() >= MAX_PARTICIPANTS {
       break
     }
-    let author = authors[i]
+    let author = match readops_core::field(rows[i], "author") {
+      base_codec::Json::Str(a) => a
+      _ => continue
+    }
     if is_chat {
       if author.starts_with("slack:") || author == "local" {
         continue
@@ -150,32 +150,6 @@ fn outflow_participants_from(
   Ok(res)
 }
 
-fn outflow_participants(
-  db : sql_db::Db,
-  thread_id : base_codec::Json,
-  surface : base_codec::Json,
-  connect : Option[String],
-  creator_email : Option[String],
-  people_cache : Map[String, base_codec::Json],
-  teams_cache : TeamsCache,
-  client : builders_core::ShellClient,
-  data : String,
-  sep : String,
-) -> Result[Array[base_codec::Json], readops_core::ReadError] {
-  let rows = match db.all(PARTICIPANTS_SQL, [thread_id]) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let authors : Array[String] = []
-  for i in 0..<rows.length() {
-    match readops_core::field(rows[i], "author") {
-      base_codec::Json::Str(a) => authors.push(a)
-      _ => ()
-    }
-  }
-  outflow_participants_from(authors, surface, connect, creator_email, people_cache, teams_cache, client, data, sep)
-}
-
 /// Extracts `<cid>` from `slack:<cid>:<req>`, or None when malformed / empty.
 pub fn legacy_router_connect(author : String) -> Option[String] {
   if !author.starts_with("slack:") {
@@ -195,26 +169,46 @@ pub fn legacy_router_connect(author : String) -> Option[String] {
 }
 
 /// outflow.ts `routerConnectsOf`: returns `(has_router, router_connects)` for a still.fail chat.
-fn outflow_router_connects_from(
-  recorded_raw : Array[String],
-  slack_authors : Array[String],
-) -> (Bool, Array[base_codec::Json]) {
+fn outflow_router_connects(
+  db : sql_db::Db,
+  thread_id : base_codec::Json,
+  has_table : Bool,
+) -> Result[(Bool, Array[base_codec::Json]), readops_core::ReadError] {
   let recorded : Array[String] = []
-  for i in 0..<recorded_raw.length() {
-    let trimmed = jscase::trim(recorded_raw[i])
-    if trimmed != "" &&
-    js_json::utf16_len(trimmed) <= MAX_PARTICIPANT_TEXT &&
-    !host_shim::str_arr_contains(recorded, trimmed) {
-      recorded.push(trimmed)
+  if has_table {
+    let rows = match db.all(ROUTER_CONNECTS_SQL, [thread_id]) {
+      Ok(rs) => rs
+      Err(e) => return Err(readops_core::map_sql_err(e))
+    }
+    for i in 0..<rows.length() {
+      match readops_core::field(rows[i], "connect") {
+        base_codec::Json::Str(c) => {
+          let trimmed = jscase::trim(c)
+          if trimmed != "" &&
+          js_json::utf16_len(trimmed) <= MAX_PARTICIPANT_TEXT &&
+          !host_shim::str_arr_contains(recorded, trimmed) {
+            recorded.push(trimmed)
+          }
+        }
+        _ => ()
+      }
     }
   }
-  let has_any_slack = slack_authors.length() > 0
+  let slack_rows = match db.all(ROUTER_WROTE_SQL, [thread_id]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  let has_any_slack = slack_rows.length() > 0
   let combined : Array[String] = []
   for i in 0..<recorded.length() {
     combined.push(recorded[i])
   }
-  for i in 0..<slack_authors.length() {
-    let cid = match legacy_router_connect(slack_authors[i]) {
+  for i in 0..<slack_rows.length() {
+    let author = match readops_core::field(slack_rows[i], "author") {
+      base_codec::Json::Str(a) => a
+      _ => continue
+    }
+    let cid = match legacy_router_connect(author) {
       Some(c) => c
       None => continue
     }
@@ -231,7 +225,7 @@ fn outflow_router_connects_from(
     }
   }
   if combined.length() == 0 {
-    return (has_any_slack, [])
+    return Ok((has_any_slack, []))
   }
   let sorted = readops_core::stable_sort(combined, fn(a : String, b : String) -> Int {
     shortlex_compare(a, b)
@@ -241,52 +235,33 @@ fn outflow_router_connects_from(
   for i in 0..<cap {
     res.push(base_codec::json_str(sorted[i]))
   }
-  (true, res)
-}
-
-fn outflow_router_connects(
-  db : sql_db::Db,
-  thread_id : base_codec::Json,
-  has_table : Bool,
-) -> Result[(Bool, Array[base_codec::Json]), readops_core::ReadError] {
-  let recorded_raw : Array[String] = []
-  if has_table {
-    let rows = match db.all(ROUTER_CONNECTS_SQL, [thread_id]) {
-      Ok(rs) => rs
-      Err(e) => return Err(readops_core::map_sql_err(e))
-    }
-    for i in 0..<rows.length() {
-      match readops_core::field(rows[i], "connect") {
-        base_codec::Json::Str(c) => recorded_raw.push(c)
-        _ => ()
-      }
-    }
-  }
-  let slack_rows = match db.all(ROUTER_WROTE_SQL, [thread_id]) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let slack_authors : Array[String] = []
-  for i in 0..<slack_rows.length() {
-    match readops_core::field(slack_rows[i], "author") {
-      base_codec::Json::Str(a) => slack_authors.push(a)
-      _ => ()
-    }
-  }
-  Ok(outflow_router_connects_from(recorded_raw, slack_authors))
+  Ok((true, res))
 }
 
 /// outflow.ts `connectParticipantsOf`: per-connect participant emails recorded via `task.say` for a still.fail chat.
-fn outflow_connect_participants_from(
-  pairs : Array[(String, String)],
-) -> Option[base_codec::Json] {
-  if pairs.length() == 0 {
-    return None
+fn outflow_connect_participants(
+  db : sql_db::Db,
+  thread_id : base_codec::Json,
+  has_table : Bool,
+) -> Result[Option[base_codec::Json], readops_core::ReadError] {
+  if !has_table {
+    return Ok(None)
   }
   let grouped : Map[String, Array[String]] = Map::new()
   let order : Array[String] = []
-  for i in 0..<pairs.length() {
-    let (raw_connect, raw_email) = pairs[i]
+  let rows = match db.all(TASK_PARTICIPANTS_SQL, [thread_id]) {
+    Ok(rs) => rs
+    Err(e) => return Err(readops_core::map_sql_err(e))
+  }
+  for i in 0..<rows.length() {
+    let raw_connect = match readops_core::field(rows[i], "connect") {
+      base_codec::Json::Str(s) => s
+      _ => continue
+    }
+    let raw_email = match readops_core::field(rows[i], "email") {
+      base_codec::Json::Str(s) => s
+      _ => continue
+    }
     let connect = jscase::trim(raw_connect)
     let email = jscase::lower(jscase::trim(raw_email))
     if connect == "" ||
@@ -313,7 +288,7 @@ fn outflow_connect_participants_from(
     }
   }
   if order.length() == 0 {
-    return None
+    return Ok(None)
   }
   let obj_fields : Array[(String, base_codec::Json)] = []
   for i in 0..<order.length() {
@@ -332,37 +307,10 @@ fn outflow_connect_participants_from(
     }
   }
   if obj_fields.length() > 0 {
-    Some(base_codec::json_obj(obj_fields))
+    Ok(Some(base_codec::json_obj(obj_fields)))
   } else {
-    None
+    Ok(None)
   }
-}
-
-fn outflow_connect_participants(
-  db : sql_db::Db,
-  thread_id : base_codec::Json,
-  has_table : Bool,
-) -> Result[Option[base_codec::Json], readops_core::ReadError] {
-  if !has_table {
-    return Ok(None)
-  }
-  let rows = match db.all(TASK_PARTICIPANTS_SQL, [thread_id]) {
-    Ok(rs) => rs
-    Err(e) => return Err(readops_core::map_sql_err(e))
-  }
-  let pairs : Array[(String, String)] = []
-  for i in 0..<rows.length() {
-    let raw_connect = match readops_core::field(rows[i], "connect") {
-      base_codec::Json::Str(s) => s
-      _ => continue
-    }
-    let raw_email = match readops_core::field(rows[i], "email") {
-      base_codec::Json::Str(s) => s
-      _ => continue
-    }
-    pairs.push((raw_connect, raw_email))
-  }
-  Ok(outflow_connect_participants_from(pairs))
 }
 
 /// outflow.ts `state`: how a chat stands by its agents' latest turn.
@@ -707,7 +655,6 @@ fn attention_of(
   creator : Option[String],
   email : Option[String],
   has_entries_said : Bool,
-  unread_batch : Option[Map[String, Bool]],
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   match latest {
     base_codec::Json::Null => return Ok(None)
@@ -752,15 +699,9 @@ fn attention_of(
       }
       _ => return Ok(None)
     }
-    let tid = readops_core::field(thread, "id")
-    let unread = match unread_batch {
-      Some(m) => m.get(readops_core::id_key(tid)).unwrap_or(false)
-      None => {
-        match unread_by(db, tid, c, jscase::lower(e), has_entries_said) {
-          Ok(b) => b
-          Err(err) => return Err(err)
-        }
-      }
+    let unread = match unread_by(db, readops_core::field(thread, "id"), c, jscase::lower(e), has_entries_said) {
+      Ok(b) => b
+      Err(err) => return Err(err)
     }
     if unread {
       return Ok(
@@ -1191,15 +1132,10 @@ pub fn outflow_chats(
     Ok(b) => b
     Err(e) => return Err(e)
   }
-  let prepared : Array[(base_codec::Json, String, Option[String], base_codec::Json, Option[String])] = []
-  let listed_tids : Array[base_codec::Json] = []
-  let chat_tids : Array[base_codec::Json] = []
-  let unread_tids : Array[base_codec::Json] = []
-  let unread_checks : Array[(String, String, String)] = []
+  let chats : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
-    let (thread, members, _, _) = listed[i]
+    let (thread, members, last_active_at, connect) = listed[i]
     let id = readops_core::field(thread, "id")
-    let tk = readops_core::id_key(id)
     let turn_pairs : Array[(String, base_codec::Json)] = []
     for j in 0..<members.length() {
       let k = members[j]
@@ -1222,7 +1158,6 @@ pub fn outflow_chats(
       },
     )
     let latest = if latest_list.length() > 0 { latest_list[0].1 } else { base_codec::json_null() }
-    let lead = if latest_list.length() > 0 { latest_list[0].0 } else { members[0] }
     let creator : Option[String] = match readops_core::field(thread, "created_by") {
       base_codec::Json::Str(c) => Some(c)
       _ => {
@@ -1261,204 +1196,30 @@ pub fn outflow_chats(
       Some(base_codec::Json::Str(e)) => if e != "" { Some(e) } else { None }
       _ => None
     }
-    prepared.push((latest, lead, creator, who, email))
-    if use_batch {
-      let tk_j = base_codec::json_str(tk)
-      listed_tids.push(tk_j)
-      let is_chat_row = readops_chats::mb_json_eq(readops_core::field(thread, "surface"), base_codec::json_str("chat"))
-      if is_chat_row {
-        chat_tids.push(tk_j)
-        let is_unarchived = match readops_core::field(thread, "hidden_at") {
-          base_codec::Json::Null => true
-          _ => false
-        }
-        if is_unarchived && readops_chats::mb_json_eq(outflow_state(latest), base_codec::json_str("all_done")) {
-          match (creator, email) {
-            (Some(c), Some(e)) => {
-              unread_tids.push(tk_j)
-              unread_checks.push((tk, c, jscase::lower(e)))
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-  }
-  let people_by_thread : Map[String, Array[String]] = Map::new()
-  let router_wrote_by_thread : Map[String, Array[String]] = Map::new()
-  let router_connects_by_thread : Map[String, Array[String]] = Map::new()
-  let task_participants_by_thread : Map[String, Array[(String, String)]] = Map::new()
-  let unread_batch : Option[Map[String, Bool]] = if use_batch {
-    if listed_tids.length() > 0 {
-      match db.each_row(
-        THREAD_PEOPLE_BATCH_SQL,
-        [readops_core::ids_json(listed_tids)],
-        fn(cur : sql_db::RowCursor) -> Unit {
-          let tk = cur.str(0)
-          match cur.opt_str(1) {
-            Some(author) => {
-              match people_by_thread.get(tk) {
-                Some(arr) => if arr.length() < 64 { arr.push(author) }
-                None => people_by_thread.set(tk, [author])
-              }
-              if author.starts_with("slack:") {
-                match router_wrote_by_thread.get(tk) {
-                  Some(arr) => if arr.length() < 64 { arr.push(author) }
-                  None => router_wrote_by_thread.set(tk, [author])
-                }
-              }
-            }
-            None => ()
-          }
-        },
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-    }
-    if has_router_connects && chat_tids.length() > 0 {
-      match db.each_row(
-        ROUTER_CONNECTS_BATCH_SQL,
-        [readops_core::ids_json(chat_tids)],
-        fn(cur : sql_db::RowCursor) -> Unit {
-          let tk = cur.str(0)
-          match cur.opt_str(1) {
-            Some(c) => {
-              match router_connects_by_thread.get(tk) {
-                Some(arr) => if arr.length() < 64 { arr.push(c) }
-                None => router_connects_by_thread.set(tk, [c])
-              }
-            }
-            None => ()
-          }
-        },
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-    }
-    if has_task_participants && chat_tids.length() > 0 {
-      match db.each_row(
-        TASK_PARTICIPANTS_BATCH_SQL,
-        [readops_core::ids_json(chat_tids)],
-        fn(cur : sql_db::RowCursor) -> Unit {
-          let tk = cur.str(0)
-          match (cur.opt_str(1), cur.opt_str(2)) {
-            (Some(c), Some(em)) => {
-              match task_participants_by_thread.get(tk) {
-                Some(arr) => if arr.length() < 128 { arr.push((c, em)) }
-                None => task_participants_by_thread.set(tk, [(c, em)])
-              }
-            }
-            _ => ()
-          }
-        },
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-    }
-    let unread_map : Map[String, Bool] = Map::new()
-    if unread_tids.length() > 0 {
-      let said_by_thread : Map[String, (Double, Bool, String)] = Map::new()
-      match db.each_row(
-        if has_entries_said { UNREAD_SAID_BATCH_COVERING_SQL } else { UNREAD_SAID_BATCH_LEGACY_SQL },
-        [readops_core::ids_json(unread_tids)],
-        fn(cur : sql_db::RowCursor) -> Unit {
-          let tk = cur.str(0)
-          let n = cur.double(1)
-          let is_person = cur.opt_str(2) == Some("person")
-          let author = readops_core::js_text(cur.json(3))
-          said_by_thread.set(tk, (n, is_person, author))
-        },
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(readops_core::map_sql_err(e))
-      }
-      let read_pairs : Array[base_codec::Json] = []
-      let read_checks : Array[(String, Double)] = []
-      for i in 0..<unread_checks.length() {
-        let (tk, ref_str, em) = unread_checks[i]
-        match said_by_thread.get(tk) {
-          Some((said_n, is_person, author)) => {
-            if !(is_person && (author == ref_str || jscase::lower(author) == em)) {
-              read_pairs.push(base_codec::json_arr([base_codec::json_str(tk), base_codec::json_str(em)]))
-              read_checks.push((tk, said_n))
-            }
-          }
-          None => ()
-        }
-      }
-      if read_pairs.length() > 0 {
-        let read_n_by_thread : Map[String, Double] = Map::new()
-        match db.each_row(
-          UNREAD_READS_BATCH_SQL,
-          [base_codec::json_str(sql_db::stringify_json(base_codec::json_arr(read_pairs)))],
-          fn(cur : sql_db::RowCursor) -> Unit {
-            read_n_by_thread.set(cur.str(0), cur.double(1))
-          },
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(readops_core::map_sql_err(e))
-        }
-        for i in 0..<read_checks.length() {
-          let (tk, said_n) = read_checks[i]
-          if said_n > read_n_by_thread.get(tk).unwrap_or(0.0) {
-            unread_map.set(tk, true)
-          }
-        }
-      }
-    }
-    Some(unread_map)
-  } else {
-    None
-  }
-  let chats : Array[base_codec::Json] = []
-  for i in 0..<listed.length() {
-    let (thread, members, last_active_at, connect) = listed[i]
-    let (latest, lead, creator, who, email) = prepared[i]
-    let id = readops_core::field(thread, "id")
-    let tk = readops_core::id_key(id)
     let (resolved_state, need_info) = match resolve_outflow_need(db, id, latest) {
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email, has_entries_said, unread_batch) {
+    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email, has_entries_said) {
       Ok(a) => a
       Err(e) => return Err(e)
     }
-    let participants = if use_batch {
-      match outflow_participants_from(
-        people_by_thread.get(tk).unwrap_or([]),
-        readops_core::field(thread, "surface"),
-        connect,
-        email,
-        people_cache,
-        cache,
-        client,
-        data,
-        sep,
-      ) {
-        Ok(ps) => ps
-        Err(e) => return Err(e)
-      }
-    } else {
-      match outflow_participants(
-        db,
-        id,
-        readops_core::field(thread, "surface"),
-        connect,
-        email,
-        people_cache,
-        cache,
-        client,
-        data,
-        sep,
-      ) {
-        Ok(ps) => ps
-        Err(e) => return Err(e)
-      }
+    let participants = match outflow_participants(
+      db,
+      id,
+      readops_core::field(thread, "surface"),
+      connect,
+      email,
+      people_cache,
+      cache,
+      client,
+      data,
+      sep,
+    ) {
+      Ok(ps) => ps
+      Err(e) => return Err(e)
     }
+    let lead = if latest_list.length() > 0 { latest_list[0].0 } else { members[0] }
     let url : Option[String] = match pages {
       Some((origin, workspace, station)) => {
         let ws = match session_cached(db, sessions, lead) {
@@ -1551,16 +1312,9 @@ pub fn outflow_chats(
       None => ()
     }
     if readops_chats::mb_json_eq(surf_col, base_codec::json_str("chat")) {
-      let (has_router, router_connects) = if use_batch {
-        outflow_router_connects_from(
-          router_connects_by_thread.get(tk).unwrap_or([]),
-          router_wrote_by_thread.get(tk).unwrap_or([]),
-        )
-      } else {
-        match outflow_router_connects(db, id, has_router_connects) {
-          Ok(pair) => pair
-          Err(e) => return Err(e)
-        }
+      let (has_router, router_connects) = match outflow_router_connects(db, id, has_router_connects) {
+        Ok(pair) => pair
+        Err(e) => return Err(e)
       }
       if has_router {
         chat.push(("router", base_codec::json_bool(true)))
@@ -1568,17 +1322,10 @@ pub fn outflow_chats(
       if router_connects.length() > 0 {
         chat.push(("routerConnects", base_codec::json_arr(router_connects)))
       }
-      let cp_opt = if use_batch {
-        outflow_connect_participants_from(task_participants_by_thread.get(tk).unwrap_or([]))
-      } else {
-        match outflow_connect_participants(db, id, has_task_participants) {
-          Ok(cp) => cp
-          Err(e) => return Err(e)
-        }
-      }
-      match cp_opt {
-        Some(cp) => chat.push(("connectParticipants", cp))
-        None => ()
+      match outflow_connect_participants(db, id, has_task_participants) {
+        Ok(Some(cp)) => chat.push(("connectParticipants", cp))
+        Ok(None) => ()
+        Err(e) => return Err(e)
       }
     }
     if participants.length() > 0 {
@@ -2472,14 +2219,28 @@ pub fn outflow_chats_json(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
-  // Batch `comma_router_connects` and `comma_task_participants` for `"chat"` threads with keyset early stop.
-  let has_router_connects = match readops_core::exists_in(db, "table", "comma_router_connects") {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let has_task_participants = match readops_core::exists_in(db, "table", "comma_task_participants") {
-    Ok(b) => b
-    Err(e) => return Err(e)
+  // Probe optional tables (`comma_router_connects`, `comma_task_participants`) and covering index
+  // `entries_said` in one `sqlite_master` pass to keep snapshot schema probes bounded.
+  let mut has_router_connects = false
+  let mut has_task_participants = false
+  let mut has_entries_said = false
+  match db.each_row(
+    "SELECT type, name FROM sqlite_master WHERE (type = 'table' AND name IN ('comma_router_connects', 'comma_task_participants')) OR (type = 'index' AND name = 'entries_said')",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let t = cur.str(0)
+      let n = cur.str(1)
+      if t == "table" && n == "comma_router_connects" {
+        has_router_connects = true
+      } else if t == "table" && n == "comma_task_participants" {
+        has_task_participants = true
+      } else if t == "index" && n == "entries_said" {
+        has_entries_said = true
+      }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let router_by_thread : Map[String, Array[String]] = Map::new()
   if has_router_connects && chat_tid_arr.length() > 0 {
@@ -2782,10 +2543,11 @@ pub fn outflow_chats_json(
     }
   }
   // Batch `unread_by` (2 SQL queries total for all unarchived `all_done` chat threads).
+  // Uses covering index `entries_said` when present so SQLite never touches `entries` table pages.
   let said_by_thread : Map[String, (Double, String, String)] = Map::new()
   if unread_tids.length() > 0 {
     match db.each_row(
-      "SELECT t.thread, e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      if has_entries_said { UNREAD_SAID_BATCH_COVERING_SQL } else { UNREAD_SAID_BATCH_LEGACY_SQL },
       [readops_core::ids_json(unread_tids)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let tk = readops_core::id_key(cur.json(0))

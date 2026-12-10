@@ -212,26 +212,20 @@ test("outflowChats batch path (>16 chats) matches reference with and without ent
     }
   }
 
-  // Verify covering-index plans for the batched queries.
+  // Verify covering-index plans for the batched unread-said and reads queries.
   const planOf = (sql: string, ...args: string[]) =>
     (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[]).map((r) => r.detail).join(" | ");
   const idsJson = JSON.stringify(unreadIds.map(String));
   const saidPlan = planOf(
-    "SELECT CAST(t.thread AS TEXT) AS thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL",
+    "SELECT t.thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL",
     idsJson,
   );
   assert.match(saidPlan, /USING COVERING INDEX entries_said \(thread=\? AND n=\?\)/, saidPlan);
   const readsPlan = planOf(
-    "SELECT CAST(json_extract(p.value, '$[0]') AS TEXT) AS thread, r.n FROM json_each(?1) p CROSS JOIN reads r ON r.viewer = json_extract(p.value, '$[1]') AND r.thread = CAST(json_extract(p.value, '$[0]') AS INTEGER)",
-    JSON.stringify(unreadIds.map((id) => [String(id), "owner@x"])),
+    "SELECT r.thread, r.viewer, r.n FROM json_each(?1) j CROSS JOIN reads r ON r.viewer = json_extract(j.value, '$[0]') AND r.thread = CAST(json_extract(j.value, '$[1]') AS INTEGER)",
+    JSON.stringify(unreadIds.map((id) => ["owner@x", String(id)])),
   );
   assert.match(readsPlan, /USING INDEX sqlite_autoindex_reads_1 \(viewer=\? AND thread=\?\)/, readsPlan);
-  const peoplePlan = planOf(
-    "SELECT CAST(p.thread AS TEXT) AS thread, p.author FROM json_each(?1) j CROSS JOIN thread_people p ON p.thread = CAST(j.value AS INTEGER)",
-    idsJson,
-  );
-  assert.match(peoplePlan, /USING PRIMARY KEY \(thread=\?\)/, peoplePlan);
-  assert.doesNotMatch(peoplePlan, /TEMP B-TREE/, peoplePlan);
 
   const pages = { origin: "https://app.x", workspace: "home ws", station: "st1" };
   const runParity = async () => {
