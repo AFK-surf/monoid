@@ -130,8 +130,6 @@ fn narrow_shell(v : view::View, src : sfbase::Source) -> Unit {
     }
   }, most=page_local_ms, made=fn(page) { covered_parked(narrow_made(src, page)) }, keeps_made=true, keeps_left=sfbase::chat_page_left_key, transition=ui::NavTransition::layered(), tab_moves_slot=false)
   |> ignore
-  // (待处理 gone through, over the chat on top that is gone through, however its page was made)
-  review_bar_node(v, src)
   // (none kept of another workspace: those put by left for good only when switching between two distinct workspaces,
   // never on initial mount or transient None during unrelated workspace invalidation)
   let last_ws : signals::Ref[Option[String]] = signals::ref_new(Option::None)
@@ -612,7 +610,11 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
     // (a chat, and the new chat that becomes one in place: the same page, a node of the tree's)
     page if sfbase::chat_page_is(page) && !place =>
     Some((sfbase::chat_page_kind(), fn(v, _page, _under, stint, k) {
-      sfbase::chat_page_made(v, src, k, over=fn(o, s, p, st) { chat_bar_node(o, s, p, st, serial=k) }, stint=stint, body=fn(col, s, r, composer, shows, on_stack) {
+      sfbase::chat_page_made(v, src, k, over=fn(o, s, p, st) {
+        chat_bar_node(o, s, p, st, serial=k)
+        // (待处理 gone through, over this chat while it is the one gone through, however its page was made)
+        review_bar_node(o, s, k, st)
+      }, stint=stint, body=fn(col, s, r, composer, shows, on_stack) {
         if sf::native_input() is .Mouse {
           sfdesk::context_node(col)
         }

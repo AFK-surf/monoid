@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "settings"
 import "sfbase"
 import "sffixture"
@@ -149,6 +150,54 @@ test "back out of a chat while it is gone through, then opened anew: nothing of 
   t.run_for(ui::move_most_ms)
   if review_left_shown(t) {
     panic("what was gone through came back on the chat opened anew")
+  }
+  sfbase::review_reset()
+}
+
+///|
+/// What is read out of the chat page under its bar now (`top` down to `foot`): each label and how high it is.
+fn review_list_heights(t : ui::Tester, top : Double, foot : Double) -> Array[(String, Double)] {
+  let out : Array[(String, Double)] = []
+  for s in t.semantics() {
+    if !s.hidden && s.label != "" && s.rect.1 >= top && s.rect.1 < foot && s.rect.0 >= 0.0 && s.rect.0 + s.rect.2 <= 390.0 {
+      out.push((s.label, s.rect.1))
+    }
+  }
+  out
+}
+
+test "完成 past the last on the narrow shell: the chat page going keeps where its list is drawn, frame by frame, as it goes" {
+  let (t, _) = review_app(2)
+  t.frame_at(t.next_frame_time())
+  // (what the chat's list shows under its bar and the bar of what is gone through, at rest)
+  let at_rest = review_list_heights(t, 160.0, 700.0)
+  if at_rest.length() == 0 {
+    panic("nothing read out of the chat's list at rest")
+  }
+  sfbase::review_next()
+  // (the page going slides along, never down or up: its list where it was each frame it is drawn)
+  let end = t.time() + ui::move_most_ms
+  let mut seen = 0
+  while t.time() < end {
+    t.frame_at(t.next_frame_time())
+    let drawn = review_list_heights(t, 0.0, 844.0)
+    for now in drawn {
+      // (a label 待处理's page under it reads out too, 1 小时前 and the like, is not told apart: only one drawn once)
+      if collections::arr_filter(drawn, fn(d) { d.0 == now.0 }).length() != 1 {
+        continue
+      }
+      for was in at_rest {
+        if now.0 == was.0 && collections::arr_filter(at_rest, fn(d) { d.0 == now.0 }).length() == 1 {
+          seen = seen + 1
+          if (now.1 - was.1).abs() > 0.5 {
+            panic("\{now.0} drawn at \{dmath::format_double_shortest(now.1)} as the page goes, at \{dmath::format_double_shortest(was.1)} at rest")
+          }
+        }
+      }
+    }
+  }
+  if seen == 0 {
+    panic("the page going was never read out as it went")
   }
   sfbase::review_reset()
 }
