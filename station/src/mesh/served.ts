@@ -7,9 +7,12 @@
 // (`fallback`: a read refused for what the pool prepares, a core that does not take every runtime), answered here.
 import { sep, join } from "node:path";
 import { mkdirSync, rmSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
+import { connect } from "node:net";
 import { LANGS, type Lang, langOf, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
+import { pidAlive } from "../platform/processes.ts";
 import { MbProcess } from "../read/mb-reader.ts";
 import { COUNTED_FROM, OLDEST_CORE, stationBuild } from "../api/oldest.ts";
 import { MOVED_FROM_BUILD } from "../../../shared/moved-from.ts";
@@ -41,13 +44,81 @@ export const SERVED_ROUTES = [
 ];
 /// How many of the program answer at once (each one read at a time, as a reader of the pool's).
 const SERVERS = 2;
-/// A program that ran this long before it ended is started again at once (its connections' streams go to its socket,
-/// which the next one listens on); one that ends sooner, a second after, so one that keeps ending is not started again
-/// and again.
+/// A program that ran this long before it ended is started again at once; one that ends sooner backs off exponentially
+/// from `SERVED_AGAIN_MS` up to `SERVED_BACKOFF_MAX_MS` so a flapping worker does not spin.
 export const SERVED_STEADY_MS = 5_000;
 export const SERVED_AGAIN_MS = 1_000;
+export const SERVED_BACKOFF_MAX_MS = 30_000;
+/// End-to-end Unix-socket liveness watchdog timing: probe each live worker every `SERVED_PROBE_EVERY_MS` with a
+/// `SERVED_PROBE_TIMEOUT_MS` deadline. On the first miss, take the worker off routes immediately (preventing false
+/// restarts during a brief heavy read) and confirm `SERVED_CONFIRM_MS` later; on a second consecutive miss, terminate
+/// (escalating to SIGKILL after `SERVED_KILL_MS`) and replace on a fresh generation socket path.
+export const SERVED_PROBE_EVERY_MS = 15_000;
+export const SERVED_PROBE_TIMEOUT_MS = 5_000;
+export const SERVED_CONFIRM_MS = 5_000;
+export const SERVED_KILL_MS = 3_000;
 /// How long the programs are given to listen as the station starts: its connections are taken only after (mesh.ts).
 const SERVED_LISTEN_MS = 15_000;
+
+const PIPE_ACK = 0xffff_fffc;
+const PIPE_END = 0xffff_fffe;
+const HEAD_KIND_PROBE = 5;
+
+const PROBE_ACK_FRAME = (() => {
+  const b = Buffer.alloc(25);
+  b[16] = HEAD_KIND_PROBE;
+  return b;
+})();
+
+const PROBE_LEGACY_FRAME = (() => {
+  const b = Buffer.alloc(29);
+  b.writeUInt32BE(PIPE_END, 25);
+  return b;
+})();
+
+/// End-to-end liveness probe over the worker's own Unix listening socket: verifies `accept` + `read` + `write` +
+/// event-loop progress (unlike a stdin ping, which still replies when `tcp.accept` is lost).
+export function probeUnixServe(
+  path: string,
+  ack: boolean,
+  timeoutMs: number,
+  after: (ms: number, f: () => void) => () => void = wall.after,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = connect(path);
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      stop();
+      socket.destroy();
+      resolve(ok);
+    };
+    const stop = after(timeoutMs, () => finish(false)); // timer: deadline on --serve Unix socket liveness probe
+    let got: Buffer = Buffer.alloc(0);
+    socket.once("error", () => finish(false));
+    socket.once("connect", () => {
+      if (settled) return;
+      if (ack) {
+        socket.write(PROBE_ACK_FRAME);
+      } else {
+        socket.end(PROBE_LEGACY_FRAME);
+      }
+    });
+    if (ack) {
+      socket.on("data", (chunk: Buffer) => {
+        if (settled) return;
+        got = got.length === 0 ? chunk : Buffer.concat([got, chunk]);
+        if (got.length >= 4) finish(got.readUInt32BE(0) === PIPE_ACK);
+      });
+      socket.once("close", () => finish(false));
+    } else {
+      socket.resume();
+      socket.once("end", () => finish(true));
+      socket.once("close", (hadError) => finish(!hadError));
+    }
+  });
+}
 
 /// What a request given back is answered with.
 export type Handled = { status: number; headers: Record<string, string>; body: Buffer };
@@ -59,17 +130,36 @@ export type ServingProcess = {
   on(event: "exit", f: (code: number) => void): unknown;
   postMessage(message: unknown): void;
   terminate(): Promise<number>;
+  kill?(): void;
 };
 
-/// `ready`: listening, so on the routes the connections taken from now on go by (`onRoutes`).
+/// `ready`: listening, so eligible for routing (`onRoutes`) unless `quarantined`.
+/// `ack`: worker announced `ack: true` (supports `PIPE_ACK` on stream kind 4 and probe kind 5).
+/// `quarantined`: missed a liveness probe; taken off routes pending confirmation probe.
 /// `ended`: its process exited.
-type Server = { process: ServingProcess; path: string; listening: Promise<void>; startedAt: number; ready: boolean; ended: boolean };
+type Server = {
+  slot: number;
+  process: ServingProcess;
+  path: string;
+  listening: Promise<void>;
+  startedAt: number;
+  ready: boolean;
+  ack: boolean;
+  quarantined: boolean;
+  probing: boolean;
+  healthyProbes: number;
+  ended: boolean;
+  restarting: boolean;
+  stopProbe?: () => void;
+  stopKill?: () => void;
+};
 
 /// What a test gives in place of the programs and the machine's time, or an async binary resolver for restarts.
 export type ServedWith = {
   spawn?: (binary: string, args: string[]) => ServingProcess;
   now?: () => number;
   after?: (ms: number, f: () => void) => () => void;
+  probe?: (path: string, ack: boolean, timeoutMs: number) => Promise<boolean>;
   resolveBinary?: () => Promise<string>;
 };
 
@@ -83,18 +173,23 @@ export class Served {
   readonly #streaming = new Map<ServingProcess, Map<number, () => void>>();
   readonly #built: (viewer: any, build: number | null) => void;
   #servers: Server[] = [];
+  /// Monotonic generation counter for unique worker socket paths (`serve-<pid>-<slot>-<gen>.sock`).
+  #gen = 0;
+  /// Consecutive rapid-exit / wedge failure count per slot for exponential restart backoff.
+  readonly #streak: number[] = Array(SERVERS).fill(0);
   /// What each connection's program is told of it, as said last (said again only as it changes).
   readonly #told = new Map<number, string>();
   readonly #names = new Map<string, string>();
   #closed = false;
-  /// Past `start`: a program that ends or listens again changes the routes (`onRoutes`).
+  /// Past `start`: a program that ends, misses probes, or listens again changes the routes (`onRoutes`).
   #started = false;
   readonly #spawn: (binary: string, args: string[]) => ServingProcess;
   readonly #now: () => number;
   readonly #after: (ms: number, f: () => void) => () => void;
-  /// The sockets of the programs listening now, said each time that changes after `start`: the front hands the
-  /// connections it gives this process from then on to them alone (mesh.ts, front.ts `route`).
-  onRoutes: ((paths: string[]) => void) | undefined;
+  readonly #probe: ((path: string, ack: boolean, timeoutMs: number) => Promise<boolean>) | undefined;
+  /// The sockets of the healthy listening programs now (and whether all support accept-ack), said each time that
+  /// changes after `start`: the front updates live routes across existing and new connections (mesh.ts, front.ts `route`).
+  onRoutes: ((paths: string[], ack: boolean) => void) | undefined;
   /// A person's message the program writes: claimed before (the key's first answer, the timestamp), told once written
   /// (admin.ts `claimSay`, `saidElsewhere`).
   says: {
@@ -117,6 +212,7 @@ export class Served {
     this.#spawn = given.spawn ?? ((bin, args) => new MbProcess(bin, args));
     this.#now = given.now ?? wall.now;
     this.#after = given.after ?? wall.after;
+    this.#probe = given.probe ?? (given.spawn === undefined ? (path, ack, timeoutMs) => probeUnixServe(path, ack, timeoutMs, this.#after) : undefined);
     this.#binary = binary;
     this.#resolveBinary = given.resolveBinary;
     this.#data = data;
@@ -129,6 +225,7 @@ export class Served {
   /// the rest put on the routes as they listen (`onRoutes`). One that neither listened nor ended in that time is ended
   /// (and started again as one that ended). None listening fails it: this process answers every request till one does.
   async start(): Promise<string[]> {
+    void this.#sweepStaleSockets();
     for (let i = 0; i < SERVERS; i++) this.#servers.push(this.#start(i));
     let stop = () => {};
     const late = new Promise<void>((resolve) => (stop = this.#after(SERVED_LISTEN_MS, resolve))); // timer: a deadline on child processes starting
@@ -137,7 +234,7 @@ export class Served {
     for (const s of this.#servers) {
       if (!s.ready && !s.ended) {
         log.warn("served", "a serving program did not listen in time; ending it", { path: s.path });
-        void s.process.terminate().catch(() => {});
+        this.#terminateWedged(s);
       }
     }
     const live = this.#livePaths();
@@ -145,14 +242,94 @@ export class Served {
     return live;
   }
 
-  /// The sockets of the programs listening now.
+  /// Whether every currently live routed worker announced accept-ack support (`ack: true`).
+  routesAck(): boolean {
+    const live = this.#servers.filter((s) => s.ready && !s.quarantined && !s.ended);
+    return live.length > 0 && live.every((s) => s.ack);
+  }
+
+  /// The sockets of the healthy programs listening now.
   #livePaths(): string[] {
-    return this.#servers.filter((s) => s.ready).map((s) => s.path);
+    return this.#servers.filter((s) => s.ready && !s.quarantined && !s.ended).map((s) => s.path);
+  }
+
+  #notifyRoutes() {
+    if (this.#started && !this.#closed) this.onRoutes?.(this.#livePaths(), this.routesAck());
+  }
+
+  async #sweepStaleSockets(): Promise<void> {
+    const dir = join(this.#data, "run");
+    const names = await readdir(dir).catch(() => [] as string[]);
+    for (const name of names) {
+      const m = /^serve-(\d+)-\d+(?:-\d+)?\.sock$/.exec(name);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      if (pid === process.pid || pidAlive(pid)) continue;
+      await rm(join(dir, name), { force: true }).catch(() => {});
+    }
+  }
+
+  #scheduleProbe(server: Server, delayMs: number) {
+    if (this.#probe === undefined || this.#closed || server.ended || server.restarting) return;
+    server.stopProbe?.();
+    server.stopProbe = this.#after(delayMs, () => void this.#probeServer(server)); // timer: heartbeat, end-to-end Unix socket accept check on --serve worker
+  }
+
+  async #probeServer(server: Server) {
+    if (this.#probe === undefined || this.#closed || server.ended || server.restarting || server.probing || !server.ready) return;
+    server.stopProbe = undefined;
+    server.probing = true;
+    let ok = false;
+    try {
+      ok = await this.#probe(server.path, server.ack, SERVED_PROBE_TIMEOUT_MS);
+    } catch {
+      ok = false;
+    }
+    server.probing = false;
+    if (this.#closed || server.ended || server.restarting) return;
+    if (ok) {
+      server.healthyProbes++;
+      if (server.quarantined) {
+        server.quarantined = false;
+        log.info("served", "a serving program answered probe again; restoring it to routes", { path: server.path });
+        this.#notifyRoutes();
+      }
+      this.#scheduleProbe(server, SERVED_PROBE_EVERY_MS);
+      return;
+    }
+    if (!server.quarantined) {
+      server.quarantined = true;
+      log.warn("served", "a serving program missed liveness probe; taking it off routes", { path: server.path });
+      this.#notifyRoutes();
+      this.#scheduleProbe(server, SERVED_CONFIRM_MS);
+      return;
+    }
+    server.restarting = true;
+    log.warn("served", "a serving program stopped accepting; terminating and restarting it", { path: server.path });
+    this.#terminateWedged(server);
+  }
+
+  #terminateWedged(server: Server) {
+    server.stopProbe?.();
+    server.stopProbe = undefined;
+    void rm(server.path, { force: true }).catch(() => {});
+    if (!server.ended) {
+      server.stopKill?.();
+      server.stopKill = this.#after(SERVED_KILL_MS, () => {
+        server.stopKill = undefined;
+        if (!server.ended) {
+          log.warn("served", "a wedged serving program ignored terminate; sending SIGKILL", { path: server.path });
+          server.process.kill?.();
+        }
+      }); // timer: deadline to escalate SIGTERM to SIGKILL on a wedged serving worker
+      void server.process.terminate().catch(() => {});
+    }
   }
 
   #start(i: number, binary = this.#binary): Server {
-    // (this process's own: the next one in a handover has its own, the front giving it the connections it takes)
-    const path = join(this.#data, "run", `serve-${process.pid}-${i}.sock`);
+    // Unique path per generation so a dying/wedged worker cannot race on the same Unix socket with its replacement,
+    // and client/shell's per-path cooldown resets immediately when conn.routes swaps in the new path.
+    const path = join(this.#data, "run", `serve-${process.pid}-${i}-${++this.#gen}.sock`);
     mkdirSync(join(this.#data, "run"), { recursive: true }); // sync: one step before the program listens there
     rmSync(path, { force: true }); // sync: one step before the program listens there
     const child = this.#spawn(binary, ["--data", this.#data, "--sep", sep, "--serve", path]);
@@ -161,13 +338,29 @@ export class Served {
     const listening = new Promise<void>((resolve, reject) => ((listened = resolve), (failed = reject)));
     // (`start` waits on it; one started again later, nothing)
     listening.catch(() => {});
-    const server: Server = { process: child, path, listening, startedAt: this.#now(), ready: false, ended: false };
+    const server: Server = {
+      slot: i,
+      process: child,
+      path,
+      listening,
+      startedAt: this.#now(),
+      ready: false,
+      ack: false,
+      quarantined: false,
+      probing: false,
+      healthyProbes: 0,
+      ended: false,
+      restarting: false,
+    };
     child.on("message", (said: any) => {
       if (typeof said?.listening === "string") {
         this.#settle(server);
         server.ready = true;
+        server.ack = said.ack === true;
+        server.quarantined = false;
         listened();
-        if (this.#started && !this.#closed) this.onRoutes?.(this.#livePaths());
+        this.#notifyRoutes();
+        this.#scheduleProbe(server, SERVED_PROBE_EVERY_MS);
       } else if (said?.build !== undefined) {
         const viewer = this.#viewerOf(Number(said.build.conn));
         if (viewer !== null) this.#built(viewer, typeof said.build.build === "number" ? said.build.build : null);
@@ -180,6 +373,11 @@ export class Served {
     });
     child.on("error", (error: Error) => log.warn("served", "a serving program failed", { error: error.message }));
     child.on("exit", (code: number) => {
+      server.stopProbe?.();
+      server.stopProbe = undefined;
+      server.stopKill?.();
+      server.stopKill = undefined;
+      void rm(server.path, { force: true }).catch(() => {});
       // (what it was given as it came goes with it, and a message it claimed and did not say written is not)
       for (const stop of this.#streaming.get(child)?.values() ?? []) stop();
       this.#streaming.delete(child);
@@ -187,14 +385,16 @@ export class Served {
       this.#claims.delete(child);
       for (const settle of claims?.values() ?? []) settle(null);
       this.#queued.delete(server);
+      const wasRouted = server.ready && !server.quarantined;
       server.ready = false;
+      server.quarantined = false;
       server.ended = true;
       failed(new Error(`a serving program ended (${code})`));
       if (this.#closed) return;
       const at = this.#servers.indexOf(server);
       if (at < 0) return;
-      // Off the routes the connections taken from now on go by, till the next one listens.
-      if (this.#started) this.onRoutes?.(this.#livePaths());
+      // Off the routes immediately across existing and new connections, till the replacement listens.
+      if (this.#started && (wasRouted || !server.restarting)) this.#notifyRoutes();
       const restartWith = (nextBinary?: string) => {
         if (this.#closed || this.#servers[at] !== server) return;
         try {
@@ -225,12 +425,17 @@ export class Served {
           },
         );
       };
-      if (this.#now() - server.startedAt >= SERVED_STEADY_MS) {
+      const ranMs = this.#now() - server.startedAt;
+      const steady = ranMs >= SERVED_STEADY_MS && (!server.restarting || server.healthyProbes > 0);
+      if (steady) {
+        this.#streak[i] = 0;
         log.warn("served", "a serving program ended; starting it again", { code });
         again();
       } else {
-        log.warn("served", "a serving program ended soon after it started; starting it again in a second", { code });
-        this.#after(SERVED_AGAIN_MS, again); // timer: a retry after a failure, with a backoff (one that keeps ending is started again each second at most)
+        const streak = (this.#streak[i] = (this.#streak[i] ?? 0) + 1);
+        const delayMs = Math.min(SERVED_AGAIN_MS * (1 << (streak - 1)), SERVED_BACKOFF_MAX_MS);
+        log.warn("served", "a serving program ended soon after it started; starting it again after backoff", { code, delayMs, streak });
+        this.#after(delayMs, again); // timer: a retry after a failure, with exponential backoff
       }
     });
     return server;
@@ -417,7 +622,20 @@ export class Served {
 
   async close() {
     this.#closed = true;
-    await Promise.all(this.#servers.map((s) => s.process.terminate()));
+    await Promise.all(
+      this.#servers.map((s) => {
+        s.stopProbe?.();
+        s.stopProbe = undefined;
+        s.stopKill?.();
+        s.stopKill = undefined;
+        if (s.ended) return Promise.resolve();
+        let stopKill = () => {};
+        stopKill = this.#after(SERVED_KILL_MS, () => {
+          if (!s.ended) s.process.kill?.();
+        }); // timer: deadline to escalate SIGTERM to SIGKILL on shutdown
+        return s.process.terminate().finally(stopKill);
+      }),
+    );
     for (const s of this.#servers) rmSync(s.path, { force: true }); // sync: the station stopping
   }
 }

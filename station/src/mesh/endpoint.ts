@@ -115,7 +115,7 @@ export type Endpoint = {
   /// path without its query) is among `routes` go to the Unix sockets at `to` in turn instead of `accept`'s connections,
   /// on the connections taken from now on (a stream's, not this process's: its acceptBi does not give them). Where the
   /// endpoint is kept by a program of its own (front.ts), and only one that does it.
-  route?(alpn: Buffer, to: string[], routes: string[]): Promise<boolean>;
+  route?(alpn: Buffer, to: string[], routes: string[], ack?: boolean): Promise<boolean>;
 };
 /// What an endpoint is bound with. `relayOnly`: through the relays alone, no IP transports (what measures the way
 /// through a relay). `dht`: false leaves the DHT out of `discovery`, mDNS kept (on when not said). `dscp`: the DSCP

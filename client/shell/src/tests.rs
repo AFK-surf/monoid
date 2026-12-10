@@ -1623,6 +1623,9 @@ fn taking_streams(listener: tokio::net::UnixListener, who: &'static str, said: t
                     let _ = said.send((who, 3, index, vec![]));
                     return;
                 }
+                if head[16] == 4 && write.write_all(&crate::istream::PIPE_ACK.to_be_bytes()).await.is_err() {
+                    return;
+                }
                 let mut len = [0u8; 4];
                 read.read_exact(&mut len).await.unwrap();
                 let mut body = vec![0u8; u32::from_be_bytes(len) as usize];
@@ -1696,6 +1699,161 @@ fn a_routed_stream_goes_to_the_next_program_listening_or_else_to_node_never_rese
         assert_eq!(ask("{\"method\":\"GET\",\"path\":\"/host\"}\n").await, "node");
         assert_eq!(said.recv().await.unwrap(), ("node", 2, 3, b"{\"method\":\"GET\",\"path\":\"/host\"}\n".to_vec()));
         assert!(said.try_recv().is_err(), "nothing else said");
+        theirs.close(0u32.into(), b"bye");
+        handing.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wedged_listener_fails_over_on_missing_accept_ack_and_cools_down() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    let (node, live, wedged) = (dir.path().join("node.sock"), dir.path().join("serve-live.sock"), dir.path().join("serve-wedged.sock"));
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let taking = b.clone();
+        let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+        let id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let theirs = taken.await.unwrap();
+        let (said_to, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let _node = taking_streams(tokio::net::UnixListener::bind(&node).unwrap(), "node", said_to.clone());
+        let serving = taking_streams(tokio::net::UnixListener::bind(&live).unwrap(), "served", said_to);
+        // Listening socket whose process never calls accept() (exact #11295 wedged worker state): kernel connect()
+        // succeeds into the listen backlog, but no PIPE_ACK is ever sent.
+        let _wedged_listener = tokio::net::UnixListener::bind(&wedged).unwrap();
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({
+                    "path": node.to_str().unwrap(),
+                    "alpn": hex::encode(&alpn),
+                    "front": [live.to_str().unwrap(), wedged.to_str().unwrap()],
+                    "routes": ["GET /served"],
+                    "ack": true,
+                    "ackTimeoutMs": 80,
+                    "cooldownMs": 5000,
+                }),
+            )
+            .unwrap();
+        let handing = {
+            let inner = inner.clone();
+            let a = json!({ "id": id, "path": node.to_str().unwrap() });
+            tokio::spawn(async move { inner.run("conn.hand", a, None).await })
+        };
+        let ask = |line: &'static str| {
+            let theirs = theirs.clone();
+            async move {
+                let (mut send, mut recv) = theirs.open_bi().await.unwrap();
+                send.write_all(line.as_bytes()).await.unwrap();
+                send.finish().unwrap();
+                String::from_utf8(recv.read_to_end(1 << 16).await.expect("answered, not reset")).unwrap()
+            }
+        };
+        // Stream 0: credential stream goes to Node
+        assert_eq!(ask("{\"hello\":1}\n").await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 0, b"{\"hello\":1}\n".to_vec()));
+        // Stream 1 (start=1 -> wedged first): times out on PIPE_ACK, fails over to live, and cools wedged down.
+        let routed = "{\"method\":\"GET\",\"path\":\"/served\"}\n";
+        assert_eq!(ask(routed).await, "served");
+        let mut got = vec![said.recv().await.unwrap(), said.recv().await.unwrap()];
+        got.sort();
+        assert_eq!(got, [("node", 3, 1, vec![]), ("served", 4, 1, routed.as_bytes().to_vec())]);
+        // Stream 2 (start=2) & Stream 3 (start=3 -> would hit wedged first): wedged is cooled down, so no 80ms stall.
+        let t0 = std::time::Instant::now();
+        assert_eq!(ask(routed).await, "served");
+        assert_eq!(ask(routed).await, "served");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(75), "cooled wedged worker should be skipped without ack timeout stall: {:?}", t0.elapsed());
+        for _ in 0..4 {
+            let _ = said.recv().await.unwrap();
+        }
+        // Now kill live too: only wedged (cooled) remains -> immediately falls back to Node without waiting.
+        serving.abort();
+        let _ = serving.await;
+        std::fs::remove_file(&live).unwrap();
+        assert_eq!(ask(routed).await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 4, routed.as_bytes().to_vec()));
+        inner.run_sync("conn.routes", &json!({ "path": node.to_str().unwrap(), "remove": true })).unwrap();
+        theirs.close(0u32.into(), b"bye");
+        handing.await.unwrap().unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn conn_routes_updates_existing_connection_live_without_reconnecting() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    let (node, w1, w2) = (dir.path().join("node.sock"), dir.path().join("serve-1.sock"), dir.path().join("serve-2.sock"));
+    shell.runtime.block_on(async move {
+        let alpn = b"stillfail/test".to_vec();
+        let bind = |alpns: Vec<Vec<u8>>| Endpoint::builder(Minimal).relay_mode(RelayMode::Disabled).alpns(alpns).bind();
+        let (a, b) = (bind(vec![]).await.unwrap(), bind(vec![alpn.clone()]).await.unwrap());
+        let port = b.bound_sockets().iter().find(|s| s.is_ipv4()).unwrap().port();
+        let addr = endpoint_addr(&json!({ "id": hex::encode(b.id().as_bytes()), "ips": [format!("127.0.0.1:{port}")] })).unwrap();
+        let taking = b.clone();
+        let taken = tokio::spawn(async move { taking.accept().await.unwrap().await.unwrap() });
+        let id = inner.keep_conn(a.connect(addr, &alpn).await.unwrap());
+        let theirs = taken.await.unwrap();
+        let (said_to, mut said) = tokio::sync::mpsc::unbounded_channel();
+        let _node = taking_streams(tokio::net::UnixListener::bind(&node).unwrap(), "node", said_to.clone());
+        let _s1 = taking_streams(tokio::net::UnixListener::bind(&w1).unwrap(), "w1", said_to.clone());
+        let _s2 = taking_streams(tokio::net::UnixListener::bind(&w2).unwrap(), "w2", said_to);
+        // Start conn.hand BEFORE any routes are published.
+        let handing = {
+            let inner = inner.clone();
+            let a = json!({ "id": id, "path": node.to_str().unwrap() });
+            tokio::spawn(async move { inner.run("conn.hand", a, None).await })
+        };
+        let ask = |line: &'static str| {
+            let theirs = theirs.clone();
+            async move {
+                let (mut send, mut recv) = theirs.open_bi().await.unwrap();
+                send.write_all(line.as_bytes()).await.unwrap();
+                send.finish().unwrap();
+                String::from_utf8(recv.read_to_end(1 << 16).await.expect("answered, not reset")).unwrap()
+            }
+        };
+        let routed = "{\"method\":\"GET\",\"path\":\"/served\"}\n";
+        assert_eq!(ask("{\"hello\":1}\n").await, "node");
+        assert_eq!(said.recv().await.unwrap().0, "node");
+        // Publish w1 on the live connection -> stream 1 goes to w1.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [w1.to_str().unwrap()], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "w1");
+        let _ = said.recv().await.unwrap();
+        let _ = said.recv().await.unwrap();
+        // Swap to w2 (new worker generation path) on the SAME live connection -> stream 2 goes to w2.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [w2.to_str().unwrap()], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "w2");
+        let _ = said.recv().await.unwrap();
+        let _ = said.recv().await.unwrap();
+        // Evict all workers -> stream 3 goes directly to node.
+        inner
+            .run_sync(
+                "conn.routes",
+                &json!({ "path": node.to_str().unwrap(), "alpn": hex::encode(&alpn), "front": [], "routes": ["GET /served"], "ack": true }),
+            )
+            .unwrap();
+        assert_eq!(ask(routed).await, "node");
+        assert_eq!(said.recv().await.unwrap(), ("node", 2, 3, routed.as_bytes().to_vec()));
+        inner.run_sync("conn.routes", &json!({ "path": node.to_str().unwrap(), "remove": true })).unwrap();
+        assert!(!inner.routed.lock().unwrap().contains_key(node.to_str().unwrap()));
         theirs.close(0u32.into(), b"bye");
         handing.await.unwrap().unwrap();
     });

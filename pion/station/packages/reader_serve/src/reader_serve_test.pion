@@ -35,6 +35,10 @@ test "be_u, be32, frame_bytes, and frame_whole_answer" {
   eq_i64(be_u(b, 0, 4), PIPE_END)
   let b2 = be32(PIPE_FAILED)
   eq_i64(be_u(b2, 0, 4), PIPE_FAILED)
+  let b3 = be32(PIPE_ACK)
+  eq_i64(be_u(b3, 0, 4), PIPE_ACK)
+  eq_int(HEAD_KIND_ROUTED_ACK, 4)
+  eq_int(HEAD_KIND_PROBE, 5)
 
   let head = "{\"status\":200}"
   let body = "hello".to_bytes()
