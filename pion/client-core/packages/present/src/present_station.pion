@@ -350,9 +350,30 @@ pub struct StationInfo {
 }
 
 /// `profileAvailability`: whether a station can use its copy, and which station to name if it cannot.
+/// `views/profiles.ts` `isPooled`: a copy an account pool of another workspace lends (`origin: "pool"`).
+fn ps_pooled(share : base_codec::Json) -> Bool {
+  // (its origin first: every share that is no pool's is told apart by one field)
+  match base_codec::json_get(share, "origin") {
+    Some(base_codec::Json::Str(o)) => o == "pool" && cj_string(share, "role") == Some("user")
+    _ => false
+  }
+}
+
+/// `views/profiles.ts` `poolNameOf`: what a pool is called, else AFK Pool.
+fn ps_pool_name(share : base_codec::Json) -> String {
+  match cj_string(share, "poolName") {
+    Some(n) => if n != "" { n } else { "AFK Pool" }
+    None => "AFK Pool"
+  }
+}
+
 fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationInfo]) -> (Bool, String) {
   let share = if cj_is_obj(cj_at(p, "share")) { cj_at(p, "share") } else { base_codec::Json::Null }
   let borrowed = cj_string(share, "role") == Some("user") && cj_string(cj_at(p, "access"), "kind") == Some("subscription")
+  // (a pool's copy: its station's word on its host, which is in no station list here)
+  if borrowed && ps_pooled(share) {
+    return (s.online && !cj_false(share, "reachable"), if s.online { ps_pool_name(share) } else { s.name })
+  }
   let host_id = match cj_get(share, "host") {
     Some(base_codec::Json::Str(h)) => h
     Some(x) => base_codec::json_stringify(x)

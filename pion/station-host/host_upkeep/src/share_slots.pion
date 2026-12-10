@@ -24,6 +24,9 @@ struct PendingSlotClaim {
 struct HostedSlot {
   peer : String
   session : String
+  // Of an account pool's target, the workspace of its it holds the slot as (index.ts `hostedSlots` `as`): one
+  // workspace's lease taken back or renewal never lets go of another's.
+  mut as_ws : String
   mut share_id : String
   mut profile_id : String
   account_key : String
@@ -321,6 +324,8 @@ pub fn ShareHandle::remote_cap(self : ShareHandle, w : World, data : String, pro
 
 fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key : String, skip_peer : String) -> Unit {
   let own = hosted_shares_disk(self.data)
+  // (and an account pool's shares, lent to its targets alone: share_pool.pion, index.ts `broadcastSlotsForAccount`)
+  self.pool_shares(own)
   let local_active = self.local_active_for(account_key)
   for id in own.keys() {
     let p = own[id]
@@ -337,6 +342,9 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
       Some(m) => { for peer in m.keys() { if !peers.contains(peer) && may_use(allow, peer) { peers.push(peer) } } }
       None => ()
     }
+    // (a pool's targets: those told of it and those answered a count, each in its own workspace)
+    let pool_ws : Map[String, String] = self.pool_slot_peers(id)
+    for peer in pool_ws.keys() { if !peers.contains(peer) { peers.push(peer) } }
     for peer in peers {
       if peer == skip_peer || peer == self.rosters.station { continue }
       let other_active = local_active + self.slots.hosted_remote_active(account_key, peer, now)
@@ -352,7 +360,14 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
         ("cap", cap_j),
         ("slotEpoch", base_codec::json_str(self.slots.epoch)),
       ])
-      self.ask(peer, None, req, SlotPushed(tkey, sig))
+      match pool_ws.get(peer) {
+        Some(ws) if self.rosters.home != "" => {
+          base_codec::json_obj_set(obj_fields(req), "from", base_codec::json_str(self.rosters.home))
+          base_codec::json_obj_set(obj_fields(req), "pool", base_codec::json_bool(true))
+          self.ask(peer, Some(ws), req, SlotPushed(tkey, sig))
+        }
+        _ => self.ask(peer, None, req, SlotPushed(tkey, sig))
+      }
     }
   }
 }
@@ -360,6 +375,8 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, now : Int64, account_key
 fn Sharing::local_active_changed(self : Sharing, now : Int64) -> Unit {
   let seen_accounts : Map[String, Bool] = Map::new()
   let own = hosted_shares_disk(self.data)
+  // (an account lent only to an account pool's targets too: share_pool.pion)
+  self.pool_shares(own)
   for id in own.keys() {
     let p = own[id]
     let ak = resolve_account_key(self.data, p)
@@ -371,7 +388,7 @@ fn Sharing::local_active_changed(self : Sharing, now : Int64) -> Unit {
 }
 
 /// Unified `share.slotClaim` handler using `resolve_account_key` consistently with `handle_slot_renew`.
-fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_id : String, p : base_codec::Json, request : base_codec::Json) -> Result[base_codec::Json, String] {
+fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_id : String, p : base_codec::Json, request : base_codec::Json, as_ws~ : String = "") -> Result[base_codec::Json, String] {
   let session = jstr(request, "session")
   if session == "" { return Err("missing session") }
   let force = jtrue(request, "force")
@@ -388,6 +405,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
   match self.slots.hosted.get(slot_key) {
     Some(existing) if existing.account_key == account_key => {
       existing.share_id = share_id
+      existing.as_ws = as_ws
       existing.profile_id = jstr(p, "id")
       existing.expires_at = now + SLOT_LEASE_MS
       let other_active = self.host_other_active_for(account_key, peer, now)
@@ -430,6 +448,7 @@ fn Sharing::handle_slot_claim(self : Sharing, now : Int64, peer : String, share_
   self.slots.hosted.set(slot_key, HostedSlot::{
     peer: peer,
     session: session,
+    as_ws: as_ws,
     share_id: share_id,
     profile_id: jstr(p, "id"),
     account_key: account_key,
@@ -462,11 +481,15 @@ fn Sharing::handle_slot_release(self : Sharing, now : Int64, peer : String, shar
   }
 }
 
-fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, request : base_codec::Json) -> base_codec::Json {
+// `as_ws`: an account pool's target renewing (share_pool.pion), its workspace: only the shares lent to it count.
+fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, request : base_codec::Json, as_ws~ : String = "") -> base_codec::Json {
   let affected : Map[String, Bool] = Map::new()
   let mut freed = false
   for k in self.slots.prune_expired(now) { affected.set(k, true); freed = true }
-  let own = hosted_shares_disk(self.data)
+  let own = if as_ws != "" { self.shares(None) } else { hosted_shares_disk(self.data) }
+  let may_have = fn(id : String, p : base_codec::Json) -> Bool {
+    if as_ws != "" { self.pool_allows(id, as_ws, peer) } else { may_use(self.allow_now(p), peer) && (!self.rosters.known || self.reach(p, peer).is_some()) }
+  }
   let wanted : Map[String, (String, String, String)] = Map::new()
   match jget(request, "active") {
     Arr(items) => {
@@ -475,7 +498,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
         let session = jstr(item, "session")
         if id == "" || session == "" { continue }
         match own.get(id) {
-          Some(p) if may_use(self.allow_now(p), peer) && (!self.rosters.known || self.reach(p, peer).is_some()) => {
+          Some(p) if may_have(id, p) => {
             wanted.set(peer + "\x00" + session, (id, jstr(p, "id"), resolve_account_key(self.data, p)))
           }
           _ => ()
@@ -488,6 +511,9 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
   for slot_key in self.slots.hosted.keys() {
     let entry = self.slots.hosted[slot_key]
     if entry.peer != peer { continue }
+    // (a pool's target renewing as one of its workspaces: only the slots of what is lent to it there, a renewal as
+    // another of them never letting go of those)
+    if entry.as_ws != as_ws { continue }
     match wanted.get(slot_key) {
       Some((_, _, ak)) if ak == entry.account_key => ()
       _ => {
@@ -506,6 +532,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
     self.slots.hosted.set(slot_key, HostedSlot::{
       peer: peer,
       session: session,
+      as_ws: as_ws,
       share_id: share_id,
       profile_id: pid,
       account_key: ak,
@@ -518,8 +545,7 @@ fn Sharing::handle_slot_renew(self : Sharing, now : Int64, peer : String, reques
   let slots_out : Array[(String, base_codec::Json)] = []
   for id in own.keys() {
     let p = own[id]
-    if !may_use(self.allow_now(p), peer) { continue }
-    if self.rosters.known && self.reach(p, peer).is_none() { continue }
+    if !may_have(id, p) { continue }
     let ak = resolve_account_key(self.data, p)
     let cap = resolve_account_cap(self.data, p, self.slots)
     let other_active = self.host_other_active_for(ak, peer, now)

@@ -4,7 +4,8 @@
 import { type Request, type Answer, error, segment, ok, input, param } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
-import type { Sharing } from "../../share/index.ts";
+import { PoolHostManaged, type Sharing } from "../../share/index.ts";
+import { PoolConfigError, PoolNotKept } from "../../share/pool.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
 import { tr, type Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
@@ -271,6 +272,44 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
           return error(409, (e as Error).message, e instanceof CodedRefusal ? e.errorCode : undefined);
         }
         return ok({});
+      }),
+    ),
+    // The account pools of other workspaces the viewer's workspace takes leases from (share/pool.ts), by its managers:
+    // listed, added (`source: "member"`), and no longer taken, what one lent taken away at once. One the machine's own
+    // agent keeps (`source: "local"`) is changed only on the local status socket (409 here).
+    route("GET", /^\/*pool\/+hosts\/*$/, (r) =>
+      answer(async () => {
+        if (!sharing) return error(503, "station starting");
+        manager(r.viewer, r.lang);
+        return ok({ hosts: sharing.poolHosts(r.viewer.workspace) });
+      }),
+    ),
+    route("PUT", /^\/*pool\/+hosts\/*$/, (r) =>
+      answer(async () => {
+        if (!sharing) return error(503, "station starting");
+        manager(r.viewer, r.lang);
+        const i = input(r);
+        try {
+          return ok({ hosts: await sharing.putPoolHost(r.viewer.workspace, { station: i.station, workspace: i.workspace, name: i.name }) });
+        } catch (e) {
+          if (e instanceof PoolHostManaged) return error(409, e.message);
+          if (e instanceof PoolNotKept) return error(500, e.message);
+          if (e instanceof PoolConfigError) return error(400, e.message);
+          throw e;
+        }
+      }),
+    ),
+    route("DELETE", /^\/*pool\/+hosts\/+([0-9a-f]{64})\/*$/, (r, [station]) =>
+      answer(async () => {
+        if (!sharing) return error(503, "station starting");
+        manager(r.viewer, r.lang);
+        try {
+          return ok({ hosts: await sharing.deletePoolHost(r.viewer.workspace, station!) });
+        } catch (e) {
+          if (e instanceof PoolHostManaged) return error(409, e.message);
+          if (e instanceof PoolNotKept) return error(500, e.message);
+          throw e;
+        }
       }),
     ),
     // A sign-in for a new profile: dropped, or given its code. Any other id is no route.
