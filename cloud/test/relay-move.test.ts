@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { digest } from "../src/auth.ts";
-import { hasMetricSample } from "../src/relay-metrics.ts";
+import { hasMetricSample, hasRelayCounterSample } from "../src/relay-metrics.ts";
 import { moveTargetAllowed, parseMoveTo, RELAY_MOVE_QUIET_SEC } from "../src/relay-registry.ts";
 import { harness } from "./harness.ts";
 
@@ -72,6 +72,13 @@ test("pure helpers: parseMoveTo, moveTargetAllowed, and hasMetricSample", () => 
   assert.equal(hasMetricSample("relayserver_bytes_sent_total 0\n"), true);
   assert.equal(hasMetricSample("iroh_relay_accepts_total 5\n"), true);
   assert.equal(hasMetricSample("node_load1 0.12\n"), true);
+
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total 0\n"), true);
+  assert.equal(hasRelayCounterSample("relayserver_accepts_total 5\n"), true);
+  assert.equal(hasRelayCounterSample("relayserver_unknown_total 1\n"), false);
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total -1\n"), false);
+  assert.equal(hasRelayCounterSample("relayserver_bytes_sent_total NaN\n"), false);
+  assert.equal(hasRelayCounterSample("foo_bar 1\n"), false);
 });
 
 test("movable relay: allowlist enforcement, source IP check, move broadcast, entry cascade, token revocation, and port change", async () => {
@@ -106,10 +113,12 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     assert.equal((await admin("/v1/admin/relays/put", { url: ENTRY, name: "入口A", target: URL_A })).status, 200);
     const pendingTok = (await (await admin("/v1/admin/relays/token", { name: "待用", url: URL_A })).json()) as { token: string };
 
-    // Invalid move_to rejected (entry, own, non-IPv4, bad syntax)
+    // Invalid move_to rejected (entry, own, non-IPv4, bad syntax, unenrolled/missing row)
     assert.equal((await admin("/v1/admin/relays/put", { url: ENTRY, name: "入口A", target: URL_A, move_to: [IP_B] })).status, 400);
     assert.equal((await admin("/v1/admin/relays/put", { url: h.origin, name: "CF", move_to: [IP_B] })).status, 400);
     assert.equal((await admin("/v1/admin/relays/put", { url: URL_A, name: "L4ES中继", move_to: ["bad.host"] })).status, 400);
+    assert.equal((await admin("/v1/admin/relays/put", { url: OTHER, name: "其他", move_to: [IP_B] })).status, 400);
+    assert.equal((await admin("/v1/admin/relays/put", { url: "https://203.0.113.88", name: "未注册", move_to: [IP_B] })).status, 400);
 
     // Configure move_to on URL_A (allows IP_A, IP_B on same port, IP_C on 8443, and OTHER for conflict test)
     assert.equal((await admin("/v1/admin/relays/put", { url: URL_A, name: "L4ES中继", move_to: [IP_A, IP_B, `${IP_C}:8443`, "203.0.113.50"] })).status, 200);
@@ -123,10 +132,31 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     const postLoad = (headers: Record<string, string>, body = "relayserver_bytes_sent_total 0\n") =>
       h.fetch("/v1/relays/load", { method: "POST", headers, body });
 
-    // Payload validation happens BEFORE relayHeard: empty / garbage / oversized rejected cleanly
+    // Payload validation happens BEFORE relayHeard: empty / garbage / oversized (including streaming no-CL & multi-byte UTF-8) rejected cleanly
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "# comment\ngarbage\n")).status, 400);
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, "a 1\n".repeat(70_000))).status, 413);
+    // Multi-byte UTF-8: JS string length < 256 KiB (100k chars) but UTF-8 byte length > 256 KiB (300k bytes)
+    const utf8Oversized = `# ${"中".repeat(100_000)}\nrelayserver_bytes_sent_total 1\n`;
+    assert.ok(utf8Oversized.length < 256 * 1024 && new TextEncoder().encode(utf8Oversized).byteLength > 256 * 1024);
+    assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A }, utf8Oversized)).status, 413);
+    // Streaming body without content-length exceeding 256 KiB must fail 413 without side effects
+    const chunk = new TextEncoder().encode("relayserver_bytes_sent_total 1\n".repeat(4000));
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    const streamRes = await h.fetch("/v1/relays/load", {
+      method: "POST",
+      headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_A, "cf-connecting-ip": IP_A },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    assert.equal(streamRes.status, 413);
 
     // M3: Managed row without x-stillfail-relay-now -> 409 relay_now_required
     assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "cf-connecting-ip": IP_A })).status, 409);
@@ -160,9 +190,14 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     await dir.relaySetQuarantined([{ url: URL_A, quarantined_at: h.now() }]);
     await events.take();
 
-    // Put a stale sample on URL_B before the move to verify clearBefore removes it
-    await loadDo.record(URL_B, { sent: 999, recv: 999, frames: 99, packets: 99, dropped: 0, accepts: 10, disconnects: 0 });
+    // Put a stale sample & stale probe on URL_B before the move (and advance to test clean reset)
+    await loadDo.record(URL_B, { sent: 999999, recv: 999999, frames: 99, packets: 99, dropped: 0, accepts: 10, disconnects: 0 });
+    await loadDo.recordProbes({ [URL_B]: [{ region: "hk", ok: false, rtt: null }] });
     await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);
+
+    // Move with unrelated metric (no parsed relayserver_*_total) rejected 400 without moving
+    assert.equal((await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_B, "cf-connecting-ip": IP_B }, "foo_bar 1\n")).status, 400);
+    assert.deepEqual((await me()).relay_urls, [h.origin, OTHER]); // URL_A is still quarantined, not moved
 
     // M4: B claims the row -> 200 { ok: true, url: URL_B }, 1 broadcast, entry target cascaded, pending token revoked
     const moved = await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_B, "cf-connecting-ip": IP_B }, "relayserver_bytes_sent_total 42\n");
@@ -170,6 +205,11 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     assert.deepEqual(await moved.json(), { ok: true, url: URL_B });
     await h.settled();
     await s.heard();
+
+    // Verify stale orphan samples & probes on URL_B were wiped cleanly (no bogus delta or stale probe)
+    const [viewB] = await loadDo.view([URL_B]);
+    assert.equal(viewB.probes, undefined, "stale probes on destination URL cleared on move");
+    assert.equal(viewB.today.bytes, 0, "first sample after move has clean today.bytes without stale orphan delta");
 
     const meAfter = await me();
     assert.deepEqual(meAfter.relay_urls, [h.origin, OTHER, URL_B]);
@@ -181,7 +221,7 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     // Pending token for URL_A was revoked on move
     assert.equal((await h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: pendingTok.token, url: URL_A }) })).status, 403);
 
-    // M5: Port change via explicit IP:port entry in move_to works after quiet window
+    // M5: Port change via explicit IP:port entry in move_to works after quiet window (including valid 0 counter)
     await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);
     const movedPort = await postLoad({ authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_C_PORT, "cf-connecting-ip": IP_C });
     assert.equal(movedPort.status, 200);
@@ -196,6 +236,12 @@ test("movable relay: allowlist enforcement, source IP check, move broadcast, ent
     assert.equal((await postLoad({ authorization: `Bearer ${secret2}`, "x-stillfail-relay-now": URL_C_PORT, "cf-connecting-ip": IP_C })).status, 200);
     const listedAfter = (await (await admin("/v1/admin/relays/list", {})).json()) as any;
     assert.deepEqual(listedAfter.relays.find((r: any) => r.url === URL_C_PORT).move_to, [IP_A, IP_B, `${IP_C}:8443`, "203.0.113.50"]);
+
+    // Clearing move_to: null returns row to normal enrolled relay (ignores x-stillfail-relay-now, no cf-connecting-ip required)
+    assert.equal((await admin("/v1/admin/relays/put", { url: URL_C_PORT, name: "L4ES中继", move_to: null })).status, 200);
+    const afterClear = await postLoad({ authorization: `Bearer ${secret2}`, "x-stillfail-relay-now": URL_A }, "foo_bar 1\n");
+    assert.equal(afterClear.status, 200);
+    assert.deepEqual(await afterClear.json(), { ok: true, url: URL_C_PORT });
   } finally {
     await h.close();
   }
@@ -229,7 +275,7 @@ test("movable relay: persistent incumbent check survives Directory cold start, T
     const coldReject = await h2.fetch("/v1/relays/load", {
       method: "POST",
       headers: { authorization: `Bearer ${secret}`, "x-stillfail-relay-now": URL_B, "cf-connecting-ip": IP_B },
-      body: "iroh_relay_accepts_total 1\n",
+      body: "relayserver_accepts_total 1\n",
     });
     assert.equal(coldReject.status, 409);
 
@@ -246,7 +292,7 @@ test("movable relay: persistent incumbent check survives Directory cold start, T
     // Concurrent report from A arrives before commit -> commit MUST reject and leave URL_A unchanged
     const concurrentA = await dir.relayHeard(secretHash, "", IP_A, URL_A);
     assert.equal(concurrentA.kind, "ok");
-    await assert.rejects(() => dir.relayCommitMove(secretHash, heard.fromUrl, heard.toUrl, IP_B, null, heard.checkedAt));
+    await assert.rejects(() => dir.relayCommitMove(secretHash, heard.fromUrl, heard.toUrl, IP_B, null, heard.checkedSeq));
     assert.deepEqual((await dir.relaysNow()).listed.map((r: any) => r.url), [URL_A], "TOCTOU concurrent report blocked move");
 
     // Global sample expiry: advance > 8 days, record on another relay, verify URL_A's expired sample is pruned globally
@@ -257,5 +303,94 @@ test("movable relay: persistent incumbent check survives Directory cold start, T
     await h1?.close();
     await h2?.close();
     rmSync(persist, { recursive: true, force: true });
+  }
+});
+
+test("movable relay: concurrent move race preserves winner's first sample and post-commit cleanup retries cleanly", async () => {
+  const IP_1 = "203.0.113.11";
+  const IP_2 = "203.0.113.12";
+  const IP_TARGET = "203.0.113.25";
+  const IP_RETRY = "203.0.113.26";
+  const URL_1 = `https://${IP_1}`;
+  const URL_2 = `https://${IP_2}`;
+  const URL_TARGET = `https://${IP_TARGET}`;
+  const URL_RETRY = `https://${IP_RETRY}`;
+
+  const h = await harness();
+  try {
+    const admin = (path: string, body: unknown) =>
+      h.fetch(path, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    // Enroll two movable relays both allowed to move to URL_TARGET
+    const tok1 = (await (await admin("/v1/admin/relays/token", { name: "R1", url: URL_1 })).json()) as { token: string };
+    const { secret: sec1 } = (await (await h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: tok1.token, url: URL_1 }) })).json()) as { secret: string };
+    assert.equal((await admin("/v1/admin/relays/put", { url: URL_1, name: "R1", move_to: [IP_1, IP_TARGET, IP_RETRY] })).status, 200);
+
+    const tok2 = (await (await admin("/v1/admin/relays/token", { name: "R2", url: URL_2 })).json()) as { token: string };
+    const { secret: sec2 } = (await (await h.fetch("/v1/relays/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: tok2.token, url: URL_2 }) })).json()) as { secret: string };
+    assert.equal((await admin("/v1/admin/relays/put", { url: URL_2, name: "R2", move_to: [IP_2, IP_TARGET] })).status, 200);
+
+    const dirs: any = await h.mf.getDurableObjectNamespace("DIRECTORY", "api");
+    const dir = dirs.get(dirs.idFromName("primary"));
+    const loads: any = await h.mf.getDurableObjectNamespace("RELAY_LOAD", "api");
+    const loadDo = loads.get(loads.idFromName("primary"));
+
+    // Seed stale orphan sample & probe on URL_TARGET at the exact same timestamp before the race
+    await loadDo.record(URL_TARGET, { sent: 888888, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0 });
+    await loadDo.recordProbes({ [URL_TARGET]: [{ region: "hk", ok: false, rtt: null }] });
+
+    const hash1 = await digest(sec1);
+    const hash2 = await digest(sec2);
+
+    // Interleaving: BOTH R1 and R2 call relayHeard and see URL_TARGET free simultaneously
+    const heard1 = await dir.relayHeard(hash1, "", IP_TARGET, URL_TARGET);
+    const heard2 = await dir.relayHeard(hash2, "", IP_TARGET, URL_TARGET);
+    assert.equal(heard1.kind, "move");
+    assert.equal(heard2.kind, "move");
+
+    // R1 commits first and writes its first sample on URL_TARGET
+    const commit1 = await dir.relayCommitMove(hash1, heard1.fromUrl, heard1.toUrl, IP_TARGET, null, heard1.checkedSeq);
+    assert.equal(commit1.moved, true);
+    assert.ok(commit1.resetId !== null && commit1.resetId > 0);
+    await loadDo.record(URL_TARGET, { sent: 1234, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 1, disconnects: 0 }, commit1.resetId);
+    const firstSampledAt = await loadDo.lastSampled(URL_TARGET);
+    assert.notEqual(firstSampledAt, null);
+
+    // R2 now attempts to commit to URL_TARGET -> fails 409 relay_taken, NEVER clears R1's sample
+    await assert.rejects(() => dir.relayCommitMove(hash2, heard2.fromUrl, heard2.toUrl, IP_TARGET, null, heard2.checkedSeq));
+    const r2Http = await h.fetch("/v1/relays/load", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sec2}`, "x-stillfail-relay-now": URL_TARGET, "cf-connecting-ip": IP_TARGET },
+      body: "relayserver_bytes_sent_total 99\n",
+    });
+    assert.equal(r2Http.status, 409);
+    assert.deepEqual(await r2Http.json(), { error: "relay_taken" });
+    assert.equal(await loadDo.lastSampled(URL_TARGET), firstSampledAt, "losing concurrent mover MUST NOT delete winner's first sample");
+    const [viewTarget] = await loadDo.view([URL_TARGET]);
+    assert.equal(viewTarget.probes, undefined, "stale orphan probe was cleared for winner");
+    assert.equal(viewTarget.today.bytes, 0, "winner's first sample preserved cleanly without orphan delta");
+
+    // Retryable cleanup: R1 commits move to URL_RETRY (which has stale orphan data), but first record() is skipped/fails.
+    // The next normal POST /v1/relays/load must still clear stale data atomically via persisted reset_id.
+    await dir.advanceClock(RELAY_MOVE_QUIET_SEC + 10);
+    await loadDo.record(URL_RETRY, { sent: 777777, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0 });
+    await loadDo.recordProbes({ [URL_RETRY]: [{ region: "sg", ok: false, rtt: null }] });
+
+    const heardRetry = await dir.relayHeard(hash1, "", IP_RETRY, URL_RETRY);
+    assert.equal(heardRetry.kind, "move");
+    const commitRetry = await dir.relayCommitMove(hash1, heardRetry.fromUrl, heardRetry.toUrl, IP_RETRY, null, heardRetry.checkedSeq);
+    assert.equal(commitRetry.moved, true);
+    // Simulate crash/timeout before loads.record() ran; next report arrives via normal POST /v1/relays/load
+    const retryRes = await h.fetch("/v1/relays/load", {
+      method: "POST",
+      headers: { authorization: `Bearer ${sec1}`, "x-stillfail-relay-now": URL_RETRY, "cf-connecting-ip": IP_RETRY },
+      body: "relayserver_bytes_sent_total 50\n",
+    });
+    assert.equal(retryRes.status, 200);
+    const [viewRetry] = await loadDo.view([URL_RETRY]);
+    assert.equal(viewRetry.probes, undefined, "retry cleared stale orphan probes");
+    assert.equal(viewRetry.today.bytes, 0, "retry cleared stale orphan samples");
+  } finally {
+    await h.close();
   }
 });

@@ -5,7 +5,7 @@
 // in the minute between two samples goes to Cloud Logging as well (a `relay minute` log line), beside the
 // devices' and stations' records of the same minutes.
 import { DurableObject } from "cloudflare:workers";
-import { bearerToken, digest, nowSeconds, reply } from "./auth";
+import { bearerToken, digest, nowSeconds, readText, reply } from "./auth";
 import type { ClientMetricsDelta } from "./client-metrics";
 import { initClientMetrics, nextClientMetricsRefresh, pruneClientMetrics, putClientMetrics, readClientMetrics } from "./client-metrics-store";
 import { slotOf, type ClientMetricsView } from "./client-metrics-view";
@@ -17,7 +17,7 @@ import { initHubLoad, nextHubRefresh, pruneHubLoad, putHubLoad, readHubLoad } fr
 import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
-import { hasMetricSample, relayConns, relayLoad, type Load } from "./relay-metrics";
+import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { GAP, relayLoadView, relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
@@ -36,6 +36,8 @@ export class RelayLoad extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
+    ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS relay_resets (relay TEXT PRIMARY KEY, reset_id INTEGER NOT NULL)");
     initHubLoad(ctx.storage.sql);
     initClientMetrics(ctx.storage.sql);
     const { sql } = ctx.storage;
@@ -160,20 +162,29 @@ export class RelayLoad extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
   }
 
-  /** A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`). */
-  record(relay: string, load: Load): RelayMinute | null {
+  /**
+   * A relay's counters now; what it did since its sample before (relay-load-view.ts `relayMinute`).
+   * When `resetId` advances past what has been applied for `relay` (a movable relay acquired this URL),
+   * stale samples and probes for `relay` are cleared atomically before writing the first new sample.
+   */
+  record(relay: string, load: Load, resetId?: number | null): RelayMinute | null {
     const now = nowSeconds();
     this.#noteOfficialRelay(relay);
-    const before = this.ctx.storage.sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
-    this.ctx.storage.sql.exec("DELETE FROM samples WHERE at < ?", now - KEEP);
-    return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
-  }
-
-  /** Clear stale samples and probes for a URL strictly before `before` (used when a movable relay claims a destination URL). */
-  clearBefore(relay: string, before: number): void {
-    this.ctx.storage.sql.exec("DELETE FROM samples WHERE relay = ? AND at < ?", relay, before);
-    this.ctx.storage.sql.exec("DELETE FROM probes WHERE relay = ? AND at < ?", relay, before);
+    const { sql } = this.ctx.storage;
+    return this.ctx.storage.transactionSync(() => {
+      if (resetId != null && resetId > 0) {
+        const applied = sql.exec<{ reset_id: number }>("SELECT reset_id FROM relay_resets WHERE relay = ?", relay).toArray()[0]?.reset_id ?? 0;
+        if (resetId > applied) {
+          sql.exec("DELETE FROM samples WHERE relay = ?", relay);
+          sql.exec("DELETE FROM probes WHERE relay = ?", relay);
+          sql.exec("INSERT OR REPLACE INTO relay_resets (relay, reset_id) VALUES (?, ?)", relay, resetId);
+        }
+      }
+      const before = sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
+      sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
+      sql.exec("DELETE FROM samples WHERE at < ?", now - KEEP);
+      return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
+    });
   }
 
   /** What a relay has carried since midnight UTC, as its budget counts (relay.ts): from its samples since then. */
@@ -229,8 +240,15 @@ const MAX_METRICS = 256 * 1024;
  */
 export async function receiveLoad(request: Request, env: Env): Promise<Response> {
   if (Number(request.headers.get("content-length") ?? 0) > MAX_METRICS) return reply({ error: "too_large" }, 413);
-  const text = await request.text();
-  if (text.length > MAX_METRICS) return reply({ error: "too_large" }, 413);
+  let text: string;
+  try {
+    text = await readText(request, MAX_METRICS);
+  } catch (error) {
+    const code = error instanceof Error ? error.message : "";
+    if (code === "body_too_large") return reply({ error: "too_large" }, 413);
+    if (code === "body_required") return reply({ error: "invalid_metrics" }, 400);
+    throw error;
+  }
   if (!hasMetricSample(text)) return reply({ error: "invalid_metrics" }, 400);
   const supplied = bearerToken(request);
   const secretHash = supplied ? await digest(supplied) : null;
@@ -240,18 +258,21 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
   const dir = env.DIRECTORY.getByName("primary");
   const loads = env.RELAY_LOAD.getByName("primary");
   let url: string;
+  let resetId: number | null = null;
   try {
     const heard = await dir.relayHeard(secretHash, named, from, nowUrl);
     if (heard.kind === "move") {
+      if (!hasRelayCounterSample(text)) return reply({ error: "invalid_metrics" }, 400);
       const lastSampled = await loads.lastSampled(heard.fromUrl);
-      const committed = await dir.relayCommitMove(secretHash!, heard.fromUrl, heard.toUrl, from, lastSampled, heard.checkedAt);
+      const committed = await dir.relayCommitMove(secretHash!, heard.fromUrl, heard.toUrl, from, lastSampled, heard.checkedSeq);
       url = committed.url;
+      resetId = committed.resetId;
       if (committed.moved) {
-        await loads.clearBefore(url, committed.movedAt);
         await relayToTelemetry(env, url, null, [{ what: "relay moved", fields: { from: heard.fromUrl, to: url } }]).catch(() => undefined);
       }
     } else {
       url = heard.url;
+      resetId = heard.resetId;
     }
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
@@ -260,7 +281,7 @@ export async function receiveLoad(request: Request, env: Env): Promise<Response>
     if (code === "relay_not_movable" || code === "relay_now_required" || code === "relay_taken" || code === "relay_elsewhere" || code === "relay_move_conflict") return reply({ error: code }, 409);
     throw error;
   }
-  const minute = await loads.record(url, relayLoad(text));
+  const minute = await loads.record(url, relayLoad(text), resetId);
   await relayToTelemetry(env, url, minute, relayConns(text).map((fields) => ({ what: "relay conn", fields })));
   return reply({ ok: true, url });
 }

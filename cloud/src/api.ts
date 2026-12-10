@@ -869,7 +869,10 @@ export async function relayAdmin(env: Env, by: string, path: string, method: str
     const [relays, mesh] = await Promise.all([dir.relayList(), dir.meshRelays()]);
     return { ...relays, mesh };
   });
-  if (call === "put") return audited(env, by, "relay.put", said(input.name) || said(input.url), said(input.url), () => directory(() => dir.relayPut(by, input)));
+  if (call === "put") {
+    const moveToDetail = input.move_to === undefined ? "" : ` move_to=${input.move_to === null ? "null" : Array.isArray(input.move_to) ? input.move_to.join(",") : said(input.move_to)}`;
+    return audited(env, by, "relay.put", said(input.name) || said(input.url), `${said(input.url)}${moveToDetail}`, () => directory(() => dir.relayPut(by, input)));
+  }
   if (call === "remove") return audited(env, by, "relay.remove", said(input.url), "", () => directory(async () => (await dir.relayRemove(input.url), { removed: true })));
   if (call === "mesh-remove") return audited(env, by, "relay.remove", said(input.node), "", () => directory(async () => (await dir.meshRelayRemove(input.node), { removed: true })));
   if (call === "mesh-token") {

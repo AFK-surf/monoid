@@ -170,6 +170,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.ctx.storage.sql.exec(RELAY_TABLES);
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "quarantined_at")) db.run("ALTER TABLE relays ADD COLUMN quarantined_at INTEGER");
   if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "move_to")) db.run("ALTER TABLE relays ADD COLUMN move_to TEXT");
+  if (!db.rows("PRAGMA table_info(relays)").some((r) => r.name === "reset_id")) db.run("ALTER TABLE relays ADD COLUMN reset_id INTEGER");
   db.ctx.storage.sql.exec(MESH_RELAY_TABLES);
 }
 
