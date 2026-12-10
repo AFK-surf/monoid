@@ -522,3 +522,41 @@ test "outflow_person_with caches books once across 20 users, duplicate keys, lon
   }
   assert(attempts[0] == 2)
 }
+
+test "outflow_chats batch helpers preserve router/participant dedup, caps, and covering entries_said SQL" {
+  let (has_r, connects) = outflow_router_connects_from(
+    [" st1/team ", "st1/team", ""],
+    ["slack:team:R1", "slack:other:R2", "slack:other:R3"],
+  )
+  assert(has_r)
+  assert(connects.length() == 2)
+  assert(readops_chats::mb_json_eq(connects[0], base_codec::json_str("other")))
+  assert(readops_chats::mb_json_eq(connects[1], base_codec::json_str("st1/team")))
+
+  let (has_only_slack, empty_connects) = outflow_router_connects_from([], ["slack::bad"])
+  assert(has_only_slack)
+  assert(empty_connects.length() == 0)
+
+  match outflow_connect_participants_from([
+    (" st1/team ", " Alice@Example.com "),
+    ("st1/team", "alice@example.com"),
+    ("st1/team", "not-an-email"),
+    ("st1/team", "bob@example.com"),
+  ]) {
+    Some(obj) => {
+      match readops_core::json_val(obj, "st1/team") {
+        Some(base_codec::Json::Arr(xs)) => {
+          assert(xs.length() == 2)
+          assert(readops_chats::mb_json_eq(xs[0], base_codec::json_str("alice@example.com")))
+          assert(readops_chats::mb_json_eq(xs[1], base_codec::json_str("bob@example.com")))
+        }
+        _ => assert(false)
+      }
+    }
+    None => assert(false)
+  }
+
+  assert(UNREAD_SAID_COVERING_SQL.contains("INDEXED BY entries_said"))
+  assert(UNREAD_SAID_BATCH_COVERING_SQL.contains("INDEXED BY entries_said"))
+  assert(UNREAD_SAID_BATCH_COVERING_SQL.contains("e.kind = 'message' AND e.letter IS NULL"))
+}
