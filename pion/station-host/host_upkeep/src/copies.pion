@@ -129,6 +129,8 @@ struct Copies {
   // Which stations said they take heads as patches (`heads`, copies.ts `#peerPatch`).
   peer_patch : Map[String, Bool]
   clock_ms : Option[AtomicInt]
+  // What each keeper was sent and answered, said a minute at a time (copies_sent.pion).
+  sent : SentMinutes
 }
 
 fn Copies::now_ms(self : Copies, w : World) -> Int64 {
@@ -142,7 +144,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let history = CopyHistory::load(data)
   let s3 = S3Backup::start(w,s,data,exports,history,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),stop_token:host_runtime::CancelToken::new(),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break } } })
   spawn(s,fn() -> Unit { h.chats.serve(w,data) })
@@ -280,7 +282,9 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     if (self.gather_at >= 0L && self.gather_at <= now) || (self.retry_at >= 0L && self.retry_at <= now) { self.pass(w) }
     if self.hand_at >= 0L && self.hand_at <= now { self.hand_at = -1L; self.run_hand_over(w) }
     self.fire_due_keeping(w)
+    self.say_sent(w)
   }
+  self.say_sent(w, all=true)
   let _ = self.handle.chats.emit_telemetry_if_due(self.now_ms(w), window_ms=telemetry_ms, force=true)
 }
 
@@ -288,6 +292,8 @@ fn earliest(a : Int64, b : Int64) -> Int64 { if a < 0L { b } else if b < 0L || a
 
 fn Copies::delay(self : Copies, now : Int64, telemetry_at~ : Int64 = -1L) -> Int64 {
   let mut at = earliest(earliest(earliest(self.gather_at,self.transcripts_at),earliest(self.retry_at,self.places_at)),earliest(earliest(self.disk_at,self.hand_at),telemetry_at))
+  // (a minute of backup sends to say once it is over: a deadline only while one has something, copies_sent.pion)
+  at = earliest(at,self.sent.next_due())
   for key in self.keeping.keys() { match self.keeping.get(key) { Some(k) => at = earliest(at,k.again_at); None => () } }
   if at < 0L { -1L } else if at <= now { 0L } else { at - now }
 }
@@ -491,7 +497,7 @@ fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : 
     ws,
     accept,
     fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      ask_place(self.plane, self.stop, w2, p2, r, b)
+      self.ask_counted(w, "sync", w2, p2, r, b)
     },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
     fn() -> Int64 { self.now_ms(w) },

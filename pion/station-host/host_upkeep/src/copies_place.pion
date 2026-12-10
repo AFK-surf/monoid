@@ -401,8 +401,8 @@ pub fn kept_put_file(root : String, ws : String, origin : String, hash : String,
 
 // What the station a copy is of says goes (places.ts `drop`): batches its head of `gen` does not name, and files no
 // generation kept names (their chunks, manifests' roots and leaves). A head or manifest that cannot be read keeps
-// every batch and file.
-pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batches : Array[String], files : Array[String]) -> Result[Unit, String] {
+// every batch and file. `allow_current_gen_transcripts`: the transcripts `gen`'s own inline head names keep nothing.
+pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batches : Array[String], files : Array[String], allow_current_gen_transcripts~ : Bool = false) -> Result[Unit, String] {
   copy_named(ws, origin)?
   if !station_replica::is_gen(gen) { return Err("not a copy's name") }
   let base = ws + "/" + origin
@@ -419,7 +419,10 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
     for k in h.files.keys() { live.set(k,true) }
     match manifest_of(root, base, h) {
       Ok(m) => {
-        for k in file_map_union(h, chunks_of(m)).keys() { live.set(k,true) }
+        // (`allowCurrentGenTranscripts`: the transcripts generation `gen`'s own inline head names keep nothing, a keeper
+        // holding the chats alone, places.ts `drop`; a manifest's chunks are not told from its parts: kept)
+        let current_goes = allow_current_gen_transcripts && g == gen && m is None
+        if !current_goes { for k in file_map_union(h, chunks_of(m)).keys() { live.set(k,true) } }
         match m { Some((_, parts)) => { for p in parts { live.set(p,true) } }; None => () }
       }
       Err(e) => return Err("corrupted transcript manifest: " + e)

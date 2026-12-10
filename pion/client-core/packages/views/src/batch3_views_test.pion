@@ -715,6 +715,14 @@ test "profiles: grouped as views/profiles.ts groups them, a model server its sta
     ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"copilot\"}", "copilot"),
     ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"codex\"}", "chatgpt"),
     ("{\"access\":{\"kind\":\"subscription\",\"login\":true,\"provider\":\"kimi-code\"}}", "kimi"),
+    // (signed in to the Google AI Ultra plan: Google's, as its plan says or a Pi subscription saying none; another
+    // plan of Pi's and a key of Pi's are not, and a runtime with a group of its own keeps it)
+    ("{\"access\":{\"kind\":\"subscription\"},\"runtime\":\"pi\"}", "agy"),
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"runtime\":\"pi\"}", "agy"),
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"runtime\":\"hermes\"}", "agy"),
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"chatgpt\"},\"runtime\":\"pi\"}", "claude"),
+    ("{\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"},\"runtime\":\"codex\"}", "chatgpt"),
+    ("{\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\"},\"runtime\":\"pi\"}", "key"),
   ]
   for c in cases {
     let got = profile_group_of_mpv(p(c.0), served)

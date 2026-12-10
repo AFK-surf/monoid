@@ -501,6 +501,8 @@ let typo_seq : collections::OrderedMap[String, Int] = collections::ordered_map_n
 // origin: home.mbt:149:5:52:59
 pub let notify_switched : signals::Signal[Option[Bool]] = signals::signal(Option::None)
 
+pub let notify_sending : signals::Signal[Bool] = signals::signal(false)
+
 // origin: kept_node.mbt:343:1:35:35
 fn kept_parts_grid() -> ui::Style {
   css_kept(8, "w=Full")

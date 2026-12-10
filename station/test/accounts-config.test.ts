@@ -98,7 +98,7 @@ test("a key runs every runtime it can and a subscription its own", () => {
   assert.deepEqual(runtimesOf("anthropic-api", "codex"), ["claude", "dsh", "pi"]);
   assert.deepEqual(runtimesOf("subscription", "codex"), ["codex"]);
   assert.deepEqual(runtimesOf("subscription", "dsh"), [], "DeepSeek Harness has no subscription here");
-  assert.deepEqual(runtimesOf("subscription", "pi"), [], "nor Pi");
+  assert.deepEqual(runtimesOf("subscription", "pi"), ["pi"], "Pi's: the Google AI Ultra plan");
   assert.deepEqual(runtimesOf("env", "dsh"), ["dsh"]);
   assert.deepEqual(runtimesOf("env", undefined), []);
 });

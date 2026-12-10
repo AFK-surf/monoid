@@ -200,7 +200,7 @@ export const PARAMS: Record<string, string> = {
   "profile.loginCode": "id:string code?:string",
   "profile.loginToken": "id:string token:string",
   "profile.newClaudeToken": "token:string login?:string",
-  "login.new": "runtime?:string access?:string service?:string",
+  "login.new": "runtime?:string access?:string service?:string plan?:string",
   "login.code": "id:string code?:string",
   "login.drop": "id:string",
   "profile.loginBrowser": "id:string",
@@ -874,7 +874,7 @@ function stationOp(name: string, params: unknown): Request | null {
     case "profile.newClaudeToken":
       return op("POST", () => "/profiles/claude-token", p.pick(["token", "login"]), OVERVIEW);
     case "login.new":
-      return op("POST", () => "/logins", p.pick(["runtime", "access", "service"]), { kind: "login", id: null, from: null });
+      return op("POST", () => "/logins", p.pick(["runtime", "access", "service", "plan"]), { kind: "login", id: null, from: null });
     // A code is taken only while its sign-in waits for one (or, a company's Google account with no licence, for its
     // Google Cloud project, given the same way).
     case "login.code":

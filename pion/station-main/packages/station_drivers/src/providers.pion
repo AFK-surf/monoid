@@ -496,8 +496,10 @@ pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
     _ => {
       match p.runtime {
         Some(r) => {
+          // (a subscription of DeepSeek Harness's or Pi's is none but the Google AI Ultra plan's: ultra.pion)
           if access_kind_eq(p.access_kind, AccessKind::Subscription) &&
-          (runtime_kind_eq(r, RuntimeKind::Dsh) || runtime_kind_eq(r, RuntimeKind::Pi)) {
+          (runtime_kind_eq(r, RuntimeKind::Dsh) || runtime_kind_eq(r, RuntimeKind::Pi)) &&
+          ultra_harness(runtime_kind_to_str(r)).is_none() {
             []
           } else {
             [r]

@@ -151,7 +151,10 @@ fn profile_view_with(
   let login_command = if !subscription { "" } else if machine {
     match runtime { "claude" => "claude auth login"; "codex" => "codex login"; _ => "" }
   } else {
-    match runtime { "claude" => "CLAUDE_CONFIG_DIR=" + dir + " claude auth login"; "codex" => "CODEX_HOME=" + dir + " codex login"; _ => "" }
+    match station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")) {
+      Some(h) => station_drivers::ultra_login_command(h, dir)
+      None => match runtime { "claude" => "CLAUDE_CONFIG_DIR=" + dir + " claude auth login"; "codex" => "CODEX_HOME=" + dir + " codex login"; _ => "" }
+    }
   }
   // (Fast: a Codex subscription, or a Claude Code Anthropic key, OpenRouter key or subscription, whose Fast needs its
   // usage credits on: agents/profiles.ts `takesFast`, `fastNeedsCredits`)
@@ -204,7 +207,7 @@ fn profile_view_with(
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))
   out.push(("share",share))
-  out.push(("shareable",base_codec::json_bool(!is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")))))
+  out.push(("shareable",base_codec::json_bool(!is_borrowed(p) && !(subscription && (runtime == "grok" || runtime == "cursor" || runtime == "devin")) && station_drivers::ultra_plan_of(runtime, kind, field(access,"plan")).is_none())))
   out.push(("workspaces",base_codec::json_arr([])))
   out.push(("serves",base_codec::json_bool(serves)))
   match profile_serving_view_json(p, lang) { Some(sv) => out.push(("serving", sv)); None => () }
