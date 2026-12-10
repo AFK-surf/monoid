@@ -1,10 +1,10 @@
 // scripts/gate-rerun-check.mjs on the attempts of runs as GitHub's API gives them, read from a directory of the test's.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check } from "./gate-rerun-check.mjs";
+import { check, judge } from "./gate-rerun-check.mjs";
 
 const T0 = Date.parse("2026-11-17T08:00:00Z");
 const at = (s) => new Date(T0 + s * 1000).toISOString();
@@ -240,4 +240,77 @@ test("a missing prebuild does not excuse a second failed step or an exhausted ti
     const r = await run([{ run: { conclusion: "failure" }, jobs: [job(136520782682, "windows-natives", options)] }], { 136520782682: missingPrebuild });
     assert.equal(r.ok, false, r.said);
   }
+});
+
+// Three jobs GitHub left open after their last step and then recorded cancelled (2026-12-10), as its API gave them:
+// a hosted Mac's (cut at 301 s), a hosted Linux runner's and, in AFK-surf/Cue, a Windows one's.
+const HUNG = JSON.parse(readFileSync(new URL("./gate-rerun-check.hung.json", import.meta.url), "utf8"));
+
+test("a job GitHub recorded cancelled after every step passed and Complete job ended: let through, no log read", async () => {
+  for (const hung of HUNG) {
+    const r = await run([{ run: { conclusion: "failure" }, jobs: [hung, gateFailed] }]);
+    assert.equal(r.ok, true, `${hung.name}: ${r.said}`);
+    assert.match(r.said, new RegExp(`${hung.name}: let through: every step passed and Complete job ended \\d+ s in; GitHub recorded it cancelled \\d+ s later`));
+    const v = await judge(hung, { conclusion: "failure" }, () => { throw new Error("no log is read"); });
+    assert.equal(v.ok, true, hung.name);
+  }
+  // (the Mac's ran past the 285 s a job that ran out is known by: its steps had ended at 228 s)
+  assert.match((await run([{ run: { conclusion: "failure" }, jobs: [HUNG[0], gateFailed] }])).said, /ended 228 s in; GitHub recorded it cancelled 73 s later/);
+});
+
+test("a job cut in a step, or whose steps did not all end, is no platform's hang: not let through", async () => {
+  const mac = HUNG[0];
+  const withStep = (i, change) => ({ ...mac, steps: mac.steps.map((s, k) => (k === i ? { ...s, ...change } : s)) });
+  const build = mac.steps.findIndex((s) => s.name === "Build and run macOS host contracts/integration");
+  const complete = mac.steps.findIndex((s) => s.name === "Complete job");
+  for (const [why, job] of [
+    ["its build cancelled where the time ran out", withStep(build, { conclusion: "cancelled" })],
+    ["a step with no end", withStep(build, { completed_at: null })],
+    ["Complete job failed", withStep(complete, { conclusion: "failure" })],
+    ["no Complete job", { ...mac, steps: mac.steps.filter((s) => s.name !== "Complete job") }],
+    ["a step failed, the job failed", { ...withStep(build, { conclusion: "failure" }), conclusion: "failure" }],
+  ]) {
+    const r = await run([{ run: { conclusion: "failure" }, jobs: [job, gateFailed] }], { [mac.id]: "##[error]The job has exceeded the maximum execution time of 5m0s\n" });
+    assert.equal(r.ok, false, `${why}: ${r.said}`);
+    assert.doesNotMatch(r.said, /every step passed/, why);
+  }
+  // A job whose steps all passed but that GitHub says failed is not this either: only cancelled or timed out.
+  const failedWhole = { ...mac, conclusion: "failure" };
+  assert.doesNotMatch((await run([{ run: { conclusion: "failure" }, jobs: [failedWhole, gateFailed] }])).said, /every step passed/);
+});
+
+// #11527's station-host-macos-sessions (job 149419587852, a hosted Mac), as GitHub's API gave it: its tests passed,
+// then the pion-cas save timed out at its minute while the runner was still getting the action's download.
+const PION_CAS = JSON.parse(readFileSync(new URL("./gate-rerun-check.pion-cas.json", import.meta.url), "utf8"));
+const DOWNLOAD_TIMED_OUT = (step) =>
+  `2026-12-10T19:06:28.9183860Z {"ok":true,"total":2183,"passed":2183,"failed":0}\n` +
+  "2026-12-10T19:06:29.0394780Z Prepare all required actions\n" +
+  "2026-12-10T19:06:29.0395990Z Getting action download info\n" +
+  `2026-12-10T19:07:29.0964380Z ##[error]The action '${step}' has timed out after 1 minutes.\n` +
+  "2026-12-10T19:07:29.1110190Z Post job cleanup.\n";
+
+test("a step of an action that only restores or saves caches, installs tools or fetches builds is the job's setting up", async () => {
+  const r = await run([{ run: { conclusion: "failure" }, jobs: [PION_CAS, gateFailed] }], { [PION_CAS.id]: DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-cas") });
+  assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /station-host-macos-sessions: let through: only its setting up failed \(Run \.\/\.github\/actions\/pion-cas\)/);
+  for (const action of ["setup", "setup-mac", "setup-native-linux", "apt", "ensure-sqlite-dev", "disk-mark", "msvc", "moonbit", "natives", "node", "pion-cas"]) {
+    const v = await judge(job(7, "j", { steps: [...setup, step(`Run ./.github/actions/${action}`, "failure"), step("Build", "skipped")] }), { conclusion: "failure" }, () => null);
+    assert.equal(v.ok, true, `${action}: ${v.why}`);
+  }
+  // Not those that build what a change may break (apptools' chk, pion-ui's pinned pionc), nor a name only like one.
+  for (const action of ["apptools", "pion-ui", "setup-everything"]) {
+    const v = await judge(job(7, "j", { steps: [...setup, step(`Run ./.github/actions/${action}`, "failure")] }), { conclusion: "failure" }, () => "##[error]Process completed with exit code 1.\n");
+    assert.equal(v.ok, false, `${action}: ${v.why}`);
+  }
+});
+
+test("a step timed out while the runner got its action's download, nothing of it run: let through; one that ran first: not", async () => {
+  const ui = (log) => run([{ run: { conclusion: "failure" }, jobs: [job(8, "desktop-build", { took: 200, steps: [...setup, step("Build the app"), step("Run ./.github/actions/pion-ui", "failure")] }), gateFailed] }], { 8: log });
+  const r = await ui(DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-ui"));
+  assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /desktop-build: let through: Run \.\/\.github\/actions\/pion-ui failed for GitHub's or the network's sake/);
+  // Its own steps had begun (a Run line before the time ran out), or the step timed out on its own: the change's.
+  const ran = DOWNLOAD_TIMED_OUT("Run ./.github/actions/pion-ui").replace("Getting action download info\n", "Getting action download info\n2026-12-10T19:06:30.0000000Z ##[group]Run pionc cache prune\n");
+  assert.equal((await ui(ran)).ok, false);
+  assert.equal((await ui("2026-12-10T19:06:30.0000000Z ##[error]The action 'Run ./.github/actions/pion-ui' has timed out after 1 minutes.\n")).ok, false);
 });
