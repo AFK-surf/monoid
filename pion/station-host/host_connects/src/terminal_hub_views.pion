@@ -127,10 +127,37 @@ fn let_go_behind_lookers(t : ManagedTerminal) -> Unit {
   }
 }
 
+// Whether a view holding `queued` bytes is behind: past the bound by what it holds apart from the last screen given
+// it, as much of that screen as it has not taken yet (it takes in order: what it has taken is `sent_total - queued`).
+// A screen larger than the bound alone, on a terminal printing on, would otherwise put the view behind at once.
+fn view_behind(queued : Int, sent_total : Int64, screen_end : Int64, screen_len : Int) -> Bool {
+  let taken = sent_total - queued.to_int64()
+  let screen_start = screen_end - screen_len.to_int64()
+  let screen_left = if taken >= screen_end {
+    0L
+  } else if taken <= screen_start {
+    screen_len.to_int64()
+  } else {
+    screen_end - taken
+  }
+  queued.to_int64() - screen_left > TERM_VIEW_MAX_BYTES.to_int64()
+}
+
+// Counts a frame given a view (its mailbox took it).
+fn count_given(v : TermView, frame : String) -> Unit {
+  let n = frame.length()
+  if n == 0 { return }
+  let _ = v.queued_bytes.fetch_add(n)
+  v.sent_total = v.sent_total + n.to_int64()
+  if frame.code_unit_at(0) == TERM_KIND_SCREEN {
+    v.screen_end = v.sent_total
+    v.screen_len = n
+  }
+}
+
 fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
   if v.lagging { return }
-  let n = frame.length()
-  if n > 0 && v.queued_bytes.load() > TERM_VIEW_MAX_BYTES {
+  if frame.length() > 0 && view_behind(v.queued_bytes.load(), v.sent_total, v.screen_end, v.screen_len) {
     fall_behind(t, v)
     return
   }
@@ -138,9 +165,7 @@ fn send_view_nb(t : ManagedTerminal, v : TermView, frame : String) -> Unit {
     fall_behind(t, v)
     return
   }
-  if n > 0 {
-    let _ = v.queued_bytes.fetch_add(n)
-  }
+  count_given(v, frame)
 }
 
 // The terminal is over (ended, or its runner let go): every view is told now, past its bound and whether behind or
@@ -156,7 +181,7 @@ fn tell_over(t : ManagedTerminal, with_state : Bool) -> Unit {
     for f in frames {
       if !v.lagging {
         if v.out_box.try_send(f) {
-          if f.length() > 0 { let _ = v.queued_bytes.fetch_add(f.length()) }
+          count_given(v, f)
         } else {
           fall_behind(t, v)
         }

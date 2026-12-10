@@ -1,0 +1,21 @@
+test "a view is behind by what it holds apart from the screen it was last given" {
+  let max = TERM_VIEW_MAX_BYTES
+  // no screen given: past the bound is behind
+  debug_assert(!view_behind(max, max.to_int64(), 0L, 0), "at the bound is not behind")
+  debug_assert(view_behind(max + 1, (max + 1).to_int64(), 0L, 0), "past the bound is behind")
+  // a 1.6 MiB screen just given, nothing taken yet: not behind, nor with 100 KiB of output after it
+  let screen = 1677722
+  debug_assert(!view_behind(screen + 200, (screen + 200).to_int64(), (screen + 200).to_int64(), screen), "a screen alone")
+  let after = 102400
+  debug_assert(!view_behind(screen + 200 + after, (screen + 200 + after).to_int64(), (screen + 200).to_int64(), screen), "output after a screen")
+  // past the bound apart from the screen: behind
+  debug_assert(view_behind(screen + 200 + max + 1, (screen + 200 + max + 1).to_int64(), (screen + 200).to_int64(), screen), "past the bound beside a screen")
+  // the screen half taken: only its rest is set apart
+  let total = (200 + screen + max).to_int64()
+  let half_taken = 200 + screen / 2
+  let held = (total - half_taken.to_int64()).to_int()
+  debug_assert(!view_behind(held, total, (200 + screen).to_int64(), screen), "half a screen and the bound held")
+  debug_assert(view_behind(held + 1, total + 1L, (200 + screen).to_int64(), screen), "one byte more is behind")
+  // the screen all taken: nothing set apart
+  debug_assert(view_behind(max + 1, (200 + screen + max + 1).to_int64(), (200 + screen).to_int64(), screen), "a screen taken counts no more")
+}

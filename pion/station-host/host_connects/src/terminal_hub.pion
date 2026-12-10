@@ -63,6 +63,11 @@ struct TermView {
   // 0 keeping up, 1 behind (the hub sends it nothing), 2 caught up (its thread said so: `HubCmd::ViewCaughtUp`).
   lag : AtomicInt
   mut lagging : Bool
+  // What the hub has given it in all, and where in that the last screen given ends and how long it is
+  // (`view_behind`): a screen is a view's whole picture anew, never a backlog it is behind by.
+  mut sent_total : Int64
+  mut screen_end : Int64
+  mut screen_len : Int
   mut want_screen_gen : Int
   mut shown_at : Int64
   pending : Array[(Int64, String)]
@@ -307,6 +312,9 @@ fn run_terminals_hub_pump(
                       evict_tok: evict_tok,
                       lag: lag,
                       lagging: false,
+                      sent_total: 0L,
+                      screen_end: 0L,
+                      screen_len: 0,
                       want_screen_gen: -1,
                       shown_at: 0L,
                       pending: [],
@@ -365,6 +373,9 @@ fn run_terminals_hub_pump(
                   evict_tok: evict_tok,
                   lag: lag,
                   lagging: false,
+                  sent_total: 0L,
+                  screen_end: 0L,
+                  screen_len: 0,
                   want_screen_gen: -1,
                   shown_at: 0L,
                   pending: [],
