@@ -1632,24 +1632,25 @@ export class Secrets {
   /// The vault owner's sub where a request of `session` for `found` in `mode` (run on `runOn`, null: here) is offered for
   /// all the chats they start here (`mine`), else null: never the plain library, another workspace's item, another
   /// station's commands or a sign-in (`#mineOf` the rest).
-  #mineOffer(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, mode: Mode, runOn: unknown): string | null {
-    return found.cross === undefined && found.vault !== PLAIN && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider) : null;
+  #mineOffer(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, mode: Mode, runOn: unknown, own?: { chat?: boolean }): string | null {
+    return found.cross === undefined && found.vault !== PLAIN && runOn === null && mode !== "browser" ? this.#mineOf(session, ws, lock, found, decider, own) : null;
   }
 
   /// secret_list: whether this chat's request for `found` as `secret_use` asks it by default (here, its first mode that
-  /// is not a sign-in; `person` as named) would be offered for all the chats its owner starts here (`mine`).
-  offersMine(session: string, found: Listed, person?: string): boolean {
+  /// is not a sign-in; `person` as named) would be offered for all the chats its owner starts here (`mine`). `own`: one
+  /// call's memo of whether the chat is its starter's own, so a list walks the chat once, not once an item.
+  offersMine(session: string, found: Listed, person?: string, own?: { chat?: boolean }): boolean {
     const mode = found.listing.modes.find((m) => m !== "browser");
     if (mode === undefined || found.listing.mine !== true) return false;
     const { ws, lock } = this.#placeOf(session);
-    return this.#mineOffer(session, ws, lock, found, this.#deciderFor(session, ws, lock, found, person), mode, null) !== null;
+    return this.#mineOffer(session, ws, lock, found, this.#deciderFor(session, ws, lock, found, person), mode, null, own) !== null;
   }
 
   /// The vault owner's sub where a use of `found` may be approved for all the chats they start here (`mine`), else null:
   /// its item shared so by its owner, in a personal vault of this workspace; the chat started by that owner (an email, not
   /// a platform's name), who decides it, and no one else has written in it. (Not the plain library, another workspace's
   /// item, another station's commands or a sign-in: the caller says.)
-  #mineOf(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null): string | null {
+  #mineOf(session: string, ws: string, lock: LockState | null, found: Listed, decider: string | null, own?: { chat?: boolean }): string | null {
     if (lock === null || found.listing.mine !== true) return null;
     const vault = this.#d.vaults.vault(ws, found.vault);
     if (vault === null || vault.deleted || vault.scope === "workspace") return null;
@@ -1657,7 +1658,8 @@ export class Secrets {
     if (starter === null || isPlatformName(starter) || !starter.includes("@") || decider !== starter) return null;
     const sub = this.#memberOf(lock, starter);
     if (sub === null || sub !== vault.owner) return null;
-    return ownChat(this.#d.hub, session, starter) ? sub : null;
+    const mine = own === undefined ? ownChat(this.#d.hub, session, starter) : (own.chat ??= ownChat(this.#d.hub, session, starter));
+    return mine ? sub : null;
   }
 
   /// Whether held grant `h`'s item is shared with its owner's chats now (`mine`, in a personal vault).

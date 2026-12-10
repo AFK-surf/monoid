@@ -108,7 +108,8 @@ export function vaultTools(secrets: Secrets, workspace: (session: string) => str
           });
         }
         const person = personOf(args).person;
-        const items = secrets.listings(key, person).map((listed) => [listed, secrets.offersMine(key, listed, person)] as const).map(([{ item, listing, vaultName, scope, cross }, mine]) => ({
+        const own: { chat?: boolean } = {};
+        const items = secrets.listings(key, person).map((listed) => [listed, secrets.offersMine(key, listed, person, own)] as const).map(([{ item, listing, vaultName, scope, cross }, mine]) => ({
           item, name: listing.name, ...(listing.about ? { about: listing.about } : {}), kind: listing.kind, modes: listing.modes, hosts: listing.hosts,
           ...(listing.env ? { env: listing.env } : {}), ...(vaultName !== undefined ? { vaultName } : {}), ...(scope !== undefined ? { scope } : {}),
           ...(mine ? { mine: true } : {}),
