@@ -263,16 +263,6 @@ pub fn s3_head_object(client : S3Client, key : String) -> Result[Option[Int64], 
   Err(s3_status_error(res.status, res.body))
 }
 
-/// Lists all object keys under `prefix` via S3 ListObjectsV2 pagination (`s3.ts` `listPrefix`).
-pub fn s3_list_prefix(client : S3Client, prefix : String) -> Result[Array[String], S3ErrorKind] {
-  let out : Array[String] = []
-  s3_list_prefix_pages(client, prefix, fn(page : Array[String]) -> Bool {
-    for k in page { out.push(k) }
-    true
-  })?
-  Ok(out)
-}
-
 /// The keys under `prefix` a page at a time, given to `take` until it says stop (false) or the listing ends (at most
 /// 1000 pages). `extract_all_xml_tags` has unescaped each key and token already.
 pub fn s3_list_prefix_pages(client : S3Client, prefix : String, take : (Array[String]) -> Bool) -> Result[Unit, S3ErrorKind] {

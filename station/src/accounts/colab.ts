@@ -443,12 +443,11 @@ const POOL_VM_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /// bounded-ephemeral, no authoritative credentials), for the sandboxes (agents/sandbox.ts) and the quota alike.
 export const colabPool = (data: string) => join(data, "colab");
 
-/// The VMs this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
-/// `endpoint` is the name Colab lists) started on `account`, by endpoint: when it started each (one with no time of
-/// its own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
-/// workspace it serves, and that chat may be another station's or another workspace's.
-export async function colabPoolVms(pool: string, account: string): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+/// The VMs of this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
+/// `endpoint` is the name Colab lists) on `account` that `take` takes of their state.json record, by endpoint: at most
+/// COLAB_MACHINES_MOST of the account's looked at, a record left out without an endpoint of its own.
+async function colabPoolRead<T>(pool: string, account: string, take: (v: Record<string, unknown>) => T | undefined): Promise<Map<string, T>> {
+  const out = new Map<string, T>();
   const raw = await readSmallFile(join(pool, "state.json"), POOL_STATE_MOST_BYTES);
   if (raw === null) return out;
   let vms: Record<string, any>;
@@ -463,8 +462,8 @@ export async function colabPoolVms(pool: string, account: string): Promise<Map<s
     if (read >= COLAB_MACHINES_MOST) break;
     if (!POOL_VM_RE.test(vm) || v?.account !== account) continue;
     read++;
-    const started = v.started;
-    if (typeof started !== "number" || !Number.isFinite(started) || started <= 0) continue;
+    const taken = take(v);
+    if (taken === undefined) continue;
     const record = await readSmallFile(join(pool, "vms", `${vm}.json`), VM_RECORD_MOST_BYTES);
     if (record === null) continue;
     let endpoint: unknown;
@@ -474,9 +473,61 @@ export async function colabPoolVms(pool: string, account: string): Promise<Map<s
       continue;
     }
     if (typeof endpoint !== "string" || endpoint === "") continue;
-    out.set(endpoint, started);
+    out.set(endpoint, taken);
   }
   return out;
+}
+
+/// The VMs this station's Colab pool started on `account`, by endpoint: when it started each (one with no time of its
+/// own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
+/// workspace it serves, and that chat may be another station's or another workspace's (`colabPoolHeld` says it, to
+/// each viewer apart: `colabQuotaSeen`).
+export function colabPoolVms(pool: string, account: string): Promise<Map<string, number>> {
+  return colabPoolRead(pool, account, (v) => {
+    const started = v.started;
+    return typeof started === "number" && Number.isFinite(started) && started > 0 ? started : undefined;
+  });
+}
+
+/// A pool VM's task as the pool says it: the chat whose task holds it now (colab-sandbox.mjs `acquire`: this station's
+/// session key, or `<station>:<key>` for another station's) and the workspace that chat is of (`ws`, "": the home
+/// one).
+export type ColabHeld = { chat: string; ws: string };
+
+/// The longest chat key a pool record is taken with.
+const HELD_CHAT_MOST = 512;
+
+/// The VMs of this station's Colab pool on `account` a chat's task holds now, by endpoint: a holder process still
+/// running (`alive`), and the chat and its workspace written with it. One taken by a pool from before workspaces were
+/// written with it (no `ws`) says no chat, so no chat is ever told to a workspace that cannot be told apart.
+export function colabPoolHeld(pool: string, account: string, alive: (pid: number) => boolean): Promise<Map<string, ColabHeld>> {
+  return colabPoolRead(pool, account, (v) => {
+    const { holder, chat, ws } = v;
+    if (typeof holder !== "number" || !Number.isSafeInteger(holder) || holder <= 0) return undefined;
+    if (typeof chat !== "string" || chat === "" || chat.length > HELD_CHAT_MOST || typeof ws !== "string" || ws.length > HELD_CHAT_MOST) return undefined;
+    return alive(holder) ? { chat, ws } : undefined;
+  });
+}
+
+/// Another station's chat as the pool names it: `<station>:<key>`, a station by its mesh id.
+const OTHER_STATIONS_CHAT_RE = /^([0-9a-f]{64}):(.+)$/;
+
+/// A quota as a viewer is told it: each of its machines the pool holds for a chat (`held`, by endpoint) says that
+/// chat (`pool.chat`: its session key, and the station it is on where that is not this one) only where the viewer
+/// sees the chat's workspace (`sees`, given its `ws`; "": the home one, null). Every other viewer, and one of another
+/// workspace above all, is told nothing of it: not its key, its station or that a chat holds it. The quota itself is
+/// never written: a new one where a chat is told.
+export function colabQuotaSeen<Q extends { machines?: QuotaMachine[] }>(quota: Q, held: ReadonlyMap<string, ColabHeld> | undefined, sees: (ws: string | null) => boolean): Q {
+  if (held === undefined || held.size === 0 || !Array.isArray(quota.machines)) return quota;
+  let machines: QuotaMachine[] | null = null;
+  quota.machines.forEach((m, i) => {
+    const h = m.pool === undefined ? undefined : held.get(m.id);
+    if (m.pool === undefined || h === undefined || !sees(h.ws === "" ? null : h.ws)) return;
+    const other = OTHER_STATIONS_CHAT_RE.exec(h.chat);
+    const chat = other !== null ? { station: other[1]!, session: other[2]! } : { session: h.chat };
+    (machines ??= [...quota.machines!])[i] = { ...m, pool: { ...m.pool, chat } };
+  });
+  return machines === null ? quota : { ...quota, machines };
 }
 
 /// A listed machine's accelerator as Colab names it; null for none (`NONE`).

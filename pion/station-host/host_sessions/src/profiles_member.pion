@@ -321,10 +321,6 @@ fn keep_check_and_quota_at(db : sql_db::Db, id : String, check : Option[base_cod
   }
 }
 
-fn keep_check_and_quota(w : World, db : sql_db::Db, id : String, check : Option[base_codec::Json], quota : Option[base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
-  keep_check_and_quota_at(db, id, check, quota, clock_now_ms(w))
-}
-
 // Whether an allowance kept anew changed what its copies on other stations go by (accounts/index.ts `#keepTold`):
 // usable no longer, or again.
 fn quota_moved(before : Option[base_codec::Json], after : base_codec::Json) -> Bool {
@@ -671,14 +667,6 @@ fn ProfileDoor::notify_profile_login_lost_with(
     return Err("notify: profile login notices dropped: wait pool busy")
   }
   Ok(true)
-}
-
-fn ProfileDoor::notify_profile_login_lost(self : ProfileDoor, w : World, id : String, profile : base_codec::Json, restricted : Bool) -> Unit {
-  let cloud = match disk_json(w,self.data + "/mesh/cloud.json") { Ok(c) => c; Err(_) => return }
-  match self.notify_profile_login_lost_with(id,profile,cloud,host_upkeep::config_lang(w,self.data),clock_now_ms(w),restricted) {
-    Ok(_) => ()
-    Err(e) => io_eprintln(w,e)
-  }
 }
 
 // Applies a profile check transition (`Checked` arm of `ProfileDoor::done`) for login-loss notification and recovery clear.

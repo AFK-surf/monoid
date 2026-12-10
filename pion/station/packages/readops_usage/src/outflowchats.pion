@@ -28,6 +28,14 @@ let ROUTER_CONNECTS_SQL : String = "SELECT connect FROM comma_router_connects WH
 
 let TASK_PARTICIPANTS_SQL : String = "SELECT connect, email FROM comma_task_participants WHERE thread = ? ORDER BY connect, email LIMIT 128"
 
+let UNREAD_SAID_COVERING_SQL : String = "SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL WHERE t.thread = ?"
+
+let UNREAD_SAID_LEGACY_SQL : String = "SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread = ?"
+
+let UNREAD_SAID_BATCH_COVERING_SQL : String = "SELECT t.thread, e.n, e.author_kind, e.author FROM json_each(?1) j CROSS JOIN thread_state t ON t.thread = CAST(j.value AS INTEGER) CROSS JOIN entries e INDEXED BY entries_said ON e.thread = t.thread AND e.n = t.said_n AND e.kind = 'message' AND e.letter IS NULL"
+
+let UNREAD_SAID_BATCH_LEGACY_SQL : String = "SELECT t.thread, e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?))"
+
 /// /^[^\s@]+@[^\s@]+$/
 pub fn participant_email_like(s : String) -> Bool {
   let units = js_json::utf16_units(s)
@@ -483,16 +491,17 @@ fn card_info_at(
 }
 
 /// outflow.ts `unreadBy`: whether a chat's latest message is one its creator has not read,
-/// past where they read it to.
+/// past where they read it to. Uses covering index `entries_said` when present to avoid table lookups into `entries`.
 fn unread_by(
   db : sql_db::Db,
   thread : base_codec::Json,
   ref_str : String,
   email : String,
+  has_entries_said : Bool,
 ) -> Result[Bool, readops_core::ReadError] {
   let said = match readops_core::one(
     db,
-    "SELECT e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n\n    WHERE t.thread = ?",
+    if has_entries_said { UNREAD_SAID_COVERING_SQL } else { UNREAD_SAID_LEGACY_SQL },
     [thread],
   ) {
     Ok(Some(r)) => r
@@ -645,6 +654,7 @@ fn attention_of(
   need_info : Option[(Option[String], Option[String])],
   creator : Option[String],
   email : Option[String],
+  has_entries_said : Bool,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   match latest {
     base_codec::Json::Null => return Ok(None)
@@ -689,7 +699,7 @@ fn attention_of(
       }
       _ => return Ok(None)
     }
-    let unread = match unread_by(db, readops_core::field(thread, "id"), c, jscase::lower(e)) {
+    let unread = match unread_by(db, readops_core::field(thread, "id"), c, jscase::lower(e), has_entries_said) {
       Ok(b) => b
       Err(err) => return Err(err)
     }
@@ -1118,6 +1128,10 @@ pub fn outflow_chats(
     Ok(b) => b
     Err(e) => return Err(e)
   }
+  let has_entries_said = match readops_core::exists_in(db, "index", "entries_said") {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
   let chats : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
     let (thread, members, last_active_at, connect) = listed[i]
@@ -1186,7 +1200,7 @@ pub fn outflow_chats(
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email) {
+    let attention = match attention_of(db, thread, latest, resolved_state, need_info, creator, email, has_entries_said) {
       Ok(a) => a
       Err(e) => return Err(e)
     }
@@ -2205,14 +2219,28 @@ pub fn outflow_chats_json(
       Err(e) => return Err(readops_core::map_sql_err(e))
     }
   }
-  // Batch `comma_router_connects` and `comma_task_participants` for `"chat"` threads with keyset early stop.
-  let has_router_connects = match readops_core::exists_in(db, "table", "comma_router_connects") {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let has_task_participants = match readops_core::exists_in(db, "table", "comma_task_participants") {
-    Ok(b) => b
-    Err(e) => return Err(e)
+  // Probe optional tables (`comma_router_connects`, `comma_task_participants`) and covering index
+  // `entries_said` in one `sqlite_master` pass to keep snapshot schema probes bounded.
+  let mut has_router_connects = false
+  let mut has_task_participants = false
+  let mut has_entries_said = false
+  match db.each_row(
+    "SELECT type, name FROM sqlite_master WHERE (type = 'table' AND name IN ('comma_router_connects', 'comma_task_participants')) OR (type = 'index' AND name = 'entries_said')",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      let t = cur.str(0)
+      let n = cur.str(1)
+      if t == "table" && n == "comma_router_connects" {
+        has_router_connects = true
+      } else if t == "table" && n == "comma_task_participants" {
+        has_task_participants = true
+      } else if t == "index" && n == "entries_said" {
+        has_entries_said = true
+      }
+    },
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err(readops_core::map_sql_err(e))
   }
   let router_by_thread : Map[String, Array[String]] = Map::new()
   if has_router_connects && chat_tid_arr.length() > 0 {
@@ -2515,10 +2543,11 @@ pub fn outflow_chats_json(
     }
   }
   // Batch `unread_by` (2 SQL queries total for all unarchived `all_done` chat threads).
+  // Uses covering index `entries_said` when present so SQLite never touches `entries` table pages.
   let said_by_thread : Map[String, (Double, String, String)] = Map::new()
   if unread_tids.length() > 0 {
     match db.each_row(
-      "SELECT t.thread, e.n, e.author_kind, e.author FROM thread_state t JOIN entries e ON e.thread = t.thread AND e.n = t.said_n WHERE t.thread IN (SELECT CAST(value AS INTEGER) FROM json_each(?))",
+      if has_entries_said { UNREAD_SAID_BATCH_COVERING_SQL } else { UNREAD_SAID_BATCH_LEGACY_SQL },
       [readops_core::ids_json(unread_tids)],
       fn(cur : sql_db::RowCursor) -> Unit {
         let tk = readops_core::id_key(cur.json(0))

@@ -64,6 +64,12 @@ fn static_tag_in(b : view::View, kind : TagKind, words : () -> String, ink : () 
 
 pub fn tag_node(tag : view::View, words : () -> String, lead? : (view::View) -> Unit, loc~ : String = "") -> Unit {
   style_node(tag, fn() { box_at(tag_kept, tag_box(), tag_h, tag_words, tag.words_scale()) }, loc=loc)
+  if comma_look_set.untracked() {
+    tag
+    .radius(.Is(4.0), loc="src/controls/tag_node.pion@ui")
+    .edge(.By(fn() { if comma_look() { (1.0, theme().p.line) } else { (0.0, 0L) } }), loc="src/controls/tag_node.pion@ui")
+    |> ignore
+  }
   match lead {
     Some(f) => f(tag)
     Option::None => ()

@@ -101,6 +101,8 @@ test "what a page names things by and pages on is never cut, however far its wor
     ("key", base_codec::json_str(long_key)),
     ("station", base_codec::json_obj([("station", base_codec::json_str(long_station)), ("name", base_codec::json_str(pdb_times("n", 3000)))])),
     ("profile", base_codec::json_obj([("id", base_codec::json_str("p0")), ("name", base_codec::json_str(pdb_times("p", 6000)))])),
+    // (the page its API credits are claimed on: a link cut short opens nothing)
+    ("apiCredits", base_codec::json_obj([("title", base_codec::json_str("OpenAI API credits")), ("url", base_codec::json_str("https://chatgpt.com/settings/billing"))])),
     ("account", base_codec::json_obj([("key", base_codec::json_str(long_key)), ("items", base_codec::json_arr([base_codec::json_obj(fs)])), ("cursor", base_codec::json_str(long_cursor))])),
   ])
   let out = pd_bounded(detail, ["0\n" + long_station + "\np0"])
@@ -114,6 +116,9 @@ test "what a page names things by and pages on is never cut, however far its wor
   if present::cj_string(account, "cursor") != Some(long_cursor) {
     panic("its cursor kept whole: " + present::cj_string(account, "cursor").unwrap_or("none"))
   }
+  if present::cj_string(present::cj_at(out, "apiCredits"), "url") != Some("https://chatgpt.com/settings/billing") {
+    panic("its credits' page kept whole")
+  }
   if present::cj_string(present::cj_at(out, "station"), "station") != Some(long_station) {
     panic("its station's address kept whole")
   }
@@ -123,5 +128,24 @@ test "what a page names things by and pages on is never cut, however far its wor
   }
   if present::cj_string(m, "note0").unwrap_or("").length() > PD_TEXT_LEAST {
     panic("its words cut to their least")
+  }
+}
+
+test "a machine's chat keeps its session key whole where text is cut to fit: it is what the row opens" {
+  let session = "chat:c-" + pdb_times("9", 600)
+  let chat = base_codec::json_obj([("station", base_codec::json_str("ws/s0")), ("session", base_codec::json_str(session)), ("title", base_codec::json_str(pdb_times("训", 2000)))])
+  let machine = base_codec::json_obj([("id", base_codec::json_str("m-1")), ("title", base_codec::json_str("G4")), ("chat", chat)])
+  let detail = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("state", base_codec::json_str("fresh")),
+    ("profile", base_codec::json_obj([("id", base_codec::json_str("p0")), ("name", base_codec::json_str(pdb_times("x", 4000))), ("quota", base_codec::json_obj([("machines", base_codec::json_arr([machine]))]))])),
+  ])
+  let out = pd_bounded(detail, [])
+  if pd_bytes(out) > PD_BYTES_MOST {
+    panic("over its bytes: " + pd_bytes(out).to_string())
+  }
+  let kept = present::cj_at(present::cj_arr(present::cj_at(present::cj_at(out, "profile"), "quota"), "machines")[0], "chat")
+  if present::cj_string(kept, "session") != Some(session) {
+    panic("its session key cut")
   }
 }

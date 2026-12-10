@@ -604,44 +604,6 @@ fn ActorsHost::dispatch_actor_rpc(
 // Lifecycle: `forget`, Retired LRU Pruning, Provisional Deliveries, Fail-Stop
 // ---------------------------------------------------------------------------
 
-pub fn ActorsHost::forget(self : ActorsHost, key : String, instance_id : Int, retain_if_idle : Bool = true) -> Unit {
-  match self.active_by_key.get(key) {
-    Some(cur) => {
-      if cur != instance_id {
-        return
-      }
-      let _ = self.active_by_key.remove(key)
-    }
-    None => return
-  }
-  let has_obligation = self.has_obligation(instance_id)
-  if !has_obligation && !retain_if_idle {
-    let _ = self.retired_retain_if_idle.remove(instance_id)
-    let _ = self.targets.remove(instance_id)
-    return
-  }
-  if retain_if_idle {
-    self.retired_retain_if_idle.set(instance_id, true)
-  } else {
-    let _ = self.retired_retain_if_idle.remove(instance_id)
-  }
-  let list = match self.retired_by_key.get(key) {
-    Some(arr) => arr
-    None => {
-      let arr : Array[Int] = []
-      self.retired_by_key.set(key, arr)
-      arr
-    }
-  }
-  remove_int_first(list, instance_id)
-  list.push(instance_id)
-  if !has_obligation {
-    remove_int_first(self.retired_idle_order, instance_id)
-    self.retired_idle_order.push(instance_id)
-    self.evict_idle_retired()
-  }
-}
-
 /// Unexpected worker exit teardown (Contract Invariant 4):
 /// 1. Reject all in-flight `call` waiters with `"sessions worker exited"`.
 /// 2. Fail all pending uncommitted `/mcp` `stateForTurn` requests with HTTP `503` & delete records.

@@ -1267,7 +1267,12 @@ function overviewCases(now, rng, n) {
       // (a Colab account's machines: each GPU and TPU spelling, none, more memory, its rate or none, its pool's start
       // before the quota was read (under a minute, minutes, hours), after it, none, and junk)
       ...(rng.next() < 0.3 ? { machines: [
-        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.7 ? { rateHourly: rng.pick([12.35, 7.5, 1 / 3, 0, -1, 1e-7, 123456.789, "12"]) } : {}), ...(rng.next() < 0.6 ? { pool: rng.pick([{ startedAt: now - 60_000 - 20_000 }, { startedAt: now - 60_000 - 45 * 60_000 }, { startedAt: now - 60_000 - 125 * 60_000 }, { startedAt: now - 60_000 - 7_777_777 }, { startedAt: now }, { startedAt: "x" }, {}, null, []]) } : {}) },
+        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.7 ? { rateHourly: rng.pick([12.35, 7.5, 1 / 3, 0, -1, 1e-7, 123456.789, "12"]) } : {}), ...(rng.next() < 0.6 ? { pool: rng.pick([{ startedAt: now - 60_000 - 20_000 }, { startedAt: now - 60_000 - 45 * 60_000 }, { startedAt: now - 60_000 - 125 * 60_000 }, { startedAt: now - 60_000 - 7_777_777 }, { startedAt: now }, { startedAt: "x" }, {}, null, [],
+          // (the chat its task is of, as its station told it: this station's, another's, and what is not one)
+          { startedAt: now - 60_000 - 20_000, chat: { session: "chat:c-1" } }, { chat: { station: "a".repeat(64), session: "chat:c-2" } }, { chat: { session: "" } },
+          { chat: { session: "chat:c-3", station: "ws/st" } }, { chat: { session: "chat:c-4", station: 7 } }, { chat: "chat:c-5" }]) } : {}),
+          // (and as an account's page named it, put again as it goes out)
+          ...(rng.next() < 0.2 ? { chat: rng.pick([{ station: "ws/st", session: "chat:c-1", title: "训练" }, { station: "ws/st", session: "chat:c-1" }, "x"]) } : {}) },
         { gpu: "L4" }, "x", null,
       ] } : {}),
     },
@@ -3002,6 +3007,41 @@ test("Sub-suite 18c: modelCache rows of the stations' cache statistic TS vs Pion
     for (const span of mcTs.CACHE_SPANS) await check(pace, now, span, `case ${i}`);
   }
   assert.ok(n.rows > per && n.trends > 0 && n.unpriced > 0 && n.noDrop > 0, JSON.stringify(n));
+});
+
+// Sub-suite 18d: the API credits an account's page offers (`present.ts` `apiCredits`, `profileDetail`'s `apiCredits`)
+// against the Pion core's `present::api_credits`: a subscription of each runtime on each plan its station names (Google
+// AI Pro, Ultra 5x / 20x, Enterprise Ultra, Claude Max / Ultra, ChatGPT Pro 100 / 200 / 500, Plus, Team, none), as said in
+// any case, of another kind of access, its own or another station's copy of it (`share.role` host or user), and junk, in
+// every language.
+// ---------------------------------------------------------------------------
+test("Sub-suite 18d: apiCredits of an account's page TS vs Pion", async () => {
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const PLANS = ["Ultra 5x", "Ultra 20x", "ULTRA 20X", "Enterprise Ultra", "Enterprise", "Pro", "Plus", "Free", "Ultra", "Max", "max", "Max 20x", "Pro 100", "Pro 200", "Pro 500", "Team", " Pro 200", "", null, 7];
+  const profiles = [];
+  for (const runtime of ["agy", "claude", "codex", "grok", null]) {
+    for (const planText of PLANS) {
+      profiles.push({ runtime, access: { kind: "subscription" }, planText });
+      profiles.push({ runtime, access: { kind: "env" }, planText });
+      for (const share of [{ role: "host", id: "s1" }, { role: "user", id: "s1" }, { role: 7 }, "user"]) {
+        profiles.push({ runtime, access: { kind: "subscription" }, planText, share });
+      }
+    }
+  }
+  profiles.push({ runtime: "agy", planText: "Ultra 20x" }, { access: { kind: "subscription" }, planText: "Max" }, null, "x", []);
+  let offered = 0;
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (const profile of profiles) {
+      const want = presentTs.apiCredits(profile);
+      if (want !== null) offered++;
+      assert.deepEqual(await rpc.call("profile.apiCredits", { profile, lang }), want, `apiCredits ${lang} ${JSON.stringify(profile)}`);
+    }
+  }
+  setCurrent("zh");
+  // (Pro, Ultra 5x, Ultra 20x and ULTRA 20X; Ultra, Max and max; Pro 100, Pro 200 and Pro 500: each its own, shared out
+  // from it (host) and with a share junk; never another station's copy of it)
+  assert.equal(offered, LANGS.length * 10 * 4);
 });
 
 // Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):

@@ -11,7 +11,7 @@ import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
 import type { Mesh } from "../mesh.ts";
 import { StationAddr } from "./addr.ts";
-import { BULK, BULK_LANE, HUB_BYPASS, HUB_FALLBACK_CODE, P2P_DIAL, WAKE, wireHeaders } from "./requests.ts";
+import { BULK, BULK_LANE, HUB_BYPASS, HUB_FALLBACK_CODE, P2P_DIAL, READS, WAKE, wireHeaders } from "./requests.ts";
 import { HubTransfer, type HubInbound } from "./hub-stream.ts";
 import type { HubStatus, LinkNet, PeerDiag, RequestHead, ScreenAsk, StationWire, TerminalAsk, WireReply, WireSocket } from "./wire.ts";
 
@@ -67,6 +67,11 @@ export function hubReturnDelayMs(attempt: number): number {
   for (let n = attempt; n > 0 && ms < HUB_RETURN_MOST_MS; n--) ms *= 2;
   return Math.min(ms, HUB_RETURN_MOST_MS);
 }
+
+/// How many times one read fallen back to P2P is asked of the Hub again as the Hub comes back for its station before
+/// its P2P dial is answered (`#raceHub`); past it the dial alone answers, so a Hub going up and down never holds the
+/// read off P2P for good (`hub_wire_station.pion` `HUB_REGAIN_MOST`).
+export const HUB_REGAIN_MOST = 2;
 
 export const HUB_FALLBACK = new Set(["station_offline", "workspace_locked", "unsupported", "hub_down", "hub_timeout", "bad_hub_url"]);
 /// Storage key for the client's 32-byte ML-DSA-87 identity seed.
@@ -202,6 +207,13 @@ export function mayDialP2p(head: RequestHead): boolean {
     const name = key.toLowerCase();
     return name === P2P_DIAL || name === WAKE || name === BULK || name === BULK_LANE;
   });
+}
+
+/// Whether a request only reads: a GET or HEAD (an `/events` stream too), or one marked READS (`POST /batch`,
+/// `POST /changed/*`). Asked again of the Hub after its P2P dial was let go of, it can have done nothing.
+export function onlyReads(head: RequestHead): boolean {
+  const method = head.method.toUpperCase();
+  return method === "GET" || method === "HEAD" || head.headers.some(([key]) => key.toLowerCase() === READS);
 }
 
 function isEventsRequest(head: RequestHead): boolean {
@@ -2017,6 +2029,18 @@ export class HubStationWire implements StationWire {
     wrote?: (sent: number) => void,
     guard?: () => boolean,
   ): Effect.Effect<WireReply, CoreError, Scope.Scope> {
+    return this.#request(station, head, body, wrote, guard, 0);
+  }
+
+  /// `regained`: how many times this request was already asked of the Hub again as it came back (`#raceHub`).
+  #request(
+    station: StationAddr,
+    head: RequestHead,
+    body: Uint8Array,
+    wrote: ((sent: number) => void) | undefined,
+    guard: (() => boolean) | undefined,
+    regained: number,
+  ): Effect.Effect<WireReply, CoreError, Scope.Scope> {
     const self = this;
     return Effect.gen(function* () {
       const cfg = self.#env.hubFor(station.workspace);
@@ -2059,8 +2083,11 @@ export class HubStationWire implements StationWire {
         const curLink = self.#linkOf(cfg);
         const reconnect = curLink !== undefined && !curLink.retired() ? curLink.reconnect() : undefined;
         if (reconnect !== undefined) yield* reconnect;
-        const preferred = yield* self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, true);
-        return { ...(yield* meshRequest), preferred };
+        const changed = self.#rosterChanged, wasLink = self.#onlineLink(station), wasGen = self.#onlineGen.get(String(station)) ?? 0;
+        const preferred = yield* self.#preferHub(station, changed, wasLink, wasGen, true);
+        const reply = yield* self.#raceHub(station, head, meshRequest, regained, changed, wasLink, wasGen);
+        if (reply === null) return yield* self.#request(station, head, body, wrote, guard, regained + 1);
+        return { ...reply, preferred };
       }
       let mustUseHub = sleeping();
       const attemptDeadline = self.#env.host.monotonicMs() + HUB_REQ_TIMEOUT_MS;
@@ -2118,17 +2145,47 @@ export class HubStationWire implements StationWire {
       // (why: said on the P2P dial's span, `stillfail.hub_fallback_code`; the wire alone reads it)
       const fellBack: RequestHead = { ...head, headers: [...head.headers, [HUB_FALLBACK_CODE, attempted.failure.code]] };
       const meshRequest = self.#inner.request(station, fellBack, body, wrote, guard);
-      if (!isEventsRequest(head)) return yield* meshRequest;
+      const events = isEventsRequest(head);
+      const races = self.#racesHub(station, head, regained);
+      if (!events && !races) return yield* meshRequest;
+      // (the Hub's link tried again while its stream or the read's dial waits: its coming back is what both race)
       const reconnect = linkAt !== undefined && !linkAt.retired() && self.#linkOf(cfg) === linkAt ? linkAt.reconnect() : undefined;
       if (reconnect !== undefined) yield* reconnect;
       // Arm before opening iroh so a roster update during the fallback dial also prompts a handover.
       // Pass the current online link for THIS station so another station's presence update cannot evict a recovered P2P stream.
+      const changed = self.#rosterChanged, wasLink = self.#onlineLink(station), wasGen = self.#onlineGen.get(String(station)) ?? 0;
       // Fallen back while the Hub still serves the station: a backoff hands it back, never where it said it cannot
       // carry the stream at all (`unsupported`, RST 6).
       const retry = attempted.failure.code !== "unsupported";
-      const preferred = yield* self.#preferHub(station, self.#rosterChanged, self.#onlineLink(station), self.#onlineGen.get(String(station)) ?? 0, retry);
-      return { ...(yield* meshRequest), preferred };
+      const preferred = events ? yield* self.#preferHub(station, changed, wasLink, wasGen, retry) : undefined;
+      const reply = yield* self.#raceHub(station, head, meshRequest, regained, changed, wasLink, wasGen);
+      if (reply === null) return yield* self.#request(station, head, body, wrote, guard, regained + 1);
+      return preferred === undefined ? reply : { ...reply, preferred };
     });
+  }
+
+  /// Whether a request fallen back to P2P races its dial against the Hub coming back (`#raceHub`): it only reads, no
+  /// P2P link to its station is up (one up answers at once), and it was not yet asked of the Hub again HUB_REGAIN_MOST
+  /// times. A write never does: one let go of mid-dial may have been sent, and is never taken as not done.
+  #racesHub(station: StationAddr, head: RequestHead, regained: number): boolean {
+    return regained < HUB_REGAIN_MOST && onlyReads(head) && (this.#inner.net?.(station) ?? null) === null;
+  }
+
+  /// A read fallen back to P2P while no P2P link to its station is up: its dial (or the link's) races the Hub's
+  /// presence of the station coming back (`#hubEdge`, from what it was as the read fell back). The P2P reply first:
+  /// it, as ever. The Hub first: the dial is let go of and null says to ask the Hub again, so a read waits on the
+  /// Hub's return (its link's own backoff, `reconnect`), not on a dial that may hang until its deadline.
+  #raceHub(
+    station: StationAddr,
+    head: RequestHead,
+    meshRequest: Effect.Effect<WireReply, CoreError, Scope.Scope>,
+    regained: number,
+    changed: Deferred.Deferred<void>,
+    wasLink: unknown,
+    wasGen: number,
+  ): Effect.Effect<WireReply | null, CoreError, Scope.Scope> {
+    if (!this.#racesHub(station, head, regained)) return meshRequest;
+    return Effect.raceFirst(meshRequest, Effect.as(this.#hubEdge(station, changed, wasLink, wasGen), null));
   }
 
   /// Resolves as an `/events` stream fallen back to P2P should go back to the Hub: the Hub's presence of the station

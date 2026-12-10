@@ -424,10 +424,6 @@ fn decision_connection_fs(data : String, profile : base_codec::Json) -> Option[D
   }
 }
 
-fn decision_connection(_w : World, data : String, profile : base_codec::Json) -> Option[DecisionConn] {
-  decision_connection_fs(data, profile)
-}
-
 fn decision_transport(c : DecisionConn, model : String) -> DecisionConfig {
   let suffix = if c.provider == "jev" { "systemone" } else { "chat/completions" }
   DecisionConfig::{

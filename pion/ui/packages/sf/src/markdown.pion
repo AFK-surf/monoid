@@ -431,6 +431,14 @@ fn web() -> Palette {
 }
 
 ///|
+/// The light tones a message's Markdown is drawn in, apart from the theme (a message's words as a picture keeps them
+/// whatever the theme is): the light palette its words, code grounds and rules take (`theme().p`'s, unaccented) and the
+/// web's light one its muted parts take (web()'s).
+pub fn md_light_palettes() -> (Palette, Palette) {
+  (light_palette, web_light)
+}
+
+///|
 /// The words of the first of `blocks` that has any, for a line of them (`markdown_node`'s `one_line`): a quote's or a
 /// list's first item's, within; a code block's or a formula's source; a table's head row.
 fn first_words(blocks : Array[MdBlock]) -> Array[MdInline] {

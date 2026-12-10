@@ -365,7 +365,8 @@ fn pt_colab_gpu(key : String) -> Option[(String, Option[String])] {
 }
 
 /// `presentMachine`: a machine of a Colab account as its page's row says it (its title, the rest of it, what it has cost
-/// until the quota was read at `checked_at`), what its words are made from kept in it.
+/// until the quota was read at `checked_at`), what its words are made from kept in it, and the chat its task is of as its
+/// station told it (`pool.chat`) and as an account's page named it (`chat`).
 fn pt_present_machine(m : base_codec::Json, checked_at : Option[Double], lang : String) -> base_codec::Json {
   let gpu = cj_string(m, "gpu")
   let high_ram = cj_true(m, "highRam")
@@ -447,12 +448,47 @@ fn pt_present_machine(m : base_codec::Json, checked_at : Option[Double], lang : 
     None => ()
   }
   if pooled {
-    out.push(("pool", match started_at { Some(_) => base_codec::json_obj([("startedAt", cj_at(pool, "startedAt"))]); None => base_codec::json_obj([]) }))
+    let pool_out : Array[(String, base_codec::Json)] = []
+    match started_at {
+      Some(_) => pool_out.push(("startedAt", cj_at(pool, "startedAt")))
+      None => ()
+    }
+    match pt_machine_chat(cj_at(pool, "chat")) {
+      Some(c) => pool_out.push(("chat", c))
+      None => ()
+    }
+    out.push(("pool", base_codec::json_obj(pool_out)))
   }
   out.push(("title", base_codec::json_str(title)))
   out.push(("note", base_codec::json_str(pt_join(parts, " · "))))
   out.push(("usage", base_codec::json_str(pt_join(usage, " · "))))
+  // (the chat its task is of, as an account's page named it: kept as the page's value is put again going out)
+  let named = cj_at(m, "chat")
+  match (cj_string(named, "station"), cj_string(named, "session"), cj_string(named, "title")) {
+    (Some(st), Some(se), Some(ti)) =>
+    out.push(("chat", base_codec::json_obj([("station", base_codec::json_str(st)), ("session", base_codec::json_str(se)), ("title", base_codec::json_str(ti))])))
+    _ => ()
+  }
   base_codec::json_obj(out)
+}
+
+/// `machineChat`: the chat a pool's machine is held for, as its station told it (to a viewer of that chat's workspace
+/// alone): its session key, and its station's id where that is not the station telling it; none where it is not well
+/// formed.
+fn pt_machine_chat(c : base_codec::Json) -> Option[base_codec::Json] {
+  if !cj_is_obj(c) {
+    return None
+  }
+  let session = match cj_at(c, "session") {
+    base_codec::Json::Str(s) if s.length() > 0 => s
+    _ => return None
+  }
+  match cj_get(c, "station") {
+    None => Some(base_codec::json_obj([("session", base_codec::json_str(session))]))
+    Some(base_codec::Json::Str(st)) if st.length() > 0 && !st.contains("/") =>
+    Some(base_codec::json_obj([("session", base_codec::json_str(session)), ("station", base_codec::json_str(st))]))
+    _ => None
+  }
 }
 
 /// The fields `times` says in words: kept in seconds (still.fail cloud's) and in milliseconds (the station's).

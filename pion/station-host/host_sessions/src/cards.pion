@@ -120,11 +120,6 @@ fn clear_held_post(owner : TurnOwner, session : String, held_id : Option[String]
   }
 }
 
-fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, drive_state : Option[host_connects::DriveHttpState] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
-  let _ = drive_state
-  guarded_post_at(db, owner, session, args, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), places=None, pre_staged=pre_staged)
-}
-
 fn guarded_post_at(db : sql_db::Db, owner : TurnOwner, session : String, args : base_codec::Json, now_ms : Int64, now_mono_ms : Int64 = -1L, places : Option[host_connects::Places] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
   match hold_or_resolve_post(db, owner, session, args, pre_staged=pre_staged) {
     PostGuard::Immediate(res) => res

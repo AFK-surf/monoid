@@ -44,62 +44,6 @@ pub fn ModelCatalogStore::new() -> ModelCatalogStore {
   ModelCatalogStore::{ version: 0, entries: [] }
 }
 
-pub fn normalize_model_key(model : String) -> String {
-  let mut s = station_common::ascii_lower(station_common::trim_ascii(model))
-  let slash = last_index_of_byte(s, 47)
-  if slash >= 0 {
-    s = str_slice_bytes(s, slash + 1, s.to_bytes().length())
-  }
-  let bracket = str_index_of(s, "[", 0)
-  if bracket >= 0 {
-    s = str_slice_bytes(s, 0, bracket)
-  }
-  s
-}
-
-fn last_index_of_byte(s : String, target : Int) -> Int {
-  let raw = s.to_bytes()
-  let mut i = raw.length() - 1
-  while i >= 0 {
-    if (raw[i].to_int() & 0xFF) == target {
-      return i
-    }
-    i = i - 1
-  }
-  -1
-}
-
-pub fn ModelCatalogStore::upsert(self : ModelCatalogStore, id : String, facts : ModelFacts) -> Unit {
-  let key = normalize_model_key(id)
-  for i in 0..<self.entries.length() {
-    if self.entries[i].0 == key {
-      self.entries[i] = (key, facts)
-      self.version = self.version + 1
-      return
-    }
-  }
-  self.entries.push((key, facts))
-  self.version = self.version + 1
-}
-
-pub fn ModelCatalogStore::facts(self : ModelCatalogStore, model : String) -> Option[ModelFacts] {
-  let bare = normalize_model_key(model)
-  for i in 0..<self.entries.length() {
-    if self.entries[i].0 == bare {
-      return Some(self.entries[i].1)
-    }
-  }
-  let (base, eff) = agy_base_model(bare)
-  if opt_str_is_some(eff) {
-    for i in 0..<self.entries.length() {
-      if self.entries[i].0 == base {
-        return Some(self.entries[i].1)
-      }
-    }
-  }
-  None
-}
-
 // ---------------------------------------------------------------------------
 // Multi-vendor Quota, Resets, and Pace
 // ---------------------------------------------------------------------------

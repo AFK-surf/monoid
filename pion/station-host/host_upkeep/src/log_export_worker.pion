@@ -294,36 +294,6 @@ fn post_cloud_logs_http_cancel(
   })
 }
 
-fn post_cloud_logs_http_sync(data : String, body : String, now_ms : Int64, timeout_ms : Int) -> LogSendResult {
-  let req_ms = if timeout_ms > 0 { timeout_ms } else { 1000 }
-  post_cloud_logs_with(data, body, now_ms, fn(url : String, headers : String, payload_str : String) -> Result[Int, String] {
-    let payload = payload_str.to_bytes()
-    let out = ptr_alloc(12L)
-    let raw = hn_http_full(
-      "POST".as_cstr(),
-      url.as_cstr(),
-      headers.as_cstr(),
-      bytes_data_ptr(payload),
-      payload.length(),
-      -1,
-      req_ms,
-      16384,
-      out,
-      ptr_offset(out, 4L),
-      ptr_offset(out, 8L),
-    )
-    let _ = payload.length()
-    if ptr_is_null(raw) {
-      ptr_free(out)
-      return Err("still.fail cloud unreachable")
-    }
-    let status = ptr_read_i32(out, 0L)
-    ptr_free(out)
-    ptr_free(raw)
-    Ok(status)
-  })
-}
-
 fn drain_handle_with(
   h : LogExportHandle,
   now_ms : () -> Int64,

@@ -375,18 +375,6 @@ fn put_head_with(
   Ok(())
 }
 
-// Brings a place level with this station's own copy whose head is `own` (places.ts `level`). `sources` says where each
-// lacking file is now (the export's `sources`); `progress` is told what the place holds after each step.
-fn level_place(w : World, plane : host_mesh::PlaneInbox, stop : AtomicInt, data : String, ws : String, peer : String, own : station_replica::Head, known : Option[Known], sources : (Array[String]) -> Result[Map[String,String], String], progress : (Known, Int) -> Unit) -> Result[Levelled, Failed] {
-  let _ = w
-  level_place_with(
-    data, ws, own, known, sources, progress,
-    fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask_place(plane, stop, ws, peer, r, b) },
-    fn(h : station_replica::Head) -> Result[Option[Map[String,Int64]], String] { own_transcripts(data, h) },
-    station_replica::drop_files_page,
-  )
-}
-
 fn level_place_with(
   data : String,
   ws : String,
