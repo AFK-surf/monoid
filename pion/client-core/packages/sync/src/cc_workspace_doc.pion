@@ -1,0 +1,42 @@
+// A workspace's kept record (`workspace`'s `json`: its members, stations, role and all), parsed once and read again
+// only after the `workspace` table is written (its generation, `ensure_search_chat_observer`), for the reads that only
+// look at it. A chat opened reads it several times over (its role, its stations' names and marks, the chats its agent
+// opened): each a statement and a parse of the whole record before.
+
+import "base_codec"
+import "sql"
+import "store"
+
+/// `ws`'s kept record parsed: `Ok(None)` where none is kept or it is not JSON, `Err` where it could not be read (never
+/// kept). The value is shared by every reader of it and never written.
+fn ClientCore::workspace_doc(self : ClientCore, ws : String) -> sql::SqlResult[Option[base_codec::Json]] {
+  self.ensure_search_chat_observer()
+  let searches = self.station_searches
+  let gen = searches.workspace_table_gen.gen
+  match searches.workspace_docs.get(ws) {
+    Some((at, doc)) if at == gen => return sql::SqlResult::Ok(doc)
+    _ => ()
+  }
+  match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(row) => {
+      let doc = match row {
+        Some(r) => match base_codec::json_parse(r.json) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+        None => None
+      }
+      searches.workspace_docs.set(ws, (gen, doc))
+      sql::SqlResult::Ok(doc)
+    }
+  }
+}
+
+/// `workspace_doc`, none where it could not be read.
+fn ClientCore::workspace_doc_or_none(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  match self.workspace_doc(ws) {
+    sql::SqlResult::Ok(doc) => doc
+    sql::SqlResult::Err(_) => None
+  }
+}

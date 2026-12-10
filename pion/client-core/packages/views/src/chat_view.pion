@@ -437,10 +437,19 @@ pub fn md_of(md_store : store::MdStore, text : String, thread : Int, now_ms : In
 /// `md_of`, and whether the tree is of an older reading, taken till its own is read anew in the background
 /// (`markdown.ts` `isProvisionalMarkdown`).
 fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : Int64) -> (base_codec::Json, Bool) {
+  // (read once this run while kept in memory, `markdown.ts` `kept`: no key, no row read or touched, nothing parsed)
+  let trees = md_store.trees()
+  match trees.get(text) {
+    Some(tree) => return (tree, false)
+    None => ()
+  }
   let md_k = store::md_key(text)
   match md_store.get(md_k, now_ms) {
     Some(cached_json) => match base_codec::json_parse(cached_json) {
-      base_codec::JsonParseResult::Ok(j) => return (j, false)
+      base_codec::JsonParseResult::Ok(j) => {
+        trees.put(text, j, store::utf16_len(cached_json))
+        return (j, false)
+      }
       base_codec::JsonParseResult::Err(_) => ()
     }
     None => ()
@@ -466,7 +475,9 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
   }
   let parsed_md = parse_md_ast(text)
   md_store.read_afresh(text.length())
-  md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
+  let json = base_codec::json_stringify(parsed_md)
+  md_store.put_prepared(md_k, json, "t:" + thread.to_string(), now_ms)
+  trees.put(text, parsed_md, store::utf16_len(json))
   (parsed_md, false)
 }
 
