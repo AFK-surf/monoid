@@ -181,6 +181,7 @@ function message(code: string): string | null {
     l4es_unavailable: "core-misc.cloud.l4es_unavailable",
     l4es_unreachable: "core-misc.cloud.l4es_unreachable",
     l4es_not_configured: "core-misc.cloud.l4es_not_configured",
+    l4es_misconfigured: "core-misc.cloud.l4es_misconfigured",
     l4es_refused: "core-misc.cloud.l4es_refused",
     l4es_in_use: "core-misc.cloud.l4es_in_use",
     l4es_not_connected: "core-misc.cloud.l4es_not_connected",

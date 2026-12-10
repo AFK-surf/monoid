@@ -41,10 +41,10 @@ else ~/stillfail-deploy:
   review    <deploy>/review-accounts.json, [{"email", "password", "name"}]: the accounts that sign in with a
             password (cloud/src/password.ts), App Store review's. Without it nobody signs in that way.
   apple     <deploy>/apple.json, {"services_id", "team_id", "key_id", "private_key"}: Sign in with Apple
-  l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
-            (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up
             (cloud/src/apple.ts). The Services ID's return URL is <origin>/v1/auth/apple/callback; private_key
             is the PEM of the team's Sign in with Apple key (.p8). Without it, no Apple sign-in.
+  l4es      <deploy>/l4es-oauth.json, {"client_id", "client_secret"}: the cloud's confidential OAuth client at L4ES
+            (workspaces connecting their compute, src/l4es.ts); without it, connecting L4ES says it is not set up.
   feedback  <deploy>/feedback-token: the token that reads the console's bug reports and marks their status, and
             nothing else (POST /v1/admin/feedback/list and /v1/admin/feedback/<id>/status, the team's feedback
             monitor's). Without it nobody reads or marks them so.

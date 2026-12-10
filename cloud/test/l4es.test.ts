@@ -38,6 +38,9 @@ function fakeL4es() {
     /** The code the token endpoint takes, and the PKCE challenge it was issued for (what the authorize URL said). */
     code: "", challenge: "",
     tokenError: null as string | null,
+    /** L4ES no longer taking this cloud's client (its secret rotated there): `challenge`, 401 with `WWW-Authenticate:
+     * Basic` (RFC 6749 §5.2); `body`, 400 `invalid_client` alone. */
+    clientRefused: null as "challenge" | "body" | null,
     /** The token the token endpoint grants now, and the one the API takes. */
     access: ACCESS,
     /** What L4ES answers a sandbox's or a volume's delete with. */
@@ -59,6 +62,9 @@ function fakeL4es() {
     if (url.pathname === "/.well-known/oauth-authorization-server") {
       return json(200, { issuer: L4ES, authorization_endpoint: L4ES + "/oauth/authorize", token_endpoint: L4ES + "/oauth/token", revocation_endpoint: L4ES + "/oauth/revoke", response_types_supported: ["code"], code_challenge_methods_supported: ["S256"] });
     }
+    const refusedClient = () =>
+      state.clientRefused === "challenge" ? { ...json(401, { error: "invalid_client" }), headers: { "content-type": "application/json", "www-authenticate": 'Basic realm="l4es"' } } : json(400, { error: "invalid_client" });
+    if ((url.pathname === "/oauth/token" || url.pathname === "/oauth/revoke") && state.clientRefused) return refusedClient();
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(body);
       const verified = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url") === state.challenge;
@@ -350,6 +356,33 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   await refusal(await owner("DELETE", root + "/l4es"), 409, "l4es_in_use");
   await refusal(await owner("DELETE", root), 409, "l4es_in_use");
   assert.equal((await admin("POST", `/v1/admin/workspaces/${ws}/delete`)).status, 200);
+});
+
+test("A client L4ES no longer takes is said to be this cloud's to mend, and the tokens it could not give back stay retired", async (t) => {
+  const l4es = fakeL4es();
+  const h = await harness({ l4es: { respond: l4es.respond } });
+  t.after(() => h.close());
+  const { owner, root } = await setUp(h);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+
+  // The token endpoint refuses the client (its 401 with a Basic challenge): misconfigured, not unavailable or refused.
+  l4es.state.clientRefused = "challenge";
+  const refused = await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.equal(refused.finished!.status, 503);
+  assert.equal((await refused.finished!.json() as { error: string }).error, "l4es_misconfigured");
+
+  // Disconnecting while revocation refuses the client (400 invalid_client): the binding goes, its token stays retired.
+  l4es.state.clientRefused = "body";
+  assert.deepEqual(await (await owner("DELETE", root + "/l4es")).json(), { l4es: null });
+  const revoked = () => l4es.calls.filter((c) => c.path === "/oauth/revoke").map((c) => new URLSearchParams(c.body).get("token"));
+  assert.deepEqual(revoked(), [ACCESS]);
+
+  // Once the client is taken again, the next revocation round gives that token back.
+  l4es.state.clientRefused = null;
+  l4es.state.access = "sbx_app_second_access";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+  assert.deepEqual(revoked(), [ACCESS, ACCESS]);
 });
 
 test("A cloud given no client at L4ES says so as a manager connects, asking L4ES nothing", async (t) => {

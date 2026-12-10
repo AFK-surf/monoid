@@ -26,7 +26,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 3554
+pub let CATALOG_COUNT : Int = 3555
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -783,6 +783,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.cloud.invitation_not_found" => Some(LangEntries::{ zh: CatalogEntry::Plain("邀请链接无效或已过期"), zh_tw: CatalogEntry::Plain("邀請連結無效或已過期"), en: CatalogEntry::Plain("Invite link invalid or expired"), ja: CatalogEntry::Plain("招待リンクが無効か、有効期限が切れています"), ko: CatalogEntry::Plain("초대 링크가 유효하지 않거나 만료되었습니다") })
     "core-misc.cloud.l4es_images_full" => Some(LangEntries::{ zh: CatalogEntry::Plain("L4ES 工作区的自定义镜像已满（最多 5 个）。请在 L4ES 中删除一个不用的镜像后重试。"), zh_tw: CatalogEntry::Plain("L4ES 工作區的自訂映像已滿（最多 5 個）。請在 L4ES 中刪除一個不用的映像後重試。"), en: CatalogEntry::Plain("The L4ES workspace already has 5 custom images, its limit. Remove one you no longer use in L4ES, then try again."), ja: CatalogEntry::Plain("L4ES ワークスペースのカスタムイメージが上限（5 個）に達しています。L4ES で使わないイメージを削除してから、もう一度お試しください。"), ko: CatalogEntry::Plain("L4ES 워크스페이스의 사용자 지정 이미지가 한도(5개)에 도달했습니다. L4ES에서 사용하지 않는 이미지를 삭제한 뒤 다시 시도하세요.") })
     "core-misc.cloud.l4es_in_use" => Some(LangEntries::{ zh: CatalogEntry::Plain("工作区还有无服务器 Station。请先删除它们。"), zh_tw: CatalogEntry::Plain("工作區還有無伺服器 Station。請先刪除它們。"), en: CatalogEntry::Plain("The workspace still has serverless stations. Delete them first."), ja: CatalogEntry::Plain("ワークスペースにはまだサーバーレス Station があります。先に削除してください。"), ko: CatalogEntry::Plain("워크스페이스에 아직 서버리스 Station이 있습니다. 먼저 삭제하세요.") })
+    "core-misc.cloud.l4es_misconfigured" => Some(LangEntries::{ zh: CatalogEntry::Plain("L4ES 凭据无效，请联系管理员。"), zh_tw: CatalogEntry::Plain("L4ES 憑證無效，請聯絡管理員。"), en: CatalogEntry::Plain("The L4ES credentials are invalid. Contact the administrator."), ja: CatalogEntry::Plain("L4ES の認証情報が無効です。管理者に連絡してください。"), ko: CatalogEntry::Plain("L4ES 자격 증명이 유효하지 않습니다. 관리자에게 문의하세요.") })
     "core-misc.cloud.l4es_not_configured" => Some(LangEntries::{ zh: CatalogEntry::Plain("此云端还没有设置 L4ES 连接，暂时无法连接 L4ES。请联系它的运维人员。"), zh_tw: CatalogEntry::Plain("此雲端還沒有設定 L4ES 連接，暫時無法連接 L4ES。請聯絡它的維運人員。"), en: CatalogEntry::Plain("This cloud has no L4ES connection set up yet, so L4ES cannot be connected. Contact its operator."), ja: CatalogEntry::Plain("このクラウドには L4ES 接続がまだ設定されていないため、L4ES に接続できません。運用者に連絡してください。"), ko: CatalogEntry::Plain("이 클라우드에는 아직 L4ES 연결이 설정되지 않아 L4ES를 연결할 수 없습니다. 운영자에게 문의하세요.") })
     "core-misc.cloud.l4es_not_connected" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先在工作区设置的 L4ES 算力中连接 L4ES。"), zh_tw: CatalogEntry::Plain("請先在工作區設定的 L4ES 算力中連接 L4ES。"), en: CatalogEntry::Plain("Connect L4ES in the workspace settings’ L4ES Compute first."), ja: CatalogEntry::Plain("先にワークスペース設定の L4ES コンピューティングで L4ES に接続してください。"), ko: CatalogEntry::Plain("먼저 워크스페이스 설정의 L4ES 컴퓨팅에서 L4ES를 연결하세요.") })
     "core-misc.cloud.l4es_refused" => Some(LangEntries::{ zh: CatalogEntry::Plain("L4ES 拒绝了请求，请稍后重试；如果仍然失败，请检查 L4ES 工作区的配额。"), zh_tw: CatalogEntry::Plain("L4ES 拒絕了請求，請稍後重試；如果仍然失敗，請檢查 L4ES 工作區的配額。"), en: CatalogEntry::Plain("L4ES refused the request. Try again; if it keeps failing, check the L4ES workspace’s quota."), ja: CatalogEntry::Plain("L4ES がリクエストを拒否しました。もう一度お試しください。失敗が続く場合は L4ES ワークスペースのクォータを確認してください。"), ko: CatalogEntry::Plain("L4ES가 요청을 거부했습니다. 다시 시도하고, 계속 실패하면 L4ES 워크스페이스의 할당량을 확인하세요.") })
@@ -1429,7 +1430,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.move.why.stable" => Some(LangEntries::{ zh: CatalogEntry::Plain("正式版：在它的「软件与更新」里打开「测试版」后可选"), zh_tw: CatalogEntry::Plain("正式版：在它的「軟體與更新」裡開啟「測試版」後可選"), en: CatalogEntry::Plain("Stable release: turn on Beta under its Software"), ja: CatalogEntry::Plain("安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます"), ko: CatalogEntry::Plain("정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다") })
     "core-views.named_error" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name}：{error}"), zh_tw: CatalogEntry::Plain("{name}：{error}"), en: CatalogEntry::Plain("{name}: {error}"), ja: CatalogEntry::Plain("{name}: {error}"), ko: CatalogEntry::Plain("{name}: {error}") })
     "core-views.new_chat" => Some(LangEntries::{ zh: CatalogEntry::Plain("新对话"), zh_tw: CatalogEntry::Plain("新對話"), en: CatalogEntry::Plain("New chat"), ja: CatalogEntry::Plain("新規チャット"), ko: CatalogEntry::Plain("새 대화") })
-    "core-views.notice.accountCap" => Some(LangEntries::{ zh: CatalogEntry::Plain("⏳ 排队中 · 「{profile}」并发已满（{active}/{cap}）"), zh_tw: CatalogEntry::Plain("⏳ 排隊中 · 「{profile}」並行已滿（{active}/{cap}）"), en: CatalogEntry::Plain("⏳ Queued · “{profile}” at cap ({active}/{cap})"), ja: CatalogEntry::Plain("⏳ 待機中 · 「{profile}」上限到達（{active}/{cap}）"), ko: CatalogEntry::Plain("⏳ 대기 중 · “{profile}” 한도 도달 ({active}/{cap})") })
     _ => catalog_entries_2(key)
   }
 }

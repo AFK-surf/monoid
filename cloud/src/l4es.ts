@@ -50,6 +50,11 @@ async function authorizationServer(issuer: URL): Promise<oauth.AuthorizationServ
 const unavailable = () => reply({ error: "l4es_unavailable" }, 502);
 /** This cloud has no client at L4ES (`L4ES_CLIENT_ID`, `L4ES_CLIENT_SECRET`): its operator sets them up. */
 const notConfigured = () => reply({ error: "l4es_not_configured" }, 503);
+/** L4ES does not take this cloud's client (`invalid_client`: its secret wrong or the client gone): its operator mends it. */
+const misconfigured = () => reply({ error: "l4es_misconfigured" }, 503);
+/** The token endpoint refusing the client itself (RFC 6749 §5.2 `invalid_client`, its 401 with a challenge or without). */
+const clientRefused = (error: unknown) =>
+  (error instanceof oauth.ResponseBodyError && error.error === "invalid_client") || (error instanceof oauth.WWWAuthenticateChallengeError && error.status === 401);
 /**
  * L4ES no longer takes the workspace's connection (RFC 6750 `invalid_token`, 401; `insufficient_scope`, 403; the
  * member who connected it gone from the L4ES workspace): connect again, or remove what Monoid keeps of a station
@@ -125,6 +130,7 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
     const response = await oauth.authorizationCodeGrantRequest(as, ours.client, ours.auth, params, callbackOf(env), grant.verifier, options(issuer));
     token = await oauth.processAuthorizationCodeResponse(as, ours.client, response);
   } catch (error) {
+    if (clientRefused(error)) return misconfigured();
     return error instanceof oauth.ResponseBodyError || error instanceof oauth.AuthorizationResponseError ? reply({ error: "l4es_refused" }, 502) : unavailable();
   }
   const granted = typeof token.scope === "string" ? token.scope.split(" ") : [];
@@ -168,7 +174,7 @@ async function revoke(url: string, token: string, env: Env): Promise<boolean> {
   } catch (error) {
     // (an error L4ES answers with, RFC 7009 §2.2.1, is its last word on that token, asking again changing nothing; but
     // a client it does not take is this cloud's to mend, the token kept retired till then)
-    return error instanceof oauth.ResponseBodyError && error.error !== "invalid_client";
+    return error instanceof oauth.ResponseBodyError && !clientRefused(error);
   }
 }
 
