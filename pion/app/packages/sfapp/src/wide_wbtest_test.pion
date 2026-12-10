@@ -2026,33 +2026,27 @@ test "wide: 文件's columns as Finder's: an edge dragged makes its column wider
 }
 
 ///|
-test "wide: the rail as the web's: the stations their glyph and how they are; the workspaces 6 apart, another's tone at its corner; the ＋ over them its menu" {
+test "wide: the rail as the web's: the stations their glyph and how they are; the workspace in view alone at its foot, another's tone at its corner; pressed, the list of them all" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   // the stations' place says how they are (RailStations' label)
   if !(t.query(.Button, label="Station：" + sfdesk::rail_stations_label(sffixture::fixture("home"), "ws1")) is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2058: expected true") }
-  // the workspaces, one under another, 36 apart (30 and the 6 between)
-  let ws : Array[(Double, Double, Double, Double)] = []
-  for x in ["星火工作室", "个人"] {
-    match t.query(.Button, label=x) {
-      Some(n) => ws.push(n.rect)
-      Option::None => ()
-    }
-  }
-  if ws.length() == 2 {
-    if !((ws[1].1 - ws[0].1) == 36.0) { panic("assert_eq failed at wide_wbtest.mbt:2068") }
-    if !(ws[0].2 == 30.0) { panic("assert_eq failed at wide_wbtest.mbt:2069") }
-  }
-  // the ＋ (seen as the pointer comes over the workspaces): its menu
-  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label="新建 workspace、添加账号")).rect
+  // the workspace in view, 30 square; no other's key on the rail
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label="星火工作室")).rect
+  if !(aw == 30.0) { panic("assert_eq failed at wide_wbtest.mbt:2069") }
+  if !(t.query(.Button, label="个人") is Option::None) { panic("assertion failed at wide_wbtest.mbt: another's key on the rail") }
+  // pressed: the list of them all, then another account and a new one
   t.tap(ax + aw / 2.0, ay + ah / 2.0)
   t.frame()
+  presented_rested(t)
+  if !(t.find("个人") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2075: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
   if !(t.find("新建 workspace") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2075: " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|")) }
-  if !(t.find("添加另一个账号") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2076: expected true") }
+  if !(t.find("登录其他账号") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2076: expected true") }
   // 新建 workspace: its dialog (NewWorkspaceDialog), its name typed and made
-  let (mx, my) = collections::opt_unwrap(t.find("新建 workspace"))
+  let (mx, my) = collections::opt_unwrap(t.find_last("新建 workspace"))
   t.tap(mx, my)
   t.frame()
+  presented_rested(t)
   if !(sheet_host.kind == .NoSheet) { panic("assertion failed at wide_wbtest.mbt:2081: expected true") }
   if !(t.find("workspace 是一组人和他们共用的 station。你会成为它的 owner。") is Some(_)) { panic("assertion failed at wide_wbtest.mbt:2082: expected true") }
   t.frame()

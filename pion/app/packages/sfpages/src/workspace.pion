@@ -240,7 +240,16 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       b.owns(fn() { if collections::ordered_map_get_mapkey(d.rows, id) is Some((row, _)) && row.id() == b.id() { d.rows.remove(id) } }) |> ignore
     }
     let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
-    sfbase::workspace_row_node(b, fn() { w().name }, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
+    // (in a window of its own another than this: said so; pressed, that window to the front, sfbase's
+    // switch_workspace_to)
+    let apart = fn() {
+      match sfbase::workspace_window_of(id) {
+        Some(win) => win != sfbase::current_shell()
+        None => false
+      }
+    }
+    let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
+    sfbase::workspace_row_node(b, name, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")

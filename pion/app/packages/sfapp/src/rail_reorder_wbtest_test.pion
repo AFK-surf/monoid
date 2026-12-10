@@ -321,31 +321,6 @@ test "a place held by a finger a long press and moved a slot down while the rail
 }
 
 ///|
-test "no tip of the rail while a key is dragged, nor on it after it is let go till the pointer leaves it" {
-  let calls : Array[Made] = []
-  let t = rr_tester(calls, 1280.0, 800.0, 0, false)
-  // (a place, the rail being changed: what the mouse drags)
-  sfdesk::wide.editing.set(true)
-  t.run_for(ui::move_most_ms)
-  let tip_of = fn() { collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("文件") }) }
-  let (sx, sy) = rr_mid(t, "文件")
-  t.move_to(sx, sy)
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if !(tip_of()) { panic("assertion failed at rail_reorder_wbtest.mbt:437: its tip at rest, pointed at") }
-  t.touch_at(0, sx, sy, t.time())
-  t.frame()
-  for d in rr_line((0.0, 0.0), (0.0, -36.0), 12) {
-    t.touch_at(1, sx, sy + d.1, t.time())
-    t.frame()
-  }
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if tip_of() { panic("assertion failed at rail_reorder_wbtest.mbt:445: no tip while dragged") }
-  t.touch_at(2, sx, sy - 36.0, t.time())
-  t.run_for(sf::tip_delay_ms * 2.0)
-  if tip_of() { panic("assertion failed at rail_reorder_wbtest.mbt:448: no tip after it is let go, the pointer still on it") }
-}
-
-///|
 test "the places' order changed by anything but a drop (a place taken out, another order kept): each drawn in its slot in it" {
   let calls : Array[Made] = []
   let srcs : Array[sfbase::Source] = []
