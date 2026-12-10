@@ -35,7 +35,7 @@ import { TRACES } from "./route.ts";
 import { laterSleep, Runner } from "./runtime.ts";
 import { stationId } from "./station/addr.ts";
 import { Status, Waited } from "./status.ts";
-import { Store } from "./store.ts";
+import { BOOT_HAVE, Store } from "./store.ts";
 import { topicScopeOf } from "./auth-gen.ts";
 import { CloudSync } from "./sync/cloud.ts";
 import { Priority, Scheduler } from "./sync/scheduler.ts";
@@ -164,7 +164,7 @@ export type Options = {
 export class Inner {
   host!: Host;
   /// The boot pack said to the UIs as the core started (core/boot.ts), its entries each as the core reads its topic;
-  /// null where none was. What the first answers of a UI it was said to count from (`Core.connect`'s `booted`).
+  /// null where none was. What a subscription asked with `have: "boot"` counts from (`Store.setBoot`).
   bootPack: { readonly entries: readonly { readonly raw: BootEntry["topic"]; readonly topic: Topic; readonly value: unknown }[] } | null = null;
   /// Keeps the boot pack as what the pages hold changes (core/boot.ts); none where the host says no boot pack.
   bootKeep: BootKeep | null = null;
@@ -307,6 +307,8 @@ function keepBoot(inner: Inner): void {
     fork: (effect) => inner.runner.fork(effect),
   });
   inner.bootKeep = keep;
+  keep.start();
+  if (inner.bootPack !== null) inner.store.setBoot(inner.bootPack.entries);
   inner.store.onBootSent = () => keep.changed();
   inner.store.authGen.onBoundary(() => inner.runner.fork(keep.forget()));
   inner.attention.attend.onHidden = () => keep.hidden();
@@ -1170,15 +1172,9 @@ export class Core {
   /// A UI connected; its messages and emissions use this id.
   /// When `options.authHandshake` is true (all production hosts), registers the connection with a strictly
   /// monotonic cross-restart `connId` and schedules the initial `{ id: 0, auth }` snapshot.
-  connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean; booted?: boolean }): ClientId {
+  connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean }): ClientId {
     const client = this.#nextClient++;
     this.#connectedClients.add(client);
-    // (said the boot pack as the core started: its first answers count from it, those not to be shown taken back)
-    const pack = this.inner.bootPack;
-    if (options?.booted === true && pack !== null) {
-      const drop = this.inner.store.seedBoot(client, pack.entries);
-      if (drop.length > 0) this.inner.host.emit(client, { id: 0, boot: { drop: drop as Topic[] } });
-    }
     if (options?.authHandshake === true) {
       const connId = ++nextConnSeq;
       if (options?.requireCallAuth === true) {
@@ -1234,9 +1230,15 @@ export class Core {
 
   /// A message from a UI as an object; `bytes`, those a native host handed over beside it.
   receiveRaw(client: ClientId, raw: unknown, bytes?: Uint8Array): void {
-    const message = parseClientMessage(raw, bytes);
+    let message = parseClientMessage(raw, bytes);
     if (!("invalid" in message) && message.kind === "subscribe" && this.inner.bootKeep !== null && isObject(raw) && isObject(raw.subscribe)) {
       noteBootRaw(this.inner, message.subscribe, raw.subscribe);
+      // (one showing what the boot pack said that is not to be shown now, or was never said: taken back, answered whole)
+      if (message.have === BOOT_HAVE && !this.inner.store.bootUsable(message.subscribe)) {
+        this.inner.host.emit(client, { id: 0, boot: { drop: [raw.subscribe as Topic] } });
+        const { have: _, ...rest } = message;
+        message = rest;
+      }
     }
     if ("invalid" in message) {
       const id = isObject(raw) && typeof raw.id === "number" && Number.isInteger(raw.id) && raw.id >= 0 ? raw.id : null;

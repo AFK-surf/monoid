@@ -35,11 +35,12 @@ struct BootState {
   mut turn : Int
   mut first_at : Int64
   mut last : Array[base_codec::Json]
+  mut written : String
   mut gen : Int
 }
 
 fn new_boot_state() -> BootState {
-  BootState::{ said: [], raw: Map::new(), raw_order: [], live: false, waiting: false, turn: 0, first_at: 0L, last: [], gen: 0 }
+  BootState::{ said: [], raw: Map::new(), raw_order: [], live: false, waiting: false, turn: 0, first_at: 0L, last: [], written: "", gen: 0 }
 }
 
 fn boot_state() -> BootState {
@@ -66,7 +67,7 @@ fn boot_read_and_say(sh : shell::Shell, subs : Array[String]) -> String {
     // (one not read is one that cannot be read: `readBoot`'s `orElseSucceed`)
     Some(sync::HostStorageRead::ReadError(_)) => Some(base_codec::Json::Null)
   }
-  let pack = match sync::boot_decode(kept, sync::BOOT_SHAPES, subs) {
+  let pack = match sync::boot_decode(kept, sync::BOOT_SHAPES, subs, sh.rt.now()) {
     sync::BootRead::Pack(p) => p
     sync::BootRead::Refused(why) => return why
   }
@@ -90,28 +91,37 @@ fn boot_read_and_say(sh : shell::Shell, subs : Array[String]) -> String {
   ""
 }
 
-/// `Core.connect`'s `booted` (`store.ts` `seedBoot`): what the pack said is what the app holds, under the token
-/// `BOOT_HAVE`, so each first answer counts from it; those not to be shown now (not authorized) taken back. Before
-/// the handshake goes.
+/// `store.ts` `setBoot`: what the pack said kept under the token `BOOT_HAVE`, for a subscription asked with
+/// `have: "boot"` to count from; only what is authorized now (`bootUsable`'s second half). Before the handshake goes.
 fn boot_seed(sess : RuntimeSession) -> Unit {
   let st = boot_state()
   if st.said.length() == 0 {
     return
   }
   let subs = boot_subs(sess)
-  let drop : Array[base_codec::Json] = []
   for s in st.said {
     if protocol::evaluate_topic_policy(s.topic).sensitive || !sess.core.boot_authorized(s.topic, subs) {
-      drop.push(s.raw)
       continue
     }
     // (of no generation: a boundary forgets what it covers, `#onAuthBoundary`, and the generations are seeded after)
     sess.core.router.kept.seed_boot(s.topic, s.value, -1L, -1L)
   }
-  if drop.length() > 0 {
-    let boot = base_codec::json_obj([("drop", base_codec::json_arr(drop))])
-    emit_wire(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(0)), ("boot", boot)])), answers=false)
+}
+
+/// `core.ts` `receiveRaw`: a subscription asked with `have: "boot"` whose topic the pack did not say, or may not be
+/// shown now, is told to take it back (`{id: 0, boot: {drop}}`) and answered whole (no `have`).
+fn boot_have_checked(sess : RuntimeSession, raw : base_codec::Json, topic : protocol::Topic, have : Option[String]) -> Option[String] {
+  match have {
+    Some(h) => if h != protocol::BOOT_HAVE { return have }
+    None => return have
   }
+  if sess.core.router.kept.boot_said(topic) && sess.core.boot_authorized(topic, boot_subs(sess)) {
+    return have
+  }
+  let asked = base_codec::json_get(raw, "subscribe").unwrap_or(base_codec::json_null())
+  let boot = base_codec::json_obj([("drop", base_codec::json_arr([asked]))])
+  emit_wire(base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int(0)), ("boot", boot)])), answers=false)
+  None
 }
 
 fn boot_subs(sess : RuntimeSession) -> Array[String] {
@@ -168,6 +178,10 @@ fn boot_changed(sess : RuntimeSession) -> Unit {
   if !st.live {
     return
   }
+  // (the workspace in view changed from the one the pack was written of: taken away at once, written anew after)
+  if st.written != "" && sess.core.workspace != st.written {
+    boot_forget(sess)
+  }
   let now = sess.sh.rt.now()
   if !st.waiting {
     st.first_at = now
@@ -215,7 +229,7 @@ fn boot_write(sess : RuntimeSession) -> Unit {
     return
   }
   let held = boot_held(sess, ws)
-  let mut same = held.length() == st.last.length()
+  let mut same = ws == st.written && held.length() == st.last.length()
   if same {
     for i in 0..<held.length() {
       if !physical_equal(held[i].ok, st.last[i]) { same = false }
@@ -228,7 +242,6 @@ fn boot_write(sess : RuntimeSession) -> Unit {
   for h in held {
     values.push(h.ok)
   }
-  st.last = values
   let entries = sync::boot_select(held)
   let mut listed = false
   for e in entries {
@@ -243,9 +256,21 @@ fn boot_write(sess : RuntimeSession) -> Unit {
   let pack = sync::BootPack::{ shapes: sync::BOOT_SHAPES, at: sess.sh.rt.now(), subs, workspace: ws, owner: owner_sub, entries }
   let bytes = sync::boot_encode(pack).to_bytes()
   let sh = sess.sh
+  let gen = st.gen
   let _ = sh.rt.fork_quiet_named("boot:storage.set", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sh.call_k("storage.set", base_codec::json_obj([("key", base_codec::json_str(sync::BOOT_KEY))]), bytes=Some(bytes), fn(_ex : effect::Exit[shell::Answer]) -> Unit {
+    sh.call_k("storage.set", base_codec::json_obj([("key", base_codec::json_str(sync::BOOT_KEY))]), bytes=Some(bytes), fn(ex : effect::Exit[shell::Answer]) -> Unit {
       fk(effect::Exit::Succeeded(()))
+      // (what it wrote noted once written; taken away meanwhile: taken away again)
+      match ex {
+        effect::Exit::Succeeded(_) =>
+        if st.gen != gen {
+          boot_delete(sh)
+        } else {
+          st.last = values
+          st.written = ws
+        }
+        _ => ()
+      }
     })
   })
 }
@@ -255,9 +280,13 @@ fn boot_forget(sess : RuntimeSession) -> Unit {
   let st = boot_state()
   st.gen += 1
   st.last = []
+  st.written = ""
   st.waiting = false
   st.turn += 1
-  let sh = sess.sh
+  boot_delete(sess.sh)
+}
+
+fn boot_delete(sh : shell::Shell) -> Unit {
   let _ = sh.rt.fork_quiet_named("boot:storage.delete", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sh.call_k("storage.delete", base_codec::json_obj([("key", base_codec::json_str(sync::BOOT_KEY))]), fn(_ex : effect::Exit[shell::Answer]) -> Unit {
       fk(effect::Exit::Succeeded(()))

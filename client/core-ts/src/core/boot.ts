@@ -1,7 +1,7 @@
 // The boot pack: what the app's first page opens on, kept on the device by the core and said to the app as the core
 // next starts, before it has read the device's databases (`protocol.ts` `CoreMessage` `{id: 0, boot}`), so the first
 // page shows at once (pion/app/packages/core/src/boot.pion). A derived cache, never a record: what cannot be read, is of
-// another format or build, or was written for other accounts than are signed in now is not said and is written over
+// another format or shapes, older than a week, or was written for other accounts than are signed in now is not said and is written over
 // (fail-open to a start without it); what the databases then say is what the app is answered, counted from it.
 //
 // What is kept: the values last sent of the topics the policy says (`topic-policy.ts` `boot`) that a page holds now, of
@@ -32,6 +32,8 @@ export const BOOT_READ_MOST_MS = 150;
 /// A burst of changes written once it is quiet this long, and at most this long after its first change.
 export const BOOT_QUIET_MS = 2000;
 export const BOOT_MOST_WAIT_MS = 10_000;
+/// A pack older than this is not said: what it shows is too far from what the databases hold.
+export const BOOT_MOST_AGE_MS = 7 * 24 * 3600 * 1000;
 
 export type BootEntry = { readonly topic: Readonly<Record<string, unknown>>; readonly value: unknown };
 export type BootPack = {
@@ -44,7 +46,7 @@ export type BootPack = {
   readonly entries: readonly BootEntry[];
 };
 /// Why a pack kept was not said (`core.start` `stillfail.boot_refused`).
-export type BootRefused = "absent" | "corrupt" | "format" | "shapes" | "subs" | "timeout";
+export type BootRefused = "absent" | "corrupt" | "format" | "shapes" | "subs" | "stale" | "timeout";
 
 /// The topics' params and the values' shapes (protocol.ts `TOPICS`, shapes/schema.ts) a pack was written under, as a
 /// digest (two FNV-1a 32-bit hashes of their JSON): a pack written under others is not said, whatever build wrote it.
@@ -135,9 +137,9 @@ export function bootEncode(pack: BootPack): Uint8Array {
   return utf8(JSON.stringify(pack));
 }
 
-/// What a pack kept says to a start of shapes `shapes` (bootShapes) with accounts `subs` signed in: its entries, or why
-/// none.
-export function bootDecode(bytes: Uint8Array | null, shapes: string, subs: readonly string[]): { pack: BootPack } | { refused: BootRefused } {
+/// What a pack kept says to a start of shapes `shapes` (bootShapes) with accounts `subs` signed in, at `now` (ms): its
+/// entries, or why none.
+export function bootDecode(bytes: Uint8Array | null, shapes: string, subs: readonly string[], now: number): { pack: BootPack } | { refused: BootRefused } {
   if (bytes === null) return { refused: "absent" };
   let raw: unknown;
   try {
@@ -152,10 +154,11 @@ export function bootDecode(bytes: Uint8Array | null, shapes: string, subs: reado
   }
   if (raw.shapes !== shapes) return { refused: "shapes" };
   const said = (raw.subs as unknown[]).filter((s): s is string => typeof s === "string");
-  const now = [...subs].sort();
-  if (said.length !== raw.subs.length || said.length !== now.length || said.some((s, i) => s !== now[i]) || !now.includes(raw.owner)) {
+  const signedIn = [...subs].sort();
+  if (said.length !== raw.subs.length || said.length !== signedIn.length || said.some((s, i) => s !== signedIn[i]) || !signedIn.includes(raw.owner)) {
     return { refused: "subs" };
   }
+  if (typeof raw.at !== "number" || now - raw.at > BOOT_MOST_AGE_MS || raw.at - now > BOOT_MOST_AGE_MS) return { refused: "stale" };
   const entries: BootEntry[] = [];
   for (const e of raw.entries as unknown[]) {
     if (!isObject(e) || !isObject(e.topic) || typeof e.topic.topic !== "string" || !("value" in e)) return { refused: "corrupt" };
@@ -163,7 +166,7 @@ export function bootDecode(bytes: Uint8Array | null, shapes: string, subs: reado
     if (!evaluateTopicPolicy(e.topic.topic, e.topic as Topic).boot) continue;
     entries.push({ topic: e.topic, value: e.value });
   }
-  return { pack: { f: BOOT_FORMAT, shapes: raw.shapes, at: typeof raw.at === "number" ? raw.at : 0, subs: now, workspace: raw.workspace, owner: raw.owner, entries } };
+  return { pack: { f: BOOT_FORMAT, shapes: raw.shapes, at: raw.at, subs: signedIn, workspace: raw.workspace, owner: raw.owner, entries } };
 }
 
 /// What `BootKeep` reads of the core: kept apart so the rule is tested without a core.
@@ -189,7 +192,7 @@ export type BootSource = {
 export function readBoot(src: Pick<BootSource, "host">, subs: readonly string[]): Effect.Effect<{ pack: BootPack } | { refused: BootRefused }> {
   return Effect.map(
     Effect.timeoutOption(Effect.orElseSucceed(src.host.storageGet(BOOT_KEY), () => new Uint8Array([0])), BOOT_READ_MOST_MS),
-    (got) => (got._tag === "None" ? { refused: "timeout" as const } : bootDecode(got.value, bootShapes(), subs)),
+    (got) => (got._tag === "None" ? { refused: "timeout" as const } : bootDecode(got.value, bootShapes(), subs, src.host.nowMs())),
   );
 }
 
@@ -198,9 +201,11 @@ export class BootKeep {
   readonly #src: BootSource;
   #wait: Fiber.Fiber<void, unknown> | null = null;
   #firstAt = 0;
+  /// The values the pack kept was last written of, by reference, and its workspace (null: none written this run).
   #last: unknown[] = [];
+  #written: string | null = null;
   #live = false;
-  /// What a write the pack was taken away since is: dropped.
+  /// Counts the pack taken away: a write begun before is taken away again as it ends (`write`).
   #gen = 0;
 
   constructor(src: BootSource) {
@@ -212,9 +217,11 @@ export class BootKeep {
     this.#live = true;
   }
 
-  /// A topic the pack may keep was sent anew.
+  /// A topic the pack may keep was sent anew. The workspace in view changed from the one the pack was written of: the
+  /// pack is taken away at once (a start meanwhile would show the one left), and written anew as the burst ends.
   changed(): void {
     if (!this.#live) return;
+    if (this.#written !== null && this.#src.inView()?.ws !== this.#written) this.#src.fork(this.forget());
     const now = this.#src.host.nowMs();
     if (this.#wait === null) this.#firstAt = now;
     else Effect.runFork(Fiber.interrupt(this.#wait));
@@ -230,7 +237,8 @@ export class BootKeep {
     this.#src.fork(this.write());
   }
 
-  /// Writes the pack as the pages hold it now (nothing where none of it changed).
+  /// Writes the pack as the pages hold it now (nothing where none of it changed since the last written). What it wrote
+  /// is noted only once it is written; a write the pack was taken away during is taken away again.
   write(): Effect.Effect<void> {
     return Effect.suspend(() => {
       this.#wait = null;
@@ -238,27 +246,32 @@ export class BootKeep {
       if (view === null || !this.#src.keepable(view.ws)) return this.forget();
       const held = this.#src.held(view.ws);
       const values = held.map((h) => h.ok);
-      if (values.length === this.#last.length && values.every((v, i) => v === this.#last[i])) return Effect.void;
-      this.#last = values;
+      if (view.ws === this.#written && values.length === this.#last.length && values.every((v, i) => v === this.#last[i])) return Effect.void;
       const entries = bootSelect(held);
       // (a page whose list has not come yet writes nothing over the pack kept: the next start would show less)
       if (!entries.some((e) => bootRank(e.topic) === 2)) return Effect.void;
       const pack: BootPack = { f: BOOT_FORMAT, shapes: bootShapes(), at: this.#src.host.nowMs(), subs: [...this.#src.subs()].sort(), workspace: view.ws, owner: view.owner, entries };
       const gen = this.#gen;
-      return Effect.ignore(Effect.suspend(() => (gen === this.#gen ? this.#src.host.storageSet(BOOT_KEY, bootEncode(pack)) : Effect.void)));
+      return Effect.ignore(Effect.flatMap(this.#src.host.storageSet(BOOT_KEY, bootEncode(pack)), () => {
+        if (gen !== this.#gen) return this.#src.host.storageDelete(BOOT_KEY);
+        this.#last = values;
+        this.#written = view.ws;
+        return Effect.void;
+      }));
     });
   }
 
-  /// Takes the pack away (an account signed out, the workspace let go of, its authorization changed): not said again.
+  /// Takes the pack away (an account signed out, the workspace let go of or left, its authorization changed): not said
+  /// again.
   forget(): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      this.#gen++;
-      this.#last = [];
-      if (this.#wait !== null) {
-        Effect.runFork(Fiber.interrupt(this.#wait));
-        this.#wait = null;
-      }
-      return Effect.ignore(this.#src.host.storageDelete(BOOT_KEY));
-    });
+    // (at once, as it is asked: a write after it is of what comes after)
+    this.#gen++;
+    this.#last = [];
+    this.#written = null;
+    if (this.#wait !== null) {
+      Effect.runFork(Fiber.interrupt(this.#wait));
+      this.#wait = null;
+    }
+    return Effect.ignore(this.#src.host.storageDelete(BOOT_KEY));
   }
 }

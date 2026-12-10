@@ -13,7 +13,7 @@ declare module "@stillfail/core-ts/web" {
   };
   /** A core in this worker: one client per port; `bytes`, those a page handed over beside a message (src/mbui/core.ts). */
   export interface WebCore {
-    connect(booted?: boolean): number;
+    connect(): number;
     disconnect(client: number): void;
     receive(client: number, message: unknown, bytes?: Uint8Array): void;
   }

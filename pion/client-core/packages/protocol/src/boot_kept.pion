@@ -13,20 +13,12 @@ pub fn KeptValues::seed_boot(self : KeptValues, topic : Topic, value : base_code
   let _ = self.remember(topic, value, ag, vg, Some(BOOT_HAVE))
 }
 
-/// `store.ts` `#first`'s `have`: as asked, else `BOOT_HAVE` where what is kept of `topic` was said by the boot pack and
-/// it was asked from no other subscription.
-pub fn KeptValues::have_or_boot(self : KeptValues, topic : Topic, have : Option[String], from_id : Option[Int64]) -> Option[String] {
-  match have {
-    Some(h) => Some(h)
-    None => {
-      if from_id.is_some() {
-        return None
-      }
-      match self.values.get(topic_key(topic)) {
-        Some(e) if e.token == BOOT_HAVE => Some(BOOT_HAVE)
-        _ => None
-      }
-    }
+/// `store.ts` `bootUsable`'s first half: whether the boot pack said `topic` and it is kept for a subscription asked with
+/// `have: "boot"` to count from (only authorized ones are kept: `core_runtime` `boot_seed`).
+pub fn KeptValues::boot_said(self : KeptValues, topic : Topic) -> Bool {
+  match self.values.get(topic_key(topic)) {
+    Some(e) => e.token == BOOT_HAVE
+    None => false
   }
 }
 
@@ -39,7 +31,7 @@ fn Slice1Router::first_kept(
   asked : Option[String],
   from_id : Option[Int64],
 ) -> Option[CoreEvent] {
-  let have = self.kept.have_or_boot(sub.topic, asked, from_id)
+  let have = asked
   let (snapshot, active_token) = self.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, payload)
   let had = match (snapshot, have) {
     (None, Some(token)) if self.active_kept_token(sub.topic, token, sub.auth_gen, sub.vault_gen, payload) => Some(payload)

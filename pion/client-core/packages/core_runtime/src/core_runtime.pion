@@ -283,6 +283,9 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
       }
       // (a `have` or `from` of a value from before what it was asked under is not taken, `store.ts` `clientGenOk`)
       let gen_ok = sess.core.sub_gen_ok(topic, gen)
+      // (one showing what the boot pack said that is not to be shown now, or was never said: taken back, answered
+      // whole, `core.ts` `receiveRaw`)
+      let have = boot_have_checked(sess, raw, topic, have)
       let have_now = if gen_ok { have } else { None }
       let from_now = if gen_ok { from_id } else { None }
       if runtime_subscribe(sess, id, topic, keyed, have_now, from_now) {

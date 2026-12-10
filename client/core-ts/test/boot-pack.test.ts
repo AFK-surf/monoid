@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
-import { BOOT_KEY, BOOT_MOST, bootDecode, bootEncode, bootSelect, bootShapes } from "../src/core/boot.ts";
+import { BOOT_KEY, BOOT_MOST, BOOT_MOST_AGE_MS, bootDecode, bootEncode, bootSelect, bootShapes } from "../src/core/boot.ts";
 import type { HostError, Sql } from "../src/host.ts";
 import type { CoreMessage } from "../src/protocol.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
@@ -74,13 +74,19 @@ test("the pack is said before any database is opened; a UI said it is answered w
   assert.deepEqual(said.entries.map((e: J) => e.topic), kept.entries.map((e: J) => e.topic), "each topic as the UI asked it");
   // A UI said it: its first answer of a topic nothing changed of is `same`.
   host.emitted.length = 0;
-  const ui = core.connect({ authHandshake: true, requireCallAuth: true, booted: true });
-  core.receiveRaw(ui, { id: 3, subscribe: CHATS, keyed: true });
+  const ui = core.connect({ authHandshake: true, requireCallAuth: true });
+  core.receiveRaw(ui, { id: 3, subscribe: CHATS, keyed: true, have: "boot" });
   await host.settle();
   const first = host.emitted.find(([c, m]) => c === ui && (m as { id?: number }).id === 3)?.[1] as CoreMessage & J;
+  assert.ok(!host.emitted.some(([c, m]) => c === ui && "boot" in (m as object)), "nothing taken back");
   assert.ok(first !== undefined, "answered");
   assert.equal(first.same, true, `answered from what was said: ${JSON.stringify(first)}`);
-  // One not said it is answered whole.
+  // One saying it shows what was said of a topic the pack did not say: taken back.
+  const mine = { topic: "chats", scope: "ws1", mine: true };
+  core.receiveRaw(ui, { id: 4, subscribe: mine, keyed: true, have: "boot" });
+  await host.settle();
+  assert.ok(host.emitted.some(([c, m]) => c === ui && JSON.stringify((m as J).boot?.drop) === JSON.stringify([mine])), "taken back");
+  // One not showing what was said (no `have`) is answered whole, though the pack was said.
   const other = core.connect({ authHandshake: true, requireCallAuth: true });
   core.receiveRaw(other, { id: 3, subscribe: CHATS, keyed: true });
   await host.settle();
@@ -93,12 +99,13 @@ test("a pack is said only to the accounts it was written for, and never past its
   const host = bootHost();
   await written(host);
   const bytes = host.storage.get(BOOT_KEY)!;
-  assert.ok("pack" in bootDecode(bytes, bootShapes(), ["s1"]));
-  assert.deepEqual(bootDecode(bytes, bootShapes(), ["s1", "s2"]), { refused: "subs" });
-  assert.deepEqual(bootDecode(bytes, bootShapes(), []), { refused: "subs" });
-  assert.deepEqual(bootDecode(bytes, "0000", ["s1"]), { refused: "shapes" });
-  assert.deepEqual(bootDecode(new Uint8Array([123]), bootShapes(), ["s1"]), { refused: "corrupt" });
-  assert.deepEqual(bootDecode(bootEncode({ ...(parseJson(bytes) as J), f: 2 }), bootShapes(), ["s1"]), { refused: "format" });
+  assert.ok("pack" in bootDecode(bytes, bootShapes(), ["s1"], host.nowMs()));
+  assert.deepEqual(bootDecode(bytes, bootShapes(), ["s1", "s2"], host.nowMs()), { refused: "subs" });
+  assert.deepEqual(bootDecode(bytes, bootShapes(), [], host.nowMs()), { refused: "subs" });
+  assert.deepEqual(bootDecode(bytes, "0000", ["s1"], host.nowMs()), { refused: "shapes" });
+  assert.deepEqual(bootDecode(new Uint8Array([123]), bootShapes(), ["s1"], host.nowMs()), { refused: "corrupt" });
+  assert.deepEqual(bootDecode(bytes, bootShapes(), ["s1"], host.nowMs() + BOOT_MOST_AGE_MS + 1), { refused: "stale" });
+  assert.deepEqual(bootDecode(bootEncode({ ...(parseJson(bytes) as J), f: 2 }), bootShapes(), ["s1"], host.nowMs()), { refused: "format" });
   // Another account signed in since: nothing said.
   host.store(STORAGE_KEY, [account("s1", "a@x.com", "A", "tok", "r0", nowS(host) + 3600), account("s2", "b@x.com", "B", "tok2", "r2", nowS(host) + 3600)]);
   let said = false;

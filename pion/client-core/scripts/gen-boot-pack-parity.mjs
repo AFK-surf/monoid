@@ -56,6 +56,7 @@ const good = { f: 1, shapes: "0123abcd0123abcd", at: 1796892708559, subs: ["s2",
   { topic: { topic: "lock", workspace: "w" }, value: { locked: true } },
   { topic: { topic: "chats", scope: "w", mine: false, q: "x" }, value: [] },
 ] };
+const NOW = good.at + 60000;
 const decodes = [
   [null, "0123abcd0123abcd", ["s1", "s2"]],
   ["{not json", "0123abcd0123abcd", ["s1", "s2"]],
@@ -74,9 +75,9 @@ const decodes = [
   [enc(good), "0123abcd0123abcd", ["s2", "s1"]],
   [enc({ ...good, at: "later" }), "0123abcd0123abcd", ["s1", "s2"]],
 ];
-const decodeOut = decodes.map(([text, shapes, subs]) => {
-  const r = bootDecode(text === null ? null : new TextEncoder().encode(text), shapes, subs);
-  return [{ text, shapes, subs }, "pack" in r ? { pack: bootEncode(r.pack) } : { refused: r.refused }];
+const decodeOut = [...decodes.map((d) => [...d, NOW]), [enc(good), "0123abcd0123abcd", ["s1", "s2"], good.at + 7 * 24 * 3600 * 1000 + 1], [enc(good), "0123abcd0123abcd", ["s1", "s2"], good.at - 7 * 24 * 3600 * 1000 - 1]].map(([text, shapes, subs, now]) => {
+  const r = bootDecode(text === null ? null : new TextEncoder().encode(text), shapes, subs, now);
+  return [{ text, shapes, subs, now }, "pack" in r ? { pack: bootEncode(r.pack) } : { refused: r.refused }];
 });
 
 const lit = (s) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
@@ -195,7 +196,11 @@ test "boot_decode refuses what bootDecode refuses, and keeps what it keeps" {
       }
       _ => ()
     }
-    let got = match boot_decode(kept, bpp_str(i, "shapes"), subs) {
+    let now_ms = match base_codec::json_get(i, "now") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => panic("no now")
+    }
+    let got = match boot_decode(kept, bpp_str(i, "shapes"), subs, now_ms) {
       BootRead::Pack(p) => base_codec::json_obj([("pack", base_codec::json_str(boot_encode(p)))])
       BootRead::Refused(why) => base_codec::json_obj([("refused", base_codec::json_str(why))])
     }

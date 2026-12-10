@@ -936,7 +936,8 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
     onFatal(t("core-misc.host.crashed", { reason: error instanceof Error ? error.message : String(error) }));
   };
   // The first page as the device last showed it, said to the UIs connected while the core starts (core/boot.ts): those
-  // connected already at once, those after as they connect; each counted as said it as the core connects it.
+  // connected already at once, those after as they connect. The app's client takes it whenever it comes (the native
+  // hosts queue every message for it) and says `have: "boot"` of what it shows.
   let next = 1;
   let bootSaid: string | null = null;
   const booted = new Set<number>();
@@ -979,7 +980,7 @@ export function startBridged(native: Native, cloudOrigin: string, beta: boolean,
     connect(options?: { authHandshake?: boolean; requireCallAuth?: boolean }): number {
       const id = next++;
       sayBoot(id);
-      later((core) => core.connect({ ...(options ?? { authHandshake: true, requireCallAuth: true }), booted: booted.delete(id) }));
+      later((core) => core.connect(options ?? { authHandshake: true, requireCallAuth: true }));
       return id;
     },
     receive(client: number, json: string, bytes?: Uint8Array): void {

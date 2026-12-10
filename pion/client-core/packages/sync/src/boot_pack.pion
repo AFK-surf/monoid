@@ -16,6 +16,8 @@ pub let BOOT_ENTRY_MOST : Int = 32768
 pub let BOOT_READ_MOST_MS : Int64 = 150L
 pub let BOOT_QUIET_MS : Int64 = 2000L
 pub let BOOT_MOST_WAIT_MS : Int64 = 10000L
+/// `boot.ts` `BOOT_MOST_AGE_MS`: a pack older than this is not said.
+pub let BOOT_MOST_AGE_MS : Int64 = 604800000L
 
 /// One entry: the topic as its client asked it, and its value (`boot.ts` `BootEntry`).
 pub struct BootEntry {
@@ -163,8 +165,8 @@ fn boot_raw_topic(raw : base_codec::Json) -> protocol::Topic {
 }
 
 /// `boot.ts` `bootDecode`: what a pack kept (`None`: none kept) says to a start of shapes `shapes` (`BOOT_SHAPES`) with
-/// accounts `subs`.
-pub fn boot_decode(kept : Option[base_codec::Json], shapes : String, subs : Array[String]) -> BootRead {
+/// accounts `subs`, at `now` (ms).
+pub fn boot_decode(kept : Option[base_codec::Json], shapes : String, subs : Array[String], now_ms : Int64) -> BootRead {
   let raw = match kept {
     Some(j) => j
     None => return BootRead::Refused("absent")
@@ -212,6 +214,14 @@ pub fn boot_decode(kept : Option[base_codec::Json], shapes : String, subs : Arra
   if !same {
     return BootRead::Refused("subs")
   }
+  let at = match base_codec::json_get(raw, "at") {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => return BootRead::Refused("stale")
+  }
+  let age = now_ms.to_double() - at
+  if age > BOOT_MOST_AGE_MS.to_double() || -age > BOOT_MOST_AGE_MS.to_double() {
+    return BootRead::Refused("stale")
+  }
   let entries : Array[BootEntry] = []
   for e in said_entries {
     let parts = match e {
@@ -236,9 +246,5 @@ pub fn boot_decode(kept : Option[base_codec::Json], shapes : String, subs : Arra
       None => return BootRead::Refused("corrupt")
     }
   }
-  let at = match base_codec::json_get(raw, "at") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => 0L
-  }
-  BootRead::Pack(BootPack::{ shapes: said_shapes, at, subs: now, workspace, owner, entries })
+  BootRead::Pack(BootPack::{ shapes: said_shapes, at: at.to_int64(), subs: now, workspace, owner, entries })
 }

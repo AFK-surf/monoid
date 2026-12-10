@@ -54,8 +54,13 @@ let leader: string | null = null;
 let queued: unknown[] = [];
 /** This page's client of the core when it runs here. */
 let mine: number | null = null;
-/** This page was said the boot pack as the core started here (core/boot.ts): its first client counts from it. */
-let booted = false;
+/**
+ * The boot pack as the core started here (core/boot.ts), held till this page's app first speaks: the page drops what
+ * comes for an app not running yet. None once said.
+ */
+let bootHeld: unknown = null;
+/** This page's app has said something: what comes for it now is taken. */
+let pageSpoke = false;
 /** The other tabs' clients of the core running here, by their worker. */
 const remotes = new Map<string, number>();
 const clients = new Map<number, (message: unknown) => void>();
@@ -186,6 +191,11 @@ const loadSqlite = async (): Promise<WasmSqlite> => {
 scope.onmessage = (event) => {
   const data: unknown = event.data;
   if (dead) return;
+  pageSpoke = true;
+  if (bootHeld !== null) {
+    toPage(bootHeld);
+    bootHeld = null;
+  }
   if (core !== null) return local(data);
   if (leader === null) {
     queued.push(data);
@@ -214,25 +224,18 @@ function local(data: unknown): void {
   if (typeof data === "object" && data !== null && "join" in data) {
     guard(() => {
       if (mine !== null) gone(mine);
-      mine = running.connect(takeBooted());
+      mine = running.connect();
       clients.set(mine, toPage);
     });
     return;
   }
   guard(() => {
     if (mine === null) {
-      mine = running.connect(takeBooted());
+      mine = running.connect();
       clients.set(mine, toPage);
     }
     running.receive(mine, ...unwrap(data));
   });
-}
-
-/** Whether this page's next client is the one the boot pack was said to: its first alone. */
-function takeBooted(): boolean {
-  const was = booted;
-  booted = false;
-  return was;
 }
 
 // ── the other workers ──
@@ -365,10 +368,10 @@ async function lead(): Promise<void> {
     if (!dead) fault(error);
     fatal(reason);
   }, loadSqlite, fault, typeof __BUILD__ === "string" ? __BUILD__ : "", import.meta.env.DEV ? 0 : BUILT_AT, followed ? undefined : (message) => {
-    // (the first page as this device last showed it, to this tab's page before the databases are read; a page that
-    // followed another tab's core holds what that one said)
-    booted = true;
-    toPage(message);
+    // (the first page as this device last showed it, to this tab's page before the databases are read, once its app
+    // speaks; a page that followed another tab's core holds what that one said)
+    if (pageSpoke) toPage(message);
+    else bootHeld = message;
   });
   ready.catch((error: unknown) => fatal(`core failed to start: ${String(error)}`));
   const running = await ready;

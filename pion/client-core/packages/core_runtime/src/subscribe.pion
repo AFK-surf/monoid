@@ -68,8 +68,6 @@ fn runtime_first_of(
   have : Option[String],
   from_id : Option[Int64],
 ) -> Option[protocol::CoreEvent] {
-  // (said by the boot pack and asked with no `have`: counted from what it said, `store.ts` `#first`)
-  let have = sess.core.router.kept.have_or_boot(sub.topic, have, from_id)
   let (snapshot, active_token) = sess.core.router.kept.take(sub.topic, have, sub.auth_gen, sub.vault_gen, cur_val)
   let had = match (snapshot, have) {
     (None, Some(token)) if runtime_active_kept_token(sess, sub, token, cur_val) => Some(cur_val)

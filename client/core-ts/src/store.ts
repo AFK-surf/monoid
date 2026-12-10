@@ -72,9 +72,9 @@ const FLUSH_TOLD_EVERY_MS = 60_000;
 const UNSEEN: ReadonlySet<string> = topicsWhere((p) => p.unseen === true);
 /// The topics the boot pack may keep (core/boot.ts), by name: what is sent of them is told (`onBootSent`).
 const BOOT_NAMES: ReadonlySet<string> = topicsWhere((_, name) => evaluateTopicPolicy(name, { topic: name }).boot);
-/// What a client said the boot pack to is remembered to keep (`seedBoot`), in place of the token a `have` says: its
-/// first answer counts from it, though it asked with none.
-const BOOT_HAVE = "boot";
+/// The `have` of a subscription that shows what the boot pack said of its topic (the app's boot.pion): its first answer
+/// counts from that (#boot).
+export const BOOT_HAVE = "boot";
 
 /// A topic's value's token (digest.ts `token`): of the value object, nothing of it read; one that is no object, of its
 /// content, hashed (counted: work.ts `versions`).
@@ -209,6 +209,8 @@ export class Store {
   /// Records `(conn, topicKey, topic, authGen, vaultGen)` per client for every `keep` token issued, so `#first` token
   /// fast-path (`tokenOf(value.ok) === have`) enforces client, connection, exact topicKey, and generation match even after `#kept` evicts past 96.
   readonly #tokenScope = new Map<ClientId, Map<string, { conn: number; key: string; topic: Topic; authGen: number; vaultGen: number }>>();
+  /// What the boot pack said as the core started, by topic key (`setBoot`): forgotten as a boundary covers it, each used once.
+  readonly #boot = new Map<string, { topic: Topic; ok: unknown }>();
   #source: Source | null = null;
   #idleCount = 0;
   /// The topic of words typed let go of last, of each kind (wordsKind): kept made as any topic is (#flushOf).
@@ -503,6 +505,9 @@ export class Store {
       for (const [key, rec] of [...kept]) {
         if (this.authGen.matches(rec.topic, event)) kept.delete(key);
       }
+    }
+    for (const [key, rec] of [...this.#boot]) {
+      if (this.authGen.matches(rec.topic, event)) this.#boot.delete(key);
     }
     for (const byClient of this.#tokenScope.values()) {
       for (const [key, rec] of [...byClient]) {
@@ -869,30 +874,20 @@ export class Store {
     if (kept.size > KEPT_PER_CLIENT) kept.delete(kept.keys().next().value!);
   }
 
-  /// Client `client` was said the boot pack (core/boot.ts) as the core started: what it said of each topic is what the
-  /// client holds of it, remembered as kept (#kept) so its first answer is `same` or what changed from it. Answers the
-  /// topics (as asked) not to be shown now: not authorized.
-  seedBoot(client: ClientId, entries: readonly { raw: unknown; topic: Topic; value: unknown }[]): unknown[] {
-    const drop: unknown[] = [];
-    let kept = this.#kept.get(client);
-    if (kept === undefined) this.#kept.set(client, (kept = new Map()));
+  /// The boot pack said as the core started (core/boot.ts): what it said of each topic, by its key, for the first answer
+  /// of a subscription asked with `have: "boot"` (a UI showing what it said) to count from. Each used once.
+  setBoot(entries: readonly { topic: Topic; value: unknown }[]): void {
+    this.#boot.clear();
     for (const e of entries) {
-      if (evaluateTopicPolicy(e.topic.topic, e.topic).sensitive || !this.#isAuthorized(e.topic)) {
-        drop.push(e.raw);
-        continue;
-      }
-      kept.set(topicKey(e.topic), {
-        topic: e.topic,
-        ok: sanitizeKeptValue(e.topic.topic, e.value, e.topic),
-        v: BOOT_HAVE,
-        // (of no generation: a boundary forgets what is kept of what it covers, #onAuthBoundary, so what is left is of
-        // the generations its first answer goes under; those of a workspace are seeded after this, as the start reads it)
-        authGen: -1,
-        vaultGen: -1,
-      });
-      if (kept.size > KEPT_PER_CLIENT) kept.delete(kept.keys().next().value!);
+      if (evaluateTopicPolicy(e.topic.topic, e.topic).sensitive) continue;
+      this.#boot.set(topicKey(e.topic), { topic: e.topic, ok: sanitizeKeptValue(e.topic.topic, e.value, e.topic) });
     }
-    return drop;
+  }
+
+  /// Whether a subscription to `topic` asked with `have: "boot"` may count from what the boot pack said of it: it said
+  /// it, and it is authorized now (else the UI is told to take it back: `Core.receive`).
+  bootUsable(topic: Topic): boolean {
+    return this.#boot.has(topicKey(topic)) && this.#isAuthorized(topic);
   }
 
   /// What the boot pack keeps of workspace `ws` as the pages hold it now (core/boot.ts `bootKeeps`): each topic a page
@@ -1523,13 +1518,17 @@ export class Store {
   /// none of it after.
   #first(client: ClientId, id: RequestId, topic: Topic, keyed: boolean, value: Value, gen?: WireGen): CoreMessage | null {
     const at = `${client}/${id}`;
-    const kept = this.#kept.get(client);
-    const had = kept?.get(topicKey(topic));
-    // (the boot pack said to it holds what was said, asked with no `have`: core/boot.ts, the app's boot.pion; never one
-    // asked `from` another, which the app shows nothing of)
-    const have = this.#have.get(at) ?? (had?.v === BOOT_HAVE && !this.#from.has(at) ? BOOT_HAVE : undefined);
+    const have = this.#have.get(at);
     this.#have.delete(at);
-    if (had !== undefined) kept!.delete(topicKey(topic));
+    const kept = this.#kept.get(client);
+    // (a UI showing what the boot pack said holds that: core/boot.ts, the app's boot.pion; of the generations now, a
+    // boundary since having forgotten it)
+    const said = have === BOOT_HAVE ? this.#boot.get(topicKey(topic)) : undefined;
+    if (said !== undefined) this.#boot.delete(topicKey(topic));
+    const had = said !== undefined && this.#isAuthorized(topic)
+      ? { topic, ok: said.ok, v: BOOT_HAVE, authGen: this.authGen.authGenOf(topic), vaultGen: this.authGen.vaultGenOf(topic) }
+      : kept?.get(topicKey(topic));
+    if (had !== undefined && said === undefined) kept!.delete(topicKey(topic));
     const known = isKnownTopic(topic.topic);
     const policy = known ? evaluateTopicPolicy(topic.topic, topic) : null;
     if (policy?.sensitive) {
@@ -1539,7 +1538,7 @@ export class Store {
     const curAuthGen = this.authGen.authGenOf(topic);
     const curVaultGen = this.authGen.vaultGenOf(topic);
     const allowKeep = policy === null || (policy.retention !== "live" && policy.keep > 0);
-    const validHad = allowKeep && had !== undefined && had.v === have && ((had.authGen === curAuthGen && had.vaultGen === curVaultGen) || had.v === BOOT_HAVE) ? had : undefined;
+    const validHad = allowKeep && had !== undefined && had.v === have && had.authGen === curAuthGen && had.vaultGen === curVaultGen ? had : undefined;
     // The value the client holds still (the same object in the same connection/authGen/vaultGen), nothing worked out;
     // else what changed from what it holds, where that is remembered (#kept). For `station`/`profiles`, `had.ok` is
     // sanitized so fresh sensitive fields are patched in via delta rather than skipped with `same: true`.
