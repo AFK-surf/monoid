@@ -900,9 +900,11 @@ test("a subscription whose plan includes API credits: its page offers them to cl
     url: "https://aistudio.google.com/",
   });
   assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
+  // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
+  assert.equal(apiCredits(sub("agy", "Pro"))?.amount, "$10/月");
   // (Claude: the station's `claudePlan`, max and ultra; Codex: ChatGPT Pro, as CODEX_PLAN_NAMES names it)
   const claude = apiCredits(sub("claude", "max"))!;
-  assert.deepEqual([claude.title, claude.claim, claude.amount, claude.url], ["Claude API 赠金", "在 Claude 领取", "$100/月", "https://claude.ai/settings/billing"]);
+  assert.deepEqual([claude.title, claude.claim, claude.amount, claude.url], ["Claude API 赠金", "在 claude.ai 领取", "$100/月", "https://claude.ai/settings/billing"]);
   assert.equal(claude.text, "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。");
   assert.equal(apiCredits(sub("claude", "ultra"))?.amount, "$200/月");
   const codex = apiCredits(sub("codex", "pro"))!;
@@ -917,10 +919,16 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   } finally {
     setCurrent("zh");
   }
-  // (no credits: Enterprise's, Google AI Pro, Claude Pro and Team, ChatGPT Plus and Team, a plan not known, a key's
+  // (no credits: Enterprise's, Google AI Plus, Claude Pro and Team, ChatGPT Plus and Team, a plan not known, a key's
   // profile, a plan of another runtime's)
-  for (const p of [sub("agy", "Enterprise Ultra"), sub("agy", "Pro"), sub("agy", ""), sub("agy", "Ultra 20x", "env"), sub("claude", "pro"), sub("claude", "team"), sub("claude", "enterprise"), sub("codex", "plus"), sub("codex", "team"), sub("codex", "business"), sub("claude", "Ultra 20x"), sub("agy", "max")]) {
+  for (const p of [sub("agy", "Enterprise Ultra"), sub("agy", "Plus"), sub("agy", ""), sub("agy", "Ultra 20x", "env"), sub("claude", "pro"), sub("claude", "team"), sub("claude", "enterprise"), sub("codex", "plus"), sub("codex", "team"), sub("codex", "business"), sub("claude", "Ultra 20x"), sub("agy", "max")]) {
     assert.equal(apiCredits(p), null, JSON.stringify(p.planText));
+  }
+  // (another station's copy of a subscription (`share.role` user): its credits are the subscriber's own to claim)
+  for (const [runtime, plan] of [["agy", "Ultra 20x"], ["claude", "max"], ["codex", "pro"]] as const) {
+    const copy = { ...sub(runtime, plan), share: { role: "user", id: "s1" } };
+    assert.equal(apiCredits(copy), null, `${runtime} copy`);
+    assert.notEqual(apiCredits({ ...copy, share: { role: "host", id: "s1" } }), null, `${runtime} host`);
   }
   // (the account's page keeps them through its shape)
   const page = (conform("ProfileDetail", { v: 1, state: "fresh", apiCredits: apiCredits(sub("agy", "Ultra 20x")) }) as { ok: any }).ok;

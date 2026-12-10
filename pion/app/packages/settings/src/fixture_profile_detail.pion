@@ -129,13 +129,15 @@ pub fn profile_detail_said(whole : Option[codec::Json], page_of : (String) -> Op
 
 ///|
 /// The API credits a subscription's page offers to claim (`apiCredits`), as `client/core-ts`'s `present.ts`
-/// `apiCredits` says them in Chinese: Google AI Ultra's, Claude Max's and Ultra's, ChatGPT Pro's; none for any other.
+/// `apiCredits` says them in Chinese: Google AI Pro's and Ultra's, Claude Max's and Ultra's, ChatGPT Pro's; none for any
+/// other, nor for another station's copy of one.
 fn fixture_api_credits(p : Option[codec::Json]) -> Option[codec::Json] {
-  if rs_text(rs_field(p, "access"), "kind") != "subscription" {
+  if rs_text(rs_field(p, "access"), "kind") != "subscription" || rs_text(rs_field(p, "share"), "role") == "user" {
     return Option::None
   }
   let plan = rs_text(p, "planText")
   let (maker, n) = match (rs_text(p, "runtime"), plan) {
+    ("agy", "Pro") => ("gemini", "10")
     ("agy", "Ultra 5x") => ("gemini", "40")
     ("agy", "Ultra 20x") => ("gemini", "100")
     ("claude", "Max") => ("claude", "100")
@@ -147,7 +149,7 @@ fn fixture_api_credits(p : Option[codec::Json]) -> Option[codec::Json] {
   }
   let (title, claim, text, url) = match maker {
     "gemini" => ("Gemini API 赠金", "在 AI Studio 领取", "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。", "https://aistudio.google.com/")
-    "claude" => ("Claude API 赠金", "在 Claude 领取", "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。", "https://claude.ai/settings/billing")
+    "claude" => ("Claude API 赠金", "在 claude.ai 领取", "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。", "https://claude.ai/settings/billing")
     _ => ("OpenAI API 赠金", "在 ChatGPT 领取", "在 ChatGPT 的 Settings > Billing 绑定一个 API 组织领取。", "https://chatgpt.com/settings/billing")
   }
   Some(codec::Json::Object(collections::ordered_map_from_array([

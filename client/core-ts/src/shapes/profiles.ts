@@ -485,7 +485,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["key", opt("String"), { doc: "The account's key, where the profile is listed in one." }],
     ["station", opt("ProfileDetailStation")],
     ["profile", opt("StationProfile"), { doc: "The profile asked (by its key: the one standing for its account), as its station's page shows it." }],
-    ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Ultra (Antigravity\nCLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan." }],
+    ["apiCredits", opt("ApiCredits"), { doc: "The API credits its subscription's plan includes, to claim on its maker's site: Google AI Pro and Ultra\n(Antigravity CLI), Claude Max and Ultra, ChatGPT Pro (Codex); none on any other plan, nor on another station's copy\nof the profile." }],
     ["account", opt("ProfileDetailAccount")],
     ["cut", opt(vec("String")), { doc: "The profile's lists cut short to keep it within 8 KB, by name (`share.allow`, `share.users`: the stations it may be\nused on are `profilePlaces`' to say; the rest its station's part's, `stationPart`)." }],
   ], { doc: "One account's page, bounded (the `profileDetail` view, at most 8 KB): what an account's page reads first, of its\nown rows alone. Where the account's stations may use it is `profilePlaces`'." }),

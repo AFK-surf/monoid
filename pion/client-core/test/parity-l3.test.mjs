@@ -3006,8 +3006,9 @@ test("Sub-suite 18c: modelCache rows of the stations' cache statistic TS vs Pion
 
 // Sub-suite 18d: the API credits an account's page offers (`present.ts` `apiCredits`, `profileDetail`'s `apiCredits`)
 // against the Pion core's `present::api_credits`: a subscription of each runtime on each plan its station names (Google
-// AI Ultra 5x / 20x, Enterprise Ultra, Claude Max / Ultra, ChatGPT Pro 100 / 200 / 500, Plus, Team, none), as said in any
-// case, of another kind of access, and junk, in every language.
+// AI Pro, Ultra 5x / 20x, Enterprise Ultra, Claude Max / Ultra, ChatGPT Pro 100 / 200 / 500, Plus, Team, none), as said in
+// any case, of another kind of access, its own or another station's copy of it (`share.role` host or user), and junk, in
+// every language.
 // ---------------------------------------------------------------------------
 test("Sub-suite 18d: apiCredits of an account's page TS vs Pion", async () => {
   const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
@@ -3017,6 +3018,9 @@ test("Sub-suite 18d: apiCredits of an account's page TS vs Pion", async () => {
     for (const planText of PLANS) {
       profiles.push({ runtime, access: { kind: "subscription" }, planText });
       profiles.push({ runtime, access: { kind: "env" }, planText });
+      for (const share of [{ role: "host", id: "s1" }, { role: "user", id: "s1" }, { role: 7 }, "user"]) {
+        profiles.push({ runtime, access: { kind: "subscription" }, planText, share });
+      }
     }
   }
   profiles.push({ runtime: "agy", planText: "Ultra 20x" }, { access: { kind: "subscription" }, planText: "Max" }, null, "x", []);
@@ -3030,8 +3034,9 @@ test("Sub-suite 18d: apiCredits of an account's page TS vs Pion", async () => {
     }
   }
   setCurrent("zh");
-  // (Ultra 5x, Ultra 20x and ULTRA 20X; Ultra, Max and max; Pro 100, Pro 200 and Pro 500)
-  assert.equal(offered, LANGS.length * 9);
+  // (Pro, Ultra 5x, Ultra 20x and ULTRA 20X; Ultra, Max and max; Pro 100, Pro 200 and Pro 500: each its own, shared out
+  // from it (host) and with a share junk; never another station's copy of it)
+  assert.equal(offered, LANGS.length * 10 * 4);
 });
 
 // Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):

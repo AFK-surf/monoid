@@ -1161,12 +1161,12 @@ export function profilePlanText(p: J, quota = legacyCodexQuota(p)): string {
 
 /// The API credits a coding subscription includes, by its runtime and the plan its page names (`planText`): its
 /// maker's API (`gemini`, `claude`, `openai`, each with its words under `core-views.present.apiCredits`), how many US
-/// dollars a month or billing cycle, and where they are claimed. Antigravity CLI: Google AI Ultra (the station's
-/// `agyPlan`, g1-ultra-lite-tier and g1-ultra-tier). Claude: Max and Ultra (the station's `claudePlan`). Codex: ChatGPT
-/// Pro (`CODEX_PLAN_NAMES`). Every other plan has none (Google AI Pro, Claude Pro, ChatGPT Plus, Team, Business and
-/// Enterprise included).
+/// dollars a month or billing cycle, and where they are claimed. Antigravity CLI: Google AI Pro and Ultra (the station's
+/// `agyPlan`, g1-pro-tier, g1-ultra-lite-tier and g1-ultra-tier). Claude: Max and Ultra (the station's `claudePlan`).
+/// Codex: ChatGPT Pro (`CODEX_PLAN_NAMES`). Every other plan has none (Google AI Plus, Claude Pro, ChatGPT Plus, Team,
+/// Business and Enterprise included).
 const API_CREDITS: Record<string, Record<string, [string, number]>> = {
-  agy: { "ultra 5x": ["gemini", 40], "ultra 20x": ["gemini", 100] },
+  agy: { pro: ["gemini", 10], "ultra 5x": ["gemini", 40], "ultra 20x": ["gemini", 100] },
   claude: { max: ["claude", 100], ultra: ["claude", 200] },
   codex: { "pro 100": ["openai", 100], "pro 200": ["openai", 200], "pro 500": ["openai", 500] },
 };
@@ -1179,10 +1179,12 @@ const API_CREDITS_AT: Record<string, string> = {
 export type ApiCredits = { title: string; claim: string; amount: string; text: string; url: string };
 
 /// The API credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`): its group's title, its row's
-/// title, how much in words, where and how in words, and the page to claim them on; none for any other profile. Of the
-/// profile as its page shows it (its runtime, kind and `planText`).
+/// title, how much in words, where and how in words, and the page to claim them on; none for any other profile, and none
+/// for another station's copy of one (`share.role` user: only the subscriber's own account claims them). Of the profile
+/// as its page shows it (its runtime, kind and `planText`).
 export function apiCredits(p: unknown): ApiCredits | null {
   if (get(get(p, "access"), "kind") !== "subscription") return null;
+  if (get(get(p, "share"), "role") === "user") return null;
   const runtime = str(get(p, "runtime")) ?? "";
   const plans = Object.prototype.hasOwnProperty.call(API_CREDITS, runtime) ? API_CREDITS[runtime]! : null;
   const plan = str(get(p, "planText")) ?? "";
