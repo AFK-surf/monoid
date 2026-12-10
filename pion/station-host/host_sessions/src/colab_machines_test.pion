@@ -280,6 +280,12 @@ test "parity(colab-service): the pool's VMs a chat's task holds: a live holder, 
   let home_ws = colab_quota_for_viewer(data, p, quota, Some(OverviewScope::{ ws: "ws-home", home: true }))
   debug_assert(!base_codec::json_stringify(home_ws).contains("c-other"), "ws-home told nothing")
   debug_assert(!base_codec::json_stringify(colab_quota_for_viewer(data, p, quota, None)).contains("c-other"), "no viewer, none")
+  // (a profile the Node station made names its service in `access` alone: the same)
+  let made_by_node = match base_codec::json_parse("{\"id\":\"colab-1\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  let node_ws = colab_quota_for_viewer(data, made_by_node, quota, Some(OverviewScope::{ ws: "ws-other", home: false }))
+  debug_assert(chats(node_ws) == "{\"session\":\"chat:c-other\"},null,null", "access.service alone: " + chats(node_ws))
+  let other_service = match base_codec::json_parse("{\"id\":\"colab-1\",\"access\":{\"kind\":\"service\",\"service\":\"fake-gpu\"},\"service\":\"colab\"}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(!base_codec::json_stringify(colab_quota_for_viewer(data, other_service, quota, Some(OverviewScope::{ ws: "ws-other", home: false }))).contains("c-other"), "access.service first")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
   let _ = (station_jobs::sys_fs().remove_dir_all)(pool)
 }

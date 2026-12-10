@@ -380,10 +380,11 @@ fn pd_bytes(v : base_codec::Json) -> Int {
 }
 
 /// What `profileDetail` names things by and pages on (its state, a key, a cursor, a station's address or id, a
-/// profile's id, a kind, a role, what it says it cut): never cut, whatever its length.
+/// profile's id, a kind, a role, what it says it cut, the session key of a chat a machine opens): never cut, whatever its
+/// length.
 let PD_TEXT_KEPT : Array[String] = [
   "v", "state", "key", "cursor", "station", "stationId", "id", "profileId", "group", "role", "cut", "host", "users", "allow",
-  "usedBy", "workspaces", "withheld", "runtime", "kind",
+  "usedBy", "workspaces", "withheld", "runtime", "kind", "session",
 ]
 
 /// Text of `v` longer than `most` bytes cut to at most that, at a character's start (never inside one), everywhere in

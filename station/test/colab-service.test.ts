@@ -495,7 +495,8 @@ describe("Google Colab service profile adapter", () => {
     const store = Store.open(join(dir, "stillfail.db"));
     const config = new ConfigFile(dir);
     await config.updateSoon((raw) => {
-      raw.profiles = [{ id: "colab-1", name: "colab-1", home: join(dir, "homes", "colab-1"), service: COLAB_SERVICE_ID, access: { kind: "service", service: COLAB_SERVICE_ID } }];
+      // (named a Colab account by its access alone, as a sign-in writes it)
+      raw.profiles = [{ id: "colab-1", name: "colab-1", home: join(dir, "homes", "colab-1"), access: { kind: "service", service: COLAB_SERVICE_ID } }];
       raw.connects = [];
     });
     const accounts = makeAccounts({

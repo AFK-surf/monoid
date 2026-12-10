@@ -255,7 +255,9 @@ fn colab_quota_seen(quota : base_codec::Json, held : Array[(String, String, Stri
 /// quota lists a machine this station's pool started, and none told with no viewer.
 fn colab_quota_for_viewer(data : String, p : base_codec::Json, quota : base_codec::Json, sight : Option[OverviewScope]) -> base_codec::Json {
   let sees_ws = match sight { Some(s) => s; None => return quota }
-  if field(p, "service") != COLAB_SERVICE_ID { return quota }
+  // (its service as a profile's view reads it: `access.service`, as the Node station writes it, else its own)
+  let svc = { let s = field(prop(p, "access"), "service").trim(); if s != "" { s } else { field(p, "service").trim() } }
+  if svc != COLAB_SERVICE_ID { return quota }
   let pooled = match prop(quota, "machines") {
     Arr(ms) => {
       let mut any = false

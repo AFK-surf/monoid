@@ -2078,7 +2078,8 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
 /// The machines a Colab account runs now (its quota's `machines`, as the core words them) in node `b`: a section of their
 /// own under its allowance, a row each: what it runs on, the rest of it under that, and as its value what it has cost
 /// (how long it ran, about how much it used, its rate), on a line of its own under its title where the row has not the
-/// room, never cut; only to be seen, nothing on it pressed.
+/// room, never cut. One a chat's task holds (the core's `chat`) names that chat first in its note and opens it as it is
+/// pressed; the rest open nothing.
 fn profile_machines_node(b : view::View, p : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { sf::t("android-settings.quota.machines") }, fn(sec) {
     sf::group_node(sec, fn(g) {
