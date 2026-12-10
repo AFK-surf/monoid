@@ -24,7 +24,15 @@ test "outside: a station of another workspace is heard for what is open to other
   }
   // (a station of w0 asking in w1, where it is not one: heard as another workspace's)
   debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-far", "session.read", false, OUT_SECS), "a mate of another workspace asking in w1")
-  for m in ["task.list", "session.list", "session.create", "lock.get", "ways.get", "share.lend", "move.open", "memory.get"] {
+  for m in ["task.list", "session.list", "session.create", "lock.get", "ways.get", "move.open", "memory.get"] {
+    debug_assert(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " refused")
+  }
+  // (an account pool's consumer asks this pool station what its lease lends, the share part judging `as`; never what
+  // moves or writes a share, nor a pool's notice, which this host does not borrow)
+  for m in OUTSIDE_SHARE_METHODS {
+    debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " heard")
+  }
+  for m in ["share.take", "share.borrow", "share.put", "share.autoChats", "share.changed", "share.slots", "share.copilotInvalidate", "share.takeSelector"] {
     debug_assert(!outside_admits(store, OUT_ME, true, "w1", "st-x", m, false, OUT_SECS), m + " refused")
   }
   debug_assert(outside_admits(store, OUT_ME, true, "w1", "st-x", "session.put", true, OUT_SECS), "a file staged for a chat")
@@ -48,6 +56,12 @@ test "outside: a station of another workspace is asked only where the shares say
   debug_assert(reach.has("st-guest", "w9") && !reach.has("st-guest", "w2"), "kept by station and workspace")
   debug_assert(reach.set([]) == true, "removing pairs shrinks")
   debug_assert(!reach.has("st-far", "w2"), "replaced whole")
+  // (an account pool's targets, kept apart from the chats' and replaced whole by the pool alone)
+  debug_assert(reach.set_pool([("st-cust", "w7")]) == false, "a pool's target added")
+  debug_assert(outside_target(store, reach, Some("w7"), "st-cust", OUT_SECS) == Some("w7") && !reach.has("st-cust", "w2"), "the pool's target asked in its workspace")
+  debug_assert(reach.set([("st-far", "w2")]) == false && reach.has("st-cust", "w7"), "the chats' change leaves the pool's")
+  debug_assert(reach.set_pool([]) == true && !reach.has("st-cust", "w7") && reach.has("st-far", "w2"), "a pool's target taken off shrinks the pool's alone")
+  debug_assert(reach.set([]) == true, "cleared")
   let p = outside_peer(store, "st-far", OUT_SECS)
   debug_assert(base_codec::json_stringify(p) == "{\"id\":\"st-far\",\"ips\":[\"127.0.0.1:4001\"]}", base_codec::json_stringify(p))
   debug_assert(base_codec::json_stringify(outside_peer(store, "st-none", OUT_SECS)) == "{\"id\":\"st-none\",\"ips\":[]}", "none listed")

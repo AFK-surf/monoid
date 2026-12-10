@@ -131,6 +131,10 @@ fn WpCtx::name(self : WpCtx, id : String) -> String {
 fn WpCtx::availability(self : WpCtx, s : ProfilesStation, p : base_codec::Json) -> (Bool, String) {
   let share = cj_at(p, "share")
   let borrowed = cj_is_obj(share) && cj_string(share, "role") == Some("user") && cj_string(cj_at(p, "access"), "kind") == Some("subscription")
+  // (a pool's copy: its station's word on its host, which is in no station list here)
+  if borrowed && ps_pooled(share) {
+    return (s.online && !cj_false(share, "reachable"), if s.online { ps_pool_name(share) } else { s.name })
+  }
   let host = wp_str(cj_at(share, "host"))
   let host_up = !borrowed || (match self.by_id(host) { Some(h) => h.online; None => false } && !cj_false(share, "reachable"))
   let away = if s.online && borrowed { host } else { s.id }
@@ -207,7 +211,9 @@ fn WpCtx::member(self : WpCtx, s : ProfilesStation, p : base_codec::Json) -> bas
       }
     }
     let host_name = self.name(wp_str(cj_at(share, "host")))
-    about = if role == "user" {
+    about = if role == "user" && ps_pooled(share) {
+      i18n::tr(lang, "core-views.profiles.poolProvided", [("pool", ps_pool_name(share))])
+    } else if role == "user" {
       if subscription { i18n::tr(lang, "core-views.profiles.borrows", [("station", host_name)]) } else { i18n::tr(lang, "core-views.profiles.copyOf", [("station", host_name)]) }
     } else if role == "host" {
       if users.length() > 0 {
@@ -301,22 +307,26 @@ pub fn workspace_profile_items(stations : Array[ProfilesStation], lang : String,
         None => None
       }
       let host = if cj_string(share, "role") == Some("user") { cx.by_id(wp_str(cj_at(share, "host"))) } else { None }
+      // (a pool's copy: a row of its own, its host in no station list here)
+      let pooled = ps_pooled(share)
       match (identity, host) {
-        (Some(i), Some(h)) => if !i.host && h.online && cj_is_obj(h.overview) { continue }
+        (Some(i), Some(h)) => if !pooled && !i.host && h.online && cj_is_obj(h.overview) { continue }
         _ => ()
       }
-      let key = match identity {
-        Some(i) => {
-          let shared = if i.host { i.account } else if i.copies.length() == 1 { Some(i.copies[0]) } else { None }
-          match shared {
-            Some(a) => a
-            None => "share:" + cj_string(share, "id").unwrap_or("")
+      let key = if pooled { "pool:" + cj_string(share, "id").unwrap_or("") } else {
+        match identity {
+          Some(i) => {
+            let shared = if i.host { i.account } else if i.copies.length() == 1 { Some(i.copies[0]) } else { None }
+            match shared {
+              Some(a) => a
+              None => "share:" + cj_string(share, "id").unwrap_or("")
+            }
           }
-        }
-        None =>
-        match wp_account(p) {
-          Some(a) => a
-          None => s.station + "/" + wp_js(cj_at(p, "id"))
+          None =>
+          match wp_account(p) {
+            Some(a) => a
+            None => s.station + "/" + wp_js(cj_at(p, "id"))
+          }
         }
       }
       match groups.get(key) {
@@ -534,6 +544,25 @@ fn WpCtx::allowed(self : WpCtx, share : base_codec::Json, station_id : String) -
   }
 }
 
+/// `allowedHere`: a pool's copy is for the stations of `list` that have it alone; any other share as `allowed`.
+/// `pooled`: the row's key is a pool's (`pool:<share>`), as `isPooled` says of its share.
+fn WpCtx::allowed_here(self : WpCtx, pooled : Bool, share : base_codec::Json, station_id : String, list : Array[(ProfilesStation, base_codec::Json)]) -> Bool {
+  if pooled {
+    for x in list {
+      if x.0.id == station_id {
+        return true
+      }
+    }
+    return false
+  }
+  self.allowed(share, station_id)
+}
+
+/// `hostLabel`: a pool's copy's host by the pool's name, any other by its station's.
+fn WpCtx::host_label(self : WpCtx, pooled : Bool, share : base_codec::Json, host : String) -> String {
+  if pooled && wp_str(cj_at(share, "host")) == host { ps_pool_name(share) } else { self.name(host) }
+}
+
 /// Each station once, by its id, in the order first met: their names.
 fn wp_stations_of(ms : Array[base_codec::Json]) -> Array[String] {
   let ids : Array[String] = []
@@ -641,7 +670,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
         _ => ()
       }
       let by = match authoritative { Some((sh, _)) => sh; None => share }
-      if !self.allowed(by, sid) {
+      if !self.allowed_here(key.starts_with("pool:"), by, sid, list) {
         continue
       }
     }
@@ -675,7 +704,12 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
     let sid = by_ids[ci]
     let m = members[i]
     let profile = list[i].1
-    let source_name = if cj_string(m, "role") == Some("user") { self.name(wp_str(cj_at(cj_at(profile, "share"), "host"))) } else { "" }
+    let source_name = if cj_string(m, "role") == Some("user") {
+      let sh = cj_at(profile, "share")
+      if key.starts_with("pool:") { ps_pool_name(sh) } else { self.name(wp_str(cj_at(sh, "host"))) }
+    } else {
+      ""
+    }
     let (state, _) = self.state_of(serves_here[i] && !cj_false(profile, "enabled"), source_name, profile, None, serves_here[i])
     places_by_id.set(sid, wp_place(m, cj_at(m, "profileId"), cj_true(m, "usable"), source_name, state))
   }
@@ -694,7 +728,7 @@ fn WpCtx::item(self : WpCtx, key : String, list : Array[(ProfilesStation, base_c
       }
       let mut source : Option[base_codec::Json] = None
       for sh in serving_shares {
-        if self.allowed(sh, st.id) {
+        if self.allowed_here(key.starts_with("pool:"), sh, st.id, list) {
           source = Some(sh)
           break
         }
@@ -858,7 +892,7 @@ fn WpCtx::item_rest(
     }
   }
   let away_at = wp_stations_of(away)
-  let away_name = if away_only { "" } else if away_at.length() > 0 { away_at.join(sep) } else { self.name(host) }
+  let away_name = if away_only { "" } else if away_at.length() > 0 { away_at.join(sep) } else { self.host_label(key.starts_with("pool:"), share, host) }
   let on = if signed_in.length() > 1 { wp_trouble_on(list, members, s.id) } else { None }
   let (state, look) = self.state_of(usable, away_name, p, on, any_serves)
   let email = cj_string(p, "email").unwrap_or("")
@@ -927,7 +961,7 @@ fn WpCtx::item_rest(
     fs.push(("batchShareAllowAuto", base_codec::json_bool(true)))
   }
   fs.push(("host", base_codec::json_str(host)))
-  fs.push(("hostName", base_codec::json_str(self.name(host))))
+  fs.push(("hostName", base_codec::json_str(self.host_label(key.starts_with("pool:"), share, host))))
   fs.push(("hostOnline", base_codec::json_bool(host_online)))
   fs.push(("usable", base_codec::json_bool(usable)))
   fs.push(("state", state))
@@ -950,7 +984,7 @@ fn WpCtx::item_rest(
   let allow_names = match allow { Some(xs) => Some(ch_strings(xs, empty=true)); None => None }
   for x in self.stations {
     let allowed = if has_share {
-      self.allowed(share, x.id)
+      self.allowed_here(key.starts_with("pool:"), share, x.id, list)
     } else {
       match allow_names { None => true; Some(ns) => ns.contains(x.id) } || x.id == host
     }

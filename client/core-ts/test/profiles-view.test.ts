@@ -963,3 +963,31 @@ test("a subscription whose plan includes API credits: its page offers them to cl
   const page = (conform("ProfileDetail", { v: 1, state: "fresh", apiCredits: apiCredits(sub("agy", "Ultra 20x")) }) as { ok: any }).ok;
   assert.equal(page.apiCredits.amount, "$100/月");
 });
+
+test("an account pool's copy is its own row, usable by its station's word on the pool, read-only, never merged with an own account", () => {
+  const P = "e".repeat(64); // the pool's station: of another workspace, in no station list here
+  const pooled = { id: "sh-pool000001", host: P, role: "user", allow: null, reachable: true, origin: "pool", hostWorkspace: "pool-ws", poolName: "AFK Pool" };
+  const copy = profile("claude-sub-1", { runtime: "claude", email: "lin@example.com", share: pooled });
+  const own = profile("own", { runtime: "claude", email: "lin@example.com" });
+  const mini = station(B, "mini", true, [copy]);
+  const office = station(A, "office", true, [own]);
+  const view = workspaceProfiles([office, mini]);
+  assert.equal(view.items.length, 2, "never one row with an own account of the same email");
+  const row = view.items.find((i: any) => i.key === "pool:sh-pool000001");
+  assert.ok(row, "keyed by its share");
+  assert.equal(row.usable, true, "its host need not be a station here");
+  assert.equal(row.state, null);
+  assert.equal(row.editable, false);
+  assert.equal(row.hostName, "AFK Pool");
+  assert.equal(row.members[0].about, "由 AFK Pool 提供");
+  assert.deepEqual(row.places.map((p: any) => [p.stationName, p.sourceName]), [["mini", "AFK Pool"]], "no other station waits for a copy");
+  assert.deepEqual(row.stations.map((s: any) => [s.name, s.allowed]), [["office", false], ["mini", true]]);
+  // The pool not reached: unusable, the pool named; a pool without a name is AFK Pool.
+  const away = workspaceProfiles([office, station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: undefined } }])]).items.find((i: any) => i.key === "pool:sh-pool000001");
+  assert.equal(away.usable, false);
+  assert.deepEqual(away.state, { text: "AFK Pool 离线", tone: "red" });
+  const byId = new Map([[B, mini]]);
+  assert.deepEqual(stationProfileSummary(mini.overview, mini, byId).profileStates, {}, "usable with no station of its host here");
+  const unreached = station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: "Team pool" } }]);
+  assert.deepEqual(stationProfileSummary(unreached.overview, unreached, new Map([[B, unreached]])).profileStates, { "claude-sub-1": { text: "Team pool 离线", tone: "red" } });
+});

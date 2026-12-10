@@ -300,6 +300,7 @@ fn Sharing::serve_copilot_lease(self : Sharing, w : Option[World], req : host_me
   let now = sh_now(w)
   match self.copilot_leases.get_cached(pid, login, now, rejected) {
     Some(lease) => {
+      if req.outside && !pool_lent_ok("copilot", lease.expires_at, now) { req.answer(Err(POOL_TOO_LONG)); return }
       answer_json(req, lease.to_json())
       return
     }
@@ -353,9 +354,11 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
           pend.req.answer(Err("Copilot subscription unavailable"))
           continue
         }
-        match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace) {
+        match self.lendable(w, pend.share_id, pend.req.peer, pend.req.workspace, as_ws=req_as(pend.req)) {
           Ok(cur) if jstr(cur, "id") == pend.profile_id && !(jget(cur, "enabled") is Bool(false)) => {
             self.copilot_leases.put(pend.profile_id, pend.login, lease)
+            // (to a pool's target: within Copilot's own, share_pool.pion `pool_lent_ok`)
+            if pend.req.outside && !pool_lent_ok("copilot", lease.expires_at, sh_now(w)) { pend.req.answer(Err(POOL_TOO_LONG)); continue }
             answer_json(pend.req, lease.to_json())
           }
           _ => pend.req.answer(Err(NOT_FOR_IT))
