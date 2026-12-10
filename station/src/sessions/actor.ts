@@ -205,6 +205,8 @@ export type SessionDeps = {
   /// Posts a one-time notice in `key`'s chat when its subscription profile enters overage-credit spending.
   noteOverageCredits?(key: string, knownRow?: SessionRow | null): Promise<void> | void;
   mcpUrl(): string;
+  /// External/session MCP server names visible to `key` (for Claude Code split `sf-<server>` mounting).
+  mcpServersFor?(key: string): Promise<readonly string[]> | readonly string[];
   /// How many requests session `key`'s token made of the agents' MCP endpoint (mcp.ts `heard`); absent where unknown.
   toolsHeard?(key: string): number;
   reposDir(): string;
@@ -853,7 +855,7 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "mcpServersFor" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -880,6 +882,9 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,
     mcpUrl: deps.mcpUrl(),
+    ...(runtimeKind(row.runtime) === "claude" && deps.mcpServersFor !== undefined
+      ? { mcpServers: await Promise.resolve(deps.mcpServersFor(row.key)).catch(() => []) }
+      : {}),
     route: row.key,
     ...(gitIdentity !== null ? { gitIdentity } : {}),
   };

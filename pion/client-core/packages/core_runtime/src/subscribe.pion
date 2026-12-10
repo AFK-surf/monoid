@@ -189,7 +189,18 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
   let span = sess.core.client_start_trace("chat.open", began)
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
   // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
-  (span.own_fn)("queued_ms", mesh::SpanValue::Int(mb_core_taken_wait_ms()))
+  let waited = mb_core_taken_wait_ms()
+  (span.own_fn)("queued_ms", mesh::SpanValue::Int(waited))
+  // (and which step of the core's thread held it longest meanwhile, by the program's name for it: `core_steps.pion`)
+  match sess.telemetry.steps.longest_before(waited) {
+    Some((name, us)) => {
+      (span.own_fn)("queued_by", mesh::SpanValue::Str(name))
+      (span.own_fn)("queued_by_ms", mesh::SpanValue::Int((us + 500L) / 1000L))
+    }
+    None => ()
+  }
+  // (the largest single tree counted anew from here: read as it ends)
+  let _ = sess.core.md_tree_max_from()
   Some(ChatOpeningTrace::{
     span,
     generation,
@@ -198,6 +209,7 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
     core: sess.core,
     spent_from: sess.core.spent_now(),
     md_from: sess.core.md_fresh_chars(),
+    counts_from: sess.core.spent_counts(),
   })
 }
 
