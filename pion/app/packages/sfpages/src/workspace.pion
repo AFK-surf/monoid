@@ -285,7 +285,14 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       // sight above it)
       let scroll = view::Scroll::new()
       let may = fn() { drag is Option::None && held.untracked() is Option::None }
-      room.scrolls(scroll, fn(body) {
+      // (scrolling as a panel's list does: its bar along its right, faded towards an end it goes on past, as far as it
+      // does, at most ws_list_fade)
+      room.fades(.By(fn() {
+        let at = scroll.drawn(room.tree)
+        (0.0, sf::dclamp(at, 0.0, ws_list_fade), 0.0, sf::dclamp(scroll.reach() - at, 0.0, ws_list_fade))
+      }), loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+      room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(body) {
         body.box(fn(col) {
           sf::style_node(col, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
           let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, save=fn(id, to, done) {
@@ -350,6 +357,10 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
 ///|
 /// How tall a block of the list is taken to be before it is first laid out.
 // moved to 00_init_order.pion: ws_block_est
+
+///|
+/// How far the list fades towards an end it goes on past, at most (a panel's list's).
+// moved to 00_init_order.pion: ws_list_fade
 
 ///|
 /// A workspace's mark (`w`'s, as it is now) in `parent`: the library's (@sfbase.workspace_mark_node), its mark else its

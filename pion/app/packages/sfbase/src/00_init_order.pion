@@ -8119,7 +8119,7 @@ fn ws_row_in() -> ui::Style {
 
 // origin: workspace_row_node.mbt:239:1:26:26
 fn ws_row() -> ui::Style {
-  style_kept(98, fn() { ui::css("row w=Full min_h=S10 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
+  style_kept(98, fn() { ui::css("row w=Full min_h=S11 py=S2 gap=S3").then(ui::style(px=sf::room_of(sf::panel_words - sf::panel_card_in))) })
 }
 
 // origin: workspace_row_node.mbt:245:1:31:31
@@ -8140,7 +8140,7 @@ let ws_row_icon : Double = 20.0
 let ws_row_check : Double = 14.0
 
 // origin: workspace_row_node.mbt:258:1:37:37
-let ws_row_letter : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, color=.Muted, wrap=false, leading=.Font)
+let ws_row_letter : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Muted, wrap=false, leading=.Font)
 
 // origin: workspace_row_node.mbt:263:1:36:36
 let ws_row_label : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false)

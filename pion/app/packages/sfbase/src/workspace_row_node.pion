@@ -103,7 +103,7 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 ///|
 /// A workspace's mark in `parent`, as `emoji`, `icon` and `name` say it now, on a tile of its own as large as the square
 /// it stands in (24, its corner the ladder's small one, on the hover's grey): its mark (station_mark_node's) 16 across in
-/// the words' ink, else its name's first letter (13 semibold, muted; part of the mark: at its size whatever the
+/// the words' ink, else its name's first letter (15 semibold, muted; part of the mark: at its size whatever the
 /// system's size of words, mark_words_node), one in the other's place (a pick: its way from as tall as the other was).
 /// A letter's and an emoji's the same tile: a column of them of one size and one weight, as the switchers' are.
 /// What workspace_row_node's `lead` makes, in the 24 square it stands in.
@@ -220,8 +220,8 @@ pub fn provider_badge_node(parent : view::View, runtime : String, kind : String,
 // moved to 00_init_order.pion: ws_row_in
 
 ///|
-/// A row: 8 over and under its words, 40 at least (a row of one line as tall as one beside its mark: a dozen workspaces
-/// in a panel before it scrolls), its mark, words,
+/// A row: 8 over and under its words, 44 at least (a finger's room; a row of one line as tall as one beside its mark:
+/// a dozen workspaces in a panel before it scrolls), its mark, words,
 /// marks and check 12 apart, each by its words' first line (workspace_row_node).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ws_row
