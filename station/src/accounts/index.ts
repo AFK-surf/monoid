@@ -35,6 +35,9 @@ import { linkCodexAuthSoon } from "../agents/machine-logins.ts";
 import { type AccessKind, accessKind, KIMI_CODE, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
 import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../agents/providers.ts";
 import { type Viewer, managesStation } from "../mesh/credential.ts";
+import { pidAlive } from "../ops/group.ts";
+import { sees } from "../store/rows.ts";
+import { COLAB_SERVICE_ID, type ColabHeld, colabPool, colabPoolHeld, colabQuotaSeen } from "./colab.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
@@ -468,6 +471,9 @@ export class Accounts {
   readonly machine: MachineLogins | null;
   private checks = new Map<string, ProfileCheck>();
   private quotas = new Map<string, ProfileQuota>();
+  /// Each Google Colab profile's machines a chat's task holds now, as the pool said it when the overview was last made
+  /// (`colabHeldSoon`): told each viewer of that chat's workspace alone (`profilesView`), never kept with its quota.
+  #colabHeld = new Map<string, ReadonlyMap<string, ColabHeld>>();
   private quotaBusy = new Map<string, Promise<void>>();
   /// The checks devices asked that are under way, by what was asked (`askedCheck`).
   private checksAsked = new Map<string, Promise<ProfileCheck>>();
@@ -3396,7 +3402,7 @@ export class Accounts {
         // One on a model server the station starts itself: the server's state (absent for every other profile).
         ...(servedBy(p) !== undefined ? { serving: this.deps.modelServers?.view(servedBy(p)!) ?? { state: "cold" } } : {}),
         login: this.logins.get(p.id),
-        quota: this.quotas.get(p.id) ?? null,
+        quota: this.quotaSeen(p.id, viewer),
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
         share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
@@ -3805,6 +3811,23 @@ export class Accounts {
     if (kept?.asked === asked) return kept.says;
     void this.homeRead(p, true);
     return { exists: true, email: null };
+  }
+
+  /// Profile `id`'s allowance as `viewer` is told it: a Colab machine's chat only to a viewer of that chat's workspace
+  /// (none told with no viewer).
+  private quotaSeen(id: string, viewer: Viewer | undefined): ProfileQuota | null {
+    const quota = this.quotas.get(id) ?? null;
+    if (quota === null || viewer === undefined) return quota;
+    return colabQuotaSeen(quota, this.#colabHeld.get(id), (ws) => sees(viewer, ws));
+  }
+
+  /// Which chats' tasks hold the machines of each Google Colab profile whose allowance lists one this station's pool
+  /// started, read of the pool off the thread: what the overview waits for before it is made, as it does the homes.
+  async colabHeldSoon(): Promise<void> {
+    const data = this.deps.data;
+    const pooled = this.profiles().filter((p) => p.service === COLAB_SERVICE_ID && this.quotas.get(p.id)?.machines?.some((m) => m.pool !== undefined) === true);
+    const read = await Promise.all(pooled.map(async (p) => [p.id, await colabPoolHeld(colabPool(data), p.id, pidAlive).catch(() => new Map<string, ColabHeld>())] as const));
+    this.#colabHeld = new Map(read.filter(([, held]) => held.size > 0));
   }
 
   /// The homes of the profiles not read yet (or since what they are read for changed), read off the thread: what the

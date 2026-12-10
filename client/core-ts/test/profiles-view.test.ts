@@ -821,6 +821,35 @@ test("a Colab account's machines: a row each in words on its page (its GPU's mod
   assert.deepEqual(page(quota([])).machines, []);
 });
 
+test("a Colab machine's chat as its station told it stays in its quota, and its row says a chat only as an account's page named it", () => {
+  const c = { now: 1_900_000_000_000, offsetMin: 0 };
+  const other = "b".repeat(64);
+  const quota = { state: "ok", windows: [], detail: null, checkedAt: c.now, machines: [
+    { id: "m-1", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { session: "chat:c-1" } } },
+    { id: "m-2", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { station: other, session: "chat:c-2" } } },
+    // (what is not well formed is not kept: no key, a station that is an address, not an object)
+    { id: "m-3", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { session: "" } } },
+    { id: "m-4", gpu: "G4", highRam: false, pool: { chat: { session: "chat:c-4", station: "ws/st" } } },
+    { id: "m-5", gpu: "G4", highRam: false, pool: { chat: "chat:c-5" } },
+  ] };
+  const told = (conform("Quota", times(quota, c)) as { ok: any }).ok.machines.map((m: any) => m.pool);
+  assert.deepEqual(told, [
+    { startedAt: c.now - 60_000, chat: { session: "chat:c-1" } },
+    { startedAt: c.now - 60_000, chat: { session: "chat:c-2", station: other } },
+    { startedAt: c.now - 60_000 },
+    {},
+    {},
+  ]);
+  // (a row: none named; one an account's page named, as it named it, put again as it goes out)
+  const rows = (conform("ProfileQuota", times(quota, c)) as { ok: any }).ok.machines;
+  assert.ok(rows.every((m: any) => !("chat" in m) && !("pool" in m)));
+  const named = times(quota, c) as any;
+  named.machines[0] = { ...named.machines[0], chat: { station: "ws/st", session: "chat:c-1", title: "训练 LoRA" } };
+  const again = (conform("ProfileQuota", times(named, c)) as { ok: any }).ok.machines;
+  assert.deepEqual(again[0].chat, { station: "ws/st", session: "chat:c-1", title: "训练 LoRA" });
+  assert.equal("chat" in again[1], false);
+});
+
 test("workspaceProfiles emits machine: true only for machine login profiles", () => {
   const rows = workspaceProfiles([
     station(A, "Office", true, [

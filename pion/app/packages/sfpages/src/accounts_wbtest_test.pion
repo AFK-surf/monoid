@@ -4597,6 +4597,47 @@ test "profiles_manage rows show each account's plan inline beside its name, wide
   if tight_faults.length() != 0 { panic("tight: audit faults: " + settings::join(tight_faults, "; ")) }
 }
 
+test "a Colab machine a chat's task holds: its row names the chat first under its model and opens it; one naming none opens nothing" {
+  let named = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("gpu-g4-s-a1b2")), ("title", codec::Json::String("NVIDIA RTX PRO 6000 Blackwell")), ("note", codec::Json::String("G4 · 显存 96 GB")), ("usage", codec::Json::String("已运行 2 小时 5 分")), ("chat", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String("s-c1")), ("title", codec::Json::String("训练 LoRA 微调"))])))]))
+  let quota = codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String("ok")), ("windows", codec::Json::Array([])), ("creditsText", codec::Json::String("2,541.24 CU")), ("machines", codec::Json::Array([named, colab_machine("gpu-t4-s-c3d4", "NVIDIA Tesla T4", "T4 · 显存 16 GB · 不是这台 station 启动的", "")]))]))
+  let colab = colab_with_quota("colab-chat", quota)
+  let t = setting_tester(.Profile("ws1/st1", "colab-chat"), 390.0, over=fn(s) {
+    let inject = fn(x : codec::Json) -> codec::Json { accounts_inject(colab, x) }
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let r = s.topic(name, params).get().snapshot()
+      sfbase::Topic::{ ..r, value: collections::opt_map(r.value, inject) }
+    } }
+  })
+  let note = "「训练 LoRA 微调」在用 · G4 · 显存 96 GB"
+  if !(t.find(note) is Some(_)) { panic("the row names the chat its task is of, then the rest of it") }
+  if !(t.find("T4 · 显存 16 GB · 不是这台 station 启动的") is Some(_)) { panic("a machine naming no chat keeps its note as it was") }
+  if !(t.audit() == []) { panic("assert_eq failed: a machine naming a chat, audit") }
+  // (one naming none opens nothing: the page stays)
+  let top = sfbase::app.nav.top()
+  match t.find("NVIDIA Tesla T4") {
+    Some((x, y)) => {
+      t.press_at(x, y)
+      t.run_for(ui::tap_indication_ms)
+      t.release(x, y)
+    }
+    None => panic("its other machine")
+  }
+  if sfbase::app.nav.top() is sfbase::Page::Chat(_) { panic("a machine naming no chat opens none") }
+  let _ = top
+  match t.find(note) {
+    Some((x, y)) => {
+      t.press_at(x, y)
+      t.run_for(ui::tap_indication_ms)
+      t.release(x, y)
+    }
+    None => panic("its row")
+  }
+  match sfbase::app.nav.top() {
+    sfbase::Page::Chat(r) => if r.station != "ws1/st1" || r.session != "s-c1" { panic("it opened another chat: " + r.station + " " + r.session) }
+    _ => panic("pressing the row opens the chat its task is of")
+  }
+}
+
 test "a subscription whose plan includes API credits: a section of its own titled by whose API, one row to claim them on its maker's site with how much as its value, where and how under it; none on Enterprise Ultra" {
   for c in [
     ("settings-profile-ultra", "gp", "Gemini API 赠金", "在 AI Studio 领取", "$100/月", "在 AI Studio 左侧菜单点"),

@@ -13,6 +13,7 @@ import "present"
 import "protocol"
 import "sql"
 import "store"
+import "views"
 
 /// Most bytes `profileDetail` says.
 let PD_BYTES_MOST : Int = 8192
@@ -107,6 +108,68 @@ fn ClientCore::pd_profile(self : ClientCore, address : String, pid : String) -> 
     sql::SqlResult::Ok(Some(raw)) => Some(present::present_profile(self.profile_shown(address, pc_parse(raw)), self.lang))
     _ => None
   }
+}
+
+/// `views.ts` `#machinesChats`: a profile as an account's page shows it: each Colab machine a chat's task holds names that
+/// chat (`chat`: its station's address, its key and its title), as its station told it, which it tells a viewer of that
+/// chat's workspace alone (`pool.chat`, the chat's station by its id where it is not `address`, its own), and only where
+/// this device's lists have it: of this workspace's stations alone, as the address is made of the page's own. The profile
+/// as it was where none does.
+fn ClientCore::pd_machines_chats(self : ClientCore, profile : base_codec::Json, address : String) -> base_codec::Json {
+  let quota = present::cj_at(profile, "quota")
+  let machines = present::cj_arr(quota, "machines")
+  let ws = present::choose_scope_of(address)
+  let mut told = false
+  let next : Array[base_codec::Json] = []
+  for m in machines {
+    let c = present::cj_at(present::cj_at(m, "pool"), "chat")
+    let session = match present::cj_at(c, "session") {
+      base_codec::Json::Str(s) if s.length() > 0 => s
+      _ => { next.push(m); continue }
+    }
+    let at = match present::cj_get(c, "station") {
+      None => address
+      Some(base_codec::Json::Str(id)) if id.length() > 0 && !id.contains("/") && ws.length() > 0 => ws + "/" + id
+      _ => { next.push(m); continue }
+    }
+    let station = views::resolve_station_now(self.db, at)
+    match (m, self.chat_title_at(station, session)) {
+      (base_codec::Json::Obj(fs), Some(title)) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs {
+          if f.0 != "chat" {
+            out.push(f)
+          }
+        }
+        out.push(("chat", base_codec::json_obj([("station", base_codec::json_str(station)), ("session", base_codec::json_str(session)), ("title", base_codec::json_str(title))])))
+        next.push(base_codec::json_obj(out))
+        told = true
+      }
+      _ => next.push(m)
+    }
+  }
+  if !told {
+    return profile
+  }
+  let quota_next : Array[(String, base_codec::Json)] = []
+  match quota {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        quota_next.push(if f.0 == "machines" { ("machines", base_codec::json_arr(next)) } else { f })
+      }
+    }
+    _ => ()
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  match profile {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        out.push(if f.0 == "quota" { ("quota", base_codec::json_obj(quota_next)) } else { f })
+      }
+    }
+    _ => return profile
+  }
+  base_codec::json_obj(out)
 }
 
 /// A roster's station with its head as kept, as `present`'s accounts read it (where safe mode is on and it is not
@@ -317,10 +380,11 @@ fn pd_bytes(v : base_codec::Json) -> Int {
 }
 
 /// What `profileDetail` names things by and pages on (its state, a key, a cursor, a station's address or id, a
-/// profile's id, a kind, a role, what it says it cut, a page it opens): never cut, whatever its length.
+/// profile's id, a kind, a role, what it says it cut, a page it opens, the session key of a chat a machine opens): never
+/// cut, whatever its length.
 let PD_TEXT_KEPT : Array[String] = [
   "v", "state", "key", "cursor", "station", "stationId", "id", "profileId", "group", "role", "cut", "host", "users", "allow",
-  "usedBy", "workspaces", "withheld", "runtime", "kind", "url",
+  "usedBy", "workspaces", "withheld", "runtime", "kind", "url", "session",
 ]
 
 /// Text of `v` longer than `most` bytes cut to at most that, at a character's start (never inside one), everywhere in
@@ -473,7 +537,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
     ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"))),
-    ("profile", p),
+    ("profile", self.pd_machines_chats(p, address)),
   ]
   // (a subscription whose plan includes API credits: what its page offers to claim, and where)
   match present::api_credits(p, self.lang) {

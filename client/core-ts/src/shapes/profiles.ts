@@ -75,7 +75,12 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "A machine a Google Colab account runs now, as its station tells it, with its words." }),
   QuotaMachinePool: struct([
     ["startedAt", opt("i64"), { doc: "When the pool started it (ms)." }],
+    ["chat", opt("QuotaMachineChat"), { doc: "The chat whose task holds it now: told only to a viewer of that chat's workspace (a station from before tells\nnone)." }],
   ]),
+  QuotaMachineChat: struct([
+    ["session", "String", { doc: "The chat's session key on its station." }],
+    ["station", opt("String"), { doc: "The station it is on, by its id, where that is not the station telling the quota." }],
+  ], { doc: "A chat a Colab pool's machine is held for, as its station tells a viewer of that chat's workspace." }),
   Quota: struct([
     ["credits", opt("QuotaCredits")],
     ["plan", opt("String"), { doc: "The subscription tier, when reported with the allowance." }],
@@ -272,7 +277,13 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["title", "String", { doc: "As QuotaMachine's." }],
     ["note", "String", { doc: "As QuotaMachine's." }],
     ["usage", "String", { doc: "As QuotaMachine's." }],
+    ["chat", opt("ProfileMachineChat"), { doc: "The chat whose task holds it now, on an account's page (`profileDetail`) alone: where its station told it\n(to a viewer of that chat's workspace) and this device's lists have that chat." }],
   ], { doc: "A machine of an allowance as its page's row says it." }),
+  ProfileMachineChat: struct([
+    ["station", "String", { doc: "Its station's address." }],
+    ["session", "String"],
+    ["title", "String", { said: true, doc: "What it is called, as the device's lists have it." }],
+  ], { doc: "The chat a machine's task is of, as its row names it and opens it." }),
   Ago: struct([
     ["ago", "String"],
   ], { doc: "A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.)", keepNone: true }),
