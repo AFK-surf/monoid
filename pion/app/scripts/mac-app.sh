@@ -119,6 +119,12 @@ DMG=$OUT/$ZIP_NAME-$N-arm64-mac.dmg
 mkdir -p "$OUT"
 t0=$(now)
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-$MAC_MIN_VERSION}
+# newer_macos: what the link said was built for a newer macOS than the app's (the build's log), but libghostty-vt's
+# objects (link-stillfail.sh: the app's terminals), which zig builds for macOS 13.0 whatever older target it is given
+# (its floor; native.ts asks 11.0) and which call only what macOS 12's libSystem has (getenv, mmap, sysctlbyname, ...)
+newer_macos() {
+  grep -E "built for newer '?macOS'? version" "$OUT/build.log" | grep -v '/libghostty-vt\.a\[' | head -5
+}
 # what was built for another one goes (the core's objects, the shell's .a: their keys do not hold it), and the Rust
 # shell builds in a target of its own for it; only by a build of its own (not `sign`, nor MBUI_MAC_FROM's renaming, which
 # read none of it: two of those at once write nothing they share)
@@ -237,8 +243,8 @@ else
       # shellcheck disable=SC2086 # the shell's link line, a word each
       STILLFAIL_CORE=pion sh "$A/scripts/link-stillfail.sh" macos "$BIN" out/core/aarch64-apple-darwin/libstillfail_shell.a $shell_libs
     } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
-    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
-      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+    if [ -n "$(newer_macos)" ]; then
+      newer_macos >&2
       echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
     fi
     grep -E '^(shell|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
@@ -252,8 +258,8 @@ else
         out/core/aarch64-apple-darwin/libmbui_core_dual.a out/core/aarch64-apple-darwin/libstillfail_shell.a $shell_libs \
         -Fout/core/hermes/Library/Frameworks/macosx -framework hermes -lc++ -Wl,-rpath,@executable_path/../Frameworks
     } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
-    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
-      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+    if [ -n "$(newer_macos)" ]; then
+      newer_macos >&2
       echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
     fi
     # (both cores in the program, and the switch that chooses: the Pion core's names, Hermes's own, core_mode_switch's)
@@ -267,8 +273,8 @@ else
         out/core/aarch64-apple-darwin/libmbui_core.a out/core/aarch64-apple-darwin/libstillfail_shell.a \
         -Fout/core/hermes/Library/Frameworks/macosx -framework hermes -lc++ -Wl,-rpath,@executable_path/../Frameworks
     } > "$OUT/build.log" 2>&1 || { tail -40 "$OUT/build.log"; exit 1; }
-    if grep -Eq "built for newer '?macOS'? version" "$OUT/build.log"; then
-      grep -E "built for newer '?macOS'? version" "$OUT/build.log" | head -5 >&2
+    if [ -n "$(newer_macos)" ]; then
+      newer_macos >&2
       echo "mac-app.sh: something was built for a newer macOS than $MACOSX_DEPLOYMENT_TARGET" >&2; exit 1
     fi
     grep -E '^(engine|shell|hermes|OK|Built|Linked)' "$OUT/build.log" | cut -c1-220 | head -20 || true
