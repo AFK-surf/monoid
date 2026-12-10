@@ -1511,16 +1511,17 @@ jobs:
             echo "::warning title=CI duration > 60s::wait-shell took ${ELAPSED}s (> 60s budget)"
           fi
 
-  # The station test harness (pion/station-test-harness --all, when its planner says so) and the launcher's tests with
-  # the static guards (always), one job: each alone took about a minute, and the slot this frees runs the third
-  # black-box shard. Both run at once in one step, each cut before the job's end, the job red if either fails.
+  # The station test harness (pion/station-test-harness --all, when its planner says so and the shell it links is there)
+  # and the launcher's tests with the static guards (always, whatever wait-shell says), one job: each alone took about a
+  # minute, and the slot this frees runs the third black-box shard. Both run at once in one step, each cut before the
+  # job's end, the job red if either fails. Only the harness's half has the private packages' token.
   launcher-guards-and-harness:
     needs: [pion-main-unit, wait-shell]
-    if: ${{ always() && !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    if: ${{ always() && !cancelled() }}
     runs-on: ${{ github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_STATION_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
     env:
-      RUN_HARNESS: ${{ needs.pion-main-unit.outputs.test_harness == 'true' }}
+      RUN_HARNESS: ${{ needs.pion-main-unit.outputs.test_harness == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     steps:
       - name: Record job start time
         run: |
@@ -1570,24 +1571,26 @@ jobs:
         uses: ./.github/actions/pion-cas
         with: { slot: station-test-harness-linux-x64, seed: station-pion-linux-x64 }
 
-      - name: Configure git credentials for private AFK-surf/pion-packages
-        if: env.RUN_HARNESS == 'true'
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-
       - name: Run the launcher's tests and static guards beside station-test-harness --all (linux-x64)
         env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+          HARNESS_PION_TOKEN: ${{ env.RUN_HARNESS == 'true' && secrets.PION_TOKEN || '' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # (the token kept in this shell's variable alone, out of the environment: the harness's half exports it, with
+          # the private packages' git header in its own git config, and the launcher's processes never see it)
+          harness_token="${HARNESS_PION_TOKEN:-}"
+          unset HARNESS_PION_TOKEN
           harness() {
+            if [ -n "$harness_token" ]; then
+              export PION_TOKEN="$harness_token"
+              export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$harness_token" | base64 | tr -d '\n\r')"
+              export GIT_CONFIG_VALUE_0
+            fi
             bash scripts/acquire-shell-station.sh linux-x64 68
+            # (acquire puts what it fetched into this inbox and says so in GITHUB_ENV, which this step does not read again)
+            export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
             HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
             bash scripts/with-timeout.sh @$((JOB_END - 28)) env PION_REQUIRE_PINNED=1 ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
             harness_out="$(bash scripts/with-timeout.sh @$((JOB_END - 25)) "$HARNESS_BIN" --all)"
