@@ -991,6 +991,44 @@ pub(crate) async fn open_unix_routed(path: &str, head: &[u8]) -> Result<(SocketR
     }
 }
 
+/// Like `open_unix_routed`, but also requires the worker to reply with a 4-byte big-endian `expected_ack`
+/// (`PIPE_ACK`) within `ack_timeout` before the connection is considered taken. Proves the worker actually
+/// `accept()`ed and processed the header in user space rather than merely queueing in the kernel listen backlog.
+pub(crate) async fn open_unix_routed_ack(
+    path: &str,
+    head: &[u8],
+    expected_ack: u32,
+    ack_timeout: std::time::Duration,
+) -> Result<(SocketRead, SocketWrite), String> {
+    #[cfg(unix)]
+    {
+        let (read, write) = open_unix_with_backoff(path, head, UNIX_ROUTED_CONNECT_BACKOFF_MS).await?;
+        let mut ack_buf = [0u8; 4];
+        let got = {
+            let mut r = read.lock().await;
+            // timer: bounded deadline waiting for worker accept-ack so a wedged listen queue fails open
+            tokio::time::timeout(ack_timeout, r.read_exact(&mut ack_buf)).await
+        };
+        match got {
+            Ok(Ok(_)) => {
+                let magic = u32::from_be_bytes(ack_buf);
+                if magic == expected_ack {
+                    Ok((read, write))
+                } else {
+                    Err(format!("unexpected accept ack 0x{magic:08x}"))
+                }
+            }
+            Ok(Err(e)) => Err(format!("closed before accept ack: {}", err(e))),
+            Err(_) => Err(format!("accept ack timed out after {} ms", ack_timeout.as_millis())),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, head, expected_ack, ack_timeout);
+        Err("Unix sockets are Unix's".into())
+    }
+}
+
 #[cfg(unix)]
 pub(crate) async fn open_unix_with_backoff(path: &str, head: &[u8], backoff_ms: &[u64]) -> Result<(SocketRead, SocketWrite), String> {
     let socket = connect_unix_with_backoff(path, backoff_ms).await?;

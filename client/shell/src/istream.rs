@@ -1,14 +1,16 @@
 //! Iroh QUIC stream lifecycle (`istream.*`), framed Unix-socket piping (`istream.pipe`, `istream.hand`), and routed
 //! stream handover (`conn.hand`).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::net::{SocketRead, SocketWrite, open_unix, open_unix_routed, tell_unix};
+use crate::net::{SocketRead, SocketWrite, open_unix, open_unix_routed, open_unix_routed_ack, tell_unix};
 use crate::screen_dgram::{AckRx, KEYFRAME_FRAME, MediaIn, MediaOut, MediaRx};
 use crate::screen_tap::ScreenTap;
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of, tally};
@@ -265,8 +267,102 @@ impl InputLine {
 /// then its bytes; its end, or what failed it (the frame's tag, then the words' length and the words), as one of these.
 pub(crate) const PIPE_END: u32 = 0xFFFF_FFFE;
 pub(crate) const PIPE_FAILED: u32 = 0xFFFF_FFFD;
+/// Application-level acceptance proof returned by a `--serve` worker right after reading a `HEAD_KIND_ROUTED_ACK` header.
+pub(crate) const PIPE_ACK: u32 = 0xFFFF_FFFC;
+/// Stream header `kind` values (`head[16]`): 2 = normal indexed stream, 3 = skip notice to Node,
+/// 4 = routed stream requiring `PIPE_ACK` before committing to the worker.
+const HEAD_KIND_STREAM: u8 = 2;
+const HEAD_KIND_SKIP: u8 = 3;
+const HEAD_KIND_ROUTED_ACK: u8 = 4;
+/// Default deadline waiting for a worker's `PIPE_ACK` before failing over to the next worker or Node.
+const ROUTED_ACK_TIMEOUT_MS: u64 = 1_500;
+/// Default cooldown after a worker fails connect or misses `PIPE_ACK`, avoiding repeated stalls on a wedged socket.
+const ROUTED_COOLDOWN_MS: u64 = 5_000;
 /// A frame no longer than this (the longest a read gives, and what the other side sends).
 const PIPE_MOST: u32 = 1 << 20;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RouteSnapshot {
+    pub(crate) alpn: Option<String>,
+    pub(crate) fronts: Vec<String>,
+    pub(crate) routes: Vec<String>,
+    pub(crate) ack: bool,
+    pub(crate) ack_timeout_ms: u64,
+    pub(crate) cooldown_ms: u64,
+}
+
+impl RouteSnapshot {
+    pub(crate) fn from_json(a: &Value) -> Self {
+        let alpn = a.get("alpn").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        let fronts = a.get("front").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let routes = a.get("routes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let ack = a.get("ack").and_then(Value::as_bool).unwrap_or(false);
+        let ack_timeout_ms = a.get("ackTimeoutMs").and_then(Value::as_u64).map(|ms| ms.clamp(10, 30_000)).unwrap_or(ROUTED_ACK_TIMEOUT_MS);
+        let cooldown_ms = a.get("cooldownMs").and_then(Value::as_u64).map(|ms| ms.min(60_000)).unwrap_or(ROUTED_COOLDOWN_MS);
+        Self { alpn, fronts, routes, ack, ack_timeout_ms, cooldown_ms }
+    }
+}
+
+/// Shared live routing table for a station client (`conn.routes`), read on every stream by `conn.hand` so
+/// worker additions, removals, and fail-open cooldowns apply immediately to already-open QUIC connections.
+pub(crate) struct RoutedTable {
+    state: Mutex<RoutedTableState>,
+}
+
+struct RoutedTableState {
+    snapshot: Arc<RouteSnapshot>,
+    cooled_until: HashMap<String, Instant>,
+}
+
+impl RoutedTable {
+    pub(crate) fn new(snapshot: RouteSnapshot) -> Self {
+        Self {
+            state: Mutex::new(RoutedTableState {
+                snapshot: Arc::new(snapshot),
+                cooled_until: HashMap::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn update(&self, snapshot: RouteSnapshot) {
+        let mut st = self.state.lock().unwrap();
+        st.cooled_until.retain(|path, _| snapshot.fronts.iter().any(|f| f == path));
+        st.snapshot = Arc::new(snapshot);
+    }
+
+    pub(crate) fn matches_alpn(&self, conn_alpn: &str) -> bool {
+        let st = self.state.lock().unwrap();
+        st.snapshot.alpn.as_deref() == Some(conn_alpn)
+    }
+
+    pub(crate) fn pick_candidates(&self, start: usize, now: Instant) -> (Arc<RouteSnapshot>, Vec<String>) {
+        let mut st = self.state.lock().unwrap();
+        st.cooled_until.retain(|_, until| *until > now);
+        let snap = st.snapshot.clone();
+        let n = snap.fronts.len();
+        let mut out = Vec::with_capacity(n);
+        for k in 0..n {
+            let front = &snap.fronts[start.wrapping_add(k) % n];
+            if !st.cooled_until.contains_key(front) {
+                out.push(front.clone());
+            }
+        }
+        (snap, out)
+    }
+
+    pub(crate) fn mark_failed(&self, front: &str, now: Instant) {
+        let mut st = self.state.lock().unwrap();
+        let cooldown = st.snapshot.cooldown_ms;
+        if cooldown > 0 && st.snapshot.fronts.iter().any(|f| f == front) {
+            st.cooled_until.insert(front.to_string(), now + Duration::from_millis(cooldown));
+        }
+    }
+
+    pub(crate) fn mark_ok(&self, front: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.cooled_until.remove(front);
+    }
+}
 
 /// What a stream's other end sent first, up to its first line's end (16 KiB at most; less where it ended or failed):
 /// all of what was read, to be carried on before the rest (a frame of `pipe`'s).
@@ -313,7 +409,7 @@ fn skip_head(on: u64, id: u64, index: u64) -> [u8; 25] {
     let mut skip = [0u8; 25];
     skip[..8].copy_from_slice(&on.to_be_bytes());
     skip[8..16].copy_from_slice(&id.to_be_bytes());
-    skip[16] = 3;
+    skip[16] = HEAD_KIND_SKIP;
     skip[17..25].copy_from_slice(&index.to_be_bytes());
     skip
 }
@@ -361,6 +457,29 @@ fn gathered(recv: &mut RecvStream, first: bytes::Bytes) -> Vec<u8> {
 }
 
 impl Inner {
+    pub(crate) fn update_routes(&self, a: &Value) -> Result<Value, String> {
+        let path = str_of(a, "path")?.to_string();
+        let mut map = self.routed.lock().unwrap();
+        if a.get("remove").and_then(Value::as_bool) == Some(true) {
+            map.remove(&path);
+            return Ok(json!({}));
+        }
+        let snap = RouteSnapshot::from_json(a);
+        if let Some(table) = map.get(&path) {
+            table.update(snap);
+        } else {
+            map.insert(path, Arc::new(RoutedTable::new(snap)));
+        }
+        Ok(json!({}))
+    }
+
+    fn resolve_route_table(&self, path: &str, conn_alpn: &str, inline: Option<Arc<RoutedTable>>) -> Option<Arc<RoutedTable>> {
+        if let Some(table) = self.routed.lock().unwrap().get(path).cloned() {
+            return if table.matches_alpn(conn_alpn) { Some(table) } else { None };
+        }
+        inline
+    }
+
     fn istream_done(&self, id: u64, halves: &Halves) {
         if halves.ended.load(Ordering::Relaxed) && halves.finished.load(Ordering::Relaxed) {
             self.drop_handle(id);
@@ -967,22 +1086,33 @@ impl Inner {
             // (`istream.stopped`, `istream.reset`). Answered once the connection is gone.
             // What station/mb's front gives its Node, with no step of the program's for each stream.
             //
-            // With `front` (Unix sockets' paths, each taking the next in turn) and `routes` ("GET /admin/api/chats", …): a stream past the first
-            // whose head line (its first, read here) asks one of those, by its method and its path without the query,
-            // goes there instead, with what was read of it, and `path` is told its index went elsewhere (its head the
-            // ids, a 3 and the index): what the front answers itself. A route's segment `*` is any one segment. One
-            // of them that takes no connection (its program ended, the next not listening yet) is passed over for the
-            // next in turn; none taking it, the stream goes to `path` as any other does, with what was read of it, and
-            // Node answers it (`path` told nothing went elsewhere): a request is not reset for a program between two runs.
+            // With `front` (Unix sockets' paths, each taking the next in turn) and `routes` ("GET /admin/api/chats", …),
+            // either updated live for all open connections via `conn.routes` (keyed by `path`) or passed inline on
+            // `conn.hand` by older fronts: a stream past the first whose head line (its first, read here) asks one of
+            // those, by its method and its path without the query, goes there instead, with what was read of it, and
+            // `path` is told its index went elsewhere (its head the ids, a 3 and the index): what the front answers
+            // itself. A route's segment `*` is any one segment. When `ack` is true, the header uses `HEAD_KIND_ROUTED_ACK`
+            // (kind 4, without `PIPE_END`) and waits up to `ackTimeoutMs` (default 1500 ms) for the worker's 4-byte
+            // `PIPE_ACK` before sending `skip` and piping; closing pre-`PIPE_END` ensures zero duplicate execution. A
+            // worker that refuses connect or misses `PIPE_ACK` is cooled down for `cooldownMs` (default 5000 ms) and
+            // passed over for the next in turn; none taking it, the stream goes to `path` as any other does, with what
+            // was read of it, and Node answers it (`path` told nothing went elsewhere): a request is not reset for a
+            // program between two runs or wedged before `accept`. Note: `PIPE_ACK` proves `accept` + header read; a
+            // worker that stalls *after* returning `PIPE_ACK` holds that committed stream until the liveness watchdog
+            // terminates it.
+            "conn.routes" => Ok(Answer::json(self.update_routes(&a)?)),
             "conn.hand" => {
                 let on = id_of(a)?;
                 let path = str_of(a, "path")?.to_string();
-                let fronts: Arc<Vec<String>> = Arc::new(a.get("front").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect());
+                let inline_snap = RouteSnapshot::from_json(&a);
+                let inline_table = if !inline_snap.fronts.is_empty() && !inline_snap.routes.is_empty() {
+                    Some(Arc::new(RoutedTable::new(inline_snap)))
+                } else {
+                    None
+                };
                 let mut turn = 0usize;
-                let routes: Arc<Vec<String>> = Arc::new(
-                    a.get("routes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
-                );
                 let Handle::Conn(conn) = self.handle(on)? else { return Ok(Answer::json(json!({}))) };
+                let conn_alpn = Arc::new(hex::encode(conn.alpn()));
                 while let Ok((send, recv)) = conn.accept_bi().await {
                     let index = recv.id().index();
                     let halves = Arc::new(Halves {
@@ -1013,11 +1143,11 @@ impl Inner {
                     };
                     let mut head = on.to_be_bytes().to_vec();
                     head.extend(id.to_be_bytes());
-                    head.push(2);
+                    head.push(HEAD_KIND_STREAM);
                     head.extend(index.to_be_bytes());
                     let start = turn;
                     turn = turn.wrapping_add(1);
-                    let (inner, conn, path, routes, fronts) = (self.clone(), conn.clone(), path.clone(), routes.clone(), fronts.clone());
+                    let (inner, conn, path, conn_alpn, inline_table) = (self.clone(), conn.clone(), path.clone(), conn_alpn.clone(), inline_table.clone());
                     tokio::spawn(async move {
                         /// Where a stream goes, found before it is carried.
                         enum Found {
@@ -1032,32 +1162,49 @@ impl Inner {
                         let node_touched = std::sync::atomic::AtomicBool::new(false);
                         let finding = async {
                             let mut head = head;
-                            if index > 0 && !fronts.is_empty() && !routes.is_empty() {
-                                let read = read_head_line(&halves).await;
-                                let routed = route_of(&read).is_some_and(|r| routes.iter().any(|p| route_matches(p, &r)));
-                                // (as the frame `pipe` would have carried it: its length first; the same to a program or Node)
-                                if !read.is_empty() {
-                                    head.extend((read.len() as u32).to_be_bytes());
-                                    head.extend(read);
-                                }
-                                if routed {
-                                    for k in 0..fronts.len() {
-                                        let front = &fronts[start.wrapping_add(k) % fronts.len()];
-                                        match open_unix_routed(front, &head).await {
-                                            Ok((read, write)) => {
-                                                // Node told the index went elsewhere only once it has: else it waits for it.
-                                                let skip = skip_head(on, id, index);
-                                                node_touched.store(true, Ordering::Relaxed);
-                                                if let Err(e) = tell_unix(&path, &skip).await {
-                                                    crate::log::info(&format!("mesh: a stream's index not told: {e}"));
-                                                    return Found::IndexLost;
-                                                }
-                                                return Found::Carry(read, write);
-                                            }
-                                            Err(e) => crate::log::info(&format!("mesh: a routed stream not taken at {front} ({e}); the next")),
-                                        }
+                            let active_table = inner.resolve_route_table(&path, &conn_alpn, inline_table);
+                            if index > 0
+                                && let Some(table) = active_table
+                            {
+                                let (snap, candidates) = table.pick_candidates(start, Instant::now());
+                                if !candidates.is_empty() && !snap.routes.is_empty() {
+                                    let read = read_head_line(&halves).await;
+                                    let routed = route_of(&read).is_some_and(|r| snap.routes.iter().any(|p| route_matches(p, &r)));
+                                    // (as the frame `pipe` would have carried it: its length first; the same to a program or Node)
+                                    if !read.is_empty() {
+                                        head.extend((read.len() as u32).to_be_bytes());
+                                        head.extend(read);
                                     }
-                                    crate::log::info(&format!("mesh: no program took a routed stream; Node answers it"));
+                                    if routed {
+                                        head[16] = if snap.ack { HEAD_KIND_ROUTED_ACK } else { HEAD_KIND_STREAM };
+                                        let ack_timeout = Duration::from_millis(snap.ack_timeout_ms);
+                                        for front in &candidates {
+                                            let opened = if snap.ack {
+                                                open_unix_routed_ack(front, &head, PIPE_ACK, ack_timeout).await
+                                            } else {
+                                                open_unix_routed(front, &head).await
+                                            };
+                                            match opened {
+                                                Ok((read, write)) => {
+                                                    table.mark_ok(front);
+                                                    // Node told the index went elsewhere only once it has: else it waits for it.
+                                                    let skip = skip_head(on, id, index);
+                                                    node_touched.store(true, Ordering::Relaxed);
+                                                    if let Err(e) = tell_unix(&path, &skip).await {
+                                                        crate::log::info(&format!("mesh: a stream's index not told: {e}"));
+                                                        return Found::IndexLost;
+                                                    }
+                                                    return Found::Carry(read, write);
+                                                }
+                                                Err(e) => {
+                                                    table.mark_failed(front, Instant::now());
+                                                    crate::log::info(&format!("mesh: a routed stream not taken at {front} ({e}); the next"));
+                                                }
+                                            }
+                                        }
+                                        head[16] = HEAD_KIND_STREAM;
+                                        crate::log::info("mesh: no program took a routed stream; Node answers it");
+                                    }
                                 }
                             }
                             node_touched.store(true, Ordering::Relaxed);
