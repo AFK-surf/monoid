@@ -2278,8 +2278,8 @@ fn ask_again_ms(fails : Int) -> Double {
 /// one between the oldest and the newest it had taken out (deleted), what was sent from here come or gone, an agent at
 /// work begun or done, where the chat stands changed at its foot (none newer to come). Their change goes its way, the
 /// list's and what its blocks hold in it (@view.transition within `v`); none of it before the chat is first there
-/// (its thread come), nor while it is not shown or the window is not: the older or newer pages read in, what was caught
-/// up, its first value or one come from a cache are there at once.
+/// (its thread come, or the chat still being made), nor while it is not shown or the window is not: the older or
+/// newer pages read in, what was caught up, its first value or one come from a cache are there at once.
 fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList, shows : () -> Bool, reopening : signals::Ref[Bool], unalias : (String) -> String) -> (Array[String]) -> Unit {
   let tracker = motion::StageOriginTracker::new(is_anchor=fn(k) { chat_key_hold_as_anchor(unalias(k)) })
   let kinds : collections::OrderedMap[String, motion::StageArrivalKind] = collections::ordered_map_new()
@@ -2323,7 +2323,9 @@ fn chat_live_causes(v : view::View, here : MessageNodeHere, list : ChatBodyList,
     }
     judged.v = Some(ks)
     let view = signals::untracked(here.view)
-    let origin = tracker.classify(ks, view.thread is Some(_), reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
+    // (a chat being made is there as one whose thread came is: what was sent to it shows before its thread comes, and
+    // what comes with the thread (its agent's row at work) comes as to a chat that was there)
+    let origin = tracker.classify(ks, view.thread is Some(_) || view.pending, reopening.v, !view.newer, kind_of, fn(k) { chat_key_live_removable(unalias(k)) })
     if !kinds.is_empty() {
       let present : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
       for k in ks {
