@@ -233,11 +233,20 @@ export function minutesWords(minutes: number): string {
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
+/// The chat a pool's machine is held for, as its station told it (to a viewer of that chat's workspace alone): its
+/// session key, and its station's id where that is not the station telling it; none where it is not well formed.
+function machineChat(c: unknown): { chat: { session: string; station?: string } } | null {
+  if (!isObject(c) || typeof c.session !== "string" || c.session === "") return null;
+  if (c.station !== undefined && (typeof c.station !== "string" || c.station === "" || c.station.includes("/"))) return null;
+  return { chat: { session: c.session, ...(typeof c.station === "string" ? { station: c.station } : {}) } };
+}
+
 /// A machine of a Colab account as its page's row says it: what it runs on (`title`: its GPU's model, a TPU "v5e-1
 /// TPU" (Colab's key V5E1), else Colab's key, none "CPU"), what else of it (`note`: Colab's key of a GPU it names, its
 /// memory, more of the machine's own, and that this station did not start it where its pool does not hold it), and
 /// what it has cost (`usage`: how long it has run, about how much that used, its rate; each only where it can be
-/// told). Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
+/// told). The chat its task is of (`pool.chat`) stays as the station told it, and the one an account's page named of it
+/// (`chat`, views.ts `#machinesChats`) as that page named it. Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
 /// that grows. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
 /// where it goes out again.
 function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<string, unknown> {
@@ -275,10 +284,14 @@ function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<
     gpu,
     highRam,
     ...(finite(m.rateHourly) ? { rateHourly: m.rateHourly } : {}),
-    ...(pool !== null ? { pool: startedAt !== null ? { startedAt } : {} } : {}),
+    ...(pool !== null ? { pool: { ...(startedAt !== null ? { startedAt } : {}), ...(machineChat(pool.chat) ?? {}) } } : {}),
     title,
     note,
     usage,
+    // (the chat its task is of, as an account's page named it: kept as the page's value is put again going out)
+    ...(isObject(m.chat) && typeof m.chat.station === "string" && typeof m.chat.session === "string" && typeof m.chat.title === "string"
+      ? { chat: { station: m.chat.station, session: m.chat.session, title: m.chat.title } }
+      : {}),
   };
 }
 

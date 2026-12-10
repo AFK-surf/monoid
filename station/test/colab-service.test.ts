@@ -16,7 +16,9 @@ import {
   colabCodeOf,
   colabMachineRate,
   colabMachines,
+  colabPoolHeld,
   colabPoolVms,
+  colabQuotaSeen,
   ensureColabToken,
   exchangeColabCode,
   fetchCcuInfo,
@@ -27,6 +29,7 @@ import {
 } from "../src/accounts/colab.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { makeAccounts } from "../src/accounts/index.ts";
+import type { QuotaMachine } from "../src/accounts/profiles.ts";
 import { LoginManager } from "../src/accounts/login.ts";
 import { builtInServices, defaultServiceShareRefusal } from "../src/accounts/services.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -445,6 +448,90 @@ describe("Google Colab service profile adapter", () => {
       assert.equal(colabMachineRate([vm("T4", 0)], 1, Number.NaN), undefined);
     } finally {
       await rm(pool, { recursive: true, force: true });
+    }
+  });
+
+  test("the pool's VMs a chat's task holds: a live holder, a chat and its workspace written with it", async () => {
+    const pool = await mkdtemp(join(tmpdir(), "stillfail-colab-held-"));
+    try {
+      await mkdir(join(pool, "vms"));
+      const vm = (holder: unknown, chat: unknown, ws?: unknown) => ({ account: "colab-1", started: 1, holder, chat, ...(ws === undefined ? {} : { ws }) });
+      await writeFile(join(pool, "state.json"), JSON.stringify({
+        vms: {
+          "g4-01": vm(101, "chat:c-1", "ws-a"),
+          "g4-02": vm(102, `${"a".repeat(64)}:chat:c-2`, ""),
+          "g4-03": vm(103, "chat:c-3", "ws-a"),
+          "g4-04": vm(null, "chat:c-4", "ws-a"),
+          "g4-05": vm(105, "chat:c-5"),
+          "g4-06": vm(106, "", "ws-a"),
+          "g4-07": { ...vm(107, "chat:c-7", "ws-a"), account: "colab-2" },
+        },
+      }));
+      for (let i = 1; i <= 7; i++) await writeFile(join(pool, "vms", `g4-0${i}.json`), JSON.stringify({ [`g4-0${i}`]: { endpoint: `gpu-g4-s-${i}` } }));
+      // (103's process has ended; 104 is held by none; 105 was taken by a pool from before workspaces were written)
+      const held = await colabPoolHeld(pool, "colab-1", (pid) => pid !== 103);
+      assert.deepEqual([...held.entries()], [
+        ["gpu-g4-s-1", { chat: "chat:c-1", ws: "ws-a" }],
+        ["gpu-g4-s-2", { chat: `${"a".repeat(64)}:chat:c-2`, ws: "" }],
+      ]);
+
+      // Told only where the viewer sees the chat's workspace: another station's chat by that station and its key.
+      const machine = (id: string): QuotaMachine => ({ id, gpu: "G4", highRam: false, pool: { startedAt: 1 } });
+      const quota = { state: "ok", windows: [], detail: null, checkedAt: 2, machines: [machine("gpu-g4-s-1"), machine("gpu-g4-s-2"), { id: "gpu-g4-s-9", gpu: "G4", highRam: false }] as QuotaMachine[] };
+      const seenA = colabQuotaSeen(quota, held, (ws) => ws === "ws-a");
+      assert.deepEqual(seenA.machines!.map((m) => m.pool?.chat ?? null), [{ session: "chat:c-1" }, null, null]);
+      const seenHome = colabQuotaSeen(quota, held, (ws) => ws === null);
+      assert.deepEqual(seenHome.machines!.map((m) => m.pool?.chat ?? null), [null, { station: "a".repeat(64), session: "chat:c-2" }, null]);
+      // (another workspace's viewer is told the quota as it was, the very object: nothing of the chat at all)
+      assert.equal(colabQuotaSeen(quota, held, (ws) => ws === "ws-b"), quota);
+      assert.equal(JSON.stringify(quota).includes("chat"), false);
+    } finally {
+      await rm(pool, { recursive: true, force: true });
+    }
+  });
+
+  test("an account's page tells a Colab machine's chat to a viewer of that chat's workspace alone, never another's", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "stillfail-colab-seen-"));
+    const store = Store.open(join(dir, "stillfail.db"));
+    const config = new ConfigFile(dir);
+    await config.updateSoon((raw) => {
+      raw.profiles = [{ id: "colab-1", name: "colab-1", home: join(dir, "homes", "colab-1"), service: COLAB_SERVICE_ID, access: { kind: "service", service: COLAB_SERVICE_ID } }];
+      raw.connects = [];
+    });
+    const accounts = makeAccounts({
+      data: dir,
+      store,
+      config,
+      services: builtInServices(),
+      machine: null,
+      checkOnStart: false,
+      workspaces: () => ["ws-home", "ws-other"],
+      quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0, machines: [{ id: "gpu-g4-s-1", gpu: "G4", highRam: false, pool: { startedAt: 1 } }] }),
+    });
+    accounts.start();
+    const viewer = (workspace: string, home: boolean) => ({ sub: "u1", email: "owner@example.com", name: "Owner", role: "owner" as const, workspace, home, device: "d1" });
+    const chatOf = (v: ReturnType<typeof viewer> | undefined) => {
+      const p = accounts.profilesView(v).find((x) => x.id === "colab-1");
+      return p?.quota?.machines?.[0]?.pool?.chat ?? null;
+    };
+    try {
+      await mkdir(join(dir, "colab", "vms"), { recursive: true });
+      await writeFile(join(dir, "colab", "state.json"), JSON.stringify({ vms: { "g4-01": { account: "colab-1", gpu: "G4", state: "ready", started: 1, holder: process.pid, chat: "chat:c-other", ws: "ws-other" } } }));
+      await writeFile(join(dir, "colab", "vms", "g4-01.json"), JSON.stringify({ "g4-01": { endpoint: "gpu-g4-s-1" } }));
+      assert.equal((await accounts.askedQuota("colab-1"))?.state, "ok");
+      await accounts.colabHeldSoon();
+      assert.deepEqual(chatOf(viewer("ws-other", false)), { session: "chat:c-other" });
+      assert.equal(chatOf(viewer("ws-home", true)), null);
+      assert.equal(chatOf(undefined), null);
+      const home = JSON.stringify(accounts.profilesView(viewer("ws-home", true)));
+      assert.equal(home.includes("c-other"), false);
+      // (what is kept of its allowance, and told a member asking it again or a station borrowing it, has no chat)
+      assert.equal(JSON.stringify(await accounts.askedQuota("colab-1")).includes("c-other"), false);
+      assert.equal(JSON.stringify(accounts.health("colab-1")).includes("c-other"), false);
+    } finally {
+      await accounts.close();
+      store.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

@@ -1267,7 +1267,12 @@ function overviewCases(now, rng, n) {
       // (a Colab account's machines: each GPU and TPU spelling, none, more memory, its rate or none, its pool's start
       // before the quota was read (under a minute, minutes, hours), after it, none, and junk)
       ...(rng.next() < 0.3 ? { machines: [
-        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.7 ? { rateHourly: rng.pick([12.35, 7.5, 1 / 3, 0, -1, 1e-7, 123456.789, "12"]) } : {}), ...(rng.next() < 0.6 ? { pool: rng.pick([{ startedAt: now - 60_000 - 20_000 }, { startedAt: now - 60_000 - 45 * 60_000 }, { startedAt: now - 60_000 - 125 * 60_000 }, { startedAt: now - 60_000 - 7_777_777 }, { startedAt: now }, { startedAt: "x" }, {}, null, []]) } : {}) },
+        { id: "gpu-a", gpu: rng.pick(["G4", "T4", "L4", "A100", "H100", "B200", "toString", "V5E1", "V6E12", "VE1", "V5E", "", null, 7]), highRam: rng.pick([true, false, "yes"]), ...(rng.next() < 0.7 ? { rateHourly: rng.pick([12.35, 7.5, 1 / 3, 0, -1, 1e-7, 123456.789, "12"]) } : {}), ...(rng.next() < 0.6 ? { pool: rng.pick([{ startedAt: now - 60_000 - 20_000 }, { startedAt: now - 60_000 - 45 * 60_000 }, { startedAt: now - 60_000 - 125 * 60_000 }, { startedAt: now - 60_000 - 7_777_777 }, { startedAt: now }, { startedAt: "x" }, {}, null, [],
+          // (the chat its task is of, as its station told it: this station's, another's, and what is not one)
+          { startedAt: now - 60_000 - 20_000, chat: { session: "chat:c-1" } }, { chat: { station: "a".repeat(64), session: "chat:c-2" } }, { chat: { session: "" } },
+          { chat: { session: "chat:c-3", station: "ws/st" } }, { chat: { session: "chat:c-4", station: 7 } }, { chat: "chat:c-5" }]) } : {}),
+          // (and as an account's page named it, put again as it goes out)
+          ...(rng.next() < 0.2 ? { chat: rng.pick([{ station: "ws/st", session: "chat:c-1", title: "训练" }, { station: "ws/st", session: "chat:c-1" }, "x"]) } : {}) },
         { gpu: "L4" }, "x", null,
       ] } : {}),
     },

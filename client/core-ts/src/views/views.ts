@@ -2322,11 +2322,13 @@ export class Views implements Owner {
       case "profile":
         return [{ topic: "profilesWhole", scope: view.scope }];
       // (and its station's page, where it reads that station's head, profile and connects)
+      // (and the lists of the chats its Colab machines' tasks are of, where it names them: #machinesChats)
       case "profileDetail":
       case "profilePlaces":
         return [
           { topic: "profilesWhole", scope: view.scope },
           ...(typeof view.station === "string" ? [{ topic: "station", scope: view.scope, station: view.station }] : []),
+          ...(view.topic === "profileDetail" ? this.#machinesChatsRows(view) : []),
         ];
       // (an image of a chat steps through all of its, as far as it is on the device: its `letters`, all its entries)
       case "imageNear":
@@ -2853,8 +2855,79 @@ export class Views implements Owner {
   chatTitleOfLink(link: string, here?: string): string | undefined {
     const of = chatOfLink(link) ?? (here === undefined ? undefined : this.#chatsLinked(link, here)[0]) ?? null;
     if (of === null) return undefined;
-    const found = this.#core.data.chatLinked(this.stationNow(of.station), of.id);
+    return this.#chatTitleAt(this.stationNow(of.station), of.id);
+  }
+
+  /// The title of chat `id` of station `station` as its lists have it (data.ts chatLinked: its row's columns alone);
+  /// undefined for one no list has, 新对话 for one never titled.
+  #chatTitleAt(station: string, id: string): string | undefined {
+    const found = this.#core.data.chatLinked(station, id);
     return found === undefined ? undefined : found.title || t("core-views.new_chat");
+  }
+
+  /// The chat lists an account's page reads for the chats its Colab machines' tasks are of (#machinesChats): of the
+  /// stations its station's overview names them on.
+  #machinesChatsRows(view: Topic): Topic[] {
+    const found = this.#profileOf(view);
+    if (found === undefined || "err" in found) return [];
+    const byKey = typeof view.key === "string";
+    const address = byKey ? str(get(found.ok, "station")) : str(view.station);
+    const pid = byKey ? str(get(get(found.ok, "profile"), "id")) : str(view.id);
+    if (address === null || pid === null) return [];
+    const profile = arr(get(this.ok({ topic: "overview", station: address }), "profiles")).find((p) => get(p, "id") === pid);
+    return this.#machinesChatStations(profile, address).map((station): Topic => ({ topic: "chatRows", station }));
+  }
+
+  /// The stations (their addresses, where each is now) of the chats a profile's Colab machines' tasks are of, as its
+  /// station `address` told them (`pool.chat`): another station's by its id, of `address`'s workspace alone.
+  #machinesChatStations(profile: unknown, address: string): string[] {
+    const out: string[] = [];
+    let at: StationAddr | null = null;
+    for (const m of arr(get(get(profile, "quota"), "machines"))) {
+      const c = get(get(m, "pool"), "chat");
+      const id = get(c, "station");
+      if (!isObject(c) || (id !== undefined && (typeof id !== "string" || id === "" || id.includes("/")))) continue;
+      if (typeof id === "string" && at === null) {
+        try {
+          at = StationAddr.parse(address);
+        } catch {
+          continue;
+        }
+      }
+      const station = this.stationNow(typeof id === "string" ? new StationAddr(at!.workspace, id).toString() : address);
+      if (!out.includes(station)) out.push(station);
+    }
+    return out;
+  }
+
+  /// A profile as an account's page shows it (`profileDetail`): each Colab machine a chat's task holds names that chat
+  /// (`chat`: its station's address, its key and its title), as its station told it, which it tells a viewer of that
+  /// chat's workspace alone (`pool.chat`, the chat's station by its id where it is not `address`, its own), and only
+  /// where this device's lists have it: of this workspace's stations alone, as the address is made of the page's own.
+  /// The profile as it was where none does.
+  #machinesChats(profile: unknown, address: string): unknown {
+    const quota = get(profile, "quota");
+    const machines = arr(get(quota, "machines"));
+    if (!machines.some((m) => isObject(get(get(m, "pool"), "chat")))) return profile;
+    let at: StationAddr;
+    try {
+      at = StationAddr.parse(address);
+    } catch {
+      return profile;
+    }
+    let told = false;
+    const next = machines.map((m) => {
+      const c = get(get(m, "pool"), "chat");
+      const session = str(get(c, "session"));
+      const id = get(c, "station");
+      if (session === null || session === "" || (id !== undefined && (typeof id !== "string" || id === "" || id.includes("/")))) return m;
+      const station = this.stationNow(typeof id === "string" ? new StationAddr(at.workspace, id).toString() : address);
+      const title = this.#chatTitleAt(station, session);
+      if (title === undefined) return m;
+      told = true;
+      return { ...(m as object), chat: { station, session, title } };
+    });
+    return told ? { ...(profile as object), quota: { ...(quota as object), machines: next } } : profile;
   }
 
   /// The links to chats `text`, said in a chat on `station`, has (chatsLinked), found once while it is among the last
@@ -6060,7 +6133,7 @@ export class Views implements Owner {
         ...(lender !== undefined ? { lender: lender } : {}),
       };
     }
-    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: profile, account } };
+    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: this.#machinesChats(profile, address), account } };
   }
 
   /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its

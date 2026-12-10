@@ -2082,14 +2082,47 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
 fn profile_machines_node(b : view::View, p : () -> Option[codec::Json]) -> Unit {
   sf::section_node(b, fn() { sf::t("android-settings.quota.machines") }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      g.each(fn() { settings::items(settings::field(p(), "quota"), "machines") }, fn(m) { settings::text(Some(m), "id") }, fn(x, ms) {
+      // (a machine's row by its key and the chat its task is of: one that comes to name a chat, or names none any more,
+      // is drawn again as a row that opens it, or one that opens nothing)
+      g.each(fn() { settings::items(settings::field(p(), "quota"), "machines") }, fn(m) {
+        settings::text(Some(m), "id") + "\n" + match machine_chat_of(Some(m)) { Some(c) => c.station + "\n" + c.session; None => "" }
+      }, fn(x, ms) {
         // (this machine alone: another's change wakes nothing of it)
         let mv_now = signals::computed(fn(_) { Some(ms.get()) }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
         let mv = fn() { mv_now.get() }
-        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() { }, note=fn() { settings::text(mv(), "note") }, value=fn() { settings::text(mv(), "usage") }, goes=false, value_wraps=true, loc="src/sfpages/accounts.pion@stillfail")
+        let opens = machine_chat_of(signals::untracked(mv)).is_some()
+        sf::link_row_node(x, fn() { settings::text(mv(), "title") }, fn() {
+          match machine_chat_of(signals::untracked(mv)) {
+            Some(c) => sfbase::open_chat(c)
+            None => ()
+          }
+        }, note=fn() { machine_note(mv()) }, value=fn() { settings::text(mv(), "usage") }, goes=opens, value_wraps=true, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
+}
+
+///|
+/// The chat a machine's task is of, as an account's page names it (the core's `chat`: told only to a viewer of that
+/// chat's workspace, and only where the device's lists have it); None where it names none.
+fn machine_chat_of(m : Option[codec::Json]) -> Option[sfbase::ChatRef] {
+  let c = settings::field(m, "chat")
+  let station = settings::text(c, "station")
+  let session = settings::text(c, "session")
+  if station == "" || session == "" {
+    return None
+  }
+  Some(sfbase::ChatRef::{ station: station, session: session, title: settings::text(c, "title"), station_name: "" })
+}
+
+///|
+/// Under a machine's name: the chat its task is of first, where the page names one, then the rest of it.
+fn machine_note(m : Option[codec::Json]) -> String {
+  let chat = match machine_chat_of(m) {
+    Some(c) => sf::t("android-settings.quota.machineChat", args=[("title", c.title)])
+    None => ""
+  }
+  collections::arr_filter([chat, settings::text(m, "note")], fn(w) { w != "" }).join(" · ")
 }
 
 ///|
