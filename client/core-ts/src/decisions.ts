@@ -465,6 +465,13 @@ export function ofRow(row: J): J | null {
   return v;
 }
 
+/// Whether a card is a system card (a login, a vault's secret, a phone, a rig, a sign-in, a password, a plugin install),
+/// as its station says it (station/src/store/card-kinds.ts `isSystemCard`): settled only where it is decided, never by
+/// a person's message.
+export function system(card: J): boolean {
+  return kind(card) === "login" || ["vault", "adb", "rig", "signin", "password", "plugin"].some((f) => isObject(get(card, f)));
+}
+
 export function dismissed(card: J): boolean {
   return get(card, "dismissed") === true;
 }

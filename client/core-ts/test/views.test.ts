@@ -3376,6 +3376,28 @@ test("a_chats_decisions_show_their_options_and_where_they_stand", async () => {
   assert.deepEqual(busy.ok.messages[3].decision, { resolved: false });
 });
 
+test("a_login_card_still_waits_after_words_sent_here_and_the_page_still_leads_to_it", async () => {
+  // A person's message never settles a system card (station/src/store/card-kinds.ts): one sent from here after a login
+  // card left it waiting on its station, its row's dot on, while the chat said it answered and its bell was gone.
+  const t = setup();
+  const u = ui();
+  t.subscribe(1, chatTopic("ws/a", 7));
+  await t.read(u, 1);
+  const now = t.host.nowMs();
+  t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  const login = { type: "login", login: "l1" };
+  const asks = { ...entry(2, "登录一下"), authorKind: "agent", author: "k", card: login };
+  const id = t.views.outboxAdd("ws/a", 7, { text: "稍等" });
+  t.views.outboxSent("ws/a", 7, id, 3);
+  t.set(pageOf("ws/a", 7), { first: 1, last: 4, entries: [entry(1, "做吧"), asks, entry(3, "稍等"), { ...entry(4, "好"), authorKind: "agent", author: "k" }], thread: null });
+  t.set(rows("ws/a"), [{ ...row("k", now), thread: 7, card: { seq: 2, card: login, message: { seq: 2, text: "登录一下" }, before: [] } }]);
+  await t.read(u, 1);
+  const v = u.value;
+  assert.deepEqual(v.asks.map((a: J) => a.seq), [2]);
+  assert.equal(v.messages[1].decision.resolved, false);
+  assert.ok(v.decision !== undefined);
+});
+
 test("an_agents_need_without_a_card_is_let_go_where_the_chats_end_says_it", async () => {
   const t = setup();
   const u = ui();
