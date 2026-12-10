@@ -130,26 +130,35 @@ pub fn is_lan_address(addr : String) -> Bool {
   (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
 }
 
-/// Whether the chosen one of a connection's paths (a `conn.paths` answer: the shell's `{"value":[...]}`, the front's
-/// `{"paths":[...]}`, or a bare array) goes direct, no relay, to an address of the local network (lan.ts `onLan`).
-pub fn paths_on_lan(raw : base_codec::Json) -> Bool {
+// The chosen one of a connection's paths (a `conn.paths` answer: the shell's `{"value":[...]}`, the front's
+// `{"paths":[...]}`, or a bare array), if any.
+fn chosen_path(raw : base_codec::Json) -> Option[base_codec::Json] {
   let paths = match raw {
     Arr(xs) => xs
     Obj(_) => match base_codec::json_get(raw, "paths") {
       Some(Arr(xs)) => xs
       _ => match base_codec::json_get(raw, "value") {
         Some(Arr(xs)) => xs
-        _ => return false
+        _ => return None
       }
     }
-    _ => return false
+    _ => return None
   }
   for p in paths {
-    if !station_common::json_bool_field(p, "selected").unwrap_or(false) { continue }
-    match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return false; _ => () }
-    return match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => is_lan_address(a); _ => false }
+    if station_common::json_bool_field(p, "selected").unwrap_or(false) { return Some(p) }
   }
-  false
+  None
+}
+
+/// Whether a connection's paths name one chosen (none: a connection gone, or not yet on any way).
+pub fn paths_chosen(raw : base_codec::Json) -> Bool { chosen_path(raw).is_some() }
+
+/// Whether the chosen one of a connection's paths goes direct, no relay, to an address of the local network
+/// (lan.ts `onLan`).
+pub fn paths_on_lan(raw : base_codec::Json) -> Bool {
+  let p = match chosen_path(raw) { Some(p) => p; None => return false }
+  match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return false; _ => () }
+  match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => is_lan_address(a); _ => false }
 }
 
 /// Strictly parse `<ipv4>:<port>` where `<port>` is an integer in `1..=65535`.

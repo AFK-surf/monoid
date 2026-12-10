@@ -265,10 +265,13 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   }
   // (the path of the connection of a request that goes only on the local network, said: on it, the head is written;
   // else asked again till LAN_WAIT_MS on (a new connection's turns direct a moment after its handshake), then nothing
-  // goes and its connection stays as it is. Not said (an error, the connection gone, its deadline): as any other step.)
+  // goes and its connection stays as it is; with no path chosen by then (a connection gone or dead: the shell says a
+  // gone one has none), it failed as a connection does, never NotLan. Not said (an error, the connection gone, its
+  // deadline): as any other step.)
   if q.stage is Path {
     if q.connection >= 0L && d.error == "" && q.deadline > now {
-      if station_mesh::paths_on_lan(decoded(d.json)) {
+      let said = decoded(d.json)
+      if station_mesh::paths_on_lan(said) {
         match q.meter { Some(m) => m.path.store(1); None => () }
         self.write_head(q)
       } else if now < q.path_until {
@@ -277,9 +280,13 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         self.serial -= 1L
         q.call_id = self.serial
         self.net.active.set(q.call_id, q)
-      } else {
+      } else if station_mesh::paths_chosen(said) {
         let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
         self.end_unreached(q, NOT_LAN_WHY, now)
+      } else {
+        let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+        let why = "the other station could not open stream before write: its connection has no path"
+        if q.pooled { self.pool_handle_stream_error(q, why, now, true) } else { self.end_unreached(q, why, now, stopped=false) }
       }
       return true
     }

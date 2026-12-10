@@ -93,4 +93,6 @@ test "parity(lan): is_lan_address and paths_on_lan match lan.ts isLanAddress and
   if on("{\"value\":[{\"selected\":true,\"relay\":\"https://relay.example/\",\"ip\":null},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}") { panic("a relay chosen") }
   if on("[{\"selected\":true,\"ip\":\"35.1.2.3:1\"}]") { panic("direct across the internet") }
   if on("{\"paths\":[]}") { panic("no path said") }
+  let chosen = fn(raw : String) -> Bool { paths_chosen(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }) }
+  if !chosen("[{\"selected\":true,\"ip\":\"35.1.2.3:1\"}]") || chosen("{\"value\":[]}") || chosen("[{\"selected\":false,\"ip\":\"10.0.0.1:1\"}]") { panic("a path chosen or none") }
 }

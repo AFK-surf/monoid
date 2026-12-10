@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { Cloud } from "../src/cloud/state.ts";
 import { LAN_ONLY, NotLan } from "../src/mesh/bus.ts";
 import { isLanAddress, onLan } from "../src/mesh/lan.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, PeerGone, peerCall, servePeer } from "../src/mesh/peer.ts";
 import type { Connection, Endpoint } from "../src/mesh/native.ts";
 import { given } from "./hub-fakes.ts";
 import { memoryMesh } from "./memory-mesh.ts";
@@ -113,7 +113,7 @@ test("a new connection on a relay a moment before its path turns direct on the l
   }
 });
 
-test("a connection whose paths cannot be asked fails as that, not as off the local network", async () => {
+test("a connection whose paths cannot be asked, or that names none chosen, fails as that, not as off the local network", async () => {
   const mesh = memoryMesh();
   const bind = () => mesh.bind({ secretKey: randomBytes(32), alpns: [PEER_BYTES_ALPN, PEER_ALPN], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
   const [source, target] = await Promise.all([bind(), bind()]);
@@ -126,9 +126,13 @@ test("a connection whose paths cannot be asked fails as that, not as off the loc
     }
   })();
   const call = peerCall(goingBy(source, () => { throw new Error("the front did not answer"); }), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 0 });
+  // (no path chosen at all: a connection gone or dead, as the shell says a gone one's paths)
+  const pathless = peerCall(goingBy(source, () => []), cloudOf(source.id(), [target.id()]), (id) => ({ id }), undefined, 60_000, { checkMs: 60_000, lanWaitMs: 0 });
   try {
     const got = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "failed");
     assert.ok(got instanceof Error && !(got instanceof NotLan), `not NotLan: ${got}`);
+    const none = await given(pathless(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "failed");
+    assert.ok(none instanceof PeerGone, `no path chosen fails as gone, not NotLan: ${none}`);
   } finally {
     await Promise.all([source.close(), target.close()]);
   }
