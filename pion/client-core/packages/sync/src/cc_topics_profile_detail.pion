@@ -317,10 +317,10 @@ fn pd_bytes(v : base_codec::Json) -> Int {
 }
 
 /// What `profileDetail` names things by and pages on (its state, a key, a cursor, a station's address or id, a
-/// profile's id, a kind, a role, what it says it cut): never cut, whatever its length.
+/// profile's id, a kind, a role, what it says it cut, a page it opens): never cut, whatever its length.
 let PD_TEXT_KEPT : Array[String] = [
   "v", "state", "key", "cursor", "station", "stationId", "id", "profileId", "group", "role", "cut", "host", "users", "allow",
-  "usedBy", "workspaces", "withheld", "runtime", "kind",
+  "usedBy", "workspaces", "withheld", "runtime", "kind", "url",
 ]
 
 /// Text of `v` longer than `most` bytes cut to at most that, at a character's start (never inside one), everywhere in
@@ -475,6 +475,11 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
     ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"))),
     ("profile", p),
   ]
+  // (a subscription whose plan includes API credits: what its page offers to claim, and where)
+  match present::api_credits(p, self.lang) {
+    Some(c) => fs.push(("apiCredits", c))
+    None => ()
+  }
   let mut member_places : Array[String] = []
   match account {
     Some(a) => {

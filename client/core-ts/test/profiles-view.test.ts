@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
-import { profile as shownProfile, times } from "../src/present.ts";
+import { apiCredits, profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
@@ -886,4 +886,51 @@ test("API keys follow explicit priority in workspaceProfiles and models runtime/
   const deepseek = ms.find((m: any) => m.model === "deepseek-chat");
   assert.deepEqual(deepseek.runtimes, ["claude", "dsh"], "priority 1 OpenRouter (claude) ranks ahead of priority 2 DeepSeek (dsh)");
   assert.deepEqual(deepseek.accounts.claude.map((a: any) => a.id), ["or", "ds"], "accounts within a runtime follow API key priority");
+});
+
+test("a subscription whose plan includes API credits: its page offers them to claim on its maker's site, by its runtime and plan; none on any other plan", () => {
+  const sub = (runtime: string, plan: string, kind = "subscription") =>
+    shownProfile(profile("p", { runtime, runtimes: [runtime], access: { kind, key: "" }, check: { state: "ok", detail: "Works", checkedAt: 1, plan } }));
+  setCurrent("zh");
+  assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
+    title: "Gemini API 赠金",
+    claim: "在 AI Studio 领取",
+    amount: "$100/月",
+    text: "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。",
+    url: "https://aistudio.google.com/",
+  });
+  assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
+  // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
+  assert.equal(apiCredits(sub("agy", "Pro"))?.amount, "$10/月");
+  // (Claude: the station's `claudePlan`, max and ultra; Codex: ChatGPT Pro, as CODEX_PLAN_NAMES names it)
+  const claude = apiCredits(sub("claude", "max"))!;
+  assert.deepEqual([claude.title, claude.claim, claude.amount, claude.url], ["Claude API 赠金", "在 claude.ai 领取", "$100/月", "https://claude.ai/settings/billing"]);
+  assert.equal(claude.text, "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。");
+  assert.equal(apiCredits(sub("claude", "ultra"))?.amount, "$200/月");
+  const codex = apiCredits(sub("codex", "pro"))!;
+  assert.deepEqual([codex.title, codex.claim, codex.amount, codex.url], ["OpenAI API 赠金", "在 ChatGPT 领取", "$200/月", "https://chatgpt.com/settings/billing"]);
+  assert.equal(codex.text, "在 ChatGPT 的 Settings > Billing 绑定一个 API 组织领取。");
+  assert.equal(apiCredits(sub("codex", "prolite"))?.amount, "$100/月");
+  assert.equal(apiCredits(sub("codex", "promax"))?.amount, "$500/月");
+  setCurrent("en");
+  try {
+    assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Claim it under “Claim monthly credits” in AI Studio's left menu; with auto-apply on, it arrives every month.");
+  } finally {
+    setCurrent("zh");
+  }
+  // (no credits: Enterprise's, Google AI Plus, Claude Pro and Team, ChatGPT Plus and Team, a plan not known, a key's
+  // profile, a plan of another runtime's)
+  for (const p of [sub("agy", "Enterprise Ultra"), sub("agy", "Plus"), sub("agy", ""), sub("agy", "Ultra 20x", "env"), sub("claude", "pro"), sub("claude", "team"), sub("claude", "enterprise"), sub("codex", "plus"), sub("codex", "team"), sub("codex", "business"), sub("claude", "Ultra 20x"), sub("agy", "max")]) {
+    assert.equal(apiCredits(p), null, JSON.stringify(p.planText));
+  }
+  // (another station's copy of a subscription (`share.role` user): its credits are the subscriber's own to claim)
+  for (const [runtime, plan] of [["agy", "Ultra 20x"], ["claude", "max"], ["codex", "pro"]] as const) {
+    const copy = { ...sub(runtime, plan), share: { role: "user", id: "s1" } };
+    assert.equal(apiCredits(copy), null, `${runtime} copy`);
+    assert.notEqual(apiCredits({ ...copy, share: { role: "host", id: "s1" } }), null, `${runtime} host`);
+  }
+  // (the account's page keeps them through its shape)
+  const page = (conform("ProfileDetail", { v: 1, state: "fresh", apiCredits: apiCredits(sub("agy", "Ultra 20x")) }) as { ok: any }).ok;
+  assert.equal(page.apiCredits.amount, "$100/月");
 });
