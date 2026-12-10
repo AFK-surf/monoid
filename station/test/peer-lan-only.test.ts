@@ -55,6 +55,8 @@ test("local network addresses: private, link-local, loopback and unique-local; n
   assert.equal(onLan([{ selected: true, relay: "https://relay.example/", ip: null }, { selected: false, ip: "192.168.1.2:1" }]), false, "a relay chosen");
   assert.equal(onLan([{ selected: true, ip: "35.1.2.3:1" }]), false, "direct across the internet");
   assert.equal(onLan([]), false, "no path said");
+  assert.equal(onLan([{ selected: true, relay: null, ip: null }]), true, "a way naming neither relay nor address (a mesh scope's own) is let through");
+  assert.equal(onLan([{ selected: true }]), true, "one saying nothing is let through");
 });
 
 test("a request that may go only on the local network is not sent through a relay, nor direct across the internet; others are", async () => {

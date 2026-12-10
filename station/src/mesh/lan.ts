@@ -139,8 +139,12 @@ export function isLanAddress(addr: string): boolean {
 }
 
 /// Whether the chosen one of a connection's `paths` goes direct (no relay) to an address of the local network: where a
-/// backup may go (replica/copies.ts, mesh/bus.ts `LAN_ONLY`).
+/// backup may go (replica/copies.ts, mesh/bus.ts `LAN_ONLY`). One that names neither relay nor address (a way of a
+/// mesh scope's own transport, client/shell mesh.rs `TransportAddr::Custom`, which iroh may choose between stations of
+/// one machine or network) is let through: it is not a relay of ours; a relay or an address off the local network is
+/// not.
 export function onLan(paths: readonly { selected: boolean; relay?: string | null; ip?: string | null }[]): boolean {
   const p = paths.find((x) => x.selected);
-  return p !== undefined && !p.relay && typeof p.ip === "string" && p.ip !== "" && isLanAddress(p.ip);
+  if (p === undefined || p.relay) return false;
+  return typeof p.ip !== "string" || p.ip === "" || isLanAddress(p.ip);
 }
