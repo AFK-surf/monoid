@@ -854,8 +854,14 @@ export function install(inner: Inner): void {
   const loaded = Deferred.makeUnsafe<void>();
   signerLoads.set(inner, loaded);
   inner.runner.fork(Effect.ensuring(
-    // (one that could not be read is none this run, not kept as none for the next: `signerShown`)
-    Effect.map(Effect.result(Signer.load(inner.host)), (r) => (r._tag === "Success" ? signerKnown(inner, r.success?.id ?? null) : signerKnown(inner, null, false))),
+    // (one that could not be read is none this run, not kept as none for the next: `signerShown`; one made, recovered
+    // or read meanwhile (`lock.open`, pairing, the vault on a slow start) is newer than what this read, begun before
+    // it, found, and stays)
+    Effect.map(Effect.result(Signer.load(inner.host)), (r) => {
+      if (signers.has(inner)) return;
+      if (r._tag === "Success") signerKnown(inner, r.success?.id ?? null);
+      else signerKnown(inner, null, false);
+    }),
     Effect.sync(() => {
       Deferred.doneUnsafe(loaded, Effect.void);
       inner.startRead("signer");
