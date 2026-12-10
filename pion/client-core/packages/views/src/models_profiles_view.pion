@@ -320,6 +320,10 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
     return "key"
   }
   let rt = j_str(p, "runtime")
+  // (`isUltra`: one signed in to the Google AI Ultra plan is Google's, as `present`'s `is_ultra` reads it over its
+  // `ULTRA_RUNTIMES` and `ULTRA_PLAN`: the plan said, or, of a station from before it said the plan, a Pi subscription)
+  let plan = j_str(access, "plan")
+  let ultra = if plan != "" { plan == "google-ai-ultra" } else { rt == "pi" }
   if rt == "codex" {
     "chatgpt"
   } else if rt == "grok" {
@@ -332,7 +336,7 @@ fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> Stri
     "copilot"
   } else if rt == "kiro" {
     "kiro"
-  } else if rt == "agy" {
+  } else if rt == "agy" || ultra {
     "agy"
   } else {
     "claude"
