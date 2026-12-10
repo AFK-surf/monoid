@@ -5,12 +5,11 @@ import "readops_core"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
-import "station_store"
 import "station_sys"
 
 // Off-actor `store.jobsEnds` reader for `#remote` (`jobs/remote.ts` `readJobsEnds`).
 // Runs SQLite reads on a dedicated `PRAGMA query_only = ON` connection inside `WaitPool`
-// and overlays live in-memory `JobManager` entries back on the sessions actor.
+// and overlays live in-memory `JobManager` entries back on the sessions actor with zero actor-thread SQL.
 
 struct RemoteJobsEndsJob {
   id : Int64
@@ -82,13 +81,15 @@ fn query_remote_jobs_ends_ro(db_path : String, ids : Array[String], with_notices
   res
 }
 
+// Pure in-memory overlay on the sessions actor: overlays `state` and `endedAt` from `JobManager` while
+// preserving the off-actor DB `notices` array (never touches SQLite on the actor thread, even when
+// `JobManager::relaunch` has loaded thousands of recently-finished jobs into memory).
 fn overlay_jobs_ends(
   db_json : base_codec::Json,
   jobs : station_jobs::JobManager,
   ids : Array[String],
   with_notices : Bool = false,
-  db : Option[sql_db::Db] = None,
-) -> Result[base_codec::Json, String] {
+) -> base_codec::Json {
   match db_json {
     base_codec::Json::Obj(pairs) => {
       let merged : Array[(String, base_codec::Json)] = []
@@ -101,25 +102,12 @@ fn overlay_jobs_ends(
         match jobs.get(id) {
           Some(j) => {
             let entry = if with_notices {
-              let notices_json = match db {
-                Some(d) => {
-                  let rows = match station_store::list_job_notices(d, id, newest=Some(20)) {
-                    Ok(r) => r
-                    Err(e) => return Err(e.message)
-                  }
-                  let ns : Array[base_codec::Json] = []
-                  for n in rows {
-                    ns.push(base_codec::json_obj([("at", base_codec::json_int64(n.at)), ("text", base_codec::json_str(n.text))]))
-                  }
-                  base_codec::json_arr(ns)
+              let notices_json = match at.get(id) {
+                Some(idx) => match base_codec::json_get(merged[idx].1, "notices") {
+                  Some(base_codec::Json::Arr(ns)) => base_codec::json_arr(ns)
+                  _ => base_codec::json_arr([])
                 }
-                None => match at.get(id) {
-                  Some(idx) => match base_codec::json_get(merged[idx].1, "notices") {
-                    Some(base_codec::Json::Arr(ns)) => base_codec::json_arr(ns)
-                    _ => base_codec::json_arr([])
-                  }
-                  None => base_codec::json_arr([])
-                }
+                None => base_codec::json_arr([])
               }
               base_codec::json_obj([
                 ("state", base_codec::json_str(state_name(j.state))),
@@ -143,9 +131,9 @@ fn overlay_jobs_ends(
           None => ()
         }
       }
-      Ok(base_codec::json_obj(merged))
+      base_codec::json_obj(merged)
     }
-    other => Ok(other)
+    other => other
   }
 }
 
@@ -161,7 +149,7 @@ fn remote_store_jobs_ends(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  overlay_jobs_ends(raw, jobs, ids, with_notices=with_notices, db=Some(db))
+  Ok(overlay_jobs_ends(raw, jobs, ids, with_notices=with_notices))
 }
 
 fn RemoteJobsEndsJob::run_with(
@@ -228,17 +216,13 @@ fn RemoteJobsEndsDesk::finish(
   jobs : station_jobs::JobManager,
   req_id : Int64,
   res : Result[String, String],
-  db : Option[sql_db::Db] = None,
 ) -> Unit {
   match self.waiters.get(req_id) {
     Some((ids, with_notices, done)) => {
       self.waiters.remove(req_id)
       match res {
         Ok(raw) => match base_codec::json_parse(raw) {
-          Ok(db_json) => match overlay_jobs_ends(db_json, jobs, ids, with_notices=with_notices, db=db) {
-            Ok(merged) => done(Ok(merged))
-            Err(msg) => done(Err(rpc_err(msg)))
-          }
+          Ok(db_json) => done(Ok(overlay_jobs_ends(db_json, jobs, ids, with_notices=with_notices)))
           Err(e) => done(Err(rpc_err("invalid jobsEnds payload: " + e)))
         }
         Err(msg) => done(Err(rpc_err(msg)))
@@ -269,7 +253,7 @@ fn Remoting::start_jobs_ends(
 }
 
 fn Remoting::finish_jobs_ends(self : Remoting, req_id : Int64, res : Result[String, String]) -> Unit {
-  self.jobs_ends.finish(self.jobs, req_id, res, db=Some(self.db))
+  self.jobs_ends.finish(self.jobs, req_id, res)
 }
 
 // Off-actor `WaitPool` job copying a local/sandbox upload source file into `<real_self>/spool/.part.<rand>`

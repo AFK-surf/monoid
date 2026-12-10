@@ -15,8 +15,10 @@ export const JOBS_ENDS = "SELECT id, state, ended_at FROM job_ends WHERE id IN (
 /// Until the old jobs are copied, the jobs table answers.
 export const JOBS_ENDS_BEFORE_BACKFILL = "SELECT id, state, ended_at FROM jobs WHERE id IN (SELECT value FROM json_each(?1))";
 /// Latest notices per job for batched `push_missed` startup checks (capped per job at PUSH_NOTICES_LIMIT).
-/// Reverse order on `(job_id, at)` lets SQLite stream directly from `job_notices_by_job` with no temp B-tree sort.
+/// Reverse order on `(job_id, at)` lets SQLite stream directly from `job_notices_by_job` with no temp B-tree sort;
+/// `Store.addJobNotice` / `station_store::add_job_notice` already prune each job to at most 50 rows on insert.
 export const JOB_NOTICES_BATCH = "SELECT job_id, at, text FROM job_notices WHERE job_id IN (SELECT value FROM json_each(?1)) ORDER BY job_id DESC, at DESC, rowid DESC";
+/// Must match `sessions_remote::PUSH_NOTICES_LIMIT` (`said_k`) and `readops_core/src/jobs_ends.pion` `PUSH_NOTICES_LIMIT`.
 export const PUSH_NOTICES_LIMIT = 20;
 
 // After each write, the ids it may have changed are read again from jobs. REPLACE can remove another job by its token

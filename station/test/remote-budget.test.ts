@@ -268,6 +268,18 @@ describe("remote's budget", { concurrency: true }, () => {
     }
     assert.ok(getJobCalls <= 2, `getJob only for changed tasks, got ${getJobCalls}`);
     assert.ok(jobNoticesCalls <= 2, `jobNotices only for changed tasks, got ${jobNoticesCalls}`);
+
+    // Real-DB hash parity: Store.jobsEnds(..., true) matches Store.getJob + Store.jobNotices(id, 20) byte-for-byte.
+    const endedSample = readEnds!(["remote_pm0", "remote_pm1", "remote_pm519"], true);
+    for (const jid of ["remote_pm0", "remote_pm1", "remote_pm519"]) {
+      const job = origGetJob(jid)!;
+      const end = endedSample[jid]!;
+      assert.equal(
+        hash([end.state, end.endedAt, end.notices ?? []]),
+        hash([job.state, job.endedAt, origJobNotices(jid, 20)]),
+        `hash parity for ${jid}`,
+      );
+    }
   });
 
   test("when a tree last changed is not looked for past its bound, nor on another disk", async () => {

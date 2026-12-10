@@ -29,6 +29,9 @@ fn job_ends_ready(db : sql_db::Db) -> Result[Bool, ReadError] {
   }
 }
 
+/// Must match `sessions_remote::PUSH_NOTICES_LIMIT` (`said_k`) and `station/src/store/job-ends.ts` `PUSH_NOTICES_LIMIT`.
+/// Each job's rows in `job_notices` are already pruned on insert to `JOB_NOTICES = 50` (`JOB_NOTICES_KEEP = 50`),
+/// so streaming in reverse index order (`job_notices_by_job`) is strictly bounded with zero temp B-tree sort.
 let PUSH_NOTICES_LIMIT : Int = 20
 
 /// `job-ends.ts` `readJobsEnds`: `{ [id]: { state, endedAt, notices? } }` of the ids the store has, from job_ends once
