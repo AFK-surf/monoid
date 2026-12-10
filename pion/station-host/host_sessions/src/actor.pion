@@ -74,6 +74,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.sched_stands_all()
   remoting.events.status_sink = status_events
   remoting.events.status_procs = status_procs
+  // (what the store says moved, by key, for the Comma Task index's chats-only builds: comma_indexes.pion)
+  remoting.events.on_rows = Some(fn(rows : Array[base_codec::Json]) -> Unit { comma_bridge.nudge_rows(rows) })
   let store_watch = StoreWatch::new(db)
   match (plane, connects) { (Some(p), Some(c)) => p.busy_terminals(c.open_terminals); _ => () }
   // (handover runners are adopted on startup and released once finished)
@@ -413,8 +415,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
         watch.at(STEP_ROUND)
         if stall_ms > 0L { sleep_ms(w, stall_ms.to_int()); stall_ms = 0L }
+        // (a write of this actor's own: what it moved is known by the rows it told, `nudge_rows`; one told by none moved
+        // any chat as far as the Task index knows, read whole)
+        let keyed = comma_bridge.take_keyed()
         if store_watch.look(copies) {
-          comma_bridge.nudge_index(true)
+          if !keyed { comma_bridge.nudge_all() }
           if store_watch.legacy_said { enqueue_legacy_said() }
         }
         engine.tr.drain()

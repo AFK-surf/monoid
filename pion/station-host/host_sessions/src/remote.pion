@@ -230,7 +230,7 @@ fn open_remoting_opt(w : Option[World], engine : SessionEngine, data : String, a
           r.events.changed(rows)
           match r.xshare { Some(x) => x.store_changed(rows); None => () }
           match copies { Some(c) => c.told(said); None => () }
-          comma.nudge_index(true)
+          comma.nudge_rows(rows)
         }
         return
       }
@@ -529,7 +529,11 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method() == "comma.changed" {
     // (another station's chat moved or was read: a Task index here built anew within a second, its reads taken in)
     if req.workspace.trim() == "" { req.answer(Err("not this workspace")); return }
-    if owner.comma_bridge.index_kept.load() > 0 { let _ = owner.comma_bridge.index_in.send(host_connects::CommaIndexAsk::Changed(req.workspace, true)) }
+    // (what moved of its chats, when it says so: those alone read of it; a station from before says none: all of it)
+    if owner.comma_bridge.index_kept.load() > 0 {
+      owner.comma_bridge.moved_there(req.workspace, req.peer, request)
+      let _ = owner.comma_bridge.index_in.send(host_connects::CommaIndexAsk::Changed(req.workspace, true))
+    }
     match base_codec::json_get(request, "active") {
       Some(a) => if owner.owner_active.merge_peer(a, host_shim::wall_ms()) { owner.comma_bridge.push_metadata_all() }
       None => ()

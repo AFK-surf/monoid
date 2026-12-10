@@ -8,7 +8,7 @@ import { resourceChats, usage } from "./usage.ts";
 import { usageWorkload } from "./usage-workload.ts";
 import { usageCallsPage } from "./store.ts";
 import { usageTurns } from "../../src/store/usage.ts";
-import { HOME, type Of, outflowChats, outflowMessages, outflowUsage } from "./outflow.ts";
+import { HOME, type Of, chatKeysOf, outflowChats, outflowMessages, outflowUsage } from "./outflow.ts";
 import type { PageBase } from "../../src/sessions/page.ts";
 
 /// A whole number from the args (another station's may say anything), else 0.
@@ -44,8 +44,9 @@ export const usageOps: Record<string, ReadOp> = {
   outflowUsage: (store, a) => outflowUsage(store, a.lang, num(a.from), Math.min(num(a.to), num(a.from) + SPAN_MAX_MS), Math.max(-1440, Math.min(num(a.tz), 1440)), outflowOf(a.ws)),
   // `limit`: a page of them, after `before`; absent, all. `pages`: where this station's session pages are (the
   // station gives it, comma/module.ts), to link each chat with.
+  // `threads`, `sessions`: only these chats and those of these sessions (chatKeysOf), with `gone`.
   outflowChats: (store, a) =>
-    outflowChats(store, num(a.since), outflowOf(a.ws), typeof a.limit === "number" ? { limit: Math.min(Math.max(num(a.limit), 1), 1000), before: typeof a.before === "string" ? a.before : null } : null, pagesOf(a.pages)),
+    outflowChats(store, num(a.since), outflowOf(a.ws), typeof a.limit === "number" ? { limit: Math.min(Math.max(num(a.limit), 1), 1000), before: typeof a.before === "string" ? a.before : null } : null, pagesOf(a.pages), chatKeysOf(a)),
   // A chat's messages, as the Router reads it through a Comma connect (`task.read`).
   outflowMessages: (store, a) => outflowMessages(store, num(a.thread), num(a.after), Math.min(Math.max(num(a.limit), 1), 500), outflowOf(a.ws), a.messagesOnly === true),
   machineSessions: (store) => machineSessions(store),

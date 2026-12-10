@@ -1,0 +1,144 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// A chats-only build of what moved (comma_indexes.pion `comma_build_moved`, stats.ts `#goneOf`): applying a whole build
+// and then the chats read by key, with what each station says is gone, leaves the Task index as one whole build of the
+// chats as they are now; a station read whole (said `whole`, or from before keys) loses every chat it does not give.
+
+fn kr_chat(thread : Int, state : String) -> base_codec::Json {
+  match base_codec::json_parse("{\"thread\":" + thread.to_string() + ",\"surface\":\"stillfail\",\"title\":\"Chat " + thread.to_string() + "\",\"state\":\"" + state + "\",\"creator\":{\"ref\":\"ann@x\",\"email\":\"ann@x\"},\"createdAt\":1,\"lastActiveAt\":" + (100 + thread).to_string() + ",\"archived\":false,\"agents\":[]}") {
+    Ok(j) => j
+    Err(_) => panic("bad chat")
+  }
+}
+
+fn kr_rows(station : Option[String], chats : Array[base_codec::Json]) -> StationRows { StationRows::{ station: station, usage: None, chats: chats } }
+
+fn kr_tasks(db : sql_db::Db) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row("SELECT key, json FROM task_index WHERE removed = 0 ORDER BY key", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sb.write_string(cur.str(0))
+    sb.write_string("=")
+    sb.write_string(cur.str(1))
+    sb.write_string("\n")
+  }) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  sb.to_string()
+}
+
+fn kr_db() -> sql_db::Db { match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) } }
+
+test "comma-keyed: a whole build and then the chats that moved leave the Task index as one whole build now" {
+  let day = "2026-11-01"
+  let live = kr_db()
+  let here0 = [kr_chat(1, "working"), kr_chat(2, "working"), kr_chat(3, "working"), kr_chat(4, "all_done")]
+  let there0 = [kr_chat(1, "working"), kr_chat(2, "need_human")]
+  let _ = match comma_apply_rows(live, [kr_rows(None, here0), kr_rows(Some("st2"), there0)], [], day, false) { Ok(v) => v; Err(e) => panic(e) }
+  // Chat 2 here moved on, 3 went, 5 is new; chat 1 of st2 asks for someone; st3 was not read this time.
+  let moved_here = [kr_chat(2, "need_human"), kr_chat(5, "working")]
+  let moved_there = [kr_chat(1, "need_human")]
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("", Some([base_codec::json_int(3)])), ("st2", Some([]))]
+  let _ = match comma_apply_rows(live, [kr_rows(None, moved_here), kr_rows(Some("st2"), moved_there)], [], day, false, task_drop=Some(comma_moved_drop(gone, []))) { Ok(v) => v; Err(e) => panic(e) }
+  let whole = kr_db()
+  let here1 = [kr_chat(1, "working"), kr_chat(2, "need_human"), kr_chat(4, "all_done"), kr_chat(5, "working")]
+  let there1 = [kr_chat(1, "need_human"), kr_chat(2, "need_human")]
+  let _ = match comma_apply_rows(whole, [kr_rows(None, here1), kr_rows(Some("st2"), there1)], [], day, false) { Ok(v) => v; Err(e) => panic(e) }
+  debug_assert(kr_tasks(live) == kr_tasks(whole), "keyed:\n" + kr_tasks(live) + "whole:\n" + kr_tasks(whole))
+  debug_assert(!kr_tasks(live).contains("\n3=") && !kr_tasks(live).starts_with("3="), "the chat gone is taken away")
+  live.close()
+  whole.close()
+}
+
+test "comma-keyed: a station read whole loses what it does not give; one not read, nothing; another read by key, only what it says" {
+  let day = "2026-11-01"
+  let db = kr_db()
+  let _ = match comma_apply_rows(db, [kr_rows(None, [kr_chat(1, "working")]), kr_rows(Some("st-old"), [kr_chat(1, "working"), kr_chat(2, "working")]), kr_rows(Some("st-down"), [kr_chat(7, "working")])], [], day, false) { Ok(v) => v; Err(e) => panic(e) }
+  // st-old answered whole (no `gone`): its chat 2 is no more; st-down was not read; here was read by key, nothing gone.
+  let gone : Array[(String, Option[Array[base_codec::Json]])] = [("", Some([])), ("st-old", None)]
+  let _ = match comma_apply_rows(db, [kr_rows(None, []), kr_rows(Some("st-old"), [kr_chat(1, "working")])], ["st-down"], day, false, task_drop=Some(comma_moved_drop(gone, ["st-down"]))) { Ok(v) => v; Err(e) => panic(e) }
+  let tasks = kr_tasks(db)
+  debug_assert(tasks.contains("1=") && tasks.contains("1@st-old=") && tasks.contains("7@st-down="), tasks)
+  debug_assert(!tasks.contains("2@st-old="), "the whole station's chat not given goes: " + tasks)
+  db.close()
+}
+
+test "comma-keyed: what moved is kept by station and taken whole past MOVED_MOST" {
+  let moved : Map[String, ChatsMoved] = Map::new()
+  let said = fn(s : String) -> base_codec::Json { match base_codec::json_parse(s) { Ok(j) => j; Err(_) => panic("bad") } }
+  debug_assert(!moved_note(moved, said("{\"ws\":\"\",\"station\":\"\",\"threads\":[3,4],\"sessions\":[\"s\"]}")), "keys")
+  debug_assert(!moved_note(moved, said("{\"ws\":\"w\",\"station\":\"st2\",\"whole\":true}")), "a station whole")
+  debug_assert(moved_note(moved, said("{\"all\":true}")), "any chat of any station")
+  debug_assert(moved_count(moved) == 3, "two chats and a session")
+  let text = moved_json(moved)
+  debug_assert(text.contains("\"st2\":{\"whole\":true}") && text.contains("\"sessions\":[\"s\"]"), text)
+  let big : Map[String, ChatsMoved] = Map::new()
+  let ts : Array[base_codec::Json] = []
+  for i in 0..<(MOVED_MOST + 1) { ts.push(base_codec::json_int(i + 1)) }
+  let _ = moved_note(big, base_codec::json_obj([("station", base_codec::json_str("")), ("threads", base_codec::json_arr(ts))]))
+  debug_assert(moved_count(big) > MOVED_MOST, "past MOVED_MOST a build reads whole (IndexKeeper::build)")
+}
+
+test "comma-keyed: a station asked by key answers by key; one from before keys answers whole and is read on page by page" {
+  let keys = base_codec::json_obj([("threads", base_codec::json_arr([base_codec::json_int(2)])), ("sessions", base_codec::json_arr([]))])
+  let asked : Array[String] = []
+  let new_station = fn(op : String, args : base_codec::Json) -> Result[String, String] {
+    asked.push(op + " " + base_codec::json_stringify(args))
+    Ok("{\"since\":0,\"chats\":[{\"thread\":2,\"state\":\"working\"}],\"gone\":[7]}")
+  }
+  match comma_station_rows_keyed(new_station, Some("st2"), 0L, 1L, false, Some(keys)) {
+    Ok((rows, gone)) => {
+      debug_assert(rows.chats.length() == 1, "its chat")
+      debug_assert(match gone { Some(g) => base_codec::json_stringify(base_codec::json_arr(g)) == "[7]"; None => false }, "what it says is gone")
+    }
+    Err(e) => panic(e)
+  }
+  debug_assert(asked.length() == 1 && asked[0].contains("\"threads\":[2]") && asked[0].contains("\"sessions\":[]"), asked[0])
+  let old_asked : Array[String] = []
+  let old_station = fn(op : String, args : base_codec::Json) -> Result[String, String] {
+    old_asked.push(base_codec::json_stringify(args))
+    if base_codec::json_stringify(args).contains("\"before\"") {
+      Ok("{\"since\":0,\"chats\":[{\"thread\":1}],\"more\":false,\"next\":null}")
+    } else {
+      Ok("{\"since\":0,\"chats\":[{\"thread\":3},{\"thread\":2}],\"more\":true,\"next\":\"5.2\"}")
+    }
+  }
+  match comma_station_rows_keyed(old_station, Some("st-old"), 0L, 1L, false, Some(keys)) {
+    Ok((rows, gone)) => {
+      debug_assert(rows.chats.length() == 3, "every chat of it, page by page")
+      debug_assert(gone is None, "taken as a whole read of it")
+    }
+    Err(e) => panic(e)
+  }
+  debug_assert(old_asked.length() == 2 && !old_asked[1].contains("threads"), "the next page asked as a whole read's")
+  // A keyed answer whose `gone` is not chat ids is refused, never taken whole.
+  let bad = fn(_op : String, _a : base_codec::Json) -> Result[String, String] { Ok("{\"chats\":[],\"gone\":[\"x\"]}") }
+  debug_assert(comma_station_rows_keyed(bad, None, 0L, 1L, false, Some(keys)) is Err(_), "refused")
+}
+
+test "comma-keyed: a station of two workspaces tells and builds nothing of one for what moved in the other" {
+  let db = kr_db()
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  let run = fn(sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } }
+  run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','c','s','claude','p','/w','s1',1,1,'W1'),('s2','c','s','claude','p','/w','s2',1,1,'W2')")
+  run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','C','t1',1),(2,'chat','C','t2',1)")
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','c',1),(2,'s2','c',1)")
+  let said = match base_codec::json_parse("{\"ws\":\"\",\"station\":\"\",\"threads\":[1,9],\"sessions\":[\"s1\"]}") { Ok(j) => j; Err(_) => panic("bad") }
+  let w1 = moved_here_in(Some(db), "W1", "H0", said)
+  debug_assert(match w1 { Some(j) => base_codec::json_stringify(j).contains("\"threads\":[1,9]") && base_codec::json_stringify(j).contains("\"sessions\":[\"s1\"]"); None => false }, "W1's moves, and a chat gone (9) of every workspace")
+  let only_w1 = match base_codec::json_parse("{\"ws\":\"\",\"station\":\"\",\"threads\":[1],\"sessions\":[\"s1\"]}") { Ok(j) => j; Err(_) => panic("bad") }
+  debug_assert(moved_here_in(Some(db), "W2", "H0", only_w1) is None, "nothing of W2's index moved: it reads nothing")
+  let one : Map[String, ChatsMoved] = Map::new()
+  let _ = moved_note(one, only_w1)
+  let told = match comma_told_keys(Some(db), "W2", "H0", one[""]) { Some(k) => k; None => panic("keys known") }
+  debug_assert(!comma_tells(told, false), "W2's stations are not told: " + base_codec::json_stringify(told))
+  debug_assert(comma_tells(told, true), "with reads to tell they are, with no key")
+  let empty : Map[String, ChatsMoved] = Map::new()
+  let _ = moved_note(empty, match base_codec::json_parse("{\"station\":\"st2\",\"threads\":[],\"sessions\":[]}") { Ok(j) => j; Err(_) => panic("bad") })
+  let _ = moved_note(empty, match base_codec::json_parse("{\"station\":\"st3\",\"whole\":true}") { Ok(j) => j; Err(_) => panic("bad") })
+  let kept = moved_said(empty)
+  debug_assert(kept.length() == 1 && kept.contains("st3"), "a station that moved nothing is not read")
+  db.close()
+}
