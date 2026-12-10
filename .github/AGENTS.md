@@ -113,8 +113,8 @@
   directly after their builds without waiting on `check*` (`done` still waits on `check*` so `deployed/beta` never
   advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop-put`,
   `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
-  API with token, wrangler only without). `release-prune` runs after `put`/`tui-put` without blocking `done` or
-  `station-update`.
+  API with token, wrangler only without). `release-prune` and `timing` run after the run ends
+  (`workflows/pipeline-after.yml`).
 - No platform's beta holds back the others' (`put` publishes whatever `desktop`/`desktop-build`, `desktop-win`,
   `desktop-win-arm64`, `station`, and `android` finished): Apple notary, cold Windows builds, or cut uploads must not
   block sibling feeds. A failed or cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it
