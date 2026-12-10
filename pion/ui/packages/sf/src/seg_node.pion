@@ -45,7 +45,10 @@ fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chose
     .gap(.Is(gap), loc="src/controls/seg_node.pion@ui")
     .height(.By(fn() { Some(height_by()) }), loc="src/controls/seg_node.pion@ui")
     .radius(.Is(comma_control_corner), loc="src/controls/seg_node.pion@ui")
-    .ground(.By(fn() { let t = theme(); if t.dark { t.p.canvas } else { t.p.card2 } }), loc="src/controls/seg_node.pion@ui")
+    .ground(.By(fn() {
+      let t = theme()
+      if t.dark { t.p.canvas } else { t.p.card2 }
+    }), loc="src/controls/seg_node.pion@ui")
     |> ignore
     // Sliding raised thumb painted behind labels on `comma_spring_unit()`.
     let thumb_geom = fn() -> (Double, Double) {
@@ -373,32 +376,32 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
       }, said, loc=loc)
     } else {
       glass::liquid_segmented_node(inner, labels, chosen, choose, drag=thumb.dd, glass_track=false, pad=seg_inset, gap=0.0, widths=item_widths, height_by=track_h, kind=.Radio, said=said, shown=fn() { !menu() }, render_item=fn(opt, idx, _is_chosen) {
-      let idx_f = idx.to_double()
-      let in_panel = opt.lent(panel_in_lent) is Some(_) || opt.lent(floating_host_lent) is Some(_)
-      opt.box(fn(w) {
-        w
-        .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
-        .words_look(.By(fn() {
-          opt.words_redone() |> ignore
-          let (size, line) = ui::tree_theme().text_size(.Base)
-          let k = smaller()
-          let (size, line) = if k == 1.0 {
-            (size, line)
-          } else {
-            (node_sp_of(w, node_sp(w, size) * k), node_sp_of(w, node_sp(w, line) * k))
-          }
-          view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
-        }), loc="src/controls/seg_node.pion@ui")
-        .ink(.By(fn() {
-          let lit = dclamp(1.0 - (thumb.dd.value(w) - idx_f).abs(), 0.0, 1.0)
-          let p = theme().p
-          let off = if theme().dark && in_panel { mix(p.text, 0.3, p.muted) } else { p.muted }
-          ui::blend(off, p.text, lit)
-        }), loc="src/controls/seg_node.pion@ui")
+        let idx_f = idx.to_double()
+        let in_panel = opt.lent(panel_in_lent) is Some(_) || opt.lent(floating_host_lent) is Some(_)
+        opt.box(fn(w) {
+          w
+          .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
+          .words_look(.By(fn() {
+            opt.words_redone() |> ignore
+            let (size, line) = ui::tree_theme().text_size(.Base)
+            let k = smaller()
+            let (size, line) = if k == 1.0 {
+              (size, line)
+            } else {
+              (node_sp_of(w, node_sp(w, size) * k), node_sp_of(w, node_sp(w, line) * k))
+            }
+            view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          }), loc="src/controls/seg_node.pion@ui")
+          .ink(.By(fn() {
+            let lit = dclamp(1.0 - (thumb.dd.value(w) - idx_f).abs(), 0.0, 1.0)
+            let p = theme().p
+            let off = if theme().dark && in_panel { mix(p.text, 0.3, p.muted) } else { p.muted }
+            ui::blend(off, p.text, lit)
+          }), loc="src/controls/seg_node.pion@ui")
+          |> ignore
+        }, loc="src/controls/seg_node.pion@ui")
         |> ignore
-      }, loc="src/controls/seg_node.pion@ui")
-      |> ignore
-    }, loc=loc)
+      }, loc=loc)
     }
     seg.grow(.Is(1.0), loc="src/controls/seg_node.pion@ui").laid_nowhere(.By(menu), loc="src/controls/seg_node.pion@ui") |> ignore
     // not side by side: the chosen one's words (cut short where they must be), a chevron at its end; pressed, a pick of
