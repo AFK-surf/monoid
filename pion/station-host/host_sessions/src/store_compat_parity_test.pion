@@ -558,9 +558,9 @@ test "parity(store-compat): copied v12 station DB full reader/writer equivalence
       let mut out_eof = false
       let mut err_eof = false
       let mut code = -1
-      let deadline = host_shim::now_ms() + 10000L
-      // Its exit and its output come on threads of their own: read on to both pipes' ends, not only to the exit.
-      while !(exited && out_eof && err_eof) && host_shim::now_ms() < deadline {
+      // Its exit and its output come on threads of their own: read on to both pipes' ends, not only to the exit (no time
+      // bound: one that never ends is the job's to end).
+      while !(exited && out_eof && err_eof) {
         match host_shim::wait(25L) {
           Some(host_shim::HostEvent::Sys(id, payload)) if id == ev_id => {
             match station_sys::decode_sys_event(payload) {

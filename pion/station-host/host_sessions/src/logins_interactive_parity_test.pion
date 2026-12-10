@@ -28,24 +28,26 @@ fn lip_at(clock : Array[Int64], at : Int64) -> Int64 {
   at
 }
 
-fn lip_pump_until(lg : Logins, id : String, pred : () -> Bool, max_iters : Int = 60) -> Bool {
-  let idle_limit = if max_iters < 60 { max_iters } else { 60 }
-  let deadline_us = clock_monotonic_us() + max_iters.to_int64() * 200000L
-  let mut idle = 0
-  while idle < idle_limit && clock_monotonic_us() < deadline_us {
+// Until `pred` holds (true), or the login's process has ended without it (false, its last screen said): no time bound,
+// so a slow machine only makes it wait longer; one that never answers is the job's to end. (The 200 ms is how often
+// `pred` is looked at again for what no event says, a helper's process for one, never a deadline.) A process is gone
+// from `procs` only once it exited and both its outputs ended, so its screen is whole by then.
+fn lip_pump_until(lg : Logins, id : String, pred : () -> Bool) -> Bool {
+  while true {
     if pred() { return true }
+    if !lg.procs.contains(id) {
+      let _ = host_shim::write_stderr_line("login " + id + " ended before what was waited for; its screen:\n" + lip_screen_text(lg, id))
+      return false
+    }
     match host_shim::wait(200L) {
       Some(host_shim::HostEvent::Sys(eid, bytes)) => {
-        idle = 0
         let _ = lg.on_sys(eid, bytes)
         lg.read_opened(id)
       }
-      _ => {
-        idle += 1
-      }
+      _ => ()
     }
   }
-  pred()
+  false
 }
 
 fn lip_get(lg : Logins, id : String) -> station_devices::LoginView {
@@ -219,7 +221,7 @@ test "parity(logins): interactive device-code login via Logins::act, auto Enter-
   let big_code = "const chunk = 'A'.repeat(65536);\nfor (let i = 0; i < 33; i++) process.stdout.write(chunk);\nprocess.stdout.write('\\nFINAL_PROMPT_MARKER\\n');\nprocess.stdin.resume();\nprocess.stdin.on('data', () => process.exit(0));\n"
   lip_assert(station_sys::write_file_atomic(big_js, big_code.to_bytes()), "write fakebig.mjs")
   let big_v = match lg.start(["node", big_js], None, starter, None) { Ok(v) => v; Err(e) => panic(e) }
-  lip_assert(lip_pump_until(lg, big_v.id, fn() -> Bool { lip_screen_text(lg, big_v.id).contains("FINAL_PROMPT_MARKER") }, max_iters=8000), "2.1 MiB output must preserve trailing prompt")
+  lip_assert(lip_pump_until(lg, big_v.id, fn() -> Bool { lip_screen_text(lg, big_v.id).contains("FINAL_PROMPT_MARKER") }), "2.1 MiB output must preserve trailing prompt")
   let _ = lg.manager.input(big_v.id, Some("go"), Some(station_devices::LoginKey::Enter))
   lip_assert(lg.flush(big_v.id), "flush bigout ok")
   lip_assert(lip_pump_until(lg, big_v.id, fn() -> Bool { !lg.procs.contains(big_v.id) }), "bigout exited cleanly")
