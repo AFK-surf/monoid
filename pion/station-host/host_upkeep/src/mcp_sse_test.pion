@@ -116,6 +116,10 @@ test "ManagedMcp failed bumps gen so duplicate same-generation Exited counts onl
     stop: host_runtime::CancelToken::new(),
     plane: None,
     peers: host_mesh::PeerQueue::new(),
+    roster_latch: host_mesh::RosterLatch::new(),
+    local_snapshots: Mutex::new(Map::new()),
+    peer_catalog: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()),
     remote: Mutex::new(Map::new()),
     calls: AtomicInt::new(0),
   }
@@ -161,6 +165,10 @@ test "ManagedMcp shared_list and shared_call bind workspace isolation to authent
     stop: host_runtime::CancelToken::new(),
     plane: None,
     peers: host_mesh::PeerQueue::new(),
+    roster_latch: host_mesh::RosterLatch::new(),
+    local_snapshots: Mutex::new(Map::new()),
+    peer_catalog: Mutex::new(Map::new()),
+    last_broadcast: Mutex::new(Map::new()),
     remote: Mutex::new(Map::new()),
     calls: AtomicInt::new(0),
   }

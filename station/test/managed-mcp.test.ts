@@ -690,15 +690,17 @@ test("cross-station shared MCP exposes shared:true servers to peers over mesh an
     });
     const mgrB = new ManagedMcp({
       config: configB,
+      workspaces: () => ["ws-1"],
       peers: () => [{ id: "station-a-id", name: "Station-A" }],
       ask: async (station, req) => {
         assert.equal(station, "station-a-id");
-        return await mgrA.handlePeer("station-b-id", req);
+        return await mgrA.handlePeer("station-b-id", req, "ws-1");
       },
     });
 
     await mgrA.start();
     await mgrB.start();
+    await mgrB.syncWorkspace("ws-1");
     try {
       // View reflects shared flag accurately.
       assert.equal(mgrA.view().find((v) => v.name === "pub")?.shared, true);
@@ -897,4 +899,162 @@ test("RemoteMcpClient.close resolves when a hanging HTTP DELETE is aborted by it
   await client.connect();
   await client.close();
   assert.equal(deleteAborted, true, "close() must resolve once the hanging DELETE is aborted by its timeout");
+});
+
+// ── 11. Snapshot-backed tools/list, mesh digest sync & cross-workspace isolation ──
+
+test("tools/list reads only cached snapshots (zero RPCs), preserves tools across disconnects/restarts, and isolates workspaces", async () => {
+  const dirA = mkdtempSync(join(tmpdir(), "sf-mcp-snapA-"));
+  const dirB = mkdtempSync(join(tmpdir(), "sf-mcp-snapB-"));
+  try {
+    const configA = new ConfigFile(dirA);
+    configA.update((raw) => {
+      raw.mcpServers = {
+        winnow: { command: "fake", shared: true },
+        docs: { command: "fake", shared: true },
+      };
+    });
+    const configB = new ConfigFile(dirB);
+
+    const eventsByServer = new Map<string, McpClientEvents>();
+    let winnowTools: UpstreamTool[] = [{ name: "list_cases", description: "List cases", inputSchema: { type: "object", properties: {} } }];
+    let docsTools: UpstreamTool[] = [{ name: "search", description: "Search docs", inputSchema: { type: "object", properties: {} } }];
+    let blockConnect = false;
+    const connectGate = Promise.withResolvers<void>();
+
+    const makeClientA = (name: string, _cfg: unknown, events: McpClientEvents): McpClient => {
+      eventsByServer.set(name, events);
+      return {
+        connect: async () => {
+          if (blockConnect) await connectGate.promise;
+          return name === "winnow" ? [...winnowTools] : [...docsTools];
+        },
+        listTools: async () => (name === "winnow" ? [...winnowTools] : [...docsTools]),
+        callTool: async (tool) => ({ content: [{ type: "text", text: `${name}:${tool}` }] }),
+        close: async () => {},
+      };
+    };
+
+    const askLog: Array<{ station: string; method: string; server?: string }> = [];
+    let peerAOffline = false;
+    const peerBMap: Record<string, Array<{ id: string; name: string }>> = {
+      "ws-1": [{ id: "station-a", name: "Station-A" }],
+      "ws-2": [{ id: "station-c", name: "Station-C" }],
+    };
+
+    const mgrA = new ManagedMcp({
+      config: configA,
+      dataDir: dirA,
+      workspaces: () => ["ws-1"],
+      peers: () => [{ id: "station-b", name: "Station-B" }],
+      ask: async (_station, req) => mgrB.handlePeer("station-a", req, "ws-1"),
+      makeClient: makeClientA,
+    });
+
+    const mgrB = new ManagedMcp({
+      config: configB,
+      dataDir: dirB,
+      workspaces: () => ["ws-1", "ws-2"],
+      peers: (ws) => peerBMap[ws] ?? [],
+      ask: async (station, req) => {
+        askLog.push({ station, method: String(req.method ?? ""), ...(typeof req.server === "string" ? { server: req.server } : {}) });
+        if (station === "station-a") {
+          if (peerAOffline) throw new Error("peer unreachable");
+          return await mgrA.handlePeer("station-b", req, "ws-1");
+        }
+        if (station === "station-c") {
+          // Legacy peer that does not implement mcp.digest -> falls back to mcp.list.
+          if (req.method === "mcp.digest") throw new Error("unknown mcp peer method: mcp.digest");
+          if (req.method === "mcp.list") {
+            return { servers: [{ name: "ws2only", tools: [{ name: "secret", description: "ws2 only", inputSchema: { type: "object", properties: {} } }] }] };
+          }
+        }
+        throw new Error(`unexpected peer ${station}`);
+      },
+    });
+
+    await mgrA.start();
+    await mgrB.start();
+    await mgrB.syncWorkspace("ws-1");
+    await mgrB.syncWorkspace("ws-2");
+
+    // 1. Per-server mcp.list was used on new peer A, and legacy fallback worked on peer C.
+    assert.ok(askLog.some((a) => a.station === "station-a" && a.method === "mcp.digest"));
+    assert.ok(askLog.some((a) => a.station === "station-a" && a.method === "mcp.list" && a.server === "winnow"));
+    assert.ok(askLog.some((a) => a.station === "station-a" && a.method === "mcp.list" && a.server === "docs"));
+    assert.ok(askLog.some((a) => a.station === "station-c" && a.method === "mcp.list" && a.server === undefined));
+
+    // 2. exposedFor does ZERO RPCs and strictly isolates workspaces; exposed() never leaks peer tools.
+    const countBefore = askLog.length;
+    assert.deepEqual(mgrB.exposed().map((t) => t.name), [], "exposed() must not leak peer tools across workspaces");
+    const ws1Tools = (await mgrB.exposedFor("ws-1")).map((t) => t.name).sort();
+    const ws2Tools = (await mgrB.exposedFor("ws-2")).map((t) => t.name).sort();
+    assert.deepEqual(ws1Tools, ["docs__search", "winnow__list_cases"]);
+    assert.deepEqual(ws2Tools, ["ws2only__secret"]);
+    assert.equal(askLog.length, countBefore, "exposedFor must perform zero mesh RPCs");
+
+    // 3. Re-syncing unchanged peer A fetches zero mcp.list calls (hashes match).
+    const beforeResync = askLog.length;
+    await mgrB.syncWorkspace("ws-1");
+    assert.equal(askLog.slice(beforeResync).filter((a) => a.method === "mcp.list").length, 0);
+
+    // 4. Local upstream disconnect keeps tools declared in exposed() and host mcp.list/mcp.digest, while call fails cleanly.
+    eventsByServer.get("winnow")?.onExit?.(new Error("upstream dropped"));
+    assert.equal(mgrA.view().find((v) => v.name === "winnow")?.status, "reconnecting");
+    assert.ok(mgrA.exposed().some((t) => t.name === "winnow__list_cases"), "disconnected local server keeps tools declared");
+    const hostDigest = (await mgrA.handlePeer("station-b", { method: "mcp.digest", workspace: "ws-1" }, "ws-1")) as { servers: Record<string, string> };
+    assert.ok("winnow" in hostDigest.servers, "reconnecting shared server remains in host mcp.digest");
+    const failedCall = await mgrA.exposed().find((t) => t.name === "winnow__list_cases")!.content!("s1", {});
+    assert.equal(failedCall.isError, true);
+    assert.match((failedCall.content[0] as { text: string }).text, /not available right now \(reconnecting\)/);
+
+    // 5. Peer A going offline does NOT wipe B's cached snapshot.
+    peerAOffline = true;
+    await mgrB.syncWorkspace("ws-1");
+    assert.deepEqual((await mgrB.exposedFor("ws-1")).map((t) => t.name).sort(), ["docs__search", "winnow__list_cases"]);
+
+    // 6. Explicit unshare/removal on A pushes mcp.changed and removes only that server on B.
+    peerAOffline = false;
+    configA.update((raw) => {
+      raw.mcpServers.docs.shared = false;
+    });
+    await mgrA.syncConfig();
+    await mgrB.syncWorkspace("ws-1");
+    assert.deepEqual((await mgrB.exposedFor("ws-1")).map((t) => t.name), ["winnow__list_cases"]);
+
+    // 7. Close & restart both stations with blocked connect / offline peer: snapshots load from disk immediately!
+    await mgrA.close();
+    await mgrB.close();
+
+    blockConnect = true;
+    peerAOffline = true;
+    const mgrA2 = new ManagedMcp({ config: configA, dataDir: dirA, makeClient: makeClientA });
+    const startA2 = mgrA2.start();
+    // Wait a tick for loadCatalog + reconcile to seed cached tools before connectGate resolves.
+    for (let i = 0; i < 20 && mgrA2.exposed().length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(mgrA2.exposed().some((t) => t.name === "winnow__list_cases"), "restarted host exposes cached local tools before connect finishes");
+
+    const mgrB2 = new ManagedMcp({
+      config: configB,
+      dataDir: dirB,
+      peers: (ws) => peerBMap[ws] ?? [],
+      ask: async () => { throw new Error("offline"); },
+    });
+    await mgrB2.start();
+    assert.deepEqual((await mgrB2.exposedFor("ws-1")).map((t) => t.name), ["winnow__list_cases"]);
+    assert.deepEqual((await mgrB2.exposedFor("ws-2")).map((t) => t.name), ["ws2only__secret"]);
+
+    // 8. Peer leaving workspace explicitly prunes its tools.
+    peerBMap["ws-1"] = [];
+    await mgrB2.syncWorkspace("ws-1");
+    assert.deepEqual(await mgrB2.exposedFor("ws-1"), []);
+
+    connectGate.resolve();
+    await startA2;
+    await mgrA2.close();
+    await mgrB2.close();
+  } finally {
+    rmSync(dirA, { recursive: true, force: true });
+    rmSync(dirB, { recursive: true, force: true });
+  }
 });

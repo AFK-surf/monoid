@@ -1,16 +1,38 @@
 import "base_codec"
+import "crypto"
 import "host_mesh"
 import "host_native"
 import "station_cloud"
 import "station_common"
+import "station_sys"
 import "station_tools"
 
-// The tools other stations of a workspace share (`exposedFor`): each asked `mcp.list` as a chat lists its tools, two
-// seconds at most, a server named as one of this station's (or by two stations) told apart by its station's id
-// (`<6 hex>_<server>`), this station's own always first.
+// Snapshot persistence (`<data>/mcp-catalog.json`) and cross-station shared MCP catalog sync (`exposedFor`,
+// `mcp.digest`, `mcp.changed`, per-server `mcp.list`): `tools/list` reads purely from the persisted snapshot (zero
+// RPCs, zero waits); mesh digest events update only changed servers and never blank cached tools on timeouts or
+// transient disconnects.
 
-// The workspace's other stations as config.json's membership names them: (id, name).
+// Deterministic 16-hex SHA-256 digest of an upstream server's tool catalog (matches Node `toolsCatalogHash`).
+pub fn tools_catalog_hash(tools : Array[McpTool]) -> String {
+  let sorted : Array[McpTool] = []
+  for t in tools { sorted.push(t) }
+  // Insertion sort by tool name (small N, zero extra allocs).
+  for i in 1..<sorted.length() {
+    let cur = sorted[i]
+    let mut j = i
+    while j > 0 && sorted[j - 1].name > cur.name {
+      sorted[j] = sorted[j - 1]
+      j = j - 1
+    }
+    sorted[j] = cur
+  }
+  let items : Array[base_codec::Json] = []
+  for t in sorted { items.push(t.to_json()) }
+  crypto::sha256_hex(station_tools::canonical_json(base_codec::json_arr(items)).to_bytes()).slice(0, 16)
+}
+
 fn workspace_peers(w : World, data : String, ws : String) -> Array[(String, String)] {
+  if data == "" || ws == "" { return [] }
   let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
   let me = match store.state { Some(s) => s.station; None => "" }
   let out : Array[(String, String)] = []
@@ -25,56 +47,514 @@ fn workspace_peers(w : World, data : String, ws : String) -> Array[(String, Stri
   out
 }
 
-// `exposedFor`: this station's tools and those `ws`'s other stations share now; what they share kept for its calls.
+fn full_workspaces(w : World, data : String) -> Array[String] {
+  if data == "" { return [] }
+  let store = station_cloud::CloudStore::open(data, host_native::cloud_files(w))
+  let out : Array[String] = []
+  for m in store.full_memberships(clock_now_ms(w).to_double() / 1000.0) {
+    if m.workspace != "" { out.push(m.workspace) }
+  }
+  out
+}
+
+// Loads `<data>/mcp-catalog.json` (shared byte-for-byte v1 schema with Node station).
+fn ManagedMcp::load_catalog(self : ManagedMcp) -> Unit {
+  if self.data == "" { return }
+  let raw = match station_sys::read_under_nofollow(self.data, MCP_CATALOG_FILE, 0L, 16L * 1024L * 1024L) {
+    Some((bytes, n)) if n <= 16L * 1024L * 1024L => match base_codec::json_parse(bytes.to_string()) { Ok(v) => v; Err(_) => return }
+    _ => return
+  }
+  match base_codec::json_get(raw, "v") { Some(Num(v, _)) if v == 1.0 => (); _ => return }
+  match base_codec::json_get(raw, "local") {
+    Some(Obj(fs)) => {
+      let snaps = self.local_snapshots.lock()
+      for kv in fs {
+        let (name, entry) = kv
+        if name == "" { continue }
+        match base_codec::json_get(entry, "tools") {
+          Some(Arr(xs)) => {
+            let tools : Array[McpTool] = []
+            for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } }
+            if tools.length() > 0 { snaps.set(name, tools_json(tools)) }
+          }
+          _ => ()
+        }
+      }
+      self.local_snapshots.unlock()
+    }
+    _ => ()
+  }
+  match base_codec::json_get(raw, "peers") {
+    Some(Obj(ws_fs)) => {
+      let pc = self.peer_catalog.lock()
+      for wkv in ws_fs {
+        let (ws, peers_j) = wkv
+        if ws == "" { continue }
+        match peers_j {
+          Obj(pfs) => {
+            let clean_peers : Array[(String, base_codec::Json)] = []
+            for pkv in pfs {
+              let (peer_id, pentry) = pkv
+              if peer_id == "" { continue }
+              let peer_name = match station_common::json_str_field(pentry, "peerName") { Some(n) if n != "" => n; _ => peer_id }
+              let clean_srvs : Array[(String, base_codec::Json)] = []
+              match base_codec::json_get(pentry, "servers") {
+                Some(Obj(sfs)) => {
+                  for skv in sfs {
+                    let (srv_name, sentry) = skv
+                    if srv_name == "" { continue }
+                    let tools : Array[McpTool] = []
+                    match base_codec::json_get(sentry, "tools") { Some(Arr(xs)) => { for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } } }; _ => () }
+                    if tools.length() == 0 { continue }
+                    let h = match station_common::json_str_field(sentry, "hash") { Some(s) if s != "" => s; _ => tools_catalog_hash(tools) }
+                    let tj : Array[base_codec::Json] = []
+                    for t in tools { tj.push(t.to_json()) }
+                    clean_srvs.push((srv_name, base_codec::json_obj([("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))])))
+                  }
+                }
+                _ => ()
+              }
+              if clean_srvs.length() > 0 {
+                clean_peers.push((peer_id, base_codec::json_obj([("peerName", base_codec::json_str(peer_name)), ("servers", base_codec::json_obj(clean_srvs))])))
+              }
+            }
+            if clean_peers.length() > 0 {
+              pc.set(ws, base_codec::json_stringify(base_codec::json_obj(clean_peers)))
+            }
+          }
+          _ => ()
+        }
+      }
+      self.peer_catalog.unlock()
+    }
+    _ => ()
+  }
+}
+
+fn ManagedMcp::persist_catalog(self : ManagedMcp) -> Unit {
+  if self.data == "" { return }
+  let local_fields : Array[(String, base_codec::Json)] = []
+  let snaps = self.local_snapshots.lock()
+  let lkeys : Array[String] = []
+  for k in snaps.keys() { lkeys.push(k) }
+  lkeys.sort()
+  for k in lkeys {
+    match snaps.get(k) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Arr(xs)) if xs.length() > 0 => local_fields.push((k, base_codec::json_obj([("tools", base_codec::json_arr(xs))])))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  self.local_snapshots.unlock()
+
+  let peer_fields : Array[(String, base_codec::Json)] = []
+  let pc = self.peer_catalog.lock()
+  let wkeys : Array[String] = []
+  for k in pc.keys() { wkeys.push(k) }
+  wkeys.sort()
+  for ws in wkeys {
+    match pc.get(ws) {
+      Some(raw) => match base_codec::json_parse(raw) {
+        Ok(Obj(fs)) if fs.length() > 0 => peer_fields.push((ws, base_codec::json_obj(fs)))
+        _ => ()
+      }
+      None => ()
+    }
+  }
+  self.peer_catalog.unlock()
+
+  let doc = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("local", base_codec::json_obj(local_fields)),
+    ("peers", base_codec::json_obj(peer_fields)),
+  ])
+  let _ = station_sys::write_file_atomic(self.data + "/" + MCP_CATALOG_FILE, base_codec::json_stringify(doc).to_bytes())
+}
+
+fn ManagedMcp::save_local_snapshot(self : ManagedMcp, name : String, tools_raw : String) -> Unit {
+  let snaps = self.local_snapshots.lock()
+  snaps.set(name, tools_raw)
+  self.local_snapshots.unlock()
+  self.persist_catalog()
+}
+
+// Parses a workspace's peer catalog JSON `{ peerId: { peerName, servers: { srvName: { hash, tools } } } }`.
+fn parse_ws_peers_map(raw : String) -> Map[String, (String, Map[String, (String, Array[McpTool])])] {
+  let out : Map[String, (String, Map[String, (String, Array[McpTool])])] = Map::new()
+  match base_codec::json_parse(raw) {
+    Ok(Obj(pfs)) => {
+      for pkv in pfs {
+        let (peer_id, pentry) = pkv
+        let peer_name = match station_common::json_str_field(pentry, "peerName") { Some(n) if n != "" => n; _ => peer_id }
+        let srvs : Map[String, (String, Array[McpTool])] = Map::new()
+        match base_codec::json_get(pentry, "servers") {
+          Some(Obj(sfs)) => {
+            for skv in sfs {
+              let (srv_name, sentry) = skv
+              let tools : Array[McpTool] = []
+              match base_codec::json_get(sentry, "tools") { Some(Arr(xs)) => { for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } } }; _ => () }
+              if tools.length() > 0 {
+                let h = match station_common::json_str_field(sentry, "hash") { Some(s) if s != "" => s; _ => tools_catalog_hash(tools) }
+                srvs.set(srv_name, (h, tools))
+              }
+            }
+          }
+          _ => ()
+        }
+        if srvs.length() > 0 { out.set(peer_id, (peer_name, srvs)) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn serialize_ws_peers_map(m : Map[String, (String, Map[String, (String, Array[McpTool])])]) -> String {
+  let pkeys : Array[String] = []
+  for k in m.keys() { pkeys.push(k) }
+  pkeys.sort()
+  let pfs : Array[(String, base_codec::Json)] = []
+  for peer_id in pkeys {
+    match m.get(peer_id) {
+      Some((peer_name, srvs)) => {
+        let skeys : Array[String] = []
+        for k in srvs.keys() { skeys.push(k) }
+        skeys.sort()
+        let sfs : Array[(String, base_codec::Json)] = []
+        for srv_name in skeys {
+          match srvs.get(srv_name) {
+            Some((h, tools)) if tools.length() > 0 => {
+              let tj : Array[base_codec::Json] = []
+              for t in tools { tj.push(t.to_json()) }
+              sfs.push((srv_name, base_codec::json_obj([("hash", base_codec::json_str(h)), ("tools", base_codec::json_arr(tj))])))
+            }
+            _ => ()
+          }
+        }
+        if sfs.length() > 0 {
+          pfs.push((peer_id, base_codec::json_obj([("peerName", base_codec::json_str(peer_name)), ("servers", base_codec::json_obj(sfs))])))
+        }
+      }
+      None => ()
+    }
+  }
+  base_codec::json_stringify(base_codec::json_obj(pfs))
+}
+
+// Reconciles cached peer servers for `(ws, peer_id)` against a fresh digest `{ srvName: hash }`.
+// Immediately prunes removed servers; returns `[(srvName, expectedHash)]` for servers whose hash differs.
+fn ManagedMcp::reconcile_peer_digest(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, digest : Map[String, String]) -> Array[(String, String)] {
+  let pc = self.peer_catalog.lock()
+  let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
+  let mut changed = false
+  let existing_srvs : Map[String, (String, Array[McpTool])] = match ws_map.get(peer_id) {
+    Some((old_name, srvs)) => {
+      if old_name != peer_name { changed = true }
+      let to_del : Array[String] = []
+      for k in srvs.keys() { if !digest.contains(k) { to_del.push(k) } }
+      for k in to_del { let _ = srvs.remove(k); changed = true }
+      if srvs.length() == 0 && digest.length() == 0 {
+        let _ = ws_map.remove(peer_id)
+      } else {
+        ws_map.set(peer_id, (peer_name, srvs))
+      }
+      srvs
+    }
+    None => Map::new()
+  }
+  let to_fetch : Array[(String, String)] = []
+  let dkeys : Array[String] = []
+  for k in digest.keys() { dkeys.push(k) }
+  dkeys.sort()
+  for srv_name in dkeys {
+    let h = digest.get(srv_name).unwrap_or("")
+    let same = match existing_srvs.get(srv_name) { Some((cached_h, _)) => cached_h == h; None => false }
+    if !same { to_fetch.push((srv_name, h)) }
+  }
+  if changed {
+    if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
+  }
+  self.peer_catalog.unlock()
+  if changed { self.persist_catalog() }
+  to_fetch
+}
+
+// Updates a single peer server entry in `peer_catalog` (or deletes it if `tools` is empty).
+fn ManagedMcp::upsert_peer_server(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, srv_name : String, hash : String, tools : Array[McpTool]) -> Unit {
+  let pc = self.peer_catalog.lock()
+  let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
+  if tools.length() == 0 {
+    match ws_map.get(peer_id) {
+      Some((pn, srvs)) => {
+        let _ = srvs.remove(srv_name)
+        if srvs.length() == 0 { let _ = ws_map.remove(peer_id) } else { ws_map.set(peer_id, (pn, srvs)) }
+      }
+      None => ()
+    }
+  } else {
+    let srvs = match ws_map.get(peer_id) { Some((_, s)) => s; None => Map::new() }
+    srvs.set(srv_name, (if hash != "" { hash } else { tools_catalog_hash(tools) }, tools))
+    ws_map.set(peer_id, (peer_name, srvs))
+  }
+  if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
+  self.peer_catalog.unlock()
+  self.persist_catalog()
+}
+
+// Replaces all cached servers for `(ws, peer_id)` from a legacy full `mcp.list` response.
+fn ManagedMcp::replace_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, servers : Array[base_codec::Json]) -> Unit {
+  let next : Map[String, (String, Array[McpTool])] = Map::new()
+  for s in servers {
+    let srv_name = station_common::json_str_field(s, "name").unwrap_or("")
+    if srv_name == "" { continue }
+    let tools : Array[McpTool] = []
+    match base_codec::json_get(s, "tools") { Some(Arr(xs)) => { for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } } }; _ => () }
+    if tools.length() == 0 { continue }
+    let h = match station_common::json_str_field(s, "hash") { Some(v) if v != "" => v; _ => tools_catalog_hash(tools) }
+    next.set(srv_name, (h, tools))
+  }
+  let pc = self.peer_catalog.lock()
+  let ws_map = parse_ws_peers_map(pc.get(ws).unwrap_or("{}"))
+  if next.length() == 0 { let _ = ws_map.remove(peer_id) } else { ws_map.set(peer_id, (peer_name, next)) }
+  if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
+  self.peer_catalog.unlock()
+  self.persist_catalog()
+}
+
+fn ask_peer_bounded(plane : host_mesh::PlaneInbox, ws : String, peer_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+  let q = host_mesh::ReplyQueue::new()
+  let _ = plane.ask_to(Some(ws), peer_id, req, None, host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })
+  let res = match q.recv_timeout(PEER_LIST_MS) {
+    Ok(Some(r)) => match r.result { Ok(a) => Ok(a.json()); Err(e) => Err(e) }
+    _ => Err("timeout")
+  }
+  q.close()
+  res
+}
+
+fn ManagedMcp::fetch_peer_servers(self : ManagedMcp, ws : String, peer_id : String, peer_name : String, targets : Array[(String, String)]) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  for target in targets {
+    if self.running.load() == 0 { return }
+    let (srv_name, expected_hash) = target
+    let req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws)), ("server", base_codec::json_str(srv_name))])
+    match ask_peer_bounded(plane, ws, peer_id, req) {
+      Ok(ans) => match base_codec::json_get(ans, "servers") {
+        Some(Arr(xs)) => {
+          let mut found_tools : Array[McpTool] = []
+          let mut found_hash = expected_hash
+          for x in xs {
+            if station_common::json_str_field(x, "name") == Some(srv_name) {
+              match base_codec::json_get(x, "tools") { Some(Arr(ts)) => { for t in ts { match mcp_tool_of(t) { Some(mt) => found_tools.push(mt); None => () } } }; _ => () }
+              match station_common::json_str_field(x, "hash") { Some(h) if h != "" => found_hash = h; _ => () }
+            }
+          }
+          self.upsert_peer_server(ws, peer_id, peer_name, srv_name, found_hash, found_tools)
+        }
+        _ => ()
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+// Inbound `mcp.changed` notification from a peer: reconciles removals immediately and fetches changed servers off-thread.
+fn ManagedMcp::peer_changed(self : ManagedMcp, w : World, workers : Scope, peer_id : String, request : base_codec::Json, auth_ws : Option[String]) -> base_codec::Json {
+  let body_ws = match station_common::json_str_field(request, "workspace") { Some(s) if s != "" => Some(s); _ => None }
+  match (auth_ws, body_ws) {
+    (Some(aws), Some(bws)) if bws != aws => return base_codec::json_obj([("ok", base_codec::json_bool(false))])
+    _ => ()
+  }
+  let ws = match auth_ws { Some(s) if s != "" => s; _ => return base_codec::json_obj([("ok", base_codec::json_bool(false))]) }
+  if peer_id == "" { return base_codec::json_obj([("ok", base_codec::json_bool(false))]) }
+  let digest : Map[String, String] = Map::new()
+  match base_codec::json_get(request, "servers") {
+    Some(Obj(fs)) => {
+      for kv in fs {
+        match kv.1 { Str(h) if kv.0 != "" && h != "" => digest.set(kv.0, h); _ => () }
+      }
+    }
+    _ => return base_codec::json_obj([("ok", base_codec::json_bool(false))])
+  }
+  let mut peer_name = peer_id
+  for p in workspace_peers(w, self.data, ws) { if p.0 == peer_id { peer_name = p.1 } }
+  let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest)
+  if to_fetch.length() > 0 && self.running.load() != 0 {
+    let tf : Array[(String, base_codec::Json)] = []
+    for pair in to_fetch { tf.push((pair.0, base_codec::json_str(pair.1))) }
+    let targets_raw = base_codec::json_stringify(base_codec::json_obj(tf))
+    let m = self
+    let pn = peer_name
+    spawn(workers, fn() -> Unit {
+      let pairs : Array[(String, String)] = []
+      match base_codec::json_parse(targets_raw) {
+        Ok(Obj(fs)) => { for kv in fs { match kv.1 { Str(h) => pairs.push((kv.0, h)); _ => () } } }
+        _ => ()
+      }
+      m.fetch_peer_servers(ws, peer_id, pn, pairs)
+    })
+  }
+  base_codec::json_obj([("ok", base_codec::json_bool(true))])
+}
+
+fn ManagedMcp::sync_peer(self : ManagedMcp, ws : String, peer_id : String, peer_name : String) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let digest_req = base_codec::json_obj([("method", base_codec::json_str("mcp.digest")), ("workspace", base_codec::json_str(ws))])
+  match ask_peer_bounded(plane, ws, peer_id, digest_req) {
+    Ok(ans) => match base_codec::json_get(ans, "servers") {
+      Some(Obj(fs)) => {
+        let digest : Map[String, String] = Map::new()
+        for kv in fs {
+          match kv.1 { Str(h) if kv.0 != "" && h != "" => digest.set(kv.0, h); _ => () }
+        }
+        let to_fetch = self.reconcile_peer_digest(ws, peer_id, peer_name, digest)
+        if to_fetch.length() > 0 { self.fetch_peer_servers(ws, peer_id, peer_name, to_fetch) }
+      }
+      _ => ()
+    }
+    Err(err) => {
+      if !station_common::ascii_lower(err).contains("unknown mcp peer method") { return }
+      // Legacy peer fallback: pull full `mcp.list` once.
+      let list_req = base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))])
+      match ask_peer_bounded(plane, ws, peer_id, list_req) {
+        Ok(ans) => match base_codec::json_get(ans, "servers") {
+          Some(Arr(xs)) => self.replace_peer_servers(ws, peer_id, peer_name, xs)
+          _ => ()
+        }
+        Err(_) => ()
+      }
+    }
+  }
+}
+
+fn ManagedMcp::spawn_sync_all(self : ManagedMcp, w : World, workers : Scope) -> Unit {
+  if self.plane is None || self.running.load() == 0 { return }
+  let workspaces = full_workspaces(w, self.data)
+  for ws in workspaces {
+    let peers = workspace_peers(w, self.data, ws)
+    // Prune peers that explicitly left `ws`.
+    let live : Map[String, Bool] = Map::new()
+    for p in peers { live.set(p.0, true) }
+    let pc = self.peer_catalog.lock()
+    let mut pruned = false
+    match pc.get(ws) {
+      Some(raw) => {
+        let ws_map = parse_ws_peers_map(raw)
+        let gone : Array[String] = []
+        for k in ws_map.keys() { if !live.contains(k) { gone.push(k) } }
+        for k in gone { let _ = ws_map.remove(k); pruned = true }
+        if pruned {
+          if ws_map.length() == 0 { let _ = pc.remove(ws) } else { pc.set(ws, serialize_ws_peers_map(ws_map)) }
+        }
+      }
+      None => ()
+    }
+    self.peer_catalog.unlock()
+    if pruned { self.persist_catalog() }
+    for p in peers {
+      let m = self
+      let (pid, pname) = p
+      let w_id = ws
+      spawn(workers, fn() -> Unit { m.sync_peer(w_id, pid, pname) })
+    }
+  }
+}
+
+fn ManagedMcp::broadcast_changed(self : ManagedMcp, w : World, workers : Scope, force_non_empty : Bool) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  if self.running.load() == 0 { return }
+  for ws in full_workspaces(w, self.data) {
+    let digest_obj = match base_codec::json_get(self.shared_digest(ws=Some(ws)), "servers") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
+    let key = station_tools::canonical_json(digest_obj)
+    let is_empty = key == "{}"
+    let lb = self.last_broadcast.lock()
+    let prev = lb.get(ws)
+    let skip = match prev {
+      None => is_empty
+      Some(p) => if force_non_empty { is_empty && p == key } else { p == key }
+    }
+    lb.set(ws, key)
+    self.last_broadcast.unlock()
+    if skip { continue }
+    let peers = workspace_peers(w, self.data, ws)
+    if peers.length() == 0 { continue }
+    let msg_raw = base_codec::json_stringify(base_codec::json_obj([("method", base_codec::json_str("mcp.changed")), ("workspace", base_codec::json_str(ws)), ("servers", digest_obj)]))
+    for p in peers {
+      let pl = plane
+      let pid = p.0
+      let w_id = ws
+      let raw = msg_raw
+      spawn(workers, fn() -> Unit {
+        match base_codec::json_parse(raw) {
+          Ok(req) => { let _ = ask_peer_bounded(pl, w_id, pid, req) }
+          Err(_) => ()
+        }
+      })
+    }
+  }
+}
+
+// `exposedFor`: reads purely from local slots + persisted/cached `peer_catalog` for `ws` (zero RPCs, zero waits).
 pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Array[station_tools::ToolDecl] {
+  let has_roster = self.data != "" && self.plane.is_some()
+  let current_peers : Map[String, String] = Map::new()
+  if has_roster && ws != "" {
+    for p in workspace_peers(w, self.data, ws) { current_peers.set(p.0, p.1) }
+  }
+  self.exposed_for_with_peers(ws, has_roster, current_peers)
+}
+
+fn ManagedMcp::exposed_for_with_peers(self : ManagedMcp, ws : String, has_roster : Bool, current_peers : Map[String, String]) -> Array[station_tools::ToolDecl] {
   let local = self.exposed_local_for(ws)
-  let plane = match self.plane { Some(p) if ws != "" => p; _ => return local }
-  let peers = workspace_peers(w, self.data, ws)
-  if peers.length() == 0 {
+  if ws == "" { return local }
+  let pc = self.peer_catalog.lock()
+  let ws_raw = pc.get(ws).unwrap_or("{}")
+  self.peer_catalog.unlock()
+  let ws_map = parse_ws_peers_map(ws_raw)
+  if ws_map.length() == 0 {
     let held = self.remote.lock()
     let _ = held.remove(ws)
     self.remote.unlock()
     return local
   }
-  let answers = host_mesh::ReplyQueue::new()
-  for i in 0..<peers.length() {
-    let _ = plane.ask_to(Some(ws), peers[i].0, base_codec::json_obj([("method", base_codec::json_str("mcp.list")), ("workspace", base_codec::json_str(ws))]), None, host_mesh::Reply::{ queue: answers, token: i.to_int64() + 1L, wake: 0L })
-  }
-  let listed : Map[Int, Array[base_codec::Json]] = Map::new()
-  let until = clock_now_ms(w) + PEER_LIST_MS
-  let mut heard = 0
-  while heard < peers.length() {
-    let left = until - clock_now_ms(w)
-    if left <= 0L { break }
-    match answers.recv_timeout(left) {
-      Ok(Some(r)) => {
-        heard = heard + 1
-        let servers : Array[base_codec::Json] = []
-        match r.result { Ok(a) => match base_codec::json_get(a.json(), "servers") { Some(Arr(xs)) => { for x in xs { servers.push(x) } }; _ => () }; Err(_) => () }
-        listed.set(r.token.to_int() - 1, servers)
-      }
-      _ => break
-    }
-  }
-  answers.close()
+
   let local_servers = self.server_names_for(ws)
+  let pkeys : Array[String] = []
+  for k in ws_map.keys() {
+    if has_roster && !current_peers.contains(k) { continue }
+    pkeys.push(k)
+  }
+  pkeys.sort()
+
   let counts : Map[String, Int] = Map::new()
-  for i in 0..<peers.length() {
-    for s in listed.get(i).unwrap_or([]) {
-      let n = station_common::json_str_field(s, "name").unwrap_or("")
-      if n != "" { counts.set(n, counts.get(n).unwrap_or(0) + 1) }
+  for pid in pkeys {
+    match ws_map.get(pid) {
+      Some((_, srvs)) => {
+        for kv in srvs.keys() {
+          match srvs.get(kv) {
+            Some((_, tools)) if tools.length() > 0 => counts.set(kv, counts.get(kv).unwrap_or(0) + 1)
+            _ => ()
+          }
+        }
+      }
+      None => ()
     }
   }
+
   let remote : Array[base_codec::Json] = []
   let decls : Array[station_tools::ToolDecl] = []
-  for i in 0..<peers.length() {
-    let (peer, peer_name) = peers[i]
-    let tag = if peer.length() > 6 { peer.slice(0, 6) } else { peer }
-    for s in listed.get(i).unwrap_or([]) {
-      let server = station_common::json_str_field(s, "name").unwrap_or("")
-      let tools : Array[McpTool] = []
-      match base_codec::json_get(s, "tools") { Some(Arr(xs)) => { for x in xs { match mcp_tool_of(x) { Some(t) => tools.push(t); None => () } } }; _ => () }
-      if server == "" || tools.length() == 0 { continue }
+  for pid in pkeys {
+    let (stored_name, srvs) = match ws_map.get(pid) { Some(v) => v; None => continue }
+    let peer_name = if has_roster { current_peers.get(pid).unwrap_or(stored_name) } else { stored_name }
+    let tag = if pid.length() > 6 { pid.slice(0, 6) } else { pid }
+    let skeys : Array[String] = []
+    for k in srvs.keys() { skeys.push(k) }
+    skeys.sort()
+    for server in skeys {
+      let tools = match srvs.get(server) { Some((_, ts)) => ts; None => continue }
+      if tools.length() == 0 { continue }
       let prefix = if local_servers.contains(server) || counts.get(server).unwrap_or(0) > 1 { tag + "_" + server } else { server }
       let names : Array[String] = []
       for t in tools { names.push(t.name) }
@@ -84,7 +564,7 @@ pub fn ManagedMcp::exposed_for(self : ManagedMcp, w : World, ws : String) -> Arr
         let exported = mapped[j].1
         let description = "[" + server + " @ " + peer_name + "] " + (if t.description != "" { t.description } else { t.name })
         decls.push(station_tools::ToolDecl::{ name: exported, description: description, input_schema: t.input_schema, outward: true })
-        remote.push(base_codec::json_obj([("name", base_codec::json_str(exported)), ("peer", base_codec::json_str(peer)), ("peerName", base_codec::json_str(peer_name)), ("server", base_codec::json_str(server)), ("tool", base_codec::json_str(t.name))]))
+        remote.push(base_codec::json_obj([("name", base_codec::json_str(exported)), ("peer", base_codec::json_str(pid)), ("peerName", base_codec::json_str(peer_name)), ("server", base_codec::json_str(server)), ("tool", base_codec::json_str(t.name))]))
       }
     }
   }
@@ -105,7 +585,7 @@ fn ManagedMcp::server_names_for(self : ManagedMcp, ws : String) -> Array[String]
   let out : Array[String] = []
   for n in sorted_names(held) {
     match held.get(n) {
-      Some(slot) if slot_visible_in_ws(slot, ws_opt) => out.push(n)
+      Some(slot) if slot_visible_in_ws(slot, ws_opt) && slot.enabled => out.push(n)
       _ => ()
     }
   }
