@@ -266,6 +266,23 @@ test("selectBlackboxShard covers every blackbox-http-*.test.ts suite on disk onc
   assert.ok(diff <= BLACKBOX_DEFAULT_WEIGHT_MS * 2, `expected balanced 2-shard loads, got diff=${diff}ms`);
 });
 
+test("selectBlackboxShard covers every blackbox-http-*.test.ts suite on disk once across 0/3, 1/3 and 2/3", () => {
+  const e2eDir = join(dirname(fileURLToPath(import.meta.url)), "e2e");
+  const allSuites = readdirSync(e2eDir)
+    .filter((f) => f.startsWith("blackbox-http-") && f.endsWith(".test.ts"))
+    .sort()
+    .map((f) => join(e2eDir, f));
+
+  const shards = [0, 1, 2].map((index) => selectBlackboxShard(allSuites, { index, total: 3 }));
+  assert.equal(shards.reduce((n, s) => n + s.length, 0), allSuites.length);
+  assert.deepEqual([...new Set(shards.flat())].sort(), allSuites);
+
+  const loads = shards.map((list) =>
+    list.reduce((sum, p) => sum + (BLACKBOX_HEAVY_WEIGHTS_MS[basename(p)] ?? BLACKBOX_DEFAULT_WEIGHT_MS), 0));
+  const diff = Math.max(...loads) - Math.min(...loads);
+  assert.ok(diff <= BLACKBOX_DEFAULT_WEIGHT_MS * 2, `expected balanced 3-shard loads, got ${loads.join("/")}ms`);
+});
+
 test("casesOf maps each passed case to the Node test files (and cases) the manifest says it stands for, none else", () => {
   const suite = "pion/station-host/tests/e2e/blackbox-http-x.test.ts";
   const entries = [
