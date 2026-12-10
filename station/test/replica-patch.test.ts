@@ -23,7 +23,7 @@ const golden = JSON.parse(readFileSync(join(import.meta.dirname, "replica-patch-
 test("SFP1 golden vectors: valid patches give their bytes, malformed ones are refused", () => {
   for (const v of golden.valid) {
     const target = Buffer.from(v.target, "hex");
-    assert.deepEqual(applyPatch(Buffer.from(v.base, "hex"), Buffer.from(v.patch, "hex"), target.length), target, v.note);
+    assert.ok(applyPatch(Buffer.from(v.base, "hex"), Buffer.from(v.patch, "hex"), target.length).equals(target), v.note);
   }
   for (const v of golden.invalid) {
     assert.throws(() => applyPatch(Buffer.from(v.base, "hex"), Buffer.from(v.patch, "hex"), v.size), /head patch does not apply/, v.note);
@@ -46,7 +46,7 @@ test("makePatch round-trips random edits and stays small for small changes", () 
       target = Buffer.concat([target.subarray(0, at), randomBytes(rnd(100)), target.subarray(at + cut)]);
     }
     const patch = makePatch(base, target);
-    assert.deepEqual(applyPatch(base, patch, target.length), target);
+    assert.ok(applyPatch(base, patch, target.length).equals(target));
     if (base.length > 10_000) assert.ok(patch.length < base.length / 4, `patch ${patch.length} of ${base.length}`);
   }
 });
@@ -115,7 +115,7 @@ async function levelTwice(root: string, patches: boolean) {
   const second = await level(place(), HOME, ownOf(headOf(2)), known);
   assert.equal(second.behind, false);
   const onDisk = readFileSync(join(root, HOME, origin, gen, "head.json"));
-  assert.deepEqual(onDisk, Buffer.from(JSON.stringify(headOf(2))), "the keeper holds the exact bytes a whole put would have written");
+  assert.ok(onDisk.equals(Buffer.from(JSON.stringify(headOf(2)))), "the keeper holds the exact bytes a whole put would have written");
   return { sent: k.sent, known: (second as { known: Known }).known };
 }
 
@@ -126,7 +126,8 @@ test("a pass's head goes as a patch of the one the keeper holds, a few hundred b
   assert.equal(heads[1]!.kind, "head-patch");
   assert.ok(heads[1]!.bytes < 1024, `patch ${heads[1]!.bytes} B`);
   assert.ok(heads[0]!.bytes > 20_000, `whole ${heads[0]!.bytes} B`);
-  assert.deepEqual(known.head, Buffer.from(JSON.stringify(headOf(2))));
+  assert.ok(known.head?.bytes?.equals(Buffer.from(JSON.stringify(headOf(2)))));
+  assert.equal(known.head?.digest, sha(Buffer.from(JSON.stringify(headOf(2)))));
 });
 
 test("a keeper from before patches gets whole heads", async () => {
@@ -170,19 +171,26 @@ test("the keeper refuses a patch whose base or result is not the one it names", 
   assert.equal(await place.putWholeHead(HOME, origin, gen, a), sha(b));
 });
 
-test("a whole head given a base goes only onto that head: another run's head is kept, the levelling stops", async () => {
-  const root = dataDir("patch-whole-base");
-  const k = keeperOf(root);
-  const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
-  await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
-  await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
-  await k.place.put(HOME, origin, gen, "batch", headOf(12).batches[0]!, Buffer.from("x"));
-  const place = new PeerPlace(keeper, k.ask, { patch: true });
-  // (a base unlike the head: the patch would be larger than the whole head, so the whole head goes, naming its base)
-  const base = randomBytes(4096);
-  await assert.rejects(place.putHead(HOME, origin, gen, Buffer.from(JSON.stringify(headOf(12))), base), HeadMoved);
-  assert.deepEqual(k.sent.map((s) => s.kind), ["head"]);
-  assert.deepEqual(readFileSync(join(root, HOME, origin, gen, "head.json")), Buffer.from(JSON.stringify(other)), "the other run's head stays");
+test("a head put onto a base goes only onto that head: another run's head is kept, the levelling stops", async () => {
+  for (const rolledBack of [false, true]) {
+    const root = dataDir(`patch-whole-base-${rolledBack}`);
+    const k = keeperOf(root);
+    const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
+    await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
+    await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+    await k.place.put(HOME, origin, gen, "batch", headOf(12).batches[0]!, Buffer.from("x"));
+    // (a keeper rolled back to before patches since it said it took them: it knows neither conditional kind)
+    const ask = rolledBack
+      ? async (s: string, req: any) => (req.kind === "head-on" || req.kind === "head-patch" ? Promise.reject(new Error("not a kind of copy")) : k.ask(s, req))
+      : k.ask;
+    const next = Buffer.from(JSON.stringify(headOf(12)));
+    for (const base of [{ digest: sha(randomBytes(64)) }, { digest: sha(Buffer.from("x")), bytes: Buffer.from(JSON.stringify(headOf(10))) }]) {
+      const place = new PeerPlace(keeper, ask, { patch: true });
+      await assert.rejects(place.putHead(HOME, origin, gen, next, base), HeadMoved);
+      assert.ok(readFileSync(join(root, HOME, origin, gen, "head.json")).equals(Buffer.from(JSON.stringify(other))), "the other run's head stays");
+    }
+    assert.ok(!k.sent.some((s) => s.kind === "head"), "never an unconditional whole head");
+  }
 });
 
 test("a place that took patches answering no digest stops the levelling: nothing moves on or goes", async () => {

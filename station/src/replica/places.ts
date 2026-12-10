@@ -24,6 +24,9 @@ export const nothingHeld = (): Held => ({ gens: [], files: [] });
 
 export const DROP_FILES_PAGE = 2000;
 
+/// The head a place last answered it holds of a generation: its digest, and its bytes where small enough to patch.
+export type HeadBase = { digest: string; bytes?: Buffer };
+
 export interface Place {
   held(ws: string, origin: string): Promise<Held>;
   /// A batch or the head of a generation (`head` optional parsed object avoids redundant JSON.parse in places like S3Place).
@@ -33,7 +36,7 @@ export interface Place {
   drop(ws: string, origin: string, gen: string, batches: string[], files: string[], opts?: { allowCurrentGenTranscripts?: boolean }): Promise<void>;
   /// A head put that answers the digest of the head the place holds after it (undefined: it says none), sent as a patch of
   /// `base` (the head it last answered it holds) where the place takes patches (peers.ts `PeerPlace.putHead`).
-  putHead?(ws: string, origin: string, gen: string, bytes: Buffer, base: Buffer | undefined): Promise<string | undefined>;
+  putHead?(ws: string, origin: string, gen: string, bytes: Buffer, base: HeadBase | undefined): Promise<string | undefined>;
   /// Optional post-head orphan file cleanup (e.g. S3Place after crash recovery when all heads are verified).
   pruneOrphans?(ws: string, origin: string, liveHead?: Head): Promise<void>;
 }
@@ -500,7 +503,7 @@ export class FolderPlace implements Place {
   }
 
   async #heldIs(ws: string, origin: string, gen: string, base: string): Promise<Buffer> {
-    const held = await this.#readBoundedPath(join(this.dir(ws, origin), gen, "head.json"), HEAD_PATCH_MOST).catch(() => null);
+    const held = await this.#readBoundedPath(join(this.dir(ws, origin), gen, "head.json"), MOST_HEAD_READ).catch(() => null);
     if (held === null || createHash("sha256").update(held).digest("hex") !== base) throw new Error("head base mismatch");
     return held;
   }
@@ -772,9 +775,9 @@ export type Known = {
   /// The preserved same-to superset full head on the target, passed to `pruneOrphans` so orphan reconciliation matches
   /// the live remote head.
   keptTargetHead?: Head;
-  /// The head bytes the place last answered it holds of this generation (its digest was theirs), the base of the next
-  /// head sent as a patch. Gone with the rest of `Known` on any failure.
-  head?: Buffer;
+  /// The head the place last answered it holds of this generation (its digest, and its bytes where small enough to
+  /// patch): the next head is put only onto it. Gone with the rest of `Known` on any failure.
+  head?: HeadBase;
   /// Confirmed manifest cache keyed by `(gen, strategy, rootHash)` to avoid re-expanding unchanged manifests.
   manifest?: {
     gen: string;
@@ -843,7 +846,7 @@ async function putHeadTo(place: Place, ws: string, origin: string, gen: string, 
   const digest = await place.putHead(ws, origin, gen, bytes, base);
   if (digest === undefined) return;
   if (digest !== createHash("sha256").update(bytes).digest("hex")) throw new HeadMoved("the place holds another head than the one put");
-  if (bytes.length <= HEAD_PATCH_MOST) k.head = bytes;
+  k.head = bytes.length <= HEAD_PATCH_MOST ? { digest, bytes } : { digest };
 }
 
 /// Brings `place` level with this station's own copy of `ws`: its batches and the chats' files first, a partial head

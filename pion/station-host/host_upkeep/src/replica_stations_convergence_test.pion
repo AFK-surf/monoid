@@ -706,7 +706,7 @@ test "replica level parity: large head coalesces burst pushes to PEER_LEVEL_MIN_
   let known_files : Map[String, Bool] = Map::new()
   for f in files.keys() { known_files.set(f, true) }
   let k = cp_a.keeping_of(ws + "\n" + st_b)
-  k.known = Some(Known::{ gen: h1.gen, batches: known_batches, files: known_files, others: Map::new(), unverified: false, unverified_gens: Map::new(), to: 9L, made: 9L, kept: Map::new(), manifest: None, head: None })
+  k.known = Some(Known::{ gen: h1.gen, batches: known_batches, files: known_files, others: Map::new(), unverified: false, unverified_gens: Map::new(), to: 9L, made: 9L, kept: Map::new(), manifest: None, head_digest: "", head: None })
   k.head = "old"
   k.at = 100000L
   cp_a.heads.set(ws, h1)

@@ -36,8 +36,8 @@ fn hdt_keeper(root : String, kinds : Array[String], digest~ : Bool = true) -> (b
     kinds.push(kind)
     let body = b.unwrap_or(Bytes::new(0))
     let gen = jstr(r, "gen")
-    let done = if kind == "head" {
-      kept_put_whole_head(root, "ws1", CP_ORIGIN, gen, jstr(r, "base"), body)
+    let done = if kind == "head" || kind == "head-on" {
+      kept_put_whole_head(root, "ws1", CP_ORIGIN, gen, if kind == "head-on" { jstr(r, "base") } else { "" }, body)
     } else if kind == "head-patch" {
       let size = match base_codec::json_get(r, "size") { Some(Num(n, _)) => n.to_int(); _ => -1 }
       kept_put_head_patch(root, "ws1", CP_ORIGIN, gen, jstr(r, "base"), jstr(r, "target"), size, body)
@@ -56,7 +56,7 @@ fn hdt_keeper(root : String, kinds : Array[String], digest~ : Bool = true) -> (b
 }
 
 fn hdt_known() -> Known {
-  Known::{ gen: "1-00000001", batches: Map::new(), files: Map::new(), others: Map::new(), unverified: false, unverified_gens: Map::new(), to: -1L, made: -1L, kept: Map::new(), manifest: None, head: None }
+  Known::{ gen: "1-00000001", batches: Map::new(), files: Map::new(), others: Map::new(), unverified: false, unverified_gens: Map::new(), to: -1L, made: -1L, kept: Map::new(), manifest: None, head_digest: "", head: None }
 }
 
 test "a keeper applies a head patch to the head it holds, and refuses one of another base" {
@@ -120,12 +120,13 @@ test "a whole head given a base goes only onto that head, and a place taking pat
   let k = hdt_known()
   let junk = Bytes::new(4096)
   for i in 0..<junk.length() { junk[i] = ((i * 7919) % 253).to_byte() }
+  k.head_digest = crypto::sha256_hex(junk)
   k.head = Some(junk)
   match put_head_known(ask, "ws1", hdt_head(12L, "11111111"), k, true, fn(_) { () }) {
     Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)
     Ok(_) => panic("put over another run")
   }
-  debug_assert(kinds.length() == 1 && kinds[0] == "head", "one whole put")
+  debug_assert(kinds.length() == 1 && kinds[0] == "head-on", "one whole put onto the base")
   debug_assert(kept_head_digest(root, "ws1", CP_ORIGIN, other.gen) == Ok(crypto::sha256_hex(other_bytes)), "the other run's head stays")
   hdt_batch(root, hdt_head(13L, "22222222"))
   let quiet = hdt_keeper(root, [], digest=false)

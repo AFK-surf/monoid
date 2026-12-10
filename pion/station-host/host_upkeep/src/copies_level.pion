@@ -36,8 +36,9 @@ struct Known {
   // The files a same-to whole head the place keeps names, kept by the drop (places.ts `keptTargetFiles`).
   mut kept : Map[String,Bool]
   mut manifest : Option[KnownManifest]
-  // The head bytes the place last answered it holds of this generation, the base of the next head sent as a patch
-  // (places.ts `Known.head`); gone with the rest of `Known` on any failure.
+  // The head the place last answered it holds of this generation (places.ts `Known.head`): its digest ("" none), and
+  // its bytes where small enough to patch; the next head is put only onto it. Gone with `Known` on any failure.
+  mut head_digest : String
   mut head : Option[Bytes]
 }
 
@@ -344,7 +345,7 @@ fn known_from(own : station_replica::Head, held : station_replica::Held, manifes
     }
     None => (-1L, -1L, None)
   }
-  (Known::{gen:own.gen,batches:batches,files:files,others:others,unverified:unverified,unverified_gens:unverified_gens,to:to,made:made,kept:Map::new(),manifest:None,head:None}, head)
+  (Known::{gen:own.gen,batches:batches,files:files,others:others,unverified:unverified,unverified_gens:unverified_gens,to:to,made:made,kept:Map::new(),manifest:None,head_digest:"",head:None}, head)
 }
 
 fn wire_head(own : station_replica::Head, tf : Option[Map[String,Int64]], partial_of : Option[Map[String,Bool]]) -> station_replica::Head {
@@ -387,10 +388,11 @@ fn answered_digest(a : host_mesh::PeerAnswer) -> Option[String] {
   match base_codec::json_get(a.json(), "digest") { Some(Str(d)) => Some(d); _ => None }
 }
 
-// A head put to a place, kept as the base of the next where the place answers it holds these bytes (places.ts
-// `putHeadTo` over peers.ts `PeerPlace.putHead`): a patch of what it last held where it takes patches and that is
-// smaller, else whole. A patch it refuses for its data, or a digest of other bytes, stops the levelling ("head moved")
-// before anything moves on or is dropped: the next starts from what it holds.
+// A head put to a place, what it answers it holds kept as the base of the next (places.ts `putHeadTo` over peers.ts
+// `PeerPlace.putHead`). To a place that said it takes patches and holds a base: only onto that head, as a patch of its
+// bytes where smaller (`head-patch`), else whole (`head-on`). A refusal for what it holds, a place that knows neither
+// kind (rolled back), or one answering no digest stops the levelling ("head moved") before anything is written
+// unconditionally: the next starts from what it holds. With no base, and to a place from before patches, whole.
 fn put_head_known(
   ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed],
   ws : String,
@@ -403,79 +405,67 @@ fn put_head_known(
 ) -> Result[Unit, Failed] {
   let raw = station_replica::head_to_bytes(h)
   let most = station_replica::head_patch_most
-  let base = match k.head { Some(b) if peer_patch && b.length() <= most => Some(b); _ => None }
+  let base_hash = if peer_patch { k.head_digest } else { "" }
+  let base = if peer_patch { k.head } else { None }
+  k.head_digest = ""
   k.head = None
-  let base_hash = match base { Some(b) => crypto::sha256_hex(b); None => "" }
-  let mut negotiated = peer_patch
+  if !peer_patch {
+    put_head_with(ask, ws, h, peer_zstd=peer_zstd, on_zstd=on_zstd)?
+    return Ok(())
+  }
   let moved = fn(why : String) -> Failed { Failed::{why:"head moved: " + why,unreached:false} }
-  // (a place that said it takes patches answers every head put with the digest held after; one that does not is not
-  // where this station thought: peers.ts `PeerPlace.putHead`)
-  let put = fn(fields : Array[(String,base_codec::Json)], body : Bytes) -> Result[Option[String], Failed] {
+  let put = fn(kind : String, more : Array[(String,base_codec::Json)], body : Bytes) -> Result[String, Failed] {
+    let fields = [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str(kind)),("name",base_codec::json_str("head.json"))]
+    for f in more { fields.push(f) }
     match ask(req("replica.put", ws, h.origin, fields), Some(body)) {
-      Ok(a) => match answered_digest(a) {
-        Some(d) => Ok(Some(d))
-        None if negotiated => Err(moved("a place taking patches answered no digest"))
-        None => Ok(None)
-      }
+      Ok(a) => match answered_digest(a) { Some(d) => Ok(d); None => Err(moved("a place taking patches answered no digest")) }
       Err(f) if f.why.contains("head base mismatch") || f.why.contains("head patch does not apply") => Err(moved(f.why))
+      Err(f) if kind != "head" && f.why.contains("not a kind of copy") => { on_patch(false); Err(moved("the place no longer takes heads put onto another")) }
       Err(f) => Err(f)
     }
   }
-  let head_fields = fn(kind : String) -> Array[(String,base_codec::Json)] {
-    [("gen",base_codec::json_str(h.gen)),("kind",base_codec::json_str(kind)),("name",base_codec::json_str("head.json"))]
-  }
-  let mut digest : Option[String] = None
-  let mut sent = false
-  match base {
-    Some(b) if raw.length() <= most => {
-      let patch = station_replica::make_patch(b, raw)
-      let (whole_body, _) = if peer_zstd { replica_zstd_compress_if_worth(raw) } else { (raw, false) }
-      let (patch_body, patch_z) = if peer_zstd { replica_zstd_compress_if_worth(patch) } else { (patch, false) }
-      if patch.length() <= most && patch_body.length() < whole_body.length() {
-        let fields = head_fields("head-patch")
-        fields.push(("base",base_codec::json_str(base_hash)))
-        fields.push(("target",base_codec::json_str(crypto::sha256_hex(raw))))
-        fields.push(("size",base_codec::json_int(raw.length())))
-        let zfields = fields.copy()
-        if patch_z { zfields.push(("encoding",base_codec::json_str("zstd"))) }
-        let got = match put(zfields, patch_body) {
-          Err(f) if patch_z && f.why.contains("unsupported replica encoding") => put(fields, patch)
-          other => other
-        }
-        match got {
-          Ok(d) => { digest = d; sent = true }
-          // (a place rolled back to before patches: it takes whole heads)
-          Err(f) if f.why.contains("not a kind of copy") => { negotiated = false; on_patch(false) }
-          Err(f) => return Err(f)
-        }
-      }
-    }
-    _ => ()
-  }
-  if !sent {
-    let fields = head_fields("head")
-    if negotiated && base_hash != "" { fields.push(("base",base_codec::json_str(base_hash))) }
-    let mut done = false
+  let send_whole = fn(kind : String, more : Array[(String,base_codec::Json)]) -> Result[String, Failed] {
     if peer_zstd {
       let (body, compressed) = replica_zstd_compress_if_worth(raw)
       if compressed {
-        let zfields = fields.copy()
-        zfields.push(("encoding",base_codec::json_str("zstd")))
-        match put(zfields, body) {
-          Ok(d) => { digest = d; done = true }
+        let zmore = more.copy()
+        zmore.push(("encoding",base_codec::json_str("zstd")))
+        match put(kind, zmore, body) {
+          Ok(d) => return Ok(d)
           Err(f) if f.why.starts_with("head moved") => return Err(f)
           Err(f) if is_encoding_fallback_error(f) => on_zstd(false)
           Err(f) => return Err(f)
         }
       }
     }
-    if !done { digest = put(fields, raw)? }
+    put(kind, more, raw)
   }
-  match digest {
-    None => Ok(())
-    Some(d) if d == crypto::sha256_hex(raw) => { if raw.length() <= most { k.head = Some(raw) }; Ok(()) }
-    Some(_) => Err(moved("the place holds another head than the one put"))
+  let digest = if base_hash == "" { send_whole("head", [])? } else {
+    let mut done : Option[String] = None
+    match base {
+      Some(b) if raw.length() <= most => {
+        let patch = station_replica::make_patch(b, raw)
+        let (whole_body, _) = if peer_zstd { replica_zstd_compress_if_worth(raw) } else { (raw, false) }
+        let (patch_body, patch_z) = if peer_zstd { replica_zstd_compress_if_worth(patch) } else { (patch, false) }
+        if patch.length() <= most && patch_body.length() < whole_body.length() {
+          let more = [("base",base_codec::json_str(base_hash)),("target",base_codec::json_str(crypto::sha256_hex(raw))),("size",base_codec::json_int(raw.length()))]
+          let zmore = more.copy()
+          if patch_z { zmore.push(("encoding",base_codec::json_str("zstd"))) }
+          let d = match put("head-patch", zmore, patch_body) {
+            Err(f) if patch_z && f.why.contains("unsupported replica encoding") => put("head-patch", more, patch)?
+            other => other?
+          }
+          done = Some(d)
+        }
+      }
+      _ => ()
+    }
+    match done { Some(d) => d; None => send_whole("head-on", [("base",base_codec::json_str(base_hash))])? }
   }
+  if digest != crypto::sha256_hex(raw) { return Err(moved("the place holds another head than the one put")) }
+  k.head_digest = digest
+  if raw.length() <= most { k.head = Some(raw) }
+  Ok(())
 }
 
 fn level_place_with(

@@ -9,7 +9,7 @@ import { openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, NoLink, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead, isHex64 } from "./format.ts";
-import { type FolderPlace, type Held, type Place, nothingHeld } from "./places.ts";
+import { type FolderPlace, type HeadBase, type Held, type Place, nothingHeld } from "./places.ts";
 import { CHAT_MOST, type ChatReading, asChatCopy } from "./chat.ts";
 import { HEAD_PATCH_MOST, makePatch } from "./patch.ts";
 import { HeadMoved } from "./head-moved.ts";
@@ -233,16 +233,14 @@ export class PeerPlace implements Place {
     return typeof got?.digest === "string" ? got.digest : undefined;
   }
 
-  /// A head put, as a patch of `base` (the bytes this place last answered it holds) where it takes patches and that is
-  /// smaller, else whole; to a place taking patches, a whole head given `base` names it too, so either is put only onto
-  /// that head. Answers the digest of the head it holds after (undefined from a place from before patches). A put the
-  /// place refuses for what it holds (`head base mismatch`, `head patch does not apply`), or a place that said it takes
-  /// patches answering no digest, is thrown as `HeadMoved`: the place is not where this station thought, and only a
-  /// levelling from what it holds decides what next.
-  async putHead(ws: string, origin: string, gen: string, bytes: Buffer, base: Buffer | undefined): Promise<string | undefined> {
+  /// A head put. To a place that said it takes patches and holds `base` (the head it last answered it holds), only onto
+  /// that head: as a patch of its bytes where that is smaller (`head-patch`), else whole (`head-on`); answered with the
+  /// digest of the head held after. A place that refuses either for what it holds (`head base mismatch`, `head patch does
+  /// not apply`), that knows neither (one rolled back: `not a kind of copy`), or that answers no digest is not where this
+  /// station thought: thrown as `HeadMoved` before anything is written unconditionally, so only a levelling from what it
+  /// holds decides what next. With no base (the first head after `held`), and to a place from before patches, whole.
+  async putHead(ws: string, origin: string, gen: string, bytes: Buffer, base: HeadBase | undefined): Promise<string | undefined> {
     const negotiated = this.#peerPatch;
-    const baseOk = negotiated && base !== undefined && base.length <= HEAD_PATCH_MOST;
-    const baseHash = baseOk ? createHash("sha256").update(base!).digest("hex") : undefined;
     const ask = async (request: Json, body: Buffer): Promise<string | undefined> => {
       let got: Json;
       try {
@@ -250,49 +248,52 @@ export class PeerPlace implements Place {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("head base mismatch") || msg.includes("head patch does not apply")) throw new HeadMoved(msg);
+        if (request.kind !== "head" && msg.includes("not a kind of copy")) {
+          this.#setPatch(false);
+          throw new HeadMoved("the place no longer takes heads put onto another");
+        }
         throw err;
       }
       if (typeof got?.digest === "string") return got.digest;
       if (negotiated) throw new HeadMoved("a place taking patches answered no digest");
       return undefined;
     };
-    if (baseOk && bytes.length <= HEAD_PATCH_MOST) {
-      const patch = makePatch(base!, bytes);
-      const whole = this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(bytes) : { body: bytes, encoding: undefined };
+    if (!negotiated) return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
+    const sendWhole = async (request: Json): Promise<string | undefined> => {
+      if (this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES) {
+        const { body, encoding } = await compressIfWorth(bytes);
+        if (encoding !== undefined) {
+          try {
+            return await ask({ ...request, encoding }, body);
+          } catch (err) {
+            if (err instanceof HeadMoved || !isEncodingFallbackError(err)) throw err;
+            this.#peerZstd = false;
+            this.#onZstd?.(false);
+          }
+        }
+      }
+      return await ask(request, bytes);
+    };
+    const whole = { method: "replica.put", workspace: ws, origin, gen, name: "head.json" };
+    if (base === undefined) return await sendWhole({ ...whole, kind: "head" });
+    if (base.bytes !== undefined && bytes.length <= HEAD_PATCH_MOST) {
+      const patch = makePatch(base.bytes, bytes);
+      const wholeBody = this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(bytes) : { body: bytes, encoding: undefined };
       const sent = this.#peerZstd && patch.length >= COMPRESS_MIN_BYTES ? await compressIfWorth(patch) : { body: patch, encoding: undefined };
-      if (patch.length <= HEAD_PATCH_MOST && sent.body.length < whole.body.length) {
+      if (patch.length <= HEAD_PATCH_MOST && sent.body.length < wholeBody.body.length) {
         const request = {
-          method: "replica.put", workspace: ws, origin, gen, kind: "head-patch", name: "head.json",
-          base: baseHash, target: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
+          ...whole, kind: "head-patch", base: base.digest, target: createHash("sha256").update(bytes).digest("hex"), size: bytes.length,
         };
         try {
           return await ask({ ...request, ...(sent.encoding !== undefined ? { encoding: sent.encoding } : {}) }, sent.body);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          if (err instanceof HeadMoved) throw err;
-          if (sent.encoding !== undefined && msg.includes("unsupported replica encoding")) return await ask(request, patch);
-          if (!msg.includes("not a kind of copy")) throw err;
-          // (a place rolled back to before patches: it takes whole heads, and says no digest)
-          this.#setPatch(false);
-          return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
+          if (sent.encoding === undefined || err instanceof HeadMoved || !msg.includes("unsupported replica encoding")) throw err;
+          return await ask(request, patch);
         }
       }
     }
-    if (!negotiated) return await this.#putWhole(ws, origin, gen, "head", "head.json", bytes);
-    const request = { method: "replica.put", workspace: ws, origin, gen, kind: "head", name: "head.json", ...(baseHash !== undefined ? { base: baseHash } : {}) };
-    if (this.#peerZstd && bytes.length >= COMPRESS_MIN_BYTES) {
-      const { body, encoding } = await compressIfWorth(bytes);
-      if (encoding !== undefined) {
-        try {
-          return await ask({ ...request, encoding }, body);
-        } catch (err) {
-          if (err instanceof HeadMoved || !isEncodingFallbackError(err)) throw err;
-          this.#peerZstd = false;
-          this.#onZstd?.(false);
-        }
-      }
-    }
-    return await ask(request, bytes);
+    return await sendWhole({ ...whole, kind: "head-on", base: base.digest });
   }
 
   async putFile(ws: string, origin: string, hash: string, source: string | Buffer): Promise<void> {
@@ -466,8 +467,8 @@ export function serve(s: Serving) {
             return { ok: true, digest };
           }
           if (request.kind === "batch" && !BATCH.test(name)) throw new Refused("not a batch's name");
-          if (request.kind !== "batch" && request.kind !== "head") throw new Refused("not a kind of copy");
-          if (encoding !== undefined && request.kind !== "head") throw new Refused("unsupported replica encoding");
+          if (request.kind !== "batch" && request.kind !== "head" && request.kind !== "head-on") throw new Refused("not a kind of copy");
+          if (encoding !== undefined && request.kind === "batch") throw new Refused("unsupported replica encoding");
           const digest = await runWrite(async () => {
             let payload: Buffer;
             if (encoding === "zstd") {
@@ -479,9 +480,11 @@ export function serve(s: Serving) {
             } else {
               payload = await readBytes(bytes, MOST);
             }
-            if (request.kind === "head") {
+            if (request.kind === "head") return await s.place.putWholeHead(ws, origin, gen, payload);
+            if (request.kind === "head-on") {
+              // (a whole head put only onto the head held that hashes to `base`)
               const base = request.base;
-              if (base !== undefined && (typeof base !== "string" || !isHex64(base))) throw new Refused("head base mismatch");
+              if (typeof base !== "string" || !isHex64(base)) throw new Refused("head base mismatch");
               try {
                 return await s.place.putWholeHead(ws, origin, gen, payload, base);
               } catch (e) {
