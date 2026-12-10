@@ -1603,6 +1603,17 @@ static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, si
 }
 #endif
 
+/// The system's major version as a hang summary says it (`os_major`: 15, 26): the major number alone, 0 none.
+static int32_t sf_os_major(NSOperatingSystemVersion os) {
+  return os.majorVersion > 0 && os.majorVersion < 1000 ? (int32_t)os.majorVersion : 0;
+}
+
+/// Low Power Mode as `low_power` answers it: 2 on, 1 off, 0 not known (what every other host answers a name it does
+/// not take, so the app says nothing of it there).
+static int32_t sf_low_power_said(BOOL known, BOOL on) {
+  return !known ? 0 : on ? 2 : 1;
+}
+
 #ifndef SF_REPORTS_PURE
 /// Restores the persisted last workspace into `MBUI_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
 /// stays app-agnostic; does not overwrite an explicit env override).
@@ -2312,6 +2323,13 @@ static int32_t sf_tell(NSString *what, NSString *a, int32_t n, int32_t m) {
   }
   if ([what isEqual:@"bar_switch_ready"]) return sf_has_key() ? 1 : 0;
   if ([what isEqual:@"crash_pending"]) return sf_scan_crash_pending_mask();
+  // what a hang summary says of the system (reports.pion's hang_summary_metric_params): its major version, and whether
+  // Low Power Mode is on (which may hold the display at 60 Hz)
+  if ([what isEqual:@"os_major"]) return sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion);
+  if ([what isEqual:@"low_power"]) {
+    if (@available(iOS 9.0, macOS 12.0, *)) return sf_low_power_said(YES, NSProcessInfo.processInfo.lowPowerModeEnabled);
+    return sf_low_power_said(NO, NO);
+  }
   // the theme the person chose, kept for the window's ground as the app next starts (sf_set_theme_pref): 1 taken
   if ([what isEqual:@"set_theme_pref"]) return sf_set_theme_pref(NSUserDefaults.standardUserDefaults, a);
   if ([what isEqual:@"theme_pref"]) return sf_theme_pref(NSUserDefaults.standardUserDefaults);
