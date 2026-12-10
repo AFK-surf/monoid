@@ -1,3 +1,4 @@
+import "base_codec"
 import "codec"
 import "collections"
 import "dmath"
@@ -2739,6 +2740,110 @@ fn env_editor_node(k : view::View, core : settings::Core, address : String, id :
   }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
+// ── each series' newest (「只选最新」) ─────────────────────────────────────────────
+
+let NEWEST_NOISE : Array[String] = ["low", "medium", "high", "xhigh", "minimal", "preview", "latest", "exp"]
+let NEWEST_LESSER : Array[String] = ["mini", "nano", "lite", "flash", "spark", "small", "tiny"]
+
+///|
+/// Whether word `w` of a model's id is a version (`5`, `4.1`, `v4`, `k2.5`, `4o`, `120b`, a date).
+fn newest_version_word(w : String) -> Bool {
+  let n = w.length()
+  let letter = fn(u : Int) { (u >= 97 && u <= 122) || (u >= 65 && u <= 90) }
+  let digit = fn(u : Int) { u >= 48 && u <= 57 }
+  let mut i = 0
+  let mut end = n
+  if n > 1 && letter(w.code_unit_at(0)) && digit(w.code_unit_at(1)) {
+    i = 1
+  }
+  if end - i > 1 && letter(w.code_unit_at(end - 1)) {
+    end -= 1
+  }
+  if i >= end || !digit(w.code_unit_at(i)) {
+    return false
+  }
+  for j in i..<end {
+    let u = w.code_unit_at(j)
+    if !digit(u) && u != 46 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Model `m`'s line: its id's words without its version, thinking level, preview mark or context (`gemini-4-neon` and
+/// `gemini-4.1-neon` are one line, `gemini-4-argon` another; `claude-opus-5-5[1m]` is `claude-opus`'s).
+fn newest_line(m : String) -> Array[String] {
+  let base = base_codec::mn_split(base_codec::model_key(m), 91)[0]
+  let words = base_codec::mn_words(base)
+  let out : Array[String] = []
+  for i in 0..<words.length() {
+    let w = words[i]
+    if i == 0 {
+      let head = base_codec::mn_strip_version_tail(w)
+      if head != "" {
+        out.push(head)
+      }
+    } else if !newest_version_word(w) && !NEWEST_NOISE.contains(w) {
+      out.push(w)
+    }
+  }
+  out
+}
+
+///|
+/// The first number in model `m`'s id (its generation: 4 for `gemini-4.1-carbon`); -1 where it has none.
+fn newest_generation(m : String) -> Int {
+  let k = base_codec::model_key(m)
+  let mut n = -1
+  for i in 0..<k.length() {
+    let u = k.code_unit_at(i)
+    if u >= 48 && u <= 57 {
+      n = (if n < 0 { 0 } else { n }) * 10 + (u - 48)
+      if n > 100000 {
+        return n
+      }
+    } else if n >= 0 {
+      return n
+    }
+  }
+  n
+}
+
+///|
+/// The strongest models of each series (each newest first, as the core lists them): within a series the newest of each
+/// line of its newest generation (Gemini 4's Neon, Argon, Hydrogen and Carbon, whose versions cannot be compared, each
+/// its own line; Opus one line), its smaller lines (Mini, Flash, Lite…) only where it has nothing else, and with each
+/// of those its other context windows (`[1m]`).
+fn newest_models(series : Array[(String, Array[String])]) -> Array[String] {
+  let out : Array[String] = []
+  for s in series {
+    let models = s.1
+    if models.is_empty() {
+      continue
+    }
+    let strong = collections::arr_filter(models, fn(m) { !collections::arr_iter(newest_line(m)).any(fn(w : String) { NEWEST_LESSER.contains(w) }) })
+    let pool = if strong.is_empty() { [models[0]] } else { strong }
+    let generation = newest_generation(pool[0])
+    let lines : Array[String] = []
+    let picked : Array[String] = []
+    for m in pool {
+      let line = base_codec::mn_join(newest_line(m), "-")
+      if !lines.contains(line) && newest_generation(m) == generation {
+        lines.push(line)
+        picked.push(base_codec::mn_split(base_codec::model_key(m), 91)[0])
+      }
+    }
+    for m in models {
+      if picked.contains(base_codec::mn_split(base_codec::model_key(m), 91)[0]) && !out.contains(m) {
+        out.push(m)
+      }
+    }
+  }
+  out
+}
+
 // ── its models' panel (a presenter's, made as nodes) ─────────────────────────
 
 ///|
@@ -2834,6 +2939,26 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
     let what = sf::t(if want_on { "web-pages.profiles.enableAllModels" } else { "web-pages.profiles.disableAllModels" })
     models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), what)
   }
+  // (the strongest of each series on, every other off)
+  let newest = fn() -> Array[String] { newest_models(shown_series()) }
+  let only_newest = fn() -> Bool {
+    let keep = newest()
+    let dis = disabled_models()
+    !keep.is_empty() && collections::arr_iter(visible_models()).all(fn(m : String) { keep.contains(m) == !dis.contains(m) })
+  }
+  let set_newest = fn() {
+    let pv = signals::untracked(p)
+    let all = signals::untracked(visible_models)
+    let keep = signals::untracked(newest)
+    let cur = models_sync.current_untracked(pv, ov_ver).0
+    let next = collections::arr_filter(cur, fn(y) { !keep.contains(y) })
+    for m in all {
+      if !keep.contains(m) && !next.contains(m) {
+        next.push(m)
+      }
+    }
+    models_sync.submit(core, address, id, p, ov_ver, pv, disabled=Some(next), sf::t("web-pages.profiles.enableNewestModels"))
+  }
   // (one more named by hand over them, where it can be: under them it stood in the panel's corner)
   // (what is named by hand and the models as far apart as the panel's body's parts are, on its words' line; giving
   // way, as tall as the panel leaves them, the models scrolling in that)
@@ -2853,6 +2978,8 @@ fn profile_models_node(v : view::View, core : settings::Core, address : String, 
       sf::words_node(bar, fn() { "\{enabled_count()} / \{total_count()}" }, fn() { pf_models_count }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
       bar.box(fn(actions) {
         sf::style_node(actions, fn() { pf_models_bar_actions() }, loc="src/sfpages/accounts.pion@stillfail")
+        sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectNewestModels") }, fn() { set_newest() }, tone=.Ghost, disabled=only_newest, loc="src/sfpages/accounts.pion@stillfail")
+        |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.selectAllModels") }, fn() { set_all_enabled(true) }, tone=.Ghost, disabled=all_enabled, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
         sf::button_node(actions, fn() { sf::t("web-pages.profiles.deselectAllModels") }, fn() { set_all_enabled(false) }, tone=.Ghost, disabled=none_enabled, loc="src/sfpages/accounts.pion@stillfail")
