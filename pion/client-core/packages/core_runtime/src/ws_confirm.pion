@@ -337,7 +337,13 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                   sess.ws_confirm_retry_pending.remove(ws_id)
                   handle_workspace_confirm_401(sess, ws_id, captured_boundary_id, orig_bearer_gen, orig_gen, req_seq)
                 } else if (herr.status == 408 || herr.status == 429 || herr.status >= 500) && needs_workspace_cloud_confirm(sess, ws_id) {
+                  // (its own confirmation waits as the cloud said; the account's background reads wait behind its gate)
+                  if herr.status == 429 {
+                    sess.core.limited(herr.retry_after_ms)
+                  }
                   schedule_ws_confirm_backoff_retry(sess, ws_id, orig_gen, herr.retry_after_ms)
+                } else if herr.status == 429 {
+                  sess.core.limited(herr.retry_after_ms)
                 }
               }
               effect::Exit::Failed(_) => {

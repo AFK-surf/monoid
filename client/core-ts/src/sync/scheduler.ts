@@ -148,6 +148,13 @@ export class Scheduler {
     return l !== undefined && (l.running.has(key) || l.waiting.some((w) => w.key === key));
   }
 
+  /// How urgent the task of `key` running in `lane` is now (what it was asked at, the most of every time it was, raised
+  /// by what a UI makes urgent): what the task itself goes by while it runs (sync/limited.ts); none where none runs.
+  urgency(lane: string, key: string): number | undefined {
+    const task = this.#lanes.get(lane)?.running.get(key);
+    return task === undefined ? undefined : this.#effective(task);
+  }
+
   /// Whether a lane has anything to run, or running.
   busy(lane: string): boolean {
     const l = this.#lanes.get(lane);

@@ -418,6 +418,7 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
         match sess.core.commit_cloud_workspace(w, req_seq=ws_seq, now_ms=pion_core_wall_now_ms(), captured_cred_epoch=ws_cred_ep) {
           Ok(true) => {
             sess.ws_detail_fetched.set(req_gen.to_string() + "|" + w.id, true)
+            sess.core.limited_done("workspace/" + w.id)
             clear_ws_confirm_401_state(sess, w.id, committed_req_seq=ws_seq)
             sess.core.memberships_workspace_committed(w.id)
             emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(w.id))
@@ -437,6 +438,11 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
           cs.trigger_me_reconcile()
         } else if herr.status == 401 {
           handle_workspace_confirm_401(sess, ws, ws_boundary_id, ws_bearer_gen, req_gen, ws_seq)
+        } else if herr.status == 429 {
+          // (turned away for the account's asks this minute: read again as its gate opens, whether or not a newer
+          // `/v1/me` owes it; the account's other views wait behind the same gate, `cc_account_limited.pion`)
+          sess.core.limited(herr.retry_after_ms)
+          sess.core.limited_later("workspace/" + ws)
         } else {
           lost = true
         }

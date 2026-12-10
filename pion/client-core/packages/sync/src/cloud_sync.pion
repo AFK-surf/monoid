@@ -162,6 +162,8 @@ pub struct CloudSync {
   mut bearer_gen_getter : Option[() -> Int64]
   mut boundary_id_getter : Option[(String) -> Int64]
   mut on_me_not_beta : Option[(String, Int64) -> Unit]
+  // (`/v1/me` turned away for the account's asks this minute: its `Retry-After`, the account's gate closed by it)
+  mut on_me_limited : Option[(Option[Int]) -> Unit]
   mut on_me_fetched : Option[(CloudMe, Int64) -> Unit]
   mut on_me_listed : Option[(CloudMe, Int64) -> Unit]
   mut apply_event_patch : Option[(CloudEvent) -> Bool]
@@ -208,6 +210,7 @@ pub fn CloudSync::new(
     apply_event_patch: None,
     memberships_hints: Map::new(),
     on_me_not_beta: None,
+    on_me_limited: None,
     on_workspace_fetched: None,
     on_workspace_fetched_with_epoch: None,
     on_unauthorized_err: None,
@@ -374,8 +377,10 @@ pub fn CloudSync::set_commit_hooks(
   on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit] = None,
   on_me_listed : Option[(CloudMe, Int64) -> Unit] = None,
   apply_event_patch : Option[(CloudEvent) -> Bool] = None,
+  on_me_limited : Option[(Option[Int]) -> Unit] = None,
 ) -> Unit {
   self.on_me_fetched = on_me_fetched
+  self.on_me_limited = on_me_limited
   self.on_me_listed = on_me_listed
   self.apply_event_patch = apply_event_patch
   self.on_me_not_beta = on_me_not_beta
@@ -530,6 +535,8 @@ fn CloudSync::me_reconcile_attempt(self : CloudSync, retried : Bool, list_only :
           effect::Exit::Succeeded(Err(herr)) => {
             if herr.status == 403 && herr.code == "not_beta" && self.bearer_matches(bearer_gen,cur_token) {
               match self.on_me_not_beta { Some(cb) => cb(orig_sub, req_seq); None => () }
+            } else if herr.status == 429 {
+              match self.on_me_limited { Some(cb) => cb(herr.retry_after_ms); None => () }
             } else if herr.status == 401 && !retried {
               match self.on_me_unauthorized {
                 Some(refresh) => {

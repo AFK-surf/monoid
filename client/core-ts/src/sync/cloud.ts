@@ -23,6 +23,7 @@ import { GONE, NETWORK } from "../wake.ts";
 import { equal, isObject, parseJson, pointer, toJsonBytes } from "../util.ts";
 import { CARRY_BYTES, type LockClaim } from "../lock.ts";
 import * as prefs from "../prefs.ts";
+import { AccountLimits } from "./limited.ts";
 import { Priority } from "./scheduler.ts";
 import { keptMarks, overlaid } from "../station-marks-kept.ts";
 import { normalizeHubUrl } from "../station/hub-wire.ts";
@@ -30,10 +31,6 @@ import { normalizeHubUrl } from "../station/hub-wire.ts";
 /// The first wait before an events socket is opened again; it doubles up to a minute, back to the first after one
 /// held a minute.
 export const SOCKET_RETRY_MS = 1_000;
-/// How long a read the cloud turned away for too many asks (429) waits to be asked again.
-export const LIMITED_MS = 10_000;
-/// How long background `/feedback` reads wait per account after a 429 (matches the cloud's 1-minute bucket).
-export const FEEDBACK_LIMITED_MS = 60_000;
 export const SOCKET_RETRY_MAX_MS = 60_000;
 /// An events socket that heard nothing this long is opened again, including before its first heartbeat.
 export const SOCKET_IDLE_MS = 2 * 25_000 + 10_000;
@@ -107,11 +104,12 @@ export class CloudSync {
   #adminProbe = 0;
   /// Backoff for an operator identity probe that failed temporarily.
   readonly #adminRetry = new Map<string, { ms: number; fiber: Fiber.Fiber<unknown, unknown> | null }>();
-  /// A workspace's view to read again, the cloud having turned it away for too many asks.
-  readonly #workspaceRetry = new Map<string, Fiber.Fiber<unknown, unknown>>();
-  /// Per-account 429 cooldown timer and deferred workspace ids for background `/feedback` reads.
-  readonly #feedbackRetry = new Map<string, Fiber.Fiber<unknown, unknown>>();
-  readonly #feedbackRetryIds = new Map<string, Set<string>>();
+  /// The accounts the cloud turned away for too many asks (429), a gate an account for each of the cloud's minutes
+  /// (cloud/src/account.ts `charge`, three apart): `limits` the account system's, its background reads waiting behind it
+  /// (its workspaces' views, their `/feedback`, its sign-ins); `lockLimits` the locks' (`quota-lock`), the lock reads
+  /// the views say moved (views/lock.ts `readSaid`). The credentials' minute has its own wait (`#credentialBackoff`).
+  readonly limits: AccountLimits;
+  readonly lockLimits: AccountLimits;
   /// Monotonic sequence guarding `/v1/me` `feedback_latest` against newer in-flight/completed live feedback fetches.
   #feedbackSeq = 0;
   readonly #feedbackLiveSeq = new Map<string, number>();
@@ -198,6 +196,55 @@ export class CloudSync {
 
   constructor(core: Inner) {
     this.#core = core;
+    this.limits = new AccountLimits(core.runner, () => core.host.nowMs());
+    this.lockLimits = new AccountLimits(core.runner, () => core.host.nowMs());
+  }
+
+  /// Whether a read of the account's (`key`, its scheduler key) waits for the account's gate (limited.ts): a background
+  /// one while the cloud turned the account away; never one a person asked for, which goes and says what came of it.
+  #limitedNow(sub: string, key: string): boolean {
+    return this.limits.closed(sub) && (this.#core.scheduler.urgency("cloud", key) ?? Priority.background) < Priority.asked;
+  }
+
+  /// A workspace's view asked again as the account's gate opens: once, as `#workspaceLater` did per workspace before.
+  #workspaceAgain(sub: string, id: string): void {
+    this.#failedWorkspace.add(id);
+    this.limits.later(sub, `workspace/${id}`, () => {
+      const core = this.#core;
+      this.#failedWorkspace.delete(id);
+      if (core.workspaces.owner(id) !== sub) return;
+      if (this.#linksWorkspace(id)) {
+        this.#skippedWorkspace.delete(id);
+        core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
+      } else {
+        this.#skippedWorkspace.add(id);
+      }
+    });
+  }
+
+  /// A workspace's `/feedback` asked again as the account's gate opens.
+  #feedbackAgain(sub: string, id: string): void {
+    this.limits.later(sub, `feedback/${id}`, () => {
+      const core = this.#core;
+      this.#failedFeedback.delete(id);
+      if (core.workspaces.owner(id) !== sub) return;
+      if (this.#linksWorkspace(id)) {
+        this.#skippedFeedback.delete(id);
+        core.scheduler.enqueue("cloud", `feedback/${id}`, Priority.background, this.#feedback(id));
+      } else {
+        this.#skippedFeedback.add(id);
+        this.#dirtyFeedback.add(id);
+      }
+    });
+  }
+
+  /// The account's sign-ins asked again as the account's gate opens.
+  #loginSessionsAgain(sub: string): void {
+    this.limits.later(sub, `sessions/${sub}`, () => {
+      const core = this.#core;
+      if (!core.accounts.list().some((a) => a.sub === sub)) return;
+      core.scheduler.enqueue("cloud", `sessions/${sub}`, Priority.background, this.#loginSessions(sub));
+    });
   }
 
   /// Starts keeping still.fail cloud's data current: whom each account reaches, from what is held first.
@@ -1303,7 +1350,7 @@ export class CloudSync {
               if (!this.#needsFeedbackFetch(sub, id)) {
                 this.#skippedFeedback.delete(id);
                 this.#failedFeedback.delete(id);
-                this.#feedbackRetryIds.get(sub)?.delete(id);
+                this.limits.done(sub, `feedback/${id}`);
                 continue;
               }
               if (this.#linksWorkspace(id)) {
@@ -1490,6 +1537,8 @@ export class CloudSync {
         this.mes.set(sub, null);
         this.#mesSid.set(sub, sid);
       } else {
+        // The account's asks this minute used up: its background reads wait behind its gate (limited.ts).
+        if (answer.failure.status === 429) this.limits.limited(sub, answer.failure);
         // A beta app the account may not use: what it reached is not reached through this app.
         if (answer.failure.code === NOT_BETA) {
           const db = core.data.db(sub);
@@ -1682,6 +1731,10 @@ export class CloudSync {
             return;
           }
           const topic: Topic = { topic: "workspace", workspace: id };
+          if (this.#limitedNow(sub, `workspace/${id}`)) {
+            this.#workspaceAgain(sub, id);
+            return;
+          }
           const gen = core.store.readGen(topic);
           const answer = yield* Effect.result(core.provider.request(sub, "GET", `/v1/workspaces/${encode(id)}`, null));
           if (core.workspaces.owner(id) !== sub) {
@@ -1689,6 +1742,7 @@ export class CloudSync {
             return;
           }
           if (core.store.readGen(topic).authGen !== gen.authGen) return;
+          if (answer._tag !== "Failure" || answer.failure.status !== 429) this.limits.done(sub, `workspace/${id}`);
           if (answer._tag === "Success") {
             const applied = this.#took(id, answer.success, gen.authGen, true);
             if (applied) {
@@ -1713,8 +1767,12 @@ export class CloudSync {
               if (core.data.get(topic) === undefined) this.errors.set(id, error);
             }
             // Turned away for the account's asks this minute (its devices all read at once as its lock moves): read again
-            // a little later, else what it says (how far the lock goes) stayed behind until it changed once more.
-            if (error.status === 429) this.#workspaceLater(id);
+            // as the account's gate opens, else what it says (how far the lock goes) stayed behind until it changed once
+            // more; the account's other views wait behind the same gate rather than each asking on (limited.ts).
+            if (error.status === 429) {
+              this.limits.limited(sub, error);
+              this.#workspaceAgain(sub, id);
+            }
             core.store.invalidate(topic);
           }
         }),
@@ -1781,8 +1839,8 @@ export class CloudSync {
         if (this.hasUnverifiedAccounts()) this.#deferredFeedbackSync.add(id);
         return;
       }
-      if (!force && this.#feedbackRetry.has(sub)) {
-        this.#feedbackLater(sub, id);
+      if (!force && this.#limitedNow(sub, `feedback/${id}`)) {
+        this.#feedbackAgain(sub, id);
         return;
       }
       const wsTopic: Topic = { topic: "workspace", workspace: id };
@@ -1804,95 +1862,50 @@ export class CloudSync {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
-        this.#feedbackRetryIds.get(sub)?.delete(id);
+        this.limits.done(sub, `feedback/${id}`);
         this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.put("feedback", id, isObject(answer.success) ? answer.success : { feedback: [] });
       } else if (answer.failure.status === 404 || answer.failure.status === 403) {
         this.#skippedFeedback.delete(id);
         this.#dirtyFeedback.delete(id);
         this.#failedFeedback.delete(id);
-        this.#feedbackRetryIds.get(sub)?.delete(id);
+        this.limits.done(sub, `feedback/${id}`);
         this.#feedbackLiveSeq.set(id, ++this.#feedbackSeq);
         core.data.forgetRecord("feedback", id);
         core.data.forgetRecord("feedbackDismissed", id);
       } else if (answer.failure.status === 429) {
-        this.#feedbackLater(sub, id);
+        this.limits.limited(sub, answer.failure);
+        this.#feedbackAgain(sub, id);
       } else {
         this.#failedFeedback.add(id);
       }
     });
   }
 
-  #feedbackLater(sub: string, id: string): void {
-    const core = this.#core;
-    let pending = this.#feedbackRetryIds.get(sub);
-    if (pending === undefined) {
-      pending = new Set();
-      this.#feedbackRetryIds.set(sub, pending);
-    }
-    pending.add(id);
-    if (this.#feedbackRetry.has(sub)) return;
-    let fiber: Fiber.Fiber<unknown, unknown> | null = null;
-    const again = Effect.sleep(FEEDBACK_LIMITED_MS).pipe( // timer: a retry after a failure (429)
-      Effect.andThen(Effect.sync(() => {
-        if (this.#feedbackRetry.get(sub) !== fiber) return;
-        this.#feedbackRetry.delete(sub);
-        const ids = this.#feedbackRetryIds.get(sub);
-        this.#feedbackRetryIds.delete(sub);
-        if (ids === undefined) return;
-        for (const ws of ids) {
-          this.#failedFeedback.delete(ws);
-          if (core.workspaces.owner(ws) !== sub) continue;
-          if (this.#linksWorkspace(ws)) {
-            this.#skippedFeedback.delete(ws);
-            core.scheduler.enqueue("cloud", `feedback/${ws}`, Priority.background, this.#feedback(ws));
-          } else {
-            this.#skippedFeedback.add(ws);
-            this.#dirtyFeedback.add(ws);
-          }
-        }
-      })),
-    );
-    fiber = core.runner.fork(again) as Fiber.Fiber<unknown, unknown>;
-    this.#feedbackRetry.set(sub, fiber);
-  }
-
-  #forgetFeedbackRetry(sub: string): void {
-    const fiber = this.#feedbackRetry.get(sub);
-    this.#feedbackRetry.delete(sub);
-    this.#feedbackRetryIds.delete(sub);
+  /// The account's gates and what waits for them go with the account (signed out, its session replaced).
+  #forgetLimits(sub: string): void {
+    this.limits.forget(sub);
+    this.lockLimits.forget(sub);
     this.#meFeedbackSeq.delete(sub);
-    if (fiber !== undefined) this.#core.runner.fork(Effect.ignore(Fiber.interrupt(fiber)));
-  }
-
-  #workspaceLater(id: string): void {
-    const core = this.#core;
-    if (this.#workspaceRetry.has(id)) return;
-    const again = Effect.sleep(LIMITED_MS).pipe( // timer: a retry after a failure (429)
-      Effect.andThen(Effect.sync(() => {
-        this.#workspaceRetry.delete(id);
-        this.#failedWorkspace.delete(id);
-        if (core.workspaces.owner(id) !== null) {
-          if (this.#linksWorkspace(id)) {
-            this.#skippedWorkspace.delete(id);
-            core.scheduler.enqueue("cloud", `workspace/${id}`, Priority.shown, this.#workspace(id));
-          } else {
-            this.#skippedWorkspace.add(id);
-          }
-        }
-      })),
-    );
-    this.#workspaceRetry.set(id, core.runner.fork(again) as Fiber.Fiber<unknown, unknown>);
   }
 
   #loginSessions(sub: string): Effect.Effect<void, CoreError> {
     return Effect.gen({ self: this }, function* () {
       const core = this.#core;
       const topic: Topic = { topic: "loginSessions", account: sub };
+      if (this.#limitedNow(sub, `sessions/${sub}`)) {
+        this.#loginSessionsAgain(sub);
+        return;
+      }
       const gen = core.store.readGen(topic);
       const answer = yield* Effect.result(core.provider.request(sub, "GET", "/v1/auth/sessions", null));
       if (!core.accounts.list().some((a) => a.sub === sub) || core.store.readGen(topic).authGen !== gen.authGen) return;
+      if (answer._tag === "Failure" && answer.failure.status === 429) {
+        this.limits.limited(sub, answer.failure);
+        this.#loginSessionsAgain(sub);
+      }
       if (answer._tag === "Success") {
+        this.limits.done(sub, `sessions/${sub}`);
         const sessions = isObject(answer.success) ? answer.success.sessions : undefined;
         this.errors.delete(topicKey(topic));
         core.data.set(topic, sessions === undefined ? [] : sessions);
@@ -2637,7 +2650,7 @@ export class CloudSync {
       this.#forgetAdmin(sub);
       this.#askTurn.delete(sub);
       this.#credentialBackoff.delete(sub);
-      this.#forgetFeedbackRetry(sub);
+      this.#forgetLimits(sub);
     }
     const prevLive = this.#liveMe.get(sub);
     const wsIds = new Set<string>();
@@ -2799,7 +2812,7 @@ export class CloudSync {
       this.#forgetAdmin(sub);
       this.#askTurn.delete(sub);
       this.#credentialBackoff.delete(sub);
-      this.#forgetFeedbackRetry(sub);
+      this.#forgetLimits(sub);
     }
     // Someone signed in: their devices hear pushes too.
     core.runner.fork(Effect.ignore(this.pushRegistered(), { log: "Unhandled", message: "push registration sent" }));

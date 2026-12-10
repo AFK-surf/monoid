@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { chatFeedback, feedbackRevision } from "../src/feedback-replies.ts";
-import { FEEDBACK_LIMITED_MS } from "../src/sync/cloud.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { FakeHost, jsonResponse } from "../src/testing.ts";
 import { account, answers, apply, call, nowS, subscribe, v } from "./helpers.ts";
@@ -179,7 +178,10 @@ test("startup and reconnect skip /feedback when /v1/me feedback_latest confirms 
   }
 });
 
-test("a 429 on /feedback halts remaining queued feedback reads for that account, allows forced self-reply, and retries once after FEEDBACK_LIMITED_MS", async () => {
+// The cloud's minute, as it says to wait to its end (`Retry-After`, cloud/src/account.ts `charge`).
+const FEEDBACK_LIMITED_MS = 60_000;
+
+test("a 429 on /feedback halts remaining queued feedback reads for that account, allows forced self-reply, and retries once as long after as the cloud said", async () => {
   const host = new FakeHost();
   host.store(STORAGE_KEY, [account("s1", "a@x.com", "阿一", "a1", "r", nowS(host) + 3600)]);
   const workspaces = Array.from({ length: 12 }, (_, i) => ({ id: `w${i + 1}`, name: `W${i + 1}` }));
@@ -191,7 +193,10 @@ test("a 429 on /feedback halts remaining queued feedback reads for that account,
     const wsMatch = /^\/v1\/workspaces\/(w\d+)$/.exec(path);
     if (wsMatch) return jsonResponse(200, { id: wsMatch[1], stations: [{ id: "st", name: "一号", online: false }] });
     if (/^\/v1\/workspaces\/w\d+\/feedback$/.test(path) && req.method === "GET") {
-      if (rateLimit) return jsonResponse(429, { error: "rate_limited" });
+      if (rateLimit) {
+        const limited = jsonResponse(429, { error: "rate_limited" });
+        return { ...limited, headers: [...limited.headers, ["retry-after", String(FEEDBACK_LIMITED_MS / 1000)] as [string, string]] };
+      }
       return jsonResponse(200, { feedback: [report(12, "chat:c-1", [team("r1", "ok")])] });
     }
     if (path === "/v1/workspaces/w1/feedback/FB12/reply" && req.method === "POST") return jsonResponse(200, { id: "r2" });
