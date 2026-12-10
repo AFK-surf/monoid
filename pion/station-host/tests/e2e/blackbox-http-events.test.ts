@@ -736,7 +736,18 @@ const overviews: Promise<void> = skip ? Promise.resolve() : (async () => {
     const linIds = new Set(wholeOf([...linStreams, sOther]).map((e) => e.id));
     const linPatchIds = new Set(first.slice(0, linStreams.length + 1).filter((e) => e.event === "overview-patch").map((e) => e.id));
     assert.ok(linPatchIds.size <= 1, `one patch, one number: ${JSON.stringify([...linPatchIds])}`);
-    assert.equal(linIds.size, 1, `one payload, one number: ${JSON.stringify([...linIds])}`);
+    // One payload, one number: each overview told whole is numbered by what it says. Streams may first see different
+    // overviews counting the chat (another change can follow it at once, a stream behind told only the newer), so the
+    // number is held to the payload, never to which overview a stream saw first.
+    const idsOf = new Map<string, Set<string>>();
+    const payloadOf = new Map<string, string>();
+    for (const e of wholeOf([...linStreams, sOther])) {
+      const body = JSON.stringify(dataOf(e));
+      idsOf.set(body, (idsOf.get(body) ?? new Set()).add(e.id!));
+      assert.equal(payloadOf.get(e.id!) ?? body, body, `one number, one payload: ${e.id}`);
+      payloadOf.set(e.id!, body);
+    }
+    for (const ids of idsOf.values()) assert.equal(ids.size, 1, `one payload, one number: ${JSON.stringify([...ids])}`);
     assert.ok(!linIds.has(first.at(-1)!.id), "another payload, another number");
     assert.ok(first.every((e) => counts(e).sessions >= 1));
     const heard = first[0]!.id!;

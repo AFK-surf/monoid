@@ -164,9 +164,10 @@ fn StateWriteRetryJob::run_with_clock(self : StateWriteRetryJob, now_fn : () -> 
           // arms/cancels `MID_TURN_WAITS` and updates `progress_post`, falling back to direct send
           // only if the actor mailbox has already stopped.
           if self.box.send(Request::StateWriteDone(self.session, self.turn_id, kind, raw_secs, is_watch, field(args, "withdraw") == "", decl_seq, prog_seq, Some((self.done, rep)))) {
-            // (what was said, told to the devices as the store wrote it: `post_state_core`'s thread change)
-            if posted.length() > 0 { let _ = self.box.send(Request::SharesChanged(base_codec::json_stringify(base_codec::json_arr(posted)))) }
+            // (what was said, told to the devices as the store wrote it: `post_state_core`'s thread change). The actor takes
+            // one request a wake, so each sent has its own: one wake for both left the next request asked behind it.
             wake()
+            if posted.length() > 0 && self.box.send(Request::SharesChanged(base_codec::json_stringify(base_codec::json_arr(posted)))) { wake() }
             return
           }
           let _ = self.done.send(rep)
