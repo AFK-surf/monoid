@@ -180,6 +180,18 @@ fn unfinished_gen_covered(g : station_replica::Holding, theirs : station_replica
   true
 }
 
+// Whether head `t`, further on, is known to go on from head `g` (places.ts `goesOnFrom`): `t` names `g`'s last run and
+// that run goes on in `t` at least as far as `g`. A run history cut short, or no run named, is no evidence.
+fn goes_on_from(t : station_replica::Head, g : station_replica::Head) -> Bool {
+  if g.runs.length() == 0 { return false }
+  let last = g.runs[g.runs.length() - 1]
+  let mut i = -1
+  for j in 0..<t.runs.length() { if t.runs[j].run == last.run { i = j; break } }
+  if i < 0 { return false }
+  let end = if i + 1 < t.runs.length() { t.runs[i + 1].from - 1L } else { t.to }
+  end >= g.to
+}
+
 fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) -> Bool {
   if mine.has_unverified_head { return false }
   for g in mine.gens {
@@ -201,8 +213,16 @@ fn holds_all_kept(mine : station_replica::Held, theirs : station_replica::Held) 
           Some(th) => {
             if th.to < mh.to { return false }
             if th.partial && !mh.partial { return false }
-            // (a head further on holds as much only where it goes on from this one's run: places.ts `holdsAll`)
-            if th.to > mh.to && behind(th, station_replica::Held::{gens:[station_replica::Holding::{gen:g.gen,head:Some(mh),batches:[]}],files:[],has_unverified_head:false,unverified_gens:[]}) { return false }
+            // (a head further on holds as much only where it goes on from this one's run; one at the same point only
+            // where it names the same batches and files and at least these transcripts: places.ts `holdsAll`)
+            if th.to > mh.to && !goes_on_from(th, mh) { return false }
+            if th.to == mh.to {
+              if !station_replica::same_batches(mh.batches, th.batches) || !station_replica::same_file_map(mh.files, th.files) { return false }
+              if mh.transcript_manifest is Some(_) || th.transcript_manifest is Some(_) {
+                if mh.transcript_manifest != th.transcript_manifest { return false }
+              }
+              if !station_replica::is_subset_file_map(mh.transcript_files.unwrap_or(Map::new()), th.transcript_files.unwrap_or(Map::new())) { return false }
+            }
           }
           None => return false
         }

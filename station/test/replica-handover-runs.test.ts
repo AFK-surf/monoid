@@ -4,19 +4,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Head, VERSION } from "../src/replica/format.ts";
-import { type Held, holdsAll } from "../src/replica/places.ts";
+import { type Held, holdsAll, holdsAllLogical } from "../src/replica/places.ts";
 import { HOME } from "./replica-fakes.ts";
 
 const gen = "1-00000001";
 const batch = (n: number) => `0000000001-${String(n).padStart(10, "0")}-aaaaaaaa.ndjson.zst`;
-const head = (to: number, run: string): Head => ({
+const head = (to: number, runs: { run: string; from: number }[]): Head => ({
   v: VERSION, origin: "a".repeat(64), workspace: HOME, gen, name: "laptop", dataDir: "/tmp/a", made: to, to,
-  batches: [batch(1)], files: {}, chats: 1, messages: 1, bytes: 1, runs: [{ run, from: 1 }],
+  batches: [batch(1)], files: {}, chats: 1, messages: 1, bytes: 1, runs,
 });
 const held = (h: Head): Held => ({ gens: [{ gen, head: h, batches: [...h.batches] }], files: [] });
 
-test("a head further on holds as much only where it goes on from this one's run", () => {
-  const mine = held(head(11, "bbbbbbbb"));
-  assert.equal(holdsAll(mine, held(head(12, "bbbbbbbb"))), true, "the same run further on");
-  assert.equal(holdsAll(mine, held(head(12, "aaaaaaaa"))), false, "another run further on keeps the copy here");
+test("a head further on holds as much only where it is known to go on from this one's run", async () => {
+  const mine = held(head(11, [{ run: "bbbbbbbb", from: 1 }]));
+  const cases: [string, Head, boolean][] = [
+    ["the same run further on", head(12, [{ run: "bbbbbbbb", from: 1 }]), true],
+    ["the same run, then another from 12", head(14, [{ run: "bbbbbbbb", from: 1 }, { run: "cccccccc", from: 12 }]), true],
+    ["another run further on", head(12, [{ run: "aaaaaaaa", from: 1 }]), false],
+    ["a history cut short, from 20, naming no run of this one", head(30, [{ run: "aaaaaaaa", from: 20 }]), false],
+    ["this run, ended before 11", head(14, [{ run: "bbbbbbbb", from: 1 }, { run: "cccccccc", from: 10 }]), false],
+  ];
+  for (const [why, theirs, holds] of cases) {
+    assert.equal(holdsAll(mine, held(theirs)), holds, why);
+    assert.equal(await holdsAllLogical(mine, held(theirs)), holds, `${why} (logical)`);
+  }
 });

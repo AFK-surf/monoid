@@ -1301,6 +1301,18 @@ export async function handOver(from: FolderPlace, to: Place, ws: string, origin:
 }
 
 /// Synchronous check whether `theirs` holds as much as `mine` for inline heads (strictly refuses `partial` for full).
+/// Whether head `t`, further on, is known to go on from head `g`: `t` names `g`'s last run, and that run goes on in `t`
+/// at least as far as `g`. Positive evidence only (a copy is let go by it): a run history cut short, or no run named,
+/// is not (the senders' `behind` reads such a history the other way, as nothing against).
+export function goesOnFrom(t: Head, g: Head): boolean {
+  const last = g.runs[g.runs.length - 1];
+  if (last === undefined) return false;
+  const i = t.runs.findIndex((r) => r.run === last.run);
+  if (i < 0) return false;
+  const end = i + 1 < t.runs.length ? t.runs[i + 1]!.from - 1 : t.to;
+  return end >= g.to;
+}
+
 export function holdsAll(mine: Held, theirs: Held): boolean {
   if (mine.files.length > 0) {
     const files = new Set(theirs.files);
@@ -1313,8 +1325,7 @@ export function holdsAll(mine: Held, theirs: Held): boolean {
     if (!hasAllBatches(t.batches, g.head.batches) || !hasAllBatches(t.batches, t.head.batches)) return false;
     if (g.head.partial !== true && t.head.partial === true) return false;
     if (t.head.to < g.head.to) return false;
-    // (a head further on holds as much only where it goes on from this one's run: one of another run does not)
-    if (t.head.to > g.head.to) return !behind(t.head, { gens: [{ gen: g.gen, head: g.head, batches: [] }], files: [] });
+    if (t.head.to > g.head.to) return goesOnFrom(t.head, g.head);
     if (!sameBatches(g.head.batches, t.head.batches) || !sameFileMap(g.head.files, t.head.files)) return false;
     if (g.head.transcriptManifest !== undefined || t.head.transcriptManifest !== undefined) {
       return (
@@ -1364,8 +1375,7 @@ export async function holdsAllLogical(
       mineTf = g.head.transcriptFiles ?? {};
     }
     if (t.head.to > g.head.to) {
-      // (as `holdsAll`: a head further on of another run holds none of this one's)
-      if (behind(t.head, { gens: [{ gen: g.gen, head: g.head, batches: [] }], files: [] })) return false;
+      if (!goesOnFrom(t.head, g.head)) return false;
       if (t.head.transcriptManifest !== undefined && opts.readTheirs !== undefined) {
         try {
           await loadTranscriptManifest(t.head.transcriptManifest, opts.readTheirs);
