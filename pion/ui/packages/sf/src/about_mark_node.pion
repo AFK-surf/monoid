@@ -35,7 +35,7 @@ pub fn about_mark_node(parent : view::View, words : () -> String, label : () -> 
     .lies_along(.Is(.Middle), loc="src/controls/about_mark_node.pion@ui")
     |> ignore
     // (a circle; in a bar's group concentric with it, a box in Comma's look)
-    if in_back_bar {
+    if in_back_bar && comma_look_set.untracked() {
       concentric_radius_node(v, fn() { side / 2.0 }, loc="src/controls/about_mark_node.pion@ui")
     } else {
       v.radius(.Is(side / 2.0), loc="src/controls/about_mark_node.pion@ui") |> ignore

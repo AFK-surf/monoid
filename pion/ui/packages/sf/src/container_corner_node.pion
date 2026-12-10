@@ -27,14 +27,16 @@ pub fn concentric_radius_node(v : view::View, alone : () -> Double, extra_inset?
   let extra_inset = match extra_inset { Some(x) => x, None => fn() { 0.0 } }
 
   let at = v.container_corner()
-  v.radius(loc=loc, .By(fn() { concentric_fit(at, alone, extra_inset()) })) |> ignore
+  let comma = comma_look_set.untracked()
+  v.radius(loc=loc, .By(fn() { concentric_fit(at, alone, extra_inset(), comma=comma) })) |> ignore
 }
 
 ///|
 /// What concentric_radius_node makes `v`'s corner, as a corner to draw by rather than its own (a press's ripple over it).
 fn concentric_corner(v : view::View, alone : () -> Double) -> view::Live[Double] {
   let at = v.container_corner()
-  .By(fn() { concentric_fit(at, alone, 0.0) })
+  let comma = comma_look_set.untracked()
+  .By(fn() { concentric_fit(at, alone, 0.0, comma=comma) })
 }
 
 ///|
@@ -43,14 +45,15 @@ fn concentric_corner(v : view::View, alone : () -> Double) -> view::Live[Double]
 /// containers are boxes, never rounder than the card less how far in it stands, nor than the ranges' least where that
 /// is less (a capsule alone in a box no capsule: Comma's small corner, 6, in its 8 a control's box 3 in); in
 /// still.fail's own look a capsule stands in a capsule concentric already, so `alone` is kept there as it was.
-fn concentric_fit(c : Option[view::ContainerCorner], alone : () -> Double, extra : Double) -> Double {
+fn concentric_fit(c : Option[view::ContainerCorner], alone : () -> Double, extra : Double, comma? : Bool) -> Double {
+  let comma = match comma { Some(v) => v, None => comma_look_set.untracked() }
   match c {
     Some(c) => {
       let inset = (c.inset)() + extra
       let roots = ui::tree_corner_roots_now()
       let r = (c.radius)()
       let k = paint::CornerOf::Follow(.Own(r), inset, alone()).radius(roots)
-      if comma_look_set.untracked() && r > 0.0 {
+      if comma && r > 0.0 {
         let least = match roots.fit {
           Some(f) => f.least
           Option::None => 0.0

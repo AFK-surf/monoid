@@ -758,9 +758,6 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
   } else {
     let t = parent
     wide_glass_capsule(t)
-    // (its corner, as wide_glass_capsule draws it in the look it is made in, lent to the segments it holds edge to edge)
-    let t_corner = if sf::comma_look_now() { sf::comma_control_corner } else { 999.0 }
-    sf::corner_card_node(t, fn() { t_corner })
     t.fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     let touch_multi = sf::tile_whole()
     // (the segments by their places: the station 0, each agent after it; a line gone while one beside it is lit)
@@ -835,7 +832,11 @@ fn wide_station_group_tile(parent : view::View, src : sfbase::Source, r : sfbase
         }
         if n > 1 {
           let marked = marked_of(a.key)
-          sf::concentric_radius_node(g, fn() { t_corner }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          if sf::comma_look_now() {
+            sf::concentric_radius_node(g, fn() { 999.0 }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+          } else {
+            g.radius(.Is(999.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+          }
           sf::hover_ground_node(g, extra=marked)
           hand.v = Some(sf::hover_card_node(tips, g, fn(c) {
             if touch_multi {
