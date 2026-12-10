@@ -1310,7 +1310,10 @@ fn Client::ask(self : Client, s : Sub) -> Unit {
   if !(self.sensitive_policy)(topic_name(s.topic), s.topic) {
     match collections::ordered_map_get_mapkey(self.kept, s.look) {
       Some((_, v, _, _)) => m.set("have", codec::Json::String(v))
-      Option::None => ()
+      // (showing what the core said as it started: its first answer counts from that, boot.pion)
+      Option::None => if s.version == -2 && collections::ordered_map_contains_mapkey(self.boot_open, s.look) {
+        m.set("have", codec::Json::String(boot_have))
+      }
     }
   }
   if self.conn_id > 0L {

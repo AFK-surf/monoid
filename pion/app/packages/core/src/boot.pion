@@ -6,9 +6,15 @@ import "signals"
 // `{id: 0, boot: {signedIn, entries: [{topic, value}]}}`, once, before its `{id: 0, auth}` (client/core-ts
 // protocol.ts `CoreMessage`), and `{id: 0, boot: {drop: [topic]}}` for one it finds it should not have said. Each
 // value is shown at once as kept (version -2, TopicState's `kept`) by the subscription of that topic as asked, made
-// before or after, till the core's first answer of it, which is `same`, what changed from it (`{delta, kept}`), or its
-// value whole: what it holds (`held`) is what the core counts from (store.ts `#first`). Used once a look; never a
+// before or after, till the core's first answer of it. One made after it is asked with `have: "boot"`, so the core counts
+// its first answer from what it said (`same`, `{delta, kept}`) or takes it back (`drop`); one asked before is answered
+// whole. Used once a look; never a
 // topic the app's policy says is sensitive; forgotten as an authorization boundary covers it, or the core fails.
+
+///|
+/// The `have` a subscription showing what the core said as it started asks with (`store.ts` `BOOT_HAVE`): its first
+/// answer counts from that, and the core takes it back where it may not be shown.
+let boot_have : String = "boot"
 
 ///|
 /// Takes what the core said as it started (`{id: 0, boot}`): its values (`entries`), that someone is signed in
