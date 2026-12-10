@@ -708,6 +708,12 @@ if part ts; then
     prep core deps client/core-ts
     step "pion client core passwords parity data from client/core-ts" after core node pion/client-core/scripts/gen-passwords-parity.mjs --check
   fi
+  # A station's cards as the TypeScript core shows them (pion/client-core/scripts/gen-card-shown-parity.mjs, with
+  # client/core-ts's packages): what the Pion core's `project_card` is held to, so an ask one core leaves out fails.
+  if touches '^client/core-ts/src/decisions\.ts$|^client/core-ts/src/vault-words\.ts$|^client/core-ts/src/i18n\.ts$|^client/i18n/catalog/|^pion/client-core/scripts/gen-card-shown-parity\.mjs$|^pion/client-core/packages/views/src/card_shown_parity'; then
+    prep core deps client/core-ts
+    step "pion client core card parity data from client/core-ts" after core node pion/client-core/scripts/gen-card-shown-parity.mjs --check
+  fi
   # A workspace's plugins as the TypeScript core reads and changes them (pion/client-core/scripts/gen-plugins-parity.mjs,
   # with client/core-ts's packages): what the Pion core and pion/plugin_registry are held to.
   if touches '^client/core-ts/src/plugin-registry\.ts$|^client/core-ts/src/plugins-view\.ts$|^client/core-ts/test/plugins-fixture\.ts$|^pion/client-core/scripts/gen-plugins-parity\.mjs$|^pion/client-core/packages/sync/src/plugins_|^pion/plugin_registry/|^pion/plugin_sdk/examples/[^/]*/manifest\.json$'; then

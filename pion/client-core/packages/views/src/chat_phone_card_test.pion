@@ -1,6 +1,6 @@
-// `cardShown`'s `phoneAsk` of a station's raw phone request card (`decisions.ts` `phoneAsk`): a card the app must draw as
-// the phone's own ask (`adb.decide`), never as a plain options card whose 拒绝 is sent as a reply the station never
-// takes as a decision.
+// A station's phone request card in a chat (`decisions.ts` `phoneAsk`, `views.ts` `#chat`): the app draws it as the
+// phone's own ask, answered with `adb.decide`, never as a plain options card whose 拒绝 is sent as a reply the station
+// never takes as a decision (`card_shown_parity_test.pion` holds the ask itself to the TypeScript core's).
 
 import "base_codec"
 import "sql"
@@ -16,36 +16,6 @@ fn cph_json(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
-  }
-}
-
-// (the same cards and asks as `client/core-ts/test/decisions.test.ts` holds the TypeScript core to; "" for none)
-fn cph_cards() -> Array[(String, String)] {
-  [
-    ("{\"type\":\"options\",\"options\":[{\"label\":\"空闲一小时\",\"recommended\":true},{\"label\":\"拒绝\"}],\"assignee\":\"lin@example.com\",\"adb\":{\"request\":\"p_1\",\"reason\":\"debug the crash\",\"lasts\":\"chat\"}}", "{\"request\":\"p_1\",\"reason\":\"debug the crash\",\"lasts\":\"chat\"}"),
-    ("{\"type\":\"options\",\"options\":[{\"label\":\"拒绝\"}],\"assignee\":\"lin@example.com\",\"adb\":{\"request\":\" p_2 \",\"reason\":\"r\",\"lasts\":\"chat\",\"outcome\":{\"status\":\"denied\"}}}", "{\"request\":\"p_2\",\"reason\":\"r\",\"status\":\"denied\",\"lasts\":\"chat\"}"),
-    ("{\"type\":\"options\",\"options\":[{\"label\":\"允许\"}],\"adb\":{\"request\":\"p_3\",\"reason\":\"r\",\"lasts\":\" \",\"outcome\":{\"status\":\"granted\",\"scope\":\"idle\",\"link\":\"unpaired\"}}}", "{\"request\":\"p_3\",\"reason\":\"r\",\"status\":\"granted\",\"scope\":\"idle\",\"link\":\"unpaired\"}"),
-    ("{\"type\":\"options\",\"options\":[{\"label\":\"允许\"}],\"adb\":{\"request\":\"p_4\",\"outcome\":{\"status\":\"denied\",\"why\":\"unattended\"}}}", "{\"request\":\"p_4\",\"reason\":\"\",\"status\":\"denied\",\"why\":\"unattended\"}"),
-    ("{\"type\":\"options\",\"options\":[{\"label\":\"允许\"}],\"adb\":{\"reason\":\"no id\"}}", ""),
-  ]
-}
-
-test "a phone request's card is shown as the phone's own ask, never as a plain options card, as the TypeScript core does" {
-  for c in cph_cards() {
-    let (shown, _) = project_card(cph_json(c.0), lang="zh")
-    let got = match base_codec::json_get(shown, "phoneAsk") {
-      Some(a) => base_codec::json_stringify(a)
-      None => ""
-    }
-    cph_must(got == c.1, "phoneAsk: " + got + " for " + c.0)
-    cph_must(is_shown_system_card(shown) == (c.1 != ""), "a phone ask is a system card: " + c.0)
-    // (a card already shown keeps the ask it shows)
-    let (again, _) = project_card(shown, lang="zh")
-    let kept = match base_codec::json_get(again, "phoneAsk") {
-      Some(a) => base_codec::json_stringify(a)
-      None => ""
-    }
-    cph_must(kept == c.1, "kept: " + kept)
   }
 }
 
