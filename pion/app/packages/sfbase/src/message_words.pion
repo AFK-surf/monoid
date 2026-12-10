@@ -24,9 +24,10 @@ import "utf16"
 /// address a link; each set as the core says they marked it (`b` bold, `i` slanted, `s` struck through, `code` code in
 /// its line, `pre` a block of code: the code face alone, its lines as written; `li` where the marks of a list's
 /// items start in it, the rest of each one's line wrapped to where its mark ends).
-pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline]) -> Array[text::Run] {
+pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
   let chat_title = match chat_title { Some(x) => x, None => fn(_) { Option::None } }
   let service_inline = match service_inline { Some(x) => x, None => fn(_) { Option::None } }
+  let on_primary = match on_primary { Some(x) => x, None => false }
 
   let out : Array[text::Run] = []
   for p in parts {
@@ -50,14 +51,20 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
         Some(s) => (s.status, s.stopped)
         Option::None => ("", false)
       }
-      sf::service_chip_runs(out, link, shown, status, stopped, bold=bold, emph=italic, strike=strike)
+      sf::service_chip_runs(out, link, shown, status, stopped, bold=bold, emph=italic, strike=strike, on_primary=on_primary)
       continue
     }
     match settings::field(Some(p), "ref") {
       Some(codec::Json::True) => {
         let title = if words == link { chat_title(link).unwrap_or(link) } else { words }
-        out.push(text::span("@", link=link, color=sf::alpha(accent, ref_at_alpha), bold=bold, italic=italic, strike=strike))
-        out.push(text::span(title, link=link, color=accent, bold=bold, italic=italic, strike=strike))
+        if on_primary {
+          let chip = Some(text::Ground::{ room: 5.0 / 15.0, height: 22.0 / 15.0, corner: 6.0 / 15.0, after: 0.0 })
+          out.push(text::span("@", link=link, color=sf::alpha(accent, 0.80), bg=0x00000024L, ground=chip, bold=bold, italic=italic, strike=strike))
+          out.push(text::span(title, link=link, color=accent, bg=0x00000024L, ground=chip, bold=bold, italic=italic, strike=strike))
+        } else {
+          out.push(text::span("@", link=link, color=sf::alpha(accent, ref_at_alpha), bold=bold, italic=italic, strike=strike))
+          out.push(text::span(title, link=link, color=accent, bold=bold, italic=italic, strike=strike))
+        }
       }
       _ => {
         // (the marks of a list's items in it, each from where `li` says up to and with its space: runs that lead
@@ -85,7 +92,7 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
           out.push(text::span(rest, link=link, bold=bold, italic=italic, strike=strike, code=set("code"), mono=set("pre")))
         }
         if link != "" && sf::is_external_web_link(link, to) {
-          out.push(sf::external_arrow_run(link, bold=bold, emph=italic, strike=strike))
+          out.push(sf::external_arrow_run(link, bold=bold, emph=italic, strike=strike, on_primary=on_primary))
         }
       }
     }
@@ -97,12 +104,13 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
 /// What a person wrote as every place draws it, in a message, on its way there: the core's runs of it (`runs`, words_runs),
 /// else the words as they are. Nothing makes up runs the core did not give: a row without them draws its words as
 /// written in a test as on a device (a fixture's rows carry them as the core's do).
-pub fn person_runs(words : String, runs : Option[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline]) -> Array[text::Run] {
+pub fn person_runs(words : String, runs : Option[codec::Json], accent : Int64, chat_title? : (String) -> Option[String], service_inline? : (sf::LinkTo) -> Option[sf::ServiceInline], on_primary? : Bool) -> Array[text::Run] {
   let chat_title = match chat_title { Some(v) => v, None => fn(_) { Option::None } }
   let service_inline = match service_inline { Some(v) => v, None => fn(_) { Option::None } }
+  let on_primary = match on_primary { Some(v) => v, None => false }
 
   match runs {
-    Some(codec::Json::Array(parts)) => words_runs(parts, accent, chat_title=chat_title, service_inline=service_inline)
+    Some(codec::Json::Array(parts)) => words_runs(parts, accent, chat_title=chat_title, service_inline=service_inline, on_primary=on_primary)
     _ => [text::plain(words)]
   }
 }

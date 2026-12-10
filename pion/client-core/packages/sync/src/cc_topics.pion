@@ -73,6 +73,8 @@ fn ClientCore::evaluate_view_topic_value(self : ClientCore, id : Int64, topic : 
     "connect" => self.evaluate_connect_topic(id, topic)
     "connectCandidates" => self.evaluate_connect_topic(id, topic)
     "profile" => self.evaluate_profile_topic(id, topic)
+    "profileDetail" => self.evaluate_profile_detail_topic(id, topic)
+    "profilePlaces" => self.evaluate_profile_places_topic(id, topic)
     "joinable" => self.evaluate_joinable_topic(id, topic)
     "stationMove" => self.evaluate_station_move_topic(id, topic)
     "slackApp" => self.evaluate_slack_app_topic(id, topic)

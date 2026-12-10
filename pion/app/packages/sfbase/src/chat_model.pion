@@ -297,6 +297,8 @@ pub struct VaultAsk {
   pub lasts : String
   pub hosts : Array[String]
   pub save_plain : Bool
+  /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
+  pub mine : Bool
 }
 
 ///|
@@ -648,6 +650,7 @@ pub fn message_of(m : codec::Json) -> Message {
             lasts: settings::text(a, "lasts"),
             hosts: settings::strings(a, "hosts"),
             save_plain: settings::flag(a, "savePlain"),
+            mine: settings::flag(a, "mine"),
           })
           _ => Option::None
         },

@@ -22,7 +22,7 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
   fn(ws : String) -> Picker {
     Picker::{
       run:fn(runtime : String, model : Option[String], named : String) -> Result[station_drivers::Profile,sql_db::SqlError] {
-        if named != "" { return peer_profile_at(w_opt,data,ws,home,runtime,model,named) }
+        if named != "" { return peer_profile_at(w_opt,db,data,ws,home,runtime,model,named) }
         match select_profile_at(w_opt,db,owner,runtime,model,Some(ws),[],[],false,now_ms,allow_unhealthy_fallback=true) {
           Ok(p) => Ok(p)
           Err(e) => Err(reject(e))
@@ -37,14 +37,14 @@ fn profile_picker_at(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
           }
         }
       },
-      runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,data,ws,home,model) },
+      runtimes:fn(model : String) -> Array[String] { model_runtimes_at(w_opt,db,data,ws,home,model) },
     }
   }
 }
 
-// The runtimes of the logins workspace `ws` may run on that run `model` (`hub.profilesIn(ws)` `runs`), each once, in
-// config.json's order.
-fn model_runtimes_at(w_opt : Option[World], data : String, ws : String, home : String, model : String) -> Array[String] {
+// The runtimes of the logins workspace `ws` may run on that run `model` (`hub.profilesIn(ws)` `runs`, each login as the
+// pool reads it: `live_catalog`), each once, in config.json's order.
+fn model_runtimes_at(w_opt : Option[World], db : sql_db::Db, data : String, ws : String, home : String, model : String) -> Array[String] {
   let out : Array[String] = []
   let cfg = match failover_disk_json(w_opt,data + "/config.json") { Ok(c) => c; Err(_) => return out }
   let disabled = string_items(prop(cfg,"disabledRuntimes"))
@@ -56,7 +56,8 @@ fn model_runtimes_at(w_opt : Option[World], data : String, ws : String, home : S
     for rt in runtimes {
       if out.contains(rt) { continue }
       match station_drivers::runtime_kind_from_str(rt) { Some(k) if !station_drivers::is_runtime_disabled(k,disabled) => (); _ => continue }
-      match parse_profile_config(cfg,data,id,rt) { Ok(p) if !station_drivers::profile_refuses_model_for(p,rt,Some(model)) => out.push(rt); _ => () }
+      // (`runs`: one it offers, never merely one not turned off)
+      match parse_profile_config(cfg,data,id,rt) { Ok(p) if station_drivers::profile_serves_model(live_catalog(db,p),Some(model)) => out.push(rt); _ => () }
     }
   }
   out

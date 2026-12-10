@@ -156,19 +156,23 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
 fn ClientCore::personal_stations_keep(self : ClientCore) -> Array[Array[form::Json]] {
   let sub = self.membership.effective_sub()
   let words = self.personal_words()
-  let out : Array[Array[form::Json]] = []
+  let all : Array[Array[form::Json]] = []
   let ids = words.said.keys()
   for i in 0..<ids.length() {
     if !words.listed.contains(ids[i]) {
       continue
     }
     match words.said.get(ids[i]) {
-      Some(cs) => { for j in 0..<cs.length() {
-        if cs[j].length() > 0 && !self.personal_is_left(cs[j]) && personal_check(cs[j], sub).is_some() {
-          out.push(cs[j])
-        }
-      } }
+      Some(cs) => { for j in 0..<cs.length() { all.push(cs[j]) } }
       None => ()
+    }
+  }
+  let retired_roots = personal_retired_roots_of(sub, all)
+  let out : Array[Array[form::Json]] = []
+  for i in 0..<all.length() {
+    let ch = all[i]
+    if ch.length() > 0 && !self.personal_is_left(ch) && !retired_roots.contains(personal_root_of(ch)) && personal_check_active(ch, sub).is_some() {
+      out.push(ch)
     }
   }
   out

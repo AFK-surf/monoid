@@ -756,10 +756,18 @@ pub fn ShellClient::write_atomic(
       return Err(e)
     }
   }
-  let ren_args = base_codec::json_obj([
-    ("from", base_codec::json_str(tmp)),
-    ("to", base_codec::json_str(path)),
-  ])
+  let ren_args = if sync {
+    base_codec::json_obj([
+      ("from", base_codec::json_str(tmp)),
+      ("to", base_codec::json_str(path)),
+      ("syncDir", base_codec::json_bool(true)),
+    ])
+  } else {
+    base_codec::json_obj([
+      ("from", base_codec::json_str(tmp)),
+      ("to", base_codec::json_str(path)),
+    ])
+  }
   let backoff = [20, 40, 80, 160]
   let mut attempt = 0
   while true {

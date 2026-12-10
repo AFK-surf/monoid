@@ -9,7 +9,8 @@
 // with each one's stations, asked in it.
 // Only a chain that moved is kept level so now, with its people's logs and bodies (and one a station has yet to pin):
 // a chain that did not move is the control plane's to keep level (`Cloud.cloudLevel`), so its stations ask each other
-// nothing of it (`followLock`, person-sync.ts `followPersons`) and take nothing of it from one another (`answerLock`).
+// nothing of it (`followLock`, person-sync.ts `followPersons`) and take nothing of it from one another (`answerLock`);
+// the persons' logs of every workspace whose chain did not move, safe mode on or not, likewise (`Cloud.personCloudLevel`).
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { CLOUD_LEVEL, type Cloud, NOT_GIVEN } from "../cloud/state.ts";
@@ -35,9 +36,13 @@ const entriesOf = (raw: unknown): Entry[] => {
 /// A lock request of another station of the workspace (the transport checked it is in the roster, so in the lock), of
 /// the lock of the workspace it was asked in (`workspace`).
 export function answerLock(cloud: Cloud, request: any, workspace: string | null = null, peer: string | null = null): unknown {
-  // (a person's log or a body: only where the chain is pinned, Cloud `cloudLevel`)
-  const ofPersons = typeof request?.method === "string" && (request.method.startsWith("lock.person.") || request.method.startsWith("lock.bodies."));
-  if (cloud.cloudLevel?.(workspace && workspace !== cloud.home() ? workspace : null, !ofPersons) === true) return answerCloudLevel(request);
+  // (a person's log: wherever the chain did not move, Cloud `personCloudLevel`; a body: only where the chain is pinned,
+  // Cloud `cloudLevel`)
+  const method = typeof request?.method === "string" ? (request.method as string) : "";
+  const isPerson = method.startsWith("lock.person.");
+  const isBodies = method.startsWith("lock.bodies.");
+  const w = workspace && workspace !== cloud.home() ? workspace : null;
+  if (isPerson ? cloud.personCloudLevel?.(w) === true : cloud.cloudLevel?.(w, !isBodies) === true) return answerCloudLevel(request);
   // A person's own lock, as heard in the workspace (person-sync.ts); the workspace's statements' bodies, to the station
   // asking (`peer`: none said, none given).
   if (typeof request?.method === "string" && request.method.startsWith("lock.person.")) return answerPerson(personChainsOf(cloud), request, workspace ?? cloud.home() ?? "");

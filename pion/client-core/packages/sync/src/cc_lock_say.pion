@@ -593,7 +593,7 @@ fn ClientCore::bring_said_k(
       None => ()
     }
   }
-  let only_chain = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(chain_j))])).to_bytes()
+  let only_chain = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(chain_j)), ("keep", base_codec::json_bool(true))])).to_bytes()
   let others = self.personal_stations()
   for i in 0..<others.length() {
     let (ows, oid) = others[i]
@@ -606,7 +606,7 @@ fn ClientCore::bring_said_k(
     k(Ok(()))
     return
   }
-  let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(chain_j)), ("bodies", base_codec::json_arr(bodies_j))])).to_bytes()
+  let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(chain_j)), ("keep", base_codec::json_bool(true)), ("bodies", base_codec::json_arr(bodies_j))])).to_bytes()
   // (`answersOf` with `tookOrRefused`, those gone silent on a read before not waited on: one taking it ends the wait
   // at once, any other answer has the others OTHERS_MS more; each request ASKED_MS at most)
   let keys : Array[String] = []

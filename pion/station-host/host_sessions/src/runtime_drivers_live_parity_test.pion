@@ -51,6 +51,16 @@ fn rdl_pop_ev(id : Int64) -> Option[RdlEv] {
   first
 }
 
+fn rdl_kill_and_close(cp : station_sys::ChildProcess) -> Unit {
+  if cp.pid > 1 {
+    let _ = cp.kill(station_sys::SIG_KILL, true)
+  }
+  let _ = cp.close()
+  if cp.pid > 1 {
+    debug_assert(wait_pid_exited(cp.pid, 3000L).is_ok(), "rdl child process exited")
+  }
+}
+
 fn rdl_spawn_script_io(
   ev_id : Int64,
   dir : String,
@@ -65,7 +75,7 @@ fn rdl_spawn_script_io(
     args: [path],
     env: None,
     cwd: dir,
-    new_pgid: false,
+    new_pgid: true,
     strip_malloc_space_efficient: false,
     pipe_stdin: true,
     pipe_stdout: true,

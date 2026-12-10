@@ -106,7 +106,7 @@ fn VaultDoor::grant_of(self : VaultDoor, db : sql_db::Db, ws : String, id : Stri
   }
   let held = self.actor.held.lock()
   let found = match held.get(held_key(ws, id)) {
-    Some(Granted(l, until, _)) => Some(Granted::{ mode: l.mode, hosts: l.hosts.to_array(), scope_name: l.scope_name, until: until, timeout: if l.idle_sec > 0L { Some(("idle", l.idle_sec)) } else { None }, username: l.username })
+    Some(Granted(l, until, _)) => Some(Granted::{ mode: l.mode, hosts: l.hosts.to_array(), scope_name: l.scope_name, until: until, timeout: if l.idle_sec > 0L { Some(("idle", l.idle_sec)) } else if l.fixed_sec > 0L { Some(("fixed", l.fixed_sec)) } else { None }, username: l.username })
     _ => None
   }
   self.actor.held.unlock()

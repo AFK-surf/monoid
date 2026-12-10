@@ -65,7 +65,7 @@ fn lists_foot_node(o : view::View, src : sfbase::Source, workspace : () -> Optio
   let trouble = fn() { foot_trouble_of(src, workspace) }
   let jobs = fn() { foot_jobs_of(src, workspace) }
   o.show(at_once=true, fn() { trouble() is Some(_) || jobs() > 0 }, fn(band) {
-    sf::style_node(band, fn() { foot_band() }, loc="src/sfdesk/lists.pion@stillfail")
+    sf::style_node(band, fn() { foot_band().then(ui::style(pb=sf::room_of(ui::Space::S2.px() + side_foot_inset(at().bar)))) }, loc="src/sfdesk/lists.pion@stillfail")
     band.fades(.Is((0.0, 14.0, 0.0, 0.0)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
     band.box(fn(scrim) {
       scrim

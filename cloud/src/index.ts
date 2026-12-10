@@ -4,8 +4,21 @@
 // precedence over them), and the relay is a Worker of its own (relay-worker.ts), so deploying this one drops no relay
 // connection and serves no page. Each host has an old name too (ember.3720.org, admin.ember.3720.org: the
 // *_ORIGIN_ALIASES, compat.ts), answered the same; links, and signing in with Google, use the new ones.
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
+import { verifyMlDsa87With } from "../../shared/lock.ts";
 import { installScript, releaseType, sharedRelease, tuiInstallScript } from "./install.ts";
-import { TUI_FEED, verifyTuiFeedResponse } from "./install-tui.ts";
+
+// Cloudflare workerd's `node:crypto` does not implement OpenSSL 3.5 ML-DSA-87 SPKI; register audited `@noble/post-quantum`
+// once at the Worker entrypoint (keeping `cloud/src/{lock,personal-lock}.ts` free of cloud-only npm deps for station tests).
+verifyMlDsa87With((publicKey, signature, message) => {
+  try {
+    return ml_dsa87.verify(signature, message, publicKey);
+  } catch {
+    return false;
+  }
+});
+import { TUI_FEED } from "./install-tui.ts";
+import { verifyTuiFeedResponse } from "./tui-feed-verify.ts";
 import { windowsInstallScript } from "./install-windows.ts";
 import { cloudProduct, requestLang, setCloud, tr } from "./i18n.ts";
 import { cachedRelease, latestDownload, serveRelease, unavailable, upstreamRelease } from "./releases.ts";

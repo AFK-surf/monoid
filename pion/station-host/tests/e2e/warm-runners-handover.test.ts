@@ -166,7 +166,9 @@ async function warmStation(twins: Twins, kind: "node" | "pion" = "node", cold = 
   say '{"type":"system","subtype":"status","status":"requesting"}'
   if [ "$what" = cache-steer ]; then continue; fi`));
   }
-  config.profiles.push({ id: "pa", runtime: "agy", home: "homes/pa", models: ["gemini-4-neon"] }, { id: "pd", runtime: "dsh", home: "homes/pd" });
+  // (each login says the models these chats ask by name, as one is begun or moved only where a login runs it: pool.ts)
+  config.profiles.find((profile: { id: string }) => profile.id === "cc").models = ["claude-opus-5-5"];
+  config.profiles.push({ id: "pa", runtime: "agy", home: "homes/pa", models: ["gemini-4-neon"] }, { id: "pd", runtime: "dsh", home: "homes/pd", models: ["deepseek-v4-pro", "deepseek-v4-flash"] });
   writeFileSync(join(s.data, "config.json"), JSON.stringify(config));
   twins.stations.push(s);
   await twins.launch(s);

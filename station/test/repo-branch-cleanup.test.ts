@@ -394,6 +394,24 @@ function noAutoOf(repo: string): Record<string, string> {
 const NO_AUTO = { "gc.auto": "0", "gc.autodetach": "false", "maintenance.auto": "false", "repack.writebitmaps": "false" };
 
 describe("PR B: shared clone local branch cleanup & repo-bundles", () => {
+  test("a clone whose .git is broken never reaches the repository the data directory lies in", async () => {
+    const outer = makeTemp("repo-outer-");
+    git(outer, ["init", "-q", "-b", "main"]);
+    git(outer, ["commit", "-q", "--allow-empty", "-m", "outer"]);
+    git(outer, ["branch", "outer-side"]);
+    ageBranchRef(outer, "outer-side", Date.now() - 30 * DAY);
+    const data = join(outer, "data");
+    mkdirSync(join(data, "repos", "broken", ".git"), { recursive: true });
+    // (git asked of it plainly reads the outer repository: the hazard this guards)
+    assert.equal(git(join(data, "repos", "broken"), ["branch", "--list", "outer-side"]).replace("*", "").trim(), "outer-side");
+    const refused = await runRepoGit(join(data, "repos", "broken"), ["for-each-ref", "refs/heads"]);
+    assert.equal(refused.ok, false, "git looks no higher than the clone");
+    assert.equal((await runRepoGit(join(data, "repos", "broken") + "/", ["for-each-ref", "refs/heads"])).ok, false, "named with a trailing slash too");
+    await pruneAllRepoBranches(data, Date.now() + 30 * DAY);
+    assert.equal(branchExists(outer, "outer-side"), true, "the outer repository's branches are untouched");
+    assert.equal(existsSync(join(data, "repo-bundles")), false, "nothing of it bundled");
+  });
+
   test("STORAGE_MANIFEST registers repo-bundles (30d bounded-ephemeral) and isProcessFile matches expected paths", () => {
     const entry = storageEntry("repo-bundles");
     assert.ok(entry);

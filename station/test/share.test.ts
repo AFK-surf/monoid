@@ -1580,6 +1580,39 @@ test("cross-station concurrency slots: long-turn lease renewal keeps slot alive,
   await c.sharing.close();
 });
 
+test("cross-station concurrency slots: a borrower refused as full is told when the slot opens, though the host never got to tell it of the share", async () => {
+  const C = "c".repeat(64);
+  const cloud = new FakeCloud();
+  cloud.peers = [{ id: A, name: "host" }, { id: B, name: "peer-b" }, { id: C, name: "peer-c" }];
+  const time = testClock();
+  const all = new Map<string, Station>();
+  let cFreed = 0;
+  const a = station(cloud, A, () => all, [{ ...SUB, maxConcurrentSessions: 1 }], undefined, { clock: time.clock });
+  const b = station(cloud, B, () => all, [], undefined, { clock: time.clock });
+  const c = station(cloud, C, () => all, [], undefined, { clock: time.clock, onSlotFreed: () => { cFreed++; } });
+  all.set(A, a).set(B, b).set(C, c);
+  await a.sharing.shareProfile("max", true, null);
+  await settle(a, b, c);
+  const bProfile = b.config.raw().profiles[0];
+  const cProfile = c.config.raw().profiles[0];
+  // The host's tell to C failed (C had not admitted it yet): C holds its copy, the host does not count it as told.
+  const hosted = (a.sharing as unknown as { readState(): { hosted: Record<string, { told: Record<string, number> }> } }).readState().hosted;
+  delete hosted[cProfile.share.id]!.told[C];
+
+  assert.deepEqual(await b.sharing.claimBorrowedSlot(bProfile, "b-1"), { ok: true });
+  assert.deepEqual(await c.sharing.claimBorrowedSlot(cProfile, "c-1"), { ok: false, capped: true, active: 1, cap: 1, protection: false });
+  assert.equal(c.sharing.remoteActive(cProfile.id), 1, "C knows the account full");
+  b.sharing.releaseBorrowedSlot("b-1");
+  // (no reconcile: one would tell C of the share again, and its copy's read would carry the count)
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(c.sharing.remoteActive(cProfile.id), 0, "C told the slot opened");
+  assert.ok(cFreed > 0, "C woken to start what waited");
+
+  await a.sharing.close();
+  await b.sharing.close();
+  await c.sharing.close();
+});
+
 test("cross-station concurrency slots: older host refusing share.slotClaim falls back cleanly, and sibling profiles share one accountKey cap", async () => {
   const cloud = new FakeCloud();
   const time = testClock();

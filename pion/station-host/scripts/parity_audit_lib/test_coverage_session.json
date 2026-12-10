@@ -413,16 +413,24 @@
         {
           "file": "pion/station-host/tests/e2e/warm-runners-handover.test.ts",
           "test": "a DeepSeek Harness process still opening its session as Pion hands over to Pion is ended, never taken up open: its message given once to the next"
+        },
+        {
+          "file": "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+          "test": "every runtime's turn under way handed Node → Pion → Pion → Node goes on on the process that began it: ended once with its state, never aborted, its message given once"
+        },
+        {
+          "file": "pion/station-host/host_sessions/src/all_runtimes_handover_test.pion",
+          "test": "a Cursor, Copilot or Pi process left for the next station says its session, its turn under way and its tools, as Node's snapshot does"
         }
       ],
       "bugs_fixed": [],
       "missing_assertions": [
-        "station/test/sessions-handover.test.ts:407-484 (multi-process Codex FIFO mid-write handover/crash resume; Pion host does not keep Codex runners warm and ends codex-* runners on startup)",
-        "station/test/sessions-handover.test.ts:486-557 (multi-process ACP Grok Build crash resume; Pion host keeps Antigravity/DSH warm instead of Grok)",
+        "station/test/sessions-handover.test.ts:407-484 (Codex FIFO mid-write crash resume run as SIGKILLed worker processes; the launcher-handover E2E all-runtimes-handover.test.ts covers Codex turns handed both ways, not a crash)",
+        "station/test/sessions-handover.test.ts:486-557 (multi-process ACP Grok Build crash resume)",
         "station/test/sessions-handover.test.ts:566-611 (Codex turn ended while down E2E; skipped in Node as well via ENDED_WHILE_DOWN)",
         "station/test/sessions-handover.test.ts:616-696 (multi-process pre-open ACP Grok Build non-adoption via SIGKILL worker; DSH pre-open non-adoption is covered in warm-runners-handover.test.ts)"
       ],
-      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, single/double handover turn continuity, ended-while-down vs missing-runner cut-off handling, ACP warm snapshot/retune round-trip, unowned runner cleanup, and disk runner truth are verified in handover_file_test.pion, warm_handover_test.pion, session_handover_parity_test.pion, and warm-runners-handover.test.ts; multi-process Codex/Grok FIFO crash E2E remains partial."
+      "notes": "Handover snapshot claim/adoption, dead-process claim recovery, single/double handover turn continuity, ended-while-down vs missing-runner cut-off handling, ACP warm snapshot/retune round-trip, unowned runner cleanup and disk runner truth verified; every runtime's turn under way (Codex's shared app-server, Hermes, Kiro, Cursor, Copilot, Pi, Claude) handed Node → Pion → Pion → Node by the real launcher in all-runtimes-handover.test.ts; multi-process SIGKILL crash E2E remains partial."
     },
     {
       "ts_file": "station/test/sessions-program.test.ts",

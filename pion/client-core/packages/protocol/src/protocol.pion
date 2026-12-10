@@ -286,7 +286,6 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
     return Some([("station", req_s.0, req_s.1), ("session", req_s.0, req_s.1)])
   }
   if name == "stations" ||
-  name == "profiles" ||
   name == "profilesOverview" ||
   name == "newChat" ||
   name == "otherPresets" ||
@@ -317,6 +316,32 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("key", ParamKind::PStr, ParamHow::HSkip),
       ("station", ParamKind::PStr, ParamHow::HSkip),
       ("id", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
+  if name == "profileDetail" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("key", ParamKind::PStr, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+      ("id", ParamKind::PStr, ParamHow::HSkip),
+      ("membersAfter", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
+  if name == "profilePlaces" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("key", ParamKind::PStr, ParamHow::HSkip),
+      ("station", ParamKind::PStr, ParamHow::HSkip),
+      ("id", ParamKind::PStr, ParamHow::HSkip),
+      ("rows", ParamKind::PU32, ParamHow::HSkip),
+      ("cursor", ParamKind::PStr, ParamHow::HSkip),
+    ])
+  }
+  if name == "profiles" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("rows", ParamKind::PU32, ParamHow::HSkip),
+      ("cursor", ParamKind::PStr, ParamHow::HSkip),
     ])
   }
   if name == "connects" {
@@ -651,7 +676,7 @@ pub fn topic_station(t : Topic) -> Option[String] {
 pub fn is_view(t : Topic) -> Bool {
   let n = t.name
   n == "chats" || n == "chatRow" || n == "chatWatch" || n == "stations" || n == "station" || n == "stationPart" ||
-  n == "profiles" || n == "profile" || n == "connects" || n == "connect" || n == "connectCandidates" ||
+  n == "profiles" || n == "profile" || n == "profileDetail" || n == "profilePlaces" || n == "connects" || n == "connect" || n == "connectCandidates" ||
   n == "chat" || n == "history" || n == "agentCard" || n == "stationNet" || n == "stationDiag" ||
   n == "chatSearch" || n == "search" || n == "archive" || n == "chatJobs" || n == "chatLetters" ||
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||

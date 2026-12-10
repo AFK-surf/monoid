@@ -54,14 +54,13 @@ fn settings_core_of(src : Source, w : Workspace, home~ : () -> Unit, share_card~
     push: fn(r) {
       match r {
         settings::Route::Home => open_page(.Settings)
-        // (an account's page once what it shows is answered, the screen as it was meanwhile: account_open.mbt)
-        // (an account's page once what it shows is answered, the screen as it was meanwhile: account_open.mbt)
+        // (an account's page pushed at the press, what its row showed drawn at once: account_open.pion)
         _ => {
           let open = fn() { open_page(.Setting(r)) }
           // (an account's page timed for the host from the press: open_timing)
-          let open = if route_asks(w.id, r).is_empty() { open } else { timed_open("account", open) }
+          let open = if route_at_once(r) { timed_open("account", open) } else { open }
           // (a station's and a connect's too where what opens waits for what it shows: route_open_asks)
-          open_answered(src, route_open_asks(src, w, r), open, then?=route_open_then(src, w, r), most?=route_open_most(src, w, r))
+          open_answered(src, route_open(src, w, r), open, then?=route_open_then(src, w, r), most?=route_open_most(src, w, r))
           |> ignore
         }
       }
@@ -164,8 +163,9 @@ pub struct ReportingHost {
 // moved to 00_init_order.pion: reporting_host
 
 ///|
-/// Which core an app carrying both runs (Android's `STILLFAIL_CORE=dual`: the pure-Pion core, or Hermes to fall back
-/// to), as its host keeps it (`pion/app/native/core_mode_switch.h`); None where the app carries one core (no row then).
+/// Which core an app carrying both runs (`STILLFAIL_CORE=dual`, every native app: the pure-Pion core, or Hermes to
+/// fall back to), as its host keeps it (`pion/app/native/core_mode_switch.h`); None where the app carries one core (no
+/// row then).
 /// `status` is the host's bits (`CORE_MODE_*`), `set` keeps the switch for the next start (false: not kept).
 pub struct CoreModeHost {
   pub status : () -> Int

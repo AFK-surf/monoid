@@ -299,7 +299,7 @@ fn ClientCore::vault_oauth_complete_k(self : ClientCore, ws : String, query : St
             let name = p.name + " · " + team + (match who { Some(w) => " · " + w; None => "" }) // non-ui: the item's name as `oauth.ts` writes it
             match began.request {
               Some(req) =>
-              self.vault_approve_k(ws, req, "once", Some(base_codec::json_obj([("secret", base_codec::json_str(token))])), None, None, None, fn(a : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+              self.vault_approve_k(ws, req, "once", Some(base_codec::json_obj([("secret", base_codec::json_str(token))])), None, None, None, false, fn(a : Result[base_codec::Json, protocol::CoreError]) -> Unit {
                 match a {
                   Ok(_) => k(Ok(base_codec::json_obj([("name", base_codec::json_str(name))])))
                   Err(e) => k(Err(e))

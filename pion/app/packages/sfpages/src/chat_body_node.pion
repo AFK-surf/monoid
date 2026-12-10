@@ -456,26 +456,32 @@ fn chat_body_gap_room(gap : ChatBodyGap, w : Double) -> Double {
 }
 
 ///|
-/// How row `r` is made (chat_body_row's): its kind, and of an agent's message read before the chat showed it, which make
-/// of piece it is (chat_body_piece_make), what such a row's nodes are made as (a long message's first piece, under its
-/// head; a piece after it, its block alone; the last, its files and what it asks under it); -1 for any other. Made again
-/// only as that changes. A piece after the first of one said while the chat shows is so too, with its block, whether it
-/// holds its table's head and whether it is the last: it comes out of no picture, and an in-place edit to that message
-/// may split it into another piece (a table come to more rows than a piece holds, its rows after the first a piece of
-/// their own, scrolled across with them: chat_table_kept).
+/// How row `r` is made (chat_body_row's): its kind, and of an agent's message read before the chat showed it, or a
+/// piece after the first of one said while the chat shows, which make of piece it is (chat_body_piece_code); -1 for any
+/// other (the first piece of one said while the chat shows draws what it is now itself: agent_said_node's `live_said`).
+/// Made again only as that changes. What such a row's nodes are made as: a long message's first piece, under its head;
+/// a piece after it, its block alone (which block, and which rows or items of it, read as it is now: markdown_node's
+/// `piece_by`); the last, its files and what it asks under it. So an in-place edit to a message said while the chat
+/// shows that splits it into other pieces (a table come to more rows than a piece holds) makes again only the pieces
+/// whose make it changes, and a block put by is taken for another row's piece of the same make (chat_body_shape).
 fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyKind, Int) {
   let kind = chat_body_kind(r.entry)
   match r.entry {
-    sfbase::Entry::Said(m) if kind == .KAgent && !m.said => (kind, chat_body_piece_make(piece))
-    sfbase::Entry::Said(_) if kind == .KAgent && chat_piece_after_first(piece) => {
-      // (which block it is and whether it holds its table's head too: what its nodes are made for)
-      let (from, head, last) = match piece {
-        Some(pc) => (pc.from, collections::opt_map_or(pc.rows, true, fn(rows) { rows.0 == 0 }), pc.last)
-        Option::None => (0, true, true)
-      }
-      (kind, (((from * 2 + (if head { 1 } else { 0 })) * 8 + chat_body_piece_make(piece)) * 2) + (if last { 1 } else { 0 }))
-    }
+    sfbase::Entry::Said(m) if kind == .KAgent && (!m.said || chat_piece_after_first(piece)) => (kind, chat_body_piece_code(piece))
     _ => (kind, -1)
+  }
+}
+
+///|
+/// Which make of piece a slice of a message is as its nodes are made for it (chat_body_made_as'): its make
+/// (chat_body_piece_make) where it is none, all of it or one block; some rows of a table or items of a list also by
+/// whether it is the message's first piece (under its head: agent_said_node's), whether it holds the first of them (a
+/// table's head) and whether it is the last piece (4 to 11).
+fn chat_body_piece_code(piece : Option[sf::MdPiece]) -> Int {
+  match (chat_body_piece_make(piece), piece) {
+    (4, Some(pc)) =>
+    4 + (if chat_piece_after_first(piece) { 4 } else { 0 }) + (if pc.rows is Some((0, _)) { 2 } else { 0 }) + (if pc.last { 1 } else { 0 })
+    (make, _) => make
   }
 }
 
@@ -501,14 +507,17 @@ fn chat_body_piece_make(piece : Option[sf::MdPiece]) -> Int {
 
 ///|
 /// The make of block row `r` of chat `here`'s list is put by as and taken for (View::scrolls_window's `reused`): a
-/// message read before the chat showed it (not `said`: nothing of it moves as it comes) with no files (what files draw
-/// is made by them), by who said it (the viewer, a person, still.fail's notice, an agent) and, an agent's with no card
-/// and nothing asked, which make of piece (chat_body_piece_make: no table's rows or list's items); whether its agent is
-/// one, and one of the chat's (its paths its files, its name's card), and whether the chat offers its messages (its
-/// thread: message_share_of), each made by it as the block is made. None for any other row: made and let go as it shows.
-/// A block taken for another row of its make shows it as one made for it would (chat_body_row, through its key).
+/// message with no files (what files draw is made by them) and not the viewer's said while the chat shows (what was
+/// sent flies in), by who said it (the viewer, a person, still.fail's notice, an agent) and, an agent's with no card and
+/// nothing asked, which make of piece (chat_body_piece_code: a table's rows or a list's items too by which they are) and
+/// whether it is the first piece of one said while the chat shows (drawn as it is now: agent_said_node's `live_said`);
+/// whether its agent is one, and one of the chat's (its paths its files, its name's card), and whether the chat offers
+/// its messages (its thread: message_share_of), each made by it as the block is made. None for any other row: made
+/// and let go as it shows. A block taken for another row of its make shows it as one made for it would
+/// (chat_body_row, through its key); one said while the chat shows only once its coming is over (the list's
+/// `reused_slice`: chat_body_settled).
 fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::MdPiece]) -> Option[Int] {
-  guard r.entry is sfbase::Entry::Said(m) && !m.said && m.attachments.is_empty() else { return Option::None }
+  guard r.entry is sfbase::Entry::Said(m) && !(m.said && m.mine) && m.attachments.is_empty() else { return Option::None }
   let made = if m.mine {
     if m.quotes.is_empty() { 0 } else { return Option::None }
   } else if m.system {
@@ -518,10 +527,12 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
   } else {
     let projects_on = signals::untracked(here.view).projects
     guard m.card is None && m.options is None && !m.asked && !(projects_on && m.proposal is Some(_)) else { return Option::None }
-    match chat_body_piece_make(piece) {
-      4 => return Option::None
-      p => 3 + p
+    let table = match piece {
+      Some(pc) if pc.rows is Some(_) && pc.table => 1
+      _ => 0
     }
+    let live_first = if m.said && !chat_piece_after_first(piece) { 1 } else { 0 }
+    3 + (chat_body_piece_code(piece) * 2 + table) * 2 + live_first
   }
   let agent = if made < 3 || m.by.agent == "" {
     0
@@ -532,6 +543,29 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
   }
   let shares = if signals::untracked(here.view).thread is Some(_) { 1 } else { 0 }
   Some((made * 3 + agent) * 2 + shares)
+}
+
+///|
+/// Whether a row of key `k` has come into the list as far as its block may be put by and taken for another
+/// (chat_body_shape's): come by data (`came`, when) a Move of the list's way ago or more, and coming out of its agent's
+/// picture (`plan`, its row not yet made for it; `taken`, made) over at `now` (agent_out_settled_at); what was sent from
+/// here never while it waits to fly from where it stood (sfbase's sent_from_waits).
+fn chat_body_settled(k : String, came : Option[Double], plan : Option[AgentOutPlan], taken : Option[AgentOutPlan], now : Double) -> Bool {
+  let over = fn(p : Option[AgentOutPlan]) { collections::opt_map_or(p, true, fn(p) { now >= agent_out_settled_at(p) }) }
+  collections::opt_map_or(came, true, fn(at) { now >= at + ui::move_most_ms }) && over(plan) && over(taken) && !sfbase::sent_from_waits(k)
+}
+
+///|
+/// The plan a slice after the first of a message coming out of its agent's picture comes out on, made at `now`: the
+/// one not yet taken (`plan`), else its first slice's (`taken`); none once its coming is over (agent_out_settled_at),
+/// so a slice made again for it then, or a block put by taken for it, draws it as one with no plan does, holding no
+/// reveal long over. Its first slice's stays taken all the same: what the list stages by it is not asked again.
+fn chat_body_slice_plan(plan : Option[AgentOutPlan], taken : Option[AgentOutPlan], now : Double) -> Option[AgentOutPlan] {
+  let p = match plan {
+    Some(p) => Some(p)
+    Option::None => taken
+  }
+  collections::opt_bind(p, fn(p) { if now < agent_out_settled_at(p) { Some(p) } else { Option::None } })
 }
 
 ///|
@@ -1550,10 +1584,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
         plan
       } else {
-        match collections::ordered_map_get_mapkey(out_plans, k) {
-          Some(p) => Some(p)
-          Option::None => collections::ordered_map_get_mapkey(out_taken, k)
-        }
+        chat_body_slice_plan(collections::ordered_map_get_mapkey(out_plans, k), collections::ordered_map_get_mapkey(out_taken, k), v.cause_at())
       }
     }, fn(e) { stage.extend_barrier(e) }, stick_top=stick_top, working_shows=fn(k) {
       stage.shows_at(k)
@@ -1687,14 +1718,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         }
       }
       comes
-    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { chat_body_node_ask_older(asked_from_, here_, older_fails_, src_, to_, v3, wants_older_, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message read before the chat showed it, as it no more shows put by for the next of its make to come to show,
-    // its key that one's: what a hand scrolling through a chat's history comes to, nothing made or let go for it
-    // (chat_body_shape); what moves as it comes (what came by data, what was sent from here), what has files and the
-    // rest made and let go as before)
+    }, flips=true, holds=fn(k) { chat_key_hold_as_anchor(stage.unalias(k)) }, from_end=true, place=place, near_top=(2.0, wants_older, fn() { chat_body_node_ask_older(asked_from_, here_, older_fails_, src_, to_, v3, wants_older_, true) }), near_foot=(1.0, wants_newer, ask_newer), // (a message, as it no more shows put by for the next of its make to come to show, its key that one's: what a hand
+    // scrolling through a chat's history comes to, nothing made or let go for it (chat_body_shape); what moves as it
+    // comes (what came by data, what was sent from here) only once its coming is over (chat_body_settled); what has
+    // files and the rest made and let go as before)
     fn(slot, k) { row_of(slot, fn() { k }, fn() { 0 }) }, slices=fn(k) { (list.slices)(k) }, make_slice=fn(slot, k, b) { row_of(slot, fn() { k }, fn() { b }) }, reused_slice=fn(k, b) {
-      guard !collections::ordered_map_contains_mapkey(came_at, k) &&
-      !(collections::ordered_map_get_mapkey(out_plans, k) is Some(p) && p.spit_end > v.cause_at()) &&
-      !collections::ordered_map_contains_mapkey(out_taken, k) && !sfbase::sent_from_waits(k) else {
+      guard chat_body_settled(k, collections::ordered_map_get_mapkey(came_at, k), collections::ordered_map_get_mapkey(out_plans, k), collections::ordered_map_get_mapkey(out_taken, k), v.cause_at()) else {
         return Option::None
       }
       collections::opt_bind(signals::untracked(fn() { (list.row)(k) }), fn(r) { chat_body_shape(here, r, chat_body_piece(r.entry, b)) })
@@ -2067,6 +2096,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
     // so only in a chat with notes)
     if with_notes {
+      p.lends(intent_note_gutter, true) |> ignore
       p.lends(sf::md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
       let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
       p.padding(.By(fn() { (0.0, 0.0, note_room(), 0.0) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
@@ -2331,15 +2361,7 @@ fn chat_sent_unseen_said(listed : Bool, row : Bool, staged : Bool, held : Bool, 
 
 ///|
 fn chat_code_block(src : sfbase::Source, here : MessageNodeHere, lang : String) -> Option[(view::View, () -> String) -> Unit] {
-  let tag = utf16::to_lower((match utf16::find(lang, " ") {
-    Some(i) => utf16::clamped_view(lang, end=i)
-    None => lang
-  }))
-  if tag == "mermaid" {
-    Some(fn(b, code) { sfbase::viz_mermaid_node(b, src, here.station, code, fn() { sf::theme().p.subtle }, here.tips) })
-  } else {
-    Option::None
-  }
+  (sfbase::viz_mermaid_code(src, here.station, fn() { sf::theme().p.subtle }, here.tips))(lang)
 }
 fn chat_body_node_arm_stage_due(answered_lingers : collections::OrderedMap[String, Double], due_at : signals::Ref[Option[Double]], due_cancel : signals::Ref[Option[() -> Unit]], due_token : signals::Ref[Int], held_by : collections::OrderedMap[String, (AgentFace, Option[sfbase::Agent])], held_told : signals::Signal[Int], linger_rows : collections::OrderedMap[String, ChatBodyRow], out_plans : collections::OrderedMap[String, AgentOutPlan], recompute_bridged_pairs : () -> Unit, stage : motion::ListStage, turns : ChatTurnsOut, v_ : view::View) -> Unit {
   match stage.next_due_at() {

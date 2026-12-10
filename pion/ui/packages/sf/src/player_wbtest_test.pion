@@ -53,7 +53,7 @@ fn film(name : String, kind? : String, facts? : FileFacts) -> ViewerFile {
 /// `subtitled`, a subtitle beside it the folder names (read as nothing); `keyed`: hosted in a node of the window's
 /// tree under the player's keymap (player_bindings), as the app hosts it, its keys its actions; else no keymap over it;
 /// `pin`, how it stands pinned from its first frame (as a fixture's).
-fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool) -> ui::Tester {
+fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Array[String], backs : Array[Int], kind? : String, facts? : FileFacts, window? : (Double, Double, Int), subtitled? : Bool, keyed? : Bool, pin? : player::MediaStatus, dark? : Bool, use_sf_theme? : Bool) -> ui::Tester {
   let kind = match kind { Some(v) => v, None => "video" }
   let facts = match facts { Some(v) => v, None => no_facts }
   let subtitled = match subtitled { Some(v) => v, None => false }
@@ -65,7 +65,11 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
   let siblings : Array[ViewerEntry] = collections::arr_map(list, fn(n) { ViewerEntry::{ name: n, size: 1.0, mtime: 0.0, mime: "", kind: kind, dir: false } })
   let file = film(name, kind=kind, facts=facts)
   let file = if subtitled { ViewerFile::{ ..file, beside: Some(fn(_, _) { }) } } else { file }
-  let t = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, dark=dark, platform=platform, loc="src/controls/player_wbtest.mbt:77:11-77:82@ui")
+  let t = if use_sf_theme.unwrap_or(false) {
+    ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, dark=dark, platform=platform, theme=ui_theme_now, loc="src/controls/player_wbtest.mbt:77:11-77:82@ui")
+  } else {
+    ui::Tester::new(fn(c) { begin(c) |> ignore }, w=w, h=h, dark=dark, platform=platform, loc="src/controls/player_wbtest.mbt:77:11-77:82@ui")
+  }
   set_words(fn(key, args) {
     collections::arr_fold(args, collections::ordered_map_get_mapkey(test_words, key).unwrap_or(key), fn(said, a) { said.replace("{" + a.0 + "}", a.1) })
   })
@@ -75,7 +79,7 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
     Some(s) => playing_for("k").media.pin(s)
     Option::None => ()
   }
-  ui::set_view_app(fn(root) {
+  let build = fn(root : view::View) {
     if keyed {
       root.keymap(.Is(view::Keymap::new(player_bindings()))) |> ignore
     }
@@ -86,7 +90,12 @@ fn player_tester(narrow : Bool, name : String, list : Array[String], gone : Arra
       |> ignore
     }, loc="src/controls/player_wbtest.mbt:88:5-106:7@ui")
     |> ignore
-  })
+  }
+  if use_sf_theme.unwrap_or(false) {
+    ui::set_view_app(build, theme=ui_theme_now)
+  } else {
+    ui::set_view_app(build)
+  }
   t
 }
 

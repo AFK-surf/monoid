@@ -69,7 +69,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   name == "connectCandidates" || name == "chatOutline" {
     return pb_view_kept(8)
   }
-  if name == "project" || name == "station" || name == "profile" || name == "connect" || name == "agentCard" ||
+  if name == "project" || name == "station" || name == "profile" || name == "profileDetail" || name == "connect" || name == "agentCard" ||
   name == "chatJobs" {
     return pb_view_kept(16)
   }
@@ -351,7 +351,8 @@ fn strip_login_array(arr : Option[base_codec::Json]) -> Option[base_codec::Json]
 }
 
 /// `topic-policy.ts` `sanitizeKeptValue`: what is kept of `profiles`, `station` and `stationPart` (its `profiles`
-/// part, or none named) holds no `machineLogins`, `logins`, `manages` nor active `login`; any other value as it is.
+/// part, or none named) holds no `machineLogins`, `logins`, `manages` nor active `login`, nor `profileDetail` its
+/// profile's `login`; any other value as it is.
 pub fn sanitize_kept_value(t : Topic, value : base_codec::Json) -> base_codec::Json {
   if t.name == "stationPart" {
     let of_profiles = match t.param("part") {
@@ -366,6 +367,12 @@ pub fn sanitize_kept_value(t : Topic, value : base_codec::Json) -> base_codec::J
       }
     }
     return value
+  }
+  if t.name == "profileDetail" {
+    return match strip_login_field(value) {
+      Some(v) => v
+      None => value
+    }
   }
   let obj = match value {
     base_codec::Json::Obj(fs) => fs

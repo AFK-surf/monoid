@@ -887,9 +887,20 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
   if op == "memory.get" {
     return make_station_op(params, "GET", "/memory", None, OpEffect::None)
   }
-  // A file of the memory as a person wrote it (`client/core-ts/src/ops.ts` `memory.put`): read again after it.
+  // A file of the memory as a person wrote it (`client/core-ts/src/ops.ts` `memory.put`, `resolveConflict` the copy kept
+  // beside it the write settles): read again after it.
   if op == "memory.put" {
-    return make_station_op(params, "PUT", "/memory", Some(p_pick(params, ["path", "text", "baseHash"])), OpEffect::Memory)
+    return make_station_op(params, "PUT", "/memory", Some(p_pick(params, ["path", "text", "baseHash", "resolveConflict"])), OpEffect::Memory)
+  }
+  // A team skill a person made (`memory.create`): read again after it.
+  if op == "memory.create" {
+    return make_station_op(params, "POST", "/memory", Some(p_pick(params, ["name", "text"])), OpEffect::Memory)
+  }
+  // A team skill, or a copy kept beside one, a person deleted (`memory.delete`): read again after it.
+  if op == "memory.delete" {
+    let path_enc = match p_at(params, "path") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let base_q = match p_word(params, "baseHash") { Some(b) => "&baseHash=" + encode_uri_component(b); None => "" }
+    return make_station_op(params, "DELETE", "/memory?path=" + path_enc + base_q, None, OpEffect::Memory)
   }
   if op == "process.end" {
     let station = match op_str(params, "station") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }

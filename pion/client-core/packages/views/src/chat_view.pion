@@ -638,13 +638,11 @@ pub fn project_chat(
     None => false
   }
 
-  // Parse outbox items (may be JSON array or single JSON object).
+  // Its outbox items: the list the cores write, none where the row is not one (`sync` `outbox_kept.pion`).
   let raw_outbox_items : Array[base_codec::Json] = match outbox_row {
     Some(ob) => {
-      let parsed = parse_json_or_null(ob.json)
-      match parsed {
+      match parse_json_or_null(ob.json) {
         base_codec::Json::Arr(xs) => xs
-        base_codec::Json::Obj(_) => [parsed]
         _ => []
       }
     }

@@ -257,7 +257,9 @@ fn route_call(dev : RuntimeSession, name : String, params : base_codec::Json) ->
 fn is_device_call(name : String) -> Bool {
   name == "client.focus" || name == "client.attend" || name == "prefs.set" || name == "client.device" ||
   name == "client.reports" || name == "keys.set" || name == "notify.set" || name == "notify.permission" ||
-  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel"
+  name == "fill.stopAll" || name == "adb.on" || name == "adb.ports" || name == "adb.stop" || name == "adb.personalCancel" ||
+  // (how every place's folders are ordered and whether hidden files show: one for the device, each slot's places told)
+  name == "drive.arrange"
 }
 
 /// One message from the app, handed to the slot that answers it.
@@ -849,7 +851,7 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
 /// `pion/client-core/test/fixtures/unreached-topics.json`.
 let UNREACHED_NOT_FOUND : Array[String] = [
   "agentRates", "archive", "chatRow", "chatSearch", "chats", "connect", "connectCandidates", "connects", "fleet",
-  "longJobs", "modelCache", "profile", "profiles", "profilesOverview",
+  "longJobs", "modelCache", "profile", "profileDetail", "profilePlaces", "profiles", "profilesOverview",
   "project", "projects", "resources", "search", "settings", "station", "stationPart", "stationUpdates", "stations",
   "tags", "usage", "usageWorkload", "workspace",
 ]

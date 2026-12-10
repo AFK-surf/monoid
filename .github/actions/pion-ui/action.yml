@@ -125,13 +125,18 @@ runs:
         restore-keys: |
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
+    # On non-Windows, share pion-ui.yml's pruned platform-independent pion-ui-git-v7 cache (~117 MB vs ~216-461 MB
+    # unpruned per-OS v1 caches with bare repos/ and historical revisions), falling back to legacy per-OS v1 keys only
+    # when v7 has not yet been populated.
     - id: git
       if: inputs.mode == 'restore' && runner.os != 'Windows'
       uses: actions/cache/restore@v4
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
+        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
         restore-keys: |
+          pion-ui-git-v7-
+          pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
           pion-ui-git-${{ steps.pin.outputs.os }}-v1-
     # Prefer the same-toolchain seed (pion-ui.yml's warm CAS for this exact pion_sha) before falling back to an older
     # toolchain's slot CAS (whose C/C++ stubs still help when no same-toolchain seed exists yet).
@@ -205,6 +210,12 @@ runs:
         "$PREFIX/bin/pionc$exe" --version
         echo "built=$built" >> "$GITHUB_OUTPUT"
         if [ "$RUNNER_OS" = Windows ]; then
+          # GitHub windows-2025/2022 images from 20261207+ dropped unzip.exe; pinned invar checkouts
+          # still run `unzip -q` in fetch-webview2.sh.
+          . .github/ensure-win-unzip.sh
+          if [ "$ENSURE_WIN_UNZIP_INSTALLED" = "1" ]; then
+            echo "unzip-shim=true" >> "$GITHUB_OUTPUT"
+          fi
           {
             echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
             echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
@@ -219,6 +230,37 @@ runs:
         fi
         echo "pion-ui: pionc ${{ steps.pin.outputs.pion_sha }} ($([ "$built" = true ] && echo built || echo kept)) in $(( $(date +%s) - t0 )) s"
         : > "$RUNNER_TEMP/pion-ui-cas-start"
+    - name: Verify Windows unzip shim
+      if: inputs.mode == 'restore' && runner.os == 'Windows' && (github.ref != 'refs/heads/main' || steps.build.outputs.unzip-shim == 'true')
+      shell: bash
+      run: |
+        set -euo pipefail
+        d="$(mktemp -d "$(cygpath -u "$RUNNER_TEMP")/unzip-shim-smoke.XXXXXX")"
+        trap 'rm -rf "$d"' EXIT
+        if [ "${{ steps.build.outputs.unzip-shim }}" = "true" ]; then
+          shim_bin="$(command -v unzip)"
+          echo "pion-ui: Windows unzip shim resolved via GITHUB_PATH to $shim_bin"
+          case "$shim_bin" in
+            */shim/unzip) ;;
+            *) echo "FAIL: expected GITHUB_PATH unzip shim, got $shim_bin" >&2; exit 1 ;;
+          esac
+        else
+          ENSURE_WIN_UNZIP_FORCE=1 ENSURE_WIN_UNZIP_DIR="$d/shim" ENSURE_WIN_UNZIP_NO_GITHUB_PATH=1 . .github/ensure-win-unzip.sh
+          shim_bin="$d/shim/unzip"
+          echo "pion-ui: forced isolated Windows unzip shim smoke at $shim_bin"
+        fi
+        mkdir -p "$d/src/build/native/include" "$d/sub/1.0" "$d/out2"
+        printf '/* ok */\n' > "$d/src/build/native/include/WebView2.h"
+        (cd "$d/src" && python -m zipfile -c "$d/t.nupkg" build)
+        (cd "$d/sub/1.0" && "$shim_bin" -q "$d/t.nupkg")
+        grep -q 'ok' "$d/sub/1.0/build/native/include/WebView2.h"
+        "$shim_bin" -qo "$d/t.nupkg" -d "$d/out2"
+        grep -q 'ok' "$d/out2/build/native/include/WebView2.h"
+        if "$shim_bin" -n "$d/t.nupkg" 2>/dev/null; then
+          echo "FAIL: -n should fail closed" >&2
+          exit 1
+        fi
+        echo "pion-ui: Windows unzip shim smoke ok"
     # (main only, and only a toolchain built here: a pin's first push runs this beside pion-ui.yml, whichever saves first kept)
     - if: inputs.mode == 'restore' && github.ref == 'refs/heads/main' && steps.build.outputs.built == 'true'
       uses: actions/cache/save@v4
@@ -266,10 +308,29 @@ runs:
         path: ~/.cache/pion/cas
         key: ${{ steps.prune-cas.outputs.save_key }}
     # (pion.lock's checkouts kept beside the CAS, once a lockfile: platform-independent trees, no .git; on Windows,
-    # pion-ui.yml maintains the sparse v2 cache so release jobs do not spend time uploading an unsparsed v1 cache)
-    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && inputs.key != '' && inputs.hit != 'true' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true'
+    # pion-ui.yml maintains the sparse v2 cache so release jobs do not spend time uploading an unsparsed v1 cache.
+    # Never prune or upload on self-hosted runners, where ~/.cache/pion/git is shared across repos/jobs and managed by upkeep.)
+    - id: prune-git
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true'
+      shell: bash
+      run: |
+        if [ -n "${JOB_END:-}" ]; then
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 18 ]; then
+            echo "pion-ui: skipping git cache save (${left}s left before JOB_END)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+        fi
+        if python3 pion/app/scripts/prune_pion_git_cache.py --cache-dir ~/.cache/pion/git pion/ui/pion.lock pion/app/pion.lock; then
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning title=pion-ui-git cache prune failed::skipping pion-ui-git-v7 cache save"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+        fi
+    - if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && runner.os != 'Windows' && runner.environment != 'self-hosted' && inputs.key != '' && inputs.git-hit != 'true' && steps.prune-cas.outputs.skip != 'true' && steps.prune-git.outputs.ok == 'true'
       uses: actions/cache/save@v4
       continue-on-error: true
       with:
         path: ~/.cache/pion/git
-        key: pion-ui-git-${{ steps.pin.outputs.os }}-v1-${{ steps.pin.outputs.locks }}
+        key: pion-ui-git-v7-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}

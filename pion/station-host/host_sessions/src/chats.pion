@@ -63,7 +63,7 @@ fn create_chat(w : World, db : sql_db::Db, data : String, session : String, args
   let statuses = statuses_kept(db)
   create_chat_in_db(db,data,session,args,now,lang,cloud,
     fn(name : String, ws : Option[String]) -> Option[base_codec::Json] { find_preset_by_name_or_id(w,data,name,ws=ws) },
-    fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,data,ws,home,rt,mod,"") },
+    fn(ws : String, home : String, rt : String, mod : Option[String]) -> Result[station_drivers::Profile,sql_db::SqlError] { peer_profile(w,db,data,ws,home,rt,mod,"") },
     fn(wd : String) -> Bool { fs_mkdir_p(w,wd) },
     cfg=cfg,
     statuses=statuses,

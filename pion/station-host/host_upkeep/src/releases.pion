@@ -67,7 +67,7 @@ pub fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime
 }
 
 pub fn check_release(w : World, source : ReleaseSource, token : host_runtime::CancelToken) -> Result[station_cli::SignedRelease,String] {
-  station_cli::verify_feed(source.feed(w,token)?,source.trusted)
+  station_cli::verify_feed(source.feed(w,token)?,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))
 }
 
 // A plan can only be built from an older, signed entry for this exact machine.
@@ -91,7 +91,7 @@ pub fn plan_back(w : World, source : ReleaseSource, token : host_runtime::Cancel
     None => return Err("cannot determine the running station build")
   }
   let feed = source.feed(w,token)?
-  let (releases,_) = station_cli::earlier_in(feed,source.trusted)
+  let (releases,_) = station_cli::earlier_in(feed,source.trusted,verify_fn=Some(host_mesh::verify_release_signature))
   for release in releases {
     if release.version != version { continue }
     if release.build >= current { return Err("target must be older than the running station") }

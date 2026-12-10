@@ -179,11 +179,11 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
       match seen.feed {
         Some(text) => match base_codec::json_parse(text) {
           Ok(feed) => {
-            match station_cli::verify_feed(feed, self.trusted) {
+            match station_cli::verify_feed(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature)) {
               Ok(r) => release = Some(r)
               Err(why) => io_eprintln(w, "updates: the station's latest release does not verify: not offered (" + why + ")")
             }
-            let (before, why) = station_cli::earlier_in(feed, self.trusted)
+            let (before, why) = station_cli::earlier_in(feed, self.trusted, verify_fn=Some(host_mesh::verify_release_signature))
             if why.length() > 0 { io_eprintln(w, "updates: releases before the latest do not verify: not offered") }
             read.earlier = before
           }

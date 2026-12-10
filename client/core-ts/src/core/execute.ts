@@ -179,11 +179,21 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
           span.end();
           return Effect.succeed(null);
         }
-        const stalls = typeof call.attrs.stalls === "number" ? call.attrs.stalls : 0;
-        const hangs = typeof call.attrs.hangs === "number" ? call.attrs.hangs : 0;
-        const gpuDropped = typeof call.attrs.gpu_dropped === "number" ? call.attrs.gpu_dropped : 0;
-        const gpuOver8 = typeof call.attrs.gpu_over_8 === "number" ? call.attrs.gpu_over_8 : 0;
-        if (stalls > 0 || hangs >= 3 || gpuDropped >= 3 || gpuOver8 >= 5) {
+        // (pion/client-core's `cc_calls_client.pion` gate, 1:1; the app sends only past `hang_summary_should_send`)
+        const num = (k: string): number => {
+          const v = call.attrs[k];
+          return typeof v === "number" ? v : 0;
+        };
+        if (
+          num("stalls") > 0 ||
+          num("hangs") >= 3 ||
+          num("gpu_dropped") >= 3 ||
+          num("gpu_over_8") >= 5 ||
+          num("present_jank") >= 3 ||
+          num("true_gpu_over_8") >= 5 ||
+          num("late_vsync") >= 3 ||
+          num("moved_over_8") + num("moved_laid_over_8") >= 5
+        ) {
           const span = inner.tracer.always("ui.hang_summary", Kind.Internal);
           span.set("stillfail.duration_ms", Math.round(call.durationMs));
           for (const [k, v] of Object.entries(call.attrs)) span.set(`stillfail.${k}`, v);

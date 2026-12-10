@@ -1,0 +1,21 @@
+// The station's overview read whole, numbered as each begins (`station_events.pion`'s `overview_reads_begun`): what a
+// write answered waits on to be known in what is kept (`cc_profile_put.pion`).
+
+/// What is told as a whole read of the overview is answered: the station and the read's number.
+pub fn StationEvents::set_on_overview_read(self : StationEvents, cb : (String, Int) -> Unit) -> Unit {
+  self.on_overview_read = cb
+}
+
+/// The number of the first whole read of the overview that begins after now's answers: the one standing where none is
+/// asked after it, else the one asked after it.
+pub fn StationEvents::overview_read_after(self : StationEvents) -> Int {
+  match self.overview_fetch {
+    Some(read) if read.stands(self) && !self.overview_unread => self.overview_reads_begun
+    _ => self.overview_reads_begun + 1
+  }
+}
+
+/// The number of the last whole read of the overview answered.
+pub fn StationEvents::overview_read_answered(self : StationEvents) -> Int {
+  self.overview_read_done
+}

@@ -22,6 +22,7 @@ import "views"
 fn ClientCore::vault_touched(self : ClientCore, ws : String) -> Unit {
   let deps = self.vault_dependents(ws)
   self.vault.chats_touched = true
+  self.vault.cache_gen += 1
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     if t.name == "lockPrompts" {
       return true
@@ -54,6 +55,7 @@ fn ClientCore::vault_vaults_touched(self : ClientCore) -> Unit {
 
 fn ClientCore::vault_touched_all(self : ClientCore, generation_sent : Bool = false) -> Unit {
   self.vault.chats_touched = true
+  self.vault.cache_gen += 1
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
     let affected = t.name == "vaults" || t.name == "vaultItems" || t.name == "vaultUses" || t.name == "lockPrompts" || t.name == "chat"
     affected && !(generation_sent && is_vault_topic(t.name))

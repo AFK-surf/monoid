@@ -11,8 +11,7 @@
 #   sh scripts/check.sh all           full, as if every file changed
 #
 # STILLFAIL_CHECK_PART="<part> …" (ts, core-tests, station, station-tests, core) runs only those parts of it: ts the
-# icons, the clients' types and bindings, TypeScript, release notes, the tests run by node (web, scripts, cloud) and
-# the base and the client core in MoonBit (libs/base, libs/client-core);
+# icons, the clients' types and bindings, TypeScript, release notes and the tests run by node (web, scripts, cloud);
 # core-tests the core's own tests (client/core-ts/test), all of them or, with STILLFAIL_CORE_SHARD="<i>/<n>", the i-th
 # slice of n; station the station (station/: its typecheck) and its native parts' own
 # tests (station/native); station-tests the station's tests (station/test), all of them or, with
@@ -295,11 +294,11 @@ TS
 # paths): a change to one alone typechecks the core and runs its tests. #6720 made station/src/sessions/presets.ts'
 # Presets answer promises; test/presets-carried.test.ts, which calls them, ran neither, and main was red at the next
 # change to the core (43894522015). scripts/core-station.ts (part ts) holds every such import to these three lists.
-core_station='^station/test/(fake-control-plane|hub-fakes|mock-hub)\.ts$|^station/src/(api/(admin|request|oldest|events|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync|hub-client|hub-stream-bridge|hub-compress)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form|hub-stream-(frame|routes|zstd))\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|linear|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$'
+core_station='^station/test/(fake-control-plane|hub-fakes|mock-hub)\.ts$|^station/src/(api/(admin|request|oldest|events|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync|hub-client|hub-stream-bridge|hub-compress)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form|box-keys|pq-sig|hub-stream-(frame|routes|zstd))\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|linear|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$'
 # The core's tests read these (core_test_paths: scripts/plan.sh reads it from this line for CI's check-core; one line,
 # in single quotes) and are remembered by these (core_test_inputs).
-core_test_paths='^station/test/(fake-control-plane|hub-fakes|mock-hub)\.ts$|^client/core-ts/|^pion/app/packages/settings/src/usage_real\.pion$|^pion/app/packages/sfrealsize/src/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/src/(api/(admin|request|oldest|events|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync|hub-client|hub-stream-bridge|hub-compress)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|rules-runtime|station-busy|tofu-form|hub-stream-(frame|routes|zstd))\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|linear|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^pion/station-main/|^pion/station-test-harness/(build\.sh$|pion\.(toml|lock)$|packages/station_core_harness/)|^pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^scripts/native\.ts$|^scripts/core-slice\.sh$'
-core_test_inputs="client/core-ts pion/app/packages/settings/src/usage_real.pion pion/app/packages/sfrealsize/src client/i18n web/src/core web/public/avatars station/native/mesh station/src/api/admin.ts station/src/api/request.ts station/src/api/oldest.ts station/src/api/events.ts station/src/api/routes/presets.ts station/src/api/routes/stars.ts station/src/api/routes/board.ts station/src/api/routes/vault.ts station/src/cloud/state.ts station/src/cloud/key.ts station/src/cloud/vault-lock.ts station/src/mesh/credential.ts station/src/mesh/device-builds.ts station/src/mesh/serve.ts station/src/mesh/leaf.ts station/src/mesh/enrollment-door.ts station/src/mesh/scope-sync.ts station/src/mesh/hub-client.ts station/src/mesh/hub-stream-bridge.ts station/src/mesh/hub-compress.ts station/src/ops/fibers.ts station/src/sessions/presets.ts station/src/sessions/board-drafts.ts station/src/vault/crypto.ts station/src/vault/store.ts vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/station-busy.ts shared/tofu-form.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts station/test/fake-control-plane.ts station/test/hub-fakes.ts station/test/mock-hub.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-linear.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts pion/station-main pion/station-test-harness/build.sh pion/station-test-harness/pion.toml pion/station-test-harness/pion.lock pion/station-test-harness/packages/station_core_harness pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh pion/station/packages pion/rules/packages pion/base/packages/base_codec scripts/native.ts scripts/core-slice.sh"
+core_test_paths='^station/test/(fake-control-plane|hub-fakes|mock-hub)\.ts$|^client/core-ts/|^pion/app/packages/settings/src/usage_real\.pion$|^pion/app/packages/sfrealsize/src/|^client/i18n/|^web/src/core/|^web/public/avatars/|^station/native/mesh/|^station/src/(api/(admin|request|oldest|events|routes/(presets|stars|board|vault))|cloud/(state|key|vault-lock)|mesh/(credential|device-builds|serve|leaf|enrollment-door|scope-sync|hub-client|hub-stream-bridge|hub-compress)|ops/fibers|sessions/(presets|board-drafts)|vault/(crypto|store))\.ts$|^vendor/|^rules/js/|^pion/rules/js/|^shared/(lock|moved-from|release-keys|revocations|rules-runtime|station-busy|tofu-form|box-keys|hub-stream-(frame|routes|zstd))\.ts$|^station/test/lock-(chains|fork-choice-model|fork-pool|linear|moved-world|oracle|roster-model|roster4-model|world-sim)\.ts$|^pion/station-main/|^pion/station-test-harness/(build\.sh$|pion\.(toml|lock)$|packages/station_core_harness/)|^pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^scripts/native\.ts$|^scripts/core-slice\.sh$'
+core_test_inputs="client/core-ts pion/app/packages/settings/src/usage_real.pion pion/app/packages/sfrealsize/src client/i18n web/src/core web/public/avatars station/native/mesh station/src/api/admin.ts station/src/api/request.ts station/src/api/oldest.ts station/src/api/events.ts station/src/api/routes/presets.ts station/src/api/routes/stars.ts station/src/api/routes/board.ts station/src/api/routes/vault.ts station/src/cloud/state.ts station/src/cloud/key.ts station/src/cloud/vault-lock.ts station/src/mesh/credential.ts station/src/mesh/device-builds.ts station/src/mesh/serve.ts station/src/mesh/leaf.ts station/src/mesh/enrollment-door.ts station/src/mesh/scope-sync.ts station/src/mesh/hub-client.ts station/src/mesh/hub-stream-bridge.ts station/src/mesh/hub-compress.ts station/src/ops/fibers.ts station/src/sessions/presets.ts station/src/sessions/board-drafts.ts station/src/vault/crypto.ts station/src/vault/store.ts vendor rules/js pion/rules/js shared/lock.ts shared/rules-runtime.ts shared/moved-from.ts shared/release-keys.ts shared/revocations.ts shared/station-busy.ts shared/tofu-form.ts shared/box-keys.ts shared/pq-sig.ts shared/hub-stream-frame.ts shared/hub-stream-routes.ts shared/hub-stream-zstd.ts station/test/fake-control-plane.ts station/test/hub-fakes.ts station/test/mock-hub.ts station/test/lock-chains.ts station/test/lock-fork-choice-model.ts station/test/lock-fork-pool.ts station/test/lock-linear.ts station/test/lock-moved-world.ts station/test/lock-oracle.ts station/test/lock-roster-model.ts station/test/lock-roster4-model.ts station/test/lock-world-sim.ts pion/station-main pion/station-test-harness/build.sh pion/station-test-harness/pion.toml pion/station-test-harness/pion.lock pion/station-test-harness/packages/station_core_harness pion/station/TOOLCHAIN pion/station/scripts/ensure-pionc.sh pion/station/packages pion/rules/packages pion/base/packages/base_codec scripts/native.ts scripts/core-slice.sh"
 
 tests_ran=0
 if part ts; then
@@ -311,7 +310,7 @@ if part ts; then
   # (cloud's lock is shared's, through the rules: cloud/src/lock.ts imports shared/lock.ts and shared/log-keep.ts)
   # (and the commands that uninstall: test/install-windows.test.ts holds the installer's processes to Windows', and
   # test/install.test.ts runs Unix' uninstall and move)
-  ts_cloud='^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
+  ts_cloud='^cloud/|^shared/(lock|log-keep|release-keys|revocations|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'
   ts_core='^client/core-ts/|^web/src/core/delta\.ts$'
   # Core tests also run for Rust-only client changes. A fresh CI checkout needs both
   # their JS dependencies and the real wasm package even when no TS file changed.
@@ -319,34 +318,13 @@ if part ts; then
   if [ $full = 1 ] && touches '^(test|client|web/src/core)/|^package\.json$'; then core_tests=1; fi
 
   # Start the longest part-ts steps first (before launching ~50 smaller steps or blocking on wasm_pkg) so `tests: cloud`
-  # and MoonBit tests do not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
+  # does not sit ~40 s late behind CPU saturation on `range=all` check-linux runs.
   if touches "$ts_cloud"; then
     prep cloud deps cloud
     prep cloud-types after_cloud_types
     if [ $full = 1 ]; then
-      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
+      remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/revocations.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
     fi
-  fi
-  if [ $full = 1 ] && touches '^libs/base/'; then
-    # The base in MoonBit (libs/base): every package under its src/ (each directory with a moon.pkg) type-checked for
-    # native and for js, and every package's tests run on both (wire's; the mesh's, on a shell stood in for it; on js
-    # the turning of the page's shell); for a change to it. By package, never the workspace, and writing no interface
-    # (--no-mbti): libs/client-core is a member of its workspace, and moon would write its pkg.generated.mbti files too. No Rust shell is
-    # linked here: a native test that reaches the shell's C does not link, and says so (libs/base/AGENTS.md). No test
-    # opens a link to a peer, and nothing reads what the page's shell's JavaScript does with iroh.
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the base in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/base && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the base in MoonBit"; fi
-  fi
-  if [ $full = 1 ] && touches '^libs/client-core/|^libs/base/'; then
-    # The client core in MoonBit (libs/client-core): every package checked for native and js, its tests on both (on a
-    # database stood in, no SQLite linked), for a change to it or to the base it stands on. By package, writing no
-    # interface, as the base's.
-    if has moon; then
-      # shellcheck disable=SC2016 # the command's own variable, expanded by its shell
-      step "the client core in MoonBit: every package checked for native and js, its tests on both" sh -c 'cd libs/client-core && pkgs=$(find src -name moon.pkg -exec dirname {} \; | sort) && [ -n "$pkgs" ] && moon check --no-mbti --target native $pkgs && moon check --no-mbti --target js $pkgs && moon test --target native $pkgs && moon test --target js $pkgs'
-    else later "the client core in MoonBit"; fi
   fi
   if touches "$ts_root" || touches "$ts_web" || touches "$web_reads" || touches "$ts_cloud" || [ $core_tests = 1 ]; then prep root deps .; fi
   if touches "$ts_root" || [ $core_tests = 1 ]; then prep core deps client/core-ts; fi
@@ -372,6 +350,33 @@ if part ts; then
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step "AGENTS.md paths and sizes" node scripts/agents-paths.ts
+  # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
+  if touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
+    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$'; then
+    step "pq-tls guard test" node --test test/pq-tls-guard.test.ts
+  fi
+  # Release signing keys mirror SSOT cleanly across TS/Pion/Rust and Pion station release checks wire ML-DSA-87 verify_fn.
+  if touches '^shared/release-keys\.ts$|^pion/client-core/packages/vault/src/app_release\.pion$|^pion/station-main/packages/station_cli/src/update_signed\.pion$|^pion/updater/packages/updater_core/src/manifest\.pion$|^station/native/rescue/src/lifecycle\.rs$|^pion/station-host/.*\.pion$|^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release: key parity and ML-DSA-87 verifier wiring" node scripts/pq-release-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-release-guard\.ts$|^test/pq-release-guard\.test\.ts$'; then
+    step "pq-release guard test" node --test test/pq-release-guard.test.ts
+  fi
+  # Hybrid X25519 + ML-KEM-768 vault/password boxes stay wired end-to-end across TS, Rust, rules, and Pion.
+  if touches '^shared/box-keys\.ts$|^shared/tofu-form\.ts$|^station/src/(secret-run/seal|vault/crypto|passwords/crypto|mesh/device-keys)\.ts$|^client/core-ts/src/(vault|passwords)/crypto\.ts$|^client/shell/src/(crypto|lib)\.rs$|^rules/src/vault/|^pion/rules/packages/vault/|^pion/client-core/packages/(vault|passwords|sync|core_runtime)/|^pion/station-main/packages/station_vault/|^pion/station-host/host_(native|vault|passwords)/|^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
+    step "pq-vault: hybrid X25519+ML-KEM-768 wiring across TS/Rust/rules/Pion" node scripts/pq-vault-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-vault-guard\.ts$|^test/pq-vault-guard\.test\.ts$'; then
+    step "pq-vault guard test" node --test test/pq-vault-guard.test.ts
+  fi
+  if touches '^shared/(pq-sig|lock)\.ts$|^cloud/src/(api|env|grants|index|lock|personal-lock)\.ts$|^station/src/(mesh/credential|secret-run/seal)\.ts$|^client/core-ts/src/(host-of|hosts/bridge|personal-lock|vault/(verified|lock-check|crypto))\.ts$|^rules/src/(lock|vault)/|^pion/rules/packages/(lock|vault)/|^pion/client-core/packages/vault/|^pion/station-main/packages/(station_vault|station_rules_bridge)/|^pion/station-host/host_(mesh|main)/|^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
+    step "pq-identity: ML-DSA-87 credentials, lock, and vault wiring" node scripts/pq-identity-guard.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^scripts/pq-identity-guard\.ts$|^test/pq-identity-guard\.test\.ts$'; then
+    step "pq-identity guard test" node --test test/pq-identity-guard.test.ts
+  fi
   # A front is kept across updates: a change to its source closure raises GENERATION in
   # station/native/launcher/src/front.rs, or says it need not, in scripts/front-generation.json (scripts/front-generation.ts).
   # Any change may reach the closure (a package the front comes to depend on), and it reads it in a fraction of a second.
@@ -428,8 +433,14 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-cache-retention\.test\.ts$'; then
     step "natives: cache retention keeps each slot's latest copy ahead of superseded versions" node --test test/native-cache-retention.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-darwin-macho\.test\.ts$'; then
+    step "natives: darwin-arm64 Mach-O LINKEDIT alignment and ld-strip workaround" node --test test/native-darwin-macho.test.ts
+  fi
   if touches '^\.github/(actions/setup-mac/upkeep\.sh|test_setup_mac_upkeep\.sh)$'; then
     step "CI: macos-ci disk upkeep removes stale Pion caches and timed-out sft-* dirs" sh .github/test_setup_mac_upkeep.sh
+  fi
+  if touches '^\.github/(ensure-win-unzip\.sh|test_ensure_win_unzip\.sh)$'; then
+    step "CI: Windows unzip shim extracts archives and fails closed" sh .github/test_ensure_win_unzip.sh
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh|acquire-shell-station\.sh|acquire-pipeline-natives\.sh|wait-shell\.sh)$|^\.github/workflows/main-natives-linux\.yml$|^test/native-(missing-plan|release-fallback)\.test\.ts$'; then
     step "natives: missing/status via GraphQL, release fallback, and shell-station wait" node --test test/native-missing-plan.test.ts test/native-release-fallback.test.ts
@@ -667,6 +678,12 @@ if part ts; then
     prep core deps client/core-ts
     step "pion client core plugins parity data from client/core-ts" after core node pion/client-core/scripts/gen-plugins-parity.mjs --check
   fi
+  # The workspace pc-scale-gate grows is the real-size one (pion/client-core/scripts/gen-pc-scale-fixture.mjs, with
+  # client/core-ts's packages): checked in, as pion-client-core-test's sparse checkout has no client/core-ts/test.
+  if touches '^client/core-ts/test/real-size\.ts$|^pion/client-core/scripts/gen-pc-scale-fixture\.mjs$|^pion/client-core/test/fixtures/pc-scale\.json\.br$'; then
+    prep core deps client/core-ts
+    step "pion client core scale gate fixture from client/core-ts's real-size workspace" after core node pion/client-core/scripts/gen-pc-scale-fixture.mjs --check
+  fi
   # What may be kept of a topic is the TypeScript core's (pion/client-core/scripts/gen-topic-policy-parity.mjs, with
   # client/core-ts's packages).
   if touches '^client/core-ts/src/topic-policy\.ts$|^client/core-ts/src/auth-gen\.ts$|^client/core-ts/src/protocol\.ts$|^pion/client-core/scripts/gen-topic-policy-parity\.mjs$|^pion/client-core/packages/protocol/src/topic_policy'; then
@@ -876,19 +893,14 @@ if part ts; then
       }
     '
   fi
-  # The base in MoonBit (libs/base/AGENTS.md) knows no program: its packages import their own and MoonBit's core, and
-  # say neither still.fail's name nor a program's but where the script's NAMED lets one be. And its mesh's words are
-  # what the device base's own make (client/core-ts/src/lang.zh.json, lang.en.json).
-  if touches '^libs/base/|^scripts/mb-base\.ts$'; then
-    step "the base in MoonBit knows no program" node scripts/mb-base.ts
+  # The base in Pion (pion/base) says the device base's own words for its mesh (client/core-ts/src/lang.zh.json,
+  # lang.en.json), and its reader of an event stream reads as the device base's in TypeScript does
+  # (client/core-ts/src/sse.ts): the tables and cases each script writes are what those give.
+  if touches '^pion/base/packages/mesh/src/|^client/core-ts/src/lang\.(zh|en)\.json$|^scripts/pion-base-words\.ts$'; then
+    step "the base in Pion says the device base's words" node scripts/pion-base-words.ts --check
   fi
-  if touches '^libs/base/|^client/core-ts/src/lang\.(zh|en)\.json$|^scripts/mb-base-words\.ts$'; then
-    step "the base in MoonBit says the device base's words" node scripts/mb-base-words.ts --check
-  fi
-  # And its reader of an event stream reads as the device base's in TypeScript does (client/core-ts/src/sse.ts), which
-  # stays: the cases its tests hold it to (libs/base/src/wire/sse_made_test.mbt) are what that reader gives.
-  if touches '^libs/base/src/wire/|^client/core-ts/src/sse\.ts$|^scripts/mb-base-sse\.ts$'; then
-    step "the base in MoonBit reads an event stream as the device base does" node scripts/mb-base-sse.ts --check
+  if touches '^pion/base/packages/wire/src/sse_made_test\.pion$|^client/core-ts/src/sse\.ts$|^scripts/pion-base-sse\.ts$'; then
+    step "the base in Pion reads an event stream as the device base does" node scripts/pion-base-sse.ts --check
   fi
   # Stop unilateral drift in station/src while cutting over to pion/station-main (scripts/station-pion-sync.ts).
   if { [ "$mode" = push ] || [ "$mode" = full ]; } && touches '^station/src/|^scripts/station-pion-sync\.ts$'; then
@@ -901,7 +913,9 @@ if part ts; then
   fi
   # The stable channel's release notes (scripts/changelog.ts): each one read as CI will.
   if touches '^docs/releases/|^scripts/changelog\.ts$'; then step "release notes" sh -c 'node scripts/changelog.ts --stable > /dev/null'; fi
-  if touches "$ts_root"; then step "typecheck: scripts and tests" after root after core pnpm exec tsgo -p tsconfig.json; fi
+  # (the root's tests reach the station's sources too, test/pq-identity-mldsa87.test.ts its credentials: its
+  # dependencies installed first, as for typecheck: core-ts below)
+  if touches "$ts_root"; then prep station deps station; step "typecheck: scripts and tests" after root after core after station pnpm exec tsgo -p tsconfig.json; fi
   if touches "$ts_web" || touches "$web_reads"; then
     # The web reads the core's own files (its Markdown, client/core-ts/src/markdown.ts), which read the core's packages.
     prep core deps client/core-ts
@@ -1002,6 +1016,9 @@ if [ $full = 1 ]; then
     prep station deps station
     prep core deps client/core-ts
     step "tests: station and core usage stream" after station after core sh -c 'cd station && pnpm exec tsgo -p integration/tsconfig.json && node ../scripts/native.ts run pion-reader -- node --disable-warning=ExperimentalWarning --import ./test/setup-env.mjs --test --test-timeout=30000 integration/usage-client-stream.test.ts'
+  fi
+  if [ "${STILLFAIL_CHECK_PART:-}" = rust ] && touches '\.rs$|Cargo\.toml$|^scripts/pq-tls-guard\.ts$|^test/pq-tls-guard\.test\.ts$' && has node; then
+    step "pq-tls: no classical-only TLS/QUIC constructors or features in native Rust" node scripts/pq-tls-guard.ts
   fi
   # The native parts' own tests, where their Rust changed (the mesh addon's: the vendored crates it patches in, too;
   # STILLFAIL_SKIP_RUST_TESTS leaves these and the core's Rust below out).

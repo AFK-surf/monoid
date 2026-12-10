@@ -1188,7 +1188,7 @@ export class Adb {
     if (g.status !== "granted" || this.#revoked.has(g.id)) return null;
     const sub = this.#ownerAt(g.station);
     const chain = sub === null ? null : this.#env.personal.chain(sub);
-    return sub === null || chain === null ? null : this.check(g, g.station, sub, chain.devices, Math.floor(this.#env.host.nowMs() / 1000));
+    return sub === null || chain === null || chain.retired === true ? null : this.check(g, g.station, sub, chain.devices, Math.floor(this.#env.host.nowMs() / 1000));
   }
 
   /// The lock pinned here read, and what it lets this phone lend for, as soon as it is known whose it is: a phone started

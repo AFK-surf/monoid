@@ -49,6 +49,9 @@ struct SettingsFixture {
   mut vault_recover_replaced : Bool
   mut plain_left : Int
   mut vault_waits : Bool
+  /// settings-vault-mine (密钥) and settings-vault-item-mine (GitHub token's page): lin's own items' `mine` changed by
+  /// lin, and r1 offering one approval for lin's chats.
+  mut vault_mine : Bool
   mut vault_own : String
   mut vault_told : Bool
   mut vault_told_again : Bool
@@ -401,6 +404,9 @@ fn fixture_reset() -> Unit {
   fx_many_kept.v = false
   fx_memory_texts.clear()
   fx_memory_conflict.v = false
+  fx_memory_copies.clear()
+  fx_memory_made.clear()
+  fx_memory_gone.clear()
   fx_station_many_profiles.v = false
   fx_station_update_failed.v = false
   fx_station_updated.v = false
@@ -466,6 +472,7 @@ fn fixture_reset() -> Unit {
   fx.vault_recover_replaced = false
   fx.plain_left = 0
   fx.vault_waits = false
+  fx.vault_mine = false
   fx.vault_own = ""
   fx.vault_told = false
   fx.vault_told_again = false
@@ -589,6 +596,21 @@ fn fx_moved(v : codec::Json, add : codec::Json, gone : (codec::Json) -> Bool) ->
     _ => ()
   }
   v
+}
+
+///|
+/// A request as settings-vault-mine has it: the station offering one approval for lin's own chats there, asked for an
+/// hour idle (as a station asks by default); as it is otherwise.
+fn fx_mine_request(r : codec::Json) -> codec::Json {
+  match r {
+    codec::Json::Object(m) if fx.vault_mine => {
+      m.set("timeoutKind", str("idle"))
+      m.set("timeoutSeconds", codec::Json::Number(3600.0, Option::None))
+      m.set("mine", codec::Json::True)
+    }
+    _ => ()
+  }
+  r
 }
 
 ///|
@@ -1244,6 +1266,7 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-vault-plain" => fx.plain_left = 2
     "settings-vault-waits" => fx.vault_waits = true
+    "settings-vault-mine" | "settings-vault-item-mine" => fx.vault_mine = true
     // 密钥 with no safe mode: the vault its person's own (not turned on yet, turned on with secrets from before still in
     // plain text, this device to be approved by another trusted device of theirs: its code typed, or their devices set
     // up again elsewhere)
@@ -1486,6 +1509,11 @@ pub fn fixture_page(mode : String) -> String {
     // the global memory edited while an agent changes it: its save refused (409), the agent's version read after it
     // the global memory edited while an agent changes it: its save refused (409), the agent's version read after it
     "settings-memory-conflict" => fx_memory_conflict.v = true
+    // two copies kept beside 发布流程's SKILL.md, another station's versions written at the same time
+    "settings-memory-copies" | "settings-memory-doc-copies" | "settings-memories-copies" => {
+      fx_memory_copies.set("SKILL.conflict-laptop-studio.md", true)
+      fx_memory_copies.set("SKILL.conflict-work-station.md", true)
+    }
     // the fonts page at code's faces
     // the fonts page at code's faces
     "settings-fonts-code" => fixture_open.desk = "fonts-code"
@@ -1502,6 +1530,8 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.v = "app"
     "settings-connects" | "settings-connects-hub" | "settings-connects-offline" => fx_connects_waiting.v = true
+    // (连接 with Maple up beside Willow, the Hub too or not: where a new connect may run, its platform chosen first)
+    "settings-connects-stations" | "settings-connects-stations-hub" => fx.mba_online = true
     "settings-workspace-git-outdated" => fx_git_outdated.v = ["Maple"]
     "settings-workspace-git-unset" => fx_git_identities.set("ws1", ("", ""))
     _ => fx_connect_step.v = "team"
@@ -1546,9 +1576,9 @@ pub fn fixture_page(mode : String) -> String {
     // the page of a connect of another kind, none of its sessions yet
     "settings-connect-comma" | "settings-connect-feishu" | "settings-connect-group" | "settings-connect-auto" | "settings-connect-auto-on" | "settings-connect-comma-auto" | "settings-connect-comma-auto-worker" | "settings-connect-visibility" | "settings-connect-visibility-auto" | "settings-connect-comma-visibility" => "connect:ws1/st1#k1"
     "settings-new-connect" | "settings-new-connect-platform" | "settings-new-connect-platform-hub" | "settings-new-connect-scan" | "settings-new-connect-app" | "settings-new-connect-comma" | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
-    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
+    "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-recover-replaced" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits" | "settings-vault-mine" | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog" | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again" | "settings-vault-own-replaced-undo" | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced" | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
-    "settings-vault-item" | "settings-vault-item-cross" => "vault-item:v1#it1"
+    "settings-vault-item" | "settings-vault-item-cross" | "settings-vault-item-mine" => "vault-item:v1#it1"
     "settings-decisions" => "decisions-settings"
     "settings-completion" => "completion"
     "settings-policy" | "settings-policy-text" | "settings-policy-option" => "policy:ws1/st1"
@@ -1584,7 +1614,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-unprotected" => "stations"
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
-    "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
+    "settings-memory-doc" | "settings-memory-doc-copies" => "memory-doc:ws1/st1#发布流程"
+    "settings-memory-copies" => "memory:ws1/st1"
+    "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
     "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
@@ -1617,7 +1649,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-connect" | "settings-connect-borrow" => "connect:ws1/st1#k1"
     "settings-connect-hub-source" => "connect:ws1/st1#k1"
     "settings-connect-hub-hosted" => "connect:hub#k1"
-    "settings-connects-hub" => "connects"
+    "settings-connects-hub" | "settings-connects-stations" | "settings-connects-stations-hub" => "connects"
     // (实验性功能 where the app carries both cores: sfapp's fixture_open says the host's switch)
     "settings-experimental-core" | "settings-experimental-core-saved" | "settings-experimental-core-fallback" => "experimental"
     _ =>
@@ -1766,7 +1798,7 @@ fn fx_profiles() -> Array[codec::Json] {
   }
   if fx_colab_profiles.v {
     profiles.push(fx_profile("gp-colab", "lin@gmail.example", "subscription", "green", "可用", "agy", "Google", [("runtime", str("agy")), ("runtimes", codec::Json::Array([str("agy")])), ("email", str("lin@gmail.example")), ("planText", str("Ultra 5x")), ("signInProvider", str("Google")), ("signInKind", str("google")), ("usesText", str("Antigravity CLI")), ("usedBy", codec::Json::Array([])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([fx_window("5 小时 · Gemini", "Gemini 5H", 99, "1 小时后恢复", "Gemini"), fx_window("每周 · Gemini", "Gemini W", 76, "3 天后恢复", "Gemini")]))]))]))
-    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("1 台运行中 · 10.05 CU/h")), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
+    profiles.push(fx_profile("colab", "lin@colab.example", "service", "green", "可用", "colab", "Google Colab", [("runtime", codec::Json::Null), ("service", str("colab")), ("runtimes", codec::Json::Array([])), ("email", str("lin@colab.example")), ("access", obj([("kind", str("service")), ("key", str("")), ("service", str("colab")), ("login", codec::Json::True)])), ("providerName", str("Google Colab")), ("providerMark", str("colab")), ("signInProvider", str("Google Colab")), ("signInKind", str("colab")), ("kindText", str("Google Colab")), ("usesText", str("Google Colab GPU 算力")), ("planText", str("")), ("models", codec::Json::Array([])), ("available", codec::Json::Array([])), ("added", codec::Json::Array([])), ("series", codec::Json::Array([])), ("modelsText", str("")), ("canAddModel", codec::Json::False), ("decisionOnly", codec::Json::False), ("decisionModels", codec::Json::Array([])), ("usedBy", codec::Json::Array([])), ("share", codec::Json::Null), ("shareable", codec::Json::False), ("shareRefusal", str("Google Colab 算力账号仅保存在所属 station 上，不支持跨 station 分享")), ("check", obj([("state", str("ok")), ("detail", str("已登录，lin@colab.example")), ("models", codec::Json::Null), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))])), ("quota", obj([("state", str("ok")), ("windows", codec::Json::Array([])), ("credits", obj([("hasCredits", codec::Json::True), ("unlimited", codec::Json::False), ("balance", str("2500.00 CU"))])), ("creditsText", str("2,500 CU")), ("detail", str("2 台运行中 · 24.70 CU/h")), ("machines", codec::Json::Array([obj([("id", str("gpu-g4-s-a1b2")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB")), ("usage", str("已运行 2 小时 5 分 · 约 25.73 CU · 12.35 CU/h"))]), obj([("id", str("gpu-g4-s-c3d4")), ("title", str("NVIDIA RTX PRO 6000 Blackwell")), ("note", str("G4 · 显存 96 GB · 不是这台 station 启动的")), ("usage", str("12.35 CU/h"))])])), ("time", obj([("checkedAt", obj([("ago", str("刚刚"))]))]))]))]))
   }
   if fx.copy_shown {
     // Maple's Claude subscription borrowed here (share role user): its station pauses it (`enabled`), edits nothing else.
@@ -3120,6 +3152,53 @@ fn fx_usage_workload(days : Int, day? : String, station? : String, details_pendi
 
 ///|
 fn fx_memory() -> codec::Json {
+  let base = fx_memory_made_up()
+  let skills : Array[codec::Json] = []
+  for k in items(Some(base), "skills") {
+    let name = text(Some(k), "name")
+    if fx_memory_gone.get(name).unwrap_or(false) {
+      continue
+    }
+    // (发布流程's copies kept beside it, as the core shows them: looks.ts)
+    let copies = collections::arr_filter(fx_memory_copy_list(), fn(c) { fx_memory_copies.get(text(Some(c), "name")).unwrap_or(false) })
+    skills.push(if name == "发布流程" && copies.length() > 0 { set_field(k, "conflicts", codec::Json::Array(copies)) } else { k })
+  }
+  for name in fx_memory_made.keys() {
+    let t = fx_memory_made.get(name).unwrap_or("")
+    skills.push(obj([("name", str(name)), ("description", str("")), ("project", codec::Json::False), ("builtin", codec::Json::False), ("text", str(t)), ("size", str("1 KB")), ("group", str("skill")), ("kindText", str("Skill")), ("whenText", str("")), ("line", str("")), ("pages", codec::Json::Array([obj([("key", str("")), ("label", str("总览")), ("text", str(t))])]))]))
+  }
+  set_field(base, "skills", codec::Json::Array(skills))
+}
+
+///|
+/// The copies another station kept beside 发布流程's SKILL.md (settings-memory-copies), as looks.ts shows them.
+fn fx_memory_copy_list() -> Array[codec::Json] {
+  let diff = fn(rows : Array[(String, String)]) { codec::Json::Array(collections::arr_map(rows, fn(r) { codec::Json::Array([str(r.0), str(r.1)]) })) }
+  [
+    obj([("name", str("SKILL.conflict-laptop-studio.md")), ("text", str("---\nname: 发布流程\ndescription: 项目记忆：发布新版本时\n---\n\n## 步骤\n\n1. 改版本号\n2. 写更新说明，附上改前改后的截图\n3. 打包并上传\n4. 在发版群里同步\n")), ("source", str("laptop-studio")), ("size", str("188 B")), ("diff", diff([(" ", "1. 改版本号"), ("-", "2. 写更新说明"), ("+", "2. 写更新说明，附上改前改后的截图"), ("+", "4. 在发版群里同步")])), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明，附上改前改后的截图\n3. 打包并上传\n4. 在发版群里同步"))]),
+    obj([("name", str("SKILL.conflict-work-station.md")), ("text", str(fx_memory_text("skills/发布流程/SKILL.md"))), ("source", str("work-station")), ("size", str("128 B")), ("diff", codec::Json::Array([])), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]),
+  ]
+}
+
+///|
+/// `j` with its field `key` set to `v` (added at its end where it has none).
+fn set_field(j : codec::Json, key : String, v : codec::Json) -> codec::Json {
+  match j {
+    codec::Json::Object(m) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      for k in m.keys() {
+        out.set(k, m.get(k).unwrap_or(codec::Json::Null))
+      }
+      out.set(key, v)
+      codec::Json::Object(out)
+    }
+    _ => j
+  }
+}
+
+///|
+/// The memory as the fixture made it up, before what a person made, deleted or settled since the run started.
+fn fx_memory_made_up() -> codec::Json {
   obj([("global", obj([("path", str("~/.stillfail/agent/MEMORY.md")), ("text", str(fx_memory_text("MEMORY.md"))), ("size", str("4 KB")), ("whenChanged", str("15 分钟前 · Willow")), ("sections", codec::Json::Array([obj([("title", str("开头")), ("text", str("这台机器上的 agent 共用的记忆。")), ("note", str("1 KB"))]), obj([("title", str("习惯")), ("text", str("- 提交前先跑测试\n- 说明写成完整的句子")), ("note", str("2 条")), ("whenChanged", str("15 分钟前 · Willow")), ("diff", codec::Json::Array([codec::Json::Array([str("-"), str("- UI 改动先本地出图发用户确认再提 PR")]), codec::Json::Array([str("+"), str("- 复杂的活和 UI 设计先让用户确认方案和预览效果再动手；干活中有新变化先确认方案")])]))])]))])), ("skills", codec::Json::Array([obj([("name", str("发布流程")), ("description", str("项目记忆：发布新版本时")), ("project", codec::Json::True), ("builtin", codec::Json::False), ("text", str(fx_memory_text("skills/发布流程/SKILL.md"))), ("body", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传")), ("about", str("发布新版本时")), ("size", str("3 KB")), ("whenChanged", str(if fx.skills_shared.get("发布流程").unwrap_or(true) { "25 分钟前 · Willow" } else { "" })), ("diff", codec::Json::Array([codec::Json::Array([str("-"), str("2. 手工整理更新说明")]), codec::Json::Array([str("+"), str("2. 写更新说明")])])), ("files", codec::Json::Array([obj([("name", str("checklist.md")), ("text", str(fx_memory_text("skills/发布流程/checklist.md"))), ("label", str("checklist")), ("size", str("1 KB"))])])), // (the core's words of it: looks.ts)
     ("group", str("project")), ("kindText", str("项目记忆")), ("whenText", str("发布新版本时")), ("line", str("发布新版本时")), ("pages", codec::Json::Array([obj([("key", str("")), ("label", str("总览")), ("text", str("## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"))]), obj([("key", str("checklist.md")), ("label", str("checklist")), ("size", str("1 KB")), ("text", str("- 签名\n- 截图"))])])), ("share", if fx.skills_shared.get("发布流程").unwrap_or(true) {
       obj([("id", str("sh1")), ("role", str("host")), ("host", str("st1")), ("conflicts", codec::Json::Array([codec::Json::String("SKILL.md")])), ("users", codec::Json::Array([codec::Json::String("st2")])), ("missing", codec::Json::Array([]))])
@@ -3376,6 +3455,13 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     fixture_offline_connects(fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub"))
     "connects" if mode == "settings-new-connect-platform-hub" || mode == "settings-connects-hub" || mode == "settings-connect-hub-source" || mode == "settings-connect-hub-hosted" =>
     fixture_hub_connects(fixture_topic("settings-connects", name, params), mode)
+    // (Maple offering WeChat's, Comma's and the group's besides, Willow Slack's and Feishu's alone)
+    "connects" if mode == "settings-connects-stations" || mode == "settings-connects-stations-hub" =>
+    fixture_station_platforms(if mode == "settings-connects-stations-hub" {
+      fixture_hub_connects(fixture_topic("settings-connects", name, params), "settings-connects-hub")
+    } else {
+      fixture_topic("settings-connects", name, params)
+    })
     // connect k1's new conversations' visibility (settings-connect-visibility: no decision model, hidden; -auto: with
     // decision models, on auto; settings-connect-comma-visibility: a Comma connect's Workers' hidden)
     "connects" if mode == "settings-connect-visibility" => match fixture_topic("settings-connect", name, params) {
@@ -3450,7 +3536,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       codec::Json::Array([])
     } else {
       let reqs = [
-        obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))]),
+        fx_mine_request(obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))])),
       ]
       if fx.vault_workspace == "has" {
         reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", codec::Json::Number(0.0, Option::None))]))
@@ -3883,6 +3969,9 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       Some(Ok(obj([("cancelled", codec::Json::True)])))
     }
     "vault.putItem" => Some(Ok(obj([("id", str("it-new"))])))
+    // (GitHub token opened, so its editor comes: settings-vault-item-mine's 编辑)
+    "vault.open" if fx.vault_mine =>
+    Some(Ok(obj([("plain", obj([("kind", str("token")), ("name", str("GitHub token")), ("fields", obj([("value", str("ghp_fixture"))])), ("domains", codec::Json::Array([])), ("notes", str(""))])), ("shown", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("ghp_fixture")), ("secret", codec::Json::True), ("mono", codec::Json::True)])]))])))
     // the new device turned away, or its prompt closed: no longer shown
     // the new device turned away, or its prompt closed: no longer shown
     "lockPrompt.deny" | "lockPrompt.hide" => {
@@ -3900,8 +3989,32 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // a file of the memory as a person wrote it: refused where it changed since it was read (an agent's change made
     // meanwhile where settings-memory-conflict says so: the station tells nothing of it, the page asks for it), else
     // kept as written
+    // a team skill made: refused where one of its name is there in any case
+    "memory.create" => {
+      let name = text(p, "name")
+      let taken = collections::arr_iter(items(Some(fx_memory()), "skills")).any(fn(k) { utf16::to_lower(text(Some(k), "name")) == utf16::to_lower(name) })
+      if taken {
+        return Some(Err(obj([("code", str("http_409")), ("status", codec::Json::Number(409.0, Option::None)), ("message", str("a skill of that name is there already"))])))
+      }
+      fx_memory_made.set(name, text(p, "text"))
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True), ("path", str("skills/" + name + "/SKILL.md"))])))
+    }
+    // a team skill deleted, or a copy kept beside one dropped
+    "memory.delete" => {
+      let parts = text(p, "path").split("/")
+      if parts.length() == 3 {
+        fx_memory_copies.set(parts[2], false)
+      } else if parts.length() == 2 {
+        fx_memory_gone.set(parts[1], true)
+        let _ = fx_memory_made.remove(parts[1])
+      }
+      fx_changed()
+      Some(Ok(obj([("ok", codec::Json::True)])))
+    }
     "memory.put" => {
       let path = text(p, "path")
+      let settles = text(p, "resolveConflict")
       if fx_memory_conflict.v {
         fx_memory_conflict.v = false
         fx_memory_texts.set(path, fx_memory_text(path) + "- agent 刚补的一条：发版前先跑全量测试\n")
@@ -3911,6 +4024,9 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         return Some(Err(obj([("code", str("http_409")), ("status", codec::Json::Number(409.0, Option::None)), ("message", str("the file changed since it was read"))])))
       }
       fx_memory_texts.set(path, text(p, "text"))
+      if settles != "" {
+        fx_memory_copies.set(settles.split("/")[2], false)
+      }
       fx_changed()
       Some(Ok(obj([("ok", codec::Json::True)])))
     }

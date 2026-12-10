@@ -75,6 +75,10 @@ export type QuotaWindow = {
 /// `overage`: past its included allowance the provider bills further use to a budget the account turned on (Copilot's
 /// additional budget), so a used-up window does not stop it; the provider's own refusal does, as for credits.
 export type QuotaCredits = { hasCredits: boolean; unlimited: boolean; balance: string | null; overage?: boolean };
+/// One machine an account runs (a Google Colab VM, accounts/colab.ts): `id` the provider's name for it, `gpu` its
+/// accelerator as the provider names it (null: none), `rateHourly` what it uses an hour where that can be told,
+/// `pool` where this station's own pool started it: when (epoch ms).
+export type QuotaMachine = { id: string; gpu: string | null; highRam: boolean; rateHourly?: number; pool?: { startedAt: number } };
 
 /// How much of a profile's allowance is used, where the provider says.
 export type ProfileQuota = {
@@ -86,6 +90,8 @@ export type ProfileQuota = {
   /// stops that model alone, so nothing that weighs the account (sessions/pool.ts, a core from before it) counts it.
   scoped?: QuotaWindow[];
   credits?: QuotaCredits;
+  /// The machines the account runs now, where the provider lists them (only as read: none when it could not be).
+  machines?: QuotaMachine[];
   resetCount?: number;
   /// Expiries of available reset credits for which the provider returned details, in epoch milliseconds.
   resetExpiries?: number[];
@@ -361,6 +367,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     // What the subscription runs, as Anthropic lists it for the account's own token.
     const claudeVersion = o.claudeVersion ?? null;
     const { token, renewError } = machineToken !== undefined ? { token: machineToken, renewError: null } : await profileToken(o, urls, lang);
+    let activeToken = token;
     let { models, status: modelsStatus } = token === undefined ? { models: null, status: null } : await claudeModels(urls, token, claudeVersion);
     // Its login renewed against the token just refused (`rejected`): a refresh token refused too is a login over.
     const renew = (rejected: string) =>
@@ -377,6 +384,7 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
         return check("failed", e instanceof Error ? e.message : String(e), null);
       }
       renewedHere = true;
+      activeToken = renewed;
       const retry = await claudeModels(urls, renewed, claudeVersion);
       if (claudeAuthStatus(retry.status)) return check("login", t("station.quota.signInExpired"), null);
       models = retry.models;
@@ -393,19 +401,26 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
         if (e instanceof RenewRefused && !(e.status === null && modelsStatus === 200)) return check("login", t("station.quota.signInExpired"), null);
         if (modelsStatus !== 200) return check("failed", e instanceof Error ? e.message : String(e), null);
       }
+      if (renewed !== null) activeToken = renewed;
       if (renewed !== null && models === null) {
         const retry = await claudeModels(urls, renewed, claudeVersion);
         if (claudeAuthStatus(retry.status)) return check("login", t("station.quota.signInExpired"), null);
         models = retry.models;
       }
     }
+    // Prefer Anthropic's live `/api/oauth/profile` tier over local `.credentials.json` / `claude auth status`,
+    // which keep the sign-in tier across upgrades, downgrades, and OAuth token refreshes.
+    const liveProfile = activeToken !== undefined ? await claudeProfile(urls, activeToken, claudeVersion) : null;
     // For a profile in its own home Claude keeps the more specific tier beside its token. Read only that metadata
     // into the check; the token itself stays in the home. A machine login's keychain is handled by MachineLogins.
     let credentials: ReturnType<typeof parseClaudeCredentials> = undefined;
     if (!o.machine) {
       try { credentials = parseClaudeCredentials(await readFile(join(o.home, ".credentials.json"), "utf8")); } catch {}
     }
-    const plan = claudePlan(status.subscriptionType ?? credentials?.subscriptionType, status.rateLimitTier ?? credentials?.rateLimitTier);
+    const plan = claudePlan(
+      liveProfile?.subscription ?? status.subscriptionType ?? credentials?.subscriptionType,
+      liveProfile?.tier ?? status.rateLimitTier ?? credentials?.rateLimitTier,
+    );
     const detail = [t("station.profile.signedIn"), typeof status.email === "string" ? status.email : "", plan ?? ""].filter((s) => s !== "");
     const result = check("ok", detail.join(t("station.list.comma")), models);
     if (plan !== null) result.plan = plan;
@@ -622,6 +637,42 @@ export async function claudeModels(urls: Urls, token: string, version: string | 
     return { models: response.ok ? await modelIds(response) : null, status: response.status };
   } catch {
     return { models: null, status: null };
+  }
+}
+
+/// Subscription family and rate-limit tier from Anthropic's `/api/oauth/profile` response.
+export function claudeProfilePlan(body: Json): { subscription?: string; tier?: string } | null {
+  const org = body?.organization;
+  const account = body?.account;
+  const display = typeof org?.plan_display_name === "string" ? org.plan_display_name.trim() : "";
+  const tier = typeof org?.rate_limit_tier === "string" && org.rate_limit_tier.trim() !== "" ? org.rate_limit_tier.trim() : undefined;
+  const rawOrg = typeof org?.organization_type === "string" ? org.organization_type.trim().toLowerCase() : "";
+  let subscription: string | undefined;
+  if (display.toLowerCase() === "ultra") {
+    subscription = "ultra";
+  } else if (rawOrg.startsWith("claude_") && rawOrg !== "claude_ai" && rawOrg.length > "claude_".length) {
+    subscription = rawOrg.slice("claude_".length);
+  } else if (account?.has_claude_max === true) {
+    subscription = "max";
+  } else if (account?.has_claude_pro === true) {
+    subscription = "pro";
+  }
+  if (subscription === undefined && tier === undefined) return null;
+  return { subscription, tier };
+}
+
+/// Live plan metadata from Anthropic's `/api/oauth/profile` (best-effort; returns null on 401/403 e.g. setup-token or error).
+export async function claudeProfile(urls: Urls, token: string, version: string | null = null): Promise<{ subscription?: string; tier?: string } | null> {
+  try {
+    const response = await get(`${urls.anthropic}/api/oauth/profile`, {
+      authorization: `Bearer ${token}`,
+      "anthropic-beta": "oauth-2025-04-20",
+      ...claudeUserAgent(version),
+    });
+    if (!response.ok) return null;
+    return claudeProfilePlan(await response.json());
+  } catch {
+    return null;
   }
 }
 

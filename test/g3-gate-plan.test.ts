@@ -224,7 +224,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_seed_prefix, "pion-station-git-v1-");
     assert.equal(out.git_key, `pion-station-git-host-v1-${"4".repeat(64)}`);
     assert.ok(out.key!.endsWith(`-${"2".repeat(64)}`), `${slot} uses HOST_SOURCES`);
-    // Matches cache_prune.mbt's `k.has_prefix("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
+    // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
     assert.match(out.git_prefix!, /^pion-station-git-[a-z-]+-v\d+-$/);
   }
 

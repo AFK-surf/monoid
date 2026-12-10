@@ -305,7 +305,8 @@ fn tools_unreachable_switch(
   }
 }
 
-// The turn that starts the process again for its tools, its prompt `TOOLS_LOST` alone. What the turn before was given and
+// The turn that starts the process again for its tools, its prompt `TOOLS_LOST` alone (or, `kind` and `prompt`, one that
+// goes on after a silent stall: stall_reopen.pion). What the turn before was given and
 // never wrote (a steer still in its input when it ended) is not carried: the new turn's `Written` acknowledges only its
 // own prompt, and those deliveries, still undelivered, are given to it as steers or to the next turn (as actor_run_turn's
 // resume turn starts with no input).
@@ -323,6 +324,8 @@ fn start_tools_resume_turn(
   now_ms : Int64,
   finish_prev : Bool,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
+  kind~ : String = "resume",
+  prompt~ : String = user_line(station_drivers::TOOLS_LOST),
 ) -> Bool {
   let k = base_codec::json_str(key)
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
@@ -339,14 +342,13 @@ fn start_tools_resume_turn(
   }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", thread_val)])
   engine.app.gen().counters.now = now_ms.to_double()
-  match engine.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str("resume"), by]) {
+  match engine.store("startTurnFor", [base_codec::json_str(turn), k, base_codec::json_str(kind), by]) {
     Err(_) => {
       let _ = engine.store("setRunning", [k, base_codec::json_bool(false)])
       return false
     }
     Ok(_) => ()
   }
-  let prompt = user_line(station_drivers::TOOLS_LOST)
   let res = match on_start {
     Some(cb) => cb(srow, turn, prompt, [])
     None => match (w_opt, s_opt) {

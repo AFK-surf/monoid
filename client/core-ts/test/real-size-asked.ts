@@ -9,7 +9,7 @@ import type { PersonalLock } from "../src/personal-lock.ts";
 import { pendingRow } from "../src/lock-pending.ts";
 import type { Rigs } from "../src/rigs.ts";
 import { parseTopic, type Topic } from "../src/protocol.ts";
-import { isObject } from "../src/util.ts";
+import { deepFreeze, isObject } from "../src/util.ts";
 import {
   CHANGELOG_DEVICE, CHANGELOG_SEEN, CHAT, PEOPLE, CHAT_MESSAGES, DRIVE, LETTERS_COUNT, JOB, JOB_LOG_LINES, OPENS, OTHER_WORKSPACE, OUTLINED, PEEKS, PLAIN_WORKSPACE, SEARCH, UP, VAULT_ITEM, cardCame, changelogFeed, changelogReleased,
   chatArchived, chatRenamed, devicesAdded, devicesSaid, driveAdded, fixture, hostReading, jobLogOf, jobsMoved, lettersHeld, listedOf, liveStepped, lockApproved, memberJoined, messageAdded, more,
@@ -338,6 +338,28 @@ export type HeldWith = {
   after?: (parts: { host: FakeHost; store: Store; data: Data; inner: Inner }) => (topic: Topic, value: Value | undefined) => Value | undefined;
 };
 
+const liveCache = new Map<string, [Topic, unknown][]>();
+/// Non-held live station topics for `(base, chat)`, memoized per worker so cold starts reuse the same immutable
+/// fixture payloads instead of rebuilding the full workspace fixture on every measured topic.
+export function liveOf(base: number, chat: number): [Topic, unknown][] {
+  const k = `${base}:${chat}`;
+  let v = liveCache.get(k);
+  if (v === undefined) {
+    v = [...fixture(base, chat), ...more(base)].filter(([topic]) => !holds(topic));
+    liveCache.set(k, v);
+  }
+  return v;
+}
+const devicesCache = new Map<number, J[]>();
+function devicesOf(base: number): J[] {
+  let v = devicesCache.get(base);
+  if (v === undefined) {
+    v = UP.map((_, i) => devicesSaid(base, i));
+    devicesCache.set(base, v);
+  }
+  return v;
+}
+
 export async function held(long = false, on: { host?: FakeHost; cold?: boolean } & HeldWith = {}) {
   const chat = long ? CHAT_MESSAGES : OPENS;
   // (the workspace's devices as core.ts makes them: what each up station says, the rigs' none here)
@@ -415,10 +437,13 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
   };
   if (on.cold) {
     // (what comes of the network as the sync reads it: the topics no table holds, and each up station's devices)
+    const cachedLive = liveOf(base, chat);
+    const cachedDevices = devicesOf(base);
+    const cachedRates = ratesOf();
     const setLive = () => {
-      for (const [topic, value] of [...fixture(base, chat), ...more(base)]) if (!holds(topic)) t.set(topic, value);
-      t.set({ topic: "stationRates", station }, ratesOf());
-      for (const [i, station] of UP.entries()) devices!.heard(station, "devices", devicesSaid(base, i));
+      for (const [topic, value] of cachedLive) t.set(topic, value);
+      t.set({ topic: "stationRates", station }, cachedRates);
+      for (const [i, station] of UP.entries()) devices!.heard(station, "devices", cachedDevices[i]!);
     };
     return { t, base, chat, first: new Map<string, J>(), during: async (_f: () => void, _ms: number) => new Map<string, J[]>(), notices: notices!, devices: devices!, presets: presetViews!, screensAre, setLive, names };
   }
@@ -680,31 +705,49 @@ export const CAUSES: Record<string, Cause> = {
 
 /// What goes out to each of `ASKED` as each cause happens, on a rig of its own (the chat's six pages' too where it is
 /// done with them): the cause, the messages by name, and what each was sent whole before it.
-export async function causesOfAll(): Promise<{ cause: string; sent: Map<string, J[]>; first: Map<string, J> }[]> {
-  const out: { cause: string; sent: Map<string, J[]>; first: Map<string, J> }[] = [];
+export type Caused = { cause: string; sent: Map<string, J[]>; first: Map<string, J> };
+/// The sweep of `ASKED` at real size: what each is sent whole as it subscribes (the chat's six pages' with the rest),
+/// and what each cause sends (`Caused`).
+export type Sweep = { first: Map<string, J>; causes: Caused[] };
+
+/// The sweep, made once in a process for every test of it (topic-bytes.test.ts, with real-size-app.ts beside it): each
+/// cause's rig is the whole of a rig `held` makes, so what each is sent whole is that of the first rig of each kind (the
+/// chat at its last page, with its six pages), the two rigs a sweep of its own would make first. Its messages are frozen,
+/// so no test of it changes what another reads.
+let swept: Promise<Sweep> | undefined;
+export const sweep = (): Promise<Sweep> => (swept ??= sweepOf());
+
+async function sweepOf(): Promise<Sweep> {
+  const first = new Map<string, J>();
+  const kinds = new Set<boolean>();
+  const causes: Caused[] = [];
   for (const [cause, c] of Object.entries(CAUSES)) {
     for (const long of c.long ? [false, true] : [false]) {
       const h = await held(long);
       try {
-        out.push({ cause, sent: await h.during(() => c.run(h), c.ms ?? 1000), first: h.first });
+        // (frozen before the cause runs: what it was sent whole stays as sent, whatever the cause or a test does)
+        for (const m of h.first.values()) deepFreeze(m);
+        if (!kinds.has(long)) {
+          kinds.add(long);
+          for (const [name, m] of h.first) first.set(name, m);
+        }
+        causes.push({ cause, sent: await h.during(() => c.run(h), c.ms ?? 1000), first: h.first });
       } finally {
         h.t.store.runner.shutdown();
       }
     }
   }
-  return out;
+  // (no cause done with the chat's six pages: none would have been sent whole)
+  if (kinds.size !== 2) throw new Error("CAUSES: none done with the chat's six pages (`long`)");
+  for (const caused of causes) {
+    for (const ms of caused.sent.values()) deepFreeze(ms);
+    Object.freeze(caused);
+  }
+  return { first, causes: Object.freeze(causes) as Caused[] };
 }
 
-/// What each of `ASKED` is sent whole as it subscribes: the chat's six pages' with the rest.
-export async function firstOfAll(): Promise<Map<string, J>> {
-  const all = new Map<string, J>();
-  for (const long of [false, true]) {
-    const { t, first } = await held(long);
-    try {
-      for (const [name, m] of first) all.set(name, m);
-    } finally {
-      t.store.runner.shutdown();
-    }
-  }
-  return all;
-}
+/// What goes out to each of `ASKED` as each cause happens (`sweep`).
+export const causesOfAll = async (): Promise<Caused[]> => (await sweep()).causes;
+
+/// What each of `ASKED` is sent whole as it subscribes: the chat's six pages' with the rest (`sweep`).
+export const firstOfAll = async (): Promise<Map<string, J>> => (await sweep()).first;

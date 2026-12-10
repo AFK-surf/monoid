@@ -21,8 +21,8 @@
  * hang. A clean stop clears `pending`, so a push's short run or a quick exit never falls back.
  *
  * `core_mode_switch.c` is pure C on the system's headers; `core_mode_switch_test.c` runs every transition on a test
- * clock. The process-wide part (`core_mode_rt_*`: the choice kept, the watchdog's thread) is POSIX; a Windows host
- * would drive `core_mode_rt_tick` from its own timer. */
+ * clock, on POSIX and Windows alike. The process-wide part (`core_mode_rt_*`: the choice kept, the watchdog's thread)
+ * runs on pthreads or on Windows' own SRW lock, condition variable and thread: the same code over both. */
 #ifndef STILLFAIL_CORE_MODE_SWITCH_H
 #define STILLFAIL_CORE_MODE_SWITCH_H
 
@@ -84,8 +84,13 @@ int core_mode_store(const char *dir, const core_mode_state *s);
  * chosen is cleared too, so a switch turned on later never reads it as a crash. `*forced` (may be NULL) set where
  * `env_override` chose. */
 core_engine core_mode_decide(const char *dir, const char *build, int is_beta, const char *env_override, int *forced);
+/* The same, `defer_pending` set: Pion chosen as above (a `pending` found still falls back) but its own `pending=1` not
+ * written yet, left to the core's first start (`core_mode_rt_pion_started`, `core_mode_rt_foreground_enter`). For a
+ * process that may end before it starts any core, unseen: iOS's prewarmed launch (`ActivePrewarm=1`), which the system
+ * takes away before the app ever comes up and which is no crash. */
+core_engine core_mode_decide_ex(const char *dir, const char *build, int is_beta, const char *env_override, int *forced,
+                                int defer_pending);
 
-#ifndef _WIN32
 /* ── The process's choice and watchdog (one a process; every call takes one lock, every write is under it) ── */
 
 /* The monotonic clock in ms, and whether the app is in front (a hang is counted only then; NULL: always). */
@@ -94,6 +99,9 @@ typedef int (*core_mode_front_fn)(void);
 
 /* Chosen once (later calls answer the first's choice). */
 core_engine core_mode_rt_choose(const char *dir, const char *build, int is_beta, const char *env_override);
+/* The same, with `core_mode_decide_ex`'s `defer_pending` (Pion's `pending` written as its core first starts). */
+core_engine core_mode_rt_choose_ex(const char *dir, const char *build, int is_beta, const char *env_override,
+                                   int defer_pending);
 /* -1 until chosen, else the engine. */
 int core_mode_rt_engine(void);
 /* Where the switch is kept and this build's name, for a process the environment chose for (chosen with neither, so
@@ -124,7 +132,6 @@ int64_t core_mode_rt_tick(int64_t now);
 /* Tests: the clock and no thread of its own (`core_mode_rt_tick` driven by hand), and everything forgotten. */
 void core_mode_rt_test_clock(core_mode_clock_fn clock);
 void core_mode_rt_reset(void);
-#endif
 
 #ifdef __cplusplus
 }

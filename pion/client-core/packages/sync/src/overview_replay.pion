@@ -10,6 +10,8 @@ struct OverviewRead {
   edits : Map[String, Option[base_codec::Json]]
   profile_edits : Array[(String, base_codec::Json)]
   mut profile_patch_failed : Bool
+  /// Its number among the station's whole reads (`overview_reads_begun`).
+  seq : Int
 }
 
 fn extract_profiles_patch_items(payload : base_codec::Json) -> Option[Array[(String, base_codec::Json)]] {

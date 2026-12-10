@@ -993,13 +993,7 @@ fn publish_said_node(parent : view::View, src : sfbase::Source, here : MessageNo
   } else if m.author_kind == "person" {
     person_said_node(parent, src, here, fn() { key }, none, none, now) |> ignore
   } else {
-    agent_said_node(parent, src, here, fn() { key }, none, none, now, code=fn(lang) {
-      if lang == "mermaid" {
-        Some(fn(b, code) { sfbase::viz_mermaid_node(b, src, here.station, code, fn() { sf::theme().p.subtle }, here.tips) })
-      } else {
-        Option::None
-      }
-    })
+    agent_said_node(parent, src, here, fn() { key }, none, none, now, code=sfbase::viz_mermaid_code(src, here.station, fn() { sf::theme().p.subtle }, here.tips))
     |> ignore
   }
 }

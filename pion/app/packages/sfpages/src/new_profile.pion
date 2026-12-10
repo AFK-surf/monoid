@@ -221,7 +221,7 @@ pub fn open_new_profile(src : sfbase::Source, core : settings::Core, here : sett
     return
   }
   let n = settings::new_profile_opened(core, address, collections::ordered_map_get_mapkey(add_profile_start, address))
-  sfbase::open_answered(src, new_profile_asks(here, address, n.form), open, let_go=fn() {
+  sfbase::open_answered(src, sfbase::decision_open(new_profile_asks(here, address, n.form)), open, let_go=fn() {
     settings::left(.NewProfile(address))
   })
   |> ignore
@@ -266,7 +266,7 @@ fn new_profile_stations_node(b : view::View, core : settings::Core, src : sfbase
         }
         pressed.set(other)
         let n = settings::new_profile_opened(core, other, collections::ordered_map_get_mapkey(add_profile_start, other))
-        let w = sfbase::open_answered(src, new_profile_asks(signals::untracked(here), other, n.form), fn() { sfbase::app.nav.replace(sfbase::Page::Setting(.NewProfile(other))) }, let_go=fn() {
+        let w = sfbase::open_answered(src, sfbase::decision_open(new_profile_asks(signals::untracked(here), other, n.form)), fn() { sfbase::app.nav.replace(sfbase::Page::Setting(.NewProfile(other))) }, let_go=fn() {
           settings::left(.NewProfile(other))
           if pressed.untracked() == other {
             pressed.set("")

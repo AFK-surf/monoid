@@ -178,8 +178,15 @@ export const TOPICS = {
   stationPart: { scope: S, station: S, part: S },
   // A list's accounts, each its row (ProfileRow); one account's pages ask that account (WorkspaceProfile): by its key,
   // or by a profile of it on a station (`station`, `id`), as a profile's page is opened.
-  profiles: { scope: S },
+  // (`rows`/`cursor`: a window of the list, its `total` and the place of its last row said beside; none asked, the list
+  // whole. The TypeScript core says it whole whatever is asked.)
+  profiles: { scope: S, rows: ["u32", "skip"], cursor: ["string", "skip"] },
   profile: { scope: S, key: ["string", "skip"], station: ["string", "skip"], id: ["string", "skip"] },
+  // One account's page, bounded (ProfileDetail): by its key or a profile of it on a station, its station's head, that
+  // profile, the connects using it and its account counted with a page of its members (`membersAfter`: the page after
+  // that place). `profilePlaces`: a page of the workspace's stations, whether the account may be used on each.
+  profileDetail: { scope: S, key: ["string", "skip"], station: ["string", "skip"], id: ["string", "skip"], membersAfter: ["string", "skip"] },
+  profilePlaces: { scope: S, key: ["string", "skip"], station: ["string", "skip"], id: ["string", "skip"], rows: ["u32", "skip"], cursor: ["string", "skip"] },
   // The Profile overview's pools (views/profiles-overview.ts), and what each station said of its accounts' last hours
   // (GET /profiles/pace), read while the overview shows.
   profilesOverview: { scope: S },

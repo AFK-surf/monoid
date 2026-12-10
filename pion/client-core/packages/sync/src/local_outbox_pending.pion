@@ -152,8 +152,7 @@ fn LocalOutbox::read_thread_outbox_items_in_burst(
             for i in 0..<xs.length() { cp.push(xs[i]) }
             return sql::SqlResult::Ok(cp)
           }
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) =>
-          return sql::SqlResult::Ok([base_codec::Json::Obj(fs)])
+          // (not the list the cores write: set aside before it is written, `outbox_kept.pion`)
           _ => ()
         }
       }
@@ -272,6 +271,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
       }
     }
     if existing.length() > 0 {
+      match outbox_set_aside_in_burst(b, st, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
       let raw = base_codec::json_stringify(base_codec::json_arr(existing))
       match b.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -365,6 +368,10 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
     if j_str(items[i], "idem") != client_key && j_str(items[i], "clientKey") != client_key && j_str(items[i], "id") != client_key {
       filtered.push(items[i])
     }
+  }
+  match outbox_set_aside_in_burst(b, st, thread) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
   }
   if filtered.length() == 0 {
     match b.run(sql_outbox_delete(), params=[base_codec::json_str(st), base_codec::json_int(thread)]) {

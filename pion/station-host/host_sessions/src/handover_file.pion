@@ -36,7 +36,9 @@ fn handed_turn(db : sql_db::Db, key : String, turn : String) -> base_codec::Json
 // `agent`: what is said of its process, Node's agent snapshot (acp_warm.pion), "" for none: then it is taken up as one
 // found after a crash, its output read again.
 // `notices`: what the station told it and it has not taken yet (actor.ts `notices`), given to it by the next station.
-fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None) -> base_codec::Json {
+// `codex_runner`: the runner of the Codex app-server its turn is left on (one being replaced runs as `<id>.<n>`), said
+// beside the snapshot Node reads (it finds its own: codex.ts `leftRunners`), for this host's next process.
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_codec::Json, waiting : Option[(Int64, Int64)], agent~ : String = "", notices~ : Array[String] = [], mid_waiting~ : Option[(Int64, Int64, Int64)] = None, tools_unheard~ : Bool = false, tools_restarts~ : Int = 0, tools_retry_ms~ : Option[Int64] = None, codex_runner~ : String = "") -> base_codec::Json {
   let told : Array[base_codec::Json] = []
   for n in notices { told.push(base_codec::json_str(n)) }
   let fields : Array[(String, base_codec::Json)] = [
@@ -62,6 +64,7 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
     }
     None => ()
   }
+  if codex_runner != "" { fields.push(("codexRunner", base_codec::json_str(codex_runner))) }
   if tools_unheard { fields.push(("toolsUnheard", base_codec::json_bool(true))) }
   if tools_restarts > 0 { fields.push(("toolsRestarts", base_codec::json_int(tools_restarts))) }
   match tools_retry_ms { Some(ms) => fields.push(("toolsRetryMs", base_codec::json_int64(if ms > 0L { ms } else { 0L }))); None => () }
@@ -100,7 +103,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
     for triple in runners {
       let (key, id, agent) = triple
       if seen.contains(key) || !live.contains(id) { continue }
-      let runtime = match warm_kind_of_id(id) { Some(k) => station_drivers::runtime_kind_to_str(k); None => continue }
+      let runtime = match runner_kind_of_id(id) { Some(k) => station_drivers::runtime_kind_to_str(k); None => continue }
       seen.set(key, true)
       let at = match db.first("SELECT last_active_at FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
         Ok(Some(r)) => match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
@@ -122,7 +125,7 @@ fn left_running(db : sql_db::Db, data : String, now : Int64, runners : Array[(St
       let t_unheard = match tools { Some(ts) => ts.is_process_unheard(key); None => false }
       let t_restarts = match tools { Some(ts) => ts.restarts.get(key).unwrap_or(0); None => 0 }
       let t_retry = match tools { Some(ts) => match ts.retry_due.get(key) { Some(r) => Some(if r.due_ms > now_mono { r.due_ms - now_mono } else { 0L }); None => None }; None => None }
-      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry))
+      out.push(left_snapshot(key, runtime, now - at, turn, wait_opt, agent=agent, notices=told(key), mid_waiting=mid_opt, tools_unheard=t_unheard, tools_restarts=t_restarts, tools_retry_ms=t_retry, codex_runner=if runtime == "codex" { id } else { "" }))
     }
   }
   match waiting {
@@ -238,6 +241,11 @@ fn runner_keys(owner : TurnOwner, told : Map[String, String]) -> Array[(String, 
   for key in owner.warm.keys() { keys.push((key, owner.warm[key].id, told.get(key).unwrap_or(""))) }
   // (a followed turn's runner let go as the station stopped: what was told of it as its thread ended)
   for id in owner.left.keys() { let l = owner.left[id]; if l.key != "" { keys.push((l.key, id, if l.agent != "" { l.agent } else { told.get(l.key).unwrap_or("") })) } }
+  // (each Codex app-server left running with the turns under way on it: codex_runner.pion)
+  for key in told.keys() {
+    let said = told[key]
+    if said.starts_with(CODEX_LEFT_ON) { keys.push((key, said.slice(CODEX_LEFT_ON.length(), said.length()), "")) }
+  }
   keys
 }
 
@@ -306,8 +314,10 @@ fn handed_turns(sessions : Array[base_codec::Json]) -> Map[String, String] {
 fn handed_agents(sessions : Array[base_codec::Json]) -> Map[String, String] {
   let out : Map[String, String] = Map::new()
   for snap in sessions {
-    match (base_codec::json_get(snap, "key"), base_codec::json_get(snap, "agent")) {
-      (Some(Str(k)), Some(Obj(fs))) if k != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj(fs)))
+    match (base_codec::json_get(snap, "key"), base_codec::json_get(snap, "agent"), base_codec::json_get(snap, "codexRunner")) {
+      (Some(Str(k)), Some(Obj(fs)), _) if k != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj(fs)))
+      // (a Codex app-server's runner this host said: read as Node's snapshot says it, codex_runner.pion)
+      (Some(Str(k)), _, Some(Str(id))) if k != "" && id != "" => out.set(k, base_codec::json_stringify(base_codec::json_obj([("host", base_codec::json_obj([("runner", base_codec::json_str(id))]))])))
       _ => ()
     }
   }
@@ -522,10 +532,30 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     host_runtime::cancel(r.stop)
     waiting.push((key, r.joined))
   }
+  // (each profile's Codex app-server let go too: the turns whose prompts it was given left under way on it)
+  for profile in owner.accounts.keys() {
+    let a = owner.accounts[profile]
+    host_runtime::cancel(a.leave)
+    host_runtime::cancel(a.stop)
+  }
   let told : Map[String, String] = Map::new()
   // (left: those whose runner may still run; one not told in time may)
   let left : Map[String, Bool] = Map::new()
   let until = clock_monotonic_us() / 1000L + wait_ms
+  for profile in owner.accounts.keys() {
+    let a = owner.accounts[profile]
+    let ms = until - clock_monotonic_us() / 1000L
+    match a.handed.recv_timeout(if ms > 1L { ms } else { 1L }) {
+      Ok(Some(said)) => {
+        for t in codex_handed_of(said) {
+          let (key, _) = t
+          left.set(key, true)
+          if a.id != "" { told.set(key, CODEX_LEFT_ON + a.id) }
+        }
+      }
+      _ => ()
+    }
+  }
   for pair in waiting {
     let (key, ch) = pair
     let ms = until - clock_monotonic_us() / 1000L

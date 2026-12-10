@@ -79,10 +79,10 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
   // (a slice of a long message after its first (chat_body_pieces, View::scrolls_window's `slices`): its blocks alone,
-  // under where its words are drawn, its files and what it asks under them where it is its last; its head, picture and
-  // what it quotes the first's. Which it is as it is made; the block taken for another's slice (View::scrolls_window's
-  // `reused_slice`) taken for one of the same make (chat_body_shape), what it draws of the message read through `piece`
-  // as it is now)
+  // right under the slice before (no room over it: its row makes none), under where its words are drawn, its files and
+  // what it asks under them where it is its last; its head, picture and what it quotes the first's. Which it is as it
+  // is made; the block taken for another's slice (View::scrolls_window's `reused_slice`) taken for one of the same make
+  // (chat_body_shape), what it draws of the message read through `piece` as it is now)
   let piece_by = piece
   let piece = signals::untracked(piece_by)
   match piece {
@@ -116,7 +116,7 @@ fn agent_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
           }
         }, loc="src/sfpages/message_agent_node.pion@stillfail")
         |> ignore
-      })
+      }, room=false)
       return row
     }
     _ => ()
@@ -268,6 +268,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let in_poke = match in_poke { Some(x) => x, None => false }
   let preview = match preview { Some(x) => x, None => false }
   let share = match share { Some(x) => x, None => Option::None }
+  let poke_margin = v.lent(intent_note_gutter) is Some(_)
 
   let place = message_files_at(here, fn() { m().said }, share=fn() { share })
   let at = fn() { message_place(m()) + "/f" }
@@ -318,7 +319,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
       }
     }
   }
-  v.show(fn() { m().text != "" }, fn(w) {
+  let words = fn(w : view::View) {
     // (coming out of its agent's picture: none of what shows of it drawn till its words start to come out (emit.mbt's
     // Spit), then each thing in it at its turn down what shows, all its slices read as one: the paint's, nothing of its
     // words made again for it (View::spatial_reveal))
@@ -328,7 +329,7 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
     }
     sf::markdown_node(w, fn() { m().text }, tree=fn() { m().md }, size=fn() { if in_poke { sf::theme().t.meta } else { body_size } }, one_line=preview, ink=fn() { if preview { sf::theme().p.muted } else { sf::theme().p.text } }, typography=fn() {
       sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() }
-    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
+    }, found=found, found_at=found_at, lit=lit, bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } }, bleed_end=fn() { if in_poke || poke_margin || here.picture is Some(_) { 0.0 } else { chat_table_bleed_end(src, (here.width)()) } }, copy=here.picture is Option::None, fit_tables=(match here.picture { Option::Some(pos) if (pos.taking == true) => true, _ => false }), on_link=on_link, on_link_hold=Some(on_hold), on_link_shown?=shown, link_cards=(here.tips, message_link_card(src, here.station, fn() { m().by.agent }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, paths=signals::untracked(m).by.agent != "", files=fn(name) {
       // (what it places as it is now: a file sent from here told its size, its upload taken over by the core's row,
       // the same nodes reading it; as it was made where it is placed no more)
       let current = fn(a : sfbase::Attachment) { fn() { placed(name).unwrap_or(a) } }
@@ -393,7 +394,14 @@ fn agent_prose_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         w.resizes(loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
       }
     }, at_start=false)
-  }, loc="src/sfpages/message_agent_node.pion@stillfail")
+  }
+  // (its words where it has any; a piece of a long message after its first, with no files under it, drawn in `v`
+  // itself, no box of their own: a message of no words is in no pieces, and its block is taken only for another
+  // such piece: chat_body_shape)
+  match piece {
+    Some(pc) if !files_too && (pc.from > 0 || (pc.rows is Some((r, _)) && r > 0)) => words(v)
+    _ => v.show(fn() { m().text != "" }, words, loc="src/sfpages/message_agent_node.pion@stillfail") |> ignore
+  }
   // (the rest of its files under its words: under its last piece's, where it is in pieces)
   if files_too {
     message_files_node(v, src, here.tips, place, rest, fn() { false }, by, at, over=fn() { if m().text != "" { files_under_words } else { 0.0 } })
@@ -547,6 +555,22 @@ fn agent_out_steps(plan : AgentOutPlan) -> AgentOut {
 /// View::spatial_reveal: every slice of it on the same clock.
 fn agent_out_reveal(plan : AgentOutPlan, m : sfbase::Message) -> (Double, Int) {
   (plan.float_at + plan.float_ms, m.seq.to_int64().to_int())
+}
+
+///|
+/// How long a message's words revealed from a moment take to be all there (agent_prose_node's View::spatial_reveal, at
+/// its own: all that shows within 500, a line 120 and half of a 50 jitter late, each over 220).
+// moved to 00_init_order.pion: agent_out_reveal_ms
+
+///|
+/// The moment all of a message's coming out as `plan` says is over (agent_out_steps' and agent_out_reveal's): its
+/// picture landed, its head slid out, its words all revealed. From then the nodes its row made for it draw it as any
+/// made with no plan do, so a block of its row may be put by and taken for another (chat_body_node's `reused_slice`).
+fn agent_out_settled_at(plan : AgentOutPlan) -> Double {
+  let delay = if !plan.folds && plan.float_ms > 0.0 { sf::dmax(plan.float_ms, 300.0) } else { plan.float_ms }
+  let head = plan.float_at + delay + sfbase::emit_head_ms
+  let words = plan.float_at + plan.float_ms + agent_out_reveal_ms
+  sf::dmax(plan.spit_end, sf::dmax(head, words))
 }
 
 ///|

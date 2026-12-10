@@ -190,6 +190,8 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   // targets beside them, and the keys of those before stay theirs)
   const mainHasNetwatch = show.stdout.includes('"vendor/netwatch"');
   const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
+  const mainHasDarwinLdStrip = show.stdout.includes("DARWIN_LD_STRIP_RUSTFLAGS");
+  const darwinLdStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
     ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
@@ -208,6 +210,10 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
     const headKey = key(part, target as never);
     if (!mainHasNetwatch && netwatchParts.has(part)) {
       assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate vendor/netwatch into its cache key`);
+      continue;
+    }
+    if (!mainHasDarwinLdStrip && target === "darwin-arm64" && darwinLdStripParts.has(part)) {
+      assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate Apple ld strip workaround into its cache key`);
       continue;
     }
     assert.equal(headKey, mainKey, `${part}:${target} cache key changed from origin/main`);

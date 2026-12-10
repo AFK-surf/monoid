@@ -148,34 +148,53 @@ for diag in "$HOME"/actions-runner*/_diag; do
   find "$diag" -maxdepth 2 -type f -mtime +3 -delete 2>/dev/null || true
 done
 
-# Delete temp directories left behind when a CI job hits its timeout.
+# Delete temp directories left behind by CI tests or timed-out jobs.
 # station/test/setup-env.mjs creates /tmp/sft-* directly (ignoring macOS $TMPDIR), and /tmp on Darwin is a symlink
 # to private/tmp, so use `find -H` to follow only the command-line root symlink.
+# Short-lived unit/integration/E2E test dirs are reclaimed after 30 m (with a 15 m inner-activity guard) so bursts
+# of merges cannot accumulate gigabytes before cleanup; longer release/deploy/side dirs keep the 240 m / 60 m guard.
+# Live station runtime dirs (sf-adb-*, sf-ssh-*, sf-file-*, stillfail-terminals, stillfail-zips, stillfail-device-chrome)
+# are intentionally excluded.
 sys_tmp=${UPKEEP_TMP_ROOT:-/tmp}
 tmp_primary=${TMPDIR:-/tmp}
+rm_err_count=0
+upkeep_rm_stale() {
+  stale_dir=$1
+  # Restore owner rwx on read-only/unsearchable test subdirs (0555/0000) top-down without following symlinks.
+  find "$stale_dir" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+  rm_err=$(rm -rf "$stale_dir" 2>&1) || {
+    if [ "$rm_err_count" -lt 5 ]; then
+      rm_err_count=$((rm_err_count + 1))
+      first_line=$(printf '%s\n' "$rm_err" | head -n 1)
+      echo "upkeep rm failed ($stale_dir): $first_line"
+    fi
+  }
+}
 for tmp_root in "$tmp_primary" "$sys_tmp"; do
   [ -d "$tmp_root" ] || continue
   find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
     -name 'sft-*' -o \
+    -name 'sf-ci-*' -o \
     -name 'sf-empty-db-*' -o \
-    -name 'sf-dmg.*' -o \
-    -name 'selfhost-side-*' -o \
-    -name 'release-delta-old-*' -o \
-    -name 'stillfail-native-*' -o \
-    -name 'stillfail-prebuild-*' -o \
-    -name 'stillfail-store-sync-*' -o \
-    -name 'stillfail-cold-start-web-*' -o \
-    -name 'stillfail-posthog.*' -o \
-    -name 'stillfail-ui.*' -o \
-    -name 'stillfail-deploy.*' -o \
-    -name 'stillfail-release.*' -o \
+    -name 'sf-agy-*' -o \
+    -name 'sf-hub-rig-*' -o \
+    -name 'sf-afb-*' -o \
+    -name 'sf-xmesh-*' -o \
+    -name 'sf-prewarm-*' -o \
+    -name 'fb66-warm-*' -o \
+    -name 'pion-dirsync-*' -o \
+    -name 'vault_boxed_e2e_*' -o \
     -name 'station-host-build-*' -o \
     -name 'host-upkeep-*' -o \
     -name 'host_connects_int_*' -o \
+    -name 'host_connects_interop_*' -o \
+    -name 'host-connects-w7b-*' -o \
     -name 'host_sessions_*' -o \
+    -name 'host-sessions-*' -o \
     -name 'host_mesh_*' -o \
     -name 'launcher-test-*' -o \
     -name 'pion-comma-e2e-*' -o \
+    -name 'stillfail-cold-start-web-*' -o \
     -name 'mbui-core-smoke.*' -o \
     -name 'mbui-chat-open.*' -o \
     -name 'mbui-ws-switch.*' -o \
@@ -185,13 +204,30 @@ for tmp_root in "$tmp_primary" "$sys_tmp"; do
     -name 'mbui-core-exit.*' -o \
     -name 'mbui-key.*' -o \
     -name 'mbui-posthog.*' -o \
-    -name 'test-setup-mac-upkeep.*' -o \
+    -name 'test-setup-mac-upkeep.*' \
+  \) -mmin +30 2>/dev/null |
+    while IFS= read -r stale; do
+      [ -n "$stale" ] || continue
+      if [ -n "$(find "$stale" -mmin -15 2>/dev/null)" ]; then continue; fi
+      upkeep_rm_stale "$stale"
+    done
+  find -H "$tmp_root" -mindepth 1 -maxdepth 1 \( \
+    -name 'sf-dmg.*' -o \
+    -name 'selfhost-side-*' -o \
+    -name 'release-delta-old-*' -o \
+    -name 'stillfail-native-*' -o \
+    -name 'stillfail-prebuild-*' -o \
+    -name 'stillfail-store-sync-*' -o \
+    -name 'stillfail-posthog.*' -o \
+    -name 'stillfail-ui.*' -o \
+    -name 'stillfail-deploy.*' -o \
+    -name 'stillfail-release.*' -o \
     -name 'download-artifact.*' \
   \) -mmin +240 2>/dev/null |
     while IFS= read -r stale; do
       [ -n "$stale" ] || continue
       if [ -n "$(find "$stale" -mmin -60 2>/dev/null)" ]; then continue; fi
-      rm -rf "$stale" 2>/dev/null || true
+      upkeep_rm_stale "$stale"
     done
   [ "${tmp_primary%/}" = "${sys_tmp%/}" ] && break
 done
@@ -270,6 +306,7 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
   if [ -n "$sub_summary" ]; then echo "upkeep low-disk subdirs:${sub_summary}"; fi
   tmp_min_mb=${UPKEEP_TMP_DIAG_MIN_MB:-100}
   tmp_summary=""
+  tmp_groups=""
   for pair in "TMPDIR:$tmp_primary" "sys_tmp:$sys_tmp"; do
     label=${pair%%:*}
     root=${pair#*:}
@@ -277,23 +314,62 @@ if [ "${UPKEEP_FORCE_DIAG:-0}" = 1 ] || { [ "${free_kb:-0}" -lt 26214400 ] && [ 
     [ -d "$root" ] || continue
     has_entry=$(find -H "$root" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)
     [ -n "$has_entry" ] || continue
-    top=$(find -H "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null \
+    scan=$(find -H "$root" -mindepth 1 -maxdepth 1 -print0 2>/dev/null \
       | xargs -0 du -sm 2>/dev/null \
       | awk -v lbl="$label" -v min="$tmp_min_mb" '
-          $1 + 0 >= min + 0 {
-            mb = $1
+          function norm_group(name,   g, head, sep) {
+            g = name
+            while (match(g, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
+              head = substr(g, 1, RSTART - 1)
+              sep = substr(g, RSTART, 1)
+              if (length(head) < 2) break
+              g = head sep
+              if (match(head, /[-_.]([0-9a-fA-F]*[0-9][0-9a-fA-F]*|[0-9A-F][0-9A-F][0-9A-F][0-9A-F]+)$/)) {
+                g = head
+              } else {
+                break
+              }
+            }
+            if (g !~ /[-_.]$/ && match(g, /[-_.][^-_.]+$/)) {
+              head = substr(g, 1, RSTART - 1)
+              sep = substr(g, RSTART, 1)
+              if (length(head) >= 2) g = head sep
+            }
+            return g
+          }
+          {
+            mb = $1 + 0
             sub(/^[0-9]+[[:space:]]+/, "")
             sub(/\/+$/, "")
             n = split($0, parts, "/")
             name = parts[n]
             gsub(/[[:space:]]+/, "_", name)
-            printf "%d\t%s/%s\n", mb, lbl, name
-          }' \
+            if (mb >= min + 0) {
+              printf "T\t%d\t%s/%s\n", mb, lbl, name
+            }
+            grp = norm_group(name)
+            gsum[grp] += mb
+            gcnt[grp] += 1
+          }
+          END {
+            for (grp in gsum) {
+              if (gcnt[grp] >= 2 && gsum[grp] >= min + 0) {
+                printf "G\t%d\t%s/%s*\t%d\n", gsum[grp], lbl, grp, gcnt[grp]
+              }
+            }
+          }')
+    top=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "T" { print $2 "\t" $3 }' \
       | sort -rn | head -n 10 \
       | awk -F '\t' '{ printf " %s=%sMB", $2, $1 }')
+    grp=$(printf '%s\n' "$scan" | awk -F '\t' '$1 == "G" { print $2 "\t" $3 "\t" $4 }' \
+      | sort -rn | head -n 10 \
+      | awk -F '\t' '{ printf " %s=%sMB(n=%s)", $2, $1, $3 }')
     tmp_summary="${tmp_summary}${top}"
+    tmp_groups="${tmp_groups}${grp}"
   done
   if [ -n "$tmp_summary" ]; then echo "upkeep low-disk tmp:${tmp_summary}"; fi
+  # Diagnostic-only prefix grouping (verify non-test creators before adding any prefix to cleanup rules).
+  if [ -n "$tmp_groups" ]; then echo "upkeep low-disk tmp-groups:${tmp_groups}"; fi
   sccache_bin="${UPKEEP_SCCACHE:-/opt/homebrew/bin/sccache}"
   sccache_running="${UPKEEP_SCCACHE_RUNNING:-}"
   if [ -z "$sccache_running" ]; then

@@ -36,6 +36,7 @@ import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords, type Marks as StationMarks } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
+import { connectPlatforms } from "./present.ts";
 import { glanced } from "./work.ts";
 
 export { frozen };
@@ -466,7 +467,24 @@ function rescue(sql: Sql): Rescued {
       // Unreadable: lost with the file.
     }
   }
+  // (and the text of every outbox row that could not be read, set aside beside them: `docs.ts` `#outboxAside`)
+  try {
+    out.push(["meta", ["key", "value"], sql.all(RESCUED_ASIDE)]);
+  } catch {
+    // Unreadable: lost with the file.
+  }
   return out;
+}
+
+/// What of `meta` a rebuild keeps (`account_recovery.pion` `rescued_aside_sql`): an unreadable outbox row's text.
+const RESCUED_ASIDE = "SELECT key, value FROM meta WHERE key LIKE 'outbox-aside:%'";
+
+/// A document the database keeps that SQLite cannot read as JSON (`malformed JSON`), met by what opening it makes of its
+/// rows (a chat's columns, its tags, its agents): it is not as it was written, so it is made again as a damaged one is,
+/// what this device did itself kept (`account_recovery.pion` `unreadable_rows`). Said only of an open: none of its
+/// statements is given anything from outside, so the document is the database's own.
+function unreadableRows(error: SqlError): SqlError {
+  return error.kind === "other" && /malformed JSON/.test(error.message) ? new SqlError(error.message, "corrupt") : error;
 }
 
 /// An account's database as the core uses it: a damaged file (SQLITE_CORRUPT, SQLITE_NOTADB) found by any statement is
@@ -1122,7 +1140,7 @@ export class Data {
         return { db, sql };
       } catch (e) {
         if (timing) timing.ensureMs += this.#host.monotonicMs() - tEnsure;
-        return { db: null, sql, error: sqlError(e) };
+        return { db: null, sql, error: unreadableRows(sqlError(e)) };
       }
     });
   }
@@ -3198,9 +3216,9 @@ export class Data {
     if (!this.#overlaid(station)) return this.of(station)?.overviewConnects(station);
     const shown = this.shown({ topic: "overview", station });
     if (shown === undefined) return undefined;
-    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [] });
+    if (!isObject(shown)) return frozen({ connects: [], slackApps: [], profiled: true, connectRuntimeChange: false, directory: [], platforms: ["slack"] });
     const list = (v: unknown) => (Array.isArray(v) ? v : []);
-    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory) });
+    return frozen({ connects: list(shown.connects), slackApps: list(shown.slackApps), profiled: list(shown.profiles).length > 0, connectRuntimeChange: shown.connectRuntimeChange === true, directory: list(shown.connectDirectory), platforms: connectPlatforms(shown) });
   }
 
   /// What the settings' automatic decisions and archiving read of a station's overview (account.ts overviewSettings,
@@ -3422,7 +3440,7 @@ export class Data {
   }
 
   /// Whether a query reads what a session said in Slack now (a chat's page, views.ts `#sentElsewhere`): its transcript
-  /// is then brought whole, down to its first entry (channel-kinds.ts `whole`).
+  /// is then gone back in, a page each time it is brought, down to its first entry (channel-kinds.ts `whole`).
   slackSaidRead(station: string, id: string): boolean {
     return this.#queryReads.has(`$ss\u0000${station}\u0000${id}`);
   }

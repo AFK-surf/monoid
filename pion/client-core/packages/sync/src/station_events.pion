@@ -702,6 +702,10 @@ pub struct StationEvents {
   /// burst is written (`partial_reads`, those of the burst under way).
   mut on_read_partial : (Int) -> Unit
   partial_reads : Array[Int]
+  /// A thread the station told read (another device's read, `read`): its page says how far now, once its burst is
+  /// written (`told_reads`, those of the burst under way).
+  mut on_read_told : (Int) -> Unit
+  told_reads : Array[Int]
   mut on_admission_needed : (String) -> Unit
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
@@ -736,6 +740,11 @@ pub struct StationEvents {
   mut overview_unread : Bool
   // Changes to replay over the active GET /overview.
   mut overview_fetch : Option[OverviewRead]
+  /// Whole reads of the overview begun, and the last of them answered (each numbered as it begins): a write answered
+  /// is known to be in what is kept once a read begun after its answer is answered (`cc_profile_put.pion`).
+  mut overview_reads_begun : Int
+  mut overview_read_done : Int
+  mut on_overview_read : (String, Int) -> Unit
   /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
   /// list says of it (`views.ts` `connectsPartOf`'s `err`).
   pub mut overview_refused : Option[(Int, Bytes)]
@@ -767,6 +776,8 @@ pub struct StationEvents {
   mut next_hub_bypass : Bool
   // whether the Hub carrying the station is heard now (`HubWrappedStation::hub_alive`); none: no Hub wraps it
   pub mut hub_alive : Option[() -> Bool]
+  // told as a stream over the Hub is established, its first event come (`HubWrappedStation::note_events_established`)
+  pub mut hub_established : Option[() -> Unit]
   // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
   mut heard_wall_at : Int64
   // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
@@ -863,6 +874,8 @@ pub fn StationEvents::new(
     on_thread_dirty: fn(_th : Int) -> Unit {},
     on_read_partial: fn(_th : Int) -> Unit {},
     partial_reads: [],
+    on_read_told: fn(_th : Int) -> Unit {},
+    told_reads: [],
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
@@ -889,6 +902,9 @@ pub fn StationEvents::new(
     paused_for_admission: false,
     overview_unread: false,
     overview_fetch: None,
+    overview_reads_begun: 0,
+    overview_read_done: 0,
+    on_overview_read: fn(_st : String, _seq : Int) -> Unit {},
     overview_refused: None,
     stream_epoch: 1L,
     stream_fiber: None,
@@ -906,6 +922,7 @@ pub fn StationEvents::new(
     hub_live: false,
     next_hub_bypass: false,
     hub_alive: None,
+    hub_established: None,
     heard_wall_at: -1L,
     woke: StreamWoke::new(),
     link: StreamLink::new(),
@@ -1193,6 +1210,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit { }
   self.on_thread_dirty = fn(_th : Int) -> Unit { }
   self.on_read_partial = fn(_th : Int) -> Unit { }
+  self.on_read_told = fn(_th : Int) -> Unit { }
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
@@ -1269,6 +1287,10 @@ pub fn StationEvents::notify_lock_payload(self : StationEvents, payload : base_c
 
 pub fn StationEvents::set_read_partial_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
   self.on_read_partial = cb
+}
+
+pub fn StationEvents::set_read_told_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
+  self.on_read_told = cb
 }
 
 pub fn StationEvents::set_thread_dirty_hook(self : StationEvents, cb : (Int) -> Unit) -> Unit {
@@ -1460,5 +1482,14 @@ fn sse_event_establishes_stream(
       ev.name != "login-screen" &&
       ev.name != "log"
     }
+  }
+}
+
+/// A stream over the Hub is established (its first event): the Hub's backoff of handing streams back to it begins anew
+/// (`HubWrappedStation::note_events_established`, `link.ts` `established`).
+fn StationEvents::note_hub_established(self : StationEvents) -> Unit {
+  match self.hub_established {
+    Some(tell) => tell()
+    None => ()
   }
 }

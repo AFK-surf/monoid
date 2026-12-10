@@ -69,35 +69,35 @@ test "styles: the lock's waiting page, every state, drawn as before" {
     #|waiting narrow 78794:6d5c0f1d
     #|waiting wide 140296:566b6db5
     #|waiting-dark narrow 78705:8f8a0bf0
-    #|waiting-dark wide 140204:215bf9f2
+    #|waiting-dark wide 140204:49c6321
     #|finding narrow 101953:3d67108e
     #|finding wide 164967:2e29fff4
-    #|finding-dark narrow 101889:6fbe7e5e
-    #|finding-dark wide 164900:40cefb0e
+    #|finding-dark narrow 101866:a58f4e7c
+    #|finding-dark wide 164877:790fc6bd
     #|code narrow 85582:f108ea76
     #|code wide 147220:9ee884b4
     #|code-dark narrow 85446:9d67d8e3
-    #|code-dark wide 147081:844bad7
+    #|code-dark wide 147081:79a0e7ea
     #|wrong narrow 79059:9f3178d3
     #|wrong wide 140734:3f505ecc
     #|wrong-dark narrow 78880:a5543f90
-    #|wrong-dark wide 140552:16dc005
+    #|wrong-dark wide 140552:76ab8f42
     #|checking narrow 86819:d264b166
     #|checking wide 149739:3800c163
-    #|checking-dark narrow 86793:1bef628c
-    #|checking-dark wide 149710:e2d3b10f
+    #|checking-dark narrow 86770:37e063b8
+    #|checking-dark wide 149687:321a0a48
     #|none narrow 93988:3ce3b4cd
     #|none wide 155751:a98a7ece
     #|none-dark narrow 93860:618f52e
-    #|none-dark wide 155620:b62c4b55
+    #|none-dark wide 155620:8b757b80
     #|failed narrow 74085:897c9f81
     #|failed wide 135156:bc324de3
     #|failed-dark narrow 74020:4dbaadc4
-    #|failed-dark wide 135088:e2f79536
+    #|failed-dark wide 135088:92652a3d
     #|nocode narrow 78794:6d5c0f1d
     #|nocode wide 140296:566b6db5
     #|nocode-dark narrow 78705:8f8a0bf0
-    #|nocode-dark wide 140204:215bf9f2
+    #|nocode-dark wide 140204:49c6321
     #|
 
   ), "style_ref_wbtest.mbt:59")
@@ -149,17 +149,17 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // pane_stack omits redundant full-pane nav_flat_view bg fill on Large (paned_shell already paints theme bg underneath; -128..148 bytes on wide drawlists, 0 pixel diff).
   inspect_eq((out.to_string()).to_string(), (
     #|settings narrow 316291:2e0b9d1b
-    #|station narrow 131092:dd32da5a
+    #|station narrow 131092:d690854a
     #|me-reading narrow 50098:ddce2494
     #|settings wide 507046:76183569
-    #|station wide 611541:f4422fe8
+    #|station wide 611541:c8f22e5f
     #|me-reading wide 500819:a1f14c37
-    #|settings-dark narrow 316225:5be8589
-    #|station-dark narrow 130783:2fea27a9
-    #|me-reading-dark narrow 50171:b6872055
-    #|settings-dark wide 506581:2c4b7259
-    #|station-dark wide 610888:91f703aa
-    #|me-reading-dark wide 500486:f07d949f
+    #|settings-dark narrow 316229:d5f79d57
+    #|station-dark narrow 130787:8c7fae9f
+    #|me-reading-dark narrow 50175:ad268ebf
+    #|settings-dark wide 506586:f99b330a
+    #|station-dark wide 610892:e35824f9
+    #|me-reading-dark wide 500490:9d0fd229
     #|
 
   ), "style_ref_wbtest.mbt:186")

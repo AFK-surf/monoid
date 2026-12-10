@@ -32,7 +32,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         show()
         return
       }
-      sfbase::show_answered(src, sfbase::route_open_asks(src, w, route), sfpages::station_shown_at(address), show, then?=sfbase::route_open_then(src, w, route))
+      sfbase::show_answered(src, sfbase::route_open(src, w, route), sfpages::station_shown_at(address), show, then?=sfbase::route_open_then(src, w, route))
     }
     // (its lines in their order: overview when any station/rig exists, the stations, those that only run tasks under
     // their heading, the devices under theirs)
@@ -93,7 +93,7 @@ fn stations_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let lit = q.selected(fn() { chosen.get() })
-    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, fn(line, key, now, more) {
+    place_list_node(q, list_at, lines, stations_line_shape, stations_line_heads, foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (a station's or a rig's address as its key now says it)
       let address = fn() {
@@ -373,7 +373,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       }
     }, loc="src/sfdesk/places_side_node.pion@stillfail")
     let lit = q.selected(fn() { chosen.get() })
-    place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), fn(line, key, now, more) {
+    place_list_node(q, list_at, lines, profiles_line_shape, profiles_line_heads, est=signals::untracked(fn() { sf::theme().chat_list.row_h + 24.0 }), foot_extra=fn() { side_foot_inset(at().bar) }, fn(line, key, now, more) {
       let data = fn() { collections::opt_bind(now(), fn(p) { p.data }) }
       // (its make, which never changes for a block: profiles_line_shape's)
       let made_as = profiles_line_shape(signals::untracked(key))
@@ -707,12 +707,17 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
       sfbase::show_chosen()
       return
     }
+    // (what the row draws of it carried to its page, drawn there at once)
+    match route {
+      settings::Route::Profile(station, id) => sfbase::profile_carry(station, id, signals::untracked(p))
+      _ => ()
+    }
     let at = match route {
       settings::Route::Profile(station, id) => sfbase::profile_shown_at(station, id)
       settings::Route::ProfilesOverview | settings::Route::Profiles("") => sfbase::profile_shown_at("", "")
       _ => ""
     }
-    sfbase::show_answered(src, sfbase::route_asks(w.id, route), at, fn() {
+    sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(w.id, route)), at, fn() {
       sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), route)
       sfbase::show_chosen()
     })
@@ -997,11 +1002,12 @@ fn place_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer, at
 /// otherwise, so a line changed or one put in tells only the line above it), a block taken by the next line of its
 /// make (`shape`, by its key) to show as it no more does, its key that one's (View::scrolls_reused); the room under its
 /// last.
-fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
+fn place_list_node(l : view::View, list_at : sf::ListAt, lines : () -> Array[PlaceLine], shape : (String) -> Int, heads : (String) -> Bool, est? : Double, foot_extra? : () -> Double, make : (view::View, () -> String, () -> Option[PlaceLine], () -> Bool) -> Unit) -> Unit {
   let est = collections::opt_unwrap_or_else(est, fn() { signals::untracked(fn() { sf::theme().chat_list.row_h }) })
+  let foot_extra = match foot_extra { Some(f) => f, None => fn() { 0.0 } }
   let held = l.keyed_by(fn() { place_rows(lines(), heads) }, fn(p) { p.line.key })
   let keys = signals::computed(fn(_) { held.keys().copy() }, loc="src/sfdesk/places_side_node.pion@stillfail")
-  l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) }, fn(b, k) {
+  l.scrolls_reused(view::Scroll::list(), fn() { keys.get() }, shape=shape, est=est, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), end_room=fn() { sf::list_foot_in(list_at) + foot_extra() }, fn(b, k) {
     b.box(fn(back) {
       back.margin(.Is((-side_into_rail, 0.0, 0.0, 0.0)), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore
       sf::style_node(back, fn() { sf::theme().chat_list.side_list.then(ui::style(h=.Hug)) }, loc="src/sfdesk/places_side_node.pion@stillfail")

@@ -57,8 +57,9 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
   }
 }
 
-// As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one is
-// followed; every other turn left under way (one `handed` names, or a running session's) is ended as cut off.
+// As the station starts, after the runners left were found (`take_up_left`): each turn left under way on one (a
+// session's, or a Codex app-server its profile's sessions share) is followed; every other turn left under way (one
+// `handed` names, or a running session's) is ended as cut off.
 fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let runners = station_drivers::runners_dir(owner.data, "/")
@@ -77,6 +78,8 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       None => ()
     }
   }
+  // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
+  follow_codex_turns(w, s, e, db, owner, handed)
   adopt_cut_off_turns_with(
     e,
     db,
@@ -103,7 +106,7 @@ fn adopt_cut_off_turns_with(
   log_err : (String) -> Unit,
 ) -> Unit {
   // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
-  // its runner, if any was left, is gone or ended by now, warm.pion `end_foreign_runners`)
+  // its runner, if any was left, is gone or ended by now, warm.pion `take_up_left_from`)
   let rest : Map[String, Bool] = Map::new()
   for key in handed.keys() { rest.set(key, false) }
   match db.all("SELECT key FROM sessions WHERE running=1 AND archived_at IS NULL", []) {
@@ -316,9 +319,11 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   }
   let turn_stop = host_runtime::CancelToken::new()
   let said_json = match base_codec::json_parse(said) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  // (asked to stop before it was handed over: stopped here as its runtime stops a turn, its process asked or, one ended
+  // with its turn, its process ended)
   if prop(prop(said_json, "turn"), "aborting") is Bool(true) {
     owner.stopping.set(key, turn)
-    host_runtime::cancel(turn_stop)
+    host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
   }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{ compact: false, data: owner.data, profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row_on(row, profile)), effort: text_column(row, "effort"), instructions: "", skills_dir: skills_dir, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
@@ -327,7 +332,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   owner.warm.set(key, slot)
   // (Claude Code and ACP runtimes cancel a turn via their dedicated turn token, keeping the warm process alive)
   owner.failover.tools.note_warm_process_opened(key, text_column(row, "runtime"), true)
-  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if kind is Claude || kind is Agy || kind is Devin || kind is Grok { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
+  owner.active.set(key, Running::{ progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: if turn_cancels(kind) { turn_stop } else { slot.stop }, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false })
   owner.borrow.adopt_slot(w, owner.data, key, profile)
   owner.borrow.sync_local_active(owner)
   let stop = slot.stop

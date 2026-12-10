@@ -115,6 +115,8 @@ struct Harness {
   extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
   // (statements that fail, by their start)
   fail_sql : Array[String]
+  // (statements beginning so, failing with SQLite's words given beside each, until a database is deleted)
+  fail_until_deleted : Array[(String, String)]
   // (each database opened by its handle, the next handle, and what was opened, closed and deleted, by name)
   db_names : Map[Int, String]
   mut next_db : Int
@@ -298,6 +300,13 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
   // (a write, or a read that writes: a checkpoint, a vacuum, a pragma set)
   if op == "sql.exec" || op == "sql.run" || stmt.starts_with("VACUUM") || stmt.starts_with("PRAGMA wal_checkpoint") || stmt.starts_with("PRAGMA incremental_vacuum") || (stmt.starts_with("PRAGMA") && stmt.contains("=")) {
     self.writes_to.push(self.db_name_of(args))
+  }
+  if self.deleted.length() == 0 {
+    for f in self.fail_until_deleted {
+      if stmt.starts_with(f.0) {
+        return shell::AskResult::Err(shell::ShellError::{ message: f.1 })
+      }
+    }
   }
   for f in self.fail_sql {
     if stmt.starts_with(f) {
@@ -539,7 +548,7 @@ fn Harness::new(
     },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), own_workspaces: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], open_error: Map::new(), fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_fits: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], fail_until_deleted: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), own_workspaces: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }

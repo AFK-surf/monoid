@@ -256,7 +256,10 @@ test "a device on its person's own lock is let in by it, one taken off that lock
   debug_assert(match q.get(h0) { Some(apart) => apart.length() == 3 && base_codec::json_stringify(station_rules_bridge::form_to_base(apart[2])) == base_codec::json_stringify(e2); None => false }, "still set apart by the taking off: the other branch ends nothing")
   match personal_role(disk, state, on(s2, b2), "owner", hello([e0, e1, e2]), person_kept(q), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("kept at last: " + why) }
   debug_assert(!q.contains(h0), "kept on disk: no longer set apart")
+  // In-place update preserves first-seen order `[h0, h0b]` rather than moving updated `h0` behind `h0b`.
+  debug_assert(disk.person_chains.length() == 2 && disk.person_chains[0].0 == h0 && disk.person_chains[1].0 == h0b, "in-place update keeps [h0, h0b] in memory")
   let again = station_cloud::CloudStore::open("/e", flaky)
+  debug_assert(again.person_chains.length() == 2 && again.person_chains[0].0 == h0 && again.person_chains[1].0 == h0b, "in-place update keeps [h0, h0b] across reload")
   match personal_role(again, state, on(s2, b2), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => (); Err((why, _)) => panic("the next process lets in the device added: " + why) }
   match personal_role(again, state, on(s1, b1), "owner", None, person_kept(Map::new()), 1800000000L) { Ok(_) => panic("the next process lets in the device taken off"); Err(_) => () }
 }

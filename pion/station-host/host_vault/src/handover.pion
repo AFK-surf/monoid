@@ -345,6 +345,8 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
         if g.run_on != "" && g.run_on_name != "" {
           req_fields.push(("runOn", base_codec::json_obj([("id", text(g.run_on)), ("name", text(g.run_on_name))])))
         }
+        if g.mine { req_fields.push(("mine", base_codec::json_bool(true))) }
+        if g.reused != "" { req_fields.push(("reused", text(g.reused))) }
         let grant_fields : Array[(String, base_codec::Json)] = [
           ("v", base_codec::json_int(1)),
           ("ws", text(ws)),
@@ -363,7 +365,10 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
         }
         if g.idle_sec > 0L {
           grant_fields.push(("timeout", base_codec::json_obj([("kind", text("idle")), ("seconds", base_codec::json_int64(g.idle_sec))])))
+        } else if g.fixed_sec > 0L {
+          grant_fields.push(("timeout", base_codec::json_obj([("kind", text("fixed")), ("seconds", base_codec::json_int64(g.fixed_sec))])))
         }
+        if g.mine { grant_fields.push(("mine", base_codec::json_bool(true))) }
         let entry_fields : Array[(String, base_codec::Json)] = [
           ("request", base_codec::json_obj(req_fields)),
           ("grant", base_codec::json_obj(grant_fields)),
@@ -371,6 +376,7 @@ pub fn VaultActor::carried_json(self : VaultActor) -> Option[base_codec::Json] {
           ("uses", base_codec::json_int(uses)),
           ("until", base_codec::json_int64(until)),
         ]
+        if g.mine && g.mine_rev >= 0L { entry_fields.push(("mineRev", base_codec::json_int64(g.mine_rev))) }
         if g.signer != "" && g.device != "" && g.sign_key != "" {
           entry_fields.push(("signer", base_codec::json_obj([
             ("sub", text(g.signer)),
@@ -569,7 +575,7 @@ fn VaultActor::recheck_locked(
   for k in entries.keys() { keys.push(k) }
   for k in keys {
     match entries.get(k) {
-      Some(Granted(g, until, _)) => {
+      Some(Granted(g, until, uses)) => {
         let (ws, _) = split_held_key(k)
         match ws_filter {
           Some(w) if w != ws && w != g.cross_ws => continue
@@ -586,8 +592,10 @@ fn VaultActor::recheck_locked(
                 match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(g.vault)]) {
                   Ok(Some(r)) => match base_codec::json_parse(row_text(r, "body")) {
                     Ok(vb) => {
-                      if base_codec::json_get(vb, "deleted") is Some(Bool(true)) || !arr(vb, "members").contains(g.signer) {
+                      if base_codec::json_get(vb, "deleted") is Some(Bool(true)) || !arr(vb, "members").contains(g.signer) || reused_ended(db, ws, g) {
                         keep = false
+                      } else if mine_lapses(db, ws, g) {
+                        self.store_held_grant(entries, k, mine_lapsed(g), until, uses)
                       }
                     }
                     Err(_) => keep = false
@@ -759,6 +767,10 @@ fn VaultActor::carry_json(
           run_on_name: run_on_name,
           at: integer(grant, "at").unwrap_or(0L),
           exp: integer(grant, "exp").unwrap_or(until),
+          mine: base_codec::json_get(grant, "mine") is Some(Bool(true)),
+          reused: field(req, "reused"),
+          fixed_sec: mine_fixed_sec(grant),
+          mine_rev: integer(h, "mineRev").unwrap_or(-1L),
         }
         let key = held_key(ws, id)
         match entries.get(key) {

@@ -131,7 +131,7 @@ pub fn jobs_pressed(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
     _ => false
   }
   let asks = if none { [] } else { [("chatJobs", sfbase::chat_params(r))] }
-  let w = sfbase::open_answered(src, asks, fn() { own_.jobs_open.set(true) })
+  let w = sfbase::open_answered(src, sfbase::decision_open(asks), fn() { own_.jobs_open.set(true) })
   if w.waiting() {
     chat_jobs_wait.v = Some(w)
   }

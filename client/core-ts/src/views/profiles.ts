@@ -223,9 +223,13 @@ export function workspaceProfiles(stations: J[], options?: { overviewOnly?: bool
     const anyServesHere = servesHere.some(Boolean);
     const hostOnline = byId.get(host)?.online === true;
     // Unusable with its host up and none of its copies on a station that is: those stations, not the host, are missing.
-    const awayAt = hostOnline && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? stationsOf(members.filter((m, i) => !m.online && m.enabled && servesHere[i])) : [];
-    const awayName = awayAt.length > 0 ? awayAt.join(t("core-views.list_separator")) : name(host);
-    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members) : null, anyServesHere);
+    const awayMs = hostOnline && !members.some((m, i) => m.online && m.enabled && servesHere[i]) ? members.filter((m, i) => !m.online && m.enabled && servesHere[i]) : [];
+    // The row names its station (`s`) before its state: where that is the one away, 离线 alone, not its name again.
+    const rowId = String(s.id);
+    const awayAt = stationsOf(awayMs);
+    const awayOnly = awayMs.length > 0 ? awayMs.every((m) => m.stationId === rowId) : host === rowId;
+    const awayName = awayOnly ? "" : awayAt.length > 0 ? awayAt.join(t("core-views.list_separator")) : name(host);
+    const state = stateOf(usable, awayName, p, signedIn.length > 1 ? troubleOn(list, members, rowId) : null, anyServesHere);
     // A station's warning stays on the account row. A working copy still supplies the pool.
     let workingIdx = -1;
     if (state.look) {
@@ -427,26 +431,29 @@ function profileAvailability(s: J, p: J, byId: Map<string, J>): { usable: boolea
 /// sign-in, its allowance not read), in its check's words where the check did not pass, else the trouble's; else a check
 /// not made (未检查, neutral), which needs none.
 /// `on`: of an account signed in on several stations, the trouble of those of its copies that have one, said with
-/// where (the row's own copy may be one that works).
+/// where (the row's own copy may be one that works). `hostName` "": the one away is the station its row names already.
 function stateOf(usable: boolean, hostName: string, p: J, on: { stations: string[]; p: J } | null, servesHere = true): { state: J; look: boolean } {
   if (p.enabled === false && !usable) return { state: { text: t("core-views.present.profile.disabled"), tone: "neutral" }, look: false };
   if (!servesHere && !usable) return { state: { text: t("core-views.present.profile.disabledHere"), tone: "neutral" }, look: false };
-  if (!usable) return { state: { text: t("core-views.profiles.away", { station: hostName }), tone: "red" }, look: true };
+  if (!usable) return { state: { text: hostName === "" ? t("core-views.profiles.awayHere") : t("core-views.profiles.away", { station: hostName }), tone: "red" }, look: true };
   if (on !== null) {
     const { state, look } = stateOf(true, hostName, on.p, null);
-    return { state: state === null ? null : { ...state, text: t("core-views.profiles.troubleOn", { station: on.stations.join(t("core-views.list_separator")), trouble: state.text }) }, look };
+    if (state === null || on.stations.length === 0) return { state, look };
+    return { state: { ...state, text: t("core-views.profiles.troubleOn", { station: on.stations.join(t("core-views.list_separator")), trouble: state.text }) }, look };
   }
   const green = p.checkTone === "green";
   if (isObject(p.trouble)) return { state: green ? { text: String(p.trouble.title ?? ""), tone: "amber" } : { text: String(p.checkText ?? ""), tone: String(p.checkTone) }, look: true };
   return { state: green || !p.checkText ? null : { text: String(p.checkText), tone: String(p.checkTone ?? "neutral") }, look: false };
 }
 
-/// Of an account's copies, those signed in on a station that is up and in trouble: their stations, and the first's profile
-/// (null: none).
-function troubleOn(list: [J, J][], members: J[]): { stations: string[]; p: J } | null {
+/// Of an account's copies, those signed in on a station that is up and in trouble: their stations (none where that is
+/// the row's own station `rowId` alone, which the row names before its state already), and the first's profile (null:
+/// none).
+function troubleOn(list: [J, J][], members: J[], rowId: string): { stations: string[]; p: J } | null {
   const found = members.flatMap((m, i) => (m.role !== "user" && m.online && m.serves !== false && isObject(list[i]![1].trouble) ? [i] : []));
   if (found.length === 0) return null;
-  return { stations: [...new Set(found.map((i) => String(members[i]!.stationName)))], p: list[found[0]!]![1] };
+  const stations = found.every((i) => members[i]!.stationId === rowId) ? [] : [...new Set(found.map((i) => String(members[i]!.stationName)))];
+  return { stations, p: list[found[0]!]![1] };
 }
 
 /// One station's copy of an account: what it is there and how it is doing.

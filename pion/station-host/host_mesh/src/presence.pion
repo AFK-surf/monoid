@@ -639,6 +639,12 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           Some((sub, root)) => self.person_lock_retries.cancel_root(sub, root)
           None => ()
         }
+        // (the cloud's head none of this station's entries of that log: its whole asked once, person-sync.ts
+        // `askWholeIfApart`)
+        match self.person_lock_retries.whole_ask(applied.person_whole, now) {
+          Some(f) => self.queued.push(base_codec::json_stringify(f))
+          None => ()
+        }
         match applied.person_retry {
           Some((sub, root)) => {
             let _ = self.person_lock_retries.schedule(self.client.store, sub, root, now, secs.to_double())

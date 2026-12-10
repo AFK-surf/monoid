@@ -205,10 +205,10 @@ test "connect_put validates bind.effort against profile_status modelEfforts and 
   let check_p2 = "{\"ok\":true,\"modelEfforts\":{\"codex\":{\"gpt-5\":[\"high\"]},\"claude\":{\"sonnet\":[\"medium\",\"high\"]}}}"
   debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile, check_json) VALUES('p1', ?1)", [base_codec::json_str(check_p1)]).is_ok(), "insert p1")
   debug_assert(db.run("INSERT OR REPLACE INTO profile_status(profile, check_json) VALUES('p2', ?1)", [base_codec::json_str(check_p2)]).is_ok(), "insert p2")
-  let efforts_map = profile_efforts_from_db(db)
+  let efforts_map = profile_checks_from_db(db)
   db.close()
 
-  let asker = Asker::{ ..asker_as("owner", "ws1", "ws1"), profile_efforts: efforts_map }
+  let asker = Asker::{ ..asker_as("owner", "ws1", "ws1"), profile_checks: efforts_map }
   let cfg_base = fn() -> Array[(String, base_codec::Json)] {
     json_fields(acp_json("{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtimes\":[\"codex\",\"claude\",\"cursor\"],\"models\":[\"gpt-5\",\"sonnet\"]},{\"id\":\"p2\",\"name\":\"P2\",\"runtimes\":[\"codex\",\"claude\"],\"models\":[\"gpt-5\",\"sonnet\"]}],\"connects\":[]}"))
   }

@@ -502,8 +502,9 @@ fn ClientCore::call_station_read(
       self.archive_changed(canon)
     }
     self.reply_later(ev)
-    // (a file of the memory written, or refused for a version that moved on: the memory read again, `afterWrite`)
-    if call_name == "memory.put" {
+    // (a file of the memory written, a skill made or deleted, or refused for a version that moved on: the memory read
+    // again, `afterWrite`)
+    if call_name == "memory.put" || call_name == "memory.create" || call_name == "memory.delete" {
       match ex {
         effect::Exit::Succeeded(reply) => if (reply.status >= 200 && reply.status < 300) || reply.status == 409 { self.memory_doc_written(st) }
         _ => ()

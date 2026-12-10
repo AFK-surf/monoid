@@ -32,6 +32,15 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef STILLFAIL_CORE_DUAL
+// Built for an app carrying both cores (`STILLFAIL_CORE=dual`, pion/app/packages/stillfail_host_dual), beside the Pion
+// core in one program: this core answers core_api.h (and its data directory) under names of its own, as android_core.c
+// does, named so before the header declares them so every call here takes them too. The app's host chooses which runs.
+#define mb_core_data_dir hermes_mb_core_data_dir
+#define mb_core_start hermes_mb_core_start
+#define mb_core_send hermes_mb_core_send
+#define mb_core_stop hermes_mb_core_stop
+#endif
 #include "core_api.h"
 // mbui's own (scripts/linux.sh's stub flags put its src/host in the include path): the forwarding listen_api.h beside
 // this file names mbui where the module's checkout has it, which linux.sh's copy of the module does not

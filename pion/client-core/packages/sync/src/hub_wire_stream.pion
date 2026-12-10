@@ -676,11 +676,8 @@ fn SharedHubLink::exchange_k(
         effect::Exit::Succeeded(_) => if !st.received_head && !read.headed && st.error.is_none() && !st.remote_ended && !aborted[0] {
           timed_out[0] = true
           st.stop(hub_error(HUB_TIMEOUT))
-          if self.welcomed && !self.closed && self.probe_sent_at < 0L {
-            let now = self.sh.rt.now()
-            self.probe_sent_at = now
-            self.send_probe(now)
-          }
+          // (its socket under suspicion at once, judged after one probe's grace: `suspect_on_timeout`)
+          self.suspect_on_timeout()
           if open_finished[0] {
             self.reset_stream(st, HUB_CANCEL)
           } else {

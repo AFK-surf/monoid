@@ -1,6 +1,6 @@
 # Working in `pion/base` (for agents)
 
-Program-agnostic pure-Pion client base workspace (`pion.toml`), mirroring the non-mesh and mesh foundation of `libs/base` on top of official `AFK-surf/pion-packages` ecosystem dependencies and the flat C ABI shell bridge.
+Program-agnostic pure-Pion client base workspace (`pion.toml`), on top of official `AFK-surf/pion-packages` ecosystem dependencies and the flat C ABI shell bridge.
 
 ## Ecosystem Dependencies (`AFK-surf/pion-packages`)
 

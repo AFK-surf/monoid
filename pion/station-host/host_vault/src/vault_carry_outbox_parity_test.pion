@@ -199,7 +199,11 @@ test "parity(vault-boxed-bounded): real save -> PUT /vault/boxes seals for newly
     boxed_steps.push(b_steps)
 
     db.close()
+    let _ = station_sys::unlink(p)
+    let _ = station_sys::unlink(p + "-wal")
+    let _ = station_sys::unlink(p + "-shm")
   }
+  let _ = station_sys::rmdir(dir)
   debug_assert(boxed_steps[0] == boxed_steps[1], "boxed_in_db must be O(1) across 40 vs 400 other-owner saves")
 }
 

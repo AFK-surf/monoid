@@ -221,7 +221,7 @@ fn field_frame(parent : view::View, field : ui::Field, disabled : () -> Bool, ro
 /// Placeholder ink for `input_bar_node`, `textarea_node`, and custom framed inputs: one step quieter than `subtle` on
 /// the field's own ground so sample values read clearly as placeholders rather than filled input, while keeping
 /// >= 4.5:1 WCAG AA contrast (light on white = 4.56:1, on warm paper `#F6F4F0` >= 4.5:1; dark on
-/// `#22252D` = 4.72:1) and stepping back to full `subtle` under Increase Contrast.
+/// `#26272B` = 4.61:1) and stepping back to full `subtle` under Increase Contrast.
 pub fn field_placeholder_ink(solid? : Bool) -> Int64 {
   let solid = match solid { Some(v) => v, None => false }
 

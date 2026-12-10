@@ -6,6 +6,7 @@ import "host_upkeep"
 import "host_vault"
 import "readops_core"
 import "sql_db"
+import "station_ops"
 import "station_store"
 
 // The cards of the vault's requests (secrets.ts `#postCard`, `reask`, `#postBrowse`): each posted in the chat's latest
@@ -345,6 +346,7 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
     }
     None => ()
   }
+  if asked.mine { vault.push(("mine", base_codec::json_bool(true))) }
   let card : Array[(String, base_codec::Json)] = [("type", base_codec::json_str("options")), ("options", base_codec::json_arr(options))]
   if asked.owner != "" { card.push(("assignee", base_codec::json_str(asked.owner))) }
   card.push(("vault", base_codec::json_obj(vault)))
@@ -355,6 +357,11 @@ fn vault_use_card_payload(words : host_upkeep::Words, asked : host_vault::UseAsk
 // item allows recommended, or a refusal.
 fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {
   let words = host_upkeep::config_lang(w, door.data)
+  // (granted at once by what its owner approved for all their chats: no card, one line said in the chat, `#reuse`)
+  if asked.reused != "" {
+    post_vault_reused(door, box, caller, asked, words)
+    return Ok(asked.reply)
+  }
   let (text, card) = vault_use_card_payload(words, asked)
   let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(e) => return Err(e.message) }
   let session = match db.first("SELECT session FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(caller.workspace), base_codec::json_str(asked.request)]) { Ok(Some(r)) => text_column(r, "session"); _ => "" }
@@ -362,6 +369,34 @@ fn post_vault_use_card(w : World, door : host_vault::VaultDoor, box : host_runti
   db.close()
   let _ = posted?
   Ok(asked.reply)
+}
+
+// The line said in the chat of a use granted at once by its owner's approval for all their chats
+// (`station.notice.vaultReused`, informational: it leaves the chat read).
+fn post_vault_reused(door : host_vault::VaultDoor, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
+  let db = match sql_db::Db::attach(door.data + "/stillfail.db") { Ok(d) => d; Err(_) => return }
+  say_vault_reused(db, box, caller, asked, words)
+  db.close()
+}
+
+fn say_vault_reused(db : sql_db::Db, box : host_runtime::Mailbox[Request], caller : host_vault::Caller, asked : host_vault::UseAsked, words : host_upkeep::Words) -> Unit {
+  let session = match db.first("SELECT session FROM vault_requests WHERE ws=?1 AND id=?2", [base_codec::json_str(caller.workspace), base_codec::json_str(asked.request)]) { Ok(Some(r)) => text_column(r, "session"); _ => "" }
+  let thread = if session == "" { None } else { match resolve_latest_thread_bounded(db, session) { Ok(t) => t; Err(_) => None } }
+  match thread {
+    Some(tid) => {
+      let code = station_ops::notice_code("station.notice.vaultReused", args=[("name", base_codec::json_str(asked.name))])
+      let msg = station_store::NewMessage::{
+        thread: tid, ts: None, author_kind: "station", author: "station", agent_identity: None, text: Some(words.tr("station.notice.vaultReused", [("name", asked.name)])),
+        attachments: None, quotes: None, declared: None, client: None, card: None, options: None, proposal: None, at: host_shim::wall_ms(),
+      }
+      let said = db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+        let (n, _) = station_store::insert_message_in_tx(t, msg, notice=Some(station_store::EntryNotice::coded(code)))?
+        Ok(n)
+      })
+      if said.is_ok() { thread_told(Some(box), tid, []) }
+    }
+    None => ()
+  }
 }
 
 fn VaultRuns::use_card(self : VaultRuns, w : World, caller : host_vault::Caller, asked : host_vault::UseAsked) -> Result[String, String] {

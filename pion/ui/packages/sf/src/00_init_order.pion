@@ -4199,6 +4199,7 @@ let player_drop_subtitle : Int = 2
 
 // origin: player_parts.mbt:774:1:31:31
 let player_drop_speed : Int = 3
+let player_drop_volume : Int = 4
 
 // origin: player_parts.mbt:779:1:32:32
 let desk_cover_icon : Double = 72.0
@@ -6183,7 +6184,10 @@ pub let large_from : Double = 840.0
 let light_palette : Palette = Palette::{ ..web_light, bg: 0xF6F4F0FFL, canvas: 0xFFFFFFFFL, raised: 0xFFFFFFFFL, list: 0xFAF8F5FFL, text: 0x16181CFFL, muted: 0x494E58FFL, subtle: 0x535862FFL, line: 0x2B272023L, line_strong: 0xC3BEB3FFL, accent: 0xC44418FFL, accent_text: 0x8C2904FFL, accent_bg: alpha(0x8C2904FFL, tone_light), green: 0x237D4DFFL, green_ink: 0x045B33FFL, red: 0x991302FFL, red_bg: alpha(0x991302FFL, tone_light), green_bg: alpha(0x045B33FFL, tone_light), neutral_bg: 0x2B272013L, secondary_bg: 0x26231C1BL, card: 0xFFFFFFFFL, chip: 0xE6E1D7FFL, hover: 0x16181C0FL, sidebar: 0xEDE9E2FFL, selected: 0xE1DCD3FFL }
 
 // origin: tokens.mbt:949:1:30:30
-let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, canvas: 0x22252DFFL, raised: 0x282B34FFL, list: 0x1A1D24FFL, paper: 0x22252DFFL, card: 0x22252DFFL, card2: 0x282B34FFL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark), neutral_bg: 0xF3F5F818L, secondary_bg: 0xE8EBF21EL, line_strong: 0x464A56FFL, chip: 0x2B2E38FFL, sidebar: 0x101216FFL, selected: 0x2E323CFFL, hover: 0xF3F5F814L }
+/// The slate is the page's alone (bg, list, sidebar, the inks); what components stand on (canvas, raised, paper, card,
+/// card2, chip, selected, line_strong, hover, neutral_bg, secondary_bg) is neutral grey, as the glass of the sheets and
+/// panels they sit in is: a slate field or card on that glass read blue.
+let dark_palette : Palette = Palette::{ ..web_dark, bg: 0x16181DFFL, list: 0x1A1D24FFL, sidebar: 0x101216FFL, canvas: 0x26272BFFL, raised: 0x2A2C31FFL, paper: 0x26272BFFL, card: 0x26272BFFL, card2: 0x2C2D31FFL, chip: 0x313237FFL, selected: 0x323338FFL, line_strong: 0x44464BFFL, hover: 0xECECED14L, neutral_bg: 0xECECED1BL, secondary_bg: 0xF2F3F51BL, text: 0xF3F5F8FFL, muted: 0xBDC4D2FFL, subtle: 0xB1B8C6FFL, line: 0xF3F5F820L, accent: 0xE5744DFFL, accent_text: 0xFFA686FFL, accent_bg: alpha(0xFFA686FFL, tone_dark), green: 0x5CC08AFFL, green_ink: 0x66CA93FFL, warn_ink: 0xEEAA44FFL, red: 0xFE9D8CFFL, red_bg: alpha(0xFE9D8CFFL, tone_dark), green_bg: alpha(0x66CA93FFL, tone_dark), blue_bg: alpha(0x8EB8FEFFL, tone_dark), amber_bg: alpha(0xEEAA44FFL, tone_dark) }
 
 /// Comma's colours as this palette's roles (Comma's theme.css at its default sample: `bg-window` under the page,
 /// `bg-primary` for what stands on it, `text-*`, `border-*`, `bg-brand-solid` its accent), for the Comma look.
@@ -6797,7 +6801,7 @@ pub let viz_card_radius : ui::Radius = .Exact(20.0)
 pub let viz_paper : ui::Color = .Exact(0xF6F2EAFFL)
 
 // origin: tokens.mbt:2186:5:38:38
-pub let viz_paper_dark : ui::Color = .Exact(0x22252DFFL)
+pub let viz_paper_dark : ui::Color = .Exact(0x26272BFFL)
 
 // origin: tokens.mbt:2197:1:30:30
 let mark_bar_side : Double = 30.0

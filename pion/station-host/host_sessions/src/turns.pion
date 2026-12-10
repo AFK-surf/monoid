@@ -423,7 +423,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   if is_warm_kind(dl.spec.runtime) {
     match dl.bin {
       Some(bin) if bin != "" => {
-        let turn_cancel = dl.spec.runtime is Claude || dl.spec.runtime is Agy || dl.spec.runtime is Devin || dl.spec.runtime is Grok
+        let turn_cancel = turn_cancels(dl.spec.runtime)
         let fresh = dl.afresh_note.is_some() || owner.read_back.contains(dl.key)
         match warm_start(w,s,owner,dl.row,bin,dl.spec,fresh,WarmTurn::{input:dl.input,prompt:dl.prompt,warm_only:false}) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
         if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
@@ -436,7 +436,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   }
   if dl.spec.runtime is Codex {
     let req = CodexTurn::{input:dl.input,options:dl.spec.mcp_config_json.unwrap_or("{}"),prompt:dl.prompt,stop:dl.stop}
-    match start_codex(w,s,owner,dl.profile_id,dl.spec,req) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
+    match start_codex(w,s,owner,dl.profile_id,dl.spec,req,binary=dl.bin) { Err(e) => { dl.steer.release(w); return Err(e) }; Ok(_) => () }
     if dl.pending_long { owner.long_chat_pending.set(dl.key, dl.turn) }
     owner.active.set(dl.key,dl.run)
     owner.borrow.sync_local_active(owner)
@@ -561,7 +561,8 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     None => ()
   }
   // (a runtime kept warm runs its turns on its process under a runner: warm_agents.pion)
-  let resolved_bin : Option[String] = if is_warm_kind(spec.runtime) {
+  // (Codex's app-server too, its profile's: codex_runner.pion)
+  let resolved_bin : Option[String] = if is_warm_kind(spec.runtime) || spec.runtime is Codex {
     match runner_binary_state(w, owner.assets) {
       RunnerSourceState::RunnerFound(b) if b != "" => Some(b)
       RunnerSourceState::RunnerMissing => None

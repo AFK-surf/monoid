@@ -1,7 +1,7 @@
 // Documents, station overview parts, workspace preferences, drafts, and unconfirmed local tables (account.ts).
 import type { SqlValue } from "../host.ts";
 import type { Topic } from "../protocol.ts";
-import { isObject } from "../util.ts";
+import { hex, isObject, sha256, utf8 } from "../util.ts";
 import { work } from "../work.ts";
 import { type DbEnv, type Doc, type J, K, frozen, parse } from "./collection.ts";
 import { type SchemaSnapshot, ensureOverviewParts, ensureSyncTag, HOT_PART_COLUMNS, OVERVIEW_PROFILED, overviewProfilesOf, PART_COLUMNS, partRev, PROFILE_PART_COLUMNS, PROFILE_PART_SET } from "./schema.ts";
@@ -371,19 +371,31 @@ export class DocsStore {
   }
 
   /// What this device did and its station has not confirmed (views/local.ts): every row of one of its tables.
+  /// A row that cannot be read (broken JSON) is not of it: undefined, never what is written over it (`outboxAside`).
   locals(table: "outbox" | "pending" | "first" | "changing"): [string, string, J][] {
     const key = table === "outbox" ? "thread" : table === "pending" ? "key" : table === "first" ? "session" : "id";
-    return this.#env.sql.all(`SELECT station, ${key}, json FROM ${table} ORDER BY station, ${key}`).map((r) => [String(r[0]), String(r[1]), parse(r[2])]);
+    return this.#env.sql.all(`SELECT station, ${key}, json FROM ${table} ORDER BY station, ${key}`).map((r) => [String(r[0]), String(r[1]), readable(r[2])]);
   }
 
   putLocal(table: "outbox" | "pending" | "first" | "changing", station: string, key: string, value: J | undefined): void {
     this.#env.write(() => {
       const column = table === "outbox" ? "thread" : table === "pending" ? "key" : table === "first" ? "session" : "id";
       const k: SqlValue = table === "outbox" || table === "changing" ? Number(key) : key;
+      if (table === "outbox") this.#outboxAside(station, k);
       if (value === undefined) this.#env.run(`DELETE FROM ${table} WHERE station = ? AND ${column} = ?`, [station, k]);
       else if (table === "pending") this.#env.run("INSERT OR REPLACE INTO pending (key, station, json) VALUES (?, ?, ?)", [key, station, JSON.stringify(value)]);
       else this.#env.run(`INSERT OR REPLACE INTO ${table} (station, ${column}, json) VALUES (?, ?, ?)`, [station, k, JSON.stringify(value)]);
     });
+  }
+
+  /// Before a thread's outbox row is written (put or deleted), it is read again: where it cannot be read as the list the
+  /// cores write (broken JSON, or another shape, a lone object too, which no core writes), its text is set aside whole in
+  /// `meta` (`outboxAsideKey`), where nothing sends it and nothing writes over it, so a message sent after it is kept
+  /// beside it, not in its place (`outbox_kept.pion`).
+  #outboxAside(station: string, thread: SqlValue): void {
+    const row = this.#env.sql.all("SELECT station, thread, json FROM outbox WHERE station = ? AND thread = ?", [station, thread])[0];
+    if (row === undefined || typeof row[2] !== "string" || Array.isArray(readable(row[2]))) return;
+    this.#env.run("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", [outboxAsideKey(station, Number(thread), row[2]), row[2]]);
   }
 
   #doc(key: string, select: string, params: SqlValue[]): J {
@@ -443,4 +455,20 @@ export class DocsStore {
       this.#env.cache.set(key, null);
     });
   }
+}
+
+/// A kept document, or undefined where it is not JSON.
+function readable(text: SqlValue): J {
+  try {
+    return parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/// Where the text of an outbox row that could not be read is kept (`outbox_kept.pion` `outbox_aside_key`): by its
+/// station, its thread and its text's SHA-256, so the same text set aside twice is kept once and another never takes its
+/// place.
+export function outboxAsideKey(station: string, thread: number, raw: string): string {
+  return `outbox-aside:${station}:${thread}:${hex(sha256(utf8(raw))).slice(0, 16)}`;
 }

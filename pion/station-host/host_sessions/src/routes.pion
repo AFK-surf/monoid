@@ -183,6 +183,7 @@ pub enum Request {
   LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
   LocalEventsGone(Int64)
   SharedOfRead(SharedOfDone)
+  SessionsOfRead(SessionsOfDone)
   LiveEvent(String, String)
   // An event for members' streams told from another thread (name, its data's JSON, to whom as JSON, its key).
   Told(String, String, String, String)

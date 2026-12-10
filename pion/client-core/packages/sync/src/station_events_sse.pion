@@ -558,6 +558,9 @@ fn StationEvents::apply_one_sse_event(
       sql::SqlResult::Ok(pos_opt) => {
         match pos_opt {
           Some((rn, un)) => {
+            // (the thread's own page says it too, as `sync.ts` `putRead`'s `#remake` of its thread has it: a read
+            // told by the station, another device's, is no read of this one's, which says its pages itself)
+            if !self.told_reads.contains(th) { self.told_reads.push(th) }
             let unread_ev = if un < 0 { 0 } else { un }
             pending_events.push(CoreEvent::ThreadReadChanged(self.station, th, rn, unread_ev))
             // (read to the middle of it: how much is left unread is read again of its summary once this is written,
@@ -1146,7 +1149,9 @@ fn StationEvents::read_overview_unread(self : StationEvents) -> Unit {
     _ => ()
   }
   self.overview_unread = false
+  self.overview_reads_begun += 1
   let read = OverviewRead::{
+    seq: self.overview_reads_begun,
     epoch: self.stream_epoch,
     auth: self.overview_auth(),
     account: self.current_account_epoch(),
@@ -1221,6 +1226,7 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
         }
         self.overview_fetch = None
         self.overview_refused = None
+        self.overview_answered(read.seq)
         self.read_overview_unread()
       }
       effect::Exit::Succeeded(reply) if reply.status >= 200 && reply.status < 300 => {
@@ -1236,6 +1242,10 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
               None
             }
             self.overview_fetch = None
+            // (its answer is the station's word alone only where nothing came over it while it was out)
+            if clean {
+              self.overview_read_done = if read.seq > self.overview_read_done { read.seq } else { self.overview_read_done }
+            }
             let base = read.whole.unwrap_or(fields)
             if read.profile_patch_failed {
               self.finish_overview_read(overview_with_edits(base, read.edits), overview_tag=next_tag)
@@ -1249,6 +1259,12 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
                 }
               }
             }
+            if clean {
+              self.overview_answered(read.seq)
+            } else {
+              let cb = self.on_overview_read
+              cb(self.station, read.seq)
+            }
             self.read_overview_unread()
           }
           _ => self.overview_read_failed(read, attempt, 502, Bytes::new(0))
@@ -1261,6 +1277,15 @@ fn StationEvents::fetch_overview_k(self : StationEvents, read : OverviewRead, at
       _ => self.overview_fetch = None
     }
   })
+}
+
+/// Whole read `seq` of the overview answered (what it said written, where it said anything new): told.
+fn StationEvents::overview_answered(self : StationEvents, seq : Int) -> Unit {
+  if seq > self.overview_read_done {
+    self.overview_read_done = seq
+  }
+  let cb = self.on_overview_read
+  cb(self.station, seq)
 }
 
 fn StationEvents::overview_read_failed(self : StationEvents, read : OverviewRead, attempt : Int, status : Int, body : Bytes) -> Unit {

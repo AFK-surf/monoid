@@ -131,7 +131,7 @@ export const WINDOW_UNTOLD = 50;
 const unknownSeen = new Marks();
 onUnknownWords((tys) => unknownSeen.touch(...tys));
 
-const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
+const VIEW_TOPICS = new Set(["chats", "chatRow", "chatWatch", "chatSearch", "search", "stations", "station", "stationPart", "stationsWhole", "profiles", "profilesWhole", "profilesOverview", "modelCache", "profile", "profileDetail", "profilePlaces", "connects", "connect", "connectCandidates", "chat", "history", "agentCard", "stationNet", "stationDiag", "archive", "workspaceMarks", "chatJobs", "chatLetters", "chatThings", "chatOutline", "chatSubchats", "imageNear", "longJobs", "usage", "usageWorkload", "agentRates", "fleet", "stationUpdates", "settings", "resources", "adminList", "adminItem", "adminOverview", "adminRelays", "adminHubLoad", "adminClientMetrics", "workspaceWays", "projects", "project", "tags", "hub"]);
 
 /// What a chat row's columns say that the views find rows by (db/account.ts): how urgent it is for its person
 /// (workspace marks), whether it asks something of them, what its agents are doing as its list's row says it.
@@ -1216,13 +1216,13 @@ export function connectVisibility(connect: J): string | null {
 }
 
 /// What the connects' list reads of a station's overview (`undefined`: not read): its connects, the Slack apps not
-/// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), why it could not be read
-/// (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
+/// taken yet, whether it has a profile (`profiled`, none known while it cannot be read), the platforms it offers a
+/// connect on (`platforms`), why it could not be read (`err`). Its rows are made again only as these change, not with each quota or decision of its overview.
 const connectsPartOf = (v: Value | undefined): J => {
   if (v === undefined) return undefined;
   if ("err" in v) return { err: v.err.message };
   const o = v.ok as J;
-  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")) };
+  return { connects: arr(get(o, "connects")), slackApps: arr(get(o, "slackApps")), profiled: !isObject(o) || arr(get(o, "profiles")).length > 0, directory: arr(get(o, "connectDirectory")), platforms: present.connectPlatforms(o) };
 };
 
 /// The parts of a station's overview its page asks alone (`stationPart`) that are of its settings (data.ts
@@ -1335,6 +1335,8 @@ export type ViewsEnv = {
 
 /// An agent's request about a vault item a card names (`card.vault`), and whether it is one to keep a secret.
 export type VaultAskOf = { request: string; save: boolean; browse?: boolean; crossWs?: string };
+
+const EMPTY_CHATS_LINKED: ReturnType<typeof chatsLinked> = Object.freeze([]) as unknown as ReturnType<typeof chatsLinked>;
 
 /// The request card `card` names and says what it asks (`vaultAsk`); null for any other.
 function vaultAskOf(card: J): VaultAskOf | null {
@@ -2002,46 +2004,91 @@ export class Views implements Owner {
     return { ...card, passwordAsk: { ...ask, ...ans } };
   }
 
-  /// Card `card` of a message in workspace `ws` as the clients draw it, an agent's request about a vault item it names
-  /// answered: how it is answered on this device (`vaultAsk.answer`, `lasts`: the vault as the core holds it, so the
-  /// card is whole with its message and no client asks for more), and, decided here, how it went before its station
-  /// says so (`status`, `scope`). Any other card as it is.
-  #vaultCard(card: J, ws: string): J {
-    const one = vaultAskOf(card);
-    if (one === null) return card;
-    this.#vaultSeen.read();
-    this.#vaultSeen.read(ws);
-    if (one.browse) {
-      for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
-    } else if (one.crossWs !== undefined) {
-      this.#vaultSeen.read(one.crossWs);
+  readonly #vaultCardKept = new WeakMap<J, { ws: string; answer: J | undefined; outcome: unknown; outCard: J; inMsg: J; outMsg: J }>();
+
+  /// Answers a batch of `messages`' vault and password cards in workspace `ws`: one batched `vaultAnswers` call for all
+  /// `vaultAsk` cards and per-card WeakMap reuse across ticks while `(ws, answer, outcome)` stand. Returns null when
+  /// no message carries a vault or password card.
+  #applyVaultAndPasswordCards(messages: readonly J[], ws: string): J[] | null {
+    const vaultSlots: { idx: number; msg: J; card: J; ask: VaultAskOf }[] = [];
+    const pwSlots: { idx: number; msg: J; card: J }[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!isObject(m)) continue;
+      const c = get(m, "card");
+      const one = vaultAskOf(c);
+      if (one !== null) {
+        vaultSlots.push({ idx: i, msg: m, card: c, ask: one });
+      } else if (isObject(get(c, "passwordAsk"))) {
+        pwSlots.push({ idx: i, msg: m, card: c });
+      }
     }
-    const shown: J = { ...card.vaultAsk, ...(this.#core.vaultAnswers?.(ws, [one])[0] ?? {}) };
-    const done = this.local.vaultOutcome(one.request);
-    if (done !== undefined && shown.status === undefined) {
-      shown.status = done.status;
-      if (done.scope !== undefined) shown.scope = done.scope;
-      if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
-      if (done.browse !== undefined) shown.browse = { ...(isObject(shown.browse) ? shown.browse : {}), ...done.browse };
+    if (vaultSlots.length === 0 && pwSlots.length === 0) return null;
+    const out = messages.slice();
+    if (vaultSlots.length > 0) {
+      this.#vaultSeen.read();
+      this.#vaultSeen.read(ws);
+      let readOthers = false;
+      let readCross: Set<string> | undefined;
+      const asks: VaultAskOf[] = [];
+      for (const s of vaultSlots) {
+        asks.push(s.ask);
+        if (s.ask.browse) {
+          if (!readOthers) {
+            readOthers = true;
+            for (const otherWs of this.#core.otherWorkspacesOf?.(ws) ?? []) this.#vaultSeen.read(otherWs);
+          }
+        } else if (s.ask.crossWs !== undefined) {
+          if (readCross === undefined) readCross = new Set();
+          if (!readCross.has(s.ask.crossWs)) {
+            readCross.add(s.ask.crossWs);
+            this.#vaultSeen.read(s.ask.crossWs);
+          }
+        }
+      }
+      const answers = this.#core.vaultAnswers?.(ws, asks);
+      for (let i = 0; i < vaultSlots.length; i++) {
+        const s = vaultSlots[i]!;
+        const ans = answers?.[i];
+        const done = this.local.vaultOutcome(s.ask.request);
+        const kept = this.#vaultCardKept.get(s.card);
+        if (kept !== undefined && kept.ws === ws && kept.answer === ans && kept.outcome === done) {
+          if (kept.inMsg === s.msg) {
+            out[s.idx] = kept.outMsg;
+          } else {
+            const nextMsg: J = { ...s.msg, card: kept.outCard };
+            kept.inMsg = s.msg;
+            kept.outMsg = nextMsg;
+            out[s.idx] = nextMsg;
+          }
+          continue;
+        }
+        const shown: J = { ...s.card.vaultAsk, ...(ans ?? {}) };
+        if (done !== undefined && shown.status === undefined) {
+          shown.status = done.status;
+          if (done.scope !== undefined) shown.scope = done.scope;
+          if (done.timeout !== undefined) { shown.approvedTimeoutKind = done.timeout.kind; shown.approvedTimeoutSeconds = done.timeout.seconds; }
+          if (done.browse !== undefined) shown.browse = { ...(isObject(shown.browse) ? shown.browse : {}), ...done.browse };
+        }
+        const nextCard: J = { ...s.card, vaultAsk: shown };
+        const nextMsg: J = { ...s.msg, card: nextCard };
+        this.#vaultCardKept.set(s.card, { ws, answer: ans, outcome: done, outCard: nextCard, inMsg: s.msg, outMsg: nextMsg });
+        out[s.idx] = nextMsg;
+      }
     }
-    return { ...card, vaultAsk: shown };
+    for (const s of pwSlots) {
+      const nextCard = this.#passwordCard(s.card, ws);
+      if (nextCard !== s.card) out[s.idx] = { ...s.msg, card: nextCard };
+    }
+    return out;
   }
 
-  /// A chat's view (`out`) with its messages' vault cards answered (`#vaultCard`).
+  /// A chat's view (`out`) with its messages' vault and password cards answered (`#applyVaultAndPasswordCards`).
   #vaultCards<V extends Value | undefined>(view: Topic, out: V): V {
     if (out === undefined || !("ok" in out) || !isObject(out.ok) || !Array.isArray(out.ok.messages)) return out;
     const ws = ofAddress(String(view.station ?? ""));
-    const hasAny = (out.ok.messages as J[]).some(
-      (m) => isObject(m) && (vaultAskOf(get(m, "card")) !== null || isObject(get(get(m, "card"), "passwordAsk"))),
-    );
-    if (!hasAny) return out;
-    const messages = (out.ok.messages as J[]).map((m) => {
-      if (!isObject(m)) return m;
-      const c = get(m, "card");
-      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
-      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
-      return m;
-    });
+    const messages = this.#applyVaultAndPasswordCards(out.ok.messages as J[], ws);
+    if (messages === null) return out;
     return { ...out, ok: { ...(out.ok as J), messages } } as V;
   }
 
@@ -2274,6 +2321,13 @@ export class Views implements Owner {
       // (one account: of the workspace's profiles, which follow its stations)
       case "profile":
         return [{ topic: "profilesWhole", scope: view.scope }];
+      // (and its station's page, where it reads that station's head, profile and connects)
+      case "profileDetail":
+      case "profilePlaces":
+        return [
+          { topic: "profilesWhole", scope: view.scope },
+          ...(typeof view.station === "string" ? [{ topic: "station", scope: view.scope, station: view.station }] : []),
+        ];
       // (an image of a chat steps through all of its, as far as it is on the device: its `letters`, all its entries)
       case "imageNear":
         return [
@@ -2715,19 +2769,35 @@ export class Views implements Owner {
     return this.stations(scope);
   }
 
+  readonly #linkedStationsKept = new WeakMap<readonly J[], { station: string; raw: readonly string[] }>();
+
   /// The stations whose chats what was said in a chat on `station` links to (its entries' words): its own, and those of
   /// the viewer's workspaces online.
   #linkedStations(station: string, entries: J[]): string[] {
-    work.linkScans++;
-    const out: string[] = [];
-    for (const e of entries) {
-      if (!mayLink(e)) continue;
-      const text = str(get(e, "text")) ?? "";
-      for (const linked of this.#chatsLinked(text, station)) {
-        const c = { ...linked, station: this.stationNow(linked.station) };
-        if (out.includes(c.station)) continue;
-        if (c.station === station || (this.stations(ofAddress(c.station)) ?? []).some((s) => s.address === c.station && s.online)) out.push(c.station);
+    let raw: readonly string[];
+    const kept = this.#linkedStationsKept.get(entries);
+    if (kept !== undefined && kept.station === station) {
+      raw = kept.raw;
+    } else {
+      work.linkScans++;
+      const found: string[] = [];
+      for (const e of entries) {
+        if (!mayLink(e)) continue;
+        const text = str(get(e, "text")) ?? "";
+        if (!text.includes("/chats/") && !text.includes("/o/")) continue;
+        for (const linked of this.#chatsLinked(text, station)) {
+          if (!found.includes(linked.station)) found.push(linked.station);
+        }
       }
+      raw = found;
+      this.#linkedStationsKept.set(entries, { station, raw });
+    }
+    if (raw.length === 0) return [];
+    const out: string[] = [];
+    for (const st of raw) {
+      const at = this.stationNow(st);
+      if (out.includes(at)) continue;
+      if (at === station || (this.stations(ofAddress(at)) ?? []).some((s) => s.address === at && s.online)) out.push(at);
     }
     return out;
   }
@@ -2792,9 +2862,14 @@ export class Views implements Owner {
   /// is most of what that takes.
   readonly #linksFound = new Map<string, ReturnType<typeof chatsLinked>>();
   #chatsLinked(text: string, station: string): ReturnType<typeof chatsLinked> {
+    if (!text.includes("/chats/") && !text.includes("/o/")) return EMPTY_CHATS_LINKED;
     const key = `${station}\u0001${text}`;
     const was = this.#linksFound.get(key);
-    if (was !== undefined) return was;
+    if (was !== undefined) {
+      this.#linksFound.delete(key);
+      this.#linksFound.set(key, was);
+      return was;
+    }
     const found = sharedValue(chatsLinked(text, station));
     if (this.#linksFound.size >= LINKS_KEPT) this.#linksFound.delete(this.#linksFound.keys().next().value!);
     this.#linksFound.set(key, found);
@@ -3134,6 +3209,10 @@ export class Views implements Owner {
         return this.#profilesView(view.scope as string);
       case "profile":
         return this.#profileOf(view);
+      case "profileDetail":
+        return this.#profileDetailOf(view);
+      case "profilePlaces":
+        return this.#profilePlacesOf(view);
       case "profilesOverview": {
         // The Profile overview's pools (views/profiles-overview.ts) of the accounts as the list's rows keep them (each
         // window's percent left and its refill's moment: no overview decorated whole) and their stations' hours, made
@@ -5931,6 +6010,72 @@ export class Views implements Owner {
     return { ok: found ?? null };
   }
 
+  /// One account's page, bounded (`profileDetail`, shapes ProfileDetail): its station's head (of its page), the profile
+  /// (as asked, else the one standing for its account), the connects using it and its account counted with a page of
+  /// its members (8, after `membersAfter`: a place this core says by its index). This core keeps no index of the
+  /// workspace's accounts apart (`pion/client-core`'s `cc_pc_accounts.pion` does): it is made of the account whole
+  /// (`#profileOf`) and the station's page, and always `fresh`.
+  #profileDetailOf(view: Topic): Value | undefined {
+    const scope = view.scope as string;
+    const found = this.#profileOf(view);
+    if (found === undefined || "err" in found) return found;
+    const e = found.ok;
+    const byKey = typeof view.key === "string";
+    const address = byKey ? str(get(e, "station")) : str(view.station);
+    const pid = byKey ? str(get(get(e, "profile"), "id")) : str(view.id);
+    if (address === null || pid === null) return { ok: { v: 1, state: "absent" } };
+    const page = this.value({ topic: "station", scope, station: address });
+    if (page === undefined || "err" in page) return page;
+    const ov = get(page.ok, "overview");
+    const profile = arr(get(ov, "profiles")).find((p) => get(p, "id") === pid);
+    if (profile === undefined) return { ok: { v: 1, state: "absent" } };
+    const used = arr(get(profile, "usedBy")).slice(0, 8);
+    const connects = arr(get(ov, "connects"));
+    const head: Record<string, unknown> = {};
+    for (const k of ["sharing", "shareAllowAuto", "claudeTokenSignIn", "profileDisabledModels", "profileWithheld"]) {
+      const v = get(ov, k);
+      if (v !== undefined) head[k] = v;
+    }
+    head.connects = used.flatMap((u) => connects.filter((c) => get(c, "id") === u));
+    const station: Record<string, unknown> = { station: address, id: get(page.ok, "id"), name: get(page.ok, "name"), online: get(page.ok, "online") === true };
+    if (get(page.ok, "unprotected") === true) station.unprotected = true;
+    if (isObject(get(page.ok, "safeModeBlock"))) station.safeModeBlock = get(page.ok, "safeModeBlock");
+    station.overview = head;
+    let account: unknown = null;
+    if (isObject(e)) {
+      const members = arr(get(e, "members"));
+      const from = typeof view.membersAfter === "string" && /^[0-9]{1,9}$/.test(view.membersAfter) ? Number(view.membersAfter) + 1 : 0;
+      const items = members.slice(from, from + 8);
+      const owners = members.filter((m) => get(m, "role") !== "user").length;
+      const lender = members.find((m) => get(m, "role") === "host");
+      account = {
+        key: get(e, "key"),
+        group: get(e, "group"),
+        title: get(e, "title"),
+        members: members.length,
+        owners,
+        several: owners > 1,
+        items: items,
+        ...(from + 8 < members.length ? { cursor: String(from + 7) } : {}),
+        ...(lender !== undefined ? { lender: lender } : {}),
+      };
+    }
+    return { ok: { v: 1, state: "fresh", key: isObject(e) ? (get(e, "key")) : null, station, profile: profile, account } };
+  }
+
+  /// A page of the workspace's stations an account may be used on (`profilePlaces`, shapes ProfilePlacesView): its
+  /// account's `stations` (`rows` of them, 50 where none is asked, after `cursor`: an index), and how many there are.
+  #profilePlacesOf(view: Topic): Value | undefined {
+    const found = this.#profileOf(view);
+    if (found === undefined || "err" in found) return found;
+    if (!isObject(found.ok)) return { ok: { v: 1, state: "absent" } };
+    const all = arr(get(found.ok, "stations"));
+    const rows = typeof view.rows === "number" ? Math.min(Math.max(Math.floor(view.rows), 1), 200) : 50;
+    const from = typeof view.cursor === "string" && /^[0-9]{1,9}$/.test(view.cursor) ? Number(view.cursor) : 0;
+    const items = all.slice(from, from + rows);
+    return { ok: { v: 1, state: "fresh", items: items, total: all.length, ...(from + rows < all.length ? { cursor: String(from + rows) } : {}) } };
+  }
+
   /// Which of a workspace's stations the viewer may change the mode of, as the cloud has it (cloud/src/directory/stations.ts
   /// `setStationMode`): workspace owners and admins may convert any whole station, and a member may convert one they added.
   #mayChangeMode(scope: string): (id: string) => boolean {
@@ -6266,6 +6411,10 @@ export class Views implements Owner {
     const slackApps: J[] = [];
     const hub = this.#core.hubConnectorsOf?.(scope);
     let noProfile = stations.length > 0;
+    // The platforms each station up offers a new connect on, by its address (where a new connect may go, the app's choice
+    // of a platform first): those whose overview is read alone, and of them only those offering other than Slack's and
+    // Feishu's (what the app takes a station not said to offer).
+    const stationPlatforms: Record<string, J> = {};
     for (const s of stations) {
       const part = this.#connectsPart(s.address);
       if (part === undefined || "err" in part || part.profiled) noProfile = false;
@@ -6279,6 +6428,7 @@ export class Views implements Owner {
         failing.push({ station: s.address, name: s.name, message: part.err });
         continue;
       }
+      if (Array.isArray(part.platforms) && !(part.platforms.length === 2 && part.platforms[0] === "slack" && part.platforms[1] === "feishu")) stationPlatforms[s.address] = part.platforms;
       for (const connect of part.connects as J[]) {
         const shown = this.#connectShown(connect, me, members_, mine);
         if (shown !== null) items.push({ station: s.address, stationName: s.name, connect: shown });
@@ -6294,7 +6444,7 @@ export class Views implements Owner {
       items.push({ station: o.station, stationName: o.stationName, offline: true, connect: directory.connectOfClaim(o.claim) });
     }
     const hubFlags = hub?.hubConnectorsAvailable ? { hubConnectorsAvailable: true, hubCanManage: hub.hubCanManage } : {};
-    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, ...hubFlags } };
+    return { ok: { me, items, wait: looks.waitNote(waiting, failing, items.length === 0), slackApps, noProfile, stationPlatforms, ...hubFlags } };
   }
 
   /// The connects of the scope's stations that are down as the stations up know them, the stations a connect may go
@@ -6840,13 +6990,8 @@ export class Views implements Owner {
     const messages = foldNotices(decisions.inMessages(this.#shown(station, thread, agents, merge(entries).filter((m) => !isLetter(m, keys)), []), null));
     const out = drawn({ ok: { agents, messages } }, (path) => this.local.uploadOf(station, path), this.#core.data.mdStore(station, `t:${id}`));
     const ws = ofAddress(station);
-    return arr(get(out.ok, "messages")).map((m) => {
-      if (!isObject(m)) return m;
-      const c = get(m, "card");
-      if (vaultAskOf(c) !== null) return { ...m, card: this.#vaultCard(c, ws) };
-      if (isObject(get(c, "passwordAsk"))) return { ...m, card: this.#passwordCard(c, ws) };
-      return m;
-    });
+    const msgs = arr(get(out.ok, "messages"));
+    return this.#applyVaultAndPasswordCards(msgs, ws) ?? msgs;
   }
 
   /// Whether what is sent to a chat from here is copied to its Slack or Feishu thread `to` (`chat.cc`): off until ticked,

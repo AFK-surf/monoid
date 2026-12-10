@@ -79,6 +79,8 @@ struct FailoverState {
   mut afresh_next_id : Option[String]
   // session_key -> turn launch waiting for Windows startup runner discovery (`RunnerPending`).
   deferred_runner_launches : Map[String, DeferredRunnerLaunch]
+  // session_key -> its silent stalls reopened in a row and in all since a turn last ended otherwise (stall_reopen.pion)
+  stalls : Map[String, (Int, Int)]
 }
 
 fn FailoverState::new() -> FailoverState {
@@ -106,6 +108,7 @@ fn FailoverState::new() -> FailoverState {
     afresh_use_point_lookup: true,
     afresh_next_id: None,
     deferred_runner_launches: Map::new(),
+    stalls: Map::new(),
   }
 }
 

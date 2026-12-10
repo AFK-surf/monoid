@@ -642,6 +642,8 @@ pub struct ApplyFrameResult {
   pub person_wakeup_sub : Option[String]
   pub person_reply_root : Option[(String, String)]
   pub person_retry : Option[(String, String)]
+  /// A `person_lock` reply's whole read to ask once (`PersonLockFrameOutcome.whole`).
+  pub person_whole : Option[(String, String, String, String)]
   /// The station's relay token and when it expires (seconds), as the cloud gives it (`{ type: "relay_token", token,
   /// expires_at }`, cloud/src/station.ts; Node `station/src/mesh/relay-token.ts`).
   pub relay_token : Option[(String, Int64)]
@@ -659,6 +661,7 @@ fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
     person_wakeup_sub: None,
     person_reply_root: None,
     person_retry: None,
+    person_whole: None,
     relay_token: None,
   }
 }
@@ -1328,6 +1331,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
       person_persist_failed: o.persist_failed,
       person_wakeup_sub: o.wakeup_sub,
       person_reply_root: o.reply_root,
+      person_whole: o.whole,
     }
   } else if typ == "person_lock_retry" && provider_eq(store.provider(), Provider::Stillfail) {
     return ApplyFrameResult::{

@@ -48,17 +48,37 @@ pub(all) struct Person {
   webs : Map[String, PersonWeb]
   /// Per-workspace-tag (`t`, 64-hex) immutable 24-word recovery signing key (`ed25519:...`).
   recovery_pubs : Map[String, String]
+  /// Immutable 24-word recovery signing key bound directly in `genesis` (`seq == 0`), authorized to sign `chain.retire { by: "recovery" }`.
+  genesis_recovery_pub : String?
   /// Per-workspace-tag (`t`, 64-hex) prior personal-lock genesis hashes cryptographically superseded by this chain.
   recovery_succeeds : Map[String, Array[PersonSucceed]]
   /// The web pages this log took off (`web.remove`) and has not put on again since, by id: a copy of one a workspace's
   /// chain still names counts there no more (`linear.mbt`).
   removed_webs : Map[String, Unit]
+  /// Whether this personal lock has been permanently retired by a terminal `chain.retire` entry.
+  retired : Bool
+  /// Optional successor personal-lock genesis hash named by `chain.retire`.
+  successor : String?
+  /// Who signed `chain.retire` (`"device"` or `"recovery"`), none while active.
+  retired_by : String?
 }
 
 let person_recovery_pub_tag : String = "stillfail-person-recovery-pub/1"
+let person_recovery_genesis_tag : String = "stillfail-person-recovery-genesis/1"
 let person_recovery_succeed_tag : String = "stillfail-person-succeed/1"
 let max_recovery_tags : Int = 64
 let max_recovery_succeeds : Int = 16
+
+fn recovery_genesis_digest(sub : String, device_key : String, pub_key : String, c : &Crypto) -> String {
+  let obj = Json::object(Map([
+    ("device", Json::string(device_key)),
+    ("pub", Json::string(pub_key)),
+    ("sub", Json::string(sub)),
+    ("v", Json::number(1.0)),
+  ]))
+  let text = @form.canonical(obj) catch { _ => "" }
+  c.sha256_hex(text)
+}
 
 fn recovery_pub_digest(sub : String, t : String, genesis : String, pub_key : String, c : &Crypto) -> String {
   let obj = Json::object(Map([
@@ -101,16 +121,20 @@ pub fn person_ws(sub : String) -> String {
   "person:" + sub
 }
 
+fn is_person_sign_key_prefix(k : String) -> Bool {
+  k.has_prefix("ed25519:") || (k.has_prefix("ml-dsa-87:") && k.length() <= 3500)
+}
+
 ///|
 fn person_device(v : Json?, c : &Crypto) -> PersonDevice raise LockError {
   guard text_of(field(v, "key")) is Some(key) && text_of(field(v, "id")) is Some(id) && text_of(field(v, "label")) is Some(label) else {
     raise Refused("a person's device is {key, id, label}")
   }
-  guard key.has_prefix("ed25519:") && c.valid_key_id(key) && is_hex32(id) else {
+  guard is_person_sign_key_prefix(key) && c.valid_key_id(key) && is_hex32(id) else {
     raise Refused("a person's device signs with an ed25519 key, and goes by its base key")
   }
   let sign_key = match text_of(field(v, "sign_key")) {
-    Some(k) if k.has_prefix("ed25519:") && c.valid_key_id(k) => Some(k)
+    Some(k) if is_person_sign_key_prefix(k) && c.valid_key_id(k) => Some(k)
     _ => None
   }
   { key, id, label, sign_key, sign_keys: sign_key.map(fn(k) { [k] }).unwrap_or([]) }
@@ -167,22 +191,57 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
     None => Map([])
     Some(w) => w.recovery_pubs
   }
+  let mut genesis_recovery_pub : String? = match was {
+    None => None
+    Some(w) => w.genesis_recovery_pub
+  }
   let mut recovery_succeeds : Map[String, Array[PersonSucceed]] = match was {
     None => Map([])
     Some(w) => w.recovery_succeeds
+  }
+  let mut retired = match was {
+    None => false
+    Some(w) => w.retired
+  }
+  let mut successor : String? = match was {
+    None => None
+    Some(w) => w.successor
+  }
+  let mut retired_by : String? = match was {
+    None => None
+    Some(w) => w.retired_by
   }
   let at = safe_int(field(v, "at")).unwrap()
   match was {
     None => {
       guard kind == "genesis" && text_of(field(b, "sub")) == Some(sub) else { raise Refused("a lock starts with its genesis") }
-      if field(b, "recovery_pub") is Some(_) || field(b, "recovery_succeeds") is Some(_) {
-        raise Refused("recovery fields belong on a device entry after genesis")
+      if field(b, "recovery_succeeds") is Some(_) {
+        raise Refused("recovery_succeeds belongs on a device entry after genesis")
       }
       let first = person_device(field(b, "device"), c)
       guard first.key == key else { raise Refused("the genesis is signed by the device it names") }
+      if field(b, "recovery_pub") is Some(rp_v) {
+        let rp = Some(rp_v)
+        guard obj_keys(rp) is Some(rks) && keys_exact(rks, ["pub", "sig"]) && text_of(field(rp, "pub")) is Some(rpub) else {
+          raise Refused("genesis recovery_pub is {pub, sig}")
+        }
+        guard rpub.has_prefix("ed25519:") && c.valid_key_id(rpub) else {
+          raise Refused("recovery_pub.pub is an ed25519 key")
+        }
+        guard text_of(field(rp, "sig")) is Some(rsig) && is_hex_of(rsig, 128) else {
+          raise Refused("recovery_pub.sig is a 64-byte hex signature")
+        }
+        if !c.tagged_sig_valid(rpub, rsig, person_recovery_genesis_tag, recovery_genesis_digest(sub, first.key, rpub, c)) {
+          raise Refused("recovery_pub signature invalid")
+        }
+        genesis_recovery_pub = Some(rpub)
+      }
       devices[first.key] = first
     }
-    Some(w) =>
+    Some(w) => {
+      if w.retired {
+        raise Refused("lock is retired")
+      }
       match kind {
         "device" => {
           guard @role.person_changes(devices.contains(key), false) else { raise Refused("not signed by a device on the lock") }
@@ -311,15 +370,54 @@ fn person_step(was : Person?, e : Json, sub : String, c : &Crypto) -> Person rai
             removed_webs[text_of(field(b, "id")).unwrap()] = ()
           }
         }
+        "chain.retire" => {
+          guard obj_keys(b) is Some(bks) else {
+            raise Refused("chain.retire body must be an object")
+          }
+          for k in bks {
+            if k != "by" && k != "successor" && k != "reason" {
+              raise Refused("chain.retire has an unknown field")
+            }
+          }
+          guard text_of(field(b, "by")) is Some(by) && (by == "device" || by == "recovery") else {
+            raise Refused("chain.retire by must be device or recovery")
+          }
+          if by == "device" {
+            guard devices.contains(key) else {
+              raise Refused("not signed by a device on the lock")
+            }
+            guard devices.length() == 1 else {
+              raise Refused("retire by device requires a single active device on the lock")
+            }
+          } else {
+            guard genesis_recovery_pub is Some(rpub) && rpub.has_prefix("ed25519:") && rpub == key else {
+              raise Refused("not signed by the genesis recovery key")
+            }
+          }
+          if bks.contains("successor") {
+            guard text_of(field(b, "successor")) is Some(succ) && is_hex32(succ) && succ != w.genesis else {
+              raise Refused("chain.retire successor must be another 32-byte hex genesis")
+            }
+            successor = Some(succ)
+          }
+          if bks.contains("reason") {
+            guard text_of(field(b, "reason")) is Some(reason) && reason.length() <= 120 else {
+              raise Refused("chain.retire reason must be a short string")
+            }
+          }
+          retired = true
+          retired_by = Some(by)
+        }
         _ => raise Refused("unknown entry kind " + kind)
       }
+    }
   }
   if !c.sig_valid(sig_of(e), hash, [], "", false) {
     raise Refused("signature invalid")
   }
   match was {
-    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs }
-    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, recovery_succeeds, removed_webs }
+    None => { sub, genesis: hash, head: hash, seq: 0.0, devices, webs, recovery_pubs, genesis_recovery_pub, recovery_succeeds, removed_webs, retired: false, successor: None, retired_by: None }
+    Some(w) => { sub, genesis: w.genesis, head: hash, seq: w.seq + 1.0, devices, webs, recovery_pubs, genesis_recovery_pub, recovery_succeeds, removed_webs, retired, successor, retired_by }
   }
 }
 
@@ -331,6 +429,9 @@ pub fn admit_person(s : LockState, sub : String, endpoint : String, base : Strin
   let person = fold_person(entries, sub, c) catch {
     Refused(why) | Refusal(why) => raise Refusal(why)
     e => raise e
+  }
+  if person.retired {
+    raise Refusal("this personal lock has been retired")
   }
   let pinned = s.persons.get(sub) == Some(person.genesis)
   let base = base.unwrap_or("")

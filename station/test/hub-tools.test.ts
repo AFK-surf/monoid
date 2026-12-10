@@ -1782,6 +1782,14 @@ test("a chat opened here and moved to another station since: that station tells 
   assert.ok(matches(told, ["演练", "ended its turn all_done", "读回 drill.txt"]), told);
   // Only the station it went to.
   assert.throws(() => noticeForPeer(near.hub, "elsewhere", { session: child, to: keyA, state: "all_done" }), /opened no chat/);
+  // Handed to a person since (led false): its opener is told no more of it, its row's state left as it was (the Pion
+  // station's peer_chat_writes.pion alike).
+  near.store.setOpenedLed("", child, false);
+  assert.deepEqual(noticeForPeer(near.hub, "far", { session: child, to: keyA, state: "failed", words: "不该被告知" }), { told: false });
+  assert.equal(near.store.openedBy(keyA)[0]!.state, "all_done");
+  await settle();
+  const after = [...runtimeOf(near, keyA).steers, ...runtimeOf(near, keyA).prompts.slice(1)].join("\n");
+  assert.ok(!after.includes("不该被告知"), after);
   await near.close();
 });
 

@@ -25,6 +25,11 @@ let ro_spark_h : Double = 16.0
 let ro_spark_cap : Int = 24
 let ro_panel_w : Double = 288.0
 let ro_max_rows : Int = 6
+// (the size switcher: its pills as wide as one another, inset in the track by `ro_seg_in`, `2 × ro_seg_between` apart)
+let ro_seg_pill_w : Double = 24.0
+let ro_seg_pill_h : Double = 18.0
+let ro_seg_in : Double = 4.0
+let ro_seg_between : Double = 1.0
 
 /// Parse persisted `prefs.rateOverlay` (`"<mini|compact|expanded>,<tl|tr|bl|br>"`); defaults to `("mini", "br")`.
 fn ro_parse_pref(raw : String) -> (String, String) {
@@ -143,16 +148,32 @@ fn ro_dot_node(parent : view::View, color : () -> Int64) -> Unit {
   |> ignore
 }
 
-fn ro_seg_btn_node(parent : view::View, label : () -> String, active : () -> Bool, on_press : () -> Unit) -> Unit {
+/// One of the S / M / L size switcher's options in its track `parent`, the `i`th of three: pressed anywhere on its
+/// share of the track (its pill drawn inset in it, the track's edge and the room between two pills its own), so no
+/// press on the track falls between two options and does nothing.
+fn ro_seg_btn_node(parent : view::View, i : Int, label : () -> String, active : () -> Bool, on_press : () -> Unit) -> Unit {
+  let left = if i == 0 { ro_seg_in } else { ro_seg_between }
+  let right = if i == 2 { ro_seg_in } else { ro_seg_between }
   sf::action_box_node(parent, label, fn(_) { on_press() }, selected=active, fn(b) {
     b
-    .padding(.Is((7.0, 2.0, 7.0, 2.0)), loc=ro_loc)
-    .radius(.Is(6.0), loc=ro_loc)
-    .ground(.By(fn() { if active() { sf::theme().p.accent } else if sf::lit_node(b) { sf::theme().p.hover } else { 0L } }), loc=ro_loc)
+    .padding(.Is((left, ro_seg_in, right, ro_seg_in)), loc=ro_loc)
+    .radius(.Is(10.0), loc=ro_loc)
+    .shrink(.Is(0.0), loc=ro_loc)
     |> ignore
-    sf::words_node(b, label, fn() {
-      let ink = if active() { sf::theme().p.on_primary } else { sf::theme().p.muted }
-      ui::text_style(size=.Caption, weight=.Semibold, color=.Data(ink), wrap=false)
+    b.box(fn(pill) {
+      pill
+      .width(.Is(Some(ro_seg_pill_w)), loc=ro_loc)
+      .height(.Is(Some(ro_seg_pill_h)), loc=ro_loc)
+      .lies_along(.Is(.Middle), loc=ro_loc)
+      .lines_up(.Is(Some(.Middle)), loc=ro_loc)
+      .radius(.Is(6.0), loc=ro_loc)
+      .ground(.By(fn() { if active() { sf::theme().p.accent } else if sf::lit_node(b) { sf::theme().p.hover } else { 0L } }), loc=ro_loc)
+      |> ignore
+      sf::words_node(pill, label, fn() {
+        let ink = if active() { sf::theme().p.on_primary } else { sf::theme().p.muted }
+        ui::text_style(size=.Caption, weight=.Semibold, color=.Data(ink), wrap=false)
+      }, loc=ro_loc)
+      |> ignore
     }, loc=ro_loc)
     |> ignore
   }, loc=ro_loc)
@@ -170,12 +191,20 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     let drag_delta : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None, same=fn(a, b) { a == b })
     // (the corner a drag or the menu just chose, kept until prefs say it: no jump back to the old corner meanwhile)
     let corner_asked : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
+    // (the size the switcher or the menu just chose, kept until prefs say it: no flash of the old size meanwhile)
+    let size_asked : signals::Signal[Option[String]] = signals::signal(Option::None, same=fn(a, b) { a == b })
     let samples : signals::Signal[Array[Double]] = signals::signal([])
 
     let prefs = fn() { src.topic("prefs", collections::ordered_map_new()).get().value }
     let pref = fn() { ro_parse_pref(settings::text(prefs(), "rateOverlay")) }
     let size_pref = fn() { pref().0 }
     let corner_pref = fn() { pref().1 }
+    let size_now = fn() {
+      match size_asked.get() {
+        Some(z) => z
+        None => size_pref()
+      }
+    }
     let corner_now = fn() {
       match corner_asked.get() {
         Some(c) => c
@@ -256,21 +285,34 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     })
 
     let set_size = fn(next_size : String) {
+      // (the size first, then the card a pill opened let go: drawn at the new size at once, never at the old between)
+      size_asked.set(Some(next_size))
       temp_expanded.set(false)
-      // (the corner a drag just asked for, not yet in prefs, stays where it is)
-      ro_save_pref(src, next_size, signals::untracked(corner_now), fn() { })
+      // (the corner a drag just asked for, not yet in prefs, stays where it is; answered, Ok or Err, the ask is done)
+      ro_save_pref(src, next_size, signals::untracked(corner_now), fn() {
+        if size_asked.untracked() == Some(next_size) {
+          size_asked.set(Option::None)
+        }
+      })
     }
 
     let set_corner = fn(next_corner : String) {
       corner_asked.set(Some(next_corner))
-      // (answered, Ok or Err, the ask is done: a drag back to the corner prefs already say changes no prefs and
-      // would otherwise keep it held, past another window's change)
-      ro_save_pref(src, signals::untracked(size_pref), next_corner, fn() {
+      // (the size the switcher just asked for, not yet in prefs, stays as it is; answered, Ok or Err, the ask is done:
+      // a drag back to the corner prefs already say changes no prefs and would otherwise keep it held, past another
+      // window's change)
+      ro_save_pref(src, signals::untracked(size_now), next_corner, fn() {
         if corner_asked.untracked() == Some(next_corner) {
           corner_asked.set(Option::None)
         }
       })
     }
+    // (prefs said the size asked for: theirs from now on)
+    layer.reacts(fn() { size_pref() }, fn(z) {
+      if size_asked.untracked() == Some(z) {
+        size_asked.set(Option::None)
+      }
+    })
     // (prefs said the corner asked for: theirs from now on)
     layer.reacts(fn() { corner_pref() }, fn(c) {
       if corner_asked.untracked() == Some(c) {
@@ -278,11 +320,11 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
       }
     })
 
-    let is_expanded = fn() { size_pref() == "expanded" || temp_expanded.get() }
-    let is_pinned = fn() { size_pref() == "expanded" }
-    let is_temp = fn() { temp_expanded.get() && size_pref() != "expanded" }
-    let is_compact = fn() { !is_expanded() && size_pref() == "compact" }
-    let is_mini = fn() { !is_expanded() && size_pref() == "mini" }
+    let is_expanded = fn() { size_now() == "expanded" || temp_expanded.get() }
+    let is_pinned = fn() { size_now() == "expanded" }
+    let is_temp = fn() { temp_expanded.get() && size_now() != "expanded" }
+    let is_compact = fn() { !is_expanded() && size_now() == "compact" }
+    let is_mini = fn() { !is_expanded() && size_now() == "mini" }
 
     let open_context_menu = fn(wx : Double, wy : Double) {
       menu_at.v = (wx, wy)
@@ -493,15 +535,13 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
               seg
               .row(.Is(true), loc=ro_loc)
               .lines_up(.Is(Some(.Middle)), loc=ro_loc)
-              .gap(.Is(2.0), loc=ro_loc)
-              .padding(.Is((4.0, 4.0, 4.0, 4.0)), loc=ro_loc)
               .radius(.Is(10.0), loc=ro_loc)
               .ground(.By(fn() { sf::theme().p.neutral_bg }), loc=ro_loc)
               .shrink(.Is(0.0), loc=ro_loc)
               |> ignore
-              ro_seg_btn_node(seg, fn() { sf::t("web-pages.rateOverlay.size.s") }, fn() { size_pref() == "mini" }, fn() { set_size("mini") })
-              ro_seg_btn_node(seg, fn() { sf::t("web-pages.rateOverlay.size.m") }, fn() { size_pref() == "compact" }, fn() { set_size("compact") })
-              ro_seg_btn_node(seg, fn() { sf::t("web-pages.rateOverlay.size.l") }, fn() { size_pref() == "expanded" }, fn() { set_size("expanded") })
+              ro_seg_btn_node(seg, 0, fn() { sf::t("web-pages.rateOverlay.size.s") }, fn() { size_now() == "mini" }, fn() { set_size("mini") })
+              ro_seg_btn_node(seg, 1, fn() { sf::t("web-pages.rateOverlay.size.m") }, fn() { size_now() == "compact" }, fn() { set_size("compact") })
+              ro_seg_btn_node(seg, 2, fn() { sf::t("web-pages.rateOverlay.size.l") }, fn() { size_now() == "expanded" }, fn() { set_size("expanded") })
             }, loc=ro_loc)
             |> ignore
           }, loc=ro_loc)
@@ -640,7 +680,7 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
       m.over(.Is(true), loc=ro_loc).points(.Is(true)) |> ignore
       let (ax, ay) = menu_at.v
       let items = fn() -> Array[Option[sf::MenuItem]] {
-        let cur_s = size_pref()
+        let cur_s = size_now()
         let cur_c = corner_now()
         [
           Some(sf::menu_item_of(sf::t("web-pages.rateOverlay.mini"), fn() { set_size("mini") }, checked=cur_s == "mini")),

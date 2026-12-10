@@ -82,7 +82,7 @@ test "a share following the workspace's whitelist reaches only the stations that
   debug_assert(share_refused(explicit,r,auto,"c","w1").is_none(),"explicit list admits c")
   debug_assert(share_refused(explicit,r,auto,"b","w1") == Some(NOT_FOR_IT),"explicit list refuses b")
   // ShareState persists autoPeers across restart so an away station keeps its last known word.
-  let st = ShareState::{ hosted: Map::new(), borrowed: Map::new(), auto_peers: auto, unclean: Map::new(), rest: [] }
+  let st = ShareState::{ hosted: Map::new(), borrowed: Map::new(), auto_peers: auto, unclean: Map::new(), rest: [], written: "" }
   let serialized = st.to_json()
   let auto_out = jget(serialized, "autoPeers")
   debug_assert(jtrue(auto_out, "b") && !jtrue(auto_out, "c"), "autoPeers serialized cleanly in ShareState")
@@ -148,7 +148,7 @@ test "a copy serves only the workspaces its host names that both stations are in
 }
 
 fn empty_state() -> ShareState {
-  ShareState::{hosted:Map::new(),borrowed:Map::new(),auto_peers:Map::new(),unclean:Map::new(),rest:[]}
+  ShareState::{hosted:Map::new(),borrowed:Map::new(),auto_peers:Map::new(),unclean:Map::new(),rest:[],written:""}
 }
 
 test "a copy taken away goes only once its lent login is out of its home: refused till then, done when asked again" {

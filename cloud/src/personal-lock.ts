@@ -3,15 +3,16 @@
 // not fork and a second genesis never silently overwrites an active lock, while still never being trusted for safety:
 // every entry must be signed by a device on the lock (`personFold`), and devices and stations verify entries locally
 // and pin monotonically.
-import { type Entry, entryHash, personFold } from "../../shared/lock.ts";
+import { type Entry, entryHash, personChain, personFold } from "../../shared/lock.ts";
+import { preservesRevocations } from "../../shared/revocations.ts";
 import type { LockHead } from "./types.ts";
 
 export type PersonalEntry = { v: 1; ws: string; seq: number; prev: string | null; at: number; kind: string; body: any; sig: any };
 
 /** At most this many entries in a lock: a person's devices, added and removed. */
 export const MAX_ENTRIES = 1024;
-/** At most this much of one entry. */
-const MAX_ENTRY = 4096;
+/** At most this much of one entry (16 KB covers ML-DSA-87 genesis/device entries: 3466-char key + 6170-char sig + body). */
+const MAX_ENTRY = 16384;
 
 /** Why a personal lock write was refused. `conflict`: true when the caller should inspect the current chain and retry or join. */
 export class PersonalLockRefused extends Error {
@@ -64,12 +65,33 @@ function parseAdding(raw: unknown): PersonalEntry[] {
   return adding;
 }
 
-function checkPersonFold(entries: PersonalEntry[], sub: string): void {
+function checkPersonFold(entries: PersonalEntry[], sub: string): ReturnType<typeof personFold> {
   try {
-    personFold(entries, sub);
+    return personFold(entries, sub);
   } catch {
     throw new PersonalLockRefused(409, "lock_refused");
   }
+}
+
+/** Whether a validated personal-lock chain is terminally retired. */
+export function isRetiredPersonal(entries: readonly PersonalEntry[]): boolean {
+  return entries.length > 0 && entries[entries.length - 1]!.kind === "chain.retire";
+}
+
+/** Validates a complete retired personal-lock chain submitted as an external tombstone for an unseen root. */
+export function validateExternalRetired(sub: string, root: string, raw: unknown): PersonalEntry[] {
+  const adding = parseAdding(raw);
+  if (adding[0]!.seq !== 0) throw new PersonalLockRefused(409, "lock_refused");
+  let inRoot: string;
+  try {
+    inRoot = hashOf(adding[0]!);
+  } catch {
+    throw new PersonalLockRefused(409, "lock_refused");
+  }
+  if (inRoot !== root) throw new PersonalLockRefused(409, "lock_conflict", true);
+  const folded = checkPersonFold(adding, sub);
+  if (folded.retired !== true) throw new PersonalLockRefused(409, "lock_refused");
+  return adding;
 }
 
 /**
@@ -101,12 +123,60 @@ function tryLinearAppend(sub: string, chain: PersonalEntry[], adding: PersonalEn
 }
 
 /**
+ * A same-root fork settled by the rules' own fork choice (`personChain`), never by the cloud: `adding` hangs off an entry
+ * of `kept` (its genesis, or a `prev` kept), the chain the rules choose among both holds every entry of `adding`, differs
+ * from `kept` and keeps every revocation `kept` made (shared/revocations.ts). Returns that chain, or null where `adding` does not beat `kept` (a lower branch, a device taken
+ * off coming back, another root), so the caller keeps `kept` and answers 409. Every device and station chooses the same
+ * chain from the same entries, so the cloud only stops holding a branch they all leave: it chooses nothing.
+ */
+function tryReconcile(sub: string, kept: PersonalEntry[], adding: PersonalEntry[], keptRoot: string): PersonalEntry[] | null {
+  const first = adding[0]!;
+  let keptHashes: Set<string>;
+  try {
+    keptHashes = new Set(kept.map(hashOf));
+    if (first.seq === 0 ? hashOf(first) !== keptRoot : first.prev === null || !keptHashes.has(first.prev)) return null;
+  } catch {
+    return null;
+  }
+  const ws = `person:${sub}`;
+  if (adding.some((e) => e.ws !== ws)) return null;
+  const all: PersonalEntry[] = [...kept];
+  const addingHashes: string[] = [];
+  try {
+    for (const e of adding) {
+      const h = hashOf(e);
+      addingHashes.push(h);
+      if (!keptHashes.has(h)) all.push(e);
+    }
+  } catch {
+    return null;
+  }
+  let chosen: { at: number[]; hashes: string[] };
+  try {
+    chosen = personChain(all, keptRoot);
+  } catch {
+    return null;
+  }
+  const win = chosen.at.map((i) => all[i]!);
+  if (win.length === 0 || win.length > MAX_ENTRIES || chosen.hashes[0] !== keptRoot) return null;
+  const on = new Set(chosen.hashes);
+  if (!addingHashes.every((h) => on.has(h))) return null;
+  if (win.length === kept.length && chosen.hashes.every((h, i) => keptHashes.has(h) && hashOf(kept[i]!) === h)) return null;
+  // (never a branch bringing back a device or web page the kept chain took off, or signed after the fork by one)
+  if (!preservesRevocations(kept, win, (e) => hashOf(e as PersonalEntry))) return null;
+  checkPersonFold(win, sub);
+  return win;
+}
+
+/**
  * Coordinates a personal lock write against `state`:
  * - Strict mode (`state.strict || opts.cas || opts.replace !== undefined`):
  *   - `seq === 0`: starts when empty, matches active idempotently, or replaces active ONLY when
  *     `opts.replace === activeGenesis`. Otherwise throws `409 lock_exists` (`conflict: true`).
  *   - `seq > 0` (or same-genesis continuation): strictly linear CAS against `state.entries`. Stale entries on an old
  *     replaced root or forked sequence return `409 lock_conflict` (`conflict: true`) without flipping active roots.
+ * - `opts.reconcile` (only where the strict linear append fails on a kept chain): a same-root branch that the rules'
+ *   fork choice prefers over the kept one (`tryReconcile`) replaces it; anything else is the same 409 as without it.
  * - Legacy pre-CAS mode (`!state.strict && !opts.cas && opts.replace === undefined`):
  *   - Keeps backward-compatible behavior for un-updated clients before the account latches (`seq === 0` overwrite for
  *     old `restart()`, `409 lock_refused` on non-matching `seq > 0`).
@@ -115,10 +185,10 @@ export function coordinatePersonal(
   sub: string,
   state: PersonalState,
   raw: unknown,
-  opts: { cas?: boolean; replace?: string } = {},
+  opts: { cas?: boolean; replace?: string; reconcile?: boolean } = {},
 ): ExtendPersonalResult {
   const adding = parseAdding(raw);
-  const strict = state.strict || opts.cas === true || opts.replace !== undefined;
+  const strict = state.strict || opts.cas === true || opts.replace !== undefined || opts.reconcile === true;
   const kept = state.entries;
   const keptRoot = kept.length > 0 ? hashOf(kept[0]!) : null;
   const baseSeq = adding[0]!.seq;
@@ -131,7 +201,9 @@ export function coordinatePersonal(
       throw new PersonalLockRefused(409, "lock_refused");
     }
     if (keptRoot === null) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict, changed: true, replaced: false };
     }
     if (keptRoot === inRoot) {
@@ -139,14 +211,21 @@ export function coordinatePersonal(
       if (linear !== null) {
         return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
       }
+      const settled = opts.reconcile === true ? tryReconcile(sub, kept, adding, keptRoot) : null;
+      if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
       throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
     }
     if (!strict) {
-      checkPersonFold(adding, sub);
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: false, changed: true, replaced: true };
     }
-    if (typeof opts.replace === "string" && opts.replace === keptRoot) {
-      checkPersonFold(adding, sub);
+    const keptRetired = isRetiredPersonal(kept);
+    if ((typeof opts.replace === "string" && opts.replace === keptRoot) || (keptRetired && (opts.replace === undefined || opts.replace === keptRoot))) {
+      if (checkPersonFold(adding, sub).retired === true) {
+        throw new PersonalLockRefused(409, "lock_refused");
+      }
       return { entries: adding, strict: true, changed: true, replaced: true };
     }
     throw new PersonalLockRefused(409, "lock_exists", true);
@@ -156,6 +235,8 @@ export function coordinatePersonal(
   if (linear !== null) {
     return { entries: linear.entries, strict, changed: linear.changed, replaced: false };
   }
+  const settled = opts.reconcile === true && keptRoot !== null ? tryReconcile(sub, kept, adding, keptRoot) : null;
+  if (settled !== null) return { entries: settled, strict, changed: true, replaced: false };
   throw new PersonalLockRefused(409, strict ? "lock_conflict" : "lock_refused", strict);
 }
 
@@ -165,23 +246,44 @@ export function extendPersonal(sub: string, kept: PersonalEntry[], raw: unknown,
 }
 
 /**
- * Strictly linearizes monotonic `device.remove` revocations on an archived replaced root without altering the account's
- * active personal lock root: ensures even after a stolen-login `replace`, devices still pinned to the old root can
- * revoke compromised devices without forking and without ever adding devices or workspace statements.
+ * Strictly linearizes monotonic `device.remove` / `chain.retire` entries on an archived replaced root without altering
+ * the account's active personal lock root; when `opts.reconcile` is true, also reconciles a recovery-signed
+ * `chain.retire` fork (even if shorter than `archived`) via `tryReconcile` (`personChain` + `preservesRevocations`),
+ * ensuring recovery retirement converges on archived roots too without ever leaving new active devices.
  */
-export function extendReplacedRevoke(sub: string, archived: PersonalEntry[], raw: unknown): { entries: PersonalEntry[]; changed: boolean } {
+export function extendReplacedRevoke(
+  sub: string,
+  archived: PersonalEntry[],
+  raw: unknown,
+  opts: { reconcile?: boolean } = {},
+): { entries: PersonalEntry[]; changed: boolean; reconciled?: true } {
   const adding = parseAdding(raw);
   if (archived.length === 0) throw new PersonalLockRefused(409, "lock_conflict", true);
   const baseSeq = adding[0]!.seq;
-  if (baseSeq === 0 && hashOf(adding[0]!) !== hashOf(archived[0]!)) {
+  const archivedRoot = hashOf(archived[0]!);
+  if (baseSeq === 0 && hashOf(adding[0]!) !== archivedRoot) {
     throw new PersonalLockRefused(409, "lock_conflict", true);
   }
   const freshStart = Math.max(0, archived.length - baseSeq);
   const fresh = adding.slice(freshStart);
-  if (fresh.some((e) => e.kind !== "device.remove")) {
+  const nonRevokeFresh = fresh.some((e) => e.kind !== "device.remove" && e.kind !== "chain.retire");
+  if (!opts.reconcile && nonRevokeFresh) {
     throw new PersonalLockRefused(409, "lock_refused", true);
   }
   const linear = tryLinearAppend(sub, archived, adding);
-  if (linear !== null) return linear;
+  if (linear !== null) {
+    if (nonRevokeFresh) throw new PersonalLockRefused(409, "lock_refused", true);
+    return linear;
+  }
+  if (opts.reconcile === true) {
+    const settled = tryReconcile(sub, archived, adding, archivedRoot);
+    if (settled !== null) {
+      const folded = checkPersonFold(settled, sub);
+      if (folded.retired === true && folded.retired_by === "recovery") {
+        return { entries: settled, changed: true, reconciled: true };
+      }
+    }
+  }
+  if (nonRevokeFresh) throw new PersonalLockRefused(409, "lock_refused", true);
   throw new PersonalLockRefused(409, "lock_conflict", true);
 }

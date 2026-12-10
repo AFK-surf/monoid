@@ -457,6 +457,9 @@ export class Sharing {
   private slotExpiryCancel: (() => void) | null = null;
   /// Last `${otherActive}:${cap}` pushed to each borrower (`${shareId}\0${peer}`), to avoid redundant pushes.
   private lastToldSlots = new Map<string, string>();
+  /// The stations each hosted share's slot counts were answered to (a claim, a renew, a copy): told as they change,
+  /// told of the share or not yet (a claim refused as full is told when a slot opens).
+  private slotPeers = new Map<string, Set<string>>();
   /// Cached active session counts on other stations (host + other borrowers) for each borrowed `shareId`.
   private borrowedOtherActive = new Map<string, number>();
   /// Host-reported effective concurrency cap for each borrowed `shareId` (null: unlimited).
@@ -1782,7 +1785,7 @@ export class Sharing {
         const accountKey = this.resolveAccountKey(now.profile);
         const hostCap = this.resolveAccountCap(now.profile) ?? null;
         const otherActive = this.hostOtherActiveFor(accountKey, peer);
-        this.lastToldSlots.set(`${id}\0${peer}`, `${otherActive}:${hostCap ?? ""}`);
+        this.answeredSlots(id, peer, `${otherActive}:${hostCap ?? ""}`);
         return { version: at, profile: portable(now.profile), email, allow: now.allow, ...(now.allowAuto ? { allowAuto: true } : {}), workspaces: this.sharedIn(now.profile), quotaRevision: state.hosted[id]?.quotaRevision ?? 0, otherActive, hostCap, slotEpoch: this.slotEpoch };
       }
       if (method === "share.slotClaim") {
@@ -2185,6 +2188,14 @@ export class Sharing {
     return out;
   }
 
+  /// What `peer` was answered of share `id`'s slots, kept as the sig its next change is weighed against.
+  private answeredSlots(id: string, peer: string, sig: string): void {
+    this.lastToldSlots.set(`${id}\0${peer}`, sig);
+    let peers = this.slotPeers.get(id);
+    if (!peers) this.slotPeers.set(id, (peers = new Set()));
+    peers.add(peer);
+  }
+
   /// Pushes each borrower of `accountKey`'s hosted shares its `otherActive` count if it changed. Its local count is read
   /// once and the remote slots walked once, whatever the number of shares and peers (`hosted`: those shares, when the
   /// caller has them).
@@ -2204,7 +2215,10 @@ export class Sharing {
     }
     for (const { id, profile } of shares) {
       const cap = this.resolveAccountCap(profile) ?? null;
-      for (const peer of Object.keys(state.hosted[id]!.told)) {
+      const allow = this.shares().get(id)?.allow ?? null;
+      const peers = new Set(Object.keys(state.hosted[id]!.told));
+      for (const peer of this.slotPeers.get(id) ?? []) if (this.mayUse(allow, peer)) peers.add(peer);
+      for (const peer of peers) {
         if (peer === skipPeer || this.deps.itself?.(peer) === true) continue;
         const otherActive = localActive + remoteTotal - (remoteByPeer.get(peer) ?? 0);
         const sig = `${otherActive}:${cap ?? ""}`;
@@ -2229,6 +2243,7 @@ export class Sharing {
     for (const key of [...this.lastToldSlots.keys()]) {
       if (key.startsWith(`${shareId}\0`)) this.lastToldSlots.delete(key);
     }
+    this.slotPeers.delete(shareId);
     this.scheduleSlotExpiry();
     if (affected.size > 0) {
       for (const key of affected) this.broadcastSlotsForAccount(key);
@@ -2308,7 +2323,7 @@ export class Sharing {
       existing.expiresAt = now + SLOT_LEASE_MS;
       this.scheduleSlotExpiry();
       const otherActive = this.hostOtherActiveFor(accountKey, peer);
-      this.lastToldSlots.set(`${shareId}\0${peer}`, `${otherActive}:${cap ?? ""}`);
+      this.answeredSlots(shareId, peer, `${otherActive}:${cap ?? ""}`);
       return { ok: true, otherActive, cap: cap ?? null, protection, slotEpoch: this.slotEpoch };
     }
     const localActive = this.deps.localActiveForAccount?.(accountKey) ?? 0;
@@ -2316,7 +2331,7 @@ export class Sharing {
     const totalActive = localActive + remoteActive;
     if (!force && cap !== undefined && cap > 0 && totalActive >= cap) {
       const otherActive = this.hostOtherActiveFor(accountKey, peer);
-      this.lastToldSlots.set(`${shareId}\0${peer}`, `${otherActive}:${cap}`);
+      this.answeredSlots(shareId, peer, `${otherActive}:${cap}`);
       return { ok: false, capped: true, active: totalActive, otherActive, cap, protection, slotEpoch: this.slotEpoch };
     }
     if (existing) {
@@ -2327,7 +2342,7 @@ export class Sharing {
     this.hostedSlots.set(slotKey, { peer, session, shareId, profileId: String(p.id), accountKey, expiresAt: now + SLOT_LEASE_MS });
     this.scheduleSlotExpiry();
     const otherActive = this.hostOtherActiveFor(accountKey, peer);
-    this.lastToldSlots.set(`${shareId}\0${peer}`, `${otherActive}:${cap ?? ""}`);
+    this.answeredSlots(shareId, peer, `${otherActive}:${cap ?? ""}`);
     this.broadcastSlotsForAccount(accountKey, peer);
     return { ok: true, otherActive, cap: cap ?? null, protection, slotEpoch: this.slotEpoch };
   }
@@ -2388,7 +2403,7 @@ export class Sharing {
       const accountKey = this.resolveAccountKey(own.profile);
       const cap = this.resolveAccountCap(own.profile) ?? null;
       const otherActive = this.hostOtherActiveFor(accountKey, peer);
-      this.lastToldSlots.set(`${id}\0${peer}`, `${otherActive}:${cap ?? ""}`);
+      this.answeredSlots(id, peer, `${otherActive}:${cap ?? ""}`);
       slots[id] = { otherActive, cap };
     }
     return { ok: true, slots, slotEpoch: this.slotEpoch };

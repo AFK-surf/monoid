@@ -216,6 +216,7 @@ enum Job {
   MemberSaidRead(MemberSaidReadJob)
   PeerOutflowRead(PeerOutflowReadJob)
   SharedOf(SharedOfJob)
+  SessionsOf(SessionsOfJob)
   CommaRouterTitle(CommaRouterTitleJob)
   CommaCapabilities(CommaCapabilitiesJob)
   MemberPace(MemberPaceJob)
@@ -550,6 +551,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(MemberSaidRead(job)) => job.run(w)
           Some(PeerOutflowRead(job)) => job.run(w)
           Some(SharedOf(job)) => job.run(w)
+          Some(SessionsOf(job)) => job.run(w)
           Some(CommaRouterTitle(job)) => job.run()
           Some(CommaCapabilities(job)) => job.run(w)
           Some(MemberPace(job)) => job.run(w)
@@ -703,6 +705,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     MemberSaidRead(j) => j.ask.answer(503, "application/json", "{\"error\":\"station stopping\"}")
     PeerOutflowRead(j) => j.req.answer(Err("station stopping"))
     SharedOf(j) => j.refuse()
+    SessionsOf(j) => j.refuse()
     CommaRouterTitle(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     CommaCapabilities(j) => { let _ = j.reply_ch.send(Err("station stopping")) }
     MemberPace(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")

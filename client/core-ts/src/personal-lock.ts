@@ -18,12 +18,16 @@ import { type Kind as RigKind, type Signed as RigSigned, signedBytes as rigBytes
 import type { Runner } from "./runtime.ts";
 import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
-import { ed25519Ok } from "./vault/verified.ts";
+import { MLDSA87_ALG, isMlDsa87KeyId, parseMlDsa87KeyId, parseMlDsa87Sig } from "../../../shared/pq-sig.ts";
+import { ed25519Ok, mldsa87Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
+import { preservesRevocations } from "../../../shared/revocations.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, chunkLockEntries, isUncertainCloudTransport, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
+
+const EMPTY_PINNED: readonly Entry[] = Object.freeze([]);
 
 /// A lock's name in its entries (and among what a new device asks to be let into).
 export const personOf = (sub: string) => `person:${sub}`;
@@ -194,17 +198,46 @@ export type Chain = {
   readonly genesis?: string;
   readonly recoveryPubs?: Readonly<Record<string, string>>;
   readonly recoverySucceeds?: Readonly<Record<string, readonly PersonSucceed[]>>;
+  readonly retired?: boolean;
+  readonly successor?: string;
+  readonly retiredBy?: "device" | "recovery";
 };
 
+/// Whether a validated personal-lock chain is terminally retired.
+export function isRetiredChain(entries: readonly Entry[]): boolean {
+  return entries.length > 0 && entries[entries.length - 1]?.kind === "chain.retire";
+}
+
+/// Fast-path cryptographic retirement check: avoids folding active chains on wire re-reads while still verifying any
+/// candidate ending with `chain.retire` via `checkChain` so forged tails never hide active roots.
+function isValidRetired(entries: readonly Entry[], sub: string): boolean {
+  return isRetiredChain(entries) && checkChain(entries, sub)?.retired === true;
+}
+
 /// What the rules are given to hash and check signatures with, here and in src/lock-moved.ts.
+function verifiesMlDsa87(keyId: string, sigB64: string, bytes: Uint8Array): boolean {
+  const pk = parseMlDsa87KeyId(keyId);
+  const sig = parseMlDsa87Sig(sigB64);
+  return pk !== null && sig !== null && mldsa87Ok(sig, bytes, pk);
+}
+
 export const crypto = {
   sha256Hex: (text: string) => hex(sha256(utf8(text))),
-  sigValid: (sig: J, hash: string) => sig?.alg === "Ed25519" && typeof sig.key === "string" && typeof sig.sig === "string" && verifies(sig.key, sig.sig, signedBytes(hash)),
-  validKeyId: (id: string) => /^ed25519:[0-9a-f]{64}$/.test(id),
+  sigValid: (sig: J, hash: string) => {
+    if (typeof sig?.key !== "string" || typeof sig?.sig !== "string") return false;
+    if (sig.alg === "Ed25519") return verifies(sig.key, sig.sig, signedBytes(hash));
+    if (sig.alg === MLDSA87_ALG) return verifiesMlDsa87(sig.key, sig.sig, signedBytes(hash));
+    return false;
+  },
+  validKeyId: (id: string) => /^ed25519:[0-9a-f]{64}$/.test(id) || isMlDsa87KeyId(id),
   endpointProof: () => false,
   /// (a form a device's signer signs under a tag of its own: `tag`, a NUL, the 32 bytes of `digest`; a moved
   /// workspace's `bind`, rules/src/lock/roster.mbt `bind_tag`)
-  taggedSigValid: (key: string, sig: string, tag: string, digest: string) => /^[0-9a-f]{64}$/.test(digest) && verifies(key, sig, concatBytes(utf8(`${tag}\0`), unhex(digest))),
+  taggedSigValid: (key: string, sig: string, tag: string, digest: string) => {
+    if (!/^[0-9a-f]{64}$/.test(digest)) return false;
+    const msg = concatBytes(utf8(`${tag}\0`), unhex(digest));
+    return isMlDsa87KeyId(key) ? verifiesMlDsa87(key, sig, msg) : verifies(key, sig, msg);
+  },
 };
 
 const concatBytes = (a: Uint8Array, b: Uint8Array) => {
@@ -248,6 +281,9 @@ export function checkChain(entries: readonly Entry[], sub: string): Chain | null
         genesis: out.genesis,
         ...(out.recovery_pubs !== undefined ? { recoveryPubs: out.recovery_pubs as Record<string, string> } : {}),
         ...(out.recovery_succeeds !== undefined ? { recoverySucceeds: out.recovery_succeeds as Record<string, PersonSucceed[]> } : {}),
+        ...(out.retired === true ? { retired: true } : {}),
+        ...(typeof out.retired_by === "string" ? { retiredBy: out.retired_by as "device" | "recovery" } : {}),
+        ...(typeof out.successor === "string" ? { successor: out.successor as string } : {}),
       };
   folded.set(entries, { sub, chain });
   return chain;
@@ -671,7 +707,7 @@ export class PersonalLock {
 
   /// The chain pinned here as read so far, its entries from the genesis (read only).
   pinnedOf(sub: string): readonly Entry[] {
-    return this.#pinned.get(sub) ?? [];
+    return this.#pinned.get(sub) ?? EMPTY_PINNED;
   }
 
   /// The chain pinned here as read so far, what it says.
@@ -1148,8 +1184,37 @@ export class PersonalLock {
   /// `reached`: every station asked that may keep it answered (those of workspaces not reached now aside).
   /// `elsewhere`: the locks of other geneses they keep beside the one pinned (`#othersIn`). A change in them is told
   /// (`changed`): nothing else would show it, as the standing here stays the same.
+  /// Roots in `chains` whose fork-choice merged winning branch is validly retired (fast-pathed to zero folds when no
+  /// chain ends with `chain.retire`). Ensures a losing `by: "device"` retire branch never hides a winning active fork
+  /// and an unverifiable/forged chain never hides a root.
+  #retiredRootsOf(sub: string, chains: readonly Entry[][]): Set<string> {
+    const maybe = new Set<string>();
+    for (const c of chains) {
+      if (isRetiredChain(c)) maybe.add(rootOf(c));
+    }
+    const retired = new Set<string>();
+    if (maybe.size === 0) return retired;
+    const byRoot = new Map<string, Entry[]>();
+    for (const c of chains) {
+      if (c.length === 0) continue;
+      const r = rootOf(c);
+      if (!maybe.has(r) || checkChain(c, sub) === null) continue;
+      const cur = byRoot.get(r);
+      byRoot.set(r, cur === undefined ? c : this.#mergeSameRoot(sub, r, cur, c));
+    }
+    for (const [r, merged] of byRoot) {
+      if (isValidRetired(merged, sub)) retired.add(r);
+    }
+    return retired;
+  }
+
   #heardOf(sub: string, no: number, chains: readonly Entry[][], fresh: boolean, reached: boolean, elsewhere: readonly (readonly Entry[])[], unansweredStations: readonly string[] = [], storeFresh = fresh): LockRead {
-    const roots = [...new Set(chains.flatMap((c) => (c.length === 0 || this.#isLeft(sub, c) ? [] : [rootOf(c)])))];
+    const retiredRoots = this.#retiredRootsOf(sub, chains);
+    const roots = [...new Set(chains.flatMap((c) => {
+      if (c.length === 0 || this.#isLeft(sub, c)) return [];
+      const r = rootOf(c);
+      return retiredRoots.has(r) ? [] : [r];
+    }))];
     const none = (this.#pinned.get(sub)?.length ?? 0) === 0 && roots.length === 0;
     const makeRead = (isFresh: boolean): LockRead => {
       const unasked = !isFresh && reached ? (this.#env.stations?.unasked?.(sub) ?? []) : [];
@@ -1209,11 +1274,12 @@ export class PersonalLock {
         turn.set(g, Math.min(turn.get(g) ?? i, i));
       });
     }
-    const ranked = [...byRoot.keys()].sort((a, b) => count.get(b)! - count.get(a)! || turn.get(a)! - turn.get(b)! || (a < b ? -1 : a > b ? 1 : 0)).slice(0, CANDIDATE_ROOTS_MAX);
+    const ranked = [...byRoot.keys()].sort((a, b) => count.get(b)! - count.get(a)! || turn.get(a)! - turn.get(b)! || (a < b ? -1 : a > b ? 1 : 0));
     const had = this.#othersFolded.get(sub);
     const now = new Map<string, { key: string; chain: Entry[] | null }>();
     const out: Entry[][] = [];
     for (const g of ranked) {
+      if (out.length >= CANDIDATE_ROOTS_MAX) break;
       const cs = byRoot.get(g)!;
       const key = [...new Set(cs.map(headOf))].sort().join(",");
       const known = had?.get(g);
@@ -1230,7 +1296,7 @@ export class PersonalLock {
         }
       }
       now.set(g, { key, chain });
-      if (chain !== null) out.push(chain);
+      if (chain !== null && !isValidRetired(chain, sub)) out.push(chain);
     }
     this.#othersFolded.set(sub, now);
     return out;
@@ -1358,7 +1424,13 @@ export class PersonalLock {
     const words = this.#env.stations?.words?.(sub);
     if (words === undefined) return [];
     const listed = words.listed === undefined ? null : new Set(words.listed);
-    return [...words.said].filter(([id]) => listed === null || listed.has(id)).flatMap(([, cs]) => cs.filter((c) => c.length > 0 && !this.#isLeft(sub, c) && checkChain(c, sub) !== null));
+    const all = [...words.said].filter(([id]) => listed === null || listed.has(id)).flatMap(([, cs]) => cs);
+    const retiredRoots = this.#retiredRootsOf(sub, all);
+    return all.filter((c) => {
+      if (c.length === 0 || this.#isLeft(sub, c) || retiredRoots.has(rootOf(c))) return false;
+      const ch = checkChain(c, sub);
+      return ch !== null && ch.retired !== true;
+    });
   }
 
   /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
@@ -1373,7 +1445,9 @@ export class PersonalLock {
     const myKey = this.#keyOf(sub);
     const out = new Map<string, Device>();
     for (const c of this.elsewhere(sub, read) ?? []) {
-      for (const d of checkChain(c, sub)?.devices.values() ?? []) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
+      const ch = checkChain(c, sub);
+      if (ch === null || ch.retired === true) continue;
+      for (const d of ch.devices.values()) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
     }
     return [...out.values()];
   }
@@ -1477,7 +1551,6 @@ export class PersonalLock {
       if (this.#rejectedTofu.get(sub)?.has(g)) return;
       const cur = byKey.get(g);
       if (cur === undefined) {
-        if (byKey.size >= CANDIDATE_ROOTS_MAX) return;
         byKey.set(g, c);
       } else {
         byKey.set(g, this.#mergeSameRoot(sub, g, cur, c));
@@ -1485,7 +1558,7 @@ export class PersonalLock {
     };
     for (const c of prev) add(c);
     for (const c of chains) add(c);
-    const list = [...byKey.values()];
+    const list = [...byKey.values()].filter((c) => checkChain(c, sub)?.retired !== true).slice(0, CANDIDATE_ROOTS_MAX);
     if (list.length === 0) this.#candidates.delete(sub);
     else this.#candidates.set(sub, list);
     this.#clearCandidateCache(sub);
@@ -1534,7 +1607,19 @@ export class PersonalLock {
       if (checkChain(candidate, sub) !== null && (best === null || candidate.length > best.length)) best = candidate;
     }
     if (mine.length > 0) return { chain: best ?? [], more: mine.filter((c) => c !== best).flat() };
-    for (const c of chains) if (c.length > 0 && !this.#isLeft(sub, c) && checkChain(c, sub) !== null) best = c;
+    const byRoot = new Map<string, Entry[]>();
+    for (const c of chains) {
+      if (c.length === 0 || this.#isLeft(sub, c) || checkChain(c, sub) === null) continue;
+      const g = entryHash(c[0]!);
+      const cur = byRoot.get(g);
+      const merged = cur === undefined ? c : this.#mergeSameRoot(sub, g, cur, c);
+      byRoot.delete(g);
+      byRoot.set(g, merged);
+    }
+    for (const merged of byRoot.values()) {
+      const ch = checkChain(merged, sub);
+      if (ch !== null && ch.retired !== true) best = merged;
+    }
     return { chain: best ?? [], more: [] };
   }
 
@@ -1556,7 +1641,9 @@ export class PersonalLock {
       const entries = this.#isLeft(sub, heard) ? [] : heard;
       const was = this.#stands(sub);
       const pinned = this.#pinned.get(sub) ?? [];
-      const holds = checkChain(entries, sub) !== null;
+      const checkedEntries = checkChain(entries, sub);
+      const holds = checkedEntries !== null;
+      const holdsActive = checkedEntries !== null && checkedEntries.retired !== true;
       const grows = pinned.length > 0 && holds && entries.length >= pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(entries[i]!));
       // The one pinned as far as it went some entries ago: who was read is behind on it (a station away while a device
       // was let in, read alone as its link opened; the cloud, told each entry and never waited on). It is no lock begun
@@ -1567,9 +1654,9 @@ export class PersonalLock {
         const t = this.#chosen(sub, [...(ofPinned ? entries : []), ...more]);
         if (t !== null && t.changed) yield* this.#pin(sub, t.kept.entries, t.kept.aside);
         this.#seenBeside(sub, from);
-        // (who was read behind on the chain pinned, or keeping none of it: brought it, as below)
-        if (behind || entries.length === 0) {
-          const now = this.#pinned.get(sub) ?? [];
+        // (who was read behind on the chain pinned, or keeping none of it: brought it, as below; never re-upload an already-retired chain to a keeper that does not hold it)
+        const now = this.#pinned.get(sub) ?? [];
+        if (behind || (entries.length === 0 && !isRetiredChain(now))) {
           if (stations) yield* this.#bringPinned(sub, now, heard);
           else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: now })));
         }
@@ -1579,14 +1666,14 @@ export class PersonalLock {
       } else if (pinned.length > 0) {
         // (none of it, behind on it, or a chain of another genesis: told as `#seenBeside` says)
         this.#seenBeside(sub, from);
-        if (entries.length === 0 || behind) {
+        if (behind || (entries.length === 0 && !isRetiredChain(pinned))) {
           // (the cloud, or the stations, lost it, never had it, or are behind on it: brought back)
           if (stations) yield* this.#bringPinned(sub, pinned, heard);
           // (forked, never waited on: what the cloud keeps is for the devices from before, and counts for nothing here)
           else this.#env.runner.fork(Effect.ignore(this.#env.cloud(sub, "POST", PATH, { entries: pinned })));
         }
       } else if (
-        holds
+        holdsActive
         && stations
         && entries.length > 0
         && this.#tofuWal.get(sub)?.root === entryHash(entries[0]!)
@@ -1628,7 +1715,7 @@ export class PersonalLock {
           this.#putSeen(sub, reconciled, from.n);
         }
       } else if (
-        holds
+        holdsActive
         && entries.length > 0
         && stations
         && this.#prereg.get(sub)?.claimed === true
@@ -1669,7 +1756,7 @@ export class PersonalLock {
           this.#putSeen(sub, entries, from.n);
         }
       } else if (
-        holds
+        holdsActive
         && entries.length > 0
         && this.#cloudGenesis.get(sub) !== undefined
         && this.#myKey !== null
@@ -1696,14 +1783,14 @@ export class PersonalLock {
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
-      } else if (holds && entries.length > 0 && stations && (yield* this.#putOnBy(sub, entries))) {
+      } else if (holdsActive && entries.length > 0 && stations && (yield* this.#putOnBy(sub, entries))) {
         // (pinned meanwhile, by a read or an act while the device's id was read, or begun anew here: that decides)
         if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
           yield* this.#pin(sub, entries);
           this.#putSeen(sub, null);
           this.#candidates.delete(sub);
         }
-      } else if (holds && entries.length > 0) {
+      } else if (holdsActive && entries.length > 0) {
         this.#cloudSeen.delete(sub);
         this.#putSeen(sub, entries, from.n);
       // (none kept by them all: a read of one station, or a refusal, says only that one keeps none of it;
@@ -1737,8 +1824,9 @@ export class PersonalLock {
     if (from.chains === null || pinned.length === 0 || words === undefined) return;
     const root = entryHash(pinned[0]!);
     const rejected = this.#rejectedTofu.get(sub);
-    // (kept by any station that said it, listed lately or not: noted as one that keeps it, for the reads to come)
-    const keepers = [...words.said].flatMap(([id, said]) => (said.some((c) => c.length > 0 && !this.#isLeft(sub, c) && rootOf(c) === root) ? [id] : []));
+    // (kept active by any station that said it, listed lately or not: noted as one that keeps it, for the reads to come;
+    // a validly retired copy of `root` no longer counts as keeping it active so `replaced` can engage once migrated)
+    const keepers = [...words.said].flatMap(([id, said]) => (said.some((c) => c.length > 0 && !this.#isLeft(sub, c) && rootOf(c) === root && !isValidRetired(c, sub)) ? [id] : []));
     const keeps = keepers.length > 0;
     // (the stations that may keep it: the cloud's view's seen lately, and each heard keeping it within KEEPER_SECS,
     // listed or not, so a cloud withholding one that keeps it holds `replaced` back; none of them, nothing decides it,
@@ -1753,7 +1841,8 @@ export class PersonalLock {
       for (const c of words.said.get(id) ?? []) {
         if (c.length === 0 || this.#isLeft(sub, c)) continue;
         const r = rootOf(c);
-        if (r !== root && !(rejected?.has(r) ?? false) && checkChain(c, sub) !== null) {
+        const ch = r !== root && !(rejected?.has(r) ?? false) ? checkChain(c, sub) : null;
+        if (ch !== null && ch.retired !== true) {
           theirs = true;
           other = c;
         }
@@ -1899,12 +1988,15 @@ export class PersonalLock {
   }
 
   /// The lock pinned with `brought` kept (src/lock-keep.ts): the chain the rules choose among it, what is aside and
-  /// what was brought; null where they find none (the chain pinned does not hold by them).
+  /// what was brought; null where they find none (the chain pinned does not hold by them), or where it would go over to
+  /// a branch reviving what the pinned chain took off (shared/revocations.ts), whoever brought it.
   #chosen(sub: string, brought: Entry[]): ReturnType<typeof keep> | null {
     const pinned = this.#pinned.get(sub) ?? [];
     if (pinned.length === 0) return null;
     try {
-      return keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      const t = keep({ entries: pinned, aside: this.#aside.get(sub) ?? [] }, brought, personRules(sub, entryHash(pinned[0]!)));
+      // (never over to a branch bringing back a device or web page the pinned chain took off: shared/revocations.ts)
+      return t.moved && !preservesRevocations(pinned, t.kept.entries, (e) => entryHash(e as Entry)) ? null : t;
     } catch {
       return null;
     }
@@ -2245,6 +2337,7 @@ export class PersonalLock {
     const pinned = this.chain(sub);
     if (this.#seen.has(sub) && (this.#pinned.get(sub)?.length ?? 0) > 0) return "replaced";
     if (pinned !== null && (this.#pinned.get(sub)?.length ?? 0) > 0) {
+      if (pinned.retired === true) return "outside";
       const myKey = this.#keyOf(sub);
       return myKey !== null && pinned.devices.has(myKey) ? "member" : "outside";
     }
@@ -2625,8 +2718,9 @@ export class PersonalLock {
 
   /// Single monotonic-pin application gate for all Cloud readbacks (`verifyCommitted`, `#commitAppendToCloud`,
   /// `#syncFromCloud`): synchronously re-reads the live local pin AFTER any async awaits and advances it ONLY when
-  /// `entries` shares the exact same root and strictly extends it (or wins fork choice when branching). Never rolls
-  /// back a newer local pin (e.g. a delayed N+1 response arriving after N+2 was already pinned).
+  /// `entries` shares the exact same root and strictly extends it (or wins fork choice when branching; a branch that
+  /// loses is kept aside and said `same_or_behind`). Never rolls back a newer local pin (e.g. a delayed N+1 response
+  /// arriving after N+2 was already pinned).
   #advanceSameRoot(sub: string, entries: Entry[]): Effect.Effect<"advanced" | "same_or_behind" | "foreign_or_unpinned", CoreError> {
     return Effect.gen({ self: this }, function* () {
       const latest = this.#pinned.get(sub) ?? [];
@@ -2648,7 +2742,8 @@ export class PersonalLock {
           yield* this.#pin(sub, t.kept.entries, t.kept.aside);
           this.#cloudSeen.delete(sub);
           this.#env.changed();
-          return "advanced" as const;
+          // (a branch the rules put below the pinned one only kept aside: the chain pinned stands, the cloud behind it)
+          if (t.moved) return "advanced" as const;
         }
       }
       return "same_or_behind" as const;
@@ -2663,6 +2758,9 @@ export class PersonalLock {
   /// - Atomic `adding`: historical prefix catch-up (`chain.slice(cloudEntries.length, prefixLen)`) runs ONLY when
   ///   Cloud is strictly behind `prefixLen = adding[0].seq` and chunks ONLY the historical prefix, then submits the
   ///   entire `adding` batch in ONE atomic CAS POST so sibling `device.remove` or multi-statement batches never split.
+  /// - A fork from before the cloud's CAS whose branch the cloud holds loses by the rules to the one pinned here: the
+  ///   pinned branch from where they part (never `adding`) goes to the cloud in one write with `reconcile: true`
+  ///   (`settleFork`), then `adding` goes by the strict linear CAS as ever; at most once a commit.
   /// - Per-root linearized old-root revocation: if Cloud returns a verified foreign active root (e.g. stolen-login
   ///   `replace`) while `adding` (and any unpinned tail) consists solely of monotonic `device.remove`, coordinates
   ///   strictly linearly via Cloud CAS against `root: oldRoot` (preventing forks on `oldRoot` and never altering the
@@ -2680,10 +2778,10 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       const deadline = (yield* Clock.currentTimeMillis) + CLOUD_WRITE_MS;
       const remaining = () => Effect.map(Clock.currentTimeMillis, (nowMs) => Math.max(0, deadline - nowMs));
-      const post = (entries: Entry[], reserveGetMs: number, targetRoot?: string): Effect.Effect<unknown, CoreError> =>
+      const post = (entries: Entry[], reserveGetMs: number, targetRoot?: string, reconcile = false): Effect.Effect<unknown, CoreError> =>
         Effect.gen({ self: this }, function* () {
           let tries = 0;
-          const payload = targetRoot ? { entries, cas: true, root: targetRoot } : { entries, cas: true };
+          const payload = targetRoot ? { entries, cas: true, root: targetRoot } : reconcile ? { entries, cas: true, reconcile: true } : { entries, cas: true };
           for (;;) {
             const rem = yield* remaining();
             if (rem <= 0) return yield* Effect.fail(cloudSilent());
@@ -2720,7 +2818,25 @@ export class PersonalLock {
           return true;
         });
 
-      const runOnRoot = (targetRoot?: string): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { foreignRoot: CoreError }, CoreError> =>
+      // A fork from before the cloud's CAS, the cloud on the branch the rules put below the one pinned here (stations
+      // and devices that keep both choose the pinned one, so the cloud's strict CAS would refuse every write after it
+      // for ever): the pinned branch from where they part, nothing unpinned, put to the cloud once with `reconcile`,
+      // which takes it only where the rules choose it over its own (cloud/src/personal-lock.ts `tryReconcile`).
+      const settleFork = (cloudEntries: Entry[]): Effect.Effect<boolean, CoreError> =>
+        Effect.gen({ self: this }, function* () {
+          const latest = this.#pinned.get(sub) ?? [];
+          let forkSeq = 0;
+          while (forkSeq < latest.length && forkSeq < cloudEntries.length && entryHash(latest[forkSeq]!) === entryHash(cloudEntries[forkSeq]!)) forkSeq++;
+          if (forkSeq === 0 || forkSeq >= latest.length || forkSeq >= cloudEntries.length) return false;
+          // (one write, never chunks: the cloud is never left on a head part of the way along the branch)
+          const branch = latest.slice(forkSeq);
+          const step = yield* Effect.result(post(branch, 3_000, undefined, true));
+          if (step._tag === "Success") return true;
+          if (isConflict(step.failure)) return false;
+          return yield* verifyCommitted(step.failure, branch);
+        });
+
+      const runOnRoot = (targetRoot?: string, reconciled = false): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { foreignRoot: CoreError }, CoreError> =>
         Effect.gen({ self: this }, function* () {
           const first = yield* Effect.result(post(adding, 3_000, targetRoot));
           if (first._tag === "Success") return "ok" as const;
@@ -2774,6 +2890,10 @@ export class PersonalLock {
           const pinnedAfter = this.#pinned.get(sub) ?? [];
           if (adv === "advanced" || (pinnedAfter.length > prefixLen && rootOf(pinnedAfter) === rootOf(cloudEntries))) {
             return { conflict: true as const, error: err };
+          }
+          // (the pinned branch beats the cloud's: settled once, then `adding` committed linearly after it as ever)
+          if (adv === "same_or_behind" && targetRoot === undefined && !reconciled && (yield* settleFork(cloudEntries))) {
+            return yield* runOnRoot(undefined, true);
           }
           return yield* Effect.fail(err);
         });
@@ -4080,14 +4200,20 @@ export class PersonalLock {
     if (several !== null) {
       const myKey = this.#keyOf(sub);
       const out = new Map<string, Device>();
-      for (const c of several) for (const d of checkChain(c, sub)?.devices.values() ?? []) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
+      for (const c of several) {
+        const ch = checkChain(c, sub);
+        if (ch === null || ch.retired === true) continue;
+        for (const d of ch.devices.values()) if (d.key !== myKey && !out.has(d.id)) out.set(d.id, d);
+      }
       return [...out.values()];
     }
     const seen = this.#seen.get(sub);
     const mine = seen !== undefined && seen.length > 0 && !(this.#notMine.get(sub)?.has(rootOf(seen)) ?? false) ? seen : undefined;
     const entries = mine ?? this.#pinned.get(sub) ?? [];
+    const ch = checkChain(entries, sub);
+    if (ch === null || ch.retired === true) return [];
     const myKey = this.#keyOf(sub);
-    return [...(checkChain(entries, sub)?.devices.values() ?? [])].filter((d) => d.key !== myKey);
+    return [...ch.devices.values()].filter((d) => d.key !== myKey);
   }
 
   /// An act's statements left pending (`say`'s `{pending}`, its `id`) whose part past the lock then failed (the cloud's

@@ -89,12 +89,16 @@ pub fn work_text(turns : base_codec::Json, session : base_codec::Json, lang : St
   if minutes < 1.0 {
     return base_codec::json_str(i18n::tr(lang, "core-views.agent.workUnderMinute"))
   }
-  let time = if minutes < 60.0 {
+  base_codec::json_str(i18n::tr(lang, "core-views.agent.work", args=[("time", br_minutes_words(minutes, lang))]))
+}
+
+/// `present.ts` `minutesWords`: a span of whole minutes in words, as an agent's work says it: 5 分钟, 2 小时 5 分.
+pub fn br_minutes_words(minutes : Double, lang : String) -> String {
+  if minutes < 60.0 {
     i18n::tr(lang, "core-views.agent.minutes", args=[("m", ch_num_text(minutes))])
   } else {
     i18n::tr(lang, "core-views.agent.hours", args=[("h", ch_num_text((minutes / 60.0).floor())), ("m", ch_num_text(minutes % 60.0))])
   }
-  base_codec::json_str(i18n::tr(lang, "core-views.agent.work", args=[("time", time)]))
 }
 
 /// `jobs.ts` `tone`: a job's dot.
@@ -328,11 +332,9 @@ pub fn js_fixed2(v : Double) -> String {
   // (2 · 100 · v against 2n ± 1: `q / 2^e` against an odd whole number)
   let q = mi * 200L
   let cmp = fn(k : Int64) -> Int {
-    if e >= 62 {
-      return if q == 0L && k == 0L { 0 } else { -1 }
-    }
-    let qh = q >> e
-    let r = q - (qh << e)
+    // (`q` is under 2^61: past 62 halvings it is a fraction of 1, its whole part none)
+    let qh = if e >= 63 { 0L } else { q >> e }
+    let r = if e >= 63 { q } else { q - (qh << e) }
     if qh > k { 1 } else if qh < k { -1 } else if r > 0L { 1 } else { 0 }
   }
   let mut n = (v * 100.0 + 0.5).floor().to_int64()

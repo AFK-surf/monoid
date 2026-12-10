@@ -125,6 +125,8 @@ export interface Env {
   ACCESS_AUD?: string;
   /** Ed25519 private JWK (JSON) that signs station grants. */
   GRANT_SIGNING_JWK: string;
+  /** Optional 32-byte base64url FIPS 204 ML-DSA-87 seed published alongside GRANT_SIGNING_JWK for PQ offline credentials & relay tokens. */
+  GRANT_MLDSA87_SEED?: string;
   /** The Google Cloud service account (its JSON) that writes traces and logs to its project (tracing.ts); without it nothing is sent. */
   GCP_TELEMETRY?: string;
   /** still.fail cloud's VAPID key for Web Push (webpush.ts): the P-256 public point and private scalar, base64url. Without them there is no Web Push. */

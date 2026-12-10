@@ -102,7 +102,7 @@ fn md_pieces_read(text : String, tree : Option[codec::Json]) -> Option[Array[MdP
         let mut r = 0
         while r < all {
           let upto = if r + md_table_piece_rows < all { r + md_table_piece_rows } else { all }
-          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), last: false })
+          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: true, last: false })
           r = upto
         }
       }
@@ -111,11 +111,11 @@ fn md_pieces_read(text : String, tree : Option[codec::Json]) -> Option[Array[MdP
         let mut r = 0
         while r < all {
           let upto = if r + md_list_piece_items < all { r + md_list_piece_items } else { all }
-          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), last: false })
+          out.push(MdPiece::{ from: i, upto: i + 1, rows: Some((r, upto)), table: false, last: false })
           r = upto
         }
       }
-      _ => out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, last: false })
+      _ => out.push(MdPiece::{ from: i, upto: i + 1, rows: Option::None, table: false, last: false })
     }
   }
   guard out.length() > 1 else { return Option::None }
