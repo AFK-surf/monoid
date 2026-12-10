@@ -17,6 +17,8 @@ import "sync"
 
 extern "C" fn mb_core_emit(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Int
 extern "C" fn pion_core_wall_now_ms() -> Int64
+/// A monotonic clock in µs (`core_runtime_bridge.c`): what the core times of its own work by (`sync` `timed_part`).
+extern "C" fn pion_core_mono_us() -> Int64
 extern "C" fn pion_core_utc_offset_min(ms : Int64) -> Int
 extern "C" fn pion_core_dscp_supported() -> Int
 extern "C" fn pion_core_log_warn(msg : Ptr, len : Int64) -> Unit
@@ -155,6 +157,8 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
     None => (-1).to_int64()
     Some(sess) => {
       let mut next_due = drain_and_emit(sess)
+      // (the app's messages waiting: they go first, this wake's upkeep after them, `core_pion.c` running one a turn)
+      if app_waits() { return 0L }
       flush_credential_receipts(sess)
       // (each account's slot's own Markdown and rows, the primary's first: `account_slots.pion`)
       let mut ready = false
@@ -172,7 +176,7 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
         if s.core.cache_usage_turn() { ready = true }
         if s.core.md_ahead_has_work() {
           let more = s.core.md_ahead_step()
-          if more || s.core.outbox.waiting() > 0 { return 0L }
+          if more || s.core.outbox.waiting() > 0 || app_waits() { return 0L }
         }
         match s.core.md_upgrade_turn() {
           Some(delay) => {

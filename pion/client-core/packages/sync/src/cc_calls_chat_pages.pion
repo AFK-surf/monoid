@@ -159,13 +159,17 @@ fn ClientCore::forget_chat_pages(self : ClientCore, prefix : String) -> Unit {
 /// The chat's last entry (its summary's `last`), else the last held.
 fn ClientCore::chat_latest(self : ClientCore, station : String, thread : Int) -> Int {
   let held_last = match store::log_max_n(self.db, "entry", station, thread) { sql::SqlResult::Ok(n) => n; _ => 0 }
-  match store::get_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(Some(t)) =>
-    match t.last {
+  latest_of(match store::get_thread(self.db, station, thread) { sql::SqlResult::Ok(t) => t; _ => None }, held_last)
+}
+
+/// A thread's latest entry: its summary's `last` or the highest held (`held_last`), whichever is higher.
+fn latest_of(summary : Option[store::ThreadRecord], held_last : Int) -> Int {
+  match summary {
+    Some(t) => match t.last {
       Some(l) => if l > held_last { l } else { held_last }
       None => held_last
     }
-    _ => held_last
+    None => held_last
   }
 }
 

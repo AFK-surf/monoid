@@ -30,8 +30,8 @@ test "parity(accounts-login): ANSI stripping, device code/URL extraction, claude
     "callback URL parsed to code#state",
   )
   debug_assert(claude_code_of("", auth_url).is_err(), "empty code refused")
-  debug_assert(claude_code_of("onlycode_no_hash", auth_url).is_err(), "missing #state refused")
-  debug_assert(claude_code_of("mycode#wrong_state", auth_url).is_err(), "mismatched state refused")
+  debug_assert(claude_code_of("onlycode_no_hash", auth_url) == Err("station.login.claudeIncompleteCode"), "missing #state refused, saying what to paste")
+  debug_assert(claude_code_of("mycode#wrong_state", auth_url) == Err("station.login.claudeWrongState"), "mismatched state refused as another sign-in's")
   debug_assert(
     claude_code_of("https://claude.ai/oauth/authorize?code=fake&state=st_xyz_99", auth_url).is_err(),
     "authorize URL refused as callback",
@@ -105,7 +105,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   // 2. Bad Claude code reaches claude_code_of, is refused 400 with state-mismatch error, and keeps state=needs_code.
   let (bad_rep, bad_changed) = logins.submit_code("lg-claude-1", "{\"code\":\"wrong#bad_state\"}", workspace=Some("ws-1"))
   debug_assert(bad_rep.status == 400 && !bad_changed, "mismatched state refused 400 without ending login")
-  debug_assert(bad_rep.body.contains("state") || bad_rep.body.contains("match"), "bad code error must come from claude_code_of, not not_waiting: " + bad_rep.body)
+  debug_assert(bad_rep.body.contains("from another sign-in"), "bad code error must come from claude_code_of (station.login.claudeWrongState), not not_waiting: " + bad_rep.body)
   debug_assert(p.state == "needs_code", "login stays needs_code after bad code")
 
   // 3. Cross-workspace submit_code (403/404) and drop_login (404) refused without mutating ws-1 login.
@@ -129,6 +129,12 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
   debug_assert(!logins.tick_with(fn(_) { () }, now + 1000L).0, "not expired before expires_at")
   debug_assert(logins.tick_with(fn(_) { () }, now + 60001L).0, "expired past expires_at")
   debug_assert(p_exp.state == "failed" && p_exp.error.is_some(), "expired login transitions to failed")
+  // A code given and not answered within its wait (login.ts VERIFY_WAIT_MS): failed saying to start again.
+  let p_ver = ProfileLogin::{ ..p, id: "lg-claude-ver", state: "verifying", child: None, expires_at: now + 90000L, error: None }
+  logins.pending.set(p_ver.id, p_ver)
+  debug_assert(!logins.tick_with(fn(_) { () }, now + 89999L).0, "still verifying within its wait")
+  debug_assert(logins.tick_with(fn(_) { () }, now + 90000L).0, "its wait over")
+  debug_assert(p_ver.state == "failed" && p_ver.error == Some(p_ver.words.tr("station.login.verifyTimedOut", [])), "verifying past its wait fails in station.login.verifyTimedOut's words")
 
   // 6. Owner `drop_login` on an active login cancels and removes it.
   let p2 = ProfileLogin::{ ..p_exp, id: "lg-codex-2", runtime: "codex", state: "needs_code", error: None }

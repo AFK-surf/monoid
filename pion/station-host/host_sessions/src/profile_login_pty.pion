@@ -469,12 +469,27 @@ fn ProfileLogins::kill_and_finalize_pty(self : ProfileLogins, p : ProfileLogin, 
   profile_login_finalize_pty_parts(p.kiro, p.agy, succeeded)
 }
 
+// What Claude Code says of a code it will not take (login.ts `CLAUDE_CODE_REFUSED`).
+let CLAUDE_CODE_REFUSED : String = "make sure the full code was copied"
+
+// Why a sign-in whose command exited unsigned failed (login.ts): its last lines since the code (all it said where no
+// code was given), else the words saying how it exited.
+fn profile_login_exit_error(p : ProfileLogin) -> String {
+  let said = station_common::tail_lines(strip_ansi_full(p.raw_output), 4, 600)
+  if said != "" { return said }
+  p.words.tr("station.login.exited", [("code", match p.exit_code { Some(c) => c.to_string(); None => "signal" })])
+}
+
 fn profile_login_parse_output(p : ProfileLogin, raw_chunk : String) -> (Bool, Option[String]) {
   let clean = strip_ansi_full(p.raw_output)
   p.output = clean
   match kiro_handle_output(p, clean, p.words) { Some(err) => return (true, Some(err)); None => () }
   let (agy_changed, agy_err) = agy_handle_output(p, raw_chunk, clean, p.words)
   if agy_err.is_some() { return (true, agy_err) }
+  // (Claude Code waits on for another code after one it will not take: the sign-in ends here, saying what to paste)
+  if p.state == "verifying" && p.runtime == "claude" && station_common::ascii_lower(clean).contains(CLAUDE_CODE_REFUSED) {
+    return (true, Some(p.words.tr("station.login.claudeIncompleteCode", [])))
+  }
   if p.state != "starting" { return (agy_changed, None) }
   let lower = station_common::ascii_lower(clean)
   if p.runtime == "claude" {

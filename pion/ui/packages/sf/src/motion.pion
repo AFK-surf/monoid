@@ -67,21 +67,20 @@ import "view"
 // moved to 00_init_order.pion: pop_max_shift
 
 ///|
-/// Comma's menu/popover enter and exit (clients/packages/ui/src/tokens/motion.ts: menuEnter 120 ms from scale 0.98 and
-/// 2 px rise, menuExit 80 ms to scale 0.99).
-let comma_pop_in : motion::Trans = motion::trans(fade=0.0, scale=0.98, dy=2.0, spec=motion::tween(120.0, ease=.Out))
-let comma_pop_out : motion::Trans = motion::trans(fade=0.0, scale=0.99, spec=motion::tween(80.0, ease=.Out))
+/// Comma's menu/popover enter and exit: fast, crisp, symmetric ease-out (90 ms open, 70 ms close).
+let comma_pop_in : motion::Trans = motion::trans(fade=0.0, scale=0.97, dy=2.0, spec=motion::tween(90.0, ease=.Out))
+let comma_pop_out : motion::Trans = motion::trans(fade=0.0, scale=0.97, dy=2.0, spec=motion::tween(70.0, ease=.Out))
 
 ///|
-/// Popover enter duration in the current look (120 ms in Comma's look, else `motion::pop_ms`).
+/// Popover enter duration in the current look (90 ms in Comma's look, else `motion::pop_ms`).
 fn pop_in_ms_for() -> Double {
-  if comma_look_set.untracked() { 120.0 } else { motion::pop_ms }
+  if comma_look_set.untracked() { 90.0 } else { motion::pop_ms }
 }
 
 ///|
-/// Popover exit duration in the current look (80 ms in Comma's look, else `motion::pop_out_ms`).
+/// Popover exit duration in the current look (70 ms in Comma's look, else `motion::pop_out_ms`).
 fn pop_out_ms_for() -> Double {
-  if comma_look_set.untracked() { 80.0 } else { motion::pop_out_ms }
+  if comma_look_set.untracked() { 70.0 } else { motion::pop_out_ms }
 }
 
 ///|

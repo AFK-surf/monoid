@@ -262,6 +262,10 @@ let ahead_press : Ahead = Ahead::{ of: "", scope_: "" }
 /// Each window's bar's places read ahead, by its shell (places_ahead_node).
 let ahead_bars : collections::OrderedMap[Int, AheadBar] = collections::ordered_map_new()
 
+// origin: bars.pion: ahead_nodes
+/// How many places_ahead_node were made: each bar's node by its number (AheadBar's `node`).
+let ahead_nodes : signals::Ref[Int] = signals::ref_new(0)
+
 // origin: bars.pion: ahead_seeds
 /// How many times a bar's places were told once and let go of (places_ahead_seeded).
 let ahead_seeds : signals::Ref[Int] = signals::ref_new(0)
@@ -5294,6 +5298,12 @@ pub let usage_workload_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn(
 /// the bar is there. Production keeps it true; `sfreplay` wires it to `@sfcore.trace_switch("MBUI_PLACES_SEED")` so a
 /// trace from before it asks as its run's app did.
 pub let places_seed_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
+
+// origin: narrow_shell.pion: covered_park_enabled
+/// Whether a page of the narrow stack put by under another come to rest over it lets go of what it read (sfapp's
+/// covered_parked), not held while it is covered. Production keeps it true; `sfreplay` wires it to
+/// `@sfcore.trace_switch("MBUI_COVERED_PARK")` so a trace from before it asks as its run's app did.
+pub let covered_park_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })
 
 // origin: source.mbt:406:5:54:66
 pub let passwords_plugin_enabled : signals::Ref[() -> Bool] = signals::ref_new(fn() { true })

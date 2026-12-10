@@ -289,7 +289,10 @@ pub fn ClientCore::answer_chat_topic(
   // (its side panel's tabs, as kept on this device for it by its page's key: `views.ts` `compute`; then as it goes
   // out, `output.ts` `shape`: its agents' jobs left out of a compact one, `compactChat`, what `present.ts` puts in it)
   self.attention_asked = Map::new()
+  // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
+  let make_from = self.spent_from()
   let made = self.answer_chat_view(id, topic, host, for_sub=for_sub, attend_session=attend_session)
+  self.spent_to("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
   match made {
@@ -302,7 +305,10 @@ pub fn ClientCore::answer_chat_topic(
         Some(base_codec::Json::Str(s)) if s.length() > 0 => s
         _ => self.station
       }
-      Some(protocol::CoreEvent::Value(i, self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic)), extra))
+      let shape_from = self.spent_from()
+      let shaped = self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic))
+      self.spent_to("chat.shape", shape_from)
+      Some(protocol::CoreEvent::Value(i, shaped, extra))
     }
     other => other
   }
@@ -382,22 +388,29 @@ fn ClientCore::answer_chat_view(
   }
   let online = self.chat_online(host, final_st)
   let window = self.chat_sub_window(id, final_st, eff_th, final_sess)
-  match eff_th {
-    Some(th) => match self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, for_sub) {
-      Some(wait_ev) => return Some(wait_ev)
-      None => ()
-    }
+  let sync_from = self.spent_from()
+  let waits = match eff_th {
+    Some(th) => self.prepare_chat_open_sync(id, final_st, th, online, window.weighted, for_sub)
+    None => None
+  }
+  self.spent_to("chat.sync", sync_from)
+  match waits {
+    Some(wait_ev) => return Some(wait_ev)
     None => ()
   }
   let page = match eff_th {
     Some(th) => self.open_chat_page(final_st, th, window.weighted)
     None => ChatPage::new(window.weighted)
   }
-  let entries = match eff_th {
-    Some(th) => match self.page_entries(page, final_st, th, window.rows, host.now_ms) {
-      sql::SqlResult::Ok(raw) => Some(raw)
-      sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
-    }
+  let entries_from = self.spent_from()
+  let read = match eff_th {
+    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms))
+    None => None
+  }
+  self.spent_to("chat.entries", entries_from)
+  let entries = match read {
+    Some(sql::SqlResult::Ok(raw)) => Some(raw)
+    Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     None => None
   }
   let part = self.chat_overview(final_st)
@@ -405,7 +418,8 @@ fn ClientCore::answer_chat_view(
   let settlements : Array[(String, Int, views::SettledOutbox)] = []
   let shown_row : Array[base_codec::Json] = []
   let thread_read_cell : Array[Option[Int]] = []
-  match views::project_chat_by_params(
+  let project_from = self.spent_from()
+  let projected = views::project_chat_by_params(
     self.db,
     final_st,
     eff_th,
@@ -429,7 +443,9 @@ fn ClientCore::answer_chat_view(
     out_chat_row=Some(shown_row),
     out_thread_read=Some(thread_read_cell),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
-  ) {
+  )
+  self.spent_to("chat.project", project_from)
+  match projected {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
     sql::SqlResult::Ok(j0) => {
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
@@ -447,7 +463,9 @@ fn ClientCore::answer_chat_view(
         }
         present::cj_with(j0, "outbox", base_codec::json_arr(items))
       }
+      let draw_from = self.spent_from()
       let drawn = present::chat_drawn(self.draw_files_and_links(with_first, final_st, page.draw, host.lang))
+      self.spent_to("chat.draw", draw_from)
       let j = if shown_row.length() == 0 { drawn } else if eff_th.is_none() {
         with_agent_place(drawn, shown_row[0], part, host.lang)
       } else {
@@ -477,7 +495,9 @@ fn ClientCore::answer_chat_view(
           None => (thread_kept.raw_of)(key)
         }
       } }
+      let agents_from = self.spent_from()
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
+      self.spent_to("chat.agents", agents_from)
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
       let final_view = match eff_th {

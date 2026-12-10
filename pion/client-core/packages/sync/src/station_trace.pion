@@ -142,6 +142,10 @@ fn ClientReports::finish_station_read(r : ClientReports, st : String, epoch : In
 
 fn ClientReports::station_span(r : ClientReports, st : String, method : String, path : String, size : Int = 0, parent : Option[String] = None) -> ClientSpan {
   let trace = r.http_span(method, admin_api_path(path), parent=parent)
+  let keys = client_trace_query_keys(path)
+  if keys.length() > 0 {
+    trace.put("url.query_keys", base_codec::json_str(keys))
+  }
   trace.put("stillfail.station", base_codec::json_str(send_station_id(st)))
   if size > 0 {
     trace.put("http.request.body.size", base_codec::json_int(size))
