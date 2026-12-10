@@ -636,7 +636,38 @@ test("cachedRelease serves the edge's copy only while it is the object the origi
 
     // a copy kept without an ETag is never taken for the object
     store.set(`https://app.monoid.build/releases/${file}`, { body: "no-etag", headers: [] });
-    assert.equal(await (await get()).text(), "rerun");
+    {
+      let looked = 0;
+      const r = await cachedRelease(new Request(`https://app.monoid.build/releases/${file}`), ctx, file, load, async () => {
+        looked++;
+        return origin.etag;
+      });
+      await Promise.all(waited.splice(0));
+      assert.equal(await r.text(), "rerun");
+      assert.equal(looked, 0, "dropped without asking the origin's ETag");
+    }
+
+    // an answer with no ETag is never kept, and asks the origin's nothing on its way
+    {
+      const plain = "desktop/monoid-0.1.13818-x64-win.exe";
+      let looks = 0, plainLoads = 0;
+      const ask = async () => {
+        const r = await cachedRelease(new Request(`https://app.monoid.build/releases/${plain}`), ctx, plain, async () => {
+          plainLoads++;
+          return new Response("no-etag-answer", { status: 200 });
+        }, async () => {
+          looks++;
+          return null;
+        });
+        await Promise.all(waited.splice(0));
+        return r.text();
+      };
+      assert.equal(await ask(), "no-etag-answer");
+      assert.equal(await ask(), "no-etag-answer");
+      assert.equal(store.has(`https://app.monoid.build/releases/${plain}`), false, "not kept");
+      assert.equal(plainLoads, 2);
+      assert.equal(looks, 0, "no HEAD to the origin for it");
+    }
 
     // gone from the origin: not served from the edge
     origin = { body: "", etag: '"x"' };

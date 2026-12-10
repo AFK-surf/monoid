@@ -44,14 +44,14 @@ export async function cachedRelease(
   // (a client asking for no copy, as an updater does after bytes that were not the feed's: the origin's, kept anew)
   const fresh = /\bno-cache\b/i.test(request.headers.get("cache-control") ?? "") || /\bno-cache\b/i.test(request.headers.get("pragma") ?? "");
   let hit = fresh ? undefined : await cache.match(cacheKey).catch(() => undefined);
-  if (hit) {
-    const now = await current().then((etag) => ({ etag }), (error: unknown) => ({ error }));
-    if ("error" in now) console.error(`release ${file}: its ETag not read, the edge's copy served:`, now.error);
-    else if (now.etag === null || hit.headers.get("etag") !== now.etag) {
-      // (not waited for: a tee's branch is cancelled only with its other one)
-      void hit.body?.cancel().catch(() => undefined);
-      hit = undefined;
-    }
+  // (a copy with no ETag, from before copies were kept only with one, is never the object: dropped unasked)
+  const hitEtag = hit?.headers.get("etag") ?? null;
+  const now = hit && hitEtag !== null ? await current().then((etag) => ({ etag }), (error: unknown) => ({ error })) : undefined;
+  if (now && "error" in now) console.error(`release ${file}: its ETag not read, the edge's copy served:`, now.error);
+  else if (hit && (hitEtag === null || now?.etag !== hitEtag)) {
+    // (not waited for: a tee's branch is cancelled only with its other one)
+    void hit.body?.cancel().catch(() => undefined);
+    hit = undefined;
   }
   if (hit) {
     if (request.method === "HEAD") {
@@ -61,7 +61,8 @@ export async function cachedRelease(
     return hit;
   }
   const response = await load();
-  if (response.status === 200 && request.method === "GET" && ctx) {
+  // (kept only with an ETag: a copy without one cannot be held to the origin's, and would cost a look each time for nothing)
+  if (response.status === 200 && request.method === "GET" && ctx && response.headers.has("etag")) {
     ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => undefined));
   }
   return response;
