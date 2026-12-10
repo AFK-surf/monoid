@@ -524,9 +524,16 @@ fn ws_member_panel(core : settings::Core, here : settings::Here, m : codec::Json
     let ws = fn() { settings::text(shown().0, "id") }
     let role = fn() { settings::text(Some(shown().1), "role") }
     let setting = fn() { settings::is_doing(core, ["workspace.setRole"], [("workspace", ws()), ("member", sub)]) }
+    // (the owner changes a member's role; an admin sees the roles too, not to be pressed, and why: only the owner may
+    // change the role of someone already in it, the cloud's `setRole`)
+    let viewer_role = fn() { settings::text(shown().0, "role") }
+    let owner = fn() { viewer_role() == "owner" }
     for r in ["owner", "admin", "member"] {
-      v.show(fn() { settings::text(shown().0, "role") == "owner" }, fn(row) {
-        sf::choice_row_node(row, fn() { settings::role_label(r) }, fn() { role() == r }, note=fn() { sf::t("android-misc.role." + r + ".hint") }, disabled=setting, press=fn() {
+      v.show(fn() { owner() || viewer_role() == "admin" }, fn(row) {
+        sf::choice_row_node(row, fn() { settings::role_label(r) }, fn() { role() == r }, note=fn() { sf::t("android-misc.role." + r + ".hint") }, disabled=fn() { setting() || !owner() }, press=fn() {
+          if !signals::untracked(owner) {
+            return
+          }
           let was = signals::untracked(role)
           let ws = signals::untracked(ws)
           close()
@@ -536,6 +543,7 @@ fn ws_member_panel(core : settings::Core, here : settings::Here, m : codec::Json
         }, loc="src/sfpages/workspace_page.pion@stillfail")
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }
+    v.show(fn() { viewer_role() == "admin" }, fn(n) { sf::panel_note_node(n, fn() { sf::t("android-settings.members.roleOwnerOnly") }, loc="src/sfpages/workspace_page.pion@stillfail") }, loc="src/sfpages/workspace_page.pion@stillfail")
     sf::choice_row_node(v, fn() { sf::t("android-settings.members.moveOutRow") }, fn() { false }, ink=fn() { sf::theme().p.red }, press=fn() {
       let (w, x) = signals::untracked(shown)
       let ws = settings::text(w, "id")

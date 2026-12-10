@@ -547,7 +547,9 @@ fn table_frame_node(beside : view::View, table : () -> Option[MdTable], widths :
               let (w, a, k) = s; let (pl, pr) = a
               cell.width(.Is(w), loc="src/controls/table_node.pion@ui").padding(.Is((pl * k, table_cell_y * k, pr * k, table_cell_y * k)), loc="src/controls/table_node.pion@ui") |> ignore
             })
-            .lies_along(.Is(.Middle), loc="src/controls/table_node.pion@ui")
+            // (a row's cells' words from its top, a short one level with a long one's first line where that one wraps;
+            // the head's in its middle)
+            .lies_along(.Is(if head { .Middle } else { .Start }), loc="src/controls/table_node.pion@ui")
             |> ignore
             // its words (as a message's, in pieces, a press on a link where it leads, made as it first has one:
             // words_links_node)

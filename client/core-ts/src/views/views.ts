@@ -143,6 +143,7 @@ export const chatDerive: Derive = {
   },
   state: (row) => present.rowState(arr(get(row, "agents"))),
   watched: (row) => present.watches(arr(get(row, "agents"))),
+  waiting: (row) => present.rowWaiting(arr(get(row, "agents"))),
 };
 
 /// A station's overview and host reading as its row and its page show them (Views `#stationShownOf`).

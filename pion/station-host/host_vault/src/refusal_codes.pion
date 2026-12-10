@@ -17,7 +17,7 @@ pub fn request_refusal_code(text : String) -> Option[base_codec::Json] {
     "the request changed while it was decided; try again" | "the request is already decided" => return vault_key("station.refused.request.changed")
     "request expired" => return vault_key("station.refused.request.expired")
     "this station no longer holds the request's box (it restarted): ask again" | "the secret is gone (the station restarted): the agent asks again" => return vault_key("station.refused.request.lostOnRestart")
-    "only the vault's members decide its requests" | "only the person it is kept for decides it" | "only the owner decides cross-workspace secret requests" | "only the requested person can approve this password request" | "only the requested person can deny this password request" | "only the owner can approve this save" | "only the owner can approve this describe" | "only the owner can approve this deletion" | "only the owner can deny this request" | "only the owner can decide" => return vault_key("station.refused.request.notYours")
+    "only the vault's members decide its requests" | "only the person it is kept for decides it" | "only the owner decides cross-workspace secret requests" | "only the requested person can approve this password request" | "only the requested person can deny this password request" | "only the owner can approve this describe" | "only the owner can approve this deletion" | "only the owner can deny this request" | "only the owner can decide" => return vault_key("station.refused.request.notYours")
     _ => ()
   }
   if text.starts_with("the request is ") {
@@ -123,7 +123,7 @@ pub fn classified_texts() -> Array[String] {
     "the secret is gone (the station restarted): the agent asks again", "only the vault's members decide its requests",
     "only the person it is kept for decides it", "only the owner decides cross-workspace secret requests",
     "only the requested person can approve this password request", "only the requested person can deny this password request",
-    "only the owner can approve this save", "only the owner can approve this describe", "only the owner can approve this deletion",
+    "only the owner can approve this describe", "only the owner can approve this deletion",
     "only the owner can deny this request", "only the owner can decide",
     "the item does not say so here: bring its copy first", "the item is not deleted here: bring its copy first",
     "the item is not in that vault here: bring its copy first", "the cross-workspace secret is no longer listed for this chat",

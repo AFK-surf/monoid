@@ -49,8 +49,9 @@ BG_CACHE="$(dirname "$DMG_OUT")/dmg-bg-$BG_HASH.tiff"
 if [ ! -f "$BG_CACHE" ]; then
   swift "$D/mac-dmg-bg.swift" "$WORK/bg.png" "$WORK/bg@2x.png"
   mkdir -p "$(dirname "$BG_CACHE")"
-  tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp" >/dev/null
-  mv -f "$BG_CACHE.tmp" "$BG_CACHE"
+  # (its own name until whole: two runs beside each other on one directory never write into one file)
+  tiffutil -cathidpicheck "$WORK/bg.png" "$WORK/bg@2x.png" -out "$BG_CACHE.tmp.$$" >/dev/null
+  mv -f "$BG_CACHE.tmp.$$" "$BG_CACHE"
 fi
 cp "$BG_CACHE" "$STAGE/.background/background.tiff"
 
@@ -111,7 +112,7 @@ fi
 mkdir -p "$(dirname "$DMG_OUT")"
 rm -f "$DMG_OUT"
 retry_hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=6 -ov -o "$DMG_OUT" >/dev/null
-hdiutil verify "$DMG_OUT" >/dev/null
+retry_hdiutil verify "$DMG_OUT" >/dev/null
 
 # 6. Sign DMG (Developer ID + timestamp when releasing, else ad-hoc) and single-pass notarize + best-effort staple.
 SIGN_HOW=(--timestamp=none)

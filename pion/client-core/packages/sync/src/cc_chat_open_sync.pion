@@ -282,6 +282,11 @@ fn ClientCore::held_entry_max_n(self : ClientCore, st : String, th : Int) -> Int
     sql::SqlResult::Ok(n) => n
     _ => 0
   }
+  self.held_entry_max_from(st, th, max_n)
+}
+
+/// `held_entry_max_n` given what `store::log_max_n` read of it (`max_n`), so one opening reads it once.
+fn ClientCore::held_entry_max_from(self : ClientCore, st : String, th : Int, max_n : Int) -> Int {
   if max_n > 0 {
     return max_n
   }
@@ -376,6 +381,8 @@ pub fn ClientCore::prepare_chat_open_sync(
     return None
   }
 
+  // (its summary and the highest entry held read once for all of the opening's questions: `chat_latest`,
+  // `held_entry_max_n` and `effective_read_position` each read them again otherwise)
   let summary_rec = match store::get_thread(self.db, st, th) {
     sql::SqlResult::Ok(r) => r
     _ => None
@@ -384,10 +391,14 @@ pub fn ClientCore::prepare_chat_open_sync(
     sql::SqlResult::Ok(Some(_)) => true
     _ => false
   })
-  let span_max = self.held_entry_max_n(st, th)
+  let held_max = match store::log_max_n(self.db, "entry", st, th) {
+    sql::SqlResult::Ok(n) => n
+    _ => 0
+  }
+  let span_max = self.held_entry_max_from(st, th, held_max)
   let has_span = span_max > 0
-  let latest = self.chat_latest(st, th)
-  let eff_read = self.effective_read_position(st, th)
+  let latest = latest_of(summary_rec, held_max)
+  let eff_read = self.effective_read_position(st, th, thread_read=Some(match summary_rec { Some(r) => r.read; None => None }))
   let summary_unread = match summary_rec {
     Some(r) => r.unread.unwrap_or(0)
     None => 0
@@ -528,6 +539,7 @@ pub fn ClientCore::prepare_chat_open_sync(
 /// Retry any waiting or failed open-chat reads (and failed focused auto-reads) when `st`'s `/events` stream opens or resumes (`chat-reconnect.test.ts`).
 pub fn ClientCore::retry_open_chats_on_stream_open(self : ClientCore, st : String) -> Unit {
   self.clear_attend_failed_station(st)
+  self.send_parked_reads(st)
   let pref = st + "\u{01}"
   let ks = self.chat_open_sync.slots.keys()
   for i in 0..<ks.length() {

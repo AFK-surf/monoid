@@ -1,5 +1,6 @@
-// An account's page held to what it reads whole, at the host's door, as the workspace grows along each way it can
-// (`cc_pc_accounts.pion`, `cc_topics_profile_detail.pion`): no number here is of a clock or a machine.
+// An account's page and the accounts' list held to what they read whole, at the host's door, as the workspace grows
+// along each way it can (`cc_pc_accounts.pion`, `cc_topics_profile_detail.pion`, `cc_topics_profiles_window.pion`): no
+// number here is of a clock or a machine.
 //
 // The workspace is the real-size one (`fixtures/pc-scale.json.br`, `client/core-ts/test/real-size.ts`'s overviews,
 // written by `scripts/gen-pc-scale-fixture.mjs`), each database made by the TypeScript core's own `migrate` and its
@@ -13,38 +14,41 @@
 //   width      one value of the account's own station grown wide (1 KB → 256 KB)
 //
 // For each, an account's page (`profileDetail`, by its station and id and by its key), a page of where it may be used
-// (`profilePlaces`) and a window of the accounts' list (`profiles` with `rows`) is read where the kept accounts are whole, each read counted whole: the statements asked, the
-// rows and bytes they gave, the virtual machine's instructions SQLite ran for them (each statement run again, with what
-// it was given, on a copy of the database as it stood, by Python's `sqlite3` with a progress handler called at every
-// instruction), what this core allocated for it (`parity_cli` built `--profile=alloc`, the reads' count apart from the
-// rest's), the bytes said, and what else was said meanwhile. At ten times, every one of them is as at one (statements and
-// rows exactly; instructions, bytes and allocations within `SLACK`), what is said at most 8 KB, and nothing else said.
-// The judging is tested too: a scan slipped into what was read, a page said that was not asked, an allocation that grows
-// with the size, each must fail it.
+// (`profilePlaces`), a window of the accounts' list (`profiles` with `rows`) and the list whole (`profiles`, what every
+// other reader of it reads, by a later run on what was kept whole) are read where the kept accounts are whole, each read counted
+// whole: the statements asked, the rows and bytes they gave, the virtual machine's instructions SQLite ran for them
+// (each statement run again, with what it was given, on a copy of the database as it stood, by Python's `sqlite3`
+// with a progress handler called at every instruction), what this core allocated for it (`parity_cli` built
+// `--profile=alloc`, the reads' count apart from the rest's), the bytes said, and what else was said meanwhile. At ten
+// times, every one of them is as at one (statements and rows exactly; instructions, bytes and allocations within
+// `SLACK`), what an account's page says at most 8 KB, and nothing else said. A list's rows each say the stations their
+// account is usable on (`where`, as the TypeScript core says it): what they say but that is held as the rest. The list
+// whole says one row an account, so where the accounts grow with the workspace (more stations of their own, more
+// profiles) it is held to what it reads and allocates for each row it says. The judging is tested too: a scan slipped
+// into what was read, a page said that was not asked, an allocation that grows, a row that says more, each must fail it.
 //
-// What the kept accounts are is held to the core's own (`profile`, the workspace's accounts made whole as before, held
-// to the TypeScript core's by `parity-real-size`): every account, by its key and by each of its members, its members,
-// owners, lender and the stations it may be used on, as the workspace changes (a station's whitelist turned on where
-// the account has no copy, an overview written by the other core, a making cut short).
+// What the kept accounts are is held to the core's own (`profile`, and the list made whole as before, held to the
+// TypeScript core's by `parity-real-size`): every account, by its key and by each of its members, its members, owners,
+// lender and the stations it may be used on, and the list whole as kept, as the workspace changes (a station's
+// whitelist turned on where the account has no copy, an overview written by the other core, a making cut short).
+//
+// Each size of each way is measured in a worker thread of its own (`pc-scale-gate-support.mjs`), beside the tests.
 //
 //   PIONC=<pionc> node --test pion/client-core/test/pc-scale-gate.test.mjs
 //   PC_GATE_PRINT=1 ... (prints what was counted)
 
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { brotliDecompressSync } from "node:zlib";
 
 import { Pion, nodeSql } from "./parity-b6d2-budgets-support.mjs";
-import { migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { DIMS, READS, VIEWED, WS, byId, clone, costOf, dbOf, measureIn, opened, read, workspaceOf } from "./pc-scale-gate-support.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const fx = JSON.parse(brotliDecompressSync(fs.readFileSync(path.join(repoRoot, "pion/client-core/test/fixtures/pc-scale.json.br"))).toString("utf8"));
 
 /// How far over its count at one size a count at ten may come (instructions, bytes, allocations).
 const SLACK = 0.1;
@@ -52,80 +56,6 @@ const SLACK = 0.1;
 const DETAIL_BYTES = 8192;
 /// What any topic says at most (`client/core-ts/test/topic-bytes.test.ts`).
 const TOPIC_BYTES = 32 * 1024;
-/// Reads counted apart, for what they allocate.
-const ALLOC_READS = 2;
-/// Each way the workspace grows, at one size and at ten.
-const DIMS = {
-  stations: [5, 50],
-  entities: [20, 200],
-  members: [10, 100],
-  width: [1024, 256 * 1024],
-};
-const WS = "ws";
-const VIEWED = { station: `${WS}/maple`, id: "claude-maple-0" };
-
-const clone = (x) => JSON.parse(JSON.stringify(x));
-const base = () => clone(fx.stations);
-const byId = (stations, id) => stations.find((s) => s.id === id);
-
-/// A station of its own, `cedar`'s overview with its every id its own and no share of another's.
-function unrelated(i) {
-  const s = clone(byId(fx.stations, "cedar"));
-  const id = `cedar-u${i}`;
-  s.id = id;
-  s.name = `Cedar ${i}`;
-  s.online = true;
-  const o = s.overview;
-  for (const p of o.profiles) {
-    p.id = `${p.id}-u${i}`;
-    if (p.email) p.email = `u${i}.${p.email}`;
-    if (p.share) p.share = { id: `${p.share.id}-u${i}`, role: "host", host: id, users: [] };
-    p.usedBy = (p.usedBy ?? []).map((c) => `${c}-u${i}`);
-  }
-  for (const c of o.connects) c.id = `${c.id}-u${i}`;
-  return s;
-}
-
-/// The workspace grown `n` along `dim`.
-function workspaceOf(dim, n) {
-  const stations = base();
-  const maple = byId(stations, "maple");
-  if (dim === "stations") {
-    for (let i = 0; i < n; i++) stations.push(unrelated(i));
-  } else if (dim === "entities") {
-    const lone = maple.overview.profiles.find((p) => !p.share && p.id !== VIEWED.id);
-    for (let i = 0; i < n; i++) {
-      const p = clone(lone);
-      p.id = `${lone.id}-e${i}`;
-      p.email = `e${i}@acme.dev`;
-      p.name = `${lone.name} ${i}`;
-      maple.overview.profiles.push(p);
-      const c = clone(maple.overview.connects[0]);
-      c.id = `${c.id}-e${i}`;
-      c.name = `${c.name} ${i}`;
-      maple.overview.connects.push(c);
-    }
-  } else if (dim === "members") {
-    const host = maple.overview.profiles.find((p) => p.id === VIEWED.id);
-    for (let i = 0; i < n; i++) {
-      const s = unrelated(1000 + i);
-      const copy = clone(host);
-      copy.id = `copy-${i}`;
-      copy.share = { id: host.share.id, role: "user", host: "maple", reachable: true };
-      copy.serves = true;
-      copy.usedBy = [];
-      s.overview.profiles = [copy];
-      stations.push(s);
-      host.share.users.push(s.id);
-      if (Array.isArray(host.share.allow)) host.share.allow.push(s.id);
-    }
-  } else if (dim === "width") {
-    maple.overview.agentEnv = [{ name: "WIDE", value: "x".repeat(n) }];
-    const other = maple.overview.profiles.find((p) => !p.share && p.id !== VIEWED.id);
-    other.notes = "y".repeat(n);
-  }
-  return stations;
-}
 
 let dir;
 let bin;
@@ -142,7 +72,7 @@ before(() => {
   const env = { ...process.env };
   delete env.PION_RT_LIB;
   execFileSync(pionc(), ["build", "--release", "--profile=alloc", "-o", profBin, "pion/client-core/packages/parity_cli"], { cwd: repoRoot, stdio: "inherit", env });
-  // (every dimension measured beside the tests that come first, each run a process of its own)
+  // (every dimension measured beside the tests that come first, each size a worker of its own)
   allMeasured().catch(() => {});
 });
 
@@ -158,170 +88,50 @@ function pionc() {
   return fs.existsSync(pinned) ? pinned : path.join(os.homedir(), ".pion/bin/pionc");
 }
 
-/// A raw `PIONPROF 1` profile's managed objects made and their bytes (`core-alloc-gate.test.mjs`' reading of it).
-function totalsOf(raw) {
-  let count = 0;
-  let bytes = 0;
-  if (!raw.startsWith("PIONPROF 1\n")) throw new Error(`not a whole PIONPROF 1 profile: ${raw.slice(0, 80)}`);
-  for (const line of raw.split("\n")) {
-    const f = line.split(" ");
-    if (f[0] !== "TAG") continue;
-    if (f.length < 14 || !/^\d+$/.test(f[2]) || !/^\d+$/.test(f[3])) throw new Error(`a TAG line cut or spoilt: ${line}`);
-    count += Number(f[2]);
-    bytes += Number(f[3]);
-  }
-  return { count, bytes };
-}
-
-/// A database the TypeScript core made, its overviews written as it writes them.
-function dbOf(stations, name) {
-  const file = path.join(dir, `${name}.sqlite`);
-  fs.rmSync(file, { force: true });
-  const db = nodeSql(file);
-  migrate(db);
-  for (const s of stations) db.run("INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)", [`${WS}/${s.id}`, JSON.stringify(s.overview)]);
-  return { db, file };
-}
-
-/// The workspace's record, as the cloud says it.
-const wsView = (stations) => ({ id: WS, name: "Acme", rev: 1, members: [{ sub: "s1", email: "me@x.com", role: "owner" }], stations: stations.map((s) => ({ id: s.id, name: s.name, online: s.online, joined: true })) });
-
-/// This core on `db`: signed in, its workspace's stations linked (no sync begun: what is read is what is kept).
-async function opened(pion, db, stations) {
-  const call = (op, args) => pion.call(db, op, args, false);
-  const me = { user: { sub: "s1", email: "me@x.com", name: "Me" }, workspaces: [{ id: WS, name: "Acme", role: "owner" }], relay_urls: [] };
-  await call("viewwork.open", { workspace: WS, station: VIEWED.station, email: "me@x.com", sub: "s1", openAccount: true, startMs: fx.now, me });
-  for (const s of stations) await call("viewwork.attachStation", { station: `${WS}/${s.id}`, workspace: WS, online: s.online });
-  await call("viewwork.cloudWorkspace", { value: wsView(stations) });
-}
-
-/// What subscribing `topic` said: its values, by subscription, in order.
-const valuesOf = (frames, id) => frames.filter((f) => f.id === id && "value" in f).map((f) => f.value);
-
-let subId = 100;
-/// `topic` subscribed and counted: its first value, every frame said meanwhile, what it asked of the database.
-async function read(pion, db, topic) {
-  const id = ++subId;
-  pion.log = [];
-  const r = await pion.call(db, "viewwork.wire", { msg: { id, subscribe: topic } });
-  const log = pion.log;
-  pion.log = null;
-  return { id, frames: r.ok, values: valuesOf(r.ok, id), count: r.count, log };
-}
-
-/// The instructions SQLite runs for `log`'s statements, run again on a copy of `db` as it stands.
-async function vmSteps(db, log) {
-  const snap = path.join(dir, `snap-${process.pid}-${++snapId}.sqlite`);
-  fs.writeFileSync(snap, db.raw.serialize());
-  const run = promisify(execFile)("python3", ["-I", "-c", VM_STEPS, snap]);
-  run.child.stdin.end(JSON.stringify(log.filter((l) => l.op === "sql.all").map((l) => [l.sql, l.params])));
-  const { stdout } = await run;
-  fs.rmSync(snap, { force: true });
-  return JSON.parse(stdout);
-}
-let snapId = 0;
-
-const VM_STEPS = String.raw`
-import json, sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-n = [0]
-def tick():
-    n[0] += 1
-    return 0
-db.set_progress_handler(tick, 1)
-steps = 0
-for sql, params in json.load(sys.stdin):
-    before = n[0]
-    db.execute(sql, params).fetchall()
-    steps += n[0] - before
-print(json.dumps(steps))
-`;
-
-/// What one read cost, as judged: statements, rows and bytes read, instructions, bytes said, other frames, writes.
-async function costOf(db, r) {
-  return {
-    statements: r.count.statements,
-    rows: r.count.rows,
-    bytes: r.count.bytes,
-    writes: r.count.writes,
-    vm: await vmSteps(db, r.log),
-    wire: Buffer.byteLength(JSON.stringify(r.values[0] ?? null), "utf8"),
-    others: r.frames.filter((f) => f.id !== r.id).length,
-    values: r.values.length,
-  };
-}
-
-/// The reads an account's page makes once its accounts are kept whole.
-const READS = [
-  ["detail", { topic: "profileDetail", scope: WS, station: VIEWED.station, id: VIEWED.id }],
-  ["detailByKey", null],
-  ["places", { topic: "profilePlaces", scope: WS, station: VIEWED.station, id: VIEWED.id, rows: 8 }],
-  ["list", { topic: "profiles", scope: WS, rows: 8 }],
-];
-
-/// The workspace grown `n` along `dim`, its account's page read where its kept accounts are whole: what each read cost,
-/// and what its reads allocated, counted by the profiled `parity_cli` from once its accounts are kept whole
-/// (`viewwork.profReset`) to its exit, `ALLOC_READS` rounds of them.
-async function measure(dim, n) {
-  const stations = workspaceOf(dim, n);
-  const { db } = dbOf(stations, `${dim}-${n}`);
-  const out = path.join(dir, `${dim}-${n}.pionprof.raw`);
-  const env = { ...process.env, PION_PROF_OUT: out, PION_PROF_MODES: "6", PION_PROF_SAMPLE_RATE: "1000000" };
-  delete env.PION_PROF_INHERIT;
-  const pion = new Pion(profBin, env);
-  const costs = {};
-  try {
-    await opened(pion, db, stations);
-    const cold = await read(pion, db, READS[0][1]);
-    assert.equal(cold.values[0]?.state, "notReady", `${dim} ${n}: a database this core never kept accounts of: not ready first`);
-    assert.equal(cold.values.at(-1)?.state, "fresh", `${dim} ${n}: made whole in the turns after it was asked`);
-    const key = cold.values.at(-1).key;
-    // (the window the viewed account's row is in, wherever the dimension puts it: found window by window first)
-    let cursor;
-    for (let pages = 0; ; pages++) {
-      const w = (await read(pion, db, { topic: "profiles", scope: WS, rows: 8, ...(cursor ? { cursor } : {}) })).values[0];
-      if (w.items.some((x) => x.key === key)) break;
-      assert.ok(w.cursor && pages < 100, `${dim} ${n}: the viewed account's row is in a window of the list`);
-      cursor = w.cursor;
-    }
-    const topicOf = (name, topic) => name === "detailByKey" ? { topic: "profileDetail", scope: WS, key } : name === "list" ? { ...topic, ...(cursor ? { cursor } : {}) } : topic;
-    await pion.call(db, "viewwork.profReset", {}, false);
-    for (let i = 0; i < ALLOC_READS; i++) {
-      for (const [name, topic] of READS) {
-        const r = await read(pion, db, topicOf(name, topic));
-        if (i > 0) continue;
-        if (name === "list") {
-          assert.ok(r.values[0]?.items?.length > 0, `${dim} ${n} list: a window of it`);
-          assert.ok(r.values[0].items.some((x) => x.key === key), `${dim} ${n} list: the window read has the viewed account's row`);
-        } else assert.equal(r.values[0]?.state, "fresh", `${dim} ${n} ${name}: fresh`);
-        costs[name] = await costOf(db, r);
-      }
-    }
-  } finally {
-    await pion.finished();
-  }
-  const alloc = totalsOf(fs.readFileSync(out, "utf8"));
-  return { costs: { ...costs, alloc: { count: alloc.count / ALLOC_READS, bytes: alloc.bytes / ALLOC_READS } } };
-}
+/// What a list read may say more of at ten times: its rows' `where` (held apart as `wireBut`, the rest of it).
+const LIST_WIRE = new Set(["list", "whole"]);
+/// What the list whole is held to for each thing it says (an account's row, a station's logins offered), where it says
+/// more of them at ten times: what it asks and is given, and the instructions run for it.
+const PER_SAID = new Set(["statements", "rows", "vm"]);
+/// What it is held to for each byte it says, then: the bytes it reads, what it allocates.
+const PER_BYTE = new Set(["bytes", "count"]);
 
 /// Where the reads at ten times cost more than at one: what fails the gate.
 export function faultsOf(dim, small, big) {
   const faults = [];
+  // (the list whole saying more at ten times, more accounts or more stations offering their logins: held to each
+  // thing it says and each byte, never to more; what it says is what the workspace is)
+  const grown = small.whole && big.whole && big.whole.said > small.whole.said;
   for (const name of Object.keys(small)) {
     const a = small[name];
     const b = big[name];
+    const whole = name === "whole" || name === "wholeAlloc";
     for (const k of Object.keys(a)) {
-      // (a list's row says every station its account is usable on, `where`, as the whole list says it: what it says
-      // grows with them, never what it reads; held to the topic's cap below instead)
-      if (name === "list" && k === "wire") continue;
+      // (a list's row says every station its account is usable on, `where`, as the TypeScript core says it: what it
+      // says but that is `wireBut`, held as the rest; the whole of it held to the topic's cap below)
+      if (LIST_WIRE.has(name) && k === "wire") continue;
+      if (k === "items" || k === "said") {
+        if (name === "list" && b[k] > a[k]) faults.push(`${dim} ${name} ${k}: ${a[k]} → ${b[k]}`);
+        continue;
+      }
+      if (whole && grown) {
+        const per = PER_SAID.has(k) ? ["thing said", small.whole.said, big.whole.said] : PER_BYTE.has(k) || name === "wholeAlloc" ? ["byte said", small.whole.wire, big.whole.wire] : null;
+        if (k === "wireBut") continue;
+        if (per) {
+          const was = a[k] / per[1];
+          const now = b[k] / per[2];
+          if (now > was * (1 + SLACK)) faults.push(`${dim} ${name} ${k} a ${per[0]}: ${was.toFixed(2)} → ${now.toFixed(2)} (${a[k]} → ${b[k]})`);
+          continue;
+        }
+      }
       const most = k === "statements" || k === "rows" || k === "writes" || k === "others" || k === "values" ? a[k] : Math.ceil(a[k] * (1 + SLACK));
       if (b[k] > most) faults.push(`${dim} ${name} ${k}: ${a[k]} → ${b[k]}`);
     }
-    if (name !== "alloc") {
+    if (name !== "alloc" && name !== "wholeAlloc") {
       if (b.writes !== 0) faults.push(`${dim} ${name}: read wrote ${b.writes}`);
       if (b.others !== 0) faults.push(`${dim} ${name}: said ${b.others} frames not asked`);
       if (b.values !== 1) faults.push(`${dim} ${name}: said ${b.values} values`);
-      if (name !== "places" && name !== "list" && b.wire > DETAIL_BYTES) faults.push(`${dim} ${name}: says ${b.wire} bytes, more than ${DETAIL_BYTES}`);
+      if (!LIST_WIRE.has(name) && name !== "places" && b.wire > DETAIL_BYTES) faults.push(`${dim} ${name}: says ${b.wire} bytes, more than ${DETAIL_BYTES}`);
       if (name === "list" && b.wire > TOPIC_BYTES) faults.push(`${dim} ${name}: says ${b.wire} bytes, more than a topic's ${TOPIC_BYTES}`);
     }
   }
@@ -330,171 +140,227 @@ export function faultsOf(dim, small, big) {
 
 /// Every dimension's two sizes measured at once (their runs of their own, side by side).
 function allMeasured() {
+  const o = { bin, profBin, dir };
   measured.all ??= Promise.all(Object.entries(DIMS).map(async ([dim, [small, big]]) => {
-    const [a, b] = await Promise.all([measure(dim, small), measure(dim, big)]);
-    if (process.env.PC_GATE_PRINT) console.log(JSON.stringify({ dim, small: a.costs, big: b.costs }, null, 1));
-    return [dim, a.costs, b.costs];
+    const [a, b] = await Promise.all([measureIn(dim, small, o), measureIn(dim, big, o)]);
+    if (process.env.PC_GATE_PRINT) console.log(JSON.stringify({ dim, small: a, big: b }, null, 1));
+    return [dim, a, b];
   }));
   return measured.all;
 }
 
-test("the judging fails a scan slipped in, a page said that was not asked, and an allocation that grows", async () => {
-  const stations = workspaceOf("width", DIMS.width[0]);
-  const { db } = dbOf(stations, "self");
-  const pion = new Pion(bin);
-  try {
-    await opened(pion, db, stations);
+// (the tests beside each other, as the dimensions are measured beside them: none waits on another's reads)
+describe("pc-scale-gate", { concurrency: true }, () => {
+  test("the judging fails a scan slipped in, a page said that was not asked, and an allocation that grows", async () => {
+    const stations = workspaceOf("width", DIMS.width[0]);
+    const { db } = dbOf(dir, stations, "self");
+    const pion = new Pion(bin);
+    try {
+      await opened(pion, db, stations);
+      await read(pion, db, READS[0][1]);
+      const r = await read(pion, db, READS[0][1]);
+      const fine = { detail: await costOf(dir, db, r) };
+      // (a statement that reads a table whole, run as the read's own: its instructions counted as they ran)
+      const scan = { ...r, log: [...r.log, { op: "sql.all", sql: "SELECT count(*) FROM pc_profile WHERE raw LIKE '%x%'", params: [] }] };
+      const scanned = { detail: { ...(await costOf(dir, db, scan)), statements: fine.detail.statements } };
+      assert.ok(faultsOf("self", fine, scanned).some((f) => / vm: /.test(f)), "a scan's instructions fail it");
+      // (another page said while this one was read)
+      const noisy = { detail: { ...fine.detail, others: 1 } };
+      assert.ok(faultsOf("self", fine, noisy).some((f) => /frames not asked/.test(f)), "a page said that was not asked fails it");
+      // (what is allocated growing with the workspace)
+      const alloc = { count: 1000, bytes: 64000 };
+      assert.ok(faultsOf("self", { alloc }, { alloc: { count: 10000, bytes: 640000 } }).some((f) => /alloc count/.test(f)), "a growing allocation fails it");
+      assert.deepEqual(faultsOf("self", fine, fine), [], "the same passes");
+      // (a list's rows saying more but their `where`; and saying more `where` alone)
+      const list = { statements: 28, rows: 35, bytes: 19000, writes: 0, vm: 1600, wire: 8000, wireBut: 6000, items: 8, others: 0, values: 1 };
+      assert.ok(faultsOf("self", { list }, { list: { ...list, wire: 9000, wireBut: 7000 } }).some((f) => /list wireBut/.test(f)), "a window's rows saying more than where they may be used fails it");
+      assert.deepEqual(faultsOf("self", { list }, { list: { ...list, wire: 20000 } }), [], "a window's rows saying more stations where they may be used passes");
+      // (the list whole saying ten times the rows: held to each thing and byte it says; reading or allocating more for
+      // each fails it, and so does reading more where it says no more)
+      const whole = { ...list, items: 40, said: 42, statements: 4, rows: 120, vm: 900, bytes: 19000, wire: 40000 };
+      const wholeAlloc = { count: 40000, bytes: 2000000 };
+      const ten = { whole: { ...whole, items: 400, said: 420, rows: 1200, vm: 9000, bytes: 190000, wireBut: 60000, wire: 400000 }, wholeAlloc: { count: 400000, bytes: 20000000 } };
+      assert.deepEqual(faultsOf("self", { whole, wholeAlloc }, ten), [], "the list whole of ten times the rows, as much for each: passes");
+      assert.ok(faultsOf("self", { whole, wholeAlloc }, { ...ten, whole: { ...ten.whole, vm: 20000 } }).some((f) => /whole vm a thing said/.test(f)), "the list whole running more for each row fails it");
+      assert.ok(faultsOf("self", { whole, wholeAlloc }, { ...ten, whole: { ...ten.whole, bytes: 900000 } }).some((f) => /whole bytes a byte said/.test(f)), "the list whole reading more for each byte it says fails it");
+      assert.ok(faultsOf("self", { whole, wholeAlloc }, { ...ten, wholeAlloc: { count: 900000, bytes: 20000000 } }).some((f) => /wholeAlloc count a byte said/.test(f)), "the list whole allocating more for each byte it says fails it");
+      assert.ok(faultsOf("self", { whole, wholeAlloc }, { whole: { ...whole, vm: 1000 }, wholeAlloc }).some((f) => /whole vm: /.test(f)), "the list whole saying as much, running more: fails it");
+      assert.ok(faultsOf("self", { whole, wholeAlloc }, { whole: { ...whole, wireBut: 7000 }, wholeAlloc }).some((f) => /whole wireBut: /.test(f)), "the list whole's rows saying more but where they may be used, as many of them: fails it");
+    } finally {
+      pion.close();
+    }
+  });
+
+  // ── what is kept is what the workspace's accounts are ──
+
+  /// The list's windows of 5 from `cursor` on, one after another, each as first said.
+  async function windowsFrom(pion, db, cursor) {
+    const out = [];
+    for (let n = 0; cursor && n < 100; n++) {
+      const page = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, cursor })).values[0];
+      out.push(...page.items);
+      cursor = page.cursor;
+    }
+    return out;
+  }
+
+  /// The list whole as this core made it before it kept its accounts apart (`profile_rows_listed`): read where what it
+  /// keeps is let go of (its view not whole, so not ready: the list made as before, the kept made whole after).
+  async function wholeAsBefore(pion, db) {
+    db.exec("DELETE FROM pc_view_gen");
+    const r = await read(pion, db, { topic: "profiles", scope: WS });
+    assert.equal(r.values.length >= 1, true, "the list whole said");
     await read(pion, db, READS[0][1]);
-    const r = await read(pion, db, READS[0][1]);
-    const fine = { detail: await costOf(db, r) };
-    // (a statement that reads a table whole, run as the read's own: its instructions counted as they ran)
-    const scan = { ...r, log: [...r.log, { op: "sql.all", sql: "SELECT count(*) FROM pc_profile WHERE raw LIKE '%x%'", params: [] }] };
-    const scanned = { detail: { ...(await costOf(db, scan)), statements: fine.detail.statements } };
-    assert.ok(faultsOf("self", fine, scanned).some((f) => / vm: /.test(f)), "a scan's instructions fail it");
-    // (another page said while this one was read)
-    const noisy = { detail: { ...fine.detail, others: 1 } };
-    assert.ok(faultsOf("self", fine, noisy).some((f) => /frames not asked/.test(f)), "a page said that was not asked fails it");
-    // (what is allocated growing with the workspace)
-    const alloc = { count: 1000, bytes: 64000 };
-    assert.ok(faultsOf("self", { alloc }, { alloc: { count: 10000, bytes: 640000 } }).some((f) => /alloc count/.test(f)), "a growing allocation fails it");
-    assert.deepEqual(faultsOf("self", fine, fine), [], "the same passes");
-  } finally {
-    pion.close();
+    return r.values[0];
   }
-});
 
-// ── what is kept is what the workspace's accounts are ──
-
-/// The list's windows of 5 from `cursor` on, one after another, each as first said.
-async function windowsFrom(pion, db, cursor) {
-  const out = [];
-  for (let n = 0; cursor && n < 100; n++) {
-    const page = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, cursor })).values[0];
-    out.push(...page.items);
-    cursor = page.cursor;
-  }
-  return out;
-}
-
-/// Each account of the workspace (those of `only`'s keys, where given) as this core made it whole before (`profile`),
-/// and as it is kept: the same; and the list whole, its windows one after another.
-async function sameAsWhole(pion, db, what, only) {
-  const rows = (await read(pion, db, { topic: "profiles", scope: WS })).values[0];
-  assert.ok(rows.items.length > 0, `${what}: accounts listed`);
-  // (the list a window at a time, of what is kept by its own index: the same rows in the same order)
-  const windowed = [];
-  let cursor;
-  for (let n = 0; n < 100; n++) {
-    const page = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, ...(cursor ? { cursor } : {}) })).values.at(-1);
-    assert.equal(page.total, rows.items.length, `${what}: its total`);
-    assert.equal(page.attention, rows.attention, `${what}: how many need a look`);
-    windowed.push(...page.items);
-    cursor = page.cursor;
-    if (!cursor) break;
-  }
-  assert.deepEqual(windowed, rows.items, `${what}: the list's windows, one after another, are the list`);
-  for (const row of rows.items) {
-    if (only && !only.includes(row.key)) continue;
-    const whole = (await read(pion, db, { topic: "profile", scope: WS, key: row.key })).values[0];
-    const kept = (await read(pion, db, { topic: "profileDetail", scope: WS, key: row.key })).values.at(-1);
-    assert.equal(kept.state, "fresh", `${what} ${row.key}: fresh`);
-    const a = kept.account;
-    const members = whole.members;
-    // (a host's words name the first 8 stations it lends to, a page's worth: the rest are its own page's to list)
-    const lent = (m, k) => (m.about === k.about || (m.about.startsWith(k.about) && k.about.split("、").length >= 8) ? { ...m, about: k.about } : m);
-    const shown = members.slice(0, 8).map((m, i) => (a.items[i] ? lent(m, a.items[i]) : m));
-    const owners = members.filter((m) => m.role !== "user").length;
-    assert.deepEqual(
-      { key: a.key, group: a.group, title: a.title, members: a.members, owners: a.owners, several: a.several, items: a.items, station: kept.station.station, profile: kept.profile.id },
-      { key: whole.key, group: whole.group, title: whole.title, members: members.length, owners, several: owners > 1, items: shown, station: whole.station, profile: whole.profile.id },
-      `${what} ${row.key}: the account as made whole`,
-    );
-    const lender = members.find((m) => m.role === "host");
-    assert.deepEqual(a.lender ?? null, lender && a.lender ? lent(lender, a.lender) : lender ?? null, `${what} ${row.key}: its host's member`);
-    const places = (await read(pion, db, { topic: "profilePlaces", scope: WS, key: row.key, rows: 200 })).values.at(-1);
-    assert.deepEqual(places.items.map(({ allowed, ...x }) => x), whole.stations, `${what} ${row.key}: the stations it may be used on`);
-    // (each member's page of it, where it has few; else its first, one between and its last)
-    const asked = members.length <= 3 ? members : [members[0], members[Math.floor(members.length / 2)], members.at(-1)];
-    for (const m of asked) {
-      const at = (await read(pion, db, { topic: "profileDetail", scope: WS, station: m.station, id: m.profileId })).values.at(-1);
-      assert.equal(at.key, row.key, `${what} ${m.station}/${m.profileId}: of ${row.key}`);
+  /// Each account of the workspace (those of `only`'s keys, where given) as this core made it whole before (`profile`),
+  /// and as it is kept: the same; and the list whole, its windows one after another. The accounts read by `pion` and,
+  /// where `beside` names the workspace's stations, by two more runs beside it, each on a copy of the database as it
+  /// stands (what is kept whole), as a later run opens it.
+  async function sameAsWhole(pion, db, what, only, beside) {
+    const rows = await wholeAsBefore(pion, db);
+    assert.ok(rows.items.length > 0, `${what}: accounts listed`);
+    // (the list whole as kept, where it is whole: the list made as before, every row and what it says beside)
+    const kept = (await read(pion, db, { topic: "profiles", scope: WS })).values.at(-1);
+    assert.deepEqual(kept, rows, `${what}: the list whole of what is kept is the list made whole as before`);
+    assert.ok(rows.machineLogins.length > 0, `${what}: the machines' own logins offered, said of what is kept too`);
+    // (the list a window at a time, of what is kept by its own index: the same rows in the same order)
+    const windowed = [];
+    let cursor;
+    for (let n = 0; n < 100; n++) {
+      const page = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, ...(cursor ? { cursor } : {}) })).values.at(-1);
+      assert.equal(page.total, rows.items.length, `${what}: its total`);
+      assert.equal(page.attention, rows.attention, `${what}: how many need a look`);
+      windowed.push(...page.items);
+      cursor = page.cursor;
+      if (!cursor) break;
+    }
+    assert.deepEqual(windowed, rows.items, `${what}: the list's windows, one after another, are the list`);
+    const asking = rows.items.filter((row) => !only || only.includes(row.key));
+    const runs = [[pion, db]];
+    try {
+      if (beside) {
+        for (let i = 0; i < 2; i++) {
+          const file = path.join(dir, `same-beside-${i}.sqlite`);
+          fs.writeFileSync(file, db.raw.serialize());
+          runs.push([new Pion(bin), nodeSql(file)]);
+        }
+        await Promise.all(runs.slice(1).map(([run, copy]) => opened(run, copy, beside)));
+      }
+      await Promise.all(runs.map(([run, on], i) => accountsAsWhole(run, on, what, asking.filter((_, j) => j % runs.length === i))));
+    } finally {
+      for (const [run, copy] of runs.slice(1)) {
+        run.close();
+        copy.close();
+      }
     }
   }
-}
 
-test("what is kept of the workspace's accounts is what they are, as it changes", async () => {
-  const stations = workspaceOf("members", 12);
-  // (an account shared to follow the whitelist, with a station of no copy of it whose whitelist is turned on below)
-  const maple = byId(stations, "maple");
-  const auto = maple.overview.profiles.find((p) => p.id === "claude-maple-1");
-  auto.share = { ...auto.share, allowAuto: true };
-  delete auto.share.allow;
-  const { db } = dbOf(stations, "same");
-  let pion = new Pion(bin);
-  try {
-    await opened(pion, db, stations);
-    // (a window read before its accounts were ever kept whole, made of the list whole; the next of what is kept:
-    // one cursor, no row left out or said twice)
-    const cold = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5 })).values[0];
-    assert.ok(cold.cursor && cold.items.length === 5, "not ready: a window of the list made whole");
-    const madeNow = await read(pion, db, READS[0][1]);
-    assert.equal(madeNow.values.at(-1).state, "fresh", "then kept whole");
-    const whole = (await read(pion, db, { topic: "profiles", scope: WS })).values[0].items;
-    assert.deepEqual([...cold.items, ...(await windowsFrom(pion, db, cold.cursor))], whole, "a window not ready, then the kept list's after it: the list");
-    // (and the other way: a window of what is kept, then one of the list made whole again, its view let go of)
-    const warm = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5 })).values[0];
-    db.exec("DELETE FROM pc_view_gen");
-    const next = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, cursor: warm.cursor })).values[0];
-    assert.deepEqual([...warm.items, ...next.items, ...(next.cursor ? await windowsFrom(pion, db, next.cursor) : [])], whole, "a window of what is kept, then the list made whole's after it: the list");
-    await read(pion, db, READS[0][1]);
-    await sameAsWhole(pion, db, "made");
-    // (a station of no copy of it on the whitelist now: where the account may be used moves)
-    const cedar = clone(byId(stations, "cedar").overview);
-    cedar.autoChats = { ...cedar.autoChats, enabled: !cedar.autoChats?.enabled };
-    await pion.call(db, "viewwork.stationEvent", { station: `${WS}/cedar`, event: "overview", body: cedar }, false);
-    const after = (await read(pion, db, { topic: "profile", scope: WS, station: VIEWED.station, id: "claude-maple-1" })).values[0];
-    const afterPlaces = (await read(pion, db, { topic: "profilePlaces", scope: WS, station: VIEWED.station, id: "claude-maple-1", rows: 200 })).values.at(-1);
-    assert.deepEqual(afterPlaces.items.map(({ allowed, ...x }) => x), after.stations, "whitelisted: the stations it may be used on, as made whole");
-    const follows = (await read(pion, db, { topic: "profilePlaces", scope: WS, station: VIEWED.station, id: "claude-maple-1", rows: 200 })).values.at(-1);
-    assert.equal(follows.items.find((x) => x.id === "cedar").allowed, cedar.autoChats.enabled === true, "a station of no copy on the whitelist: allowed as it is on it");
-    // (the other core wrote an overview while this one was not looking: stale till read again)
-    const renamed = clone(maple.overview);
-    renamed.profiles.find((p) => p.id === VIEWED.id).name = "Renamed";
-    db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [JSON.stringify(renamed), VIEWED.station]);
-    const stale = await read(pion, db, READS[0][1]);
-    assert.equal(stale.values[0].state, "stale", "written by the other core: stale first");
-    assert.equal(stale.values.at(-1).state, "fresh", "then made whole");
-    assert.equal(stale.values.at(-1).profile.name, "Renamed", "what it wrote");
-    pion.close();
-    // (a making cut short: its view not written whole, what it made left, every station marked)
-    const cut = db.all("SELECT key FROM pc_account ORDER BY ws, key LIMIT 3").map((r) => r[0]);
-    db.exec("DELETE FROM pc_view_gen; INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'; DELETE FROM pc_account WHERE key IN (SELECT key FROM pc_account ORDER BY ws, key LIMIT 3)");
-    pion = new Pion(bin);
-    await opened(pion, db, stations);
-    const again = await read(pion, db, READS[0][1]);
-    assert.equal(again.values[0].state, "notReady", "a making cut short: not ready");
-    assert.equal(again.values.at(-1).state, "fresh", "made whole again");
-    // (the list whole, and the accounts the making left out made again: the rest are as the first making's above)
-    await sameAsWhole(pion, db, "made again", cut);
-    pion.close();
-    // (a run after, what the run before kept whole: the viewed account's station goes down before anything is read)
-    pion = new Pion(bin);
-    await opened(pion, db, stations);
-    await pion.call(db, "viewwork.link", { station: VIEWED.station, state: "offline" }, false);
-    const down = await read(pion, db, READS[0][1]);
-    assert.equal(down.values[0].state, "stale", "a station's link moved before the kept view was read: stale, never fresh");
-    assert.equal(down.values.at(-1).state, "fresh", "then made whole of it");
-    assert.equal(down.values.at(-1).station.online, false, "its station said down");
-    await sameAsWhole(pion, db, "a station down as a run began", [down.values.at(-1).key]);
-  } finally {
-    pion.close();
+  /// Each of `rows`' accounts as `profile` makes it whole and as it is kept (`sameAsWhole`), read by `pion`.
+  async function accountsAsWhole(pion, db, what, rows) {
+    for (const row of rows) {
+      const whole = (await read(pion, db, { topic: "profile", scope: WS, key: row.key })).values[0];
+      const kept = (await read(pion, db, { topic: "profileDetail", scope: WS, key: row.key })).values.at(-1);
+      assert.equal(kept.state, "fresh", `${what} ${row.key}: fresh`);
+      const a = kept.account;
+      const members = whole.members;
+      // (a host's words name the first 8 stations it lends to, a page's worth: the rest are its own page's to list)
+      const lent = (m, k) => (m.about === k.about || (m.about.startsWith(k.about) && k.about.split("、").length >= 8) ? { ...m, about: k.about } : m);
+      const shown = members.slice(0, 8).map((m, i) => (a.items[i] ? lent(m, a.items[i]) : m));
+      const owners = members.filter((m) => m.role !== "user").length;
+      assert.deepEqual(
+        { key: a.key, group: a.group, title: a.title, members: a.members, owners: a.owners, several: a.several, items: a.items, station: kept.station.station, profile: kept.profile.id },
+        { key: whole.key, group: whole.group, title: whole.title, members: members.length, owners, several: owners > 1, items: shown, station: whole.station, profile: whole.profile.id },
+        `${what} ${row.key}: the account as made whole`,
+      );
+      const lender = members.find((m) => m.role === "host");
+      assert.deepEqual(a.lender ?? null, lender && a.lender ? lent(lender, a.lender) : lender ?? null, `${what} ${row.key}: its host's member`);
+      const places = (await read(pion, db, { topic: "profilePlaces", scope: WS, key: row.key, rows: 200 })).values.at(-1);
+      assert.deepEqual(places.items.map(({ allowed, ...x }) => x), whole.stations, `${what} ${row.key}: the stations it may be used on`);
+      // (each member's page of it, where it has few; else its first, one between and its last)
+      const asked = members.length <= 3 ? members : [members[0], members[Math.floor(members.length / 2)], members.at(-1)];
+      for (const m of asked) {
+        const at = (await read(pion, db, { topic: "profileDetail", scope: WS, station: m.station, id: m.profileId })).values.at(-1);
+        assert.equal(at.key, row.key, `${what} ${m.station}/${m.profileId}: of ${row.key}`);
+      }
+    }
+  }
+
+  test("what is kept of the workspace's accounts is what they are, as it changes", async () => {
+    const stations = workspaceOf("members", 12);
+    // (an account shared to follow the whitelist, with a station of no copy of it whose whitelist is turned on below)
+    const maple = byId(stations, "maple");
+    const auto = maple.overview.profiles.find((p) => p.id === "claude-maple-1");
+    auto.share = { ...auto.share, allowAuto: true };
+    delete auto.share.allow;
+    const { db } = dbOf(dir, stations, "same");
+    let pion = new Pion(bin);
+    try {
+      await opened(pion, db, stations);
+      // (a window read before its accounts were ever kept whole, made of the list whole; the next of what is kept:
+      // one cursor, no row left out or said twice)
+      const cold = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5 })).values[0];
+      assert.ok(cold.cursor && cold.items.length === 5, "not ready: a window of the list made whole");
+      const madeNow = await read(pion, db, READS[0][1]);
+      assert.equal(madeNow.values.at(-1).state, "fresh", "then kept whole");
+      const whole = (await wholeAsBefore(pion, db)).items;
+      assert.deepEqual([...cold.items, ...(await windowsFrom(pion, db, cold.cursor))], whole, "a window not ready, then the kept list's after it: the list");
+      // (and the other way: a window of what is kept, then one of the list made whole again, its view let go of)
+      const warm = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5 })).values[0];
+      db.exec("DELETE FROM pc_view_gen");
+      const next = (await read(pion, db, { topic: "profiles", scope: WS, rows: 5, cursor: warm.cursor })).values[0];
+      assert.deepEqual([...warm.items, ...next.items, ...(next.cursor ? await windowsFrom(pion, db, next.cursor) : [])], whole, "a window of what is kept, then the list made whole's after it: the list");
+      await read(pion, db, READS[0][1]);
+      await sameAsWhole(pion, db, "made", undefined, stations);
+      // (a station of no copy of it on the whitelist now: where the account may be used moves)
+      const cedar = clone(byId(stations, "cedar").overview);
+      cedar.autoChats = { ...cedar.autoChats, enabled: !cedar.autoChats?.enabled };
+      await pion.call(db, "viewwork.stationEvent", { station: `${WS}/cedar`, event: "overview", body: cedar }, false);
+      const after = (await read(pion, db, { topic: "profile", scope: WS, station: VIEWED.station, id: "claude-maple-1" })).values[0];
+      const afterPlaces = (await read(pion, db, { topic: "profilePlaces", scope: WS, station: VIEWED.station, id: "claude-maple-1", rows: 200 })).values.at(-1);
+      assert.deepEqual(afterPlaces.items.map(({ allowed, ...x }) => x), after.stations, "whitelisted: the stations it may be used on, as made whole");
+      const follows = (await read(pion, db, { topic: "profilePlaces", scope: WS, station: VIEWED.station, id: "claude-maple-1", rows: 200 })).values.at(-1);
+      assert.equal(follows.items.find((x) => x.id === "cedar").allowed, cedar.autoChats.enabled === true, "a station of no copy on the whitelist: allowed as it is on it");
+      // (the other core wrote an overview while this one was not looking: stale till read again)
+      const renamed = clone(maple.overview);
+      renamed.profiles.find((p) => p.id === VIEWED.id).name = "Renamed";
+      db.run("UPDATE station SET json = ? WHERE address = ? AND kind = 'overview'", [JSON.stringify(renamed), VIEWED.station]);
+      const stale = await read(pion, db, READS[0][1]);
+      assert.equal(stale.values[0].state, "stale", "written by the other core: stale first");
+      assert.equal(stale.values.at(-1).state, "fresh", "then made whole");
+      assert.equal(stale.values.at(-1).profile.name, "Renamed", "what it wrote");
+      pion.close();
+      // (a making cut short: its view not written whole, what it made left, every station marked)
+      const cut = db.all("SELECT key FROM pc_account ORDER BY ws, key LIMIT 3").map((r) => r[0]);
+      db.exec("DELETE FROM pc_view_gen; INSERT OR IGNORE INTO pc_dirty (address) SELECT address FROM station WHERE kind = 'overview'; DELETE FROM pc_account WHERE key IN (SELECT key FROM pc_account ORDER BY ws, key LIMIT 3)");
+      pion = new Pion(bin);
+      await opened(pion, db, stations);
+      const again = await read(pion, db, READS[0][1]);
+      assert.equal(again.values[0].state, "notReady", "a making cut short: not ready");
+      assert.equal(again.values.at(-1).state, "fresh", "made whole again");
+      // (the list whole, and the accounts the making left out made again: the rest are as the first making's above)
+      await sameAsWhole(pion, db, "made again", cut);
+      pion.close();
+      // (a run after, what the run before kept whole: the viewed account's station goes down before anything is read)
+      pion = new Pion(bin);
+      await opened(pion, db, stations);
+      await pion.call(db, "viewwork.link", { station: VIEWED.station, state: "offline" }, false);
+      const down = await read(pion, db, READS[0][1]);
+      assert.equal(down.values[0].state, "stale", "a station's link moved before the kept view was read: stale, never fresh");
+      assert.equal(down.values.at(-1).state, "fresh", "then made whole of it");
+      assert.equal(down.values.at(-1).station.online, false, "its station said down");
+      await sameAsWhole(pion, db, "a station down as a run began", [down.values.at(-1).key]);
+    } finally {
+      pion.close();
+    }
+  });
+
+  // (the dimensions measured as the tests above ran: begun in `before`)
+  for (const dim of Object.keys(DIMS)) {
+    test(`an account's page reads as much at ten times the workspace's ${dim} as at one`, async () => {
+      const [, a, b] = (await allMeasured()).find(([d]) => d === dim);
+      assert.deepEqual(faultsOf(dim, a, b), []);
+    });
   }
 });
-
-// (the dimensions measured as the tests above ran: begun in `before`)
-for (const dim of Object.keys(DIMS)) {
-  test(`an account's page reads as much at ten times the workspace's ${dim} as at one`, async () => {
-    const [, a, b] = (await allMeasured()).find(([d]) => d === dim);
-    assert.deepEqual(faultsOf(dim, a, b), []);
-  });
-}

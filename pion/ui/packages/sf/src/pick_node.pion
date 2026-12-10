@@ -216,7 +216,7 @@ fn pick_row_node(cb : headless::Combobox[String], b : view::View, x : Choice, on
     .margin(.By(fn() { (0.0, 0.0, 0.0, if last() { -reach } else { 0.0 }) }), loc="src/controls/pick_node.pion@ui")
     .padding(.Is((text_in + reach, menu_row_over, text_in + reach, menu_row_over)), loc="src/controls/pick_node.pion@ui")
     .gap(.Is(gap), loc="src/controls/pick_node.pion@ui")
-    .radius(.Is(small_panel_inner(r_menu)), loc="src/controls/pick_node.pion@ui")
+    .radius(.Is(menu_item_corner()), loc="src/controls/pick_node.pion@ui")
     // (the one the keys are on, the pointer's too as it moves onto it: on the hover's ground, moving at once across the
     // rows as a menu's bar does; one not to be chosen never, faint, taking no press, its note saying why)
     .ground(.By(fn() { if !x.disabled && lit() { library_theme().p.hover } else { 0L } }), loc="src/controls/pick_node.pion@ui")

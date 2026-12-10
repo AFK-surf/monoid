@@ -555,7 +555,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
       self.outstanding += 1
       self.ask(peer,None,gone_request(id),Tell(id,peer,base_codec::json_null()))
     }
-    if told.length() == 0 { let _ = self.state.hosted.remove(id) }
+    if told.length() == 0 { let _ = self.state.hosted.remove(id); self.clear_hosted_slots_for_share(sh_now(w),id) }
   }
   self.tell_moved()
   self.tell_auto(w)

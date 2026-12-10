@@ -59,6 +59,7 @@ test "b6e3 asks: link.parse cross-brand URL & ?message= matrix, relayed_picture/
   b6e3_am_must(b6e3_am_str(views::parse_link_target(core.db, "https://app.monoid.build/o/ws1/st1/c-1?service=job_1", "https://app.still.fail"), "opens") == "item", "cross-brand monoid -> still.fail")
   b6e3_am_must(ak_is_null(views::parse_link_target(core.db, "https://app.monoid.build/o/ws1/st1/c-1", "https://selfhosted.example")), "selfhosted rejected")
   b6e3_am_must(ak_is_null(views::parse_link_target(core.db, "http://app.youdid.wtf/o/ws1/st1/c-1", "https://app.monoid.build")), "http rejected")
+  b6e3_am_must(b6e3_am_str(lp("https://app.still.fail/w/ws1/security"), "opens") == "security" && b6e3_am_str(lp("https://app.still.fail/w/ws1/security"), "workspace") == "ws1" && ak_is_null(lp("https://app.still.fail/w//security")), "security")
   b6e3_am_must(b6e3_am_str(lp("/o/ws1/st1/profile:sh-1"), "opens") == "profiles" && b6e3_am_str(lp("/o/ws1/st1/billed:claude"), "opens") == "profiles", "profile/billed -> profiles")
   b6e3_am_must(b6e3_am_str(lp("https://app.still.fail/w/ws1/s/st1/login/l-3"), "login") == "l-3" && ak_is_null(lp("https://app.still.fail/w/ws1/s/st1/login/")), "login")
   b6e3_am_must(b6e3_am_str(lp("https://app.still.fail/w/ws1/s/st1/services/j-1"), "service") == "j-1" && b6e3_am_str(lp("https://app.still.fail/w/ws1/s/st1/terminal/term-1"), "terminal") == "term-1", "services/terminal")

@@ -191,6 +191,7 @@ let init_source_3 : Unit = {
   sfbase::usage_workload_enabled.v = fn() { sfcore::trace_switch("MBUI_USAGE_WORKLOAD") }
   sfbase::passwords_plugin_enabled.v = fn() { sfcore::trace_switch("MBUI_PASSWORDS_PLUGIN") }
   sfbase::places_seed_enabled.v = fn() { sfcore::trace_switch("MBUI_PLACES_SEED") }
+  sfbase::covered_park_enabled.v = fn() { sfcore::trace_switch("MBUI_COVERED_PARK") }
   sfbase::hub_enabled.v = fn() { sfcore::trace_switch("MBUI_HUB") }
   sfbase::lock_live_enabled.v = fn() { sfcore::trace_switch("MBUI_LOCK_LIVE") }
   core::client.keep(replay_kept, most=replay_kept_most)

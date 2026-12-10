@@ -153,6 +153,12 @@ fn existing_entry_ts_in_tx(
   }
 }
 
+// Who began a chat an inbound message opens, as its session and its thread both keep it (hub.ts `slack:<connect>:<user>`
+// for a Slack user, `openSlackThread`'s createdBy).
+fn person_of_inbound(ev : host_connects::ConnectInboundEvent) -> String {
+  if ev.kind == "slack" && !ev.author.starts_with("slack:") { "slack:" + ev.connect_id + ":" + ev.author } else { ev.author }
+}
+
 // Handles an inbound Slack or Feishu message event on the sessions actor thread.
 // Returns true if a new deliverable message was inserted so the actor runs deliver_pending.
 fn handle_connect_inbound_in_db(
@@ -252,7 +258,7 @@ fn handle_connect_inbound_in_db(
           if !station_sys::mkdir_p(wd) { return Err(reject("could not create connect workspace")) }
           let mval = match run.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }
           let at = sql_db::int64_to_json(now)
-          let created_by = if ev.kind == "slack" && !ev.author.starts_with("slack:") { "slack:" + ev.connect_id + ":" + ev.author } else { ev.author }
+          let created_by = person_of_inbound(ev)
           let _ = t.run(
             "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws,profiles,profile_pinned) VALUES(?1,?2,?13,?3,?4,?5,?6,?7,?12,?8,?9,?10,?10,?11,?14,?15)",
             [
@@ -268,7 +274,7 @@ fn handle_connect_inbound_in_db(
               at,
               ws_json,
               run.effort,
-              base_codec::json_str(if single { "all" } else { key }),
+              base_codec::json_str(if single { "all" } else { "thread" }),
               run.profiles,
               base_codec::json_int(if run.pinned { 1 } else { 0 }),
             ],
@@ -361,7 +367,7 @@ fn handle_connect_inbound_in_db(
             base_codec::json_str(ev.channel),
             base_codec::json_str(ev.thread_ts),
             base_codec::json_str(ev.channel),
-            base_codec::json_str(ev.author),
+            base_codec::json_str(person_of_inbound(ev)),
             at,
             base_codec::json_str(key),
           ],

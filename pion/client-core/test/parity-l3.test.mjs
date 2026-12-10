@@ -2490,6 +2490,7 @@ test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs 
       const dismissed = rng.pick([undefined, { f1: "r1" }, { f2: "r3", f1: 3 }]);
       const nowS = 1_790_000_000_000 + rng.int(0, 2) * 86_400_000;
       assertExact(feedbackTs.chatFeedback(kept, "ws1/st1", "s1", nowS, 480, "sub1", dismissed), await rpc.call("pages.feedback", { kept, station: "ws1/st1", session: "s1", now: nowS, offset: 480, account: "sub1", dismissed: dismissed ?? null, lang }), `feedback ${lang}`);
+      assertExact(feedbackTs.feedbackRevision(kept), await rpc.call("pages.feedbackRevision", { kept }), `feedbackRevision ${lang}`);
       n.feedback++;
     }
   }

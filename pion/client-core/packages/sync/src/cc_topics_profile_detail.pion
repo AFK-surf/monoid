@@ -644,6 +644,11 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
   }
   let listed = present::cj_get(share, "allow") is Some(base_codec::Json::Arr(_))
+  // (a list chosen by hand being written: whom it allows is that list as asked, not what is kept of the station's)
+  let asked_allow = match self.put_field_shown(share_at.0, PutAt::Item("profiles", share_at.1), "share.allow") {
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    _ => None
+  }
   let safe = self.choose_guard(ws)
   let items : Array[base_codec::Json] = []
   let mut i = from
@@ -651,9 +656,13 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     let rs = roster.list[i]
     // (whom it allows by name, of the list kept whole: the one asked of it alone)
     let named = if listed {
-      match store::pc_allows(self.db, share_at.0, share_at.1, rs.id) {
-        sql::SqlResult::Ok(true) => [base_codec::json_str(rs.id)]
-        _ => []
+      match asked_allow {
+        Some(xs) => if put_names(xs, rs.id) { [base_codec::json_str(rs.id)] } else { [] }
+        None =>
+        match store::pc_allows(self.db, share_at.0, share_at.1, rs.id) {
+          sql::SqlResult::Ok(true) => [base_codec::json_str(rs.id)]
+          _ => []
+        }
       }
     } else {
       []

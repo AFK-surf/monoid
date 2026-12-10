@@ -1018,6 +1018,13 @@ fn ClientCore::pair_serve_approve(self : ClientCore, s : PairServe, a : PairAski
             ("error", base_codec::json_str(failed[i].1.message)),
           ]))
         }
+        // (a newcomer let in by its chain: their ask to be let in off the list its owners and admins see,
+        // `cc_lock_newcomers.pion`, as `views/pair.ts` takes it off as it signs)
+        for p in a.places {
+          if done.contains(p.ws) && self.newcomers_requested_here(p.ws, a.device) {
+            self.newcomers_let_in(p.ws, a.device)
+          }
+        }
         let approved : Array[(String, base_codec::Json)] = [
           ("t", base_codec::json_str("approved")),
           ("workspaces", base_codec::json_arr(ws_json)),

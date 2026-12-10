@@ -82,6 +82,11 @@ pub fn ClientCore::md_store_for(self : ClientCore, station : String) -> store::M
   self.md_stores.for_station(station)
 }
 
+/// Markdown read afresh so far by this account's stores, in characters (`markdown.ts` `readAfresh.chars`).
+pub fn ClientCore::md_fresh_chars(self : ClientCore) -> Int64 {
+  self.md_stores.default_store.fresh_chars()
+}
+
 /// Flush all pending `md_kept` and `log_use` writes across every station's `MdStore`.
 pub fn ClientCore::flush_all_md_stores(self : ClientCore) -> Unit {
   self.md_stores.flush_all()
@@ -388,6 +393,7 @@ pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
     let md = self.md_store_for(item.station)
     if !md.has(item.key) {
       let parsed = views::parse_md_ast(item.text)
+      md.read_afresh(item.text.length())
       md.put_prepared(item.key, base_codec::json_stringify(parsed), item.of_, now, replaces=self.md_ahead.replaced.get(qid))
       touched_stations.set(item.station, true)
     }

@@ -848,10 +848,20 @@ pub fn row_tile_side_node(parent : view::View, t : view::View) -> () -> Option[D
 // moved to 00_init_order.pion: r_menu
 
 ///|
+/// Corner radius for a menu or pick row inside `r_menu`: Comma's `radius-sm` (6 pt, concentric with 12 pt menu
+/// container + 6 pt `panel_pad`), or `small_panel_inner(r_menu)` in the default look.
+fn menu_item_corner() -> Double {
+  if comma_look_set.untracked() { 6.0 } else { small_panel_inner(r_menu) }
+}
+
+///|
 /// How far a small panel's row `height` high reaches past its padding: a capsule (as high as twice the corner it would
 /// have there, or less) to where it is concentric with the panel's corner (capsule_in: a mouse's 36, none past
 /// its padding), as every capsule in a corner stands; a taller row, rounded, none.
 pub fn menu_row_reach(height : Double) -> Double {
+  if comma_look_set.untracked() {
+    return 0.0
+  }
   if height / 2.0 <= small_panel_inner(r_menu) + 0.5 {
     dmax(0.0, panel_pad - paint::capsule_in(r_menu, height))
   } else {

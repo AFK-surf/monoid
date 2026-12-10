@@ -70,8 +70,8 @@ test("what a device asks the cloud for: a change another device made, one it mad
   const counts = {
     // (i) Another device's: its lock alone moved on (an entry a station took, which a device brought the cloud).
     otherLock: await count(s, () => event({ type: "workspace", id: "ws", lock: { head: { seq: 1, hash: "ab".repeat(32), genesis: "cd".repeat(32) }, locked: true } })),
-    // (i) An app from before asked to be let in, or that ask was dropped (cloud directory.ts `requestLock`): nothing
-    // this device holds or shows of the workspace says those asks.
+    // (i) A newcomer asked to be let in, or that ask was dropped (cloud directory.ts `requestLock`): of this owner's
+    // device, in safe mode now, those asks alone read (views/lock-newcomers.ts), nothing else of the workspace.
     otherRequest: await count(s, () => event({ type: "workspace", id: "ws", requests: true })),
     // (i) A member taken out by another device: the account's list (how many are in it) and the workspace changed.
     otherRoster: await count(s, () => (event({ type: "workspaces" }), event({ type: "workspace", id: "ws" }))),
@@ -91,7 +91,7 @@ test("what a device asks the cloud for: a change another device made, one it mad
   console.log(`COUNTS ${JSON.stringify(counts)}`);
   // (the lock itself read of the cloud: this workspace's station keeps none, as one from before, views/lock.ts)
   assert.deepEqual(counts.otherLock, { "GET /v1/workspaces/ws/lock?after=-1": 1 }, "a lock moved on: the view in place, the lock read where it is kept");
-  assert.deepEqual(counts.otherRequest, {}, "an ask to be let in of an app from before: nothing read");
+  assert.deepEqual(counts.otherRequest, { "GET /v1/workspaces/ws/lock/requests": 1 }, "an ask to be let in: those asks alone, once");
   assert.deepEqual(counts.otherRoster, { "GET /v1/me": 1, "GET /v1/workspaces/ws": 1 }, "the list and the workspace, each once");
   assert.deepEqual(counts.ownRoster, { "PATCH /v1/workspaces/ws/members/s2": 1, "GET /v1/workspaces/ws": 1 }, "the write, and the workspace as its event says");
   assert.deepEqual(counts.ownAdded, { "POST /v1/workspaces/ws/members": 1, "GET /v1/workspaces/ws": 2 }, "the write, that workspace read before it answers, and again as its event says: never the account, the other workspace or the sign-ins");

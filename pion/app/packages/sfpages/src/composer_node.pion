@@ -2199,7 +2199,7 @@ fn attach_node(parent : view::View, src : sfbase::Source, w : sfbase::Writing, t
     b
     .width(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
     .height(.Is(Some(side)), loc="src/sfpages/composer_node.pion@stillfail")
-    .radius(.Is(if sf::comma_look_now() { sf::comma_control_corner } else { side / 2.0 }), loc="src/sfpages/composer_node.pion@stillfail")
+    .radius(.Is(side / 2.0), loc="src/sfpages/composer_node.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/composer_node.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
@@ -2513,7 +2513,7 @@ fn composer_extras_node(box : view::View, src : sfbase::Source, r : sfbase::Chat
               sf::composer_quote_card_node(wrap, tips, fn() { settings::text(v(), "author") }, fn() { settings::text(v(), "text") }, fn() { settings::text(v(), "role") }, fn(line) {
                 // (round its words the field's to a press too: a tap its caret and 粘贴)
                 ui::field_backdrop(line, f)
-                ui::field(line, f, placeholder=sf::t("web-main.quote.commentPlaceholder"), font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=1, enter_sends=true, colors_by=fn() {
+                ui::field(line, f, placeholder=sf::t("web-main.quote.commentPlaceholder"), font_size=signals::untracked(fn() { sf::theme().t.ui }), line=signals::untracked(fn() { sf::theme().t.ui_line }), max_lines=4, enter_sends=true, colors_by=fn() {
                   let p = sf::theme().p
                   (p.text, p.subtle, p.accent)
                 }, edited=fn(now) { sfbase::writing_comment(src, w, id, now) }, submitted=fn(_) { w.field.focus() })

@@ -477,6 +477,8 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     }
     if foot is Some(_) {
       style_node(r, fn() { menu_row_capsule() }, loc="src/controls/panel_parts_node.pion@ui")
+    } else if (at.small || at.col is Option::None) && comma_look_set.untracked() {
+      r.radius(.Is(menu_item_corner()), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     } else {
       r.radius(.Is(look_corner(corner)), loc="src/controls/panel_parts_node.pion@ui") |> ignore
     }

@@ -16,7 +16,7 @@ import "utf16"
 // (390×844), signed in over the app's own client of a core (sffixture's round_trip_again: the client subscribes, lets
 // go and takes each message as a device's does), a workspace of S1 (2 stations, 4 accounts, 20 chats) and of S10 (ten
 // times each: 20, 40, 200), made of the real workspace's rows (sfrealsize), is scrolled for a second (60 frames of a
-// finger's drag) on Home, on a chat, on 账号's list, on 设置 and on its 关于. Meanwhile each station changes as a station at
+// finger's drag, the chat's of the wheel) on Home, on a chat, on 账号's list, on 设置 and on its 关于. Meanwhile each station changes as a station at
 // work does, once a second: its overview (its machine's meter in `stations`, each account's quota on it in `profiles`)
 // and, half a second later, one of its chats' last message in `chats`. The core sends each of those only to the
 // subscriptions the client holds then, as the core does (a topic let go of is told nothing), so what the app takes
@@ -454,10 +454,12 @@ fn scroll_phone(s : ScrollScale) -> (ui::Tester, ScaledWorkspace, ScrollWire) {
 }
 
 ///|
-/// A second's drag (60 frames, a finger's rate) on screen `screen` from `y0` up by `dy` a frame, each station of `w`
+/// A second's drag (60 frames, a finger's rate; `wheel`, the wheel turned by `dy` a frame at `y0` instead) on screen
+/// `screen` from `y0` up by `dy` a frame, each station of `w`
 /// changing as at work meanwhile (its overview at its moment of the second, one of its chats half a second later),
 /// counted.
-fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen : String, y0 : Double, dy : Double) -> ScrollCost {
+fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen : String, y0 : Double, dy : Double, wheel? : Bool) -> ScrollCost {
+  let wheel = wheel.unwrap_or(false)
   let n = w.stations.length()
   let held = wire.held_now()
   wire.counting = true
@@ -485,7 +487,9 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
     }
   }
   let start = t.time()
-  t.touch_at(0, x, y, start)
+  if !wheel {
+    t.touch_at(0, x, y, start)
+  }
   for f in 0..<60 {
     for i in 0..<n {
       if (i * 60) / n == f {
@@ -497,10 +501,16 @@ fn scroll_second(t : ui::Tester, w : ScaledWorkspace, wire : ScrollWire, screen 
     }
     let at = start + (f + 1).to_double() * 16.0
     y = y - dy
-    t.touch_at(1, x, y, at)
+    if wheel {
+      t.wheel_told(x, y0, 0.0, dy, 0, at)
+    } else {
+      t.touch_at(1, x, y, at)
+    }
     t.frame_at(at)
   }
-  t.touch_at(2, x, y, start + 61.0 * 16.0)
+  if !wheel {
+    t.touch_at(2, x, y, start + 61.0 * 16.0)
+  }
   t.frame_at(start + 62.0 * 16.0)
   let mut moved_px = 0.0
   for wd in t.words() {
@@ -559,7 +569,7 @@ fn scroll_costs(s : ScrollScale) -> Array[ScrollCost] {
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
-  out.push(scroll_second(t, w, wire, "chat", 300.0, -8.0))
+  out.push(scroll_second(t, w, wire, "chat", 400.0, -8.0, wheel=true))
   t.back()
   t.run_for(ui::move_most_ms)
   t.run_for(1000.0)
@@ -605,6 +615,20 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
       if c.held.contains(topic) { panic("scroll scale: Home \{c.scale} holds \{topic}, a place it does not show") }
     }
   }
+  // (a page under another come to rest over it holds nothing it read (sfapp's covered_parked), nor does the bar hidden
+  // under a page pushed over its place (bar_place_marks_node): the chat over Home is told nothing of the chats' list,
+  // 关于 over 设置 nothing of the stations', the accounts', the connects', the vaults', the workspace's or the chats' lists,
+  // however many stations there are; before, a chat took 2 of the chats' list a second at S1 and 20 at S10, 关于 6 and 60)
+  for c in [s1[1], s10[1]] {
+    if c.by_topic.get("chats") is Some(n) { panic("scroll scale: the chat \{c.scale} took \{n.0} messages of the chats' list while it scrolled, Home under it put by") }
+    if c.held.contains("chats") { panic("scroll scale: the chat \{c.scale} holds the chats' list, Home under it put by") }
+  }
+  for c in [s1[4], s10[4]] {
+    for topic in ["profiles", "stations", "workspace", "connects", "vaults", "chats"] {
+      if c.by_topic.get(topic) is Some(n) { panic("scroll scale: 关于 \{c.scale} took \{n.0} messages of \{topic}, 设置 under it put by") }
+      if c.held.contains(topic) { panic("scroll scale: 关于 \{c.scale} holds \{topic}, 设置 under it put by") }
+    }
+  }
   // (what a frame of Home's and of a chat's scroll does is the same at ten times the workspace: the most of a frame's
   // bindings, nodes made and laid out; what grows is only the changes of what it shows, each its own row's few bindings
   // (a chat's last words on Home: 9 at most), never the list's)
@@ -619,22 +643,25 @@ test "scroll scale: a second's scroll on Home, a chat, 账号, 设置 and 关于
     }
   }
   // (every screen: the most one frame's bindings run and one write's readers told are no more at ten times the
-  // workspace than at S1, but 设置's, whose page reads the stations' and accounts' lists whole: each of their changes
-  // tells 269 readers at S1, 305 at S10, held here at what it is so it only falls)
+  // workspace than at S1; 设置's list told past a watch of its own (settings_parts_held), each change of the stations' or
+  // the accounts' lists tells a few readers, not its every row's (269 at S1, 305 at S10 before))
   for i in 0..<5 {
     let (a, b) = (s1[i], s10[i])
     if !(b.bindings_most <= a.bindings_most) {
       panic("scroll scale: \{a.screen}'s most bindings in a frame grew with the workspace: " + scroll_cost_line(a) + " / " + scroll_cost_line(b))
     }
-    let most = if a.screen == "settings" { 305 } else { a.notified_most }
-    if !(b.notified_most <= most) {
+    if !(b.notified_most <= a.notified_most) {
       panic("scroll scale: \{a.screen}'s most readers told by one write grew with the workspace: " + scroll_cost_line(a) + " / " + scroll_cost_line(b))
     }
   }
-  // (Home and 账号 scroll under the finger, so their counts are a scroll's; the chat, 设置 and 关于 do not move under this
-  // drag (what they show goes no further), so theirs are what a screen held still under a finger is told meanwhile)
+  for c in [s1[3], s10[3]] {
+    if !(c.notified_most <= 10) { panic("scroll scale: 设置 \{c.scale}'s one write told \{c.notified_most} readers: " + scroll_cost_line(c)) }
+  }
+  // (Home and 账号 scroll under the finger, the chat under the wheel (a drag over its words picks them, as a mouse's
+  // does on this phone's system), so their counts are a scroll's; 设置 and 关于 do not move under this drag (what they
+  // show goes no further), so theirs are what a screen held still under a finger is told meanwhile)
   for c in all {
-    let scrolls = c.screen == "home" || c.screen == "profiles"
+    let scrolls = c.screen == "home" || c.screen == "chat" || c.screen == "profiles"
     if scrolls && !(c.moved_px > 100.0) { panic("scroll scale: \{c.screen} \{c.scale} did not scroll: " + scroll_cost_line(c)) }
     if !scrolls && !(c.moved_px < 20.0) { panic("scroll scale: \{c.screen} \{c.scale} scrolled, its counts no longer a screen at rest: " + scroll_cost_line(c)) }
   }

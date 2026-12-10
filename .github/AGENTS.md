@@ -106,12 +106,12 @@
   unsigned iOS app's CAS slot `preview-ios` seeds the TestFlight's `testflight-ios`). Their pionc, the lockfiles'
   checkouts and each job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the
   same library; main saves).
-- `desktop-build` waits on `natives-mac` alone (Apple parts, not `natives-mac-reader`); `desktop` and
-  `monoid-desktop` wait on `desktop-build` alone and sign its unsigned bundle (R2 `--hand` on Mini1,
-  `mac-unsigned-<sha>` on `macos-26`) in parallel (`monoid-desktop-put` runs monoid Mac deltas on `ubuntu-24.04`),
+- `desktop-build` waits on `natives-mac` alone (Apple parts); `desktop` waits on it alone and signs its unsigned
+  bundle (R2 `--hand` on Mini1, `mac-unsigned-<sha>` on `macos-26`) as still.fail's and monoid's at once on one Mac
+  (`release-desktop-both.sh`, monoid's failing warns; `monoid-desktop-put` deltas on `ubuntu-24.04`),
   never waiting on Linux `natives` or readers. On main, `api`, `static`, `monoid-*`, `put`, and `changelog` deploy
   directly after their builds without waiting on `check*` (`done` still waits on `check*` so `deployed/beta` never
-  advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop`, `monoid-desktop-put`,
+  advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop-put`,
   `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
   API with token, wrangler only without). `release-prune` runs after `put`/`tui-put` without blocking `done` or
   `station-update`.

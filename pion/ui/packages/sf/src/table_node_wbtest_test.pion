@@ -517,3 +517,30 @@ test "table_node cells expose words_hit_box and words_shaped(Cell) for TSV and H
   if !(tt.clipboard() == "ColA\tColB\nv1\tv2") { panic("assert_eq failed at table_node_wbtest.mbt:561") }
   if !(tt.clipboard_html() == "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>v1</td><td>v2</td></tr></table>") { panic("assert_eq failed at table_node_wbtest.mbt:562") }
 }
+
+///|
+test "a table's row whose one cell wraps onto lines: a short cell beside it level with its first line, not in its middle" {
+  let s = fn(w : String) { codec::Json::String(w) }
+  let el = fn(name : String, kids : Array[codec::Json]) { codec::Json::Array([s(name), codec::Json::Array(kids)]) }
+  let long = "首次绘制前要读完整个会话的消息与附件索引，冷启动时还要解压缓存并重建布局树，因此这一项明显更慢"
+  let text = "| 耗时 | 说明 |\n| --- | --- |\n| 0.6 ms | \{long} |"
+  let tree = codec::Json::Array([el("table", [el("tr", [el("th", [s("耗时")]), el("th", [s("说明")])]), el("tr", [el("td", [s("0.6 ms")]), el("td", [s(long)])])])])
+  let tt = ui::Tester::new(fn(c) { begin(c) |> ignore }, w=390.0, h=400.0, platform=2, loc="src/controls/table_node_wbtest.mbt:600:12-600:87@ui")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    root.box(fn(a) { table_node(a, fn() { text }, tree=fn() { Some(tree) }, copy=false, loc="src/controls/table_node_wbtest.mbt:603:22-603:90@ui") }, loc="src/controls/table_node_wbtest.mbt:603:5-603:93@ui") |> ignore
+  })
+  tt.draw()
+  let words = tt.words()
+  let short = collections::arr_filter(words, fn(w) { w.0 == "0.6 ms" })
+  let wrapped = collections::arr_filter(words, fn(w) { w.0 == long })
+  guard short.length() == 1 && wrapped.length() == 1 else {
+    panic("abort: fail at table_node_wbtest.mbt:610: each cell's words drawn once: \{repr_array(collections::arr_map(words, fn(w) { utf16::debug_quote(w.0) }))}")
+  }
+  let (_, _, sy, _, sh, _) = short[0]
+  let (_, _, ly, _, lh, _) = wrapped[0]
+  // (the long one wraps: on three lines or more)
+  if !(lh > sh * 2.5) { panic("assertion failed at table_node_wbtest.mbt:614: the long cell on one line: \{dmath::format_double_shortest(lh)} vs \{dmath::format_double_shortest(sh)}") }
+  // (the short one level with its first line)
+  if !((sy - ly).abs() < 0.5) { panic("assertion failed at table_node_wbtest.mbt:616: the short cell at \{dmath::format_double_shortest(sy)}, the long one's first line at \{dmath::format_double_shortest(ly)}") }
+}

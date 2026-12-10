@@ -389,15 +389,18 @@ test "a sub-chat's station mark stands at its first line's end and reads out its
 ///|
 test "opened_summary_tone and subchats_summary_mark_node match top-level chat marks" {
   let run = subchat_told("r", tone="busy", mark="run")
+  let waiting = subchat_told("wt", tone="busy", mark="run", lead="wait", state_text="等待：CI")
   let card_wait = subchat_told("w", tone="wait")
   let run_with_card = subchat_told("rw", tone="wait", mark="run")
   let fail = subchat_told("f", tone="alert", mark="failed")
+  if !(opened_summary_tone([waiting]) == "waiting") { panic("assert_eq failed: waiting-only subchat summary should be waiting") }
+  if !(opened_summary_tone([waiting, run]) == "run") { panic("assert_eq failed: active run takes priority over waiting") }
   if !(opened_summary_tone([run]) == "run") { panic("assert_eq failed at subchats_node_wbtest.mbt:415") }
   if !(opened_summary_tone([run, card_wait]) == "need") { panic("assert_eq failed at subchats_node_wbtest.mbt:416") }
   if !(opened_summary_tone([run, card_wait, fail]) == "fail") { panic("assert_eq failed at subchats_node_wbtest.mbt:417") }
   if !(opened_summary_tone([subchat_told("done", lead="done")]) == "") { panic("assert_eq failed at subchats_node_wbtest.mbt:418") }
   if !(subchats_need_count([run, card_wait]) == 1) { panic("assert_eq failed at subchats_node_wbtest.mbt:419") }
-  if !(subchats_running_count([run, card_wait]) == 1) { panic("assert_eq failed at subchats_node_wbtest.mbt:420") }
+  if !(subchats_running_count([run, waiting, card_wait]) == 2) { panic("assert_eq failed at subchats_node_wbtest.mbt:420") }
   // A running sub-chat waiting on a card shows a wait mark, so it counts once under need and not under running.
   if !(subchats_running_count([run_with_card]) == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:422") }
   if !(subchats_need_count([run_with_card]) == 1) { panic("assert_eq failed at subchats_node_wbtest.mbt:423") }
@@ -420,6 +423,13 @@ test "opened_summary_tone and subchats_summary_mark_node match top-level chat ma
   tone.set("run")
   t.run_for(ui::move_most_ms)
   if !(collections::arr_iter(t.drawn_lines()).any(fn(l) { l.5 == sf::mark_yellow() })) { panic("assertion failed at subchats_node_wbtest.mbt:442: run mark must use mark_yellow spokes") }
+  tone.set("waiting")
+  t.run_for(ui::move_most_ms)
+  if !(t.drawn_lines().length() == 0) { panic("assertion failed: waiting summary mark must not draw spokes") }
+  let yellow_rgb = sf::mark_yellow() >> 8
+  let ch = fn(v : Double) { (v * 255.0).round().to_int64() }
+  let edge_rgb = fn(a : Array[Double]) { (ch(a[12]) << 16) | (ch(a[13]) << 8) | ch(a[14]) }
+  if !(collections::arr_iter(t.drawn_instances()).any(fn(a) { (a[6] - proj_mark_ring).abs() < 0.05 && a[11] == 0.0 && edge_rgb(a) == yellow_rgb })) { panic("assertion failed: waiting summary mark must draw a hollow yellow ring") }
   tone.set("")
   t.run_for(ui::move_most_ms)
   if !(collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == blue || r.4 == red }).length() == 0) { panic("assert_eq failed at subchats_node_wbtest.mbt:445") }

@@ -81,13 +81,23 @@ pub struct PcState {
   built : Map[String, Bool]
   moved : Map[String, Array[String]]
   mut gen : Int64
+  /// How many makings were committed in this run: what the list whole made of them is for (`PwWhole.stamp`).
+  mut made : Int64
+  /// Each workspace's list whole as last made of what is kept (`cc_topics_profiles_window.pion`).
+  whole : Map[String, PwWhole]
+  /// The workspaces whose view, written whole, did not read back as written (a database that does not keep what this
+  /// core writes of them): never made again in this run, so no making and the pages it tells drive each other round.
+  unkept : Map[String, Bool]
 }
 
 pub fn PcState::new() -> PcState {
-  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L }
+  PcState::{ rosters: Map::new(), scheduled: Map::new(), building: Map::new(), built: Map::new(), moved: Map::new(), gen: 0L, made: 0L, whole: Map::new(), unkept: Map::new() }
 }
 
 fn PcState::clear(self : PcState) -> Unit {
+  self.whole.clear()
+  self.unkept.clear()
+  self.made = self.made + 1L
   self.rosters.clear()
   self.scheduled.clear()
   self.building.clear()
@@ -284,6 +294,15 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
+    match self.pc_put_offered(b, ws, address, None, base_codec::Json::Null) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+    // (a station of the roster whose overview is not read: what the list whole says it waits on, where it is up)
+    match store::pc_put_unread(b, ws, address, match rs { Some(x) => x.ord; None => 0 }, rs.is_some()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
     return self.pc_put_connects(b, address, [])
   }
   let was : Map[String, store::PcProfileRow] = Map::new()
@@ -355,7 +374,64 @@ fn ClientCore::pc_materialize(self : ClientCore, b : sql::Burst, ws : String, ro
       _ => ()
     }
   }
+  match self.pc_put_offered(b, ws, address, rs, ov) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
+  match store::pc_put_unread(b, ws, address, 0, false) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    _ => ()
+  }
   self.pc_put_connects(b, address, present::cj_arr(ov, "connects"))
+}
+
+/// The machine's own logins station `address` offers as profiles kept as its overview `ov` says them now
+/// (`cc_topics_workspace.pion`'s `machineLogins` of a station: its `machineLogins` none of its profiles, or its
+/// `machineProfileBindings`, takes), at its place in the roster `rs`; none kept where it offers none, is not of the
+/// roster or its overview is not read. Written only where it changed.
+fn ClientCore::pc_put_offered(self : ClientCore, b : sql::Burst, ws : String, address : String, rs : Option[PcRosterStation], ov : base_codec::Json) -> sql::SqlResult[Unit] {
+  let offered : Array[base_codec::Json] = []
+  match rs {
+    Some(_) if present::cj_is_obj(ov) => {
+      let logins = present::cj_arr(ov, "machineLogins")
+      if logins.length() > 0 {
+        let bindings = match present::cj_get(ov, "machineProfileBindings") {
+          Some(base_codec::Json::Arr(xs)) => xs
+          _ => present::cj_arr(ov, "profiles")
+        }
+        for login in present::logins_offered(logins, bindings) {
+          if present::cj_true(login, "offered") {
+            offered.push(login)
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let had = match store::pc_machine_login_of(self.db, address) {
+    sql::SqlResult::Ok(x) => x
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  match rs {
+    Some(x) if offered.length() > 0 => {
+      // (its place said with what it offers: a station moving in the roster makes all again, `pc_settle`)
+      let text = base_codec::json_stringify(base_codec::json_arr(offered))
+      if had != Some(text) {
+        match store::pc_put_machine_login(b, ws, address, x.ord, text) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          _ => ()
+        }
+      }
+    }
+    _ =>
+    if had.is_some() {
+      match store::pc_drop_machine_login(b, address) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
 }
 
 /// A station's connects kept as its overview has them now.
@@ -766,11 +842,20 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
 /// How the workspace's kept accounts stand: whole (`fresh`), behind what was written (`stale`), or never made whole
 /// (`notReady`); made whole in the turns after where they are not.
 fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) -> String {
+  // (past a downgrade's boundary, until each of its stations is confirmed again: what is kept is of stations read
+  // before it, never checked station by station as it is read, so it is said of nothing, and nothing is made of it
+  // meanwhile)
+  if !self.pc_confirmed(ws, roster) {
+    return "notReady"
+  }
   // (the stations whose links moved before anything of it was read in this run: behind what is kept now)
   match self.pc.moved.get(ws) {
     Some(xs) => {
       self.pc.moved.remove(ws)
       for st in xs {
+        if !self.pc_link_differs(st) {
+          continue
+        }
         match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
           _ => ()
         }
@@ -803,9 +888,42 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
   state
 }
 
+/// Whether what is kept of the workspace's accounts may be read and made now: no downgrade's boundary waits on keys of
+/// it being confirmed again (`PendingAuthConfirm`), or every station of its roster is confirmed again past it (its
+/// `chats:` key, as the list made as before checks each station it reads), and its stations' list too. Its rows, made
+/// of stations as they were readable before, would pass over one not confirmed yet; one not confirmed yet would be
+/// kept as unreadable.
+fn ClientCore::pc_confirmed(self : ClientCore, ws : String, roster : PcRoster) -> Bool {
+  if self.membership.pending_auth_boundary_id(ws) == 0L {
+    return true
+  }
+  if !self.can_read_confirmed_key(ws, "stations:" + ws) {
+    return false
+  }
+  for rs in roster.list {
+    if !self.can_read_station_key(rs.address, "chats:" + rs.address) {
+      return false
+    }
+  }
+  true
+}
+
+/// Station `st`'s `chats:` key confirmed again past a boundary: it is read again into what is kept, where that is kept
+/// or being made (whatever it was read as meanwhile).
+fn ClientCore::pc_station_confirmed(self : ClientCore, st : String) -> Unit {
+  let ws = self.resolve_station_workspace(st)
+  if self.pc.built.get(ws).is_none() && self.pc.building.get(ws).is_none() {
+    return
+  }
+  match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
+    _ => ()
+  }
+  self.pc_settle_soon(ws)
+}
+
 /// The workspace's kept accounts made whole in a turn after this one, once.
 fn ClientCore::pc_settle_soon(self : ClientCore, ws : String) -> Unit {
-  if self.pc.scheduled.get(ws).is_some() {
+  if self.pc.scheduled.get(ws).is_some() || self.pc.unkept.get(ws).is_some() {
     return
   }
   self.pc.scheduled.set(ws, true)
@@ -844,10 +962,27 @@ fn ClientCore::pc_link_moved(self : ClientCore, st : String) -> Unit {
     }
     return
   }
+  if !self.pc_link_differs(st) {
+    return
+  }
   match self.db.run("INSERT OR IGNORE INTO pc_dirty (address) VALUES (?)", params=[base_codec::json_str(st)]) {
     _ => ()
   }
   self.pc_settle_soon(ws)
+}
+
+/// Whether station `st` is up or down now otherwise than as it was last read into what is kept (its head's `online`):
+/// what is kept of it made again only then, so the links coming up as a run begins, each as it was, make nothing again.
+/// One whose head is not kept (or cannot be read) is taken as moved.
+fn ClientCore::pc_link_differs(self : ClientCore, st : String) -> Bool {
+  match store::pc_head_of(self.db, st) {
+    sql::SqlResult::Ok(Some(h)) =>
+    match present::cj_get(pc_parse(h), "online") {
+      Some(base_codec::Json::Bool(was)) => was != self.pc_online(st)
+      _ => true
+    }
+    _ => true
+  }
 }
 
 /// A turn's making of the workspace's kept accounts: where its roster changed (or it was never whole and no making is
@@ -858,6 +993,11 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   let roster = match self.pc_roster(ws) {
     Some(r) => r
     None => return
+  }
+  // (nothing made past a boundary till each station is confirmed again: one not confirmed yet would be read as
+  // unreadable and kept so; each confirmed marks itself to be read again, `pc_station_confirmed`)
+  if !self.pc_confirmed(ws, roster) {
+    return
   }
   let view = match store::pc_view_of(self.db, ws) {
     sql::SqlResult::Ok(v) => v
@@ -937,13 +1077,23 @@ fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
     sql::SqlResult::Err(_) => return
     _ => ()
   }
+  self.pc.made = self.pc.made + 1L
   if !more {
     self.pc.building.remove(ws)
     self.pc.built.set(ws, true)
+    // (the view written whole read back as written, or this run makes it no more: the pages that read it read the
+    // list made as before, and are told nothing more of it)
+    match store::pc_view_of(self.db, ws) {
+      sql::SqlResult::Ok(Some((gen, _))) if gen == self.pc.gen => ()
+      _ => {
+        self.pc.unkept.set(ws, true)
+        return
+      }
+    }
   }
   // (told only once committed: a transaction rolled back says nothing it did not keep)
   self.push_subs_where(fn(tp : protocol::Topic) -> Bool {
-    (tp.name == "profileDetail" || tp.name == "profilePlaces" || (tp.name == "profiles" && tp.param("rows").is_some())) && topic_scope(self, tp) == ws
+    (tp.name == "profileDetail" || tp.name == "profilePlaces" || tp.name == "profiles") && topic_scope(self, tp) == ws
   })
   if more {
     self.pc_settle_soon(ws)

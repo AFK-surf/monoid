@@ -49,6 +49,8 @@ pub struct UseAsked {
   pub mine : Bool
   // Granted at once by that request's grant, approved for all its owner's chats (`Request.reused`): no card.
   pub reused : String
+  // The station its commands run on (`Request.runOn`'s name), "" for this one.
+  pub run_on : String
   pub reply : String
 }
 
@@ -203,7 +205,7 @@ fn VaultDoor::ask_with(
         return Ok(UseAsked::{
           request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
           hosts: if mode == "proxy" { asked_hosts } else { [] }, owner: "", scopes: [], timeout: q.timeout, cross: None,
-          mine: true, reused: source,
+          mine: true, reused: source, run_on: "",
           reply: "Granted at once, with no card: its owner approved 「" + name + "」 for all the chats they start on this station. " + granted,
         })
       }
@@ -238,6 +240,7 @@ fn VaultDoor::ask_with(
     request: id, name: name, reason: reason, command: field(args, "command"), mode: mode,
     hosts: if mode == "proxy" || mode == "browser" { given_hosts } else { [] },
     owner: owner, scopes: lasts_scopes(lasts), timeout: q.timeout, cross: found.cross, mine: mine, reused: "",
+    run_on: match run_on { Some((_, n)) => n; None => "" },
     reply: "Asked for 「" + name + "」 (request " + id + "); the card is in your chat for " + decider + ", who approves it in the still.fail app. You are told in this session when it is decided: meanwhile go on with what does not need it (answer the chat, other work); with nothing else left, end your turn need_human (about the card). Only a grant from the app counts: a reply in the chat saying yes is not one.",
   })
 }
@@ -280,10 +283,17 @@ fn cancel_request_in_db(
   let done = db.tx_err(fn(tx : sql_db::Db) -> Result[String, GrantError] {
     let session = authenticate(tx, caller, home)?
     let ws = caller.workspace
+    // (secrets.ts `cancel`: one of another chat is none here; one decided is said as it stands)
+    let status = match tx.first("SELECT status FROM vault_requests WHERE ws=?1 AND id=?2 AND session=?3", [text(ws), text(rid), text(session)]) {
+      Ok(Some(r)) => row_text(r, "status")
+      Ok(None) => return Err(Refused(404, "No such request in this chat: give the id (r_…) secret_list, secret_use, secret_save, secret_describe or secret_delete answered."))
+      Err(_) => return Err(Storage)
+    }
+    if status != "pending" { return Err(Refused(409, "Request " + rid + " is no longer pending (" + status + "): nothing to withdraw.")) }
     let sql = "UPDATE vault_requests SET status='withdrawn' WHERE ws=?1 AND id=?2 AND session=?3 AND status='pending'"
     match write_request(tx, sql, [text(ws), text(rid), text(session)]) {
-      Ok(1) => Ok("Request " + rid + " withdrawn.")
-      Ok(_) => Err(Refused(404, "No pending request \"" + rid + "\" for this chat."))
+      Ok(1) => Ok("Withdrew request " + rid + ": its card is closed and its owner no longer sees it waiting.")
+      Ok(_) => Err(Refused(409, "Request " + rid + " changed while it was withdrawn; try again."))
       Err(_) => Err(Storage)
     }
   }, storage)
