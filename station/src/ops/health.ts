@@ -176,16 +176,20 @@ export const HEALTH_WAIT_MS = 2_000;
 /// - the process handed over stops saying it as the handover begins (`stop`, before what it carries is given): no
 ///   write starts after it; it leaves the file as it stops (Pion: `leave_run`, once a handover came);
 /// - the next one says it before it says it is ready, and again once the one before is gone (`takingOver`).
-/// What this holds to: where the process handed over is of this rule, on either engine, the file is there all through
-/// the handover and the next process's at its end. Where it is from before (it may write its pid over the next one's,
-/// a Pion one removes the file as it stops), readers may find it gone or the old one's for a while: the next one says
-/// it again once that one is gone (a Pion one taking over at its next heartbeat, 1 s). The launcher takes another
-/// pid's health for no word (lifecycle.rs `mesh_said`), so neither ends in a restart.
-/// The waits only keep a write that fails or does not return (a full disk, a file the system holds) from holding up
-/// the ready or the handover, at `HEALTH_WAIT_MS`; they are no fence of who says the file. A write of the one handed
-/// over still in flight past them may land after the next one's, put right when the next one says it again as that one
-/// is gone; `gone` ends at `PREVIOUS_LIMIT_MS` with a stuck one still there too, which is put right at the next one's
-/// next sample after it ends (`HELD_EVERY_MS`, 10 s). A failed write is said in the log only (`warn`).
+/// What this holds to (and no more; `leave_run` in host_main lifecycle.pion says the same):
+/// 1. Where the process handed over is of this rule, on either engine, the handover never removes the file.
+/// 2. Once the process handed over has ended, the file is the next one's at the next one's next write that succeeds:
+///    one of this rule, on Node, begins that write as it sees `gone`; else it is its own next periodic write (Node's
+///    sample, `HELD_EVERY_MS`, 10 s; Pion's heartbeat, 1 s), counted from when those begin to run. Until then the file
+///    may still name the process handed over. Nothing orders that write against the launcher taking the handover as
+///    done.
+/// 3. A Pion process handed over from before this rule removes the file as it stops: it may be gone for a while, back
+///    at that same next write.
+/// 4. These are when a write begins, not when a reader can read it; a write that fails is said in the log (`warn`)
+///    and the next periodic one tries again. The waits (`HEALTH_WAIT_MS`) only bound the ready and the handover.
+/// 5. No reader acts on a file naming another process: the launcher takes it for no word (lifecycle.rs `mesh_said`:
+///    `Unknown`), `stillfail status` for a station with no word of its own, bin/stillfail reads `updatedAt` alone, the
+///    updates `version` alone.
 export function healthSaying(write: (health: Health) => Promise<void>, sleep: (ms: number) => Promise<void>, warn: (error: Error) => void) {
   let saying = true;
   let last: Promise<void> = Promise.resolve();
