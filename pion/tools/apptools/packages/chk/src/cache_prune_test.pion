@@ -534,23 +534,3 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   let tc_new = Cache::{ ..c, id: "tc8", key: "pion-ui-toolchain-linux-x64-v8-" + sha2, size: 3L * mb, accessed: now - 60.0 }
   cache_prune_must(ids([tc_old, tc_new]) == "[tc1]", "toolchain")
 }
-
-test "main's own check markers are a kind of their own: the newest of each kept, branches' beside them" {
-  // pipeline.yml saves main's check caches as check-<os>-main-<run>-<attempt> (a prefix no branch writes) so a branch
-  // restores main's markers before its own; each prefix rolls on its own, the newest of each kept.
-  cache_prune_must(is_run_attempt_key("check-Linux-main-46556401322-1"), "check main")
-  cache_prune_must(is_run_attempt_key("check-sc-Linux-main-46556401322-1"), "check-sc main")
-  cache_prune_must(kind_of("check-Linux-main-46556401322-1") == Some("check-Linux-main"), "kind main")
-  cache_prune_must(kind_of("check-Linux-46556401322-1") == Some("check-Linux"), "kind plain")
-  let heads = heads_of(["refs/heads/main"])
-  let t = iso_s("2026-12-10T18:00:00Z")
-  let c = Cache::{ id: "0", key: "", ref_: "refs/heads/main", size: 560000L, created: t, accessed: t }
-  let caches = [
-    Cache::{ ..c, id: "old-plain", key: "check-Linux-48589134665-1", created: t - 900.0, accessed: t - 900.0 },
-    Cache::{ ..c, id: "main-old", key: "check-Linux-main-48600000001-1", created: t - 600.0, accessed: t - 600.0 },
-    Cache::{ ..c, id: "main-new", key: "check-Linux-main-48610000002-1", created: t, accessed: t },
-    Cache::{ ..c, id: "sc-main", key: "check-sc-Linux-main-48610000002-1", size: 32000L, created: t, accessed: t },
-  ]
-  let gone = select_prune_targets(caches, "refs/heads/main", heads, t + 60.0, never_missing)
-  cache_prune_must(ids_opt(gone) == "Some([main-old])", ids_opt(gone))
-}

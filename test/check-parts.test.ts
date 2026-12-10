@@ -10,6 +10,10 @@ import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+// A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set (as test/front-generation.test.ts
+// says): each git of the throwaway repository below would read and write the repository itself. Its git is its own.
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_")) delete process.env[k];
+
 const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
 const check = readFileSync(new URL("../scripts/check.sh", import.meta.url), "utf8");
 
@@ -86,28 +90,47 @@ test("the cloud's selection is made from cloud_inputs, not written apart", () =>
   assert.doesNotMatch(check, /^\s*ts_cloud='/m, "no hand-written ts_cloud");
 });
 
-test("a change to one file outside cloud/ that the tests read changes their markers' key", () => {
-  // check.sh's inputs_key is `git ls-tree HEAD -- <inputs> scripts/check.sh` (and the tools' versions), cksummed.
+// check.sh's inputs_key is `git ls-tree HEAD -- <inputs> scripts/check.sh` (and the tools' versions), cksummed: in a
+// throwaway repository holding only `file`, a commit changing it must change that listing.
+function keyChanges(inputs: string[], file: string) {
   const dir = mkdtempSync(join(tmpdir(), "check-parts-"));
   try {
     const git = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     git("init", "-q");
     git("config", "user.email", "lin@example.com");
     git("config", "user.name", "lin");
-    mkdirSync(join(dir, "shared"), { recursive: true });
-    mkdirSync(join(dir, "cloud"), { recursive: true });
-    mkdirSync(join(dir, "scripts"), { recursive: true });
-    writeFileSync(join(dir, "cloud", "a.ts"), "export {};\n");
-    writeFileSync(join(dir, "scripts", "check.sh"), "#\n");
-    writeFileSync(join(dir, "shared", "release-keys.ts"), "export const k = 1;\n");
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), "1\n");
     git("add", "-A");
     git("commit", "-qm", "1");
-    const key = () => git("ls-tree", "HEAD", "--", ...cloudInputs, "scripts/check.sh");
+    const key = () => git("ls-tree", "HEAD", "--", ...inputs);
     const before = key();
-    writeFileSync(join(dir, "shared", "release-keys.ts"), "export const k = 2;\n");
+    writeFileSync(join(dir, file), "2\n");
     git("commit", "-qam", "2");
-    assert.notEqual(key(), before, "shared/release-keys.ts is in the key");
+    return key() !== before;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// The ERE check.sh's paths_re makes of cloud_inputs (ts_cloud), run as check.sh runs it, from the repository's root.
+function tsCloud() {
+  const fn = check.match(/^paths_re\(\) \{\n[\s\S]*?^\}\n/m)![0];
+  return execFileSync("sh", ["-c", `${fn}paths_re "$1"`, "sh", cloudInputs.join(" ")], { cwd: root, encoding: "utf8" }).trim();
+}
+const selects = (file: string) => new RegExp(tsCloud()).test(file);
+
+test("a change to one file outside cloud/ that the tests read changes their markers' key", () => {
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "shared/release-keys.ts"), true);
+});
+
+test("a change to the Pion rules' Wasm build alone selects the cloud's tests and changes their key", () => {
+  // shared/rules-runtime.ts loads it by a path in PION_RULES_AT, which no import names: the walk above cannot see it.
+  assert.match(readFileSync(join(root, "shared/rules-runtime.ts"), "utf8"), /"\.\.\/pion\/rules\/js\/rules-wasm\.mjs"/);
+  for (const f of ["pion/rules/js/rules.wasm", "pion/rules/js/rules-wasm.mjs", "pion/rules/js/pion_wasm_rt.mjs"]) {
+    assert.ok(existsSync(join(root, f)), f);
+    assert.equal(selects(f), true, `${f} selects the cloud's tests`);
+  }
+  assert.equal(selects("pion/rules/packages/lock/src/a.pion"), false, "the rules' sources reach the cloud only as the build");
+  assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "pion/rules/js/rules.wasm"), true);
 });

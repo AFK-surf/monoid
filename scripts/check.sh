@@ -309,8 +309,9 @@ tests_ran=0
 # directory with what is under it. Every file cloud/src and cloud/test import outside cloud/ is one of them
 # (test/check-parts.test.ts walks the imports): a file left out of the key let a branch skip the tests with a change to
 # it once it read main's markers (shared/release-keys.ts, which cloud/src/tui-feed-verify.ts imports, was selected and
-# not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither).
-cloud_inputs="cloud client/i18n client/limits.ts client/core-ts/src/lock-form.ts client/core-ts/src/picture-relay.ts client/core-ts/src/plain.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts rules/js bin/stillfail bin/stillfail.ps1"
+# not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither). shared/rules-runtime.ts loads
+# pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
+cloud_inputs="cloud client/i18n client/limits.ts client/core-ts/src/lock-form.ts client/core-ts/src/picture-relay.ts client/core-ts/src/plain.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts rules/js pion/rules/js bin/stillfail bin/stillfail.ps1"
 # paths_re <paths>: the ERE `touches` takes for them: a directory's files, a file itself.
 paths_re() {
   for p in $1; do
