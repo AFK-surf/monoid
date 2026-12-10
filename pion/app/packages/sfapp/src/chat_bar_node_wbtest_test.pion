@@ -679,7 +679,7 @@ test "小屏窄窗 320x568 + 1.3x 字号：首页与对话顶栏弹层（短菜�
 }
 
 ///|
-test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、各胶囊左对齐、拍照紧随 ×、显示最近照片单行，390x844 英文与 320x568 中文零挤压零圆角告警" {
+test "小屏 ＋ 附件面板：390x844 中文 照片和视频 › 在照片条上、文件与 Station 文件左对齐、显示最近照片单行，390x844 英文与 320x568 中文零挤压零圆角告警" {
   let open_attach = fn(w : Double, h : Double, locale : String) -> ui::Tester {
     new_run()
     sf::presenters_reset()
@@ -701,7 +701,7 @@ test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、�
     }
   }
 
-  // 1) 390x844 zh-CN: × where ＋ was, the files' card and 显示最近照片 flush with it, 拍照 | 照片和视频 8 after it
+  // 1) 390x844 zh-CN: 照片和视频 › over the strip (拍照 first, then 显示最近照片), 文件 and Station 文件 under it, all flush
   let tz = open_attach(390.0, 844.0, "zh-CN")
   let button = fn(key : String) {
     match collections::arr_iter(tz.semantics()).find_first(fn(s) { !s.hidden && s.role == .Button && s.label == sfbase::tr(key) }) {
@@ -715,23 +715,18 @@ test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、�
       }
     }
   }
-  let close = button("common.close")
-  // (＋ under the sheet's modal layer: read out no more, where it is all the same)
-  match collections::arr_iter(tz.semantics()).find_first(fn(s) { s.role == .Button && s.label == sfbase::tr("web-main.composer.attach") }) {
-    Some(plus_said) => {
-
-      let plus = plus_said.rect
-      let cam = button("android-chat.attach.camera")
-      let files = button("android-chat.attach.files")
-      let st_files = button("web-pages.chat.files")
-      let ask = button("android-chat.attach.recent.allow")
-      if !((close.0 + close.2 / 2.0 - plus.0 - plus.2 / 2.0).abs() < 0.5 && (close.1 + close.3 / 2.0 - plus.1 - plus.3 / 2.0).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:679: × \{repr_tuple([dmath::format_double_shortest(close.0), dmath::format_double_shortest(close.1), dmath::format_double_shortest(close.2), dmath::format_double_shortest(close.3)])} over ＋ \{repr_tuple([dmath::format_double_shortest(plus.0), dmath::format_double_shortest(plus.1), dmath::format_double_shortest(plus.2), dmath::format_double_shortest(plus.3)])}") }
-      for r in [files, st_files, ask] {
-        if !((r.0 - close.0).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:684: flush with ×: \{repr_tuple([dmath::format_double_shortest(r.0), dmath::format_double_shortest(r.1), dmath::format_double_shortest(r.2), dmath::format_double_shortest(r.3)])} \{repr_tuple([dmath::format_double_shortest(close.0), dmath::format_double_shortest(close.1), dmath::format_double_shortest(close.2), dmath::format_double_shortest(close.3)])}") }
-      }
-      // (文件 over Station 文件 in one card: as wide as it, 236 at the words' own size)
-      if !((files.2 - st_files.2).abs() < 0.5 && (files.2 - 236.0).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:687: card rows: \{repr_tuple([dmath::format_double_shortest(files.0), dmath::format_double_shortest(files.1), dmath::format_double_shortest(files.2), dmath::format_double_shortest(files.3)])} \{repr_tuple([dmath::format_double_shortest(st_files.0), dmath::format_double_shortest(st_files.1), dmath::format_double_shortest(st_files.2), dmath::format_double_shortest(st_files.3)])}") }
-      if !((cam.0 - (close.0 + close.2 + 8.0)).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:688: 拍照 8 after ×: \{repr_tuple([dmath::format_double_shortest(cam.0), dmath::format_double_shortest(cam.1), dmath::format_double_shortest(cam.2), dmath::format_double_shortest(cam.3)])}") }
+  let head = button("android-chat.attach.photos")
+  let cam = button("android-chat.attach.camera")
+  let files = button("android-chat.attach.files")
+  let st_files = button("web-pages.chat.files")
+  let ask = button("android-chat.attach.recent.allow")
+  if !(head.1 + head.3 <= cam.1 && cam.1 + cam.3 <= files.1 && (ask.1 - cam.1).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:679: \{ui::rect_text(head)} \{ui::rect_text(cam)} \{ui::rect_text(ask)} \{ui::rect_text(files)}") }
+  for r in [cam, files, st_files] {
+    if !((r.0 - head.0).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:684: flush with 照片和视频: \{ui::rect_text(r)} \{ui::rect_text(head)}") }
+  }
+  if !((files.2 - st_files.2).abs() < 0.5) { panic("assertion failed at chat_bar_node_wbtest.mbt:687: rows \{ui::rect_text(files)} \{ui::rect_text(st_files)}") }
+  {
+    {
       if !(tz.lines_of("显示最近照片") == ["显示最近照片"]) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:689: 显示最近照片 fits on one line: \{repr_array(collections::arr_map(tz.lines_of("显示最近照片"), fn(x) { utf16::debug_quote(x) }))}") }
       if !(tz.squeeze_faults() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:690: zh 390 squeeze_faults") }
       if !(tz.corner_faults() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:691: zh 390 corner_faults") }
@@ -752,9 +747,6 @@ test "小屏 ＋ 悬浮液态玻璃附件：390x844 中文 × 与 ＋ 同心、�
       if !(tn.squeeze_faults() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:706: zh 320 squeeze_faults: \{repr_array(collections::arr_map(tn.squeeze_faults(), fn(x) { utf16::debug_quote(x) }))}") }
       if !(tn.corner_faults() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:707: zh 320 corner_faults: \{repr_array(collections::arr_map(tn.corner_faults(), fn(x) { utf16::debug_quote(x) }))}") }
       if !(tn.audit() == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:708: zh 320 audit: \{repr_array(collections::arr_map(tn.audit(), fn(x) { utf16::debug_quote(x) }))}") }
-    }
-    _ => {
-      panic("abort: fail at chat_bar_node_wbtest.mbt:672: ＋ not found")
     }
   }
 }
