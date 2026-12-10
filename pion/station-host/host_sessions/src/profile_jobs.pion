@@ -107,9 +107,6 @@ pub enum ProfileDone {
   LoginFinished(String,Int64,Result[LoginSettled,(String,String)])
 }
 
-// A sign-in's home no profile was made in, removed on the pool (`RemoveLoginHome`).
-fn remove_login_home(path : String) -> Unit { if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) } }
-
 fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String) -> Result[String, (Int, String)] {
   match share {
     Some(sh) => {
@@ -330,7 +327,9 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "") -> Unit 
         run_interactive_finish_and_settle(w, login_cancel, gate, self.data, id, kind, runtime, home, fresh, device_id, access, refresh, expires_in_ms, org)
       })
     }
-    RemoveLoginHome(path) => remove_login_home(path)
+    RemoveLoginHome(path) => {
+      if path != "" { let _ = (station_jobs::sys_fs().remove_dir_all)(path) }
+    }
     FinalizeKiroAside(pid, start_ticks, data_dir, gen) => {
       kiro_wait_and_finish_aside(w, pid, start_ticks, data_dir, gen)
     }

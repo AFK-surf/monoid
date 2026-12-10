@@ -1071,7 +1071,8 @@ const case4 = lane(async () => {
     const [, dropped] = await owner("POST", "/logins", { runtime: "claude" });
     await given("the dropped sign-in needs its code", async () => (await loginOf(dropped.id))?.job?.state === "needs_code", s.run().err);
     await owner("DELETE", `/logins/${dropped.id}`);
-    assert.equal(existsSync(join(s.data, "homes", dropped.id)), false, "a dropped sign-in's home goes with it");
+    // (removed on the pool after the answer, by its name: what the answer itself proves of it is the Node case's partial)
+    await given("a dropped sign-in's home goes with it", () => !existsSync(join(s.data, "homes", dropped.id)), s.run().err);
   } finally {
     await s.close();
   }

@@ -69,8 +69,6 @@ struct ProfileLogins {
   pending : Map[String, ProfileLogin]
   interactive : Map[String, InteractiveLoginState]
   events : Map[Int64, String]
-  // Homes set aside to remove that the pool did not take (full or stopping): given it again at each tick.
-  owed : Array[String]
   mut next_event : Int64
   mut next_run_id : Int64
   mut dirty : Bool
@@ -94,7 +92,6 @@ fn open_profile_logins(
     pending: Map::new(),
     interactive: Map::new(),
     events: Map::new(),
-    owed: [],
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
     dirty: false,
@@ -530,7 +527,7 @@ fn ProfileLogins::drop_login(self : ProfileLogins, id : String, workspace : Opti
   p.state = "cancelled"
   self.close_page(p,if p.fresh { "" } else { p.home })
   self.kill_and_finalize_pty(p, station_sys::SIG_KILL, false)
-  if p.fresh && p.created.is_none() { self.drop_home(p.home) }
+  if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
   reply(200, "{\"ok\":true}")
 }
 
@@ -667,7 +664,7 @@ fn ProfileLogins::open_browser(self : ProfileLogins, id : String) -> host_http::
 
 fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
   if self.dirty { return 0L }
-  let mut best = if self.owed.length() > 0 { LOGIN_HOME_OWED_RETRY_MS } else { -1L }
+  let mut best = -1L
   for id in self.pending.keys() {
     let p = self.pending[id]
     if !is_active_login_state(p.state) { continue }
@@ -692,7 +689,6 @@ fn ProfileLogins::delay(self : ProfileLogins, now : Int64) -> Int64 {
 fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Unit, now : Int64) -> (Bool, Array[String]) {
   let mut changed = self.dirty
   self.dirty = false
-  self.give_owed_homes()
   let signed_in : Array[String] = []
   for id in self.pending.keys() {
     let p = self.pending[id]
@@ -705,10 +701,10 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
         match (if p.fresh { p.created } else { Some(p.id) }) { Some(pid) => signed_in.push(pid); None => () }
         let home = if p.fresh { match p.created { Some(cid) => self.data + "/homes/" + cid; None => "" } } else { p.home }
         self.close_page(p, home)
-        if p.fresh && p.created.is_none() { self.drop_home(p.home) }
+        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
       } else {
         self.close_page(p, if p.fresh { "" } else { p.home })
-        if p.fresh && p.created.is_none() { self.drop_home(p.home) }
+        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
       }
       changed = true
       continue
@@ -732,7 +728,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     p.error = Some(timeout_msg)
     self.close_page(p,if p.fresh { "" } else { p.home })
     if p.fresh && p.created.is_none() && can_cleanup {
-      self.drop_home(p.home)
+      self.cleanup_home_async(p.home)
     }
     changed = true
   }

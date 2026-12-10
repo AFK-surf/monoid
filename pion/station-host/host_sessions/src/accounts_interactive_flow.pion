@@ -4,7 +4,6 @@ import "host_http"
 import "host_runtime"
 import "host_shim"
 import "host_upkeep"
-import "nodepath"
 import "station_jobs"
 import "station_ops"
 import "station_sys"
@@ -51,39 +50,14 @@ fn ProfileLogins::submit_interactive(self : ProfileLogins, work : ProfileWork) -
   }
 }
 
-// A dropped sign-in's home is gone before it is answered (accounts/index.ts `dropLogin`), never removed on the actor:
-// one rename sets it aside under a dot name beside it, which no list of homes takes for one (`.stage-` too), and the pool
-// removes that. Only what this process renamed aside is ever removed, never a home by its own name, which a sign-in
-// begun again or a person may hold by then: one that cannot be set aside is left where it is, said on stderr. Every
-// sign-in home let go of comes here (`sign_in_homes_only_dropped` holds it).
-fn ProfileLogins::drop_home(self : ProfileLogins, home : String) -> Unit {
+// Schedules temp login home deletion off-actor on `WaitPool` (never blocks sessions actor with sync `rm_rf`).
+fn ProfileLogins::cleanup_home_async(self : ProfileLogins, home : String) -> Unit {
   if home == "" { return }
-  let aside = nodepath::dirname("/", home) + "/.dropped-" + nodepath::basename("/", home) + "-" + station_sys::random_hex(6).unwrap_or(host_shim::wall_ms().to_string())
-  if station_sys::rename(home, aside) { return self.remove_set_aside(aside) }
-  if station_sys::lstat_raw(home).is_some() { let _ = host_shim::write_stderr_line("logins: cannot set " + home + " aside, left where it is") }
-}
-
-// The pool removes a home `drop_home` set aside (never on the actor). One the pool does not take now (full, or
-// stopping) is owed: given it again at each tick until taken, as it holds the sign-in's credentials.
-fn ProfileLogins::remove_set_aside(self : ProfileLogins, aside : String) -> Unit {
-  if self.submit_interactive(RemoveLoginHome(aside)) { return }
+  if self.submit_interactive(RemoveLoginHome(home)) { return }
   match self.pool {
-    Some(_) => if !self.owed.contains(aside) { self.owed.push(aside) }
-    None => { let _ = (station_jobs::sys_fs().remove_dir_all)(aside) }
+    Some(_) => ()
+    None => { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
   }
-}
-
-// How long a removal the pool did not take waits before it is given again (a backoff, not a look).
-let LOGIN_HOME_OWED_RETRY_MS : Int64 = 1000L
-
-fn ProfileLogins::give_owed_homes(self : ProfileLogins) -> Unit {
-  if self.owed.length() == 0 { return }
-  let left : Array[String] = []
-  for h in self.owed {
-    if !self.submit_interactive(RemoveLoginHome(h)) { left.push(h) }
-  }
-  self.owed.clear()
-  for h in left { self.owed.push(h) }
 }
 
 fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : ProfileLogin, err : String) -> Unit {
@@ -101,7 +75,7 @@ fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : Profil
   p.error = Some(err)
   self.close_page(p, if p.fresh { "" } else { p.home })
   if p.fresh && p.created.is_none() && can_cleanup {
-    self.drop_home(p.home)
+    self.cleanup_home_async(p.home)
   }
 }
 
