@@ -7,6 +7,8 @@
 # and slice 0/3 at sum=511 s (253 s step on slower Azure SKU) while slice 2/3 sat at sum=285-291 s (154-160 s step).
 # Reweighting balances all 3 slices to 447 / 447 / 446 s across 112 / 116 / 118 files (moving view-work,
 # lock-topic-work, core-flows, cold-open, views, and chat-told off slice 0/3 so lock-admits:18 is its heaviest sibling).
+# real-size-app.test.ts (38) is gone: its test runs in topic-bytes.test.ts's process on the one real-size sweep both
+# read (real-size-asked.ts `sweep`), leaving 435 / 435 / 434.
 s=${1:-0/1}
 case "$s" in
   *[!/0-9]*|*/*/*|/*|*/) echo "core-slice.sh: invalid slice '$s' (expected I/N with 0 <= I < N)" >&2; exit 2 ;;
@@ -19,7 +21,7 @@ if [ "$n" -lt 1 ] || [ "$i" -ge "$n" ]; then
   exit 2
 fi
 long="test/topic-work.test.ts:207 test/topic-bytes.test.ts:68 test/lock-handover-crowd.test.ts:38"
-long="$long test/mesh.test.ts:38 test/real-size-app.test.ts:38 test/view-work.test.ts:38"
+long="$long test/mesh.test.ts:38 test/view-work.test.ts:38"
 long="$long test/lock-topic-work.test.ts:34 test/vault.test.ts:33 test/profile-rows.test.ts:28"
 long="$long test/rows-changed.test.ts:23 test/station-flows.test.ts:22 test/core-flows.test.ts:20"
 long="$long test/list-rows.test.ts:19 test/cold-open.test.ts:18 test/lock-admits.test.ts:18"

@@ -907,7 +907,9 @@ if part ts; then
   fi
   # The stable channel's release notes (scripts/changelog.ts): each one read as CI will.
   if touches '^docs/releases/|^scripts/changelog\.ts$'; then step "release notes" sh -c 'node scripts/changelog.ts --stable > /dev/null'; fi
-  if touches "$ts_root"; then step "typecheck: scripts and tests" after root after core pnpm exec tsgo -p tsconfig.json; fi
+  # (the root's tests reach the station's sources too, test/pq-identity-mldsa87.test.ts its credentials: its
+  # dependencies installed first, as for typecheck: core-ts below)
+  if touches "$ts_root"; then prep station deps station; step "typecheck: scripts and tests" after root after core after station pnpm exec tsgo -p tsconfig.json; fi
   if touches "$ts_web" || touches "$web_reads"; then
     # The web reads the core's own files (its Markdown, client/core-ts/src/markdown.ts), which read the core's packages.
     prep core deps client/core-ts
