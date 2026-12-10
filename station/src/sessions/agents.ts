@@ -1221,7 +1221,7 @@ export const AgentsLive = (control: Control) =>
         control.taking();
         await accounts.restoreKiroSignIns();
         mkdirSync(run, { recursive: true });
-        writeFileSync(join(run, "hub.json"), JSON.stringify({ pid: process.pid }) + "\n");
+        writeFileSync(join(run, "hub.json"), prior.mark);
         if (!inWorkspace) hub.hold("unbound");
         // (a model server of before is taken up first: the sessions taken up on it are given its address)
         await modelServers.takeUp();
