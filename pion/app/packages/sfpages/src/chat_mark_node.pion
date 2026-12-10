@@ -113,13 +113,19 @@ pub fn waiting_breath(v : view::View) -> () -> Double {
 ///|
 /// The state line (state_line's) in `parent`, as the core says it now: `text`, what leads it (`lead`), a card's lead
 /// word (`lead_text`), what follows the lead (`rest`); `alert` (a message that did not go) in red. A lead said as an
-/// icon stands in the title's mark's column (its tip in `tips`, saying what it is); waiting's and watching's move.
-pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool) -> Unit {
+/// icon stands in the title's mark's column (its tip in `tips`, saying what it is); waiting's and watching's move;
+/// `settled` (its chat's row settled) in settled_ink.
+pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> String, lead : () -> String, lead_text : () -> String, rest : () -> String, alert : () -> Bool, settled? : () -> Bool) -> Unit {
+  let settled = match settled { Some(f) => f, None => fn() { false } }
   let turn = fn() { lead() == "decision" || lead() == "need" }
+  // (a settled row's line in its row's settled_ink, whatever leads it, unless it failed)
+  let quiet = fn() { settled() && !alert() }
   let words = fn() {
     let look = sf::theme().chat_list
     if alert() {
       look.state_alert
+    } else if quiet() {
+      look.state_quiet.then(ui::text_style(color=.Data(settled_ink(sf::theme().p))))
     } else if turn() {
       look.state_turn
     } else {
@@ -163,6 +169,8 @@ pub fn state_line_node(parent : view::View, tips : sf::TipLayer, text : () -> St
           let p = sf::theme().p
           if alert() {
             p.red
+          } else if quiet() {
+            settled_ink(p)
           } else if turn() {
             p.text
           } else {
