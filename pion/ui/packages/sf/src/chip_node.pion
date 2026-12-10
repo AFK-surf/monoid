@@ -128,6 +128,22 @@ pub fn badge_node(parent : view::View, words : () -> String, tone? : PillTone, l
 
 pub fn state_tag_node(b : view::View, words : () -> String, tone : () -> PillTone, loc~ : String = "") -> Unit {
   static_tag_in(b, state_tag_kind, words, fn() { tone_colours(tone()).1 }, ground=fn() { tone_colours(tone()).0 }, cuts=true, in_row=true, loc=loc)
+  if comma_look_set.untracked() {
+    b
+    .radius(.Is(4.0), loc="src/controls/chip_node.pion@ui")
+    .edge(.By(fn() {
+      if comma_look() {
+        let edge_c = match tone() {
+          .Neutral => theme().p.line
+          _ => alpha(tone_colours(tone()).1, 0.28)
+        }
+        (1.0, edge_c)
+      } else {
+        (0.0, 0L)
+      }
+    }), loc="src/controls/chip_node.pion@ui")
+    |> ignore
+  }
 }
 
 ///|
