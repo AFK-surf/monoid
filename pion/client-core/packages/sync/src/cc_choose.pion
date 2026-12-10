@@ -44,6 +44,8 @@ struct ChooseState {
   next : Map[String, ChooseNext]
   auto_recent : Map[String, String]
   auto_shown : Map[String, String]
+  /// What of the picked preset's bindings the person set aside for the scope's next chat alone (`#free`).
+  free : Map[String, ChooseFree]
   /// Where `newChat.place` put a new chat (cc_choose_place.pion), by the key it is to be made under; taken by
   /// `newChat.create` of that key on that station alone.
   placements : Map[String, ChoosePlacement]
@@ -112,6 +114,7 @@ fn ChooseState::new() -> ChooseState {
     next: Map::new(),
     auto_recent: Map::new(),
     auto_shown: Map::new(),
+    free: Map::new(),
     placements: Map::new(),
     checked: Map::new(),
     models_made: Map::new(),
@@ -150,6 +153,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.next.clear()
   self.auto_recent.clear()
   self.auto_shown.clear()
+  self.free.clear()
   self.placements.clear()
   self.checked.clear()
   self.models_made.clear()
@@ -209,6 +213,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
+  self.free.remove(ws)
   maps_drop(choose_keys_where(self.placements, fn(k : String) -> Bool { match self.placements.get(k) { Some(p) => of_ws(p.station); None => false } }), fn(k : String) -> Unit { self.placements.remove(k) })
   self.touched = true
 }
@@ -679,11 +684,14 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
     let mut r = rows[i]
     match cj_string(r, "station") {
       Some(st) =>
-      if !present::cj_true(r, "acceptAutoChats") || !present::cj_is_obj(present::cj_at(r, "overview")) {
+      if !present::cj_true(r, "acceptAutoChats") || !present::cj_true(r, "autoPool") || !present::cj_is_obj(present::cj_at(r, "overview")) {
         match self.overview_part(st, "row") {
           Some(ov) => {
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
               r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
+            }
+            if !present::cj_true(r, "autoPool") && !present::cj_true(r, "acceptAutoChats") && present::auto_pool_of(present::cj_at(ov, "autoChats")) {
+              r = present::cj_with(r, "autoPool", base_codec::json_bool(true))
             }
             if !present::cj_is_obj(present::cj_at(r, "overview")) {
               let row : Array[(String, base_codec::Json)] = []
@@ -782,11 +790,12 @@ fn ClientCore::choose_held(self : ClientCore, scope_ws : String) -> Option[base_
   None
 }
 
-/// `#allowlisted`: stations up that took automatic assignment (never tasks-only rigs).
+/// `#allowlisted`: stations up automatic assignment may start a chat on (never tasks-only rigs): every station but one
+/// its managers took out of it (`autoPool`), one from before only where it opted in.
 fn choose_allowlisted(online : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for i in 0..<online.length() {
-    if present::cj_true(online[i], "acceptAutoChats") && cj_string(online[i], "mode") != Some("tasks") {
+    if (present::cj_true(online[i], "autoPool") || present::cj_true(online[i], "acceptAutoChats")) && cj_string(online[i], "mode") != Some("tasks") {
       out.push(online[i])
     }
   }
@@ -994,7 +1003,7 @@ fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(Str
   match self.choose_picked_one(scope_ws) {
     None => None
     Some((p, _, _)) => {
-      let (model, stations) = present::preset_binds(p)
+      let (model, stations) = self.choose_binds(scope_ws, p)
       Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
     }
   }

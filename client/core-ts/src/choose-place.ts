@@ -27,15 +27,33 @@ const BEFORE = [404, 405, 501];
 /// What was picked on the station shown that the chat takes where the scheduler puts it.
 const CARRIED = ["runtime", "model", "effort", "fast", "speed", "tui", "context"];
 
+/// The repository a chat is about, as the scheduler is asked to place it by (`prefer.cacheRepo`, `host/owner/name` as a
+/// station names its clones' origins: station/src/sessions/presets.ts `repoName`): the picked preset's first folder of
+/// a repository, else the first GitHub repository its first words link to (an organization's or the settings' page
+/// passed over); none for neither.
+export function repoOf(picked: J, words: string): string | null {
+  for (const d of Array.isArray(get(get(picked, "p"), "dirs")) ? get(get(picked, "p"), "dirs") : []) {
+    const r = text(get(d, "repo"));
+    if (r !== null) return r;
+  }
+  // (one that names no repository, an organization's or the settings' page, passed over for the next)
+  for (const m of words.matchAll(/https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)/g)) {
+    const name = m[2].replace(/\.git$/, "");
+    if (name !== "" && m[1] !== "orgs" && m[1] !== "settings") return `github.com/${m[1]}/${name}`;
+  }
+  return null;
+}
+
 /// Where a new chat of scope `scope` by key `key` goes, shown on `station` ("": no station up was shown): the station it
-/// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked.
-export function placeNew(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<{ station: string; name: string | null }, CoreError> {
+/// is to be made on and its name. Not automatic assignment: `station` as it is, nothing asked. `words`: its first words,
+/// what repository it is about is read of where no preset says one (`repoOf`).
+export function placeNew(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string, words = ""): Effect.Effect<{ station: string; name: string | null }, CoreError> {
   return Effect.suspend(() => {
     if (oName !== "new" || !choose.autoMode(scope)) {
       if (station === "") return Effect.fail(CoreError.invalid(t("core-logic.choose.error.auto_empty")));
       return Effect.succeed({ station, name: null });
     }
-    return Effect.map(decide(inner, choose, scope, station, key, oName), (p) => {
+    return Effect.map(decide(inner, choose, scope, station, key, oName, words), (p) => {
       choose.place(key, p);
       return { station: p.station, name: nameOf(choose, scope, p.station) };
     });
@@ -60,7 +78,7 @@ function nameOf(choose: Choose, scope: string, station: string): string | null {
   return typeof s?.name === "string" && s.name !== "" ? s.name : null;
 }
 
-function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string): Effect.Effect<Placement, CoreError> {
+function decide(inner: Inner, choose: Choose, scope: string, station: string, key: string, oName: string, words = ""): Effect.Effect<Placement, CoreError> {
   return Effect.suspend(() => {
     // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
     // shown, else of any up; what is picked read as on the station shown)
@@ -77,6 +95,8 @@ function decide(inner: Inner, choose: Choose, scope: string, station: string, ke
     for (const f of ["runtime", "model", "effort"]) if (text(get(preview, f)) !== null) request[f] = preview[f];
     if (preset !== null) request.presetId = preset;
     if (sticky !== undefined) request.stickyStation = sticky;
+    const repo = repoOf(picked, words);
+    if (repo !== null) request.cacheRepo = repo;
     const gen = inner.store.authGen.workspaceAuthGen(scope);
     const failed = (error: string) => CoreError.invalid(t("core-logic.choose.error.place_failed", { error }));
     const call = Effect.flatMap(

@@ -1,0 +1,53 @@
+import "station_sys"
+
+// cache_repos.pion: what `<data>/repos` holds as `describe` says it, read again only as its directory changes.
+
+fn cr_clone(data : String, name : String, origin : String) -> Unit {
+  let git = data + "/repos/" + name + "/.git"
+  if !station_sys::mkdir_p(git) { panic("mkdir " + git) }
+  let config = "[core]\n\tbare = false\n[remote \"origin\"]\n\turl = " + origin + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+  if !station_sys::write_file_atomic(git + "/config", config.to_bytes()) { panic("config") }
+}
+
+test "cache repos: the clones' origins in order, once; one being cloned, a folder of no repository, none" {
+  let data = scratch("cache-repos")
+  let _ = station_sys::mkdir_p(data)
+  let kept = CacheRepos::new()
+  if kept.now(data).length() != 0 { panic("no cache: none") }
+  cr_clone(data, "shop", "git@github.com:example/shop.git")
+  cr_clone(data, "shop-2", "https://github.com/example/shop")
+  cr_clone(data, "api", "https://user@github.com/example/api.git")
+  cr_clone(data, ".cloning-web", "https://github.com/example/web")
+  let _ = station_sys::mkdir_p(data + "/repos/notes")
+  let now = kept.now(data)
+  if now != ["github.com/example/api", "github.com/example/shop"] { panic("origins: " + now.length().to_string()) }
+  // (read again only as the cache's directory changes: a clone's origin changed in place is not looked at)
+  let _ = station_sys::write_file_atomic(data + "/repos/api/.git/config", "[remote \"origin\"]\n\turl = https://github.com/example/other\n".to_bytes())
+  if kept.now(data) != now { panic("unchanged directory: as read") }
+  cr_clone(data, "web", "https://github.com/example/web")
+  let again = kept.now(data)
+  if again != ["github.com/example/other", "github.com/example/shop", "github.com/example/web"] { panic("read again: " + again.length().to_string()) }
+}
+
+test "cache repos: clones nested as <org>/<repo>, a bare repository and a worktree's .git file are found; read again as a nested directory changes" {
+  let data = scratch("cache-repos-nested")
+  let _ = station_sys::mkdir_p(data)
+  cr_clone(data, "AFK-surf/monoid", "https://github.com/AFK-surf/monoid.git")
+  cr_clone(data, "example/deep/shop", "git@github.com:example/shop.git")
+  // (a bare repository: its config where its HEAD and objects are)
+  let bare = data + "/repos/mirrors/api.git"
+  let _ = station_sys::mkdir_p(bare + "/objects")
+  let _ = station_sys::write_file_atomic(bare + "/HEAD", "ref: refs/heads/main\n".to_bytes())
+  let _ = station_sys::write_file_atomic(bare + "/config", "[core]\n\tbare = true\n[remote \"origin\"]\n\turl = https://github.com/example/api\n".to_bytes())
+  // (a worktree: its .git a file naming the clone's worktrees)
+  let wt = data + "/repos/work/tree"
+  let _ = station_sys::mkdir_p(wt)
+  let _ = station_sys::write_file_atomic(wt + "/.git", ("gitdir: " + data + "/repos/AFK-surf/monoid/.git/worktrees/tree\n").to_bytes())
+  let kept = CacheRepos::new()
+  let now = kept.now(data)
+  if now != ["github.com/AFK-surf/monoid", "github.com/example/api", "github.com/example/shop"] { panic("nested: " + now.length().to_string()) }
+  // (a clone added under an org directory changes that directory, not the cache's own)
+  cr_clone(data, "AFK-surf/pion", "https://github.com/AFK-surf/pion")
+  let again = kept.now(data)
+  if !again.contains("github.com/AFK-surf/pion") { panic("read again: " + again.length().to_string()) }
+}

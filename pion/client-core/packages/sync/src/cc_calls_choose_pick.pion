@@ -925,7 +925,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
       let of_name = if field("of").length() > 0 { field("of") } else { "new" }
       let now : Array[protocol::CoreEvent] = []
       let later = [false]
-      self.choose_place_new(field("scope"), station, field("key"), of_name, fn(got : Result[(String, Option[String]), protocol::CoreError]) -> Unit {
+      self.choose_place_new(field("scope"), station, field("key"), of_name, words=field("text"), fn(got : Result[(String, Option[String]), protocol::CoreError]) -> Unit {
         let ev = match got {
           Ok((at, name)) => protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(at)), ("name", present::cj_opt_str(name))]), None)
           Err(e) => protocol::CoreEvent::Err(id, e)

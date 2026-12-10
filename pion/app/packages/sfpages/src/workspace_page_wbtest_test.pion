@@ -493,7 +493,7 @@ test "workspace auto-assign allowlist panel: managers toggle online stations, of
     let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
       ws_changing(s, calls, stations=fn(_) { Some(pool) })
     })
-    t.tap_text("自动分配白名单")
+    t.tap_text("自动分配")
     t.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("assertion failed at workspace_page_wbtest.mbt:507: " + at) }
     if !(t.find("离线，上线后可修改") is Some(_)) { panic("assertion failed at workspace_page_wbtest.mbt:508: " + at) }
@@ -521,7 +521,7 @@ test "workspace auto-assign allowlist panel: managers toggle online stations, of
     let tm = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) {
       ws_changing(s, member_calls, workspace=fn(v) { ws_said(v, "role", codec::Json::String("member")) }, stations=fn(_) { Some(pool) })
     })
-    tm.tap_text("自动分配白名单")
+    tm.tap_text("自动分配")
     tm.run_for(ui::move_most_ms)
     if !(sf::presenting()) { panic("assertion failed at workspace_page_wbtest.mbt:540: " + at) }
     if !(tm.get(.Switch, label="Willow").disabled) { panic("assertion failed at workspace_page_wbtest.mbt:541: " + at) }

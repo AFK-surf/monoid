@@ -3,8 +3,8 @@
 ///| Input `{stations, accounts?, fullAccountStations?, requestRuntime?, allowLegacyFallback?, includeSandboxes?}`.
 ///| Each station is one row as the Pion station's directory, Monoid Hub (its `describe` with `online` and
 ///| `inflight`) or the client core (a `host` event's load) holds it: `{id, here?, online?, offline?, unanswered?,
-///| wakeState?, mode?, rig?, acceptAutoChats?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?,
-///| scheduling?}`, `load` and `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
+///| wakeState?, mode?, rig?, acceptAutoChats?, autoPool?, os?, arch?, pressure?, inflight?, inflightNewSessions?, load?,
+///| scheduling?, cacheRepos?}`, `load` and `scheduling` as `describe` says them. The output `{targets, accounts}` is the same bytes
 ///| whoever projects, so a station, the Hub and an app explaining a placement decide over the same world:
 ///|
 ///| - `os`, `arch` and the pressure word are the row's, else its load's; `os` and `arch` in one word each, whichever
@@ -33,6 +33,9 @@
 ///|   less the row's `reservedMemGiB`, held within `0..1` (none where it says no total).
 ///| - `usage.cpu` from `load.cpuBusy` (a share, or `{share}`), `gpu` where `load.gpus` lists one; taints as given,
 ///|   but an `expiresAtMs` of 0 (in force for good) said as none.
+///| - `cacheRepos`: the repositories the station says it keeps a clone of (the row's `cacheRepos`, as `describe` says
+///|   them: `host/owner/name`), in bytewise order, each once, at most `cache_repos_most`, those not a string or empty
+///|   left out; left out where it says none.
 ///| - Accounts: those given (`accounts`: a station's own profiles and copies lent to it) are kept as they are, and the
 ///|   stations named in `fullAccountStations` (whose every account is among them) are read no further. A copy of
 ///|   another station's account says so itself (`borrowedCopy: true`, kept as given) and never runs on its host;
@@ -243,6 +246,11 @@ pub fn project_target(row : form::Json) -> form::Json {
     Some(form::Json::Bool(b)) => fields.push(("acceptAutoChats", form::Json::Bool(b)))
     _ => ()
   }
+  // (in automatic assignment's pool, where the station says it: every station but one its managers took out of it)
+  match jget(row, "autoPool") {
+    Some(form::Json::Bool(b)) => fields.push(("autoPool", form::Json::Bool(b)))
+    _ => ()
+  }
   // (a client's `host` event says them in the load alone)
   let mut k = 0
   while k < 2 {
@@ -345,6 +353,16 @@ pub fn project_target(row : form::Json) -> form::Json {
     Some(form::Json::Str(g)) => fields.push(("egressGroup", form::Json::Str(g)))
     _ => ()
   }
+  let repos = cache_repos_of(row)
+  if repos.length() > 0 {
+    let said : Array[form::Json] = []
+    let mut r = 0
+    while r < repos.length() {
+      said.push(form::Json::Str(repos[r]))
+      r = r + 1
+    }
+    fields.push(("cacheRepos", form::Json::Arr(said)))
+  }
   let capacity : Array[(String, form::Json)] = []
   match num_of(jfield(sched, "taskCpuSlots")) {
     Some(n) => capacity.push(("cpuSlots", form::Json::Num(n)))
@@ -378,6 +396,38 @@ fn sorted_once(xs : Array[String]) -> Array[String] {
     if j == 0 || sorted[j] != sorted[j - 1] {
       out.push(sorted[j])
     }
+    j = j + 1
+  }
+  out
+}
+
+///| How many repositories a station's `cacheRepos` says at most (more are left out, the first in bytewise order kept).
+pub let cache_repos_most : Int = 64
+
+///| A row's `cacheRepos`: strings not empty, in bytewise order, each once, the first `cache_repos_most` of them.
+fn cache_repos_of(row : form::Json) -> Array[String] {
+  let given : Array[String] = []
+  match jget(row, "cacheRepos") {
+    Some(form::Json::Arr(xs)) => {
+      let mut i = 0
+      while i < xs.length() {
+        match xs[i] {
+          form::Json::Str(r) => if r != "" { given.push(r) }
+          _ => ()
+        }
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
+  let once = sorted_once(given)
+  if once.length() <= cache_repos_most {
+    return once
+  }
+  let out : Array[String] = []
+  let mut j = 0
+  while j < cache_repos_most {
+    out.push(once[j])
     j = j + 1
   }
   out

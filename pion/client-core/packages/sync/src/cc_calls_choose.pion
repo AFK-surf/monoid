@@ -269,28 +269,27 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   let station = present::cj_text(params, "station")
   let auto_station = present::cj_true(params, "autoStation")
   let any_field = ch_any_field(params, present::CHOOSE_FIELDS)
-  // (what the preset picked binds is not changed here: one asked for is refused saying how to have it)
+  // (what the preset picked binds is a default: another model or station picked here sets it aside for the next chat
+  // alone, `free`, never refused; a station picked that does not run its model keeps the model the preset's, the page
+  // saying so: only a model picked sets the preset's aside)
   let bound = match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(_)) => None
     _ => self.choose_bound(scope_ws)
   }
   match bound {
-    Some((name, model, stations)) => {
-      if model.is_some() && any_field {
-        return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model", args=[("name", name)])))
+    Some((_, model, stations)) => {
+      let free_model = model.is_some() && any_field
+      let free_stations = match stations {
+        Some(ss) => auto_station || (match station { Some(s) => !present::ch_has(ss, s); None => false })
+        None => false
       }
-      match stations {
-        Some(ss) => if auto_station || (match station { Some(s) => !present::ch_has(ss, s); None => false }) {
-          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
+      if free_model || free_stations {
+        let bound_id = match self.choose_picked_one(scope_ws) { Some((p, _, _)) => choose_preset_id(p); None => "" }
+        let (was_model, was_stations) = match self.choose.free.get(scope_ws) {
+          Some(f) => if f.preset == bound_id { (f.model, f.stations) } else { (false, false) }
+          None => (false, false)
         }
-        None => ()
-      }
-      match (model, station) {
-        (Some(pm), Some(s)) => if !self.choose_runs_bound(choose_address(scope_ws, s), pm) {
-          let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))])))
-        }
-        _ => ()
+        self.choose.free.set(scope_ws, ChooseFree::{ preset: bound_id, model: free_model || was_model, stations: free_stations || was_stations })
       }
     }
     None => ()
@@ -306,6 +305,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   // the preset, whichever station it is of (`presetStation`, its address; "" for none)
   match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(preset)) => {
+      self.choose.free.remove(scope_ws)
       let prev = match self.choose_record("ws:" + scope_ws + ":preset") {
         Some(r) => match present::cj_text(r, "id") { Some(x) => x; None => "" }
         None => ""
@@ -335,7 +335,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         match self.choose_picked_one(scope_ws) {
           Some((p, at, before)) => {
             let picked = Some((p, at, before))
-            let (pm, _) = present::preset_binds(p)
+            let (pm, _) = self.choose_binds(scope_ws, p)
             let runs = fn(s : base_codec::Json) -> Bool {
               match pm {
                 None => true
@@ -536,7 +536,16 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         None => ()
       }
     }
-    self.choose_keep_choice(scope_ws, id, final_next)
+    // (the person's, kept for the workspace: automatic assignment moving to another station keeps it; the station's
+    // own only where one was picked by hand, what a station not running it falls back to)
+    self.choose_keep_choice(scope_ws, id, final_next, key=Some("ws:" + scope_ws + ":intent"), extra=[("at", base_codec::json_str(id))])
+    let by_hand = station.is_some() || (match self.choose_online(scope_ws) {
+      Ok((up, _)) => !self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws))
+      Err(_) => true
+    })
+    if by_hand {
+      self.choose_keep_choice(scope_ws, id, final_next)
+    }
   }
   if any_field { self.choose_changed() }
   Ok(())
@@ -725,7 +734,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   let bound = match picked {
     Some((p, _, _)) => {
-      let (bm, bs) = present::preset_binds(p)
+      let (bm, bs) = self.choose_binds(scope_ws, p)
       Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, bm, bs))
     }
     None => None
@@ -748,8 +757,10 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     Some((p, at, before_at)) => {
       let id = present::cj_text(p, "id")
       let (_, before) = self.choose_presets_held(scope_ws)
-      let mut there = before_at == Some(station)
-      if !there {
+      // (by its id the station holds the chat to what the preset binds: one set aside goes as its copy without it)
+      let freed = self.choose_freed(scope_ws, Some(p))
+      let mut there = !freed && before_at == Some(station)
+      if !there && !freed {
         let lb = self.choose_listed_before(station, before)
         for i in 0..<lb.length() {
           if present::cj_text(lb[i], "id") == id {
@@ -818,6 +829,8 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
       if k.length() == 0 || same {
         self.choose.next.remove(scope_ws)
       }
+      // (what of the preset was set aside was for this chat alone)
+      self.choose.free.remove(scope_ws)
     }
     None => ()
   }

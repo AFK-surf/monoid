@@ -1180,12 +1180,14 @@ export class WorkspaceConnects {
         }
       }
       // Multi-station manual allowlist or workspace auto-assign allowlist: query live load via peer `describe`
-      // (event-driven, no polling) and pick least busy. In `autoMode`, strictly require `acceptAutoChats === true`.
+      // (event-driven, no polling) and pick least busy. In `autoMode`, strictly require the station in automatic
+      // assignment's pool: its `autoPool` (every station but one its managers excluded), else, one from before,
+      // `acceptAutoChats === true`.
       const probed = await Promise.all(
         pool.map(async (station, idx) => {
           const described = await this.queryStationLoad(ws, station);
           if (described === null || described?.mode === "tasks" || described?.sessions === false) return null;
-          if (autoMode && described?.acceptAutoChats !== true) return null;
+          if (autoMode && (typeof described?.autoPool === "boolean" ? described.autoPool !== true : described?.acceptAutoChats !== true)) return null;
           const load = described?.load;
           const rawTurns = load?.running?.turns;
           const baseTurns = typeof rawTurns === "number" && Number.isFinite(rawTurns) ? rawTurns : 0;

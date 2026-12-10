@@ -679,7 +679,8 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
         let title = fn() { settings::text(st(), "name") }
         let tasks_only = fn() { settings::text(st(), "mode") == "tasks" }
         let online = fn() { settings::flag(st(), "online") }
-        let on = fn() { !tasks_only() && settings::flag(st(), "acceptAutoChats") }
+        // (in by default, out only where its managers took it out: StationRow's `autoPool`)
+        let on = fn() { !tasks_only() && (settings::flag(st(), "autoPool") || settings::flag(st(), "acceptAutoChats")) }
         let busy = fn() { settings::is_doing(core, ["autoChats.save"], [("station", addr())]) }
         let note = fn() {
           if tasks_only() {

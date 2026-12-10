@@ -50,7 +50,7 @@ fn session_admit(w : World, db : sql_db::Db, owner : TurnOwner, plane : Option[h
 // are now.
 fn session_station(cfg : base_codec::Json, here : String, plane : Option[host_mesh::PlaneInbox], ws : String, active : Int) -> base_codec::Json {
   let row : Array[(String,base_codec::Json)] = match plane {
-    Some(p) => fields_of(Some(own_described(p,prop(cfg,"acceptAutoChats") is Bool(true),ws=ws)))
+    Some(p) => fields_of(Some(own_described(p,prop(cfg,"acceptAutoChats") is Bool(true),!(prop(cfg,"acceptAutoChats") is Bool(false)),ws=ws)))
     None => []
   }
   let scheduling = fields_of(Some(host_upkeep::station_scheduling_of(cfg)))

@@ -603,7 +603,10 @@ test "the default's connects: an older entry's station, each id once, the direct
 test "the default's stations: one saying it runs no sessions and this station by config.json's mode run tasks alone" {
   let cfg = sched_j("{\"acceptAutoChats\":true,\"mode\":\"tasks\"}")
   let rows = [sched_j("{\"id\":\"node-a\",\"here\":true,\"acceptAutoChats\":true}"), sched_j("{\"id\":\"node-b\",\"acceptAutoChats\":true,\"sessions\":false}")]
-  sched_must(base_codec::json_stringify(base_codec::json_arr(sched_default_stations(rows, cfg))) == "[{\"id\":\"node-a\",\"acceptAutoChats\":true},{\"id\":\"node-b\",\"acceptAutoChats\":true,\"mode\":\"tasks\"}]", "sessions false: tasks alone")
+  sched_must(base_codec::json_stringify(base_codec::json_arr(sched_default_stations(rows, cfg))) == "[{\"id\":\"node-a\",\"acceptAutoChats\":true,\"autoPool\":true},{\"id\":\"node-b\",\"acceptAutoChats\":true,\"mode\":\"tasks\"}]", "sessions false: tasks alone")
+  // (in automatic assignment's pool as a row says, this station's as its config.json does; one from before says none)
+  let pooled = [sched_j("{\"id\":\"node-a\",\"here\":true}"), sched_j("{\"id\":\"node-b\",\"autoPool\":false}")]
+  sched_must(base_codec::json_stringify(base_codec::json_arr(sched_default_stations(pooled, sched_j("{\"acceptAutoChats\":false}")))) == "[{\"id\":\"node-a\",\"acceptAutoChats\":false,\"autoPool\":false},{\"id\":\"node-b\",\"acceptAutoChats\":false,\"autoPool\":false}]", "autoPool")
   let here = sched_here_row("node-a", cfg)
   sched_must(field(here, "mode") == "tasks", "the row says config.json's mode: " + base_codec::json_stringify(here))
   let alone = sched_default_policy_of([here], cfg, [])

@@ -179,8 +179,9 @@ test "a phone's new chat shows its preset's control, the composer a capsule as t
 }
 
 ///|
-test "a preset that names its model and its station shows them as its own, a press saying the preset holds it and the ways to change it" {
-  // (the same page with a preset that names neither: each opens its pick)
+test "a preset that names its model and its station shows them as its own, a press opening their pick to set them aside for one chat" {
+  // (a preset is a default: its model and station pressed open their pick as with none, never a menu saying they are
+  // held; another picked there is set aside for the next chat alone)
   for bound in [false, true] {
     for pair in [("Opus 5.5", "模型已被 "), ("Willow", "Station 已被 ")] { let (words, held) = pair;
       new_run()
@@ -191,37 +192,12 @@ test "a preset that names its model and its station shows them as its own, a pre
 
           t.click(.Button, has=words)
           t.run_for(ui::move_most_ms)
-          let said = shows_start(t, held)
-          if !(said == bound) { panic("assert_eq failed at presets_wbtest.mbt:179: \{words}, bound \{bound}: \{runs(t)}") }
-          if bound {
-            if !(shows_start(t, "编辑「") && shows(t, "不用预设")) { panic("assertion failed at presets_wbtest.mbt:181: " + runs(t)) }
-          } else {
-            if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at presets_wbtest.mbt:183: \{words}: \{runs(t)}") }
-          }
+          if shows_start(t, held) || shows(t, "不用预设") { panic("assertion failed at presets_wbtest.mbt:179: \{words}, bound \{bound}: \{runs(t)}") }
+          if !(t.query(view::Role::Dialog) is Some(_)) { panic("assertion failed at presets_wbtest.mbt:183: \{words}: \{runs(t)}") }
         }
         _ => { { panic("abort: fail at presets_wbtest.mbt:175: no \{words}: \{runs(t)}\n\{t.semantics_dump()}") } }
       }
     }
-  }
-}
-
-///|
-test "不用预设 from a held control lets go of the preset" {
-  new_run()
-  let calls : Array[Made] = []
-  let t = (match preset_mode("newchat-preset-bound", src=preset_calls("newchat-preset-bound", calls)) { Ok(v) => v, Err(e) => panic((e).to_string()) })
-  // (the control by its role: the page's subtitle names the station too)
-  match t.query(.Button, has="Willow") {
-    Some(_) => {
-
-      t.click(.Button, has="Willow")
-      t.run_for(ui::move_most_ms)
-      (match press(t, "不用预设") { Ok(v) => v, Err(e) => panic((e).to_string()) })
-      t.frame()
-      let picked = Some(collections::opt_unwrap(collections::arr_last(named(calls, "newChat.pick"))).params)
-      if !(settings::text(picked, "preset") == "") { panic("assert_eq failed at presets_wbtest.mbt:201") }
-    }
-    _ => { { panic("abort: fail at presets_wbtest.mbt:195: no Willow: \{runs(t)}\n\{t.semantics_dump()}") } }
   }
 }
 
@@ -1186,7 +1162,7 @@ test "preset edit dialog and station picker show localized English copy with no 
   t.run_for(ui::move_most_ms)
   if !(shows(t, "Auto station")) { panic("assertion failed at presets_wbtest.mbt:1193: " + runs(t)) }
   if !(shows(t, "Keep the station picked in the new chat")) { panic("assertion failed at presets_wbtest.mbt:1194: " + runs(t)) }
-  if !(shows(t, "Balance by load across 2 allowlisted stations")) { panic("assertion failed at presets_wbtest.mbt:1195: " + runs(t)) }
+  if !(shows(t, "Picked from 2 stations by repository and load")) { panic("assertion failed at presets_wbtest.mbt:1195: " + runs(t)) }
   if (shows(t, "全选") || shows(t, "保持新对话当前选中的 station") || shows(t, "仅在工作区白名单")) { panic("assertion failed at presets_wbtest.mbt:1196: " + runs(t)) }
 }
 

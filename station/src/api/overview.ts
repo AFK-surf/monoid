@@ -353,10 +353,13 @@ function archivingView(raw: any, viewer: Viewer) {
   return { days: days(raw?.autoArchiveDays, 1), slackDays: days(raw?.slackArchiveDays, 3), reviewed: raw?.autoArchiveReviewed === true, canEdit: managesStation(viewer) };
 }
 
-/// Whether this station is opted into automatic assignment for new chats and presets (`acceptAutoChats`, default false).
-/// Everyone sees it; its managers change it (PUT /auto-chats).
+/// Whether this station is opted into automatic assignment for new chats and presets (`acceptAutoChats`, default false:
+/// what a shared profile following it reaches, share/index.ts), and whether its managers took it out of automatic
+/// assignment (`excluded`: `acceptAutoChats` false said in so many words). A new chat is started by automatic assignment
+/// on every station but an excluded one (client/core-ts views.ts `autoPoolOf`). Everyone sees it; its managers change it
+/// (PUT /auto-chats).
 function autoChatsView(raw: any, viewer: Viewer) {
-  return { enabled: raw?.acceptAutoChats === true, canEdit: managesStation(viewer) };
+  return { enabled: raw?.acceptAutoChats === true, excluded: raw?.acceptAutoChats === false, canEdit: managesStation(viewer) };
 }
 
 /// Runtimes disabled on this station (`disabledRuntimes` in config.json).

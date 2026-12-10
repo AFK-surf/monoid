@@ -102,7 +102,11 @@ test "newChat.place asks the station shown once with the draft's key; a station 
   ch_must(ch_s(made, "station") == ch_st("st3") && oak.count("POST", "/scheduling/place") == 6, "made on Oak where it was placed, not asked again")
   let _ = cp_place(rt, core, elm, id + 3, "st2", "new:k2", 200, CP_OFF)
   let again = elm.asked[0].2
-  ch_must(again.contains("\"key\":\"new:k2\"") && again.contains("\"stickyStation\":\"st3\""), "sticky: " + again)
+  ch_must(again.contains("\"key\":\"new:k2\"") && again.contains("\"stickyStation\":\"st3\"") && !again.contains("cacheRepo"), "sticky: " + again)
+  // (the repository its first words link to: where a clone of it is is scored, `prefer.cacheRepo`)
+  let _ = cp_asked(rt, core, elm, id + 4, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st2") + "\",\"key\":\"new:k3\",\"text\":\"fix https://github.com/example/shop/issues/7\"}", 200, CP_OFF)
+  let repo = cp_last_body(elm, "POST", "/scheduling/place")
+  ch_must(repo.contains("\"cacheRepo\":\"github.com/example/shop\""), "the repository: " + repo)
 }
 
 test "enforce elsewhere: placed on the policy's station in one go, made there as picked on the one shown, never its first account" {

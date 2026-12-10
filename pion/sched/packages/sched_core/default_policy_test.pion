@@ -475,3 +475,11 @@ test "default policy: seeded worlds rank as #pickBest and a connect's candidate_
     round = round + 1
   }
 }
+
+test "default policy: the auto pool takes a station saying autoPool, leaves one excluded though it opted in, and one from before by acceptAutoChats" {
+  let out = compile_default_policy_json(parse(
+    "{\"stations\":[{\"id\":\"edge-a\",\"autoPool\":true},{\"id\":\"edge-b\",\"acceptAutoChats\":true,\"autoPool\":false},{\"id\":\"edge-c\",\"acceptAutoChats\":true},{\"id\":\"edge-d\"}],\"connects\":[]}",
+  ))
+  sched_must(jbool(out, "ok", false), form::json_stringify(out))
+  sched_must(path_str(jfield(out, "policy"), "pools.0.members") == "[\"edge-a\",\"edge-c\"]", "auto: " + path_str(jfield(out, "policy"), "pools.0.members"))
+}

@@ -548,7 +548,7 @@ fn station_few_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wor
   let pool = sfbase::count(v, "autoPoolCount")
   let stations = settings::items(v, "stations")
   let busy = signals::computed(fn(_) { cpu_busy(src) }, loc="src/sfpages/station_picker_node.pion@stillfail")
-  if pool > 0 && !settings::flag(v, "presetStations") {
+  if pool > 0 {
     sp_auto_row_node(n, src, w, pool, is_auto, fn() { stations.length() > 0 }, close)
   }
   for s in stations {
@@ -673,7 +673,7 @@ fn station_many_picker_node(n : view::View, src : sfbase::Source, w : sfbase::Wo
   let current = settings::text(settings::field(v, "station"), "station")
   let is_auto = settings::flag(v, "autoStation")
   let pool = sfbase::count(v, "autoPoolCount")
-  let show_auto = pool > 0 && !settings::flag(v, "presetStations")
+  let show_auto = pool > 0
   let list = station_pick_list(src, settings::items(v, "stations"))
   let role : StationPickRole = StationPickRole::{
     many: false,

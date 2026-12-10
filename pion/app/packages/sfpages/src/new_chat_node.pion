@@ -468,13 +468,9 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       // (asked from elsewhere, opened here: its control opens it as it is first placed, model_triple_node's `ask_open`)
       let ask_open = take_asked("model")
       // (its face, as the page has it: its panel asked as the hand comes to it, opened whole once answered; a preset
-      // that names its model: shown as the preset's, not opened)
-      model_triple_node(r, on.src, address, "new", face=fn() { settings::field((on.view)(), "pick") }, small=true, floating=floating, ask_open=ask_open, bound=fn() { settings::flag((on.view)(), "presetModel") }, on_bound=fn(from) {
-        if !(on.going)() {
-          let v = signals::untracked(on.view)
-          preset_fixed_menu(on.src, on.w, address, on.view, sf::t("web-main.preset.fixedModel", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), from)
-        }
-      })
+      // that names its model shows the preset's, and another picked sets it aside for this chat alone, the page saying
+      // so: a default, never a wall)
+      model_triple_node(r, on.src, address, "new", face=fn() { settings::field((on.view)(), "pick") }, small=true, floating=floating, ask_open=ask_open)
     }
   }, loc="src/sfpages/new_chat_node.pion@stillfail")
 }
@@ -510,8 +506,7 @@ fn new_capsule_node(parent : view::View, label : () -> String, floating : Bool, 
 /// chevron; pressed, the workspace's stations through the presenters (station_rows_node), or where a preset holds it,
 /// said so with the ways to change it.
 fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Option[codec::Json], view : () -> Option[codec::Json], floating : Bool) -> Unit {
-  // (a preset that names the stations: only those offered, none to pick where it names the one it is on)
-  let fixed = fn() { settings::flag(view(), "presetStations") && settings::items(view(), "stations").length() <= 1 }
+  // (a preset naming stations is a default: another picked sets it aside for this chat alone, the page saying so)
   let open = fn(b : view::View) {
     let v = signals::untracked(view)
     open_station_picker(on.src, on.w, v, from=.Node(b))
@@ -528,9 +523,6 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
   new_capsule_node(parent, label, floating, fn() { false }, fn(b) {
     if (on.going)() || b.in_bones() {
       ()
-    } else if signals::untracked(fixed) {
-      let v = signals::untracked(view)
-      preset_fixed_menu(on.src, on.w, settings::text(settings::field(v, "station"), "station"), view, sf::t("web-main.preset.fixedStation", args=[("name", sf::title_accented(settings::text(v, "presetName")))]), .Node(b))
     } else {
       open(b)
     }
@@ -556,12 +548,12 @@ fn new_station_control_node(parent : view::View, on : NewOn, station : () -> Opt
       |> ignore
     }, loc="src/sfpages/new_chat_node.pion@stillfail")
     |> ignore
-    b.show(fn() { !fixed() }, fn(c) { sf::icon_node(c, "chevron-down", new_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    sf::icon_node(b, "chevron-down", new_chevron, .By(fn() { sf::theme().p.muted }), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
   })
   // (asked from elsewhere: opened as it is seen, or as it is asked while it is)
   if !parent.in_bones() {
     parent.reacts(fn() { new_chat_asked_seq.get() }, fn(_) {
-      if !signals::untracked(fixed) && take_asked("station") {
+      if take_asked("station") {
         ui::after_frame(fn() {
           match made.v {
             Some(b) if b.alive() => open(b)
@@ -746,7 +738,23 @@ fn new_composer_place_node(c : view::View, on : NewOn, roomy : () -> Bool) -> Un
 /// Whether the new-chat view currently has any notice line (quota spent, station down, or safeModeBlock).
 fn has_new_notice(on : NewOn) -> Bool {
   let v = (on.view)()
-  settings::text(v, "spent") != "" || settings::flag(v, "down") || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_))
+  settings::text(v, "spent") != "" || settings::flag(v, "down") || settings::field(v, "safeModeBlock") is Some(codec::Json::Object(_)) || settings::flag(v, "presetOverride") || new_elsewhere(v) != ""
+}
+
+///|
+/// The station a new chat picked by hand could start on instead, where the one picked has no account of its model left
+/// (the core's `elsewhere`): its name, "" for none.
+fn new_elsewhere(v : Option[codec::Json]) -> String {
+  settings::text(settings::field(v, "elsewhere"), "name")
+}
+
+///|
+/// Starts the new chat on the station the core offers instead (`elsewhere`): picked as it would be by hand.
+fn new_go_elsewhere(src : sfbase::Source, w : sfbase::Workspace, v : Option[codec::Json]) -> Unit {
+  let id = settings::text(settings::field(v, "elsewhere"), "id")
+  if id != "" {
+    sfbase::pick_new(src, w.id, ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) }))
+  }
 }
 
 ///|
@@ -762,7 +770,29 @@ fn new_notices_node(n : view::View, on : NewOn, width : () -> Double) -> Unit {
         sf::words_node(b, words, fn() { new_notice_words }, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }
-    line(fn() { settings::text((on.view)(), "spent") != "" }, fn() { settings::text((on.view)(), "spent") })
+    // (another station up has an account of it with some left: one card saying why and where, starting there one press,
+    // the page's main way on; else what is spent alone)
+    let offered = fn() { new_elsewhere((on.view)()) != "" && settings::text((on.view)(), "blocked") == "" }
+    line(fn() { settings::text((on.view)(), "spent") != "" && !offered() }, fn() { settings::text((on.view)(), "spent") })
+    box.show(offered, fn(b) {
+      sf::style_node(b, fn() { new_notice_box() }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      b.width(.By(fn() { Some(width()) }), loc="src/sfpages/new_chat_node.pion@stillfail").row(.Is(true), loc="src/sfpages/new_chat_node.pion@stillfail").wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfpages/new_chat_node.pion@stillfail").gap(.Is(ui::Space::px(.S2)), loc="src/sfpages/new_chat_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      sf::words_node(b, fn() {
+        let v = (on.view)()
+        if settings::text(v, "spent") != "" {
+          sf::t("web-main.newChat.spentSwitchLine", args=[("spent", settings::text(v, "spent")), ("name", new_elsewhere(v))])
+        } else {
+          sf::t("web-main.newChat.switchToLine", args=[("name", new_elsewhere(v))])
+        }
+      }, fn() { new_notice_words }, loc="src/sfpages/new_chat_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/new_chat_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
+      sf::button_node(b, fn() { sf::t("web-main.newChat.switchTo", args=[("name", new_elsewhere((on.view)()))]) }, fn() {
+        if !(on.going)() {
+          new_go_elsewhere(on.src, on.w, signals::untracked(on.view))
+        }
+      }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/new_chat_node.pion@stillfail")
+    line(fn() { settings::flag((on.view)(), "presetOverride") }, fn() { sf::t("web-main.newChat.presetOverride") })
     line(fn() { settings::flag((on.view)(), "down") }, fn() {
       sf::t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
     })
@@ -830,7 +860,16 @@ fn new_head_node(c : view::View, on : NewOn, wide : () -> Bool) -> Unit {
         // are is the chat list's own word (`members`), the list the app holds from its start: nothing more is asked
         // of the core for it, and no node more made)
         sf::words_node(b, fn() {
-          let sub = sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
+          // (by automatic assignment no machine is promised the scheduler may yet put it elsewhere: how it is picked
+          // instead, and why where a clone of the preset's repository is what took it there)
+          let v = (on.view)()
+          let sub = if settings::flag(v, "autoStation") && settings::text(v, "autoRepo") != "" {
+            sf::t("web-main.newChat.autoRepoLine", args=[("repo", settings::text(v, "autoRepo")), ("name", new_station_words((on.station)()))])
+          } else if settings::flag(v, "autoStation") {
+            sf::t("web-main.newChat.autoLine")
+          } else {
+            sf::t("android-chat.new.sub", args=[("station", new_station_words((on.station)()))])
+          }
           // (read as these words are made, not followed: a workspace's members change seldom, and a line that ran
           // again with every change of the list would cost each of them a binding)
           if signals::untracked(fn() { settings::number(on.src.topic("chats", sfbase::chats_asked(on.w.id, "all")).get().value, "members") }) > 1.0 {
@@ -932,24 +971,34 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
         sf::drawable_node(x, if dark { "illus_no_profile_dark" } else { "illus_no_profile" }, new_scene_w, loc="src/sfpages/new_chat_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
     }, fn(acts) {
-      acts.pick(blocked, fn(b, k) {
-        match k {
+      // (another station up has an account to run it with some left: starting there is the main way on, what to set
+      // up here the other)
+      acts.show(fn() { new_elsewhere(view()) != "" }, fn(e) {
+        sf::button_node(e, fn() { sf::t("web-main.newChat.switchTo", args=[("name", new_elsewhere(view()))]) }, fn() {
+          new_go_elsewhere(src, w, signals::untracked(view))
+        }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      acts.pick(fn() { (blocked(), new_elsewhere(view()) != "") }, fn(b, k) {
+        let (blocked_now, elsewhere) = k
+        let tone : sf::Tone = if elsewhere { .Ghost } else { .Primary }
+        match blocked_now {
           "profile" =>
           sf::button_node(b, fn() { sf::t("web-main.newChat.addProfile") }, fn() {
             sfbase::open_page(.Setting(settings::Route::NewProfile(address())))
-          }, tone=.Primary, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
+          }, tone=tone, icon="plus", loc="src/sfpages/new_chat_node.pion@stillfail")
           |> ignore
           // (its profiles are opened to this workspace on their page, by whoever may: there whichever way it is not
           // shared, so the page never ends in words alone)
           "shared" =>
           sf::button_node(b, fn() { sf::t("web-main.newChat.goPickModels") }, fn() {
             sfbase::open_page(.Setting(settings::Route::Profiles(address())))
-          }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
+          }, tone=tone, loc="src/sfpages/new_chat_node.pion@stillfail")
           |> ignore
           _ =>
           sf::button_node(b, fn() { sf::t("web-main.newChat.goPickModels") }, fn() {
             sfbase::open_page(.Setting(settings::Route::Profiles(address())))
-          }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
+          }, tone=tone, loc="src/sfpages/new_chat_node.pion@stillfail")
           |> ignore
         }
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
@@ -1015,7 +1064,8 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
       fresh.starting.set(false)
       sfbase::writing_starting(src, d, false)
     }
-    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
+    // (its first words go too: the repository they link to is where the scheduler looks for a clone, `cacheRepo`)
+    let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("text", codec::Json::String(signals::untracked(fn() { d.text.get() })))])
     (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
       // (asked for a page let go of since: its composer's hold let go of, never what a newer send holds)
       if new_chat_state.place_seq != seq {

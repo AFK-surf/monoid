@@ -333,7 +333,7 @@ test "newChat.pick and newChat.create: what is picked kept, made by the key the 
   ch_must(code == "invalid_params" && missing == i18n::tr("zh", "core-misc.params.missing", [("field", "scope")]), "scope missing: " + missing)
 }
 
-test "newChat: a preset binds the page: its model and stations, a model asked for refused saying how to have it" {
+test "newChat: a preset binds the page: its model and stations, a default another picked sets aside for that chat alone" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()
   let core = ch_core(rt, st1)
@@ -346,16 +346,23 @@ test "newChat: a preset binds the page: its model and stations, a model asked fo
   ch_must(ch_s(v, "preset") == "pr1" && ch_s(v, "presetName") == "Ship" && ch_s(v, "presetModel") == "true" && ch_s(v, "presetStations") == "true", "bound: " + base_codec::json_stringify(v))
   ch_must(ch_text(v, ["model", "model"]) == "gpt-6-astra" && ch_s(v, "runtime") == "codex", "its model: " + base_codec::json_stringify(ch_at(v, ["model"])))
   ch_must(ch_text(v, ["presetMarks"]).contains("\"name\":\"app\""), "its marks")
-  let (_, words) = ch_refused(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\"}")
-  ch_must(words == i18n::tr("zh", "core-logic.choose.error.preset_model", args=[("name", "Ship")]), "refused: " + words)
-  let (_, other) = ch_refused(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
-  ch_must(other == i18n::tr("zh", "core-logic.choose.error.preset_station", args=[("name", "Ship")]), "another station refused: " + other)
   ch_must(ch_pref(core, "choice:presetUsage").contains("\"id\":\"pr1\""), "its use counted")
-  // made with what it binds, all of it as the device holds it (this station's folders as they are)
+  // Another model: not refused, the preset's set aside for this chat alone, the page saying so
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\"}")
+  let o = ch_new_chat(core, 5)
+  ch_must(ch_s(o, "presetModel") == "false" && ch_s(o, "presetStations") == "true" && ch_s(o, "presetOverride") == "true" && ch_text(o, ["model", "model"]) == "claude-opus-5-5", "set aside: " + base_codec::json_stringify(o))
+  // made with its copy without the model set aside (its id would hold the chat to it)
   let _ = ch_ok(core, 6, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
   let _ = rt.run_ready()
   let body = st1.body_of("POST", "/sessions")
-  ch_must(body.contains("\"presetCopy\":{\"id\":\"pr1\"") && body.contains("\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}") && body.contains("\"stations\":[\"st1\"]") && !body.contains("elsewhere"), "the preset's copy: " + body)
+  ch_must(body.contains("\"presetCopy\":{\"id\":\"pr1\"") && body.contains("\"model\":\"claude-opus-5-5\"") && !body.contains("gpt-6-astra") && body.contains("\"stations\":[\"st1\"]") && !body.contains("elsewhere"), "the preset's copy: " + body)
+  // made: the next chat held to the preset again
+  let again = ch_new_chat(core, 7)
+  ch_must(ch_s(again, "presetModel") == "true" && ch_s(again, "presetOverride") != "true" && ch_text(again, ["model", "model"]) == "gpt-6-astra", "for that chat alone: " + base_codec::json_stringify(again))
+  // Another station than it names: set aside too, never refused
+  let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  let s2 = ch_new_chat(core, 9)
+  ch_must(ch_s(s2, "presetStations") == "false" && ch_s(s2, "presetOverride") == "true", "its stations set aside: " + base_codec::json_stringify(s2))
 }
 
 test "pick: the panel of a new chat's control: drafted, saved, kept; starred, forgotten; the device's terminal mode" {
@@ -854,4 +861,93 @@ test "core-flows: times in words go out fresh a second past each minute, as the 
   ch_must(log == 0, "a job's log, whose words are not by the minute, told nothing")
   rt.advance(60000)
   ch_must(told("8") == 1, "and again the next minute")
+}
+
+// ── automatic assignment by repository and load, the person's own pick, a preset a default (choose.test.ts R2-3) ──
+
+fn r23_ov(auto : String, running : Int, spent : Bool) -> String {
+  let quota = if spent { ",\"quota\":{\"state\":\"ok\",\"checkedAt\":20,\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1800000000000}]}" } else { "" }
+  "{" + auto + "\"counts\":{\"sessions\":" + running.to_string() + ",\"running\":" + running.to_string() + ",\"warm\":0},\"profiles\":[{\"id\":\"r" + running.to_string() + "\",\"name\":\"Acct\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}" + quota + "}]}"
+}
+
+let R23_IN : String = "\"autoChats\":{\"enabled\":false,\"excluded\":false},"
+let R23_OUT : String = "\"autoChats\":{\"enabled\":false,\"excluded\":true},"
+
+test "newChat: automatic assignment takes every station but one excluded; one from before only where it opted in" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  // (Maple says no `excluded`, never opted in; Elm in by default, busy; Oak excluded, idle)
+  ch_overview(core, "st2", r23_ov(R23_IN, 3, false))
+  ch_overview(core, "st3", r23_ov(R23_OUT, 0, false))
+  let v = ch_new_chat(core, 1)
+  ch_must(ch_s(v, "autoStation") == "true" && ch_s(v, "autoPoolCount") == "1" && ch_text(v, ["station", "id"]) == "st2", "Elm: " + base_codec::json_stringify(v))
+  ch_must(present::auto_pool_of(cp_j("{\"enabled\":false,\"excluded\":false}")) && !present::auto_pool_of(cp_j("{\"enabled\":false,\"excluded\":true}")) && present::auto_pool_of(cp_j("{\"enabled\":true}")) && !present::auto_pool_of(cp_j("{\"enabled\":false}")) && !present::auto_pool_of(base_codec::Json::Null), "autoPoolOf")
+}
+
+test "newChat: a model picked in automatic assignment is the person's: a move to another station by load keeps it" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st2", r23_ov(R23_IN, 0, false))
+  ch_overview(core, "st3", r23_ov(R23_IN, 3, false))
+  ch_must(ch_text(ch_new_chat(core, 1), ["station", "id"]) == "st2", "Elm first")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-sonnet-5-5\",\"effort\":\"high\"}")
+  ch_must(ch_pref(core, "choice:intent").contains("\"model\":\"claude-sonnet-5-5\"") && ch_pref(core, "choice:intent").contains("\"at\":\"st2\"") && ch_pref(core, "choice:station:st2") == "none", "the person's, not Elm's: " + ch_pref(core, "choice:intent"))
+  ch_overview(core, "st2", r23_ov(R23_IN, 5, false))
+  ch_overview(core, "st3", r23_ov(R23_IN, 0, false))
+  let v = ch_new_chat(core, 3)
+  ch_must(ch_text(v, ["station", "id"]) == "st3" && ch_text(v, ["model", "model"]) == "claude-sonnet-5-5" && ch_text(v, ["pick", "value", "effort"]) == "high", "kept on Oak: " + base_codec::json_stringify(v))
+}
+
+test "newChat: automatic assignment passes over a station with no account of the model left; one picked by hand is offered another" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  // (Maple's every account of Opus spent, Elm none at all, Oak busy with one)
+  ch_overview(core, "st1", "{" + R23_IN + "\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"m1\",\"name\":\"Acct\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":20,\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1800000000000}]}}]}")
+  ch_overview(core, "st2", "{" + R23_IN + "\"counts\":{\"sessions\":2,\"running\":2,\"warm\":0},\"profiles\":[]}")
+  ch_overview(core, "st3", r23_ov(R23_IN, 4, false))
+  let v = ch_new_chat(core, 1)
+  ch_must(ch_text(v, ["station", "id"]) == "st3" && ch_s(v, "spent") == "absent" && ch_s(v, "elsewhere") == "absent", "Oak: " + base_codec::json_stringify(v))
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  let e = ch_new_chat(core, 3)
+  ch_must(ch_text(e, ["station", "id"]) == "st2" && ch_s(e, "blocked") == "profile" && ch_text(e, ["elsewhere", "id"]) == "st3" && ch_text(e, ["elsewhere", "name"]) == "Oak", "Elm, Oak offered: " + base_codec::json_stringify(e))
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  let m = ch_new_chat(core, 5)
+  ch_must(ch_text(m, ["station", "id"]) == "st1" && ch_s(m, "spent") != "absent" && ch_text(m, ["elsewhere", "id"]) == "st3", "Maple spent, Oak offered: " + base_codec::json_stringify(m))
+}
+
+test "newChat: passing over a spent station goes first to one with the model's runtime installed, in automatic assignment and as the one offered" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  // (Maple spent; Elm idle, but says Claude Code is not installed there; Oak busy, installed)
+  ch_overview(core, "st1", "{" + R23_IN + "\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"m1\",\"name\":\"Acct\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":20,\"windows\":[{\"label\":\"每周\",\"usedPercent\":100,\"resetsAt\":1800000000000}]}}]}")
+  ch_overview(core, "st2", "{" + R23_IN + "\"counts\":{\"sessions\":1,\"running\":1,\"warm\":0},\"profiles\":[{\"id\":\"e1\",\"name\":\"Acct\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"updates\":[{\"id\":\"claude\",\"installed\":false}]}")
+  ch_overview(core, "st3", r23_ov(R23_IN, 4, false))
+  ch_must(ch_text(ch_new_chat(core, 1), ["station", "id"]) == "st3", "Oak, installed")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  let m = ch_new_chat(core, 3)
+  ch_must(ch_text(m, ["station", "id"]) == "st1" && ch_text(m, ["elsewhere", "id"]) == "st3", "Oak offered, not Elm: " + base_codec::json_stringify(m))
+}
+
+test "newChat: automatic assignment goes first where a folder of the preset's repository is, and says so" {
+  let rt = effect::Runtime::new()
+  let core = ch_core(rt, ChStation::new())
+  ch_overview(core, "st1", r23_ov("", 0, false))
+  ch_overview(core, "st2", r23_ov(R23_IN, 3, false))
+  ch_overview(core, "st3", r23_ov(R23_IN, 0, false))
+  ch_must(ch_text(ch_new_chat(core, 1), ["station", "id"]) == "st3", "Oak by load")
+  let records = "{\"records\":{\"pr2\":{\"id\":\"pr2\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"Shop\",\"instructions\":\"\",\"dirs\":[{\"path\":\"/Users/lin/shop\",\"repo\":\"github.com/example/shop\",\"station\":\"" + ch_st("st2") + "\"}]}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pr2\",\"presetStation\":\"" + ch_st("st3") + "\"}")
+  let v = ch_new_chat(core, 3)
+  ch_must(ch_text(v, ["station", "id"]) == "st2" && ch_s(v, "autoRepo") == "github.com/example/shop", "Elm, its clone: " + base_codec::json_stringify(v))
+}
+
+test "repoOf: a preset's repository first, else a GitHub repository its first words link to" {
+  ch_must(choose_repo_of(cp_j("{\"p\":{\"dirs\":[{\"path\":\"/a\"},{\"path\":\"/b\",\"repo\":\"github.com/example/shop\"}]}}"), "https://github.com/example/api") == Some("github.com/example/shop"), "the preset's")
+  ch_must(choose_repo_of(base_codec::Json::Null, "fix https://github.com/example/api.git/issues/3 please") == Some("github.com/example/api"), ".git dropped")
+  ch_must(choose_repo_of(base_codec::Json::Null, "see https://www.github.com/example/web/pull/9") == Some("github.com/example/web"), "www")
+  ch_must(choose_repo_of(base_codec::Json::Null, "https://github.com/orgs/example") == None, "an organization's page")
+  ch_must(choose_repo_of(base_codec::Json::Null, "http://x https://github.com/a") == None, "no repository")
+  ch_must(choose_repo_of(base_codec::Json::Null, "see https://github.com/orgs/acme, then https://github.com/acme/app/pull/2") == Some("github.com/acme/app"), "an organization's page passed over")
+  ch_must(choose_repo_of(base_codec::Json::Null, "no link") == None, "none")
 }

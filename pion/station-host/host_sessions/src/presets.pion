@@ -302,6 +302,11 @@ fn repo_origin_of(path : String) -> Option[String] {
     }
     None => return None
   }
+  repo_origin_in(git)
+}
+
+// The origin the git directory `git` (a clone's `.git`, or a bare repository) names in its config (`originIn`).
+fn repo_origin_in(git : String) -> Option[String] {
   let config = match station_sys::read_file_strict(git + "/config") { Ok(b) => b.to_string(); Err(_) => return None }
   let start = config.index_of("[remote \"origin\"]")
   if start < 0 { return None }

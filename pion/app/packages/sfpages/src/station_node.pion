@@ -1463,7 +1463,7 @@ fn station_system_node(b : view::View, core : settings::Core, address : String, 
   st_section_node(b, fn() { "运行设置" }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.show(fn() { auto_chats() is Some(codec::Json::Object(_)) }, fn(ac) {
-        st_switch_node(ac, core, address, fn() { sf::t("web-pages.stations.autoChats.label") }, fn() { settings::flag(auto_chats(), "enabled") }, fn() { sf::t("web-pages.stations.autoChats.line") }, "autoChats.save", "enabled", fn() { sf::t("web-pages.stations.autoChats.what") }, fn() { online() && settings::flag(auto_chats(), "canEdit") && manager })
+        st_switch_node(ac, core, address, fn() { sf::t("web-pages.stations.autoChats.label") }, fn() { settings::flag(auto_chats(), "enabled") || settings::field(auto_chats(), "excluded") is Some(codec::Json::False) }, fn() { sf::t("web-pages.stations.autoChats.line") }, "autoChats.save", "enabled", fn() { sf::t("web-pages.stations.autoChats.what") }, fn() { online() && settings::flag(auto_chats(), "canEdit") && manager })
       }, loc="src/sfpages/station_node.pion@stillfail")
       g.show(has_env, fn(ev) {
         sf::group_rows_node(ev, fn(gr) {

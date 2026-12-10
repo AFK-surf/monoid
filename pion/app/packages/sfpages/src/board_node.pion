@@ -84,11 +84,18 @@ struct BoardOwn {
 }
 
 ///|
-/// The station the next draft goes to: the one chosen where it is one of the workspace's, else its first ("" none).
+/// The station the next draft goes to: the one chosen where it is one of the workspace's; none chosen, where automatic
+/// assignment puts a new chat of the workspace now (by repository and load, the core's `newChat` `station` while
+/// `autoStation`); else its first ("" none).
 fn board_station_now(own : BoardOwn) -> String {
   let s = own.station.get()
   if s != "" && own.stations_by.get(s) is Option::Some(_) {
-    s
+    return s
+  }
+  let shown = own.src.topic("newChat", new_chat_asked((own.ws)())).get().value
+  let auto = if settings::flag(shown, "autoStation") { settings::text(settings::field(shown, "station"), "station") } else { "" }
+  if auto != "" && own.stations_by.get(auto) is Option::Some(_) {
+    auto
   } else {
     collections::arr_get(own.stations_by.keys(), 0).unwrap_or("")
   }

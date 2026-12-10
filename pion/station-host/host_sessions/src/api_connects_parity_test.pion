@@ -260,6 +260,11 @@ test "outbound connect.event routing handles gone stations, away dedupe, may_hav
   let d_noauto = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":false,\"load\":{}}")
   debug_assert(parse_station_load_candidate("st-n", 0, d_noauto, true) is None, "autoMode requires acceptAutoChats")
   debug_assert(parse_station_load_candidate("st-n", 0, d_noauto, false).is_some(), "manual allowlist allows acceptAutoChats=false")
+  // (in automatic assignment's pool by `autoPool` where a station says it: in by default, out where excluded though opted in)
+  let d_pool = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":false,\"autoPool\":true,\"load\":{}}")
+  if parse_station_load_candidate("st-p", 0, d_pool, true) is None { panic("autoPool: in the pool without opting in") }
+  let d_out = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":true,\"autoPool\":false,\"load\":{}}")
+  if parse_station_load_candidate("st-o", 0, d_out, true).is_some() { panic("autoPool false: out of the pool") }
 
   let d_full = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":true,\"load\":{\"running\":{\"turns\":0},\"cpuBusy\":{\"share\":0.95},\"memory\":{\"totalBytes\":100,\"availableBytes\":90}}}")
   let d_busy = acp_json("{\"mode\":\"full\",\"sessions\":true,\"acceptAutoChats\":true,\"load\":{\"running\":{\"turns\":2},\"cpuBusy\":{\"share\":0.25},\"memory\":{\"totalBytes\":100,\"availableBytes\":50}}}")

@@ -107,6 +107,13 @@ export type RemoteOptions = {
   backTidy?: { read: () => Promise<number | null>; write: (at: number) => Promise<void> };
   /// Whether this station is opted into automatic new-chat assignment (`acceptAutoChats` in config.json).
   acceptAutoChats?: () => boolean;
+  /// Whether it is in automatic assignment's pool (every station but one its managers took out of it: `acceptAutoChats`
+  /// false), said in `describe` as `autoPool`: what places a connect's chat and the default policy's `auto` pool go by,
+  /// never what a shared account reaches (`acceptAutoChats` alone).
+  autoPool?: () => boolean;
+  /// The repositories its cache keeps a clone of (sessions/presets.ts `cacheRepos`), said in `describe` as
+  /// `cacheRepos` so a chat about one is placed where it is cloned (pion/sched `cache_affinity`).
+  cacheRepos?: () => Promise<string[]>;
   /// Active OTLP traces batcher for internal `station.task` spans.
   traces?: () => Traces | null;
   /// Lazily reads `<data>/rescue/node_id` and signs the domain-separated binding for `describe`.
@@ -417,6 +424,8 @@ export class Remote {
   private described: ((peer: string, workspace: string) => Json) | null = null;
   private connectorDescription: ((workspace: string) => Json) | null = null;
   private acceptAutoChats: (() => boolean) | null = null;
+  private cacheRepos: (() => Promise<string[]>) | null = null;
+  private autoPool: (() => boolean) | null = null;
   private traces: (() => Traces | null) | null = null;
   private version: string;
   private rigs: ((workspace: string, session: string, rig: Json, described: Json | null) => Promise<Json>) | null = null;
@@ -455,6 +464,8 @@ export class Remote {
     this.readJobsEnds = options.jobsEnds ?? (async (ids, _interactive, withNotices) => this.store.jobsEnds(ids, withNotices));
     this.version = options.version ?? runningVersion();
     this.acceptAutoChats = options.acceptAutoChats ?? null;
+    this.cacheRepos = options.cacheRepos ?? null;
+    this.autoPool = options.autoPool ?? null;
     this.traces = options.traces ?? null;
     this.rescueBinding = options.rescueBinding ?? null;
     this.rescuePeerCache = options.rescuePeerCache ?? null;
@@ -1120,9 +1131,12 @@ export class Remote {
 
   /// `describe`'s answer: what this station takes, and how busy it is (`load`, LOAD_WAIT_MS at most).
   private async describe(peer = "", workspace = ""): Promise<Json> {
-    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
+    const answer: Json = { protocol: 1, version: this.version, os: OS, arch: ARCH, tasks: true, peerPool: true, sessions: true, messages: true, reads: true, files: true, chats: true, acceptAutoChats: this.acceptAutoChats?.() === true, ...(this.autoPool !== null ? { autoPool: this.autoPool() } : {}), sync: 1, smallTasks: 1, fileChunkBytes: CHUNK, maxFileBytes: MAX_FILE };
     if (await this.diskGate.isPaused()) answer.diskLow = true;
     if (this.load !== null) answer.load = await this.measuredLoad();
+    // (the clones of its cache, once it keeps any: one keeping none says nothing, as a station from before)
+    const repos = this.cacheRepos === null ? [] : await this.cacheRepos().catch(() => [] as string[]);
+    if (repos.length > 0) answer.cacheRepos = repos;
     const ws = workspace || undefined;
     const colabAccts = this.colabAccounts?.(ws) ?? [];
     if (colabAccts.length > 0) {

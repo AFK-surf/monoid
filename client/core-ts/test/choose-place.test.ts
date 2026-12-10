@@ -75,7 +75,7 @@ function rig(stations: J[] = ALL, make?: (inner: J) => Choose, extra: Extra = {}
     gen: () => store.authGen.workspaceAuthGen("ws1"),
     answers: (a: () => Effect.Effect<unknown, CoreError>) => { answer = a; },
     meanwhile: (f: () => void) => { during = f; },
-    place: (station: string, key = "new:k1", of = "new") => Effect.runSyncExit(placeNew(inner, choose, "ws1", station, key, of)),
+    place: (station: string, key = "new:k1", of = "new", words = "") => Effect.runSyncExit(placeNew(inner, choose, "ws1", station, key, of, words)),
   };
 }
 
@@ -111,6 +111,10 @@ test("newChat.place asks the station shown once with the draft's key; a station 
   r.place("ws1/mm2", "new:k2");
   assert.equal((r.asked.at(-1)!.body as J).request.stickyStation, "mm1");
   assert.equal((r.asked.at(-1)!.body as J).request.key, "new:k2");
+  assert.equal((r.asked.at(-1)!.body as J).request.cacheRepo, undefined, "no repository said: none asked");
+  // (the repository its first words link to: where a clone of it is is scored, `prefer.cacheRepo`)
+  r.place("ws1/mm2", "new:k3", "new", "fix https://github.com/example/shop/issues/7");
+  assert.equal((r.asked.at(-1)!.body as J).request.cacheRepo, "github.com/example/shop");
 });
 
 test("enforce elsewhere: placed on the policy's station in one go, made there as picked on the one shown, never its first account", () => {
@@ -181,7 +185,7 @@ test("no station on the allowlist: the policy is still asked, of a station up", 
   assert.equal(r.asked[0].station, "ws1/office");
   // (no policy: as before, nowhere to make it)
   r.answers(() => Effect.succeed({ ok: true, mode: "off", epoch: 0, policyHash: "" }));
-  assert.match(refused(r.place("", "new:k2")).message, /allowlist|白名单/);
+  assert.match(refused(r.place("", "new:k2")).message, /自动分配|automatic assignment/);
 });
 
 test("a station picked by hand or a board draft's: placed where it is, nothing asked", () => {
@@ -211,7 +215,7 @@ test("newChat.place then newChat.create: one send made on the policy's station; 
     assert.equal(r.asked.length, 1, "asked once for the one send");
     // (a station off the allowlist, never placed there: refused at once, nothing asked)
     const before = r.asked.length;
-    assert.match(refused(await call("newChat.create", { station: "ws1/office", key: "new:k0" })).message, /allowlist|白名单/);
+    assert.match(refused(await call("newChat.create", { station: "ws1/office", key: "new:k0" })).message, /自动分配|automatic assignment/);
     assert.equal(r.asked.length, before);
     // (a key never placed, the policy putting it elsewhere: nothing made, said where)
     assert.equal(refused(await call("newChat.create", { station: "ws1/mm1", key: "new:k2" })).message.includes("Office"), true);
