@@ -120,6 +120,7 @@ export class Directory extends DurableObject<Env> {
       lockHead: (workspace) => this.#locks.lockHead(workspace),
       locked: (workspace) => this.#locks.locked(workspace),
       moved: (workspace) => this.#locks.moved(workspace),
+      lockAllowsStation: (workspace, station) => this.#locks.lockAllowsStation(workspace, station),
       lockRequestCount: (workspace, sub, role) => this.#locks.lockRequestCount(workspace, sub, role),
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),

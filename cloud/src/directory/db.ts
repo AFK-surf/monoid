@@ -234,6 +234,7 @@ export interface DirectoryHost {
   lockHead(workspace: string): LockHead | null;
   locked(workspace: string): boolean;
   moved(workspace: string): boolean;
+  lockAllowsStation(workspace: string, station: string): boolean;
   lockRequestCount(workspace: string, sub: string, role: Role): number;
   lockTurnedOff(workspace: string, genesis: string, after: number): unknown[];
   lockAfter(workspace: string, after: number): unknown[];

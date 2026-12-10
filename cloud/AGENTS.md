@@ -37,6 +37,11 @@
   offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
   A relay token (`src/grants.ts` `signRelayToken`, its own `typ`, bound to an endpoint id) rides with each credential
   and on each station's presence socket (`relay_token`): still.fail's relays check it offline (`docs/operations.md`).
+  A station's membership token (`membershipFrame`, its own `typ`, `aud` the origin it is told on) names its whole
+  workspaces whose lock lets it in (`lockAllowsStation`; never a rig's, never a moved lock's), so a station of another
+  workspace checks it offline with the same keys. It lasts ten minutes, the most a station taken out and cut off can
+  show an old one: given (`src/membership.ts`) for the state as it is now, as the socket opens, as that state changes
+  and at half its life, a signing that finished after a newer one was asked never sent.
   Monoid Hub configuration (URL, `off` / `allowlist` / `all` rollout mode, per-workspace `hub_enabled`) and its
   dynamically generated ML-DSA-87 signing seed (with 24 h overlap key rotation) live in `Directory` SQLite
   (`src/directory/hub.ts`), never in Workers env vars; public verification keys are published at
