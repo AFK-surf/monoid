@@ -281,6 +281,8 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : collections::Orde
           with_overload_notice(rich_chat(f.older), f.mode == "chat-overload-after", f.step > 0)
         } else if f.mode == "chat-turn-failed" {
           with_failed_turn(rich_chat(f.older), f.step > 0)
+        } else if f.mode == "chat-turn-network-wait" {
+          with_failed_turn(rich_chat(f.older), f.step > 0, waits=true)
         } else if f.mode == "chat-turn-failed-repeated" {
           // (重试 pressed: its agent at it (1), then failing again alike (2: one more folded))
           with_failed_turn(rich_chat(f.older), f.step == 1, repeated=if f.step >= 2 { 12 } else { 11 })
@@ -2493,13 +2495,21 @@ fn with_overload_notice(v : codec::Json, after : Bool, canceled : Bool) -> codec
 /// 重试 till it is pressed (`retried`: its agent goes on, the notice says it no more). `repeated`
 /// ("chat-turn-failed-repeated"): so many of them one after another, folded by the core into one (views.ts
 /// foldNotices: ×11, the last's seq and failure in words).
-fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int) -> codec::Json {
+fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int, waits? : Bool) -> codec::Json {
   let repeated = match repeated { Some(x) => x, None => 0 }
+  // ("chat-turn-network-wait": the station tries it again by itself, its notice offering 取消 till pressed)
+  let waits = match waits { Some(x) => x, None => false }
 
   match v {
     codec::Json::Object(m) => {
       let o = m.copy()
-      let words = if sf::language() == "en" { "Connection lost; reply to retry" } else { "与模型服务的连接中断，回复即可重试" }
+      let words = if waits {
+        if sf::language() == "en" { "Connection lost; going on by itself once it is back" } else { "与模型服务的连接中断，恢复后自动继续" }
+      } else if sf::language() == "en" {
+        "Connection lost; reply to retry"
+      } else {
+        "与模型服务的连接中断，回复即可重试"
+      }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words))])
       if repeated > 1 {
         notice.set("count", codec::Json::Number(repeated.to_double(), Option::None))
@@ -2507,7 +2517,7 @@ fn with_failed_turn(v : codec::Json, retried : Bool, repeated? : Int) -> codec::
         notice.set("detail", codec::Json::String("API Error: Connection error (request req_011CVa\{repeated}: read ECONNRESET)"))
       }
       if !retried {
-        notice.set("againSession", codec::Json::String("s-c1"))
+        notice.set(if waits { "retrySession" } else { "againSession" }, codec::Json::String("s-c1"))
       }
       let claude = by_agent("anthropic", "claude", "s-c1")
       // (a chat as long as its view and more, for what opens at its end to be seen held where it is)

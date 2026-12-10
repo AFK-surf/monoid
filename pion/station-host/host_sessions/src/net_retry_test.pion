@@ -67,6 +67,15 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
   debug_assert(!nr_end(dir, db, owner, engine, "s2", "t4", Some("prompt is too long for the context window"), now, mono), "a context too long is not tried again")
   debug_assert(owner.waiting.get("s2").is_none() && net_failures_of(owner, "s2") == 0, "no wait")
 
+  // A start that failed so, its prompt never written: fails as Node's start does (an empty agy catalog's words).
+  fo_seed_session(db, "s4", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s4", "t6", "cc1", "message", now)
+  let opening = r2_make_run("cc1", "t6", ["cc1"])
+  opening.opening = true
+  owner.active.set("s4", opening)
+  debug_assert(!actor_handle_ended_with(None, None, engine, db, owner, "s4", "t6", Some(lost), dir, now, mono), "a start not tried again by this")
+  debug_assert(owner.waiting.get("s4").is_none(), "no wait for a start")
+
   // Past the most in a row: left for a person.
   fo_seed_session(db, "s3", "claude", "cc1", 0, "NULL", "opus")
   NET_RETRIES.with_lock(fn(m : Map[String, Int]) -> Unit { m.set(carry_slot_key(owner.data, "s3"), NET_RETRY_MOST) })

@@ -1687,10 +1687,7 @@ rl.on("line", async (line) => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
       try {
         const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatTid) as Array<{ text: string }>;
-        if (r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"))) return true;
-        // (the network's words: its turn waits to be tried again by itself, net_retry.pion)
-        const t = db.prepare("SELECT declared, detail FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(noCatObj.key) as { declared: string | null; detail: string | null } | undefined;
-        return t?.declared === "waiting" && (t.detail ?? "").startsWith("network:");
+        return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
       } finally { db.close(); }
     }, 8_000);
     const noCatRetries = s1.stderr().slice(stderrBeforeNoCat).match(noCatRetryRe) ?? [];
