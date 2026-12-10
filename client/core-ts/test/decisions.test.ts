@@ -564,3 +564,20 @@ test("a plugin ask's card says which plugin, its module's size and how it ended,
   assert.equal((out[0] as J).card.pluginAsk, undefined);
   assert.equal((out[1] as J).card.pluginAsk.request, "pa_0123456789abcdef0123456789abcdef");
 });
+
+// (the same cards and asks as `pion/client-core/packages/views/src/chat_phone_card_test.pion` holds the Pion core to)
+const PHONE_CARDS: [string, J][] = [
+  ['{"type":"options","options":[{"label":"空闲一小时","recommended":true},{"label":"拒绝"}],"assignee":"lin@example.com","adb":{"request":"p_1","reason":"debug the crash","lasts":"chat"}}', { request: "p_1", reason: "debug the crash", lasts: "chat" }],
+  ['{"type":"options","options":[{"label":"拒绝"}],"assignee":"lin@example.com","adb":{"request":" p_2 ","reason":"r","lasts":"chat","outcome":{"status":"denied"}}}', { request: "p_2", reason: "r", status: "denied", lasts: "chat" }],
+  ['{"type":"options","options":[{"label":"允许"}],"adb":{"request":"p_3","reason":"r","lasts":" ","outcome":{"status":"granted","scope":"idle","link":"unpaired"}}}', { request: "p_3", reason: "r", status: "granted", scope: "idle", link: "unpaired" }],
+  ['{"type":"options","options":[{"label":"允许"}],"adb":{"request":"p_4","outcome":{"status":"denied","why":"unattended"}}}', { request: "p_4", reason: "", status: "denied", why: "unattended" }],
+  ['{"type":"options","options":[{"label":"允许"}],"adb":{"reason":"no id"}}', undefined],
+];
+
+test("a phone request's card is shown as the phone's own ask, never as a plain options card", () => {
+  for (const [raw, ask] of PHONE_CARDS) {
+    const shown = d.cardShown(JSON.parse(raw));
+    assert.deepEqual(shown.phoneAsk, ask, raw);
+    shape("MessageCard", shown);
+  }
+});
