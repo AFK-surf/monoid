@@ -102,6 +102,13 @@ test "quote_preview_words: collapses blank lines while keeping single-line and s
 }
 
 ///|
+test "quote_plain_words: drops Markdown's emphasis, code marks and a line's heading or quote mark, nothing else" {
+  if !(quote_plain_words("**已合入**（commit `5610`）") == "已合入（commit 5610）") { panic("emphasis and code marks kept") }
+  if !(quote_plain_words("## 结论\n> 引用的话\n正文 a_b") == "结论\n引用的话\n正文 a_b") { panic("heading or quote mark kept") }
+  if !(quote_plain_words("1 > 0 # 不是标题") == "1 > 0 # 不是标题") { panic("marks inside a line dropped") }
+}
+
+///|
 test "quote_card_node and composer_quote_card_node: blank line between paragraphs collapses so line 2 draws next paragraph with clean audit" {
   let sample = "第一段：\n\n• 列表项一\n• 列表项二"
   let comment = ui::Field::new()

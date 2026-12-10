@@ -33,6 +33,10 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   let embedded = match embedded { Some(v) => v, None => false }
 
   let pin = fn() { pin_of(author(), role()) }
+  // (Comma's look: a plain passage as Comma's own tile; one with a picture or a word said about it keeps its card)
+  if comma_look_now() && signals::untracked(fn() { pin() == "" && !pictured() && comment() == "" }) {
+    return comma_quote_tile_node(parent, tips, words, jumps, jump, loc=loc)
+  }
   if embedded {
     return parent.box(made_for=loc, fn(card) {
       style_node(card, fn() { quote_box_embedded() }, loc="src/controls/quote_card_node.pion@ui")
@@ -232,4 +236,87 @@ fn quote_prose_node(parent : view::View, words : () -> String, style : () -> ui:
     styled_look(n, style) |> ignore
   }, loc="src/controls/quote_card_node.pion@ui")
   |> ignore
+}
+
+///|
+/// A plain quote in Comma's look, as Comma's own quote tile on a sent message: a raised card above the message's
+/// bubble, never inside it, up to three lines of the passage behind a bar as tall as its words, whose it is not said.
+/// Where it `jumps`, pressed it does `jump` and its tip says so. The card's node.
+fn comma_quote_tile_node(parent : view::View, tips : TipLayer, words : () -> String, jumps : () -> Bool, jump : () -> Unit, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, fn(card) {
+    card
+    .row(.Is(true), loc="src/controls/quote_card_node.pion@ui")
+    .lines_up(.Is(Option::None), loc="src/controls/quote_card_node.pion@ui")
+    .padding(.Is((comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad, comma_quote_tile_pad)), loc="src/controls/quote_card_node.pion@ui")
+    .gap(.Is(8.0), loc="src/controls/quote_card_node.pion@ui")
+    .max_width(.Is(Some(comma_quote_tile_most)), loc="src/controls/quote_card_node.pion@ui")
+    .radius(.Is(comma_float_corner), loc="src/controls/quote_card_node.pion@ui")
+    .ground(.By(fn() { theme().p.raised }), loc="src/controls/quote_card_node.pion@ui")
+    .edge(.By(fn() { (0.5, theme().p.line) }), loc="src/controls/quote_card_node.pion@ui")
+    |> ignore
+    // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
+    card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
+    button_while_node(card, jumps, fn() { t("web-main.quote.jump") }, fn(_) { jump() }, fn(b, pressed) {
+      if pressed {
+        tip_node(tips, b, fn() { t("web-main.quote.jump") }) |> ignore
+      }
+    }, fills=true, over=true, plain=false, loc="src/controls/quote_card_node.pion@ui")
+    card.box(fn(bar) {
+      bar
+      .width(.Is(Some(2.0)), loc="src/controls/quote_card_node.pion@ui")
+      .ground(.By(fn() { theme().p.line_strong }), loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/quote_card_node.pion@ui")
+    |> ignore
+    card.box(fn(w) {
+      w
+      .shrink(.Is(1.0), loc="src/controls/quote_card_node.pion@ui")
+      .min_width(.Is(Some(0.0)), loc="src/controls/quote_card_node.pion@ui")
+      .words_runs(.By(fn() { [text::span(quote_preview_words(quote_plain_words(words())))] }), loc="src/controls/quote_card_node.pion@ui")
+      .runs_look(.Is(quote_prose_runs_look), loc="src/controls/quote_card_node.pion@ui")
+      .words_look(.Is(ui::style_words(comma_quote_tile_words)), loc="src/controls/quote_card_node.pion@ui")
+      .ink(.By(fn() { theme().p.subtle }), loc="src/controls/quote_card_node.pion@ui")
+      .allow_ellipsis(.Is(true), loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+    }, loc="src/controls/quote_card_node.pion@ui")
+    |> ignore
+  }, loc="src/controls/quote_card_node.pion@ui")
+}
+
+///|
+/// A quote's words as Comma's quote tile shows them: Markdown's marks of emphasis and code dropped (`*`, `` ` ``) and
+/// a line's heading or quote mark at its start, so the passage reads as the message read.
+fn quote_plain_words(raw : String) -> String {
+  let out = StringBuilder()
+  let mut first = true
+  for line in raw.split("\n") {
+    if !first {
+      out.write_char('\n')
+    }
+    first = false
+    // (a heading's or a quote's mark at the line's start, and the space after it)
+    let mut at_start = true
+    let mut in_mark = false
+    for ch in utf16::scalars(line) {
+      if at_start && (ch == ' ' || ch == '\t') {
+        continue
+      }
+      if at_start && (ch == '#' || ch == '>') {
+        in_mark = true
+        continue
+      }
+      if in_mark && ch == ' ' {
+        in_mark = false
+        at_start = false
+        continue
+      }
+      at_start = false
+      in_mark = false
+      if ch == '*' || ch == '`' {
+        continue
+      }
+      out.write_char(ch)
+    }
+  }
+  out.to_string()
 }

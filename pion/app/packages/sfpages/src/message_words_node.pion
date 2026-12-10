@@ -577,7 +577,8 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       let has_uploads = fn() { collections::opt_map(out(), fn(o) { o.uploads.length() > 0 }).unwrap_or(false) }
       let embed_quote = fn() -> Option[sfbase::Quote] {
         let now = m()
-        if now.text != "" && now.quotes.length() == 1 {
+        // (none in Comma's look: its quote stands above the bubble, as Comma's own does)
+        if now.text != "" && now.quotes.length() == 1 && !sf::comma_look_now() {
           let q = now.quotes[0]
           if quote_file(q, now.attachments) is Option::None && !sf::is_quote_pin(q.author, q.role) && q.comment == "" {
             Some(q)
