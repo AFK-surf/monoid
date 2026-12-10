@@ -39,6 +39,7 @@ import {
   exportedToolNames,
 } from "../tools/managed-mcp-config.ts";
 import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
+import { augmentCmftVfsTool, callCmftVfsTool } from "./cmft-vfs.ts";
 
 type Json = any;
 
@@ -1321,10 +1322,11 @@ export class CmftConnectRuntime {
         const expName = exported.get(upstream.name);
         if (!expName || expName.length > MAX_TOOL_NAME_LEN) continue;
         const origName = upstream.name;
+        const augmented = augmentCmftVfsTool(origName, upstream.description, upstream.inputSchema);
         tools.push({
           name: expName,
-          description: upstream.description ? `[${srvName}] ${upstream.description}` : `[${srvName}] ${origName}`,
-          inputSchema: upstream.inputSchema,
+          description: augmented.description ? `[${srvName}] ${augmented.description}` : `[${srvName}] ${origName}`,
+          inputSchema: augmented.inputSchema,
           outward: true,
           run: async () => {
             throw new Error("session-scoped MCP tools run via content()");
@@ -1340,7 +1342,10 @@ export class CmftConnectRuntime {
             const turn = this.activeTurns.get(sessionKey);
             if (turn) turn.mcpToolCalls += 1;
             const meta = this.buildCallMeta(sessionKey);
-            return await current.client.callTool(origName, args, signal, meta ?? undefined);
+            const workspaceDir = this.deps.store.getSession(sessionKey)?.workspace || cmftSessionWorkspaceDir(this.deps.dataDir, sessionKey);
+            return await callCmftVfsTool(origName, args, workspaceDir, (toolName, forwardedArgs, maxResultBytes) =>
+              current.client!.callTool(toolName, forwardedArgs, signal, meta ?? undefined, maxResultBytes),
+            );
           },
         });
       }

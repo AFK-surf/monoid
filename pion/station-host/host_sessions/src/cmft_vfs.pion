@@ -1,0 +1,301 @@
+import "base_codec"
+import "nodepath"
+import "station_jobs"
+import "station_sys"
+import "station_tools"
+
+// Station-side `local_path` bridge for CMFT VFS MCP tools (`cft_vfs_write` / `cft_vfs_read`).
+// Mirrors `station/src/comma/cmft-vfs.ts`: reads/writes local files directly on the station wait pool
+// while forwarding standard VFS payloads to Cue so binary/large bytes never enter model context.
+
+let CMFT_VFS_MAX_WRITE_BYTES : Int = 8 * 1024 * 1024
+let CMFT_VFS_MAX_RESULT_BYTES : Int = 12 * 1024 * 1024
+
+let CMFT_VFS_WRITE_DESC_SUFFIX : String = " Station extension: pass local_path (absolute or relative to the session workspace) instead of content to upload a local file directly as base64 without putting file bytes into model context."
+let CMFT_VFS_READ_DESC_SUFFIX : String = " Station extension: pass local_path (absolute or relative to the session workspace) to decode and save the file directly to disk and return only metadata (avoids returning base64 in model context)."
+
+fn cmft_vfs_local_path_prop(is_write : Bool) -> base_codec::Json {
+  let desc = if is_write {
+    "Local file path on this station (absolute or relative to the session workspace) to read and upload as base64. Mutually exclusive with content."
+  } else {
+    "Local file path on this station (absolute or relative to the session workspace) where the decoded VFS file will be saved; returns metadata only."
+  }
+  base_codec::json_obj([("type", base_codec::json_str("string")), ("description", base_codec::json_str(desc))])
+}
+
+fn cmft_augment_vfs_tool(orig : String, desc : String, schema : base_codec::Json) -> (String, base_codec::Json) {
+  if orig != "cft_vfs_write" && orig != "cft_vfs_read" {
+    return (desc, schema)
+  }
+  let is_write = orig == "cft_vfs_write"
+  let suffix = if is_write { CMFT_VFS_WRITE_DESC_SUFFIX } else { CMFT_VFS_READ_DESC_SUFFIX }
+  let next_desc = if desc.contains("local_path") {
+    desc
+  } else if desc != "" {
+    desc + suffix
+  } else {
+    suffix.trim()
+  }
+
+  let raw_fields = match schema { Obj(fs) => fs; _ => [] }
+  let next_props : Array[(String, base_codec::Json)] = []
+  let mut has_local_prop = false
+  match base_codec::json_get(schema, "properties") {
+    Some(Obj(ps)) => {
+      for p in ps {
+        if p.0 == "local_path" {
+          next_props.push(("local_path", cmft_vfs_local_path_prop(is_write)))
+          has_local_prop = true
+        } else {
+          next_props.push(p)
+        }
+      }
+    }
+    _ => ()
+  }
+  if !has_local_prop {
+    next_props.push(("local_path", cmft_vfs_local_path_prop(is_write)))
+  }
+
+  let next_fields : Array[(String, base_codec::Json)] = []
+  let mut has_type = false
+  let mut has_props = false
+  for f in raw_fields {
+    if f.0 == "type" {
+      has_type = true
+      match f.1 {
+        Str(_) => next_fields.push(f)
+        _ => next_fields.push(("type", base_codec::json_str("object")))
+      }
+    } else if f.0 == "properties" {
+      has_props = true
+      next_fields.push(("properties", base_codec::json_obj(next_props)))
+    } else if is_write && f.0 == "required" {
+      match f.1 {
+        Arr(xs) => {
+          let kept : Array[base_codec::Json] = []
+          for x in xs {
+            if !(x is Str("content")) {
+              kept.push(x)
+            }
+          }
+          if kept.length() > 0 {
+            next_fields.push(("required", base_codec::json_arr(kept)))
+          }
+        }
+        _ => next_fields.push(f)
+      }
+    } else {
+      next_fields.push(f)
+    }
+  }
+  if !has_type {
+    next_fields.push(("type", base_codec::json_str("object")))
+  }
+  if !has_props {
+    next_fields.push(("properties", base_codec::json_obj(next_props)))
+  }
+  (next_desc, base_codec::json_obj(next_fields))
+}
+
+fn cmft_vfs_sep() -> String {
+  if station_sys::os_name() == "win32" { "\\" } else { "/" }
+}
+
+fn cmft_vfs_resolve_local_path(raw : base_codec::Json, workspace_dir : String, tool_name : String) -> Result[String, String] {
+  let s = match raw {
+    Str(v) if v.trim() != "" => v
+    _ => return Err(tool_name + ": local_path must be a non-empty string")
+  }
+  for i in 0..<s.length() {
+    if s.code_unit_at(i) == 0 {
+      return Err(tool_name + ": local_path must not contain NUL bytes")
+    }
+  }
+  let sep = cmft_vfs_sep()
+  if nodepath::is_absolute(sep, s) || workspace_dir == "" {
+    Ok(s)
+  } else {
+    Ok(nodepath::join(sep, [workspace_dir, s]))
+  }
+}
+
+fn cmft_vfs_decode_strict_base64(raw : String) -> Option[Bytes] {
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      continue
+    }
+    if c < 0 || c > 127 {
+      return None
+    }
+    sb.write_byte(c as Byte)
+  }
+  let cleaned = sb.to_string()
+  if cleaned == "" {
+    return Some(Bytes::new(0))
+  }
+  base_codec::base64_decode_strict(cleaned)
+}
+
+fn cmft_vfs_first_text(reply : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(reply, "content") {
+    Some(Arr(items)) => {
+      for item in items {
+        if base_codec::json_get(item, "type") is Some(Str("text")) {
+          match base_codec::json_get(item, "text") {
+            Some(Str(t)) => return Some(t)
+            _ => ()
+          }
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+fn cmft_vfs_call(
+  orig : String,
+  args : base_codec::Json,
+  workspace_dir : String,
+  invoke : (String, base_codec::Json, Int) -> base_codec::Json,
+) -> base_codec::Json {
+  if orig != "cft_vfs_write" && orig != "cft_vfs_read" {
+    return invoke(orig, args, station_tools::MAX_RESULT_BYTES)
+  }
+  let raw_local = match base_codec::json_get(args, "local_path") {
+    None | Some(Null) => return invoke(orig, args, station_tools::MAX_RESULT_BYTES)
+    Some(v) => v
+  }
+  let arg_fields = match args { Obj(fs) => fs; _ => [] }
+
+  if orig == "cft_vfs_write" {
+    match base_codec::json_get(args, "content") {
+      None | Some(Null) => ()
+      Some(_) => return text_result("cft_vfs_write: pass either local_path or content, not both", true)
+    }
+    let resolved = match cmft_vfs_resolve_local_path(raw_local, workspace_dir, "cft_vfs_write") {
+      Ok(p) => p
+      Err(e) => return text_result(e, true)
+    }
+    let bytes = match station_sys::read_file_strict_capped(resolved, CMFT_VFS_MAX_WRITE_BYTES.to_int64()) {
+      Ok(b) => b
+      Err(station_sys::StrictReadErr::NotFound) => return text_result("cft_vfs_write: local_path not found: " + resolved, true)
+      Err(station_sys::StrictReadErr::PermissionDenied) => return text_result("cft_vfs_write: permission denied reading local_path: " + resolved, true)
+      Err(station_sys::StrictReadErr::TooLarge) => return text_result("cft_vfs_write: local_path exceeds 8 MiB limit: " + resolved, true)
+      Err(station_sys::StrictReadErr::Other) => {
+        let not_reg = match station_sys::stat_raw(resolved) {
+          Some(raw) => match station_jobs::parse_lstat_str(raw) {
+            Some(st) => st.kind != "file"
+            None => false
+          }
+          None => false
+        }
+        if not_reg {
+          return text_result("cft_vfs_write: local_path is not a regular file: " + resolved, true)
+        }
+        return text_result("cft_vfs_write: cannot read local_path: " + resolved, true)
+      }
+    }
+    let forwarded : Array[(String, base_codec::Json)] = []
+    for f in arg_fields {
+      if f.0 == "local_path" || f.0 == "content" || f.0 == "encoding" {
+        continue
+      }
+      forwarded.push(f)
+    }
+    forwarded.push(("content", base_codec::json_str(base_codec::base64_encode(bytes))))
+    forwarded.push(("encoding", base_codec::json_str("base64")))
+    return invoke(orig, base_codec::json_obj(forwarded), station_tools::MAX_RESULT_BYTES)
+  }
+
+  // cft_vfs_read with local_path
+  let resolved = match cmft_vfs_resolve_local_path(raw_local, workspace_dir, "cft_vfs_read") {
+    Ok(p) => p
+    Err(e) => return text_result(e, true)
+  }
+  match station_sys::stat_raw(resolved) {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(st) if st.kind == "dir" => return text_result("cft_vfs_read: local_path is a directory: " + resolved, true)
+      _ => ()
+    }
+    None => ()
+  }
+
+  let forwarded : Array[(String, base_codec::Json)] = []
+  let mut req_path = ""
+  for f in arg_fields {
+    if f.0 == "local_path" {
+      continue
+    }
+    if f.0 == "path" {
+      match f.1 { Str(p) => req_path = p; _ => () }
+    }
+    forwarded.push(f)
+  }
+
+  let reply = invoke(orig, base_codec::json_obj(forwarded), CMFT_VFS_MAX_RESULT_BYTES)
+  if base_codec::json_get(reply, "isError") is Some(Bool(true)) {
+    return reply
+  }
+  let text = match cmft_vfs_first_text(reply) {
+    Some(t) => t
+    None => return text_result("cft_vfs_read: unexpected upstream response format (no text payload); cannot save to local_path", true)
+  }
+  let parsed = match base_codec::json_parse(text) {
+    Ok(Obj(fs)) => base_codec::json_obj(fs)
+    _ => return text_result("cft_vfs_read: unexpected upstream response format (invalid JSON); cannot save to local_path", true)
+  }
+  let content = match base_codec::json_get(parsed, "content") {
+    Some(Str(c)) => c
+    _ => return text_result("cft_vfs_read: unexpected upstream response format (missing content); cannot save to local_path", true)
+  }
+  let encoding = match base_codec::json_get(parsed, "encoding") {
+    None | Some(Null) => "text"
+    Some(Str(e)) => e
+    Some(other) => return text_result("cft_vfs_read: unsupported upstream encoding " + base_codec::json_stringify(other) + "; cannot save to local_path", true)
+  }
+  let bytes = if encoding == "base64" {
+    match cmft_vfs_decode_strict_base64(content) {
+      Some(b) => b
+      None => return text_result("cft_vfs_read: upstream returned invalid base64 content; cannot save to local_path", true)
+    }
+  } else if encoding == "text" {
+    content.to_bytes()
+  } else {
+    return text_result("cft_vfs_read: unsupported upstream encoding \"" + encoding + "\"; cannot save to local_path", true)
+  }
+
+  let sep = cmft_vfs_sep()
+  let parent = nodepath::dirname(sep, resolved)
+  if parent != "" && parent != resolved {
+    if !station_sys::mkdir_p(parent) {
+      return text_result("cft_vfs_read: cannot create parent directory for local_path: " + parent, true)
+    }
+  }
+  if !station_sys::write_file_atomic(resolved, bytes, mode=-1) {
+    return text_result("cft_vfs_read: cannot write local_path: " + resolved, true)
+  }
+
+  let out_path = match base_codec::json_get(parsed, "path") {
+    Some(Str(p)) => p
+    _ => req_path
+  }
+  let summary : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(out_path)),
+    ("local_path", base_codec::json_str(resolved)),
+    ("size", base_codec::json_int(bytes.length())),
+    ("saved", base_codec::json_bool(true)),
+  ]
+  match base_codec::json_get(parsed, "mime") {
+    Some(Str(m)) => summary.push(("mime", base_codec::json_str(m)))
+    _ => ()
+  }
+  match base_codec::json_get(parsed, "file_ref") {
+    Some(fr) if !(fr is Null) => summary.push(("file_ref", fr))
+    _ => ()
+  }
+  text_result(base_codec::json_stringify(base_codec::json_obj(summary)), false)
+}

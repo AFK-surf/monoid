@@ -317,10 +317,10 @@ fn CmftMcpConn::handshake(self : CmftMcpConn, w : World, workers : Scope) -> Res
 }
 
 /// `callTool`, its reply bounded as every MCP server's (`truncateContent`).
-fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json]) -> base_codec::Json {
+fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_codec::Json, meta : Option[base_codec::Json], max_bytes : Int = station_tools::MAX_RESULT_BYTES) -> base_codec::Json {
   if self.is_dead() { return text_result("MCP server " + self.name + " is closed", true) }
   match self.sse {
-    Some(s) => return match s.call(w, tool, args, meta=meta) { Ok(v) => v; Err(e) => text_result(e, true) }
+    Some(s) => return match s.call(w, tool, args, meta=meta, max_bytes=max_bytes) { Ok(v) => v; Err(e) => text_result(e, true) }
     None => ()
   }
   let params = [("name", base_codec::json_str(tool)), ("arguments", args)]
@@ -333,7 +333,7 @@ fn CmftMcpConn::call(self : CmftMcpConn, w : World, tool : String, args : base_c
         Arr(cs) => { for c in cs { if c is Obj(_) { items.push(station_tools::content_item_from_json(c)) } } }
         _ => items.push(station_tools::ContentItem::Text(if r is Null { "" } else { base_codec::json_stringify(r) }))
       }
-      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, station_tools::MAX_RESULT_BYTES), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
+      let reply = station_tools::ToolReply::{ content: station_tools::truncate_content(items, max_bytes), is_error: prop(r, "isError") is Bool(true), ends_turn: false }
       station_tools::tool_result_json(reply, None)
     }
   }
@@ -366,8 +366,8 @@ enum CmftMcpWork {
   Handshake
   // A server's tools listed again.
   Relist
-  // A tool called: (its name upstream, the arguments, the call's `_meta`, the agent's request id), answered to `done`.
-  Call(String, String, Option[String], String)
+  // A tool called: (its name upstream, the arguments, the call's `_meta`, the agent's request id, session workspace dir), answered to `done`.
+  Call(String, String, Option[String], String, String)
   Close
 }
 
@@ -389,10 +389,12 @@ fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
       self.conn.outcome.unlock()
       wake()
     }
-    Call(tool, args, meta, id) => {
+    Call(tool, args, meta, id, workspace_dir) => {
       let a = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
       let m = match meta { Some(raw) => match base_codec::json_parse(raw) { Ok(v) => Some(v); Err(_) => None }; None => None }
-      let result = self.conn.call(w, tool, a, m)
+      let result = cmft_vfs_call(tool, a, workspace_dir, fn(name, forwarded, max_bytes) -> base_codec::Json {
+        self.conn.call(w, name, forwarded, m, max_bytes=max_bytes)
+      })
       match self.done { Some(d) => cmft_answer(id, result, d); None => () }
     }
     Close => self.conn.close(w)
@@ -401,7 +403,7 @@ fn CmftMcpJob::run(self : CmftMcpJob, w : World, workers : Scope) -> Unit {
 
 fn CmftMcpJob::refuse(self : CmftMcpJob) -> Unit {
   match (self.work, self.done) {
-    (Call(_, _, _, id), Some(d)) => cmft_answer(id, text_result("the station is busy or stopping; try again shortly", true), d)
+    (Call(_, _, _, id, _), Some(d)) => cmft_answer(id, text_result("the station is busy or stopping; try again shortly", true), d)
     _ => ()
   }
 }

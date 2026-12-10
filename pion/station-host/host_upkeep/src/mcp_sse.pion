@@ -716,6 +716,7 @@ pub fn SseMcp::call(
   args : base_codec::Json,
   meta : Option[base_codec::Json] = None,
   timeout_ms : Int64 = MCP_CALL_MS,
+  max_bytes : Int = station_tools::MAX_RESULT_BYTES,
 ) -> Result[base_codec::Json, String] {
   let fields : Array[(String, base_codec::Json)] = [
     ("name", base_codec::json_str(tool)),
@@ -723,5 +724,5 @@ pub fn SseMcp::call(
   ]
   match meta { Some(m) => fields.push(("_meta", m)); None => () }
   let result = self.request(w, "tools/call", base_codec::json_obj(fields), timeout_ms)?
-  Ok(parse_call_result(result))
+  Ok(parse_call_result(result, max_bytes=max_bytes))
 }

@@ -39,7 +39,13 @@ export type McpClientEvents = {
 export type McpClient = {
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
-  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply>;
+  callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply>;
   updateHeaders?(headers: Record<string, string>): void;
   close(): Promise<void>;
 };
@@ -72,13 +78,13 @@ function parseToolsResult(result: unknown): { tools: UpstreamTool[]; nextCursor?
   return { tools, nextCursor };
 }
 
-function parseCallResult(result: unknown): ToolReply {
+function parseCallResult(result: unknown, maxResultBytes?: number): ToolReply {
   const r = result as { content?: unknown; isError?: unknown } | null;
   const rawContent: Content[] = Array.isArray(r?.content)
     ? (r!.content.filter((c): c is Content => c !== null && typeof c === "object") as Content[])
     : [{ type: "text", text: result === undefined ? "" : JSON.stringify(result) }];
   return {
-    content: truncateContent(rawContent),
+    content: truncateContent(rawContent, maxResultBytes),
     ...(r?.isError === true ? { isError: true } : {}),
   };
 }
@@ -254,9 +260,15 @@ export class StdioMcpClient implements McpClient {
     return all;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
-    return parseCallResult(result);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {
@@ -453,9 +465,15 @@ export class RemoteMcpClient implements McpClient {
     return all;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+  async callTool(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    meta?: Record<string, unknown>,
+    maxResultBytes?: number,
+  ): Promise<ToolReply> {
     const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
-    return parseCallResult(result);
+    return parseCallResult(result, maxResultBytes);
   }
 
   async close(): Promise<void> {
