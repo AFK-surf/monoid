@@ -35,7 +35,7 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   let pin = fn() { pin_of(author(), role()) }
   // (Comma's look: a plain passage as Comma's own tile; one with a picture or a word said about it keeps its card)
   if comma_look_now() && signals::untracked(fn() { pin() == "" && !pictured() && comment() == "" }) {
-    return comma_quote_tile_node(parent, tips, words, jumps, jump, loc=loc)
+    return comma_quote_tile_node(parent, tips, author, words, jumps, jump, loc=loc)
   }
   if embedded {
     return parent.box(made_for=loc, fn(card) {
@@ -240,9 +240,9 @@ fn quote_prose_node(parent : view::View, words : () -> String, style : () -> ui:
 
 ///|
 /// A plain quote in Comma's look, as Comma's own quote tile on a sent message: a raised card above the message's
-/// bubble, never inside it, up to three lines of the passage behind a bar as tall as its words, whose it is not said.
-/// Where it `jumps`, pressed it does `jump` and its tip says so. The card's node.
-fn comma_quote_tile_node(parent : view::View, tips : TipLayer, words : () -> String, jumps : () -> Bool, jump : () -> Unit, loc~ : String = "") -> view::View {
+/// bubble, never inside it: behind a bar as tall as its words, whose it is (`author`) over up to three lines of the
+/// passage. Where it `jumps`, pressed it does `jump` and its tip says so. The card's node.
+fn comma_quote_tile_node(parent : view::View, tips : TipLayer, author : () -> String, words : () -> String, jumps : () -> Bool, jump : () -> Unit, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(card) {
     card
     .row(.Is(true), loc="src/controls/quote_card_node.pion@ui")
@@ -268,15 +268,31 @@ fn comma_quote_tile_node(parent : view::View, tips : TipLayer, words : () -> Str
       |> ignore
     }, loc="src/controls/quote_card_node.pion@ui")
     |> ignore
-    card.box(fn(w) {
-      w
+    card.box(fn(col) {
+      col
       .shrink(.Is(1.0), loc="src/controls/quote_card_node.pion@ui")
       .min_width(.Is(Some(0.0)), loc="src/controls/quote_card_node.pion@ui")
-      .words_runs(.By(fn() { [text::span(quote_preview_words(quote_plain_words(words())))] }), loc="src/controls/quote_card_node.pion@ui")
-      .runs_look(.Is(quote_prose_runs_look), loc="src/controls/quote_card_node.pion@ui")
-      .words_look(.Is(ui::style_words(comma_quote_tile_words)), loc="src/controls/quote_card_node.pion@ui")
-      .ink(.By(fn() { theme().p.subtle }), loc="src/controls/quote_card_node.pion@ui")
-      .allow_ellipsis(.Is(true), loc="src/controls/quote_card_node.pion@ui")
+      .gap(.Is(2.0), loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+      col.box(fn(w) {
+        w
+        .words_runs(.By(fn() { [text::span(author(), weight=500)] }), loc="src/controls/quote_card_node.pion@ui")
+        .runs_look(.Is(quote_prose_runs_look), loc="src/controls/quote_card_node.pion@ui")
+        .words_look(.Is(ui::style_words(comma_quote_tile_author)), loc="src/controls/quote_card_node.pion@ui")
+        .ink(.By(fn() { theme().p.text }), loc="src/controls/quote_card_node.pion@ui")
+        .allow_ellipsis(.Is(true), loc="src/controls/quote_card_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/quote_card_node.pion@ui")
+      |> ignore
+      col.box(fn(w) {
+        w
+        .words_runs(.By(fn() { [text::span(quote_preview_words(quote_plain_words(words())))] }), loc="src/controls/quote_card_node.pion@ui")
+        .runs_look(.Is(quote_prose_runs_look), loc="src/controls/quote_card_node.pion@ui")
+        .words_look(.Is(ui::style_words(comma_quote_tile_words)), loc="src/controls/quote_card_node.pion@ui")
+        .ink(.By(fn() { theme().p.subtle }), loc="src/controls/quote_card_node.pion@ui")
+        .allow_ellipsis(.Is(true), loc="src/controls/quote_card_node.pion@ui")
+        |> ignore
+      }, loc="src/controls/quote_card_node.pion@ui")
       |> ignore
     }, loc="src/controls/quote_card_node.pion@ui")
     |> ignore

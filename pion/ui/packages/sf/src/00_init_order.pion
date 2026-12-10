@@ -1086,10 +1086,11 @@ fn quote_comment_composer() -> ui::Style {
 // origin: files.mbt:445:1:34:34
 let quote_said : ui::TextStyle = ui::text_style(size=.Ui, leading=.L6, color=.Fg)
 
-/// Comma's quote tile (comma_quote_tile_node): the room round its words, how wide it is at most, and its words, three
-/// lines at most at the quote's size.
+/// Comma's quote tile (comma_quote_tile_node): the room round its words, how wide it is at most, whose it is on a line
+/// of its own, and its words, three lines at most, both at the quote's size.
 let comma_quote_tile_pad : Double = 12.0
-let comma_quote_tile_most : Double = 240.0
+let comma_quote_tile_most : Double = 320.0
+let comma_quote_tile_author : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=1, wrap=false)
 let comma_quote_tile_words : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, max_lines=3)
 
 // origin: files.mbt:449:1:37:37
