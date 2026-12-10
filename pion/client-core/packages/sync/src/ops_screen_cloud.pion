@@ -315,6 +315,12 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/l4es/connect", Some(base_codec::json_obj([])))
   }
+  if op == "workspace.finishL4es" {
+    let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+    let code = match proto_str(params, "code") { Some(s) => s; None => return OpResult::Invalid("missing code") }
+    let state = match proto_str(params, "state") { Some(s) => s; None => return OpResult::Invalid("missing state") }
+    return make_cloud_op(params, "POST", "/v1/workspaces/" + ws + "/l4es/finish", Some(base_codec::json_obj([("code", base_codec::json_str(code)), ("state", base_codec::json_str(state))])))
+  }
   if op == "workspace.deleteL4es" {
     let ws = match p_at(params, "workspace") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
     return make_cloud_op(params, "DELETE", "/v1/workspaces/" + ws + "/l4es", None)

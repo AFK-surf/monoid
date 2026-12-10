@@ -27,7 +27,7 @@ import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveHubLoad } from "./hub-load";
-import { beginL4esConnect, createServerlessStation, deleteServerlessStation, disconnectL4es, finishL4esConnect, receiveHubWake, revokeRetired } from "./l4es";
+import { beginL4esConnect, createServerlessStation, deleteServerlessStation, disconnectL4es, finishL4esConnect, l4esCallback, receiveHubWake, revokeRetired } from "./l4es";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
 import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
@@ -47,7 +47,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, invalid_request: 400,
-  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
+  hub_not_configured: 404, l4es_in_use: 409, l4es_not_connected: 409, l4es_reconnect: 409, l4es_expired: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, rotation_in_progress: 409,
   invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -232,7 +232,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/hub/load" && method === "POST") return receiveHubLoad(request, env);
   if (path === "/v1/hub/wake" && method === "POST") return receiveHubWake(request, env);
   // L4ES sending a manager's browser back from authorizing still.fail (l4es.ts): the state names who began it.
-  if (path === "/v1/l4es/callback" && method === "GET") return finishL4esConnect(url, env);
+  if (path === "/v1/l4es/callback" && method === "GET") return l4esCallback(url, env);
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
@@ -619,6 +619,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "DELETE") return directory(() => disconnectL4es(dir, sub, ws, env));
   }
   if (kind === "l4es" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginL4esConnect(dir, sub, ws, env));
+  if (kind === "l4es" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishL4esConnect(dir, sub, ws, input, env));
   if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
   if (kind === "serverless-stations" && target && !action && method === "DELETE") return directory(() => deleteServerlessStation(dir, sub, ws, target));
   if (kind === "invitations" && !target && method === "POST") {

@@ -32,6 +32,10 @@ import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryCompute, type ManagedSize } from "./directory/l4es";
+import { seal, unseal } from "./sealed";
+
+/** What the Directory seals a workspace's L4ES token for (sealed.ts). */
+const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 import { DirectoryRelays } from "./directory/relays";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
@@ -143,7 +147,10 @@ export class Directory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
-    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station));
+    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station), {
+      seal: (token) => seal(this.env, L4ES_TOKEN_PURPOSE, token),
+      unseal: (sealed) => unseal(this.env, L4ES_TOKEN_PURPOSE, sealed),
+    });
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
@@ -152,6 +159,7 @@ export class Directory extends DurableObject<Env> {
     if (sockets.where(env) === "objects") this.handOff();
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
+    if (this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE token NOT LIKE 'eyJ%' LIMIT 1")) void ctx.blockConcurrencyWhile(() => this.#compute.sealLegacy());
   }
 
   // ── protected hooks (used by migrations & tests) ────────────────────────
@@ -745,8 +753,12 @@ export class Directory extends DurableObject<Env> {
     return this.#compute.beginGrant(sub, workspace, url, state, verifier);
   }
 
-  l4esTakeGrant(state: string) {
-    return this.#compute.takeGrant(state);
+  l4esGrantWorkspace(state: string) {
+    return this.#compute.grantWorkspace(state);
+  }
+
+  l4esTakeGrant(sub: string, workspace: string, state: string) {
+    return this.#compute.takeGrant(sub, workspace, state);
   }
 
   l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) {
@@ -773,8 +785,8 @@ export class Directory extends DurableObject<Env> {
     return this.#compute.managedMade(workspace, id, externalId);
   }
 
-  managedFailed(workspace: string, id: string) {
-    return this.#compute.managedFailed(workspace, id);
+  managedFailed(workspace: string, id: string, leftAtProvider: boolean) {
+    return this.#compute.managedFailed(workspace, id, leftAtProvider);
   }
 
   managedDeleting(sub: string, workspace: string, id: string) {

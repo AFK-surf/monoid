@@ -55,14 +55,18 @@
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
   A workspace's connected compute provider (L4ES, `src/l4es.ts`, `src/directory/l4es.ts`) is granted by a manager over
   standard OAuth 2.0 (authorization code with PKCE S256, RFC 8414 discovery, RFC 7009 revocation on disconnect, through
-  `oauth4webapi`), never by a pasted token: still.fail is a client of L4ES, never its identity provider. A serverless
+  `oauth4webapi`), never by a pasted token: still.fail is a client of L4ES, never its identity provider. The callback
+  exchanges nothing: the browser's own core finishes the code as the account that began (`/l4es/finish`, RFC 9700
+  §4.7), and the token is kept sealed (`src/sealed.ts`). A serverless
   station is one record (station, provider, the provider's sandbox id) that creating, deleting and waking all read;
   its system image is Monoid's (`station/l4es`, published to the releases bucket), added to the L4ES workspace as a
   custom image as a station is made, never an image L4ES builds for Monoid;
   a wake goes by that record, never by what a station advertises. Every way a binding goes (replaced, disconnected,
   its workspace deleted by anyone) retires its token by a trigger into `l4es_retired`, which the API Worker revokes at
   L4ES as the binding goes and by the cron's minute: L4ES never revokes a client's earlier tokens itself. Only the API
-  Worker calls L4ES; the Directory keeps the token and never returns it to a client.
+  Worker calls L4ES; the Directory keeps the token and never returns it to a client. A create that went wrong after
+  the sandbox was asked for deletes it by name before its record goes, or keeps the record `failed`; no way a
+  workspace goes (`workspaces.ts` `remove`, account deletion) drops records of stations still at L4ES.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
   (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
   without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal

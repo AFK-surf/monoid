@@ -464,6 +464,8 @@ test("L4ES workspace operations go to the connect, binding and serverless statio
   const at = { account: "owner", workspace: "workspace" };
   const connect = request("workspace.connectL4es", at);
   assert.deepEqual([connect?.method, connect?.path, connect?.target, connect?.body], ["POST", "/v1/workspaces/workspace/l4es/connect", { cloud: "owner" }, {}]);
+  const finish = request("workspace.finishL4es", { ...at, code: "the-code", state: "the-state" });
+  assert.deepEqual([finish?.method, finish?.path, finish?.target, finish?.body], ["POST", "/v1/workspaces/workspace/l4es/finish", { cloud: "owner" }, { code: "the-code", state: "the-state" }]);
   const del = request("workspace.deleteL4es", at);
   assert.deepEqual([del?.method, del?.path, del?.body], ["DELETE", "/v1/workspaces/workspace/l4es", null]);
   const add = request("workspace.addServerless", { ...at, size: "large" });

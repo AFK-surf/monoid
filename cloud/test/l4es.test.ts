@@ -31,9 +31,13 @@ function fakeL4es() {
     tokenError: null as string | null,
     /** The token the token endpoint grants now, and the one the API takes. */
     access: ACCESS,
+    /** What L4ES answers a sandbox's or a volume's delete with. */
+    deleted: 204,
     create: { status: 201, body: JSON.stringify({ id: 34, name: "x", state: "pending" }) },
     /** The workspace's custom images (L4ES §27), as its images API keeps them. */
     images: [] as { name: string; sha256: string }[],
+    /** Another create adds the same image just before this one's POST: answered 409, the name taken. */
+    raced: false,
     wake: { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' },
   };
   const respond = (request: OutboundRequest) => {
@@ -58,7 +62,7 @@ function fakeL4es() {
       if (request.method === "GET") return json(200, { default: "standard", standard: {}, max: 5, images: state.images });
       const added = JSON.parse(body) as { name: string; sha256: string };
       state.images.push({ name: added.name, sha256: added.sha256 });
-      return json(201, added);
+      return state.raced ? json(409, { error: "An image named monoid-station exists." }) : json(201, added);
     }
     if (request.method === "DELETE" && url.pathname.startsWith("/api/workspaces/21/images/")) {
       const name = url.pathname.split("/").at(-1);
@@ -66,7 +70,7 @@ function fakeL4es() {
       return { status: 204 };
     }
     if (request.method === "POST" && url.pathname === "/api/workspaces/21/sandboxes") return { ...state.create, headers: { "content-type": "application/json" } };
-    if (request.method === "DELETE") return { status: 204 };
+    if (request.method === "DELETE") return { status: state.deleted };
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
     return json(404, { error: "not found" });
   };
@@ -87,8 +91,11 @@ async function setUp(h: Harness) {
   return { owner, admin, member, ws, root: `/v1/workspaces/${ws}` };
 }
 
-/** Begins an authorization as `owner`, then comes back to the callback with what L4ES would put on it. */
-async function authorize(h: Harness, owner: ReturnType<Harness["as"]>, root: string, l4es: ReturnType<typeof fakeL4es>, back: (state: string) => Record<string, string>) {
+/**
+ * Begins an authorization as `owner`, comes back to the callback with what L4ES would put on it, and, given a code,
+ * finishes it as the page's core does: as `finisher` (the owner unless said), with their own credentials.
+ */
+async function authorize(h: Harness, owner: ReturnType<Harness["as"]>, root: string, l4es: ReturnType<typeof fakeL4es>, back: (state: string) => Record<string, string>, finisher = owner) {
   const begun = await owner("POST", root + "/l4es/connect");
   assert.equal(begun.status, 200);
   const at = new URL((await begun.json() as { authorize_url: string }).authorize_url);
@@ -96,7 +103,10 @@ async function authorize(h: Harness, owner: ReturnType<Harness["as"]>, root: str
   const state = at.searchParams.get("state")!;
   const r = await h.fetch(`/v1/l4es/callback?${new URLSearchParams(back(state))}`, { redirect: "manual" });
   assert.equal(r.status, 302);
-  return { at, state, location: new URL(r.headers.get("location")!) };
+  const location = new URL(r.headers.get("location")!);
+  const code = location.searchParams.get("code");
+  const finished = code ? await finisher("POST", root + "/l4es/finish", { code, state: location.searchParams.get("state") }) : null;
+  return { at, state, location, finished };
 }
 
 test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the binding", async (t) => {
@@ -112,19 +122,28 @@ test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the bi
   assert.deepEqual(Object.fromEntries([...denied.at.searchParams].filter(([k]) => !["state", "code_challenge"].includes(k))), {
     response_type: "code", client_id: "monoid", redirect_uri: h.origin + "/v1/l4es/callback", scope: "wake sandboxes images", code_challenge_method: "S256",
   });
-  assert.equal(denied.location.href, `${h.origin}/l4es/connected?workspace=${ws}&error=l4es_denied`);
-  const again = await h.fetch(`/v1/l4es/callback?code=x&state=${denied.state}`, { redirect: "manual" });
-  assert.equal(again.headers.get("location"), `${h.origin}/l4es/connected?error=l4es_expired`);
+  assert.equal(denied.location.href, `${h.origin}/l4es/connected?workspace=${ws}&state=${denied.state}&error=l4es_denied`);
+  const unknown = await h.fetch(`/v1/l4es/callback?code=x&state=nobody`, { redirect: "manual" });
+  assert.equal(unknown.headers.get("location"), `${h.origin}/l4es/connected?error=l4es_expired`);
 
-  // A code L4ES refuses (wrong PKCE verifier stands for any invalid_grant).
+  // A code L4ES refuses (wrong PKCE verifier stands for any invalid_grant); its state is used up.
   l4es.state.code = "the-code";
   const refused = await authorize(h, owner, root, l4es, (state) => ({ code: "other-code", state }));
-  assert.equal(refused.location.searchParams.get("error"), "l4es_refused");
+  assert.equal(refused.location.href, `${h.origin}/l4es/connected?workspace=${ws}&state=${refused.state}&code=other-code`);
+  assert.equal(refused.finished!.status, 502);
+  assert.equal((await refused.finished!.json() as { error: string }).error, "l4es_refused");
+  const again = await owner("POST", root + "/l4es/finish", { code: "the-code", state: refused.state });
+  assert.equal((await again.json() as { error: string }).error, "l4es_expired");
   assert.deepEqual(await (await owner("GET", root + "/l4es")).json(), { l4es: null });
 
-  const connected = await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
-  assert.equal(connected.location.href, `${h.origin}/l4es/connected?workspace=${ws}&result=connected`);
+  // A code finishes only with the credentials of the one who began (RFC 9700 §4.7): anyone else's leave it as it was.
+  const tokens = l4es.calls.filter((c) => c.path === "/oauth/token").length;
+  const hijacked = await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }), member);
+  assert.equal(hijacked.finished!.status, 403);
+  assert.equal(l4es.calls.filter((c) => c.path === "/oauth/token").length, tokens);
+  const connected = await owner("POST", root + "/l4es/finish", { code: "the-code", state: hijacked.state });
   const summary = { url: L4ES, org_id: 21, org_name: "Example Compute", token_prefix: ACCESS.slice(0, 12), updated_at: h.now() };
+  assert.deepEqual(await connected.json(), { l4es: summary });
   assert.deepEqual(await (await owner("GET", root + "/l4es")).json(), { l4es: summary });
   assert.deepEqual((await (await owner("GET", root)).json() as { l4es: unknown }).l4es, summary);
   assert.ok(!("l4es" in (await (await member("GET", root)).json() as object)));
@@ -178,13 +197,38 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   // A workspace with no room for another image is told so before anything is made.
   l4es.state.images = ["a", "b", "c", "d", "e"].map((name) => ({ name, sha256: "0".repeat(64) }));
   await refusal(await make(), 409, "l4es_images_full");
+  // Two creates at once: the one whose image POST finds it taken looks again, and goes on when it is this image.
+  l4es.state.images = [];
+  l4es.state.raced = true;
+  const raced = await make();
+  assert.equal(raced.status, 200);
+  l4es.state.raced = false;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${(await raced.json() as { managed: { id: string } }).managed.id}`)).status, 200);
   // An older station image is replaced (a soft delete there), the rest left alone.
   l4es.state.images = [{ name: "mine", sha256: "0".repeat(64) }, { name: "monoid-station", sha256: "9".repeat(64) }];
   // L4ES no longer takes the token: nothing is left behind, and the person is told to connect again.
   l4es.state.create = { status: 401, body: '{"error":"invalid_token"}' };
   await refusal(await make(), 409, "l4es_reconnect");
-  const lost = JSON.parse(l4es.calls.at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } };
+  const posted = () => l4es.calls.filter((c) => c.method === "POST" && c.path === "/api/workspaces/21/sandboxes").at(-1)!;
+  const lost = JSON.parse(posted().body) as { name: string; secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   assert.equal((await enrollStation(h, lost.secrets.STILLFAIL_ENROLL_TOKEN)).status, 404);
+  // Asked and not answered with a sandbox: what it may have made is deleted by name before the record goes.
+  l4es.state.create = { status: 500, body: '{"error":"database timeout"}' };
+  await refusal(await make(), 502, "l4es_refused");
+  const name = (JSON.parse(posted().body) as { name: string }).name;
+  assert.deepEqual(l4es.calls.slice(-2).map((c) => `${c.method} ${c.path}`), [`DELETE /api/workspaces/21/sandboxes/${name}?force=1`, `DELETE /api/workspaces/21/volumes/${name}`]);
+  assert.ok(!("managed" in (await (await owner("GET", root)).json() as object)));
+  // What cannot be deleted keeps its record, failed, for its managers to delete again.
+  l4es.state.deleted = 500;
+  await refusal(await make(), 502, "l4es_refused");
+  const kept = (await (await owner("GET", root)).json() as { managed: { id: string; failed?: true; station?: string }[] }).managed;
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0]!.failed, true);
+  await refusal(await owner("DELETE", `${root}/serverless-stations/${kept[0]!.id}`), 502, "l4es_refused");
+  l4es.state.deleted = 404;
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${kept[0]!.id}`)).status, 200);
+  l4es.state.deleted = 204;
+  assert.ok(!("managed" in (await (await owner("GET", root)).json() as object)));
   assert.ok(!("managed" in (await (await owner("GET", root)).json() as object)));
 
   l4es.state.create = { status: 201, body: JSON.stringify({ id: 34, name: "x", state: "pending" }) };
@@ -221,6 +265,9 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(view.managed[0]!.station, station.id);
   assert.ok(view.stations.some((s) => s.id === station.id));
   await refusal(await owner("DELETE", root + "/l4es"), 409, "l4es_in_use");
+  // No way a workspace goes drops its serverless stations' records: its owner's delete, the operator's.
+  await refusal(await owner("DELETE", root), 409, "l4es_in_use");
+  await refusal(await admin("POST", `/v1/admin/workspaces/${ws}/delete`), 409, "l4es_in_use");
 
   // Hub wakes it through its record; a station still.fail does not run there is not woken.
   const wake = (stationId: string, key = hubKey, overrides: Partial<Parameters<typeof signHubServiceJwt>[1]> = {}) => {

@@ -114,8 +114,12 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 }
 
 ///|
-/// What a serverless station's row says at its end: its size, and 启动中 until it joins.
+/// What a serverless station's row says at its end: its size, and 启动中 until it joins (启动失败 where its create went
+/// wrong and what it may have made at L4ES is not deleted yet: deleting it again is its row's press).
 fn serverless_state(m : codec::Json) -> String {
+  if settings::flag(Some(m), "failed") {
+    return sf::t("web-pages.settings.serverless.failed")
+  }
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   if settings::text(Some(m), "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
 }

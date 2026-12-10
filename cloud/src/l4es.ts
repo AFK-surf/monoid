@@ -68,44 +68,61 @@ export async function beginL4esConnect(dir: DurableObjectStub<Directory>, sub: s
 }
 
 /**
- * `GET /v1/l4es/callback`: L4ES sends the manager's browser back here with the code (or why not), which is exchanged
- * for the token and kept as the workspace's binding; the browser goes on to a page saying how it went (web
- * `/l4es/connected`, `?result=connected` or `?error=`), the app showing the binding as the workspace's view changes.
+ * `GET /v1/l4es/callback`: L4ES sends the browser back here with the code (or why not). Nothing is exchanged here: the
+ * browser goes on to the page `/l4es/connected` with what L4ES said, whose core finishes it with its own account's
+ * credentials (`finishL4esConnect`), so a code ends up in no workspace but that of the one who began it (RFC 9700
+ * §4.7, as Slack's way back does: web/src/pages/slack.tsx).
  */
-export async function finishL4esConnect(url: URL, env: Env): Promise<Response> {
-  const dir = env.DIRECTORY.getByName("primary");
+export async function l4esCallback(url: URL, env: Env): Promise<Response> {
   const state = url.searchParams.get("state") ?? "";
-  const grant = state ? await dir.l4esTakeGrant(state) : null;
-  const back = (said: Record<string, string>) =>
-    Response.redirect(`${env.PUBLIC_ORIGIN}/l4es/connected?${new URLSearchParams({ ...(grant ? { workspace: grant.workspace } : {}), ...said })}`, 302);
-  if (!grant) return back({ error: "l4es_expired" });
+  const workspace = state ? await env.DIRECTORY.getByName("primary").l4esGrantWorkspace(state) : null;
+  const said = new URLSearchParams(workspace ? { workspace, state } : { error: "l4es_expired" });
+  if (workspace) {
+    const error = url.searchParams.get("error");
+    const code = url.searchParams.get("code");
+    if (error) said.set("error", error === "access_denied" ? "l4es_denied" : "l4es_refused");
+    else if (code) said.set("code", code);
+    else said.set("error", "l4es_refused");
+  }
+  return new Response(null, { status: 302, headers: { location: `${env.PUBLIC_ORIGIN}/l4es/connected?${said}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+}
+
+/**
+ * `POST /v1/workspaces/:id/l4es/finish {code, state}`, by the one who began connecting, with their own credentials:
+ * the code exchanged for the token (with the PKCE verifier kept for them) and kept as the workspace's binding.
+ */
+export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
+  const code = typeof input.code === "string" ? input.code : "";
+  const state = typeof input.state === "string" ? input.state : "";
+  if (!code || !state || code.length > 2048 || state.length > 512) return reply({ error: "invalid_request" }, 400);
+  const grant = await dir.l4esTakeGrant(sub, workspace, state);
+  const issuer = new URL(grant.url);
+  let token: oauth.TokenEndpointResponse;
   try {
-    const issuer = new URL(grant.url);
     const as = await authorizationServer(issuer);
-    const params = oauth.validateAuthResponse(as, client(env), url.searchParams, state);
+    const params = oauth.validateAuthResponse(as, client(env), new URLSearchParams({ code, state }), state);
     const response = await oauth.authorizationCodeGrantRequest(as, client(env), oauth.None(), params, callbackOf(env), grant.verifier, options(issuer));
-    const token = await oauth.processAuthorizationCodeResponse(as, client(env), response);
-    const granted = typeof token.scope === "string" ? token.scope.split(" ") : [];
-    const { workspace_id, workspace_name } = token;
-    // (a token granted and then not kept is given back at once: nothing else would ever revoke it)
-    const unkept = async (error: string) => {
-      await revoke(issuer.origin, token.access_token, env);
-      return back({ error });
-    };
-    if (!SCOPES.every((s) => granted.includes(s))) return unkept("l4es_scope");
-    if (!positiveId(workspace_id) || typeof workspace_name !== "string" || !workspace_name.trim() || workspace_name.length > 256) return unkept("l4es_unavailable");
-    try {
-      await dir.l4esConnect(grant.sub, grant.workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
-    } catch (error) {
-      return unkept(error instanceof Error && ["l4es_in_use", "forbidden", "workspace_not_found"].includes(error.message) ? error.message : "l4es_unavailable");
-    }
+    token = await oauth.processAuthorizationCodeResponse(as, client(env), response);
+  } catch (error) {
+    return error instanceof oauth.ResponseBodyError || error instanceof oauth.AuthorizationResponseError ? reply({ error: "l4es_refused" }, 502) : unavailable();
+  }
+  const granted = typeof token.scope === "string" ? token.scope.split(" ") : [];
+  const { workspace_id, workspace_name } = token;
+  // (a token granted and then not kept is given back at once: nothing else would ever revoke it)
+  const unkept = async (answer: Response) => {
+    await revoke(issuer.origin, token.access_token, env);
+    return answer;
+  };
+  if (!SCOPES.every((s) => granted.includes(s))) return unkept(reply({ error: "l4es_scope" }, 409));
+  if (!positiveId(workspace_id) || typeof workspace_name !== "string" || !workspace_name.trim() || workspace_name.length > 256) return unkept(unavailable());
+  try {
+    const said = await dir.l4esConnect(sub, workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
     // (connecting again replaced a token: given back now)
     await revokeRetired(env);
-    return back({ result: "connected" });
+    return said;
   } catch (error) {
-    if (error instanceof oauth.AuthorizationResponseError) return back({ error: error.error === "access_denied" ? "l4es_denied" : "l4es_refused" });
-    if (error instanceof oauth.ResponseBodyError) return back({ error: "l4es_refused" });
-    return back({ error: "l4es_unavailable" });
+    await revoke(issuer.origin, token.access_token, env);
+    throw error;
   }
 }
 
@@ -139,7 +156,7 @@ export async function revokeRetired(env: Env): Promise<void> {
   const dir = env.DIRECTORY.getByName("primary");
   const retired = await dir.l4esRetired(16);
   const done: string[] = [];
-  for (const { url, token } of retired) if (await revoke(url, token, env)) done.push(token);
+  for (const { key, url, token } of retired) if (await revoke(url, token, env)) done.push(key);
   if (done.length > 0) await dir.l4esRevoked(done);
 }
 
@@ -202,6 +219,11 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
   }
   const added = await l4esCall(access, "POST", at, { name: STATION_IMAGE, url: image.url, sha256: image.sha256, verity: image.verity });
   if (added.status === 401 || added.status === 403) return reconnect();
+  // (another create added it meanwhile: as good, when it is this one)
+  if (added.status === 409) {
+    const again = await l4esCall(access, "GET", at);
+    if (again.status === 200 && Array.isArray(again.data.images) && (again.data.images as { name?: unknown; sha256?: unknown }[]).some((i) => i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
+  }
   if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
   return null;
 }
@@ -218,12 +240,19 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   if (!image) return reply({ error: "station_image_unavailable" }, 503);
   const made = await dir.createManaged(sub, workspace, size as ManagedSize);
   const name = sandboxName(made.managed.id);
+  let refused: Response | null;
   try {
-    const refused = await ensureStationImage(made.l4es, image);
-    if (refused) {
-      await dir.managedFailed(workspace, made.managed.id);
-      return refused;
-    }
+    refused = await ensureStationImage(made.l4es, image);
+  } catch {
+    refused = unavailable();
+  }
+  // (nothing asked of the provider for this station yet: the record goes as if never begun)
+  if (refused) {
+    await dir.managedFailed(workspace, made.managed.id, false);
+    return refused;
+  }
+  let answer: Response;
+  try {
     const { status, data } = await l4esCall(made.l4es, "POST", `/api/workspaces/${made.l4es.org_id}/sandboxes`, {
       name,
       image: STATION_IMAGE,
@@ -242,21 +271,19 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       await dir.managedMade(workspace, made.managed.id, data.id);
       return { managed: made.managed };
     }
-    await dir.managedFailed(workspace, made.managed.id);
-    if (status === 401 || status === 403) return reconnect();
-    return reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
+    answer = status === 401 || status === 403 ? reconnect() : reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
   } catch {
-    await dir.managedFailed(workspace, made.managed.id);
-    return unavailable();
+    answer = unavailable();
   }
+  // Asked, and not answered with a sandbox: whatever it may have made (a timeout, a failure after the row was written)
+  // is deleted by name; what cannot be deleted keeps its record, `failed`, for its managers to delete again.
+  const cleared = await removeAtL4es(made.l4es, made.managed.id);
+  await dir.managedFailed(workspace, made.managed.id, cleared !== null);
+  return answer;
 }
 
-/**
- * `DELETE /v1/workspaces/:id/serverless-stations/:managed`: its sandbox and volume deleted at L4ES (either already gone
- * counts), then the station out of the workspace and the record dropped.
- */
-export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string): Promise<Response | object> {
-  const { l4es } = await dir.managedDeleting(sub, workspace, id);
+/** A managed station's sandbox and volume deleted at L4ES (either already gone counts): null once both are gone, else why not. */
+async function removeAtL4es(l4es: L4esAccess, id: string): Promise<Response | null> {
   const name = encodeURIComponent(sandboxName(id));
   try {
     for (const path of [`/api/workspaces/${l4es.org_id}/sandboxes/${name}?force=1`, `/api/workspaces/${l4es.org_id}/volumes/${name}`]) {
@@ -267,7 +294,16 @@ export async function deleteServerlessStation(dir: DurableObjectStub<Directory>,
   } catch {
     return unavailable();
   }
-  return dir.managedDeleted(sub, workspace, id);
+  return null;
+}
+
+/**
+ * `DELETE /v1/workspaces/:id/serverless-stations/:managed`: its sandbox and volume deleted at L4ES (either already gone
+ * counts), then the station out of the workspace and the record dropped.
+ */
+export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string): Promise<Response | object> {
+  const { l4es } = await dir.managedDeleting(sub, workspace, id);
+  return (await removeAtL4es(l4es, id)) ?? dir.managedDeleted(sub, workspace, id);
 }
 
 function positiveId(value: unknown): value is number {
@@ -314,6 +350,7 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   if ("error" in found) {
     if (found.error === "station_not_member") return refuse(403, found.error, "station is not a full member of a Hub-enabled workspace");
     if (found.error === "l4es_not_bound") return refuse(404, found.error, "workspace has no L4ES binding");
+    if (found.error === "l4es_reconnect") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
   try {

@@ -1,10 +1,12 @@
-// A workspace's connected compute provider (L4ES, the only one) and the stations still.fail runs there for it.
+// A workspace's connected compute provider (L4ES, the only one) and the stations Monoid runs there for it.
 //
-// The binding (`workspace_l4es`) is what an owner or admin granted still.fail by OAuth 2.0 on L4ES (src/l4es.ts): the
-// L4ES workspace and an access token scoped to it (`wake sandboxes`). A managed station is one record
-// (`managed_stations`: the workspace's station, its provider, the provider's id for it), which creating, deleting and
-// waking it all read: made before the provider is asked (its enrollment minted with it), the provider's sandbox id
-// noted once the provider answers, its station once the machine enrolls with that enrollment.
+// The binding (`workspace_l4es`) is what an owner or admin granted Monoid by OAuth 2.0 on L4ES (src/l4es.ts): the
+// L4ES workspace and an access token scoped to it (`wake sandboxes images`), kept sealed (src/sealed.ts). A managed
+// station is one record (`managed_stations`: the workspace's station, its provider, the provider's id for it), which
+// creating, deleting and waking it all read: made before the provider is asked (its enrollment minted with it), the
+// provider's sandbox id noted once the provider answers, its station once the machine enrolls with that enrollment;
+// `failed` when a create went wrong after the provider was asked and what it may have made could not be deleted,
+// kept for its managers to delete again.
 import { digest, nowSeconds } from "../auth";
 import type { ManagedStationView, WorkspaceL4es } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -22,6 +24,9 @@ export type ManagedSize = (typeof MANAGED_SIZES)[number];
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
 export type L4esAccess = { url: string; org_id: number; token: string };
 
+/** Seals and unseals the binding's token (src/sealed.ts, under the Directory's env). */
+export type L4esSealer = { seal(token: string): Promise<string>; unseal(sealed: string): Promise<string | null> };
+
 export function workspaceL4es(row: Row | null | undefined): WorkspaceL4es | null {
   return row ? {
     url: row.url as string,
@@ -38,8 +43,8 @@ export function readWorkspaceL4es(db: DirectoryDb, workspace: string): Workspace
 
 /** The workspace's managed stations, as every member's view lists them (the provider's ids and tokens never). */
 export function managedViews(db: DirectoryDb, workspace: string): ManagedStationView[] {
-  return db.rows("SELECT id, provider, name, size, station, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
-    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.station ? { station: r.station as string } : {}), created_at: r.created_at as number }));
+  return db.rows("SELECT id, provider, name, size, station, failed, created_at FROM managed_stations WHERE workspace = ? ORDER BY created_at, id", workspace)
+    .map((r) => ({ id: r.id as string, provider: r.provider as "l4es", name: r.name as string, size: r.size as ManagedSize, ...(r.station ? { station: r.station as string } : {}), ...(r.failed ? { failed: true as const } : {}), created_at: r.created_at as number }));
 }
 
 /** The provider and its stations, each change told to the workspace's members as a change of its view. */
@@ -47,11 +52,13 @@ export class DirectoryCompute {
   #db: DirectoryDb;
   #host: DirectoryHost;
   #removeStation: (sub: string, workspace: string, station: string) => Promise<void>;
+  #sealer: L4esSealer;
 
-  constructor(db: DirectoryDb, host: DirectoryHost, removeStation: (sub: string, workspace: string, station: string) => Promise<void>) {
+  constructor(db: DirectoryDb, host: DirectoryHost, removeStation: (sub: string, workspace: string, station: string) => Promise<void>, sealer: L4esSealer) {
     this.#db = db;
     this.#host = host;
     this.#removeStation = removeStation;
+    this.#sealer = sealer;
   }
 
   l4es(sub: string, workspace: string) {
@@ -67,19 +74,33 @@ export class DirectoryCompute {
       state, workspace, sub, url, verifier, nowSeconds() + L4ES_GRANT_TTL_SEC);
   }
 
-  /** The authorization `state` names, taken (used once, whatever comes of it); null when unknown or too old. */
-  takeGrant(state: string): { workspace: string; sub: string; url: string; verifier: string } | null {
-    const row = this.#db.one("SELECT workspace, sub, url, verifier, expires_at FROM l4es_grants WHERE state = ?", state);
+  /** The workspace an authorization `state` names, for L4ES's way back to say where it goes; null when unknown or too old. */
+  grantWorkspace(state: string): string | null {
+    const row = this.#db.one("SELECT workspace FROM l4es_grants WHERE state = ? AND expires_at > ?", state, nowSeconds());
+    return row ? (row.workspace as string) : null;
+  }
+
+  /**
+   * The authorization `state` names, taken (used once) by the one who began it, for that workspace, asking with their
+   * own credentials (RFC 9700 §4.7: a code finishes only in the session that began it): anyone else is refused and
+   * leaves it as it was. Fails `l4es_expired` when unknown or too old.
+   */
+  takeGrant(sub: string, workspace: string, state: string): { url: string; verifier: string } {
+    const row = this.#db.one("SELECT workspace, sub, url, verifier FROM l4es_grants WHERE state = ? AND expires_at > ?", state, nowSeconds());
+    if (!row) fail(409, "l4es_expired");
+    if (row!.sub !== sub || row!.workspace !== workspace) fail(403, "forbidden");
     this.#db.run("DELETE FROM l4es_grants WHERE state = ? OR expires_at <= ?", state, nowSeconds());
-    if (!row || (row.expires_at as number) <= nowSeconds()) return null;
-    return { workspace: row.workspace as string, sub: row.sub as string, url: row.url as string, verifier: row.verifier as string };
+    return { url: row!.url as string, verifier: row!.verifier as string };
   }
 
   /**
    * The token L4ES granted, kept as the workspace's binding (one who began the authorization manages it still). The
    * stations made in one L4ES workspace live there: connecting another while any is kept is refused.
    */
-  connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): { l4es: WorkspaceL4es } {
+  async connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): Promise<{ l4es: WorkspaceL4es }> {
+    this.#db.role(sub, workspace, MANAGERS);
+    const sealed = await this.#sealer.seal(granted.token);
+    // (asked again after the await)
     this.#db.role(sub, workspace, MANAGERS);
     const was = this.#db.one("SELECT l4es_url, l4es_org_id FROM workspace_l4es WHERE workspace = ?", workspace);
     const elsewhere = !was || was.l4es_url !== granted.url || was.l4es_org_id !== granted.org_id;
@@ -91,7 +112,7 @@ export class DirectoryCompute {
       ON CONFLICT (workspace) DO UPDATE SET l4es_url = excluded.l4es_url, l4es_org_id = excluded.l4es_org_id,
       l4es_org_name = excluded.l4es_org_name, token_prefix = excluded.token_prefix, token = excluded.token,
       updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, token, summary.updated_at, sub);
+      workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, sealed, summary.updated_at, sub);
     this.#host.changed(workspace, false, [], null, "none");
     return { l4es: summary };
   }
@@ -111,7 +132,7 @@ export class DirectoryCompute {
    */
   async createManaged(sub: string, workspace: string, size: ManagedSize): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
-    if (!this.#access(workspace)) fail(409, "l4es_not_connected");
+    const l4es = await this.#usable(workspace);
     if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, "0")).join("");
     const name = `Serverless ${id.slice(0, 4)}`;
@@ -119,7 +140,7 @@ export class DirectoryCompute {
     const hash = await digest(token);
     // (asked again after the awaits: what was checked may have changed while they ran)
     this.#db.role(sub, workspace, MANAGERS);
-    const l4es = this.#access(workspace) ?? fail(409, "l4es_not_connected");
+    if (!this.#db.one("SELECT 1 AS x FROM workspace_l4es WHERE workspace = ?", workspace)) fail(409, "l4es_not_connected");
     const created_at = nowSeconds();
     this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?)",
       id, workspace, name, size, hash, sub, created_at);
@@ -133,20 +154,24 @@ export class DirectoryCompute {
     this.#db.run("UPDATE managed_stations SET external_id = ? WHERE workspace = ? AND id = ?", String(externalId), workspace, id);
   }
 
-  /** The provider refused or failed: the record and its enrollment go, as if never begun. */
-  managedFailed(workspace: string, id: string): void {
+  /**
+   * The create went wrong: its enrollment goes. Nothing left at the provider (never asked, or what it may have made
+   * deleted), the record goes too, as if never begun; else it stays `failed`, for its managers to delete again.
+   */
+  managedFailed(workspace: string, id: string, leftAtProvider: boolean): void {
     const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) return;
     if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-    this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
+    else this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     this.#host.changed(workspace, false, [], null, "none");
   }
 
   /** What deleting a managed station asks of its provider: its names there and the binding's token. */
-  deleting(sub: string, workspace: string, id: string): { l4es: L4esAccess } {
+  async deleting(sub: string, workspace: string, id: string): Promise<{ l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
     if (!this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id)) fail(404, "managed_not_found");
-    return { l4es: this.#access(workspace) ?? fail(409, "l4es_not_connected") };
+    return { l4es: await this.#usable(workspace) };
   }
 
   /** Its sandbox and volume gone at the provider: the station leaves the workspace, its enrollment and record go. */
@@ -161,14 +186,26 @@ export class DirectoryCompute {
     return { ok: true };
   }
 
-  /** Tokens no binding holds, oldest first, for the worker to revoke at L4ES (l4es.ts `revokeRetired`). */
-  retired(limit: number): { token: string; url: string }[] {
-    return this.#db.rows("SELECT token, url FROM l4es_retired ORDER BY at LIMIT ?", limit).map((r) => ({ token: r.token as string, url: r.url as string }));
+  /**
+   * Tokens no binding holds, oldest first, unsealed for the worker to revoke at L4ES (l4es.ts `revokeRetired`), each
+   * with its key here. One that no longer unseals (AUTH_SIGNING_KEY replaced) can never be revoked from here: it goes.
+   */
+  async retired(limit: number): Promise<{ key: string; token: string; url: string }[]> {
+    const out: { key: string; token: string; url: string }[] = [];
+    for (const r of this.#db.rows("SELECT token, url FROM l4es_retired ORDER BY at LIMIT ?", limit)) {
+      const token = await this.#sealer.unseal(r.token as string);
+      if (token) out.push({ key: r.token as string, token, url: r.url as string });
+      else {
+        console.warn("l4es: a retired token no longer unseals; dropped unrevoked");
+        this.#db.run("DELETE FROM l4es_retired WHERE token = ?", r.token);
+      }
+    }
+    return out;
   }
 
-  /** Tokens L4ES took back. */
-  revoked(tokens: string[]): void {
-    for (const token of tokens) this.#db.run("DELETE FROM l4es_retired WHERE token = ?", token);
+  /** Tokens L4ES took back, by their keys here. */
+  revoked(keys: string[]): void {
+    for (const key of keys) this.#db.run("DELETE FROM l4es_retired WHERE token = ?", key);
   }
 
   /** A station enrolled with a managed station's enrollment (stations.ts `enroll`, in its transaction): it is that one. */
@@ -177,16 +214,32 @@ export class DirectoryCompute {
   }
 
   /** What waking `station` asks of its provider: the binding and its sandbox there (hub.ts `wakeTarget`). */
-  wakeTarget(workspace: string, station: string): { error: "l4es_not_bound" | "station_not_managed" } | (L4esAccess & { sandbox_id: number }) {
-    const access = this.#access(workspace);
-    if (!access) return { error: "l4es_not_bound" };
+  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_reconnect" } | (L4esAccess & { sandbox_id: number })> {
     const row = this.#db.one("SELECT external_id FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
+    const access = await this.#access(workspace);
+    if (!access) return { error: "l4es_not_bound" };
     if (!row?.external_id) return { error: "station_not_managed" };
-    return { ...access, sandbox_id: Number(row.external_id) };
+    if (!access.token) return { error: "l4es_reconnect" };
+    return { ...access, token: access.token, sandbox_id: Number(row.external_id) };
   }
 
-  #access(workspace: string): L4esAccess | null {
+  /** Bindings kept before tokens were sealed (pasted wake tokens), sealed in place: run once as the Directory starts. */
+  async sealLegacy(): Promise<void> {
+    for (const r of this.#db.rows("SELECT workspace, token FROM workspace_l4es WHERE token NOT LIKE 'eyJ%'")) {
+      this.#db.run("UPDATE workspace_l4es SET token = ? WHERE workspace = ? AND token = ?", await this.#sealer.seal(r.token as string), r.workspace, r.token);
+    }
+  }
+
+  /** The binding with its token, or a refusal: none (`l4es_not_connected`), or one that no longer unseals (`l4es_reconnect`). */
+  async #usable(workspace: string): Promise<L4esAccess> {
+    const access = await this.#access(workspace);
+    if (!access) fail(409, "l4es_not_connected");
+    if (!access!.token) fail(409, "l4es_reconnect");
+    return { ...access!, token: access!.token! };
+  }
+
+  async #access(workspace: string): Promise<(Omit<L4esAccess, "token"> & { token: string | null }) | null> {
     const row = this.#db.one("SELECT l4es_url, l4es_org_id, token FROM workspace_l4es WHERE workspace = ?", workspace);
-    return row ? { url: row.l4es_url as string, org_id: row.l4es_org_id as number, token: row.token as string } : null;
+    return row ? { url: row.l4es_url as string, org_id: row.l4es_org_id as number, token: await this.#sealer.unseal(row.token as string) } : null;
   }
 }

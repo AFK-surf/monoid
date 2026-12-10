@@ -269,6 +269,7 @@ export const PARAMS: Record<string, string> = {
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
   "workspace.connectL4es": "workspace:string",
+  "workspace.finishL4es": "workspace:string code:string state:string",
   "workspace.deleteL4es": "workspace:string",
   "workspace.addServerless": "workspace:string size?:string",
   "workspace.deleteServerless": "workspace:string id:string",
@@ -1102,6 +1103,9 @@ function cloudOp(name: string, params: unknown): Request | null {
     // L4ES compute (cloud l4es.ts): connecting answers the URL a browser opens to authorize still.fail there.
     case "workspace.connectL4es":
       return op("POST", () => `${ws()}/l4es/connect`, {});
+    // (L4ES sent the browser back: its code finished by the account that began, web/src/pages/l4es.tsx)
+    case "workspace.finishL4es":
+      return op("POST", () => `${ws()}/l4es/finish`, { code: p.str("code"), state: p.str("state") });
     case "workspace.deleteL4es":
       return op("DELETE", () => `${ws()}/l4es`, null);
     case "workspace.addServerless":

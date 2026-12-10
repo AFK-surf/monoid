@@ -601,14 +601,17 @@ export class DirectoryWorkspaces {
 
   async deleteWorkspace(sub: string, id: string): Promise<void> {
     this.#db.role(sub, id, ["owner"]);
-    // (its stations at L4ES are deleted there first, each by its own delete: none is left running unowned)
-    if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", id)) fail(409, "l4es_in_use");
     this.remove(id);
     await this.#host.delivered();
   }
 
-  /** A workspace gone: its people told, its stations let go. */
+  /**
+   * A workspace gone: its people told, its stations let go. Every way one goes comes here (its owner, the operator, its
+   * last member's account deleted): one with serverless stations is refused until they are deleted at L4ES, each by
+   * its own delete, so none is left running and billed with no record of it.
+   */
   remove(id: string): void {
+    if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", id)) fail(409, "l4es_in_use");
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {

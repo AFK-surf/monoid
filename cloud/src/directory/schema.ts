@@ -138,7 +138,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // directory/l4es.ts: authorizations begun at L4ES, and the stations still.fail runs there.
   db.run("CREATE TABLE IF NOT EXISTS l4es_grants (state TEXT PRIMARY KEY, workspace TEXT NOT NULL, sub TEXT NOT NULL, url TEXT NOT NULL, verifier TEXT NOT NULL, expires_at INTEGER NOT NULL)");
   db.run(`CREATE TABLE IF NOT EXISTS managed_stations (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, provider TEXT NOT NULL, name TEXT NOT NULL,
-    size TEXT NOT NULL, enrollment TEXT UNIQUE, station TEXT, external_id TEXT, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
+    size TEXT NOT NULL, enrollment TEXT UNIQUE, station TEXT, external_id TEXT, failed INTEGER, created_by TEXT NOT NULL, created_at INTEGER NOT NULL)`);
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_by_workspace ON managed_stations (workspace, station)");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,
@@ -146,7 +146,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   db.run("CREATE TABLE IF NOT EXISTS l4es_retired (token TEXT PRIMARY KEY, url TEXT NOT NULL, at INTEGER NOT NULL)");
   db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_delete AFTER DELETE ON workspace_l4es
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token
+  // (a token sealed in place, directory/l4es.ts sealLegacy, is the same token: not retired)
+  db.run(`CREATE TRIGGER IF NOT EXISTS l4es_retired_on_replace AFTER UPDATE OF token ON workspace_l4es WHEN old.token IS NOT new.token AND old.token LIKE 'eyJ%'
     BEGIN INSERT OR IGNORE INTO l4es_retired (token, url, at) VALUES (old.token, old.l4es_url, unixepoch()); END`);
   db.run(`CREATE TABLE IF NOT EXISTS hub_wake_jtis (
     jti TEXT PRIMARY KEY,

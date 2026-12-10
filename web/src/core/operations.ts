@@ -198,6 +198,7 @@ export interface OperationParams {
   "workspace.create": { name?: string | null | undefined; invite_code?: string | null | undefined };
   "workspace.rename": { workspace: string; name?: string | null | undefined; emoji?: string | null | undefined; icon?: string | null | undefined };
   "workspace.connectL4es": { workspace: string };
+  "workspace.finishL4es": { workspace: string; code: string; state: string };
   "workspace.deleteL4es": { workspace: string };
   "workspace.addServerless": { workspace: string; size?: string | null | undefined };
   "workspace.deleteServerless": { workspace: string; id: string };
@@ -459,6 +460,7 @@ export function bindCloudOperations(call: Call) {
     workspaceCreate: <T = unknown>(params: OperationParams["workspace.create"] = {}) => call("workspace.create", params) as Promise<T>,
     workspaceRename: <T = unknown>(params: OperationParams["workspace.rename"]) => call("workspace.rename", params) as Promise<T>,
     workspaceConnectL4es: <T = unknown>(params: OperationParams["workspace.connectL4es"]) => call("workspace.connectL4es", params) as Promise<T>,
+    workspaceFinishL4es: <T = unknown>(params: OperationParams["workspace.finishL4es"]) => call("workspace.finishL4es", params) as Promise<T>,
     workspaceDeleteL4es: <T = unknown>(params: OperationParams["workspace.deleteL4es"]) => call("workspace.deleteL4es", params) as Promise<T>,
     workspaceAddServerless: <T = unknown>(params: OperationParams["workspace.addServerless"]) => call("workspace.addServerless", params) as Promise<T>,
     workspaceDeleteServerless: <T = unknown>(params: OperationParams["workspace.deleteServerless"]) => call("workspace.deleteServerless", params) as Promise<T>,

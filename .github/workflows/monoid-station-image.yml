@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     # (a ~1 GB base downloaded, unpacked, repacked, hashed and uploaded: scripts/ci-timeouts.py LONGER)
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
+      # (whole: the put imports scripts/ and shared/, and the node action is .github's)
       - uses: actions/checkout@v5
-        with: { sparse-checkout: "station/l4es\nscripts\n" }
       - uses: ./.github/actions/node
       - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd erofs-utils cryptsetup-bin
       - run: bash station/l4es/mk-image.sh "$RUNNER_TEMP/image"
