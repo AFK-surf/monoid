@@ -8,12 +8,12 @@ import { startEnv } from "../ops/agent-env.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 
 /// The runtimes a station runs, in the order they are offered.
-export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro";
-export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"];
+export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro" | "fx";
+export const RUNTIME_KINDS: RuntimeKind[] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"];
 /// A runtime as stored or sent (a name of one of them), none for anything else.
 export const runtimeKind = (v: unknown): RuntimeKind | undefined => (RUNTIME_KINDS as unknown[]).includes(v) ? (v as RuntimeKind) : undefined;
 /// How a runtime is named to people.
-export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : "Devin");
+export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" : r === "codex" ? "Codex" : r === "dsh" ? "DeepSeek Harness" : r === "grok" ? "Grok Build" : r === "cursor" ? "Cursor" : r === "hermes" ? "Hermes Agent" : r === "agy" ? "Antigravity CLI" : r === "pi" ? "Pi" : r === "copilot" ? "GitHub Copilot" : r === "kiro" ? "Kiro" : r === "fx" ? "fx" : "Devin");
 
 /// A runtime rejected the requested model during `open()` (for example `agy` offered a non-empty model catalog that omits
 /// the model, or `session/set_model` refused it with "Unknown model ID"). Carries `profileId` so `sessions_actors` can
@@ -365,6 +365,7 @@ export const DRIVER_CAPABILITIES: Readonly<Record<RuntimeKind, DriverCapabilitie
   pi: { outlived: false, signInExpired: false, setModel: false, openMeta: false, noticeFailure: false },
   copilot: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
   kiro: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
+  fx: { outlived: false, signInExpired: false, setModel: true, openMeta: false, noticeFailure: false },
 };
 
 export function driverCapabilities(runtime: RuntimeKind): DriverCapabilities {

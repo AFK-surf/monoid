@@ -30,9 +30,9 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   assert.equal(workflow.match(/^\s+runs-on: macos-26\n[\s\S]*?release-desktop/gm)?.length ?? 0, 1,
     "one macos-26 job signs the beta Mac apps");
   assert.equal(/needs\.monoid-desktop\b(?!-)/.test(workflow), false, "nothing waits on a monoid-desktop job");
-  const timing = workflow.match(/^  timing:\n\s+needs: \[([^\]]*)\]/m)?.[1] ?? "";
-  assert.ok(timing.split(/,\s*/).includes("monoid-desktop-put") && !timing.split(/,\s*/).includes("monoid-desktop"),
-    "timing waits on monoid-desktop-put, not the removed monoid-desktop");
+  // The run's timing is measured after it ends, of every job it ran, monoid-desktop-put's too (pipeline-after.yml).
+  assert.equal(/^  timing:\n/m.test(workflow), false, "timing is not a job of the pipeline");
+  assert.equal(/^  monoid-desktop:\n/m.test(workflow), false, "the removed monoid-desktop stays removed");
 
   // desktop depends on desktop-build alone, on macos-26, and consumes mac-unsigned-<sha>.
   assert.match(desktop, /needs: \[plan, desktop-build\]/);
@@ -288,7 +288,7 @@ test("desktop-build routes main to Mini1 with R2 --hand and desktop supports --u
   const workflow = readFileSync(join(root, ".github/workflows/pipeline.yml"), "utf8");
   const desktopBuild = workflow.match(/^  desktop-build:\n([\s\S]*?)(?=^  desktop:\n)/m)?.[1];
   const desktop = workflow.match(/^  desktop:\n([\s\S]*?)(?=^  [\w-]+:\n)/m)?.[1];
-  const put = workflow.match(/^  put:\n([\s\S]*?)(?=^  release-prune:\n)/m)?.[1];
+  const put = workflow.match(/^  put:\n([\s\S]*?)(?=^  # \(on Mini1, quick)/m)?.[1];
   assert.ok(desktopBuild && desktop && put, "desktop-build, desktop, put jobs present");
 
   assert.match(desktopBuild, /runs-on: \$\{\{ github\.ref == 'refs\/heads\/main' && vars\.MINI1 != 'off' && fromJSON\('\["self-hosted","macos-ci"\]'\) \|\| 'macos-26' \}\}/);

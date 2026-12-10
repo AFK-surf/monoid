@@ -40,7 +40,10 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
   parent.box(made_for=loc, fn(o) {
     sf::style_node(o, fn() { ws_row_in().then(sf::panel_card_out_node(o)) }, loc="src/sfbase/workspace_row_node.pion@stillfail")
     o.box(fn(r) {
-      sf::style_node(r, fn() { ws_row() }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      // (in a small panel beside what opened it, its rows at the panel's padding as a menu's are: its mark under the
+      // start of the panel's title, one edge down the panel; elsewhere on the panel's words' line)
+      let small = sf::in_small_panel_node(r)
+      sf::style_node(r, fn() { if small { ws_row().then(ui::style(px=sf::room_of(sf::panel_title_at_node(r)))) } else { ws_row() } }, loc="src/sfbase/workspace_row_node.pion@stillfail")
       // (what stands beside its words on their first line, under a line under it as well: from its top, each on that
       // line (first_line_node); a row of one line in its middle, its least height's)
       r.lines_up(.By(fn() { Some(if sub() != "" { .Start } else { .Middle }) }), loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
@@ -98,20 +101,31 @@ pub fn workspace_row_node(parent : view::View, label : () -> String, sub : () ->
 }
 
 ///|
-/// A workspace's mark in `parent`, as `emoji`, `icon` and `name` say it now: its mark (station_mark_node's) 22 across
-/// in the words' ink, else its name's first letter (15 semibold, muted; part of the mark: at its size whatever the
+/// A workspace's mark in `parent`, as `emoji`, `icon` and `name` say it now, on a tile of its own as large as the square
+/// it stands in (24, its corner the ladder's small one, on the hover's grey): its mark (station_mark_node's) 16 across in
+/// the words' ink, else its name's first letter (15 semibold, muted; part of the mark: at its size whatever the
 /// system's size of words, mark_words_node), one in the other's place (a pick: its way from as tall as the other was).
+/// A letter's and an emoji's the same tile: a column of them of one size and one weight, as the switchers' are.
 /// What workspace_row_node's `lead` makes, in the 24 square it stands in.
 
 pub fn workspace_mark_node(parent : view::View, emoji : () -> String, icon : () -> String, name : () -> String, loc~ : String = "") -> Unit {
-  parent.pick(loc=loc, fn() { sf::has_station_mark(emoji(), icon()) }, fn(m, marked) {
-    if marked {
-      sf::station_mark_node(m, emoji, icon, ws_row_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfbase/workspace_row_node.pion@stillfail")
-    } else {
-      sf::mark_words_node(m, fn() { sf::initial(name()) }, fn() { ws_row_letter }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
-    }
-  })
+  parent.box(made_for=loc, fn(t) {
+    sf::style_node(t, fn() { ws_mark_tile }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+    t.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(m, marked) {
+      if marked {
+        sf::station_mark_node(m, emoji, icon, ws_row_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+      } else {
+        sf::mark_words_node(m, fn() { sf::initial(name()) }, fn() { ws_row_letter }, loc="src/sfbase/workspace_row_node.pion@stillfail") |> ignore
+      }
+    }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+  }, loc="src/sfbase/workspace_row_node.pion@stillfail")
+  |> ignore
 }
+
+///|
+/// A workspace mark's tile (workspace_mark_node).
+// kept across runs: a value (no field of it changes)
+// moved to 00_init_order.pion: ws_mark_tile
 
 ///|
 /// An invitation waiting in `parent` (the workspaces' list's, under 邀请): who invited the viewer where (`words`), the
@@ -206,7 +220,8 @@ pub fn provider_badge_node(parent : view::View, runtime : String, kind : String,
 // moved to 00_init_order.pion: ws_row_in
 
 ///|
-/// A row: 12 over and under its words, 48 at least (a row of one line as tall as one beside its mark), its mark, words,
+/// A row: 8 over and under its words, 44 at least (a finger's room; a row of one line as tall as one beside its mark:
+/// a dozen workspaces in a panel before it scrolls), its mark, words,
 /// marks and check 12 apart, each by its words' first line (workspace_row_node).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ws_row

@@ -162,6 +162,9 @@ const TAR = osPlatform() === "win32" ? join(process.env.SystemRoot ?? "C:\\Windo
 
 /// Shipped `stillfail-pion`: the Pion station workspace, pinned toolchain, build scripts, and `base_codec`
 /// (excluding tests and docs, but keeping `selftest.pion` which `packages/smoke` imports directly).
+/// Every Pion part's inputs hold each package its binary builds from, through `pion.toml`'s `path` dependencies, and the
+/// manifest of each workspace whose `workspace = true` entries pionc resolves on the way, never a package only tests use
+/// (test/native-pion-closure.test.ts walks the manifests).
 const PION_READER_INPUTS = [
   "pion/station/TOOLCHAIN",
   "pion/station/pion.toml",
@@ -170,6 +173,7 @@ const PION_READER_INPUTS = [
   "pion/station/scripts/ensure-pionc.sh",
   "pion/station/packages",
   "pion/base/packages/base_codec",
+  "pion/base/pion.toml",
   ":(exclude,glob)pion/station/**/*_test.pion",
   ":(exclude,glob)pion/station/**/*_test.c",
   ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
@@ -199,9 +203,11 @@ const STATION_PION_INPUTS = [
   "pion/station/packages/admit",
   "pion/station/packages/live_wire",
   "pion/station/packages/pieces",
+  "pion/station/pion.toml",
   "pion/rules/packages",
   "pion/sched/packages/sched_core",
   "pion/base/packages/base_codec",
+  "pion/base/pion.toml",
   "client/i18n/catalog/zh/station.json",
   "client/i18n/catalog/zh-TW/station.json",
   "client/i18n/catalog/en/station.json",
@@ -241,12 +247,19 @@ const STATION_HOST_INPUTS = [
   "pion/station-host",
   "pion/station/packages",
   "pion/plugin_registry/packages/plugin_registry",
+  "pion/plugin_registry/pion.toml",
   "pion/plugin_sdk/packages/plugin_proto",
+  "pion/sched/packages/sched_plugin",
+  "pion/sched/pion.toml",
+  "pion/base/packages/wire",
   "pion/tools/codecgen/packages/codecgen_rt",
   // (pionc reads the manifest of the workspace above a path dependency as it resolves the host)
   "pion/tools/codecgen/pion.toml",
   ":(exclude,glob)pion/plugin_registry/**/*_test.pion",
   ":(exclude,glob)pion/plugin_sdk/**/*_test.pion",
+  ":(exclude,glob)pion/sched/packages/sched_plugin/**/*_test.pion",
+  ":(exclude,glob)pion/sched/packages/sched_plugin/testdata/**",
+  ":(exclude,glob)pion/base/packages/wire/**/*_test.pion",
   ":(exclude,glob)pion/station-host/**/*_test.pion",
   ":(exclude,glob)pion/station-host/**/*_test.c",
   ":(exclude,glob)pion/station-host/**/tests/**",
@@ -266,6 +279,9 @@ const PION_HARNESS_INPUTS = [
   "pion/station-test-harness/pion.toml",
   "pion/station-test-harness/pion.lock",
   "pion/station-test-harness/packages/station_core_harness",
+  // (build.sh compiles and links the replica carry's C itself, not through a pion.toml)
+  "pion/station/packages/builders_replica/native/carry_fs.c",
+  "pion/station/packages/builders_replica/native/carry_fs.h",
   ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
   ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
   ":(exclude,glob)pion/station-test-harness/**/README.md",

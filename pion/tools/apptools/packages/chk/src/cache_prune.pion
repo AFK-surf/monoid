@@ -721,7 +721,12 @@ pub fn select_prune_targets(
     }
     match kind_of(c.key) {
       Some(k) => {
-        let slot = k + "\n" + c.ref_
+        // (a pinned toolchain on the default branch is the pin's own: a run of an older commit saving the old pin's
+        // later must not take the current pin's for superseded, 2026-12-10 14:52Z deleted main's
+        // pion-ui-toolchain-linux-x64-v8-<new pin> so, and the job that built it again built other bytes. An old
+        // pin's goes by `stale_family_caches` once the new one is read and it is not)
+        let which = if c.ref_ == default_head && is_pion_toolchain_cache(c.key) { c.key } else { k }
+        let slot = which + "\n" + c.ref_
         // (one under a megabyte left: it frees nothing, and some small ones are markers looked up by their exact
         // key, mbui-android-refs-same-<inputs>, or mbui-tool-* binaries; superseded per-run `<run_id>-<attempt>`
         // caches like `check-Linux-*` are never looked up by exact key and prune even under 1 MB)

@@ -204,11 +204,54 @@ test("the pointer is held for the view whose app holds it, its controllers go to
 
 const heldPad: PadRead = { index: 0, connected: true, mapping: "standard", buttons: [{ pressed: true, value: 1 }], axes: [] };
 
+for (const lostControl of [true, false]) {
+  test(lostControl ? "a pointer lock granted after control ends is released" : "a pointer lock granted to a live view stays held", (t) => {
+    let requested = 0;
+    let exits = 0;
+    const canvas = { requestPointerLock: () => { requested++; } };
+    const doc = new class extends EventTarget {
+      pointerLockElement: typeof canvas | null = null;
+      exitPointerLock(): void {
+        exits++;
+        this.pointerLockElement = null;
+        this.dispatchEvent(new Event("pointerlockchange"));
+      }
+    }();
+    const target = new EventTarget();
+    const globals = { document: doc, addEventListener: target.addEventListener.bind(target) };
+    for (const [name, value] of Object.entries(globals)) {
+      const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+      Object.defineProperty(globalThis, name, { configurable: true, value });
+      t.after(() => {
+        if (previous) Object.defineProperty(globalThis, name, previous);
+        else Reflect.deleteProperty(globalThis, name);
+      });
+    }
+    const page = new ScreenPeripherals({ post: () => undefined, canvas: () => canvas as unknown as HTMLCanvasElement });
+    page.fromApp({ id: 7, call: "screen.view", params: { view: "mbui-1" } });
+    page.fromCore({ id: 7, value: { state: { phase: "live", control: true, pointerLock: true } } });
+    page.fromApp({ id: 8, call: "screen.input", params: { view: "mbui-1", input: { t: "pointer", kind: "down" } } });
+    assert.equal(requested, 1);
+    if (lostControl) {
+      page.fromApp({ id: 7, cancel: true });
+      assert.equal(exits, 0, "the browser has not granted the lock yet");
+    }
+    doc.pointerLockElement = canvas;
+    doc.dispatchEvent(new Event("pointerlockchange"));
+    assert.equal(doc.pointerLockElement, lostControl ? null : canvas);
+    assert.equal(exits, lostControl ? 1 : 0);
+  });
+}
+
 function gamepadPage(t: TestContext) {
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
   let pads = [heldPad];
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const window = new EventTarget();
   const globals = {
+    document,
+    addEventListener: window.addEventListener.bind(window),
     navigator: { getGamepads: () => pads },
     requestAnimationFrame: (callback: FrameRequestCallback) => {
       frames.set(++nextFrame, callback);
@@ -240,6 +283,10 @@ function gamepadPage(t: TestContext) {
     },
     pointAt: (view: string) => {
       page.fromApp({ id: 3, call: "screen.input", params: { view, input: { t: "pointer", kind: "move", x: 0.5, y: 0.5, buttons: 0 } } });
+    },
+    visibility: (state: "visible" | "hidden") => {
+      document.visibilityState = state;
+      document.dispatchEvent(new Event("visibilitychange"));
     },
     unplug: () => { pads = []; },
     frame: (at: number) => {
@@ -283,6 +330,23 @@ test("stopping releases the controller's screen before any pointer input", (t) =
   g.page.stop();
   assert.deepEqual(g.inputs.at(-1), { view: "a", input: padGone(0) });
   assert.equal(g.frames.size, 0);
+});
+
+test("hiding the tab releases its gamepad and showing it reads the current state", (t) => {
+  const g = gamepadPage(t);
+  g.open(1, "a");
+  g.frame(0);
+  g.visibility("hidden");
+  assert.deepEqual(g.inputs, [
+    { view: "a", input: padInput(heldPad) },
+    { view: "a", input: padGone(0) },
+  ]);
+  assert.equal(g.frames.size, 0);
+  g.open(2, "b");
+  assert.equal(g.frames.size, 0, "view updates do not restart controller reads while hidden");
+  g.visibility("visible");
+  g.frame(1);
+  assert.deepEqual(g.inputs.slice(2), [{ view: "b", input: padInput(heldPad) }]);
 });
 
 test("the core stopped or the page hidden: the views gone, the microphone let go of", () => {

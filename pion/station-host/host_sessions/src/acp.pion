@@ -46,6 +46,10 @@ struct AcpProcess {
   mut sign_in_until : Option[Int64]
   mut sign_in_opened_at : Option[Int64]
   mut last_said : String
+  // fx: the message it said last (its `messageId`) and that message's text alone: fx says why a turn failed in a
+  // message of its own, its last (parse_acp `Session::heard_said`).
+  mut said_msg : String
+  mut said_in_msg : String
 }
 
 fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, state : AgyState, profile_id~ : String = "") -> AcpProcess {
@@ -54,7 +58,7 @@ fn AcpProcess::new(io : AgentIo, spec : station_drivers::DriverLaunchSpec, input
   let warm = AcpWarmMeta::empty()
   warm.current_model = if spec.runtime is Devin && input.model != "" { devin_logical_model(input.model) } else { input.model }
   warm.current_effort = input.effort
-  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:""}
+  AcpProcess::{io:io,parts:pieces::Pieces::new(),kept:KeptTranscript::new(input.profile_home,rt),state:state,session:"",models:base_codec::json_null(),default_model:"",tools:"",owner:"",opening:false,proxied:proxied,transport_unknown:false,fast_reset:None,warm:warm,pending_lines:[],runtime:rt,profile_id:profile_id,sign_in_until:None,sign_in_opened_at:None,last_said:"",said_msg:"",said_in_msg:""}
 }
 
 // Forward a live ACP step through `bridge_emit_live` with the current run's secret redaction list.
@@ -108,6 +112,7 @@ fn acp_opening(spec : station_drivers::DriverLaunchSpec, run : AcpRun, session :
   let mcp = match base_codec::json_parse(spec.mcp_config_json.unwrap_or("[]")) { Ok(j) => j; Err(_) => base_codec::json_arr([]) }
   let o = [("cwd",base_codec::json_str(spec.cwd)),("mcpServers",mcp)]
   for pair in run.opening { o.push(pair) }
+  for pair in run.fx_opening(load,session) { o.push(pair) }
   match run.meta { Some(m) => o.push(("_meta",m)); None => () }
   if load { o.push(("sessionId",base_codec::json_str(session))) }
   base_codec::json_obj(o)
@@ -145,7 +150,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
       self.session = ""
     }
     self.loading = self.session != ""
-    return self.send(p.io,acp_ask("open",if self.loading { "session/load" } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
+    return self.send(p.io,acp_ask("open",if self.loading { run.resume_method() } else { "session/new" },acp_opening(spec,run,self.session,self.loading)))
   }
   self.stage = 4
   // (open now: its next turns are prompted on it at once, unless the station's tools are told elsewhere by then)
@@ -169,6 +174,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   p.owner = self.prompt_id
   p.kept.prompted(self.prompt_id,effective_said,on_live=acp_emit_live(input,run.secrets))
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
+  run.fx_given()
   p.opening = false
   if self.publish_id && !input.report(Request::RuntimeId(input.key,input.turn,self.session)) { return Err("station stopped") }
   if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -182,6 +188,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
 fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken, retry_open~ : Bool = false, skills_dir~ : Option[String] = None, stop_grace_ms~ : Int64 = STOP_GRACE_MS, fail_kind~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   if prompt != "" {
     p.last_said = ""
+    p.said_in_msg = ""
     p.warm.silent_since_wall_ms = None
     p.state.reset_proxy_rearms()
   }
@@ -190,6 +197,8 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
     None => input.skills_dir
   }
   let run = AcpRun::of(spec,input)
+  // (fx's context as its last call left it: fx.ts keeps it with the session)
+  if spec.runtime is Fx { run.context[0] = p.warm.fx_context[0]; run.context[1] = p.warm.fx_context[1] }
   run.agy_retry_experiments = retry_open && p.session == ""
   if p.session != "" {
     if p.warm.current_model != "" && run.model == "" { run.model = p.warm.current_model }
@@ -407,7 +416,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         let up = prop(prop(frame,"params"),"update")
         acp_track_last_said(p, frame, o.session, o.stage)
         // (Kiro's config options said anew, its snapshot's: kiro.ts `heard`, `absorb`)
-        if spec.runtime is Kiro && field(up,"sessionUpdate") == "config_option_update" {
+        if (spec.runtime is Kiro || spec.runtime is Fx) && field(up,"sessionUpdate") == "config_option_update" {
           match prop(up,"configOptions") { Arr(_) => p.warm.config_options = prop(up,"configOptions"); _ => () }
         }
         if spec.runtime is Devin && field(up,"sessionUpdate") == "config_option_update" {
@@ -422,6 +431,10 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
         }
         run.updated(kept,prop(frame,"params"),o.session,o.prompt_id)
+        if spec.runtime is Fx {
+          if run.context[0] > 0 { p.warm.fx_context[0] = run.context[0] }
+          if run.context[1] > 0 { p.warm.fx_context[1] = run.context[1] }
+        }
         if spec.runtime is Devin && run.calls > 0 {
           p.warm.devin_usage = Some(DevinTurnUsage::{ run: run.devin_run, calls: run.calls, last_call: run.last_call, context: run.context[0], window: run.context[1] })
         }
@@ -511,6 +524,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         if !run.session_valid(o.session) { finish_chunk(idx,acked); return Err("invalid ACP session id") }
         // (what it runs on checked before the session id is kept anywhere: agy.ts `ready` AgyNoCatalog)
         for ask in run.opened(o.session,res)? { o.asks.push(ask) }
+        run.fx_named(o.session,!o.loading)
         p.opened_on(res)
         if run.keeps {
           kept.named(o.session,spec.cwd,!o.loading,header=run.header)
@@ -525,7 +539,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         o.stage = 3
       } else if o.stage == 3 {
         p.answered(o.waiting)
-        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro => p.warm.config_options = prop(res,"configOptions"); _ => () }
+        match prop(res,"configOptions") { Arr(_) if spec.runtime is Kiro || spec.runtime is Fx => p.warm.config_options = prop(res,"configOptions"); _ => () }
         for ask in run.followed(o.waiting,res,o.session) { o.asks.push(ask) }
       } else if o.stage == 4 {
         let stop_reason = field(res,"stopReason")
@@ -559,7 +573,18 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
             return match w { Some(world) => state.wait_idle(world,input,stop,p.io.pid); None => Ok(()) }
           }
           "cancelled" => return if asked_stop >= 0L { Ok(()) } else { Err("agent interrupted the ACP turn") }
-          "refusal" => return Err("the model refused")
+          "refusal" => {
+            if spec.runtime is Fx {
+              match acp_fx_refusal(p) {
+                Some((kind, message)) => {
+                  if fail_kind.length() > 0 { fail_kind[0] = kind }
+                  return Err(message)
+                }
+                None => ()
+              }
+            }
+            return Err("the model refused")
+          }
           _ => return Err("agent interrupted the ACP turn")
         }
       }

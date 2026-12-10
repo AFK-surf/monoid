@@ -44,7 +44,7 @@ test "parity(replica-low-disk): multi-peer Copies::targets failover skips DISK_L
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // Initial targets pick the first 2 rendezvous peers (replica_copies == 2).
@@ -204,7 +204,7 @@ test "replica-transcript parity: production Copies transcript sweep retry backof
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
 
   // 1. Session change schedules transcript sweep at now + TRANSCRIPT_GATHER_MS (30s) and gather at now + GATHER_MS (1s).
@@ -497,7 +497,7 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
     told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
     want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
     heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
-    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
   }
   let initial_keepers = c.keepers_of(ws)
   debug_assert(initial_keepers.length() == 2, "2 initial keepers")
@@ -559,4 +559,56 @@ test "parity(replica-stations): bounded offline backoff (<=154 asks/day) and Cop
   debug_assert(targets_after_up.contains(new_keepers[0]) && targets_after_up.contains(new_keepers[1]), "final targets match new keepers")
 
   let _ = remove_tree_under_root(parent, data)
+}
+
+test "a station found off the local network is left out a while, longer each time, and back in the places to be levelled once that is over" {
+  let (_, data) = rw3_tmp("not-lan")
+  let ws = RW3_HOME
+  let origin = RW3_ORIGIN
+  let p1 = "1111111111111111111111111111111111111111111111111111111111111111"
+  let of_map : Map[String, Array[String]] = Map::new()
+  of_map.set(ws, [origin, p1])
+  let handle = rw3_make_handle(data)
+  let c = Copies::{
+    data: data, real: data, plane: host_mesh::PlaneInbox::new(), handle: handle, stop: handle.stop, exports: Channel::new(1),
+    here: origin, home: ws, known_rosters: true, of: of_map, workspaces: [ws],
+    placed: "", said: "", places_due: false, places_at: -1L, places_tries: 0, disk_at: -1L,
+    backup: station_replica::read_backup_config(base_codec::json_null()),
+    told_sessions: [], told_threads: [], removed_sessions: [], removed_threads: [], marks: [],
+    want_transcripts: false, gather_at: -1L, transcripts_at: -1L, retry_at: -1L, export_tries: 0,
+    heads: Map::new(), keeping: Map::new(), levelling: 0, relevel: Map::new(),
+    accepts: Map::new(), old: Map::new(), online: Map::new(), hellos: Map::new(), next: 0L, hand_at: -1L, hand_tries: 0, hand_backoff: Map::new(), peer_zstd: Map::new(), peer_patch: Map::new(), clock_ms: None, sent: SentMinutes::new(), not_lan: Map::new(), not_lan_tries: Map::new(),
+  }
+  debug_assert(c.targets(ws) == [p1], "the other station is a place")
+  // (its first copy asked while its connection's path is not direct yet: its place's record let go as it left them)
+  c.found_not_lan(p1, 1000L)
+  debug_assert(c.targets(ws).length() == 0, "left out")
+  c.prune_non_targets(ws)
+  debug_assert(!c.keeping.contains(ws + "\n" + p1), "no record of it kept")
+  debug_assert(c.delay(1000L) == NOT_LAN_FIRST_MS, "woken when it is let back in: " + c.delay(1000L).to_string())
+  c.found_not_lan(p1, 2000L)
+  debug_assert(c.not_lan.get(p1) == Some(1000L + NOT_LAN_FIRST_MS), "asks under way at once are one finding")
+  debug_assert(c.not_lan_over(1000L + NOT_LAN_FIRST_MS - 1L).length() == 0, "not before")
+  debug_assert(c.not_lan_over(1000L + NOT_LAN_FIRST_MS) == [ws], "its workspace levelled again once it is over")
+  debug_assert(c.targets(ws) == [p1], "a place again")
+  // (still off it: twice as long, up to NOT_LAN_MS)
+  let t2 = 1000L + NOT_LAN_FIRST_MS
+  c.found_not_lan(p1, t2)
+  debug_assert(c.not_lan.get(p1) == Some(t2 + 2L * NOT_LAN_FIRST_MS), "twice as long")
+  let mut found = t2
+  for _ in 0..<10 {
+    found = c.not_lan.get(p1).unwrap_or(0L)
+    let _ = c.not_lan_over(found)
+    c.found_not_lan(p1, found)
+  }
+  let at = c.not_lan.get(p1).unwrap_or(0L)
+  debug_assert(at == found + NOT_LAN_MS, "at most NOT_LAN_MS")
+  // (a copy's ask gone to it: found off it again later, from NOT_LAN_FIRST_MS again)
+  let _ = c.not_lan_over(at)
+  c.lan_went(p1)
+  c.found_not_lan(p1, at)
+  debug_assert(c.not_lan.get(p1) == Some(at + NOT_LAN_FIRST_MS), "starts over")
+  // (a copy's ask gone to it while still marked, as a hello's level can: let back in at once)
+  c.lan_went(p1)
+  debug_assert(c.targets(ws) == [p1], "a place again at once")
 }

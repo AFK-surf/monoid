@@ -305,8 +305,16 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["ways", vec("WayRow")],
     ["off", "u32", { doc: "How many are turned off." }],
     ["offLabel", "String", { doc: "全部开启, 已关闭 2 项: the workspace page's 中继 row says it." }],
+    ["gitIdentity", opt("GitIdentityShown"), { doc: "The person's own Git commit identity in the workspace, shown on its settings page (views/git-identity.ts `shown`)." }],
     ["agyFileInput", "bool", { default: true, doc: "Experimental: send Antigravity chat messages as temporary pasted-text files read by the agent (`workspaceSettings.set`)." }],
   ], { doc: "How a workspace's members' devices reach its stations (the `workspaceWays` view, views/ways.ts): still.fail's relays,\nthe workspace's own, the ways straight to a station; each on or turned off. As its stations keep them\n(views/ways-stations.ts), else from `/v1/me`; kept on the device." }),
+  GitIdentityShown: struct([
+    ["gitName", "String", { doc: "Its `user.name`: this device's edit not yet taken by every station, else what they confirmed; \"\" for none." }],
+    ["gitEmail", "String", { doc: "Its `user.email`, as `gitName`." }],
+    ["outdated", vec("String"), { doc: "The stations of the workspace too old to keep it, by name." }],
+    ["error", "String", { doc: "The first of its stations' last failures carrying it; \"\" for none." }],
+    ["seq", "u32", { doc: "How many times what it shows changed in this run of the core." }],
+  ], { doc: "A person's own Git commit identity in a workspace, as carried to its stations (`gitIdentity.setMine`)." }),
   WayRow: struct([
     ["id", "String", { doc: "A relay's URL, or the kind (lan, tailnet, direct): what `workspace.setWay` is given." }],
     ["kind", "String", { doc: "relay | lan | tailnet | direct" }],

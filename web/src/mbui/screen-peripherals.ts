@@ -354,9 +354,13 @@ export class ScreenPeripherals {
 
   // ---- controllers
 
+  #visiblePadView(): string | null {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return null;
+    return this.views.padView();
+  }
+
   #pads(): void {
-    const view = this.views.padView();
-    if (view === null) {
+    if (this.#visiblePadView() === null) {
       this.#padsLetGo();
       return;
     }
@@ -371,7 +375,7 @@ export class ScreenPeripherals {
 
   /// The controllers read once, each one's state sent where it is due; whether to read them again next frame.
   #padRead(at: number): boolean {
-    const view = this.views.padView();
+    const view = this.#visiblePadView();
     if (view === null) {
       this.#padsLetGo();
       return false;
@@ -412,10 +416,17 @@ export class ScreenPeripherals {
     this.#heard = true;
     addEventListener("gamepadconnected", () => this.sync());
     addEventListener("gamepaddisconnected", () => this.sync());
+    // Hidden tabs can stop getting animation frames. Release held inputs without waiting for another frame.
+    document.addEventListener("visibilitychange", () => this.#pads());
     document.addEventListener("fullscreenchange", () => this.sync());
     document.addEventListener("pointerlockchange", () => {
-      // (let go of by the person, Escape: pressed on the picture again to hold it again)
-      if (document.pointerLockElement !== this.#reach.canvas()) this.#locked = null;
+      const canvas = this.#reach.canvas();
+      if (!canvas || document.pointerLockElement !== canvas) {
+        this.#locked = null;
+      } else if (this.#locked === null) {
+        // The view stopped driving while the browser was still granting the lock.
+        this.#unlockPointer();
+      }
     });
     for (const name of ["pointerdown", "pointermove", "pointerup"]) addEventListener(name, this.#held as EventListener, { capture: true });
   }

@@ -266,6 +266,8 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       name,
       image: STATION_IMAGE,
       volume: name,
+      // (where the station keeps its home, data and identity, station/l4es: said here, L4ES's default is its own)
+      volume_mount: "/var/lib/stillfail",
       ...(size === "large" ? { size } : {}),
       semi_persistent: true,
       keep: true,

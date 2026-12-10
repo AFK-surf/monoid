@@ -128,7 +128,7 @@ fn s_any_obj(desc : String, extra_props : Bool) -> base_codec::Json {
 }
 
 fn runtime_kinds() -> Array[String] {
-  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"]
+  ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"]
 }
 
 fn person_prop() -> base_codec::Json {
@@ -364,7 +364,7 @@ fn append_chat_tools(out : Array[ToolDecl]) -> Unit {
           ("text", s_str("The first message, standing on its own: what its agent is to do and what it needs for it (it does not see your chat). Markdown.")),
           ("title", s_str("The chat's name, in their language (up to 120 characters); left out, its agent names it.")),
           ("station", s_str("Another station of the workspace to open it on (name or id). Left out: this station.")),
-          ("runtime", s_str_enum(runtime_kinds(), "Its agent's runtime (dsh: DeepSeek Harness, grok: Grok Build, hermes: Hermes Agent, agy: Antigravity CLI, copilot: GitHub Copilot). With a model and no runtime: the opener's runtime.")),
+          ("runtime", s_str_enum(runtime_kinds(), "Its agent's runtime (dsh: DeepSeek Harness, grok: Grok Build, hermes: Hermes Agent, agy: Antigravity CLI, copilot: GitHub Copilot, fx: Vercel's fx). With a model and no runtime: the opener's runtime.")),
           ("model", s_str("Full model ID (e.g. gpt-6.2-astra). Omitted: the person's clearly most-used model, of runtime if given.")),
           ("effort", s_str("Its agent's reasoning effort. Default: the one the person opened most chats with on that runtime and model there lately, else the model's.")),
           ("speed", s_str_enum(["standard", "fast", "ultrafast"], "Overrides fast. Ultrafast needs a supported Codex model and ChatGPT plan.")),

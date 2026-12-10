@@ -117,7 +117,7 @@ fn reused_ended(db : sql_db::Db, ws : String, g : Lease) -> Bool {
 // The vault owner's sub where a use of `found` may be approved for all the chats they start here (`#mineOf`), else "":
 // its item shared so, in a personal vault of this workspace (not the plain library or another workspace's item); the
 // chat started by that owner, who decides it (`owner`), and theirs alone (`own_chat`).
-fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing) -> Result[String, GrantError] {
+fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, found : FoundListing, memo~ : Option[OwnMemo] = None) -> Result[String, GrantError] {
   if found.cross.is_some() || found.vault == "" || found.vault == "plain" || member_sub == "" { return Ok("") }
   if !(base_codec::json_get(listing_of(db, ws, found.vault, found.item), "mine") is Some(Bool(true))) { return Ok("") }
   let vault = match db.first("SELECT body FROM vaults WHERE ws=? AND id=?", [text(ws), text(found.vault)]) {
@@ -129,7 +129,34 @@ fn mine_of(db : sql_db::Db, ws : String, session : String, owner : String, membe
   if field(vault, "owner") != member_sub || !arr(vault, "members").contains(member_sub) { return Ok("") }
   let starter = listing_owner(db, session, "")?
   if starter != owner { return Ok("") }
-  Ok(if own_chat(db, session, starter, []) { member_sub } else { "" })
+  let own = match memo {
+    Some(m) => match m.own {
+      Some(b) => b
+      None => {
+        let b = own_chat(db, session, starter, [])
+        m.own = Some(b)
+        b
+      }
+    }
+    None => own_chat(db, session, starter, [])
+  }
+  Ok(if own { member_sub } else { "" })
+}
+
+// One secret_list call's memo of whether its chat is its starter's own (`own_chat`), so it walks the chat once.
+struct OwnMemo {
+  mut own : Option[Bool]
+}
+
+// secret_list: whether this chat's request for `item` of `vault` (listed as `listing`) as secret_use asks it by default
+// (here, its first mode that is not a sign-in) would be offered for all the chats its owner starts here (ask.pion `mine`,
+// secrets.ts `offersMine`).
+fn offers_mine(db : sql_db::Db, ws : String, session : String, owner : String, member_sub : String, vault : String, item : String, listing : base_codec::Json, memo : OwnMemo) -> Bool {
+  let mut asked = false
+  for m in arr(listing, "modes") { if m != "browser" { asked = true; break } }
+  if !asked || !(base_codec::json_get(listing, "mine") is Some(Bool(true))) { return false }
+  let found = FoundListing::{ vault: vault, item: item, name: "", about: "", modes: [], hosts: [], lasts: "", owner: owner, cross: None }
+  match mine_of(db, ws, session, owner, member_sub, found, memo=Some(memo)) { Ok(sub) => sub != ""; Err(_) => false }
 }
 
 // What a use granted at once by another chat's grant is: the request (`q`, `hosts` as asked) of `session` for `item` of
