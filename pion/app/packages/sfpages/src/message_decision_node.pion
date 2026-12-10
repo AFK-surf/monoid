@@ -308,7 +308,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             if with_options {
               o.box(fn(r) {
                 sf::style_node(r, fn() { outcome_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h), fn(from) { decision_history(m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+                sf::ask_history_trigger_node(r, fn() { [text::span(words())] }, fn() { settled_line }, signals::untracked(fn() { sf::ui_theme().leading(settled_leading).unwrap_or(settled_line_h) }), fn(from) { decision_history(m, from) }, loc="src/sfpages/message_decision_node.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/message_decision_node.pion@stillfail")
               |> ignore

@@ -232,7 +232,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
         t.shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui") |> ignore
         t.box(fn(w) {
           w
-          .words(.By(title), look=toast_words_look(.Xl2, .L7, 600, true), loc="src/controls/confirm_node.pion@ui")
+          .words(.By(title), loc="src/controls/confirm_node.pion@ui").words_look(.By(fn() { toast_words_look(.Xl2, .L7, 600, true) }), loc="src/controls/confirm_node.pion@ui")
           .ink(.By(fn() { theme().color(.Fg) }), loc="src/controls/confirm_node.pion@ui")
           .shrink(.Is(1.0), loc="src/controls/confirm_node.pion@ui")
           .min_width(.Is(Some(0.0)), loc="src/controls/confirm_node.pion@ui")
@@ -261,7 +261,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     }
     d.show(fn() { words() != "" }, at_once=true, fn(t) {
       t
-      .words(.By(words), look=toast_words_look(.Meta, .L6, 400, true), loc="src/controls/confirm_node.pion@ui")
+      .words(.By(words), loc="src/controls/confirm_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L6, 400, true) }), loc="src/controls/confirm_node.pion@ui")
       .ink(.By(overlay_muted_ink), loc="src/controls/confirm_node.pion@ui")
       .alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui")
       |> ignore
@@ -269,7 +269,7 @@ fn confirm_panel(parent : view::View, layer : view::View, look : () -> ui::Look,
     if warning != "" {
       d.box(fn(t) {
         t
-        .words(.Is(warning), look=toast_words_look(.Meta, .L6, 400, true), loc="src/controls/confirm_node.pion@ui")
+        .words(.Is(warning), loc="src/controls/confirm_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L6, 400, true) }), loc="src/controls/confirm_node.pion@ui")
         .ink(.By(fn() { theme().color(ui::Color::Danger) }), loc="src/controls/confirm_node.pion@ui")
         .alpha(.By(words_in), loc="src/controls/confirm_node.pion@ui")
         |> ignore

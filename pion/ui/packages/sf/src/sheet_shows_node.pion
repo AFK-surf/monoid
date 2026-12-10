@@ -392,6 +392,8 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
   let further = match further { Some(v) => v, None => fn() { false } }
 
   let th = fn() { theme() }
+  // (what is made once with a size of the theme as it is then: a mark's, its line; the rest follows it)
+  let th_made = signals::untracked(th)
   let ink = fn() {
     let p = th().p
     if disabled() {
@@ -418,15 +420,15 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
     let lead = fn(at : view::View) {
       first_line_node(at, .Ui, fn(l) {
         match mark {
-          Some(m) => l.box(fn(b) { m(b, th().items.mark) }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+          Some(m) => l.box(fn(b) { m(b, th_made.items.mark) }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
           Option::None =>
           l.show(fn() { icon() != "" }, at_once=true, fn(i) {
             i.pick(icon, at_once=true, fn(slot, name) {
-              icon_node(slot, name, th().items.mark, .By(fn() { if danger() { ink() } else { th().p.muted } }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+              icon_node(slot, name, th_made.items.mark, .By(fn() { if danger() { ink() } else { th().p.muted } }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
             }, loc="src/controls/sheet_shows_node.pion@ui")
           }, loc="src/controls/sheet_shows_node.pion@ui")
         }
-      }, leading=th().items.mark_line, loc="src/controls/sheet_shows_node.pion@ui")
+      }, leading=th_made.items.mark_line, loc="src/controls/sheet_shows_node.pion@ui")
       |> ignore
     }
     let first = fn(at : view::View) {
@@ -474,7 +476,7 @@ fn sheet_row_node(parent : view::View, label : () -> String, on : () -> Bool, pr
         |> ignore
         // (in past what leads it and the gap after it: lead_in)
         lines.box(fn(under) {
-          under.padding(.Is((if leads { th().items.mark + sheet_row_gap } else { 0.0 }, 0.0, 0.0, 0.0)), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
+          under.padding(.By(fn() { (if leads { th().items.mark + sheet_row_gap } else { 0.0 }, 0.0, 0.0, 0.0) }), loc="src/controls/sheet_shows_node.pion@ui") |> ignore
           words_node(under, fn() { note }, fn() { sheet_row_note }, loc="src/controls/sheet_shows_node.pion@ui") |> ignore
         }, loc="src/controls/sheet_shows_node.pion@ui")
         |> ignore

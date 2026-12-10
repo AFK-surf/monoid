@@ -1,4 +1,5 @@
 import "dmath"
+import "signals"
 import "view"
 
 // A place of a bottom bar (or of its panel's rows) in its slot, as a node of the window's tree: its icon (28) in the
@@ -33,7 +34,8 @@ pub fn bar_place_node(at : view::View, icon : String, glance : Option[() -> Glyp
 
   let idle_ink = fn() { if theme().dark { 0xD1D5DBFFL } else { 0x6B7280FFL } }
   let lit_ink = fn() { if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL } }
-  let has_label = label() != ""
+  // (labelled or not as it is made: how it is laid out, a snapshot; the label itself follows the language below)
+  let has_label = signals::untracked(label) != ""
   let icon_size = if has_label { 22.0 } else { 28.0 }
   at
   .made_for(loc)

@@ -571,7 +571,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                     |> ignore
                     hdr.box(fn(tw) {
                       tw
-                      .words(.By(cur_title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+                      .words(.By(cur_title), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
                       .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
                       |> ignore
                     }, loc="src/controls/menu_node.pion@ui")
@@ -863,7 +863,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           icon_node(btn, "chevron-left", 14.0, .By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
           btn.box(fn(w) {
             w
-            .words(.By(fn() { t("common.back") }), look=toast_words_look(.Meta, .L5, 500, false), loc="src/controls/menu_node.pion@ui")
+            .words(.By(fn() { t("common.back") }), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 500, false) }), loc="src/controls/menu_node.pion@ui")
             .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
             |> ignore
           }, loc="src/controls/menu_node.pion@ui")
@@ -884,7 +884,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
         th_box.padding(.Is((text_in, 0.0, text_in, 0.0)), loc="src/controls/menu_node.pion@ui").shrink(.Is(0.0), loc="src/controls/menu_node.pion@ui") |> ignore
         th_box.box(fn(tw) {
           tw
-          .words(.Is(lv_title), look=confirm_words_look(.Ui, .L5, 600), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(lv_title), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { confirm_words_look(.Ui, .L5, 600) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -906,7 +906,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           if c.words != "" {
             body_box.box(fn(w) {
               w
-              .words(.Is(c.words), look=confirm_words_look(.Meta, .L6, 400), loc="src/controls/menu_node.pion@ui")
+              .words(.Is(c.words), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { confirm_words_look(.Meta, .L6, 400) }), loc="src/controls/menu_node.pion@ui")
               .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
@@ -915,7 +915,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           if c.warning != "" {
             body_box.box(fn(w) {
               w
-              .words(.Is(c.warning), look=confirm_words_look(.Meta, .L6, 400), loc="src/controls/menu_node.pion@ui")
+              .words(.Is(c.warning), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { confirm_words_look(.Meta, .L6, 400) }), loc="src/controls/menu_node.pion@ui")
               .ink(.By(menu_confirm_warning_ink), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
@@ -1024,7 +1024,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
           }, loc="src/controls/menu_node.pion@ui")
           |> ignore
         }
-        static_btn(t("common.cancel"), false, false)
+        static_btn(signals::untracked(fn() { t("common.cancel") }), false, false)
         static_btn(c.action, true, c.danger)
       }
     }, loc="src/controls/menu_node.pion@ui")
@@ -1142,7 +1142,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           w.shrink(.Is(1.0), loc="src/controls/menu_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/menu_node.pion@ui").cuts(.Is(true), loc="src/controls/menu_node.pion@ui").allow_ellipsis(.Is(true), loc="src/controls/menu_node.pion@ui") |> ignore
         }
         w
-        .words(.By(fn() { item().label }), look=toast_words_look(.Ui, .L5, 400, false), loc="src/controls/menu_node.pion@ui")
+        .words(.By(fn() { item().label }), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
         .ink(.By(fn() { if off() { ui::tree_theme().color(.Subtle) } else if item().danger { menu_danger_ink() } else { ui::tree_theme().color(.Fg) } }), loc="src/controls/menu_node.pion@ui")
         |> ignore
       }, loc="src/controls/menu_node.pion@ui")
@@ -1151,7 +1151,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
         into.box(fn(s) { s.grow(.Is(1.0), loc="src/controls/menu_node.pion@ui") |> ignore }, loc="src/controls/menu_node.pion@ui") |> ignore
         into.box(fn(w) {
           w
-          .words(.Is(extra.value), look=toast_words_look(.Meta, .L5, 400, false), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(extra.value), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1202,7 +1202,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           // (its words a node of their own in it: what holds words is laid out as they are, not padded)
           u.box(fn(w) {
             w
-            .words(.Is(extra.note), look=toast_words_look(.Meta, .L5, 400, true), loc="src/controls/menu_node.pion@ui")
+            .words(.Is(extra.note), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 400, true) }), loc="src/controls/menu_node.pion@ui")
             .ink(.By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui")
             |> ignore
           }, loc="src/controls/menu_node.pion@ui")
@@ -1296,12 +1296,12 @@ fn menu_heading_node(b : view::View, label : () -> String, past : () -> Double, 
       if title_marked(signals::untracked(label)) {
         w
         .words_runs(.By(fn() { title_runs(label(), theme().p.accent_text) }), loc="src/controls/menu_node.pion@ui")
-        .words_look(.Is(toast_words_look(.Meta, .L4_75, 400, false)), loc="src/controls/menu_node.pion@ui")
+        .words_look(.By(fn() { toast_words_look(.Meta, .L4_75, 400, false) }), loc="src/controls/menu_node.pion@ui")
         .ink(.By(menu_heading_ink), loc="src/controls/menu_node.pion@ui")
         |> ignore
       } else {
         w
-        .words(.By(label), look=toast_words_look(.Meta, .L4_75, 400, false), loc="src/controls/menu_node.pion@ui")
+        .words(.By(label), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L4_75, 400, false) }), loc="src/controls/menu_node.pion@ui")
         .ink(.By(menu_heading_ink), loc="src/controls/menu_node.pion@ui")
         |> ignore
       }
@@ -1376,7 +1376,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
         |> ignore
         hdr.box(fn(tw) {
           tw
-          .words(.Is(snap_title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+          .words(.Is(snap_title), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
           .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
@@ -1425,7 +1425,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
             }
             into.box(fn(w) {
               w
-              .words(view::Live::Is(item.label), look=toast_words_look(ui::TextSize::Ui, ui::Leading::L5, 400, false), loc="src/controls/menu_node.pion@ui")
+              .words(view::Live::Is(item.label), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(ui::TextSize::Ui, ui::Leading::L5, 400, false) }), loc="src/controls/menu_node.pion@ui")
               .ink(view::Live::By(fn() { if item.disabled { ui::tree_theme().color(ui::Color::Subtle) } else if item.danger { menu_danger_ink() } else { ui::tree_theme().color(ui::Color::Fg) } }), loc="src/controls/menu_node.pion@ui")
               |> ignore
             }, loc="src/controls/menu_node.pion@ui")
@@ -1433,7 +1433,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
             if ex.value != "" {
               into.box(fn(sp) { sp.grow(view::Live::Is(1.0), loc="src/controls/menu_node.pion@ui") |> ignore }, loc="src/controls/menu_node.pion@ui") |> ignore
               into.box(fn(w) {
-                w.words(view::Live::Is(ex.value), look=toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, false), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
+                w.words(view::Live::Is(ex.value), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, false) }), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
               }, loc="src/controls/menu_node.pion@ui")
               |> ignore
             }
@@ -1479,7 +1479,7 @@ fn menu_leaving_level_node(parent : view::View, snap_title : String, snap_items 
                   (if ex.mark is Some(_) && !mark_leads { menu_check_w + gap } else { 0.0 })
                   u.padding(view::Live::Is((w, 0.0, 0.0, 0.0)), loc="src/controls/menu_node.pion@ui") |> ignore
                   u.box(fn(w) {
-                    w.words(view::Live::Is(ex.note), look=toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, true), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
+                    w.words(view::Live::Is(ex.note), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(ui::TextSize::Meta, ui::Leading::L5, 400, true) }), loc="src/controls/menu_node.pion@ui").ink(view::Live::By(overlay_muted_ink), loc="src/controls/menu_node.pion@ui") |> ignore
                   }, loc="src/controls/menu_node.pion@ui")
                   |> ignore
                 }, loc="src/controls/menu_node.pion@ui")
@@ -1517,7 +1517,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
     r
     .row(.Is(true), loc="src/controls/menu_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/menu_node.pion@ui")
-    .min_height(.Is(Some(theme().rows.pick)), loc="src/controls/menu_node.pion@ui")
+    .min_height(.By(fn() { Some(theme().rows.pick) }), loc="src/controls/menu_node.pion@ui")
     .padding(.Is((text_in + reach, menu_row_over, text_in + reach, menu_row_over)), loc="src/controls/menu_node.pion@ui")
     .gap(.By(fn() { dmax(0.0, past() - menu_check_w) }), loc="src/controls/menu_node.pion@ui")
     .radius(.Is(small_panel_inner(r_menu)), loc="src/controls/menu_node.pion@ui")
@@ -1529,7 +1529,7 @@ fn menu_back_row_node(parent : view::View, title : () -> String, back : Option[(
     |> ignore
     r.box(fn(tw) {
       tw
-      .words(.By(title), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/menu_node.pion@ui")
+      .words(.By(title), loc="src/controls/menu_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/menu_node.pion@ui")
       .ink(.By(fn() { ui::tree_theme().color(.Fg) }), loc="src/controls/menu_node.pion@ui")
       |> ignore
     }, loc="src/controls/menu_node.pion@ui")

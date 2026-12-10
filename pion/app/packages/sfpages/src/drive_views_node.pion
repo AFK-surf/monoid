@@ -179,7 +179,7 @@ pub fn view_press(src : sfbase::Source, b : Browse, v : String, others? : Array[
 pub fn view_switch_node(parent : view::View, ways : () -> Array[String], value : () -> String, on_change : (String) -> Unit, tips? : sf::TipLayer) -> Unit {
   sf::seg_icons_node(parent, fn() {
     collections::arr_map(collections::arr_filter(view_icons, fn(w) { ways().contains(w.0) }), fn(w) { (w.0, w.1, sf::t("web-pages.drive.view." + w.0)) })
-  }, value, on_change, said=sf::t("web-pages.drive.view.label"), tips?=tips, loc="src/sfpages/drive_views_node.pion@stillfail")
+  }, value, on_change, said=signals::untracked(fn() { sf::t("web-pages.drive.view.label") }), tips?=tips, loc="src/sfpages/drive_views_node.pion@stillfail")
   |> ignore
 }
 

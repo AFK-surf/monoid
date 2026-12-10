@@ -416,7 +416,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         } else {
           // (its title, and at its end, in the room the title leaves, its model's control: said_row's `value`)
           sf::said_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn(e) {
-            model_triple_node(e, src, station, "connect:" + id, saved=sf::t("web-pages.connect.bindSaved"))
+            model_triple_node(e, src, station, "connect:" + id, saved=signals::untracked(fn() { sf::t("web-pages.connect.bindSaved") }))
           }, loc="src/sfpages/connect.pion@stillfail")
         }
       }, loc="src/sfpages/connect.pion@stillfail") }, loc="src/sfpages/connect.pion:cd_run_node:model")
@@ -431,7 +431,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.pion@stillfail") |> ignore
-          model_triple_node(e, src, station, "connect-worker:" + id, saved=sf::t("web-pages.connect.workerBindSaved"), instead=fn() {
+          model_triple_node(e, src, station, "connect-worker:" + id, saved=signals::untracked(fn() { sf::t("web-pages.connect.workerBindSaved") }), instead=fn() {
             if own() {
               ""
             } else if auto_on(false) {
@@ -596,7 +596,7 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
-      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }))
+      model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=signals::untracked(fn() { sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }) }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }
 }

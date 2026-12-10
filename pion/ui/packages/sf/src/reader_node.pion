@@ -1008,7 +1008,7 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
     style_node(place, fn() { desk_find_place() }, loc="src/controls/reader_node.pion@ui")
     place.box(fn(f) {
       style_node(f, fn() { desk_find_field().then(ui::style(border_color=.Data(alpha(paper().ink, desk_field_line)))) }, loc="src/controls/reader_node.pion@ui")
-      ui::field(f, r.search, placeholder_by=fn() { t("web-pages.drive.reader.findPlaceholder") }, line=if theme().touch { narrow_field_line_h } else { desk_field_line_h }, max_lines=1, enter_sends=true, size_by=fn() { if theme().touch { narrow_field_size } else { desk_field_size } }, colors_by=fn() {
+      ui::field(f, r.search, placeholder_by=fn() { t("web-pages.drive.reader.findPlaceholder") }, line=if signals::untracked(theme).touch { narrow_field_line_h } else { desk_field_line_h }, max_lines=1, enter_sends=true, size_by=fn() { if theme().touch { narrow_field_size } else { desk_field_size } }, colors_by=fn() {
         let p = paper()
         (p.ink, p.muted, p.accent)
       }, submitted=fn(_) { go_first() }, edited=fn(words) {

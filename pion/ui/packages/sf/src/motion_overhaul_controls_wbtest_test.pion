@@ -660,9 +660,10 @@ test "Bare async Segmented tap (200ms delayed chosen.set): thumb holds still unt
   }, theme=ui_theme_now)
   t.draw()
   let thumb_cx = fn() {
+    // (the thumb by its colour, whatever its alpha as it comes in: where it stands is what is held here)
     let lifted = ui::tree_theme().lifted
-    let rs = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == lifted && r.2 > 10.0 && r.3 > 10.0 })
-    if !(rs.length() == 1) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:800") }
+    let rs = collections::arr_filter(t.drawn_rects(), fn(r) { r.4 >> 8 == lifted >> 8 && r.2 > 10.0 && r.3 > 10.0 })
+    if !(rs.length() == 1) { panic("assert_eq failed at motion_overhaul_controls_wbtest.mbt:800: \{rs.length()} lifted rects") }
     rs[0].0 + rs[0].2 / 2.0
   }
   let start_cx = thumb_cx()

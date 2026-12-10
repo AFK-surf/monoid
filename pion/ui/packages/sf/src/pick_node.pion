@@ -126,7 +126,7 @@ pub fn pick_node(parent : view::View, open : () -> Bool, anchor : (view::View) -
           e.padding(.Is((ui::Space::px(.S2_5) + reach, ui::Space::px(.S2), ui::Space::px(.S2_5) + reach, ui::Space::px(.S2))), loc="src/controls/pick_node.pion@ui") |> ignore
           e.box(fn(w) {
             w
-            .words(.Is(t("common.noMatch")), look=toast_words_look(.Meta, .L5, 400, true), loc="src/controls/pick_node.pion@ui")
+            .words(.By(fn() { t("common.noMatch") }), loc="src/controls/pick_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 400, true) }), loc="src/controls/pick_node.pion@ui")
             .ink(.By(fn() { ui::tree_theme().color(.Muted) }), loc="src/controls/pick_node.pion@ui")
             |> ignore
           }, loc="src/controls/pick_node.pion@ui")
@@ -240,7 +240,7 @@ fn pick_row_node(cb : headless::Combobox[String], b : view::View, x : Choice, on
         w
         .grow(.Is(1.0), loc="src/controls/pick_node.pion@ui")
         // (20 a line, as menu_item sets its words)
-        .words(.Is(x.label), look=view::WordsLook::{ ..toast_words_look(.Ui, .L5, if on { 500 } else { 400 }, false), line: pick_row_line }, loc="src/controls/pick_node.pion@ui")
+        .words(.Is(x.label), loc="src/controls/pick_node.pion@ui").words_look(.By(fn() { view::WordsLook::{ ..toast_words_look(.Ui, .L5, if on { 500 } else { 400 }, false), line: pick_row_line } }), loc="src/controls/pick_node.pion@ui")
         .ink(.By(fn() {
           if x.disabled {
             ui::tree_theme().color(.Subtle)
@@ -257,10 +257,10 @@ fn pick_row_node(cb : headless::Combobox[String], b : view::View, x : Choice, on
         into.box(fn(w) {
           w
           // (its line the theme's for words of no line of their own, as menu_item's note at its end has it)
-          .words(.Is(x.value), look={
+          .words(.Is(x.value), loc="src/controls/pick_node.pion@ui").words_look(.By(fn() { {
             let l = toast_words_look(.Meta, .L5, 400, false)
             view::WordsLook::{ ..l, line: ui::tree_theme().text_line * l.size }
-          }, loc="src/controls/pick_node.pion@ui")
+          } }), loc="src/controls/pick_node.pion@ui")
           .ink(.By(fn() { library_theme().p.muted }), loc="src/controls/pick_node.pion@ui")
           |> ignore
         }, loc="src/controls/pick_node.pion@ui")
@@ -282,7 +282,7 @@ fn pick_row_node(cb : headless::Combobox[String], b : view::View, x : Choice, on
           u.padding(.Is((if panel { panel_icon_col + gap } else { 0.0 }, 0.0, 0.0, 0.0)), loc="src/controls/pick_node.pion@ui") |> ignore
           u.box(fn(w) {
             w
-            .words(.Is(x.note), look=toast_words_look(.Meta, .L5, 400, true), loc="src/controls/pick_node.pion@ui")
+            .words(.Is(x.note), loc="src/controls/pick_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 400, true) }), loc="src/controls/pick_node.pion@ui")
             .ink(.By(fn() { library_theme().p.muted }), loc="src/controls/pick_node.pion@ui")
             |> ignore
           }, loc="src/controls/pick_node.pion@ui")

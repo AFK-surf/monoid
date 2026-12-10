@@ -201,7 +201,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
       w.padding(.Is((0.0, toast_py - toast_action_in, 0.0, toast_py - toast_action_in)), loc="src/controls/toast_node.pion@ui").shrink(.Is(1.0), loc="src/controls/toast_node.pion@ui") |> ignore
       w.box(fn(x) {
         x
-        .words(.By(fn() { s.toast().title }), look=toast_words_look(.Ui, .L6, 400, true), loc="src/controls/toast_node.pion@ui")
+        .words(.By(fn() { s.toast().title }), loc="src/controls/toast_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L6, 400, true) }), loc="src/controls/toast_node.pion@ui")
         .ink(.By(fn() { library_theme().p.text }), loc="src/controls/toast_node.pion@ui")
         .alpha(.By(words), loc="src/controls/toast_node.pion@ui")
         |> ignore
@@ -216,7 +216,16 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
       .row(.Is(true), loc="src/controls/toast_node.pion@ui")
       .min_height(.Is(Some(toast_action_h)), loc="src/controls/toast_node.pion@ui")
       .padding(.Is((toast_px - toast_action_in, 1.0, toast_px - toast_action_in, 1.0)), loc="src/controls/toast_node.pion@ui")
-      .radius(.Is(if comma_look_set.untracked() { 6.0 } else { toast_action_h / 2.0 }), loc="src/controls/toast_node.pion@ui")
+      // (a capsule as tall as it is: its words' line at the system's size of words, 1 over and under, at least
+      // toast_action_h; a corner of the toast's at 2.0× follows it round, never a half-capsule)
+      .radius(.By(fn() {
+        if comma_look_set.untracked() {
+          6.0
+        } else {
+          let l = toast_words_look(.Ui, .L5, 600, false)
+          dmax(toast_action_h, ui::sp_at(a.words_scale(), l.line) + 2.0) / 2.0
+        }
+      }), loc="src/controls/toast_node.pion@ui")
       .lines_up(.Is(Some(.Middle)), loc="src/controls/toast_node.pion@ui")
       .ground(.By(fn() { alpha(library_theme().p.text, if lit() { 0.16 } else { 0.09 }) }), loc="src/controls/toast_node.pion@ui")
       |> ignore
@@ -224,7 +233,7 @@ fn toast_look(b : view::View, s : headless::ToastItem[Toast], key : String, widt
       a.box(fn(w) {
         // (its words faded in after the ground, as the toast's are)
         w
-        .words(.By(action), look=toast_words_look(.Ui, .L5, 600, false), loc="src/controls/toast_node.pion@ui")
+        .words(.By(action), loc="src/controls/toast_node.pion@ui").words_look(.By(fn() { toast_words_look(.Ui, .L5, 600, false) }), loc="src/controls/toast_node.pion@ui")
         .ink(.By(fn() { library_theme().p.text }), loc="src/controls/toast_node.pion@ui")
         .alpha(.By(words), loc="src/controls/toast_node.pion@ui")
         |> ignore

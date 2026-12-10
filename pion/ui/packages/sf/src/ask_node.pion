@@ -74,7 +74,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
           t.shrink(.Is(1.0), loc="src/controls/ask_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/ask_node.pion@ui") |> ignore
           t.box(fn(w) {
             w
-            .words(.Is(title), look=toast_words_look(.Xl2, .L7, 600, true), loc="src/controls/ask_node.pion@ui")
+            .words(.Is(title), loc="src/controls/ask_node.pion@ui").words_look(.By(fn() { toast_words_look(.Xl2, .L7, 600, true) }), loc="src/controls/ask_node.pion@ui")
             .ink(.By(fn() { theme().color(.Fg) }), loc="src/controls/ask_node.pion@ui")
             .shrink(.Is(1.0), loc="src/controls/ask_node.pion@ui")
             .min_width(.Is(Some(0.0)), loc="src/controls/ask_node.pion@ui")
@@ -103,7 +103,7 @@ pub fn ask_node(parent : view::View, open : () -> Bool, title : String, line : u
           }),)
           if hint != "" {
             b.box(fn(t) {
-              t.words(.Is(hint), look=toast_words_look(.Meta, .L5, 400, true), loc="src/controls/ask_node.pion@ui").ink(.By(fn() { theme().color(.Muted) }), loc="src/controls/ask_node.pion@ui") |> ignore
+              t.words(.Is(hint), loc="src/controls/ask_node.pion@ui").words_look(.By(fn() { toast_words_look(.Meta, .L5, 400, true) }), loc="src/controls/ask_node.pion@ui").ink(.By(fn() { theme().color(.Muted) }), loc="src/controls/ask_node.pion@ui") |> ignore
             }, loc="src/controls/ask_node.pion@ui")
             |> ignore
           }

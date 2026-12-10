@@ -67,7 +67,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       h.box(fn(id) {
         sf::style_node(id, fn() { wh_identity() }, in_row=true, loc="src/sfdesk/history.mbt:56:9-56:62@stillfail")
         id.min_width(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:57:9-57:36@stillfail") |> ignore
-        sfpages::model_triple_node(id, src, station, "session:" + key, saved=sf::t("web-pages.chat.pickSaved"))
+        sfpages::model_triple_node(id, src, station, "session:" + key, saved=signals::untracked(fn() { sf::t("web-pages.chat.pickSaved") }))
         id.show(at_once=true, fn() { settings::items(a(), "attention").length() > 0 }, fn(s) { wh_summary_node(s, a, tips) }, loc="src/sfdesk/history.mbt:59:9-59:116@stillfail")
       }, loc="src/sfdesk/history.mbt:55:7-60:9@stillfail")
       |> ignore

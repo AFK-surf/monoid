@@ -112,7 +112,13 @@ test "quote_card_node and composer_quote_card_node: blank line between paragraph
       page.width(.Is(Some(360.0)), loc="src/controls/quote_card_node_wbtest.mbt:135:9-135:36@ui").padding(.Is((16.0, 24.0, 16.0, 24.0)), loc="src/controls/quote_card_node_wbtest.mbt:135:9-135:74@ui").gap(.Is(16.0), loc="src/controls/quote_card_node_wbtest.mbt:135:9-135:88@ui") |> ignore
       quote_card_node(page, tips, fn() { "Claude" }, fn() { sample }, fn() { "agent" }, fn() { "" }, fn() { true }, fn() { }, loc="src/controls/quote_card_node_wbtest.mbt:136:9-145:10@ui")
       |> ignore
-      composer_quote_card_node(page, tips, fn() { "Claude" }, fn() { sample }, fn() { "agent" }, fn(b) { ui::field(b, comment, placeholder="说点什么", max_lines=1, enter_sends=true) |> ignore }, fn() { }, fn() { "移除引用" }, loc="src/controls/quote_card_node_wbtest.mbt:147:9-156:10@ui")
+      composer_quote_card_node(page, tips, fn() { "Claude" }, fn() { sample }, fn() { "agent" }, fn(b) {
+        // (its words as the app's composer has them over a quote card: composer_node's colors_by)
+        ui::field(b, comment, placeholder="说点什么", max_lines=1, enter_sends=true, colors_by=fn() {
+          let p = theme().p
+          (p.text, p.subtle, p.accent)
+        }) |> ignore
+      }, fn() { }, fn() { "移除引用" }, loc="src/controls/quote_card_node_wbtest.mbt:147:9-156:10@ui")
       |> ignore
     }, loc="src/controls/quote_card_node_wbtest.mbt:134:7-158:9@ui")
     |> ignore
@@ -124,7 +130,7 @@ test "quote_card_node and composer_quote_card_node: blank line between paragraph
     if !(preview.0.contains("第一段：\n• 列表项一")) { panic("assertion failed at quote_card_node_wbtest.mbt:169: line 2 draws next paragraph without blank line: \{utf16::debug_quote(preview.0)}") }
     if preview.0.contains("\n\n") { panic("assertion failed at quote_card_node_wbtest.mbt:173: no consecutive blank line in preview: \{utf16::debug_quote(preview.0)}") }
   }
-  if !(tr.audit() == []) { panic("assert_eq failed at quote_card_node_wbtest.mbt:175: audit clean") }
+  if !(tr.audit() == []) { panic("assert_eq failed at quote_card_node_wbtest.mbt:175: audit clean: \{tr.audit().join(" | ")}") }
 }
 
 ///|

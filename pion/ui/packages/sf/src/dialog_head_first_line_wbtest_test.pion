@@ -332,7 +332,9 @@ test "dialog corner ladder stays isolated from global corner_ladder and rejects 
   // Desktop pane card row-end action keeps (16, 10), unaffected by dialog_small_corner (6).
   if !(corner_step(card_corner, 24.0) == Some((16.0, 10.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:354") }
   if !(corner_step(dialog_card_corner, 16.0, ladder=dialog_corner_ladder) == Some((16.0, 6.0))) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:355") }
-  // Cross-ladder nesting (14pt box 12pt inside a 26pt page card) is still caught by corner_faults.
+  // Nesting across the ladders (a 14pt box 12pt inside a 26pt page card): concentric with the card (26 - 12 = 14), so
+  // corner_faults takes it; invar's corner rule asks what follows a corner for concentric (the ladder's least as its
+  // floor), never for one of the ladder's own steps.
   let cross_tree = fn(root : view::View) {
     ui::set_tree_theme(ui_theme_now)
     root.box(fn(card) {
@@ -359,8 +361,7 @@ test "dialog corner ladder stays isolated from global corner_ladder and rejects 
   t.check_looks(false)
   t.draw()
   let cf = t.corner_faults()
-  if !(cf.length() > 0) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:390: expected cross-ladder corner fault for 14pt inside 26pt card") }
-  if !(cf[0].contains("[42, 26, 24, 18, 10]")) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:391: fault should cite only the global ladder: \{cf[0]}") }
+  if !(cf.length() == 0) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:390: a 14pt box 12pt inside a 26pt card is concentric: \{cf.join(" | ")}") }
 
   // Same-ladder nesting (14pt box 8pt inside a 22pt dialog card) passes cleanly.
   let dialog_tree = fn(root : view::View) {

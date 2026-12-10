@@ -305,7 +305,8 @@ fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style
       collections::arr_map(runs, fn(r) { if r.face is Option::None { text::Run::{ ..r, face: Some(face) } } else { r } })
     }
   })
-  let look = ui::style_words(style)
+  // (how it is laid out, as it is made: whether it wraps, a snapshot; its look follows the theme below)
+  let look = signals::untracked(fn() { ui::style_words(style) })
   let said = style.base
   w.words_runs(.By(runs), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   match style_by {
@@ -313,7 +314,7 @@ fn pen_words(w : view::View, in_row : Bool, runs : () -> Array[text::Run], style
       let st = by_choice(f)
       w.words_look(view::Live::By(fn() { ui::style_words(st()) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::By(fn() { ui::style_ink(st()) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
     }
-    Option::None => w.words_look(view::Live::Is(look), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::Is(ui::style_ink(style)), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
+    Option::None => w.words_look(view::Live::By(fn() { ui::style_words(style) }), loc="src/sfpages/share_pen.pion@stillfail").ink(view::Live::By(fn() { ui::style_ink(style) }), loc="src/sfpages/share_pen.pion@stillfail") |> ignore
   }
   match said.w {
     Some(ui::Len::Full) | Some(.Grow(_)) => {

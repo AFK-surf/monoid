@@ -283,7 +283,24 @@ def toml(path):
 
 
 with open(fetch, encoding='utf-8') as f:
-    by_name = {p['name']: p['dir'] for p in json.load(f)['packages']}
+    fetched = json.load(f)['packages']
+
+
+def fetched_dir(name, v):
+    """The checkout a git dependency names: by the package it says (`package = "<name>"` renames it), and where one
+    name is fetched at more than one ref or subdir (a renamed copy beside another's), by its ref and subdir too."""
+    m = re.search(r'\bpackage\s*=\s*"([^"]*)"', v)
+    pkg = m.group(1) if m else name
+    hits = [p for p in fetched if p['name'] == pkg]
+    if len(hits) > 1:
+        sub = re.search(r'\bsubdir\s*=\s*"([^"]*)"', v)
+        tag = re.search(r'\btag\s*=\s*"([^"]*)"', v)
+        rev = re.search(r'\brev\s*=\s*"([^"]*)"', v)
+        hits = [p for p in hits
+                if (not sub or p.get('subdir') == sub.group(1))
+                and (not tag or p.get('ref') == 'tag:' + tag.group(1))
+                and (not rev or p.get('rev') == rev.group(1))] or hits
+    return hits[0]['dir'] if hits else None
 
 out, seen_args, seen_dirs, order = [], set(), set(), []
 
@@ -304,8 +321,8 @@ def visit(d):
         m = re.search(r'\bpath\s*=\s*"([^"]*)"', v)
         if m:
             visit(os.path.join(d, m.group(1)))
-        elif name in by_name:
-            visit(by_name[name])
+        elif fetched_dir(name, v):
+            visit(fetched_dir(name, v))
         else:
             sys.exit('link-stillfail.sh: %s depends on %s, which `pionc fetch pion/app` does not resolve' % (d, name))
 

@@ -100,7 +100,14 @@ test "W4-M1: all 8 migrated controls register in @headless.overlays_open and unw
   if !((confirm_open.untracked(), w4_overlays_open()) == (false, 0)) { panic("assert_eq failed at w4_m1_overlays_test.mbt:152") }
 
   // panel_node (via panel_nodes anchored on wide screen)
-  sf::panel_nodes("Anchored Panel", fn(b, _) { sf::button_node(b, fn() { "Panel Btn" }, fn() { }, loc="src/controls/w4_m1_overlays_test.mbt:157:16-157:73@ui") |> ignore }, from=.At(40.0, 40.0, 80.0, 32.0))
+  // (its button 2 further in than the panel's own room, so its capsule follows the panel's corner: invar's corner rule
+  // holds what lies in a corner to concentric at least)
+  sf::panel_nodes("Anchored Panel", fn(b, _) {
+    b.box(fn(x) {
+      x.padding(.Is((2.0, 2.0, 2.0, 2.0)), loc="src/controls/w4_m1_overlays_test.mbt:157:16-157:73@ui") |> ignore
+      sf::button_node(x, fn() { "Panel Btn" }, fn() { }, loc="src/controls/w4_m1_overlays_test.mbt:157:16-157:73@ui") |> ignore
+    }, loc="src/controls/w4_m1_overlays_test.mbt:157:16-157:73@ui") |> ignore
+  }, from=.At(40.0, 40.0, 80.0, 32.0))
   t.run_for(settle)
   if !(w4_overlays_open() == 1) { panic("assert_eq failed at w4_m1_overlays_test.mbt:161") }
   t.key(ui::key_escape)

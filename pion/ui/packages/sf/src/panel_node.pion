@@ -221,8 +221,9 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
               h.margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
               head(h) |> ignore
             }, loc="src/controls/panel_node.pion@ui")
+            // (a panel not live is made once as it is: whether it is headed read then, a snapshot)
             Option::None =>
-            if headed() {
+            if signals::untracked(headed) {
               head(host).margin(view::Live::Is((-panel_pad, 0.0, -panel_pad, 0.0)), loc="src/controls/panel_node.pion@ui") |> ignore
             }
           }

@@ -38,9 +38,9 @@ test "the browser opens sign-in once only when the initial account list is empty
 test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logging code and ignores vault callbacks" {
   let _t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfcore/signin_said_wbtest_test.pion:R2-G2@stillfail")
   let sent : Array[String] = []
-  let logs : Array[String] = []
-  let h = hostapi::host()
-  h.log = fn(msg) { logs.push(msg) }
+  // (what the app logs, as the Tester's host keeps it: hostapi::log is the host's own sink, its test buffer here)
+  hostapi::set_test_log_capture(true)
+  hostapi::clear_test_logs()
   let _ = core::serve(fn(json) { sent.push(json) })
   // 1. Vault OAuth callback (`://auth/vault?...`) must NOT be routed to `auth.complete`.
   pending_web_auth_back_with(core::app_scheme() + "://auth/vault?state=v1&code=VAULT_CODE_1")
@@ -55,7 +55,7 @@ test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logg
   if sent.length() != 1 || !sent[0].contains("\"call\":\"auth.complete\"") || !sent[0].contains("state=st-cold-1&code=SECRET_OAUTH_CODE_999") {
     panic("expected auth.complete call with callback query, got: " + sent.join(" | "))
   }
-  for line in logs {
+  for line in hostapi::take_test_logs() {
     if line.contains("SECRET_OAUTH_CODE_999") {
       panic("OAuth code leaked to host log: " + line)
     }
