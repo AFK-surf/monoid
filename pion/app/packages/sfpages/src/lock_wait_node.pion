@@ -297,7 +297,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
         // (which machines it runs on over the button, the button last: on a card in its foot corner, concentric)
         lock_note_node(v, fn() { sf::t("web-pages.security.needsAppPlatforms") }, in_card=in_card)
         lock_actions_node(v, in_card, fn() { [] }, fn(a) {
-          sf::button_node(a, fn() { sf::t("web-pages.security.needsAppDownload") }, fn() { sfbase::open_link(lock_download_url()) }, tone=.Primary, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
+          sf::button_node(a, fn() { sf::t("web-pages.security.needsAppDownload") }, fn() { sfbase::open_link(settings::app_download_url()) }, tone=.Primary, card_words=in_card, loc="src/sfpages/lock_wait_node.pion@stillfail")
           |> ignore
         })
       } else {
@@ -623,19 +623,6 @@ fn lock_unverified_node(v : view::View, pair : () -> Option[codec::Json], listed
   v.show(fn() { listed() && settings::text(pair(), "approversUnverifiedText") != "" }, fn(u) {
     lock_note_node(u, fn() { settings::text(pair(), "approversUnverifiedText") }, in_card=in_card)
   }, loc="src/sfpages/lock_wait_node.pion@stillfail")
-}
-
-///|
-/// Where the app is got, by the product this is: monoid's page of them, in English under /en; still.fail's site.
-fn lock_download_url() -> String {
-  if sf::product() == "monoid" {
-    match sf::language() {
-      "zh" | "zh-TW" => "https://monoid.build/#download"
-      _ => "https://monoid.build/en/#download"
-    }
-  } else {
-    "https://still.fail"
-  }
 }
 
 ///|
