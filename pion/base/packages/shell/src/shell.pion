@@ -9,6 +9,12 @@ pub struct ShellError {
   pub message : String
 }
 
+/// A synchronous ask under a budget that ran out (the shell's `{"preempted": …}`), its message this and then the JSON
+/// of what ran out; one the shell would not run (`{"refused": why}`), this and then why. A caller that gave no budget
+/// never sees either (`sql`'s `*_within`).
+pub let ASK_PREEMPTED : String = "preempted: "
+pub let ASK_REFUSED : String = "refused: "
+
 pub fn ShellError::to_string(self : ShellError) -> String {
   self.message
 }

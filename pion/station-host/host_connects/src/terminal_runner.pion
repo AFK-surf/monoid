@@ -507,7 +507,7 @@ fn run_term_runner_io(
       tx_box.release(w)
       let ack : Channel[Unit] = Channel::new(1)
       if hc_pid_gone(runner_pid) == 1 {
-        if cmds.send(HubCmd::PtyEnded(own_str(id), Some(-1), None, ack)) { let _ = ack.recv() }
+        if cmds.send(HubCmd::PtyEnded(own_str(id), false, None, None, ack)) { let _ = ack.recv() }
       } else {
         if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
       }
@@ -780,7 +780,7 @@ fn run_term_runner_io(
   let confirmed_exit = !detached && (saw_exit || pid_gone)
   let ack : Channel[Unit] = Channel::new(1)
   if confirmed_exit {
-    if cmds.send(HubCmd::PtyEnded(own_str(id), exit_code, exit_signal, ack)) { let _ = ack.recv() }
+    if cmds.send(HubCmd::PtyEnded(own_str(id), saw_exit, exit_code, exit_signal, ack)) { let _ = ack.recv() }
   } else {
     if cmds.send(HubCmd::RunnerDetached(own_str(id), ack)) { let _ = ack.recv() }
   }

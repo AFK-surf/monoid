@@ -113,7 +113,6 @@ fn snap_manager(data : String) -> ManagedMcp {
     plane: None,
     peers: host_mesh::PeerQueue::new(),
     roster_latch: host_mesh::RosterLatch::new(),
-    started_at: 1000L,
     local_snapshots: Mutex::new(Map::new()),
     dynamic_snapshots: Mutex::new(Map::new()),
     peer_catalog: Mutex::new(Map::new()),
@@ -222,6 +221,7 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   let tool_d = McpTool::{ name: "loop_list", description: "Loops", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   let tool_p = McpTool::{ name: "remote_op", description: "Remote", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
   m1.save_local_snapshot("local-srv", tools_json([tool_l]))
+  m1.set_dynamic("comma:c1", "open-loop", Some("ws-1"), mcpd_cfg(true))
   m1.save_server_snapshot("open-loop", Some("ws-1"), true, tools_json([tool_d]))
   m1.upsert_peer_server("ws-1", "peer-1", "Rig", "winnow", tools_catalog_hash([tool_p]), [tool_p])
 
@@ -233,12 +233,15 @@ test "mcp-catalog.json persists and reloads local, dynamic, and peer snapshots a
   m2.local_snapshots.unlock()
   debug_assert(loaded_local.contains("\"name\":\"hello\""), "reloaded local snapshot")
   debug_assert(m2.get_dynamic_snapshot("ws-1", "open-loop").contains("\"name\":\"loop_list\""), "reloaded dynamic snapshot")
-  // During startup warmup (started_at=1000L, now=5000L), persisted shared dynamic server is advertised with empty hash.
-  let warm_digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"), now_ms=5000L))
-  debug_assert(warm_digest.contains("\"open-loop\":\"\""), "warmup digest keeps shared dynamic server declared: " + warm_digest)
-  // After warmup expires (now=30000L), unregistered dynamic server is omitted.
-  let cold_digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"), now_ms=30000L))
-  debug_assert(!cold_digest.contains("open-loop"), "post-warmup digest omits unregistered dynamic server: " + cold_digest)
+  // A persisted shared connect server not registered again is declared however long its connect takes, with its
+  // tools, until it is cleared.
+  let digest = base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1")))
+  debug_assert(digest.contains("\"open-loop\":\"" + tools_catalog_hash([tool_d]) + "\""), "persisted connect server stays declared: " + digest)
+  let listed = base_codec::json_stringify(m2.shared_list(ws=Some("ws-1")))
+  debug_assert(listed.contains("\"name\":\"open-loop\"") && listed.contains("\"status\":\"stopped\"") && listed.contains("loop_list"), "and listed: " + listed)
+  // Its connect back and saying it has no MCP (not registered since the restart) clears it.
+  m2.clear_dynamic("comma:c1")
+  debug_assert(!base_codec::json_stringify(m2.shared_digest(ws=Some("ws-1"))).contains("open-loop"), "cleared, no longer declared")
 
   let ws1_tools = m2.exposed_for_with_peers("ws-1", false, Map::new())
   debug_assert(ws1_tools.length() == 1 && ws1_tools[0].name == "winnow__remote_op", "reloaded peer snapshot without RPC")
@@ -256,14 +259,23 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   m1.upsert_peer_server("ws-1", "bbbb2222", "Host-B", "winnow", tools_catalog_hash([tool_b]), [tool_b])
   let empty_peers : Map[String, String] = Map::new()
 
-  // Both online -> both disambiguated.
+  // Both online -> both disambiguated, each mount pinned to its station.
   let both = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(both.length() == 2 && both[0] == "aaaa11_winnow" && both[1] == "bbbb22_winnow", "both online disambiguated")
+  debug_assert(both.length() == 2 && both[0] == "aaaa11_winnow@aaaa1111" && both[1] == "bbbb22_winnow@bbbb2222", "both online disambiguated")
+  let merged_names = fn(m : ManagedMcp) -> String {
+    let names : Array[String] = []
+    for d in m.exposed_for_with_peers("ws-1", false, empty_peers) { names.push(d.name) }
+    names.sort()
+    names.join(",")
+  }
+  debug_assert(merged_names(m1) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "merged view")
 
   // Host-A becomes unreachable at t=1_000_000 -> online Host-B gets clean `winnow`, degraded Host-A stays `aaaa11_winnow`.
   m1.mark_peer_unreachable("ws-1", "aaaa1111", 1000000L)
   let degraded = m1.exposed_server_names_with_peers("ws-1", false, empty_peers, 1010000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow" && degraded[1] == "winnow", "online peer wins clean name")
+  debug_assert(degraded.length() == 2 && degraded[0] == "aaaa11_winnow@aaaa1111" && degraded[1] == "winnow@bbbb2222", "online peer wins clean name")
+  // (the merged `/mcp` view keeps its names: the online preference is for new processes' mounts alone)
+  debug_assert(merged_names(m1) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "merged view unrenamed")
 
   // Reload from disk preserves `unreachableSince`.
   let m2 = snap_manager(tmp)
@@ -271,10 +283,11 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   let within = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 14L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
   debug_assert(within.length() == 2, "still kept within 15m grace after restart")
   let expired = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(expired.length() == 1 && expired[0] == "winnow", "evicted lazily past 15m grace")
+  debug_assert(expired.length() == 1 && expired[0] == "winnow@bbbb2222", "evicted lazily past 15m grace")
+  debug_assert(merged_names(m2) == "aaaa11_winnow__ping,bbbb22_winnow__ping", "the grace never thins merged /mcp")
 
   // Bare tool names for `/mcp/x/winnow` return `ping` (not `winnow__ping`).
-  let bare = m2.exposed_server_tools_with_peers("ws-1", "winnow", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
+  let bare = m2.exposed_server_tools_with_peers("ws-1", "winnow", false, empty_peers)
   debug_assert(bare.length() == 1 && bare[0].name == "ping", "bare local tool name on /mcp/x/winnow")
 
   // P1-1: Call routing resolves against the full catalog (never broken by online-peer-first listing renames or 15m eviction).
@@ -327,8 +340,45 @@ test "offline peer grace period (unreachableSince) persists, clears on recovery,
   // Host-A recovers -> clears unreachableSince and both appear again.
   m2.mark_peer_reachable("ws-1", "aaaa1111")
   let recovered = m2.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS)
-  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow" && recovered[1] == "bbbb22_winnow" && recovered[2] == "sole", "recovery restores both + sole")
+  debug_assert(recovered.length() == 3 && recovered[0] == "aaaa11_winnow@aaaa1111" && recovered[1] == "bbbb22_winnow@bbbb2222" && recovered[2] == "sole@aaaa1111", "recovery restores both + sole")
+
+  // A process launched while A was offline mounted B as `sf-winnow` -> `/mcp/x/winnow@bbbb2222`: with A back, that
+  // mount still lists and calls B alone, and keeps listing B past B's own grace.
+  let pinned = m2.exposed_server_tools_with_peers("ws-1", "winnow@bbbb2222", false, empty_peers)
+  debug_assert(pinned.length() == 1 && pinned[0].name == "ping" && pinned[0].description.contains("Host-B"), "pinned mount lists B")
+  match m2.resolve_remote_server_call_with_peers("ws-1", "winnow@bbbb2222", "ping", false, empty_peers) {
+    Some((pid, _, srv, orig)) => debug_assert(pid == "bbbb2222" && srv == "winnow" && orig == "ping", "pinned call routes to B")
+    None => panic("pinned /mcp/x/winnow@bbbb2222 must route to B")
+  }
+  m2.mark_peer_unreachable("ws-1", "bbbb2222", 2000000L)
+  debug_assert(m2.exposed_server_tools_with_peers("ws-1", "winnow@bbbb2222", false, empty_peers).length() == 1, "pinned B listed past its grace")
 
   let _ = station_sys::unlink(tmp + "/mcp-catalog.json")
   let _ = station_sys::rmdir(tmp)
+}
+
+test "a declared server without tools is listed, a legacy list merges, and a failed per-server pull starts the grace" {
+  let m = snap_manager("")
+  let t = McpTool::{ name: "ping", description: "Ping", input_schema: mcp_json("{\"type\":\"object\",\"properties\":{}}") }
+  let held = m.slots.lock()
+  held.set("slow", Slot::{ name: "slow", cfg_raw: "{\"command\":\"fake\",\"shared\":true}", workspace: None, enabled: true, shared: true, key: "k", status: "connecting", tools_raw: "[]", error: None, failures: 0, connected_at: 0L, gen: 1, retry_at: 0L, stdio: None, http: None, sse: None })
+  m.slots.unlock()
+  let listed = base_codec::json_stringify(m.shared_list(ws=Some("ws-1")))
+  debug_assert(listed == "{\"servers\":[{\"name\":\"slow\",\"hash\":\"\",\"status\":\"connecting\",\"tools\":[]}]}", "declared without tools: " + listed)
+  debug_assert(base_codec::json_stringify(m.shared_digest(ws=Some("ws-1"))) == "{\"servers\":{\"slow\":\"\"}}", "digest alike")
+
+  // A legacy peer (no digest) listing fewer servers removes none.
+  let entry = fn(n : String) -> base_codec::Json { base_codec::json_obj([("name", base_codec::json_str(n)), ("tools", base_codec::json_arr([t.to_json()]))]) }
+  m.replace_peer_servers("ws-1", "aaaa1111", "Host-A", [entry("a"), entry("b")])
+  m.replace_peer_servers("ws-1", "aaaa1111", "Host-A", [entry("b")])
+  let empty_peers : Map[String, String] = Map::new()
+  debug_assert(m.exposed_for_with_peers("ws-1", false, empty_peers).length() == 2, "legacy list merged, not replaced")
+
+  // A per-server pull failing on the transport after a good digest starts the grace; one the peer answered does not.
+  m.mark_peer_reachable("ws-1", "aaaa1111")
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("peer replied no"), false), 1000000L)
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS).length() == 2, "a reply is no failure")
+  let _ = m.peer_server_pulled("ws-1", "aaaa1111", "Host-A", "a", "h", (Err("dial failed"), true), 1000000L)
+  debug_assert(m.exposed_server_names_with_peers("ws-1", false, empty_peers, 1000000L + 16L * 60L * 1000L, PEER_OFFLINE_GRACE_MS).length() == 0, "transport failure started the grace")
+  debug_assert(m.exposed_for_with_peers("ws-1", false, empty_peers).length() == 2, "and kept what was known")
 }

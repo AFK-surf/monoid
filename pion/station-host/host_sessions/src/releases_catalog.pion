@@ -656,6 +656,23 @@ fn catalog_sees_images_for(data : String, model : String) -> Option[Bool] {
   }
 }
 
+// A model's window and most output as the catalog says them (catalog.ts `facts`: whole positive numbers alone), what
+// a Pi or DeepSeek Harness provider is given for a model it has no entry of its own for (pi.ts `piProvider`, dsh.ts
+// `capacity`).
+fn catalog_capacity_for(data : String, model : String) -> (Option[Int], Option[Int]) {
+  let entry = match catalog_models_in(data) {
+    Some(models) => match catalog_entry_for(models, model) { Some(e) => e; None => return (None, None) }
+    None => return (None, None)
+  }
+  let whole = fn(k : String) -> Option[Int] {
+    match base_codec::json_get(entry, k) {
+      Some(Num(n, _)) if n > 0.0 && n <= 2147483647.0 && n == n.floor() => Some(n.to_int())
+      _ => None
+    }
+  }
+  (whole("context"), whole("output"))
+}
+
 fn compute_row_cost(w : World, data : String, model : String, inp : Double, cr : Double, cw : Double, cwl : Double, outp : Double) -> Option[Double] {
   match catalog_price4_for(w, data, model) {
     None => None

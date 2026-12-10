@@ -287,7 +287,15 @@ fn overage_credits_notice(
   profile_label : String,
   unlimited : Bool,
   balance : Option[String],
+  overage~ : Bool = false,
 ) -> (base_codec::Json, String) {
+  // (an additional budget, Copilot's `overage_permitted`, bills each request past the included ones: no balance to
+  // tell: accounts.ts `overageCreditsCode`)
+  if !unlimited && overage {
+    let text = lang.tr("station.notice.overageBudget", [("profile", profile_label)])
+    let c = station_ops::notice_code("station.notice.overageBudget", args=[("profile", base_codec::json_str(profile_label))])
+    return (c, text)
+  }
   if unlimited {
     let text = lang.tr("station.notice.overageCreditsUnlimited", [("profile", profile_label)])
     let c = station_ops::notice_code("station.notice.overageCreditsUnlimited", args=[("profile", base_codec::json_str(profile_label))])
@@ -326,11 +334,11 @@ fn maybe_post_overage_notice(
     return false
   }
   let lang = failover_words(w, owner.data)
-  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance)
+  let (code, said) = overage_credits_notice(lang, profile_label, credits.unlimited, credits.balance, overage=credits.overage)
   let posted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let thread = match session_notice_thread(t, session_key)? { Some(id) => id; None => return Ok(false) }
     match t.first(
-      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overageCredits%' AND profile = ?3 AND at >= ?2 LIMIT 1",
+      "SELECT 1 FROM entries WHERE thread = ?1 AND notice LIKE '%\"station.notice.overage%' AND profile = ?3 AND at >= ?2 LIMIT 1",
       [sql_db::int64_to_json(thread), sql_db::int64_to_json(since_ms), base_codec::json_str(eff_acc)],
     )? {
       Some(_) => return Ok(false)

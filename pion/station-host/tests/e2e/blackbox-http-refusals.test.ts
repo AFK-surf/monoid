@@ -203,7 +203,8 @@ test("blackbox HTTP: refusals carry their codes (B1 to B8)", { skip, timeout: 12
     // P-9: a refusal of the profile routes (PR 3) still has no code.
     const profile = await s.ask(s.member, "PUT", "/profiles/nope", {});
     seen.push(profile.text);
-    assert.deepEqual([profile.status, profile.json], [404, { error: "unknown profile nope" }]);
+    // (accounts/index.ts `putProfile`: an id config.json lacks is made, and one with no runtime refused as config.json's check says)
+    assert.deepEqual([profile.status, profile.json], [400, { error: "profile nope: env needs a runtime (claude, codex or dsh)" }]);
 
     // B11: the member door's lock, ways and memory refusals (the Node answers are station/test/lock-forks.test.ts,
     // person-forks.test.ts, ways.test.ts and memory-edit.test.ts); a lock's own members keep their order after the code.

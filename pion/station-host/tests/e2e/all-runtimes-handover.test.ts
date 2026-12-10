@@ -297,12 +297,11 @@ const runtimeSession = (s: Station, key: string) => {
   }
 };
 
+// (the store's own tables, made as it opened: a query that fails fails the test, never reads as no notice)
 const cutOff = (s: Station, key: string) => {
   const db = s.db();
   try {
     return db.prepare("SELECT e.text FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread WHERE ts.session = ? AND e.text LIKE '%could not take up the agent''s process%'").all(key);
-  } catch {
-    return [];
   } finally {
     db.close();
   }

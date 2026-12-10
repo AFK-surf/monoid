@@ -631,6 +631,8 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           if !told.contains(k) {
             told.push(k)
           }
+          // (its state, which the overview counts, may have changed: events.ts `sessionState`)
+          self.overview_soon()
         }
         match base_codec::json_get(c, "pending") {
           Some(p) => self.tell("session-pending", base_codec::json_obj([("key", str(c, "key")), ("pending", p)]), sees("session", str(c, "key")), None)
@@ -653,6 +655,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           }
           sessions_drop(told, k)
           self.session_removed(k)
+          self.overview_soon()
         }
         self.tell("session-removed", base_codec::json_obj([("key", str(c, "key"))]), sees("ws", str(c, "ws")), Some("session\u{0}" + field(c, "key")))
       }
@@ -666,7 +669,12 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
           }
           _ => ()
         }
-        self.tell("chat-changed", base_codec::json_obj([("thread", str(c, "id"))]), sees("thread", str(c, "id")), None)
+        // What was said is told (`thread`, its entries as written); a change saying none is told so (`chat-changed`),
+        // and its devices read their rows (events.ts `thread`).
+        match base_codec::json_get(c, "entries") {
+          Some(base_codec::Json::Arr(es)) if es.length() > 0 => self.tell("thread", base_codec::json_obj([("id", str(c, "id")), ("entries", base_codec::json_arr(es))]), sees("thread", str(c, "id")), None)
+          _ => self.tell("chat-changed", base_codec::json_obj([("thread", str(c, "id"))]), sees("thread", str(c, "id")), None)
+        }
       }
       Some(base_codec::Json::Str("threadRemoved")) => {
         whole = true

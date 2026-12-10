@@ -103,7 +103,8 @@ export type OpenOptions = {
   /// Bearer token the session presents to the station's MCP endpoint.
   mcpToken: string;
   mcpUrl: string;
-  /// External/session MCP server names to mount as separate `sf-<server>` -> `/mcp/x/<server>` entries (Claude Code).
+  /// External/session MCP server mounts, each as a separate `sf-<name>` -> `/mcp/x/<mount>` entry (Claude Code); another
+  /// station's is `<name>@<station>`.
   mcpServers?: readonly string[];
   /// Stable per-session routing id for provider affinity headers.
   route: string;

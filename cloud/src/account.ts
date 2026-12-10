@@ -5,7 +5,7 @@ import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
 import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, validateExternalRetired, type PersonalEntry, type PersonalState } from "./personal-lock";
 import type { LockHead } from "./types";
-import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
+import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, minuteLeft, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
@@ -421,7 +421,7 @@ export class Account extends DurableObject<Env> {
       const data = this.data();
       const session = this.session(data, claims);
       if (!session || !data) return outcome(denied(), "no_session", this.gone(data, claims));
-      if (!this.charge()) return outcome(limited(), "limited");
+      if (!this.charge()) return outcome(limited(minuteLeft()), "limited");
       const now = nowSeconds();
       const rotated: SpanNotes = session.rotated === undefined ? {} : { "stillfail.auth.rotated_ago": now - session.rotated };
       // The credential that just rotated, while what it rotated to has not been used (that would have rotated again and
@@ -617,7 +617,7 @@ export class Account extends DurableObject<Env> {
     const claims = { sub: header(request, "sub") ?? "", sid: header(request, "sid") ?? "" };
     if (!this.session(this.data(), claims)) return denied();
     if (header(request, "channel") === "beta" && !(await this.beta(claims.sub))) return reply({ error: "not_beta" }, 403);
-    if (!this.charge("quota", header(request, "request-id") ?? undefined)) return limited();
+    if (!this.charge("quota", header(request, "request-id") ?? undefined)) return limited(minuteLeft());
     const now = nowSeconds();
     // Another socket while one is open and was noted within the window: the Directory tells this object already, and
     // nothing is awaited, so nothing can come between.
@@ -702,7 +702,7 @@ export class Account extends DurableObject<Env> {
     const claims = token ? await verifyToken(this.env, token, "access") : null;
     const data = this.data();
     if (!claims || !this.session(data, claims)) return denied();
-    if (!this.charge()) return limited();
+    if (!this.charge()) return limited(minuteLeft());
     const path = new URL(request.url).pathname;
     if (path === "/v1/auth/session" && request.method === "GET")
       return reply({

@@ -757,6 +757,7 @@ pub struct StationEvents {
   // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
   // `open`); none: every session's (`spare` null, while a station's rates are shown)
   mut wants_open : Option[Array[String]]
+  handoff : StreamHandoff
   mut live_rates_supported : Bool
   live_rates : Map[String, Double]
   // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
@@ -912,6 +913,7 @@ pub fn StationEvents::new(
     active_cancel: None,
     wants_host: false,
     wants_open: Some([]),
+    handoff: StreamHandoff::new(),
     live_rates_supported: false,
     live_rates: Map::new(),
     wants_logins: [],

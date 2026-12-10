@@ -226,7 +226,7 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   let ok_probe = fn(cfg : DecisionConfig, _q : ChoiceQuestion, _ev : base_codec::Json) -> Result[ChoiceResult, String] {
     Ok(ChoiceResult::{ selected: "complete", probabilities: ok_probs, model: cfg.model, source: "chat_logprobs", retained_mass: 1.0 })
   }
-  let cap1 = discover_decision_capability_core(root, ds_after1, ds_chk, no_http, ok_probe)
+  let cap1 = discover_decision_capability_core(ac_zh(), root, ds_after1, ds_chk, no_http, ok_probe)
   debug_assert(field(cap1, "state") == "ready" && string_items(prop(cap1, "models")) == ["deepseek-v4"], "decision capability reflects disabled model")
 
   // 5. Disabling all models transitions decision to unsupported, and re-enabling still re-probes.
@@ -234,7 +234,7 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   let ds_t2 = door.tokens.checks.get("ds").unwrap_or(0L)
   debug_assert(ds_t2 > ds_t1, "disabling all models triggered re-probe")
   let ds_after2 = config_profile_local(root, "ds").unwrap_or(base_codec::json_null())
-  let cap2 = discover_decision_capability_core(root, ds_after2, ds_chk, no_http, ok_probe)
+  let cap2 = discover_decision_capability_core(ac_zh(), root, ds_after2, ds_chk, no_http, ok_probe)
   debug_assert(field(cap2, "state") != "ready" && field(cap2, "reason") == "none_verified" && string_items(prop(cap2, "models")).length() == 0, "all disabled -> none_verified")
 
   debug_assert(do_put("ds", "{\"disabledModels\":[]}").is_none(), "PUT re-enable all succeeds")
@@ -298,6 +298,97 @@ test "parity(accounts-routes): PUT /profiles/:id disabledModels validation, addM
   debug_assert(do_put("bor1", "{\"enabled\":true}").is_none(), "borrowed PUT {enabled:true} succeeds")
   debug_assert(door.tokens.checks.get("bor1").unwrap_or(0L) > prev_bor_t, "borrowed PUT {enabled:true} triggered host check")
 
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-routes): devices asking a profile's check while one is under way share it; one asked after it is answered checks again" {
+  let root = "/tmp/sf-ar-check-share-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root), "mkdir root")
+  let (door, db) = ar_make_door(root)
+  let p = base_codec::json_obj([
+    ("id", base_codec::json_str("ak")), ("runtime", base_codec::json_str("claude")), ("home", base_codec::json_str("homes/ak")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api")), ("key", base_codec::json_str("sk-ant-ak"))])),
+  ])
+  let body = base_codec::json_obj([])
+  let queued = fn() -> Array[Int64] {
+    let tickets : Array[Int64] = []
+    while true {
+      match door.pool.queue.try_recv() {
+        Ok(Some(Job::Profile(pj))) => { let _ = door.pool.held.fetch_add(-1); tickets.push(pj.ask) }
+        Ok(Some(_)) => ()
+        _ => break
+      }
+    }
+    tickets
+  }
+  // 20 devices ask while the first one's check is under way: one check goes to the pool, the others wait on it.
+  for _ in 0..<20 { debug_assert(door.ask_check(db, "ak", p, body, ar_ask("POST", "/profiles/ak/check", "{}", "owner")).is_none(), "answered later") }
+  let first = queued()
+  debug_assert(first.length() == 1, "20 asks at once make one check: " + first.length().to_string())
+  // The check answers: its asker and the 19 waiting on it are told its one answer, and none of them waits any more.
+  debug_assert(door.asker(first[0]).is_some(), "the first asker is answered by the check")
+  debug_assert(door.tokens.check_followers(first[0]).length() == 19, "the other 19 are told the same check")
+  debug_assert(door.tokens.check_followers(first[0]).length() == 0, "each told once")
+  // Asked after it was answered: checked again.
+  debug_assert(door.ask_check(db, "ak", p, body, ar_ask("POST", "/profiles/ak/check", "{}", "owner")).is_none(), "answered later")
+  let again = queued()
+  debug_assert(again.length() == 1 && again[0] != first[0], "a check asked after the last was answered goes to the pool again")
+  // Another body (a station's own recheck) never joins a device's check.
+  debug_assert(door.ask_check(db, "ak", p, base_codec::json_obj([("recheck", base_codec::json_bool(true))]), ar_ask("POST", "/profiles/ak/check", "{}", "owner")).is_none(), "answered later")
+  debug_assert(queued().length() == 1, "a check asked otherwise is its own")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "parity(accounts-routes): a signed-out allowance answer asks a check only as it is applied: not one passed by, not one a restricted block keeps out" {
+  let root = "/tmp/sf-ar-stale-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root), "mkdir root")
+  let prof = base_codec::json_obj([
+    ("id", base_codec::json_str("cx")),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str("homes/cx")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let (door, db) = ar_make_door(root)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = 1800000000000L
+  keep_checked_at(db, "cx", base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")]))]), "", false, now)
+  let over = "{\"state\":\"unavailable\",\"windows\":[],\"signedOut\":true}"
+  // A restricted block standing: a background reading's answer, current, is not applied, and asks nothing.
+  let _ = db.run("INSERT INTO profile_status(profile,quota_json) VALUES('cx',?1) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json", [base_codec::json_str("{\"state\":\"blocked\",\"restricted\":true,\"windows\":[]}")])
+  for i in 0..<2 {
+    let (t_bg, _) = door.tokens.begin_quota("cx")
+    let (prev_bg, _) = status_of(db, "cx")
+    let (applied_bg, _, _) = door.apply_quota_checked(db, "cx", over, now + 500L + i.to_int64(), t_bg, 1L, Some(prof), None, words)
+    debug_assert(!applied_bg, "the restricted block stands")
+    debug_assert(!door.recheck_quota_over(db, "cx", over, applied_bg, prev_bg, Some(prof)), "a kept-out answer asks no check")
+  }
+  debug_assert(door.tokens.checks.get("cx").is_none(), "no check begun under the block")
+  let _ = db.run("UPDATE profile_status SET quota_json=NULL WHERE profile='cx'", [])
+  // Two readings under way; the older answers last-asked-first: it is passed by.
+  let (t_old, _) = door.tokens.begin_quota("cx")
+  let (t_new, _) = door.tokens.begin_quota("cx")
+  let (prev_old, _) = status_of(db, "cx")
+  let (applied_old, _, _) = door.apply_quota_checked(db, "cx", over, now + 1000L, t_old, 1L, Some(prof), None, words)
+  debug_assert(!applied_old, "the older reading is passed by")
+  debug_assert(!door.recheck_quota_over(db, "cx", over, applied_old, prev_old, Some(prof)), "a passed-by answer asks no check")
+  debug_assert(door.tokens.checks.get("cx").is_none(), "no check begun")
+  debug_assert(field(status_of(db, "cx").0.unwrap_or(base_codec::json_null()), "state") == "ok", "the kept check unchanged")
+  // The current one: said to sign in (codexRevoked), checked again once.
+  let (prev_new, _) = status_of(db, "cx")
+  let (applied_new, _, _) = door.apply_quota_checked(db, "cx", over, now + 2000L, t_new, 1L, Some(prof), None, words)
+  debug_assert(door.recheck_quota_over(db, "cx", over, applied_new, prev_new, Some(prof)), "the current answer asks the check")
+  let first = door.tokens.checks.get("cx").unwrap_or(0L)
+  debug_assert(first > 0L, "one check begun")
+  let kept = status_of(db, "cx").0.unwrap_or(base_codec::json_null())
+  debug_assert(field(kept, "state") == "login" && prop(kept, "codexRevoked") is Bool(true), "said to sign in, codexRevoked: " + base_codec::json_stringify(kept))
+  // Read again: said already, no check.
+  let (t_again, _) = door.tokens.begin_quota("cx")
+  let (prev_again, _) = status_of(db, "cx")
+  let (applied_again, _, _) = door.apply_quota_checked(db, "cx", over, now + 3000L, t_again, 1L, Some(prof), None, words)
+  debug_assert(!door.recheck_quota_over(db, "cx", over, applied_again, prev_again, Some(prof)), "said already: no check")
+  debug_assert(door.tokens.checks.get("cx").unwrap_or(0L) == first, "still the one check")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

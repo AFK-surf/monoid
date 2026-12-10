@@ -59,7 +59,7 @@ runner_here() {
   done
 }
 # The launcher's archive built here, as native.ts unpacks one: its file at the archive's root (debug build, ~10 s,
-# matching station-host-portable and launcher-and-guards).
+# matching station-host-portable and launcher-guards-and-harness).
 launcher_here() {
   local i spec a tmp target_dir
   target_dir="${CARGO_TARGET_DIR:-station/native/launcher/target}"

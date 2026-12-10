@@ -191,9 +191,9 @@ fn dispatch_chat_post(
       match try_post_connect_async(
         w,
         stop,
-        connect_pool,
+        Some(connect_pool),
         db,
-        owner,
+        owner.poster(),
         session,
         workspace,
         id,

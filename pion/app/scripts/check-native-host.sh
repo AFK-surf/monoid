@@ -44,6 +44,7 @@ uint8_t *sf_shell_call_sync(const void *s, const uint8_t *o, size_t ol, const ui
 uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s; (void)c; (void)t; return 0; }
 uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w) { (void)s; (void)c; (void)t; (void)w; return 0; }
 uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s; (void)c; (void)j; (void)l; return 0; }
+void sf_shell_set_waiting(const void *s, const int64_t *w) { (void)s; (void)w; }
 void sf_free(uint8_t *p, size_t l) { (void)p; (void)l; }
 STUB
 }

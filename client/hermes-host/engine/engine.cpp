@@ -58,6 +58,7 @@ uint8_t sf_shell_screen_ack(const void* shell, uint64_t call, double ts);
 uint8_t sf_shell_screen_ack_wait(const void* shell, uint64_t call, double ts, uint32_t wait_us);
 uint8_t sf_shell_screen_input(const void* shell, uint64_t call, const uint8_t* json, size_t len);
 int32_t sf_utc_offset_min(double at_ms);
+void sf_shell_set_waiting(const void* shell, const int64_t* word);
 #ifdef __ANDROID__
 uint8_t* sf_shell_stats(size_t* out_len);
 #endif
@@ -191,7 +192,9 @@ class Engine {
   }
 
   void receive(std::string json, std::string bytes, bool hasBytes) {
+    appWaiting_.fetch_add(1, std::memory_order_release);
     post([this, json = std::move(json), bytes = std::move(bytes), hasBytes](jsi::Runtime& rt) {
+      appWaiting_.fetch_sub(1, std::memory_order_release);
       if (hasBytes) {
         stillfail(rt).getPropertyAsFunction(rt, "receiveBytes").callWithThis(rt, stillfail(rt), jsi::Value(client_), jsi::String::createFromUtf8(rt, json), arrayBuffer(rt, bytes.data(), bytes.size()));
       } else {
@@ -509,6 +512,9 @@ class Engine {
       shell_ = shell;
       tapShell();
     }
+    // (a statement the core runs under a budget that gives way does, while the app's messages wait: client/shell
+    // sql_meter.rs `Waiting`)
+    if (shell_) sf_shell_set_waiting(shell_, reinterpret_cast<const int64_t*>(&appWaiting_));
     if (!shell_) {
       fatal("the core's files cannot be kept: " + dataDir_);
     } else if (host_.shell) {
@@ -598,6 +604,10 @@ class Engine {
   ReadyQueue<Task> queue_;
   bool stopping_ = false;
   std::atomic<bool> dead_{false};
+  /// The app's messages posted and not yet taken (`receive`), read by the shell from the core's thread as a statement
+  /// runs (`sf_shell_set_waiting`).
+  std::atomic<int64_t> appWaiting_{0};
+  static_assert(std::atomic<int64_t>::is_always_lock_free && sizeof(std::atomic<int64_t>) == sizeof(int64_t), "the shell reads it as a plain atomic word");
   double client_ = 0;
 };
 
