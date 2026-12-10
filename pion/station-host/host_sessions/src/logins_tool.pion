@@ -60,7 +60,7 @@ fn Logins::act(self : Logins, args : base_codec::Json, starter : station_devices
 // Ends a login (`by`: the person who did).
 fn Logins::cancel(self : Logins, id : String, by : Option[station_devices::LoginPerson]) -> Unit {
   let active = match self.manager.get_run(id) { Some(r) => r.active(); None => false }
-  match self.manager.cancel(id,by,login_now()) {
+  match self.manager.cancel(id,by,(self.now_fn)()) {
     Ok(view) if active => {
       match self.procs.get(id) { Some(p) => { let _ = p.child.kill(station_sys::SIG_TERM,true) }; None => () }
       self.ended(view)
