@@ -24,6 +24,7 @@ import { platform } from "../platform/index.ts";
 import { findStationPionBinary } from "../read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, peerHttpBase } from "../tools/http.ts";
 import { ACP_STALL_MS, AcpDriver, AcpSession, KeptTranscript, errorText, type AcpStart } from "./acp.ts";
+import { chars } from "./live.ts";
 import type { Events, Replayed } from "./own-process.ts";
 import { runnerId } from "./process.ts";
 import { accessKind, expandRoute, profileEnv, profileModel, profileVia, vertexKeyFile } from "./profiles.ts";
@@ -46,6 +47,7 @@ import {
   type FailureReason,
   type OpenOptions,
   type Profile,
+  type TurnOutcome,
 } from "./runtime.ts";
 import { keepLocal } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
@@ -1372,6 +1374,15 @@ export const AGY_LENT_MIN_RUN_MS = 5 * 60_000;
 /// idle timeout waits 10 minutes silently when a connection blackholes. Four minutes cuts silent hangs well below 10
 /// minutes while leaving headroom for large-context prompt prefill, and lets `sessions_actors` reopen and continue.
 export const AGY_STALL_MS = 4 * 60_000;
+/// Grace period (ms) after Antigravity CLI streams a terminal runtime error banner (`noticeFailure`, e.g.
+/// `⚠ agent executor error: ... oauth2: token expired`) with no tool open before ending a hung process that never
+/// returns its `session/prompt` reply (`agy 1.5.25` executor hang).
+export const AGY_TERMINAL_NOTICE_GRACE_MS = 15_000;
+
+function agyNoticeMessage(said: string): string {
+  const text = said.trim();
+  return chars(text.slice(text.lastIndexOf("\n") + 1).trim(), 1000);
+}
 
 export class AgyDriver extends AcpDriver<AgySession> {
   protected readonly keepsTranscript = true;
@@ -1683,6 +1694,26 @@ export class AgySession extends AcpSession {
   }
   protected override backgroundCallsRearmStall(): boolean {
     return this.#fastReset;
+  }
+  protected override terminalNoticeGraceMs(): number | null {
+    return noticeFailure(this.saidLast()) !== null ? AGY_TERMINAL_NOTICE_GRACE_MS : null;
+  }
+  /// When an Antigravity CLI process stalls or exits mid-turn, classify by its real cause before falling back to
+  /// generic stall/exit errors so `sessions_actors` runs real auth/borrowed-lease recovery (`lentExpired`) instead
+  /// of masking known failures behind `network, silent: true`.
+  protected override exitOutcome(said: string, why: string): TurnOutcome {
+    if (this.stopAsked()) return super.exitOutcome(said, why);
+    const spoken = this.saidLast();
+    const noticed = noticeFailure(spoken);
+    if (noticed !== null) {
+      const message = agyNoticeMessage(spoken);
+      const reason: FailureReason = noticed === "other" && message.toLowerCase() === AGY_TERMINATED && this.signInExpired() ? "auth" : noticed;
+      return { kind: "failed", reason, message };
+    }
+    if (this.signInExpired()) {
+      return { kind: "failed", reason: "auth", message: "Antigravity CLI sign-in expired" };
+    }
+    return super.exitOutcome(said, why);
   }
   /// What session/new or session/load said it offers.
   availableModels: string[] = [];

@@ -5113,7 +5113,11 @@ fn ActorsGen::on_turn_ended_body_k(
     }
     after_status_infer(None)
   }
-  if init_kind == "failed" && reason == "auth" && !stop_requested && turn_declared {
+  let trailing_stall = init_kind == "failed" &&
+  reason == "network" &&
+  (is_opt_json_true(sessions_core::jget(outcome, "stalled")) ||
+    is_opt_json_true(sessions_core::jget(outcome, "silent")))
+  if init_kind == "failed" && (reason == "auth" || trailing_stall) && !stop_requested && turn_declared {
     let had_agent = is_some(a.agent)
     let after_close = fn(ex_ep : effect::Exit[Unit]) -> Unit {
       match ex_ep {
@@ -5139,10 +5143,15 @@ fn ActorsGen::on_turn_ended_body_k(
                       if restored_notices > 0 {
                         fields.push(("notices", sessions_core::jint(restored_notices)))
                       }
+                      let trailing_msg = if trailing_stall {
+                        "trailing silent stall after the turn declared its state; closing the hung process and keeping the state"
+                      } else {
+                        "trailing auth failure after the turn declared its state; closing the stale process and keeping the state"
+                      }
                       self.log(
                         a,
                         "info",
-                        "trailing auth failure after the turn declared its state; closing the stale process and keeping the state",
+                        trailing_msg,
                         fields,
                       )
                       after_trailing_auth("completed")
