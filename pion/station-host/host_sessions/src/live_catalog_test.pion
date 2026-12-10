@@ -69,9 +69,19 @@ test "a new chat asking a model goes to the account running it, unwell, before a
     Ok(p) => lc_must(p.id == "p", "the one running Opus, so its first turn says why: " + p.id)
     Err(e) => panic("expected p: " + e)
   }
-  // (none running the model asked: one that turns none off is taken, as ever)
-  match select_profile_with_config(None, db, owner, cfg, None, now, "claude", Some("not-in-any-catalog"), None, [], [], false, serving_first=true) {
-    Ok(p) => lc_must(p.id == "other", "the well one, none running it: " + p.id)
+  // (none running the model asked: the chat is refused, as lifecycle.ts `newSession` picks strictly, never begun on
+  // the well one that does not run it)
+  let tiers : Array[(Bool, Bool)] = [(false, false), (true, false), (true, true)]
+  for tier in tiers {
+    let (allow, failed) = tier
+    match select_profile_with_config(None, db, owner, cfg, None, now, "claude", Some("not-in-any-catalog"), None, [], [], false, allow_unhealthy_fallback=allow, failed_too=failed, serving_first=true) {
+      Ok(p) => panic("none runs it, yet picked: " + p.id)
+      Err(e) => lc_must(e == "no profile has not-in-any-catalog enabled; enable it on a profile first", "said as pool.ts says it: " + e)
+    }
+  }
+  // (none asked: its own default, which every one here runs, as ever)
+  match select_profile_with_config(None, db, owner, cfg, None, now, "claude", None, None, [], [], false, serving_first=true) {
+    Ok(p) => lc_must(p.id == "other", "the well one: " + p.id)
     Err(e) => panic("expected other: " + e)
   }
   // A subscription naming no model whose check found Opus is picked for Opus, strictly too.

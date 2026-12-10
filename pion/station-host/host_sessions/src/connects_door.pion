@@ -124,7 +124,9 @@ fn words_in(w : World, data : String, lang : String) -> host_upkeep::Words {
   if lang == "" { base } else { host_upkeep::Words::{..base,lang:station_ops::lang_of(Some(lang))} }
 }
 
-fn profile_efforts_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
+// Each profile's last check as stored (`profile_status.check_json`): the models it found and the efforts it offers, which
+// a connect's bind is checked against as the pool reads them (`live_catalog_of`, connect_put.pion).
+fn profile_checks_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
   let out : Map[String,base_codec::Json] = Map::new()
   match db.all("SELECT profile, check_json FROM profile_status", []) {
     Ok(rows) => {
@@ -132,11 +134,8 @@ fn profile_efforts_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
         let id = text_column(r, "profile")
         if id == "" { continue }
         match base_codec::json_parse(text_column(r, "check_json")) {
-          Ok(check) => {
-            let me = prop(check, "modelEfforts")
-            if is_obj(me) { out.set(id, me) }
-          }
-          Err(_) => ()
+          Ok(check) if is_obj(check) => out.set(id, check)
+          _ => ()
         }
       }
     }
@@ -145,11 +144,11 @@ fn profile_efforts_from_db(db : sql_db::Db) -> Map[String,base_codec::Json] {
   out
 }
 
-fn profile_efforts_from_data(data : String) -> Map[String,base_codec::Json] {
+fn profile_checks_from_data(data : String) -> Map[String,base_codec::Json] {
   if data == "" { return Map::new() }
   match sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
     Ok(db) => {
-      let out = profile_efforts_from_db(db)
+      let out = profile_checks_from_db(db)
       db.close()
       out
     }
@@ -160,7 +159,7 @@ fn profile_efforts_from_data(data : String) -> Map[String,base_codec::Json] {
 fn asker_of(w : World, data : String, call : ConnectsCall) -> Asker {
   let models : Array[String] = []
   for m in call.decision_models.split("\n") { if m != "" { models.push(m) } }
-  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or(""),decision_models:models,profile_efforts:profile_efforts_from_data(data)}
+  Asker::{viewer:call.viewer,words:words_in(w,data,call.lang),home:home_workspace(w,data).unwrap_or(""),decision_models:models,profile_checks:profile_checks_from_data(data)}
 }
 
 // The decision models a connect of workspace `ws` (none: the home one) may ask for its automatic run: verified now on a
@@ -417,7 +416,7 @@ fn ConnectsDoor::finish_enable(self : ConnectsDoor, w : World, db : sql_db::Db, 
 
 fn apply_connect_edit(w : World, db : sql_db::Db, owner : TurnOwner, data : String, given : Asker, cid : String, input : base_codec::Json, existing : base_codec::Json, expected : String = "", local : Bool = false) -> Result[Unit,Refusal] {
   // (an automatic run's decision model one the station verified now for the connect's workspace: model_tiers.pion)
-  let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace"))),profile_efforts:profile_efforts_from_db(db)}
+  let asker = Asker::{..given,decision_models:decision_model_ids(w,db,data,optional(field(existing,"workspace"))),profile_checks:profile_checks_from_db(db)}
   update_connect(w,data,asker,cid,input,expected=expected,local=local)?
   match sync_single_session_bind(w,db,owner,data,cid,prop(existing,"bind")) {
     Err((st,msg)) => { restore_connect_entry(w,data,cid,existing); return Err(refusal(st,msg)) }

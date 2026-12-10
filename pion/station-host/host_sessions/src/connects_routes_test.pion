@@ -18,7 +18,7 @@ fn viewer_as(role : String, ws : String, home : Bool) -> host_mesh::Viewer {
 
 fn en() -> host_upkeep::Words { host_upkeep::Words::{lang:station_ops::lang_of(Some("en")),product:station_ops::stillfail_product()} }
 
-fn asker_as(role : String, ws : String, home : String) -> Asker { Asker::{viewer:viewer_as(role,ws,ws == home),words:en(),home:home,decision_models:["jev-latest"],profile_efforts:Map::new()} }
+fn asker_as(role : String, ws : String, home : String) -> Asker { Asker::{viewer:viewer_as(role,ws,ws == home),words:en(),home:home,decision_models:["jev-latest"],profile_checks:Map::new()} }
 
 fn put_into(cfg : String, asker : Asker, id : String, input : String) -> Result[base_codec::Json,Refusal] {
   let fields = match jp(cfg) { Obj(f) => f; _ => [] }

@@ -198,6 +198,8 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   let live = if spare { spare_open_keys(self, ask.viewer, ask.path) } else { query_params(ask.path,"live") }
   if running {
     headers.push(("stillfail-follows","running"))
+    // (its opening says what each one followed writes now, and a quiet one is told 0: events.ts `LIVE_RATES`)
+    headers.push(("stillfail-live-rates","1"))
     if spare { headers.push(("stillfail-spared","1")) }
   }
   let compat = runtime_compat_from_headers(ask.headers)
@@ -212,7 +214,7 @@ fn MemberEvents::open_ready(self : MemberEvents, ask : host_mesh::MemberAsk, had
   opening.write_string(first)
   for key in self.live_now.keys() {
     if self.follows_live(client,key) {
-      opening.write_string("event: live\ndata: " + self.live_now[key].message(key,events_now()) + "\n\n")
+      opening.write_string(live_now_told(key,self.live_now[key],events_now()))
     }
   }
   if !ask.stream(200,headers,project_sse_piece(compat, opening.to_string())) { return false }
@@ -277,7 +279,7 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
   // of it would stand.
   for key in live {
     match self.live_now.get(key) {
-      Some(now) => first.write_string("event: live\ndata: " + now.message(key,events_now()) + "\n\n")
+      Some(now) => first.write_string(live_now_told(key,now,events_now()))
       None => if resumes { first.write_string("event: live\ndata: " + live_clear(key) + "\n\n") }
     }
   }
@@ -334,18 +336,30 @@ fn MemberEvents::tell_overview(self : MemberEvents, payload : String) -> Unit {
 // A session's live step (`{type:"step",event}`), told to the local streams that follow it as events.ts `live` tells
 // it: with its `key` beside what it says, no id (not of the log).
 fn MemberEvents::tell_live(self : MemberEvents, session : String, message : String) -> Unit {
+  self.tell_live_at(session, message, events_now())
+}
+
+fn MemberEvents::tell_live_at(self : MemberEvents, session : String, message : String, at : Int64) -> Unit {
   // (kept whether or not a stream follows it now: one that comes to is told it first)
+  let mut rate : Option[Int] = None
   match base_codec::json_parse(message) {
     Ok(m) => match base_codec::json_get(m,"event") {
       Some(event) => {
         let now = match self.live_now.get(session) { Some(n) => n; None => { let n = live_now_new(); self.live_now.set(session,n); n } }
-        if !now.take(event,events_now()) { let _ = self.live_now.remove(session) }
+        let (going, told) = now.take(event,at)
+        if !going { let _ = self.live_now.remove(session) }
+        rate = told
       }
       None => ()
     }
     Err(_) => ()
   }
-  let chunk = "event: live\ndata: " + message + "\n\n"
+  self.to_followers(session, "event: live\ndata: " + message + "\n\n")
+  match rate { Some(r) => self.to_followers(session, "event: live\ndata: " + live_rate_message(session, r) + "\n\n"); None => () }
+}
+
+// What a session's followers are told of it: the member streams that follow it and the local ones it still is seen by.
+fn MemberEvents::to_followers(self : MemberEvents, session : String, chunk : String) -> Unit {
   let members : Array[Int64] = []
   for token in self.clients.keys() { if self.follows_live(self.clients[token], session) { members.push(token) } }
   self.to_members(members, chunk)
@@ -538,8 +552,15 @@ fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
   false
 }
 
-// How long until the streams are due a ping or idle log linger expires (-1: idle and nothing kept).
+// How long until the streams are due a ping, a rate to be told quiet or idle log linger expires (-1: idle and nothing
+// kept).
 fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
+  let streams = self.streams_delay(now)
+  let rates = self.rates_delay(now)
+  if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
+}
+
+fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
   if self.shared_has_work() { return 0L }
   if self.wants_ping() {
     return if self.next_ping <= now { 0L } else { self.next_ping - now }
@@ -552,6 +573,8 @@ fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
 }
 
 fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
+  // timer: a deadline (a session's output quiet for `RATE_WINDOW_MS`, live_now.pion)
+  self.rates_quiet(now)
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
     self.told_overviews.clear()
