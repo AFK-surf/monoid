@@ -272,7 +272,10 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         match q.meter { Some(m) => m.path.store(1); None => () }
         self.write_head(q)
       } else if now < q.path_until {
+        // (held among the exchanges under an id of its own, never issued: a cancel, a deadline or a stop finds it)
         q.path_again_at = now + LAN_ASK_MS
+        self.serial -= 1L
+        q.call_id = self.serial
         self.net.active.set(q.call_id, q)
       } else {
         let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))

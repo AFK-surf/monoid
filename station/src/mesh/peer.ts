@@ -233,12 +233,13 @@ export const LAN_WAIT_MS = 3_000;
 const LAN_ASK_MS = 250;
 
 /// Whether `conn` goes direct on the local network (mesh/lan.ts), asked of it as `pathNow` is, again every LAN_ASK_MS
-/// for `waitMs`. Its paths not given (the connection gone, the front not answering) throws as that, never NotLan.
+/// for `waitMs`. Its paths not given, or the connection gone meanwhile, throws as that (`PeerGone`), never NotLan.
 async function lanWithin(conn: Connection, waitMs: number): Promise<boolean> {
   const until = wall.now() + waitMs;
   for (;;) {
     if (onLan(conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []))) return true;
-    if (wall.now() >= until || conn.isClosed()) return false;
+    if (conn.isClosed()) throw new PeerGone();
+    if (wall.now() >= until) return false;
     await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
   }
 }
