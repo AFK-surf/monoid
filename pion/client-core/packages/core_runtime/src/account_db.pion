@@ -339,9 +339,14 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       }
       // (made now where `chat` is empty, else after the first views: `store::ensure_chat_indexes_later`, as schema.ts
       // `ensureChatColumns` leaves them to `later`)
+      // (those of them made already were read with `objects`; one dropped just now is not)
+      let known : Map[String, Bool] = Map::new()
+      if recent.contains("WHERE archived = 0") { known.set("chat_recent", true) }
+      if objects.get("chat_client").is_some() { known.set("chat_client", true) }
+      if marks_sql.contains("coalesce(led, 0) = 0") { known.set("chat_marks", true) }
       let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
-      })
+      }, known=Some(known))
       if objects.get("chat_marked").is_some() {
         let _ = acct.db.exec("DROP INDEX chat_marked")
       }

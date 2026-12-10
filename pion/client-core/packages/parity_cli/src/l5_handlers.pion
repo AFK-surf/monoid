@@ -664,9 +664,9 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
       sql::SqlResult::Err(e) => return Some(err_resp("sql open failed: " + e.to_string()))
       sql::SqlResult::Ok(d) => d
     }
-    // (what the open left to later of `chat`, found again on this handle: `store::ensure_chat_later_step`, before the
-    // logs' numbers, as `sync`'s `jobs_ensure_chat_later`)
-    let _ = store::ensure_chat_indexes_later(db, store::chat_index_of_tag)
+    // (what the opens left to later of `chat` (the store's and the runtime's), found again on this handle:
+    // `store::ensure_chat_later_step`, before the logs' numbers, as `sync`'s `jobs_ensure_chat_later`)
+    let _ = store::ensure_chat_indexes_later(db, fn(_name : String) -> Bool { true })
     let mut chat_steps = 0
     while true {
       match store::ensure_chat_later_step(db) {

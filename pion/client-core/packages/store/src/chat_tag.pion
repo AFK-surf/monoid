@@ -272,12 +272,20 @@ fn chat_table_empty(db : sql::Sql, table : String) -> sql::SqlResult[Bool] {
 /// The indexes of `names` (by `include`) missing: made now where their table is empty (and `chat_unmade` always: the
 /// open's own check of rows to derive reads it), else left to later (`indexes_later`), made after the first views
 /// (`ensure_chat_later_step`) as schema.ts `ensureChatColumns` leaves them.
-pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool) -> sql::SqlResult[Unit] {
-  let made : Map[String, Bool] = Map::new()
-  match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => {
-      for row in rows { made.set(sql::col_text(row, 0), true) }
+/// `known`: the indexes of those `include` names already read of `sqlite_master` by the caller, so they are not read
+/// again (the runtime's open reads them with its own objects).
+pub fn ensure_chat_indexes_later(db : sql::Sql, include : (String) -> Bool, known~ : Option[Map[String, Bool]] = None) -> sql::SqlResult[Unit] {
+  let made : Map[String, Bool] = match known {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('chat', 'chat_agent', 'chat_tag')") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => {
+          for row in rows { m.set(sql::col_text(row, 0), true) }
+        }
+      }
+      m
     }
   }
   let empty : Map[String, Bool] = Map::new()
