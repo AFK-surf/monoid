@@ -473,6 +473,8 @@ pub fn MdStores::clear_station(self : MdStores, station : String) -> Unit {
   }
   self.budget.size = None
   self.budget.evicted.remove(station)
+  // (what was read of its words goes with it: the trees are the account's, let go of whole)
+  self.budget.trees.clear()
 }
 
 /// Drop caches for a list of stations (workspace drop).
@@ -492,6 +494,7 @@ pub fn MdStores::drop_stations(self : MdStores, stations : Array[String]) -> Uni
     self.budget.evicted.remove(st)
   }
   self.budget.size = None
+  self.budget.trees.clear()
 }
 
 /// Atomically switch the backing SQLite handle across the registry.

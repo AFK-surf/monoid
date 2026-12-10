@@ -117,10 +117,12 @@ fn chat_window(
 fn preload_chat_markdown(store : MdStore, entries : Array[Entry]) -> Array[String] {
   let keyed : Map[String, String] = Map::new()
   let keys : Array[String] = []
+  // (none of those read this run: they are taken by their words, no key made nor row read, `views.ts` `markdownHere`)
+  let trees = store.trees()
   for i in 0..<entries.length() {
     match entries[i].md_words() {
       Some(text) => {
-        if keyed.get(text).is_none() {
+        if keyed.get(text).is_none() && !trees.has(text) {
           let k = md_key(text)
           keyed.set(text, k)
           keys.push(k)

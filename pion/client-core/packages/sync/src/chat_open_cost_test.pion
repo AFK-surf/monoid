@@ -4,8 +4,8 @@
 // - whether its files' pictures are kept is asked once for the page (`FILE_KEPT_HAS_MANY`), whatever their number;
 // - a tree of Markdown read this run is taken again by its text (`store::MdTrees`, `markdown.ts` `kept`): no row of
 //   `md_kept` read, nothing parsed, the very tree handed out again;
-// - a workspace's record (members and all) is read and parsed once for the chats opened of it (`workspace_doc`), again
-//   only after it is written.
+// - a workspace's record (members and all) is read and parsed once while a chat's page is made (`workspace_doc`), not
+//   once for each reader of it; again within it only once it is written, and anew for the next page.
 
 import "base_codec"
 import "effect"
@@ -39,11 +39,11 @@ fn co_md(i : Int) -> String {
   (i % 20).to_string() + ")\n\n| 阶段 | 耗时 |\n|---|---:|\n| draw | 24 ms |\n\n```ts\nconst x = 1;\n```\n\n- 😀 *强调*\n"
 }
 
-fn co_entry(seq : Int, files : Int) -> base_codec::Json {
+fn co_entry(seq : Int, files : Int, thread : Int = 7) -> base_codec::Json {
   let agent = seq % 3 != 0
   let fields : Array[(String, base_codec::Json)] = [
     ("n", base_codec::json_int(seq)),
-    ("thread", base_codec::json_int(7)),
+    ("thread", base_codec::json_int(thread)),
     ("ts", base_codec::json_str("9." + seq.to_string())),
     ("kind", base_codec::json_str("message")),
     ("authorKind", base_codec::json_str(if agent { "agent" } else { "person" })),
@@ -78,7 +78,7 @@ fn co_parent(id : String, thread : Int, opened : Array[base_codec::Json]) -> bas
   ])
 }
 
-fn co_thread(core : ClientCore, id : Int, home : String, last : Int) -> Unit {
+fn co_thread(core : ClientCore, id : Int, home : String, last : Int, station : String = CO_ST) -> Unit {
   let t = base_codec::json_obj([
     ("id", base_codec::json_int(id)),
     ("surface", base_codec::json_str("ember")),
@@ -89,7 +89,7 @@ fn co_thread(core : ClientCore, id : Int, home : String, last : Int) -> Unit {
     ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
     ("last", base_codec::json_int(last)),
   ])
-  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, CO_ST, t, None) })
+  let _ = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, station, t, None) })
 }
 
 fn co_workspace() -> String {
@@ -151,8 +151,8 @@ fn co_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, f
   core
 }
 
-fn co_chat(core : ClientCore, thread : Int) -> base_codec::Json {
-  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(thread))] }
+fn co_chat(core : ClientCore, thread : Int, station : String = CO_ST) -> base_codec::Json {
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(thread))] }
   match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("chat open cost: no value of chat " + thread.to_string())
@@ -227,6 +227,16 @@ test "a chat opened asks once whether its files' pictures are kept, whatever the
     }
   }
   co_must(files == 60 && held == 1, "60 files drawn, 1 held: " + files.to_string() + ", " + held.to_string())
+  // (the statement read by the primary key: `sync/src`'s statements are not in core-perf-gate's static plans)
+  match core.db.all("EXPLAIN QUERY PLAN " + FILE_KEPT_HAS_MANY, params=[base_codec::json_str("[]"), base_codec::json_str(CO_ST)]) {
+    sql::SqlResult::Ok(rows) => {
+      let plan : Array[String] = []
+      for r in rows { plan.push(sql::col_text(r, 3)) }
+      let text = plan.join(" | ")
+      co_must(text.contains("SEARCH f") && text.contains("COVERING INDEX") && !text.contains("SCAN f"), "file_kept searched by its key: " + text)
+    }
+    sql::SqlResult::Err(e) => panic("chat open cost: plan: " + e.message)
+  }
   // (the page drawn again asks nothing: what was said is kept for it)
   let again = s.ran.length()
   let _ = co_chat(core, 7)
@@ -264,7 +274,7 @@ test "a chat opened again takes its Markdown trees read this run by their text: 
   co_must(base_codec::json_eq(read[1], again[1]), "the same tree read of what was kept")
 }
 
-test "a workspace's record is parsed once for the chats opened of it, again only once it is written" {
+test "a workspace's record is read once while a chat's page is made, and anew for the next" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = co_open(rt, s, "acct-ws", 0)
@@ -273,7 +283,9 @@ test "a workspace's record is parsed once for the chats opened of it, again only
   let first = co_ran(s, from, store::sql_workspace_one())
   let at8 = s.ran.length()
   let eight = co_chat(core, 8)
-  co_must(first <= 1 && co_ran(s, at8, store::sql_workspace_one()) == 0, "its record read once at most for the first chat (" + first.to_string() + " times), not again for the second: " + co_ran(s, at8, store::sql_workspace_one()).to_string())
+  co_must(first == 1, "its record read once for the first chat's page, whoever reads it: " + first.to_string())
+  co_must(co_ran(s, at8, store::sql_workspace_one()) == 1, "and once again for the next page: " + co_ran(s, at8, store::sql_workspace_one()).to_string())
+  co_must(core.station_searches.workspace_docs.length() == 0, "nothing of it kept once a page is made")
   let named = fn(v : base_codec::Json) -> Int {
     let mut n = 0
     match base_codec::json_get(v, "opened") {
@@ -289,10 +301,7 @@ test "a workspace's record is parsed once for the chats opened of it, again only
   let _ = store::upsert_workspace(core.db, CO_WS, co_workspace().replace("Station A", "东京"), confirmed=Some(2000L))
   let at = s.ran.length()
   let renamed = co_chat(core, 7)
-  co_must(co_ran(s, at, store::sql_workspace_one()) >= 1, "read again once written")
-  let after = s.ran.length()
-  let _ = co_chat(core, 8)
-  co_must(co_ran(s, after, store::sql_workspace_one()) == 0, "and not again till written again")
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 1, "read again once written")
   let mut tokyo = 0
   match base_codec::json_get(renamed, "opened") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -301,6 +310,26 @@ test "a workspace's record is parsed once for the chats opened of it, again only
     _ => ()
   }
   co_must(tokyo == 16, "its station's new name shown: " + tokyo.to_string())
+}
+
+test "within a page being made, the workspace record is read once and again only once it is written" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-held", 0)
+  let role = fn() -> Option[String] {
+    match core.workspace_doc_or_none(CO_WS) { Some(j) => present::hw_str(j, "role"); None => None }
+  }
+  core.workspace_docs_while(fn() -> Unit {
+    let from = s.ran.length()
+    co_must(role() == Some("owner") && role() == Some("owner"), "read as kept")
+    co_must(co_ran(s, from, store::sql_workspace_one()) == 1, "read once for both")
+    let _ = store::upsert_workspace(core.db, CO_WS, co_workspace().replace("\"role\":\"owner\"", "\"role\":\"viewer\""), confirmed=Some(2000L))
+    co_must(role() == Some("viewer"), "a write of the table within it reads it again")
+    co_must(co_ran(s, from, store::sql_workspace_one()) == 2, "once more for that write")
+  })
+  let at = s.ran.length()
+  co_must(role() == Some("viewer") && role() == Some("viewer"), "outside a page being made")
+  co_must(co_ran(s, at, store::sql_workspace_one()) == 2, "it is read each time")
 }
 
 test "the workspace record read through workspace_doc follows its writes: replaced, rolled back, dropped" {
@@ -332,4 +361,28 @@ test "the workspace record read through workspace_doc follows its writes: replac
   }
   co_must(core.workspace_doc_or_none(CO_WS) is None, "no record once dropped")
   co_must(core.may_drive(CO_ST) == (core.membership.role_of(CO_WS) != Some("viewer")), "may_drive falls back to the account's role")
+}
+
+test "the same words at another station of the account: their trees read this run, no md_kept row asked" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-cross", 0)
+  let _ = co_chat(core, 7)
+  core.flush_all_md_stores()
+  // (station b's chat 9: the same messages, its own page and store)
+  let other = "ws/b"
+  core.attach_station_transport(other, SimStation::new(rt).transport(), workspace=CO_WS)
+  let ev = match core.station_events(other) { Some(e) => e; None => panic("chat open cost: no events of " + other) }
+  match ev.apply_snapshot(base_codec::json_arr([co_parent("other-0", 9, [])])) {
+    sql::SqlResult::Err(e) => panic("chat open cost: other rows: " + e.to_string())
+    _ => ()
+  }
+  co_thread(core, 9, "other-0", 30, station=other)
+  let entries : Array[base_codec::Json] = []
+  for k in 1..<31 { entries.push(co_entry(k, 0, thread=9)) }
+  let _ = ev.apply_thread_entries(9, base_codec::json_obj([("last", base_codec::json_int(30)), ("entries", base_codec::json_arr(entries))]))
+  let from = s.ran.length()
+  let v = co_chat(core, 9, station=other)
+  co_must(co_messages(v).length() == 30, "its page drawn: " + co_messages(v).length().to_string())
+  co_must(co_ran(s, from, "md_kept") == 0, "no md_kept row asked for words read this run: " + co_ran(s, from, "md_kept").to_string())
 }

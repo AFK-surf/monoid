@@ -4,7 +4,8 @@
 // costs its text's and its JSON's UTF-16 length, the least recently taken let go of first.
 //
 // Kept for the account (`MdBudget`, shared by its stations' `MdStore`s), let go of whole as its stores are cleared,
-// its database switched or the account goes. A tree here is shared by whatever shows it and never written (the root
+// its database switched or the account goes,
+// and as a station's cache is cleared or a workspace dropped. A tree here is shared by whatever shows it and never written (the root
 // `AGENTS.md`'s "What is shared is never written"): `md_of` hands out the one it holds.
 
 import "base_codec"
@@ -46,6 +47,19 @@ pub fn MdTrees::get(self : MdTrees, text : String) -> Option[base_codec::Json] {
     }
     None => None
   }
+}
+
+/// `text`'s tree, where kept, taken as it is (`kept.get`: its place among the kept not moved).
+pub fn MdTrees::peek(self : MdTrees, text : String) -> Option[base_codec::Json] {
+  match self.kept.get(text) {
+    Some(k) => Some(k.tree)
+    None => None
+  }
+}
+
+/// Whether `text`'s tree is kept (`markdownHere`), its place among the kept not moved.
+pub fn MdTrees::has(self : MdTrees, text : String) -> Bool {
+  self.kept.contains(text)
 }
 
 /// Keep `text`'s tree, its JSON `json_units` UTF-16 units long (`remember`), letting the least recently taken go past

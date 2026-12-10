@@ -392,9 +392,18 @@ pub fn ClientCore::md_ahead_step(self : ClientCore) -> Bool {
     self.md_ahead.queued.remove(qid)
     let md = self.md_store_for(item.station)
     if !md.has(item.key) {
-      let parsed = views::parse_md_ast(item.text)
-      md.read_afresh(item.text.length())
-      md.put_prepared(item.key, base_codec::json_stringify(parsed), item.of_, now, replaces=self.md_ahead.replaced.get(qid))
+      // (its tree read this run taken as it is, else read afresh and kept with the others: `refreshMarkdown`)
+      let trees = md.trees()
+      let parsed = match trees.peek(item.text) {
+        Some(tree) => tree
+        None => {
+          md.read_afresh(item.text.length())
+          views::parse_md_ast(item.text)
+        }
+      }
+      let json = base_codec::json_stringify(parsed)
+      md.put_prepared(item.key, json, item.of_, now, replaces=self.md_ahead.replaced.get(qid))
+      trees.put(item.text, parsed, store::utf16_len(json))
       touched_stations.set(item.station, true)
     }
     self.md_ahead.replaced.remove(qid)
