@@ -4,6 +4,16 @@
 import "protocol"
 import "sync"
 
+extern "C" fn mb_core_queued() -> Int64
+
+/// Whether the app's messages wait on the core thread now (`core_pion.c` `mb_core_queued`): a turn of background work
+/// (the shell's answers, a stream's catch-up, Markdown read ahead) gives way to them between its steps, as the
+/// TypeScript core's event loop takes the app's messages between its tasks, so opening a chat never waits behind a
+/// burst it did not ask for.
+fn app_waits() -> Bool {
+  mb_core_queued() > 0L
+}
+
 fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // (one shell for every account's slot: what it answered may be any slot's, each slot's frame drained after it)
   let dev = slot_dev(sess)
@@ -12,12 +22,13 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   for s in slots {
     epochs.push(s.core.account_epoch)
   }
-  // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
+  // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes, one answer a step: what the app
+  // asked meanwhile (a chat opened, a bar switched) goes first, the rest taken up again after it (`app_waits`)
   let shell_due = dev.sh.turn_taking(fn() -> Bool {
-    let shell_took = dev.sh.pump(0L)
+    let shell_took = dev.sh.pump_one()
     let secure_took = secure_drain()
     shell_took || secure_took
-  })
+  }, yield_now=Some(app_waits))
   let next_due = client_telemetry_turn(dev, shell_due)
   let mut drained = false
   for i in 0..<slots.length() {

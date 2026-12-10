@@ -19,6 +19,12 @@
 #else
 #include <pthread.h>
 #endif
+#if defined(__ANDROID__)
+#include <sys/resource.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <time.h>
@@ -121,6 +127,8 @@ typedef struct core_msg_node {
     size_t blen;
     // bytes came beside it, none of them included (`bytes` NULL when none): passed on as bytes, never as none
     int has_bytes;
+    // when `mb_core_send` queued it (`mono_now_ns`): how long it waited is told to the driver (`mb_core_taken_wait_ms`)
+    int64_t queued_ns;
 } core_msg_node_t;
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -163,6 +171,10 @@ static int g_sent_wake_pending = 0;
 static int g_has_deadline = 0;
 static int64_t g_deadline_ns = 0;
 static int g_in_flight_wake = 0;
+// Messages queued and not yet taken, read without the lock by `mb_core_queued` (`on_wake` yields to them).
+static volatile int64_t g_queued = 0;
+// How long the message `on_send` runs now waited in the queue (ms), set by the worker before each `on_send`.
+static int64_t g_taken_wait_ms = 0;
 
 static void init_cond_once(void) {
     pthread_condattr_t attr;
@@ -253,6 +265,7 @@ static void drain_queue_locked(void) {
     core_msg_node_t *cur = g_head;
     g_head = NULL;
     g_tail = NULL;
+    __atomic_store_n(&g_queued, 0, __ATOMIC_RELEASE);
     while (cur != NULL) {
         core_msg_node_t *next = cur->next;
         free_msg_node(cur);
@@ -348,8 +361,23 @@ int mb_core_deliver_media(
     return fn(call, kind, key, seq, ts, bytes, len);
 }
 
+// The core's thread as the TypeScript core's hosts put theirs (`client/hermes-host/android_core.c` `engine_thread`,
+// `apple_core.mm`): named, and ahead of the app's own background threads, behind the two the frame is drawn by. What
+// the screen waits for (a chat's first view, a bar's list) is answered here; left at the default, a phone's scheduler
+// keeps it on its slow cores while the app is in front.
+static void core_worker_rank(void) {
+#if defined(__ANDROID__)
+    pthread_setname_np(pthread_self(), "stillfail-core");
+    (void)setpriority(PRIO_PROCESS, (id_t)gettid(), -4); // THREAD_PRIORITY_DISPLAY
+#elif defined(__APPLE__)
+    pthread_setname_np("still.fail core");
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
+}
+
 static void *core_worker_main(void *arg) {
     (void)arg;
+    core_worker_rank();
     pthread_mutex_lock(&g_lock);
     char *dir = dup_cstr(g_data_dir);
     char *origin = dup_cstr(g_cloud_origin);
@@ -394,6 +422,8 @@ static void *core_worker_main(void *arg) {
             if (g_head == NULL) {
                 g_tail = NULL;
             }
+            __atomic_sub_fetch(&g_queued, 1, __ATOMIC_RELEASE);
+            g_taken_wait_ms = (mono_now_ns() - node->queued_ns) / 1000000;
             mb_core_driver_t cur_drv = g_driver;
             pthread_mutex_unlock(&g_lock);
 
@@ -510,6 +540,19 @@ void mb_core_start(
     pthread_mutex_unlock(&g_lock);
 }
 
+// How many messages wait in the queue now: read by the driver's `on_wake` on the worker, with no lock, to give way to
+// them between its own steps (`pion/client-core/packages/core_runtime/src/drain.pion`), so a burst of background work
+// (a wake's answers, a stream's catch-up) never holds back what the app just asked.
+int64_t mb_core_queued(void) {
+    return __atomic_load_n(&g_queued, __ATOMIC_ACQUIRE);
+}
+
+// How long (ms) the message `on_send` runs now waited in the queue before the worker took it: read on the worker
+// within `on_send` (a chat's opening tells it, `queued_ms`).
+int64_t mb_core_taken_wait_ms(void) {
+    return g_taken_wait_ms;
+}
+
 void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t blen) {
     if (json == NULL && len > 0) {
         return;
@@ -546,12 +589,14 @@ void mb_core_send(const char *json, size_t len, const uint8_t *bytes, size_t ble
         free_msg_node(node);
         return;
     }
+    node->queued_ns = mono_now_ns();
     if (g_tail != NULL) {
         g_tail->next = node;
     } else {
         g_head = node;
     }
     g_tail = node;
+    __atomic_add_fetch(&g_queued, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&g_cond);
     pthread_mutex_unlock(&g_lock);
 }

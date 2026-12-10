@@ -18,6 +18,20 @@ test "client telemetry route templates cover the Cloud and Station collections" 
   }
 }
 
+test "client telemetry query keys name the read without its values (route.ts queryKeys)" {
+  let cases = [
+    ("/admin/api/threads/42/entries?after=9&limit=50", "after,limit"),
+    ("/admin/api/threads/42/entries?from=7&to=7", "from,to"),
+    ("/admin/api/sessions/abc/files?name=报告.pdf&name=b#x", "name"),
+    ("/admin/api/threads/42/entries?limit=50&", "limit"),
+    ("/admin/api/events", ""),
+    ("/admin/api/events#a?b=1", ""),
+  ]
+  for pair in cases {
+    dl_must(client_trace_query_keys(pair.0) == pair.1, "query keys of " + pair.0 + ": " + client_trace_query_keys(pair.0))
+  }
+}
+
 test "client telemetry preview HTTP and socket keep the proxied path off the span" {
   let rt = effect::Runtime::new()
   let stream = SxStation::new()

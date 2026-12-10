@@ -6,6 +6,8 @@ import "mesh"
 import "protocol"
 import "sync"
 
+extern "C" fn mb_core_taken_wait_ms() -> Int64
+
 /// A topic's `authGen` and `vaultGen` now.
 fn runtime_gens(sess : RuntimeSession, topic : protocol::Topic) -> (Int64, Int64) {
   (sess.core.auth.auth_gen_of(topic).to_int64(), sess.core.auth.vault_gen_of(topic).to_int64())
@@ -186,7 +188,17 @@ fn runtime_chat_opening(sess : RuntimeSession, topic : protocol::Topic, began : 
   }
   let span = sess.core.client_start_trace("chat.open", began)
   (span.own_fn)("anew", mesh::SpanValue::Flag(anew))
-  Some(ChatOpeningTrace::{ span, generation, computes: 0L, work_ms: 0L })
+  // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
+  (span.own_fn)("queued_ms", mesh::SpanValue::Int(mb_core_taken_wait_ms()))
+  Some(ChatOpeningTrace::{
+    span,
+    generation,
+    computes: 0L,
+    work_ms: 0L,
+    core: sess.core,
+    spent_from: sess.core.spent_now(),
+    md_from: sess.core.md_fresh_chars(),
+  })
 }
 
 // Take the topic's shared opening before emitting its first value, then end it after the emit.
@@ -296,8 +308,10 @@ fn runtime_subscribe(
         None => ev
       }
       let first_opening = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
+      let emit_from = sess.core.spent_from()
       let (out_j, out_b) = sess.core.encode_sub_event(topic, out_ev)
       emit_event_wire(out_ev, out_j, out_b)
+      if topic.name == "chat" { sess.core.spent_to("chat.emit", emit_from) }
       if waiting {
         match opening {
           Some(t) => {

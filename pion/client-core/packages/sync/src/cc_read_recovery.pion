@@ -369,10 +369,19 @@ pub fn ClientCore::note_confirmed_marks_payload(
 /// Clamps a stale `thread.read` in SQLite down to `max(confirmed_reads, held_reads)` whenever `marks`
 /// have been loaded for `station` and the thread has a shared `chat` row (or an explicit `reads` mark),
 /// while leaving unshared / standalone threads untouched (`read-recovery.test.ts` `[1],[2]`).
-pub fn ClientCore::effective_read_position(self : ClientCore, station : String, thread : Int) -> Option[Int] {
-  let db_read : Option[Int] = match store::get_thread(self.db, station, thread) {
-    sql::SqlResult::Ok(Some(rec)) => rec.read
-    _ => None
+pub fn ClientCore::effective_read_position(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  thread_read : Option[Option[Int]] = None,
+) -> Option[Int] {
+  // (its summary's `read` as the caller read it just now, else read here)
+  let db_read : Option[Int] = match thread_read {
+    Some(r) => r
+    None => match store::get_thread(self.db, station, thread) {
+      sql::SqlResult::Ok(Some(rec)) => rec.read
+      _ => None
+    }
   }
   let mk = rr_mark_key(station, thread)
   let rk = rr_thread_key(station, thread)
