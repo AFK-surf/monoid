@@ -3923,7 +3923,13 @@ fn update_dot_bad() -> ui::Style {
 
 // origin: parts.mbt:1356:1:36:36
 fn menu_row_capsule() -> ui::Style {
-  css_kept(236, "radius=Full")
+  style_kept(236, fn() {
+    if comma_look_set.untracked() {
+      ui::style(radius=.Exact(6.0))
+    } else {
+      ui::css("radius=Full")
+    }
+  })
 }
 
 // origin: pick_bar_node.mbt:290:1:40:40

@@ -41,6 +41,7 @@ struct PillMorphState {
   mut ty_win : Double
   rest_glass : () -> paint::Glass
   has_press_scale : Bool
+  comma : Bool
   is_closing : signals::Signal[Bool]
   superseded : signals::Signal[Bool]
   t_way : motion::NodeWay
@@ -94,6 +95,19 @@ fn pill_morph_refresh_trigger(pm : PillMorphState) -> Unit {
   }
 }
 
+let comma_morph_open_ms : Double = 160.0
+let comma_morph_close_ms : Double = 130.0
+
+fn comma_morph_ease(u : Double) -> Double {
+  let u = dclamp(u, 0.0, 1.0)
+  let denom = glass::lm_step_response(0.16, 48.0, 1.0)
+  if denom <= 0.0 {
+    u
+  } else {
+    dclamp(glass::lm_step_response(u * 0.16, 48.0, 1.0) / denom, 0.0, 1.0)
+  }
+}
+
 ///|
 fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w : Double, menu_h : Double, closing : Bool, t : Double) -> glass::LiquidMorphFrame {
   pill_morph_refresh_trigger(pm)
@@ -129,11 +143,47 @@ fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w
   } else {
     (0.0, 0.0, menu_w, menu_h)
   }
-  let frame = glass::lm_eval_pill_morph(pm.pill_x, pm.pill_y, pm.pill_w, pm.pill_h, pm.tx_win, px_win + x, py_win + y, w, h, r_menu, align_x, closing, t, vertical=vertical, ty_win=pm.ty_win, align_y=align_y, horizontal_side=horizontal_side)
-  let out = if x == 0.0 && y == 0.0 {
-    frame
+  let out = if pm.comma {
+    let bx = pm.pill_x - px_win
+    let by = pm.pill_y - py_win
+    let bw = pm.pill_w
+    let bh = pm.pill_h
+    let p = if !closing {
+      let u = dclamp(t / (glass::lm_open_duration_ms / 1000.0), 0.0, 1.0)
+      comma_morph_ease(u)
+    } else {
+      let u = dclamp(t / (glass::lm_close_duration_ms / 1000.0), 0.0, 1.0)
+      1.0 - comma_morph_ease(u)
+    }
+    let mx = glass::lm_lerp(bx, x, p)
+    let my = glass::lm_lerp(by, y, p)
+    let cur_w = glass::lm_lerp(bw, w, p)
+    let cur_h = glass::lm_lerp(bh, h, p)
+    let r = glass::lm_lerp(comma_control_corner, comma_float_corner, p)
+    glass::LiquidMorphFrame::{
+      mx,
+      my,
+      cur_w,
+      cur_h,
+      radius: r,
+      raw_value: if !closing { dmax(p, 0.01) } else { p },
+      push_dx: 0.0,
+      push_dy: 0.0,
+      platter_active: !closing || p > 0.005,
+      content_opacity: glass::lm_smoothstep(0.15, 0.70, p),
+      content_blur: 0.0,
+      final_dx: 0.0,
+      final_dy: 0.0,
+      open_anchor_scale: 0.0,
+      blob_a_emerge: 0.0,
+    }
   } else {
-    glass::LiquidMorphFrame::{ ..frame, mx: x + frame.mx, my: y + frame.my }
+    let frame = glass::lm_eval_pill_morph(pm.pill_x, pm.pill_y, pm.pill_w, pm.pill_h, pm.tx_win, px_win + x, py_win + y, w, h, r_menu, align_x, closing, t, vertical=vertical, ty_win=pm.ty_win, align_y=align_y, horizontal_side=horizontal_side)
+    if x == 0.0 && y == 0.0 {
+      frame
+    } else {
+      glass::LiquidMorphFrame::{ ..frame, mx: x + frame.mx, my: y + frame.my }
+    }
   }
   pm.eval_px = px_win
   pm.eval_py = py_win
@@ -321,6 +371,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         ty_win: ty_win,
         rest_glass: trig.rest_glass,
         has_press_scale: trig.has_press_scale,
+        comma: comma_look_set.untracked(),
         is_closing: is_closing,
         superseded: superseded,
         t_way: t_way,
@@ -351,7 +402,13 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       // Attach trigger pill live morph glass/shadow callbacks & private SDF layer (0 cold-start bindings).
       trig.morph_glass.set(Some(fn() {
         let (t, closing, f) = eval_trig()
-        if !closing {
+        if pm.comma {
+          if closing && !f.platter_active {
+            Some((pm.rest_glass)())
+          } else {
+            None
+          }
+        } else if !closing {
           if f.open_anchor_scale <= 0.15 {
             None
           } else {
@@ -372,7 +429,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       trig.morph_shadow.set(Some(fn() {
         let (_, closing, f) = eval_trig()
         if closing && !f.platter_active {
-          glass_control_shadow()
+          if pm.comma { comma_shadow_xs() } else { glass_control_shadow() }
         } else {
           (0.0, 0.0, 0L)
         }
@@ -381,6 +438,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       trig.fx.set((sp0, pill_layer), loc="src/controls/popover_shell_node.pion@ui")
       let saved_owner = signals::push_owner(Option::None)
       trig.pill.drawn_off(view::Live::By(fn() {
+        if pm.comma {
+          return (0.0, 0.0)
+        }
         let (_, closing, f) = eval_trig()
         if closing {
           (f.push_dx, f.push_dy)
@@ -390,6 +450,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       }), exact=true, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       trig.pill.scale(view::Live::By(fn() {
+        if pm.comma {
+          return 1.0
+        }
         let (t, closing, f) = eval_trig()
         if closing {
           let travel = if horizontal_side { f.final_dx.abs() } else { f.final_dy.abs() }
@@ -402,6 +465,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       }), about=view::Pivot::At(0.5, 0.5), moves_besides=false, loc="src/controls/popover_shell_node.pion@ui")
       |> ignore
       trig.pill.ground_drawn(view::Live::By(fn() {
+        if pm.comma {
+          return view::ground_as_laid
+        }
         let (t, closing, f) = eval_trig()
         let pill_x = pm.pill_x
         let pill_y = pm.pill_y
@@ -464,7 +530,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       |> ignore
       trig.pill.alpha(view::Live::By(fn() {
         let (_, closing, f) = eval_trig()
-        if !closing {
+        if pm.comma {
+          if closing && !f.platter_active { 1.0 } else { 0.0 }
+        } else if !closing {
           if f.open_anchor_scale <= 0.15 { 0.0 } else { 1.0 }
         } else if f.platter_active {
           if f.blob_a_emerge <= 0.001 { 0.0 } else { 1.0 }
@@ -486,6 +554,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }
         let (cx0, cy0, cw0, ch0) = child.placed_window_now()
         child.alpha(.By(fn() {
+          if pm.comma {
+            return 1.0
+          }
           let t = t_way.shown(child)
           if is_closing.get() {
             if t < 0.19 { 0.0 } else { glass::lm_smoothstep(0.19, 0.275, t) }
@@ -495,6 +566,9 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }), loc="src/controls/popover_shell_node.pion@ui")
         |> ignore
         child.drawn_off(.By(fn() {
+          if pm.comma {
+            return (0.0, 0.0)
+          }
           let t = t_way.shown(child)
           pill_morph_refresh_trigger(pm)
           let pill_x = pm.pill_x
@@ -595,7 +669,8 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         if trig.morph_owner != my_owner || superseded.untracked() || layer.leaving() {
           return
         }
-        t_way.go_from(layer, 0.0, glass::lm_open_duration_ms / 1000.0, motion::tween(glass::lm_open_duration_ms, ease=ui::Ease::Linear), loc="src/controls/popover_shell_node.pion@ui")
+        let dur_ms = if pm.comma { comma_morph_open_ms } else { glass::lm_open_duration_ms }
+        t_way.go_from(layer, 0.0, glass::lm_open_duration_ms / 1000.0, motion::tween(dur_ms, ease=ui::Ease::Linear), loc="src/controls/popover_shell_node.pion@ui")
       }
       let start_close = fn(at_ms : Double) {
         if trig.morph_owner != my_owner || superseded.untracked() {
@@ -610,19 +685,20 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
           (0.0, 0.0, 1.0, 1.0)
         }) }
         is_closing.set(true)
+        let close_dur_ms = if pm.comma { comma_morph_close_ms } else { glass::lm_close_duration_ms }
         if trig.pill.alive() {
           let (sp, _) = trig.fx.get()
           trig.fx.set((sp, pill_layer), loc="src/controls/popover_shell_node.pion@ui")
-          t_way.go_from(trig.pill, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
+          t_way.go_from(trig.pill, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(close_dur_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
           // (with motion reduced the close is over as it starts: the pill put back then, not a moment after)
-          let close_ms = motion::motion_ms(glass::lm_close_duration_ms + 1.0)
+          let close_ms = motion::motion_ms(close_dur_ms + 1.0)
           if close_ms <= 0.0 {
             restore_trig()
           } else {
             cancel_restore.v = Some(trig.pill.at_moment(at_ms + close_ms, fn() { restore_trig() }, loc="src/controls/popover_shell_node.pion@ui"))
           }
         } else {
-          t_way.go_from(layer, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(glass::lm_close_duration_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
+          t_way.go_from(layer, 0.0, glass::lm_close_duration_ms / 1000.0, motion::tween(close_dur_ms, ease=ui::Ease::Linear), at=at_ms, loc="src/controls/popover_shell_node.pion@ui")
         }
       }
       layer.reacts(fn() { layer.leaving() }, fn(leaving) {
@@ -631,18 +707,23 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         }
         if leaving {
           let cause = layer.cause_at()
-          let t_open = t_way.value_at(cause)
-          let settle_delay_ms = motion::motion_ms(if t_open < 0.23 { dmin(180.0, (0.23 - t_open) * 1000.0) } else { 0.0 })
-          layer_leave_end.v = cause + settle_delay_ms + motion::motion_ms(300.0)
-          if settle_delay_ms <= 0.0 {
+          if pm.comma {
+            layer_leave_end.v = cause + motion::motion_ms(comma_morph_close_ms)
             start_close(cause)
           } else {
-            let start_at = cause + settle_delay_ms
-            let timer_host = if trig.pill.alive() { trig.pill } else { layer }
-            cancel_close_delay.v = Some(timer_host.at_moment(start_at, fn() {
-              cancel_close_delay.v = Option::None
-              start_close(start_at)
-            }, loc="src/controls/popover_shell_node.pion@ui"),)
+            let t_open = t_way.value_at(cause)
+            let settle_delay_ms = motion::motion_ms(if t_open < 0.23 { dmin(180.0, (0.23 - t_open) * 1000.0) } else { 0.0 })
+            layer_leave_end.v = cause + settle_delay_ms + motion::motion_ms(300.0)
+            if settle_delay_ms <= 0.0 {
+              start_close(cause)
+            } else {
+              let start_at = cause + settle_delay_ms
+              let timer_host = if trig.pill.alive() { trig.pill } else { layer }
+              cancel_close_delay.v = Some(timer_host.at_moment(start_at, fn() {
+                cancel_close_delay.v = Option::None
+                start_close(start_at)
+              }, loc="src/controls/popover_shell_node.pion@ui"),)
+            }
           }
         } else {
           match start_open {
