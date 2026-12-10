@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Waits for given workflow runs (a release, a deploy): exit 1 as soon as a job fails, 0 when all succeeded, 2 when a
-# run cannot be read at the first look (a later look that cannot read one is made again at the next).
+# run cannot be read at the first look or at RUN_WAIT_UNREAD looks in a row (30 by default: 10 minutes at
+# RUN_WAIT_EVERY's 20 s; a later look that cannot read one is made again at the next until then).
 # Usage: bash run-wait.sh <owner/name> <run id> [run id ...]
 #
 # Each run's commit is read once by REST; after that a look at a run is one GraphQL query of its commit's check suites
@@ -16,6 +17,7 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 every=${RUN_WAIT_EVERY:-20}
+most=${RUN_WAIT_UNREAD:-30}
 
 # (each run's commit by its place among the arguments: macOS's bash 3.2 has no associative array)
 shas=()
@@ -66,6 +68,9 @@ notes() {
       | "  \($name): \((if ($m | length) > 600 then $m[:600] + " …" else $m end) | gsub("\n"; "\n      "))"' 2>/dev/null || true
 }
 
+# (each run's looks not read in a row, and when it was last read, by its place among the arguments)
+unread=()
+read_at=()
 first=1
 while :; do
   pending=0
@@ -77,9 +82,16 @@ while :; do
         echo "cannot read run $id" >&2
         exit 2
       fi
+      unread[k]=$((${unread[k]:-0} + 1))
+      if [ "${unread[k]}" -ge "$most" ]; then
+        echo "cannot read run $id for ${unread[k]} looks in a row ($((SECONDS - ${read_at[k]})) s since it was last read): see that gh auth status is signed in and the run is there, then run this again" >&2
+        exit 2
+      fi
       pending=1
       continue
     fi
+    unread[k]=0
+    read_at[k]=$SECONDS
     failed=$(printf '%s' "$run" | jq -c '[.jobs[] | select(.status == "completed" and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled" or .conclusion == "action_required"))]')
     if [ "$failed" != '[]' ]; then
       printf 'run %s failed:\n%s\n' "$id" "$(jq -r '.[] | "\(.name)\t\(.url)"' <<< "$failed")" >&2

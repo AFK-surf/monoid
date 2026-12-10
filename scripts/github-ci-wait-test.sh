@@ -1,7 +1,8 @@
 #!/bin/bash
 # Offline: the stillfail-github-ci skill's ci-wait.sh and run-wait.sh, over a gh that stands in for GitHub, look after
 # look. Each says a failure (exit 1) only from one whole reading that has a failed check or job in it: a look that reads
-# nothing, no JSON, two documents or a partial answer is not seen, and the next look is made (the first one unread: 2).
+# nothing, no JSON, two documents or a partial answer is not seen, and the next look is made (the first one unread, or
+# the last of too many in a row: 2).
 set -u
 D=$(cd "$(dirname "$0")/.." && pwd)/station/assets/skills/stillfail-github-ci
 fail() { echo "github-ci-wait-test: $*" >&2; exit 1; }
@@ -63,10 +64,11 @@ PENDING=$(pr aaa build:COMPLETED:SUCCESS test:IN_PROGRESS:)
 RED=$(pr aaa build:COMPLETED:FAILURE test:COMPLETED:SUCCESS)
 PARTIAL='{"data":{"repository":{"pullRequest":null}},"errors":[{"type":"SERVICE_UNAVAILABLE","message":"timeout"}]}'
 
-# Runs the script given with its arguments, CI_WAIT_EVERY and RUN_WAIT_EVERY 0 (no wait between looks), cut in 5 s
-# (142: perl's own status, its process group killed) where it would wait on.
+# Runs the script given with its arguments, CI_WAIT_EVERY and RUN_WAIT_EVERY 0 (no wait between looks), 3 looks in a
+# row unread ending it (CI_WAIT_UNREAD, RUN_WAIT_UNREAD), cut in 5 s (142: perl's own status, its process group killed)
+# where it would wait on.
 run() {
-  S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=0 RUN_WAIT_EVERY=0 perl -e '
+  S=$S PATH="$T/bin:$PATH" CI_WAIT_EVERY=0 RUN_WAIT_EVERY=0 CI_WAIT_UNREAD=3 RUN_WAIT_UNREAD=3 perl -e '
     my $pid = fork // die; if (!$pid) { setpgrp; exec @ARGV or die }
     $SIG{ALRM} = sub { kill "KILL", -$pid; waitpid $pid, 0; exit 142 }; alarm 5;
     waitpid $pid, 0; exit($? >> 8)' bash "$@" > "$T/out" 2>&1
@@ -122,6 +124,16 @@ for how in "nothing read" "no JSON" "two documents" "a partial answer" "REST's c
   fresh; put 1 graphql "$PENDING"; unread "$how"; put 3 graphql "$RED"
   ci 1 "$how, then failed"; said "$how, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
 done
+# ci-wait.sh: 3 looks in a row unread end it (2, saying so); 2 do not, and a look read counts again from none
+fresh; put 1 graphql "$PENDING"
+ci 2 "3 looks unread"; said "3 looks unread" "GitHub could not be read for 3 looks in a row"
+not_said "3 looks unread" "Failed:"
+fresh; put 1 graphql "$PENDING"; put 4 graphql "$GREEN"
+ci 0 "2 looks unread, then passed"; said "2 looks unread, then passed" "All passed: pass 2"
+fresh; put 1 graphql "$PENDING"; put 4 graphql "$RED"
+ci 1 "2 looks unread, then failed"; said "2 looks unread, then failed" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
+fresh; put 1 graphql "$PENDING"; put 4 graphql "$PENDING"; put 7 graphql "$GREEN"
+ci 0 "2 unread, 1 read, 2 unread, then passed"; said "2 unread, 1 read, 2 unread, then passed" "All passed: pass 2"
 
 # run-wait.sh: <run id> on commit aaa, its suite through GraphQL, gh run view where GraphQL cannot say it
 suite() { # <run id> <job:STATUS:CONCLUSION...>
@@ -170,4 +182,13 @@ for how in "nothing read" "no JSON" "empty" "two documents" "a partial answer" "
   fresh; put all head aaa; put 1 graphql "$RPENDING"; runread "$how"; put 3 graphql "$RRED"
   rw 1 "$how, then failed"; said "$how, then failed" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
 done
+# run-wait.sh: 3 looks in a row unread end it (2, saying so); 2 do not, and a look read counts again from none
+fresh; put all head aaa; put 1 graphql "$RPENDING"
+rw 2 "3 looks unread"; said "3 looks unread" "cannot read run 9 for 3 looks in a row"
+fresh; put all head aaa; put 1 graphql "$RPENDING"; put 4 graphql "$RGREEN"
+rw 0 "2 looks unread, then succeeded"; said "2 looks unread, then succeeded" "all runs succeeded: 9"
+fresh; put all head aaa; put 1 graphql "$RPENDING"; put 4 graphql "$RRED"
+rw 1 "2 looks unread, then failed"; said "2 looks unread, then failed" $'run 9 failed:\ndeploy\thttps://github.test/o/r/job/deploy'
+fresh; put all head aaa; put 1 graphql "$RPENDING"; put 4 graphql "$RPENDING"; put 7 graphql "$RGREEN"
+rw 0 "2 unread, 1 read, 2 unread, then succeeded"; said "2 unread, 1 read, 2 unread, then succeeded" "all runs succeeded: 9"
 echo "github-ci-wait-test: ok"

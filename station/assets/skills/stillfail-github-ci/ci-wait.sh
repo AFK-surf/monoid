@@ -1,6 +1,7 @@
 #!/bin/bash
 # Waits for a pull request's checks: exit 0 when all passed, 1 at the first failure (printing the check and its link),
-# 3 when the PR got a new commit, 4 when a PR from a fork has no run yet (it needs approval), 2 when GitHub cannot be read.
+# 3 when the PR got a new commit, 4 when a PR from a fork has no run yet (it needs approval), 2 when GitHub cannot be read
+# (at the first look, or at CI_WAIT_UNREAD looks in a row, 20 by default: 10 minutes at CI_WAIT_EVERY's 30 s).
 # Usage: bash ci-wait.sh <PR number> [owner/name, default the current directory's GitHub repository]
 # Run it in the background; when it ends, look at the checks yourself before merging.
 #
@@ -23,6 +24,7 @@ if [ -z "$repo" ]; then
   [ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner -q .nameWithOwner) || exit 2
 fi
 every=${CI_WAIT_EVERY:-30}
+most=${CI_WAIT_UNREAD:-20}
 
 # A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},
 # status and conclusion as REST says them (lower case).
@@ -94,6 +96,7 @@ notes() {
 }
 
 l=$(look) || exit 2
+read_at=$SECONDS
 sha=$(jq -r .sha <<< "$l")
 echo "PR #$pr $repo at $sha"
 
@@ -131,7 +134,16 @@ while :; do
     echo "All passed: $(jq -r '[.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' <<< "$l"); runs: $(jq -r '[.runs[].name] | join(" ")' <<< "$l")"
     exit 0
   fi
-  # (a look that fails is tried again at the next, as before: only the first must succeed)
-  until sleep "$every"; next=$(look); do :; done
+  # (a look that fails is tried again at the next, as before, but not for ever: a token gone or GitHub down would leave
+  # whoever waits on this waiting with no word)
+  unread=0
+  until sleep "$every"; next=$(look); do
+    unread=$((unread + 1))
+    if [ "$unread" -ge "$most" ]; then
+      echo "GitHub could not be read for $unread looks in a row ($((SECONDS - read_at)) s since the last one read): see that gh auth status is signed in and the repository is there, then run this again" >&2
+      exit 2
+    fi
+  done
   l=$next
+  read_at=$SECONDS
 done
