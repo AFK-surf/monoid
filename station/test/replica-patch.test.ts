@@ -4,7 +4,7 @@
 // whole to a keeper from before patches.
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { bytesOf, withBytes } from "../src/mesh/bus.ts";
@@ -145,7 +145,7 @@ test("a keeper holding another head than the base stops the levelling before any
   // (another keeper hands this one a head of another run, further on)
   const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
   await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
-  await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+  writeFileSync(join(root, HOME, origin, gen, "head.json"), JSON.stringify(other)); // (another run's head, as a hand-over from another keeper left it)
   const drops = k.sent.length;
   await assert.rejects(level(place(), HOME, ownOf(headOf(12)), known), HeadMoved);
   assert.equal(known.to, 10, "nothing moved on");
@@ -177,7 +177,7 @@ test("a head put onto a base goes only onto that head: another run's head is kep
     const k = keeperOf(root);
     const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
     await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
-    await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+    writeFileSync(join(root, HOME, origin, gen, "head.json"), JSON.stringify(other)); // (another run's head, as a hand-over from another keeper left it)
     await k.place.put(HOME, origin, gen, "batch", headOf(12).batches[0]!, Buffer.from("x"));
     // (a keeper rolled back to before patches since it said it took them: it knows neither conditional kind)
     const ask = rolledBack
@@ -202,12 +202,31 @@ test("a place said to have rolled back since its base was confirmed: the levelli
   assert.ok(known.head !== undefined && cap);
   const other = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
   await k.place.put(HOME, origin, gen, "batch", other.batches[0]!, Buffer.from("x"));
-  await k.place.put(HOME, origin, gen, "head", "head.json", Buffer.from(JSON.stringify(other)));
+  writeFileSync(join(root, HOME, origin, gen, "head.json"), JSON.stringify(other)); // (another run's head, as a hand-over from another keeper left it)
   // (a hello answered by it since says it takes no patches)
   await assert.rejects(level(new PeerPlace(keeper, k.ask, { patch: false }), HOME, ownOf(headOf(12)), known), HeadMoved);
   assert.ok(readFileSync(join(root, HOME, origin, gen, "head.json")).equals(Buffer.from(JSON.stringify(other))), "the other run's head stays");
   const again = await level(new PeerPlace(keeper, k.ask, { patch: false }), HOME, ownOf(headOf(12)));
   assert.equal(again.behind, true, "from held: another run there");
+});
+
+test("a keeper never takes a head on from another run's, whatever its sender knows", async () => {
+  const root = dataDir("patch-other-run");
+  const k = keeperOf(root);
+  const a10 = headOf(10);
+  await k.place.put(HOME, origin, gen, "batch", a10.batches[0]!, Buffer.from("x"));
+  writeFileSync(join(root, HOME, origin, gen, "head.json"), JSON.stringify(a10)); // (this station's own head, held already)
+  // (the same head held already: kept, nothing put, so no base is known)
+  const first = await level(new PeerPlace(keeper, k.ask, { patch: true }), HOME, ownOf(a10));
+  const known = (first as { known: Known }).known;
+  assert.equal(known.head, undefined);
+  const b11 = headOf(11, { runs: [{ run: "22222222", from: 1 }] });
+  await k.place.put(HOME, origin, gen, "batch", b11.batches[0]!, Buffer.from("x"));
+  writeFileSync(join(root, HOME, origin, gen, "head.json"), JSON.stringify(b11)); // (another run's head, as a hand-over from another keeper left it)
+  await assert.rejects(level(new PeerPlace(keeper, k.ask, { patch: true }), HOME, ownOf(headOf(12)), known), HeadMoved);
+  assert.ok(readFileSync(join(root, HOME, origin, gen, "head.json")).equals(Buffer.from(JSON.stringify(b11))), "the other run's head stays");
+  const again = await level(new PeerPlace(keeper, k.ask, { patch: true }), HOME, ownOf(headOf(12)));
+  assert.equal(again.behind, true);
 });
 
 test("a place that took patches answering no digest stops the levelling: nothing moves on or goes", async () => {

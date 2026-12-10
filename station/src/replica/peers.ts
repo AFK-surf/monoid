@@ -445,6 +445,11 @@ export function serve(s: Serving) {
             return { ok: true };
           }
           const gen = String(request.gen ?? "");
+          // (a head refused for the head held, `head base mismatch`, is said to its sender as it is)
+          const refusedAsHeld = (e: unknown): never => {
+            const msg = (e as Error)?.message ?? "";
+            throw msg.startsWith("head base mismatch") ? new Refused(msg) : e;
+          };
           if (request.kind === "head-patch") {
             const base = String(request.base ?? "");
             const target = String(request.target ?? "");
@@ -463,7 +468,7 @@ export function serve(s: Serving) {
                 return await s.place.putHeadPatch(ws, origin, gen, base, target, size, patch);
               } catch (e) {
                 const msg = (e as Error).message;
-                if (msg === "head base mismatch" || msg.startsWith("head patch does not apply")) throw new Refused(msg);
+                if (msg.startsWith("head base mismatch") || msg.startsWith("head patch does not apply")) throw new Refused(msg);
                 throw e;
               }
             });
@@ -484,20 +489,16 @@ export function serve(s: Serving) {
               payload = await readBytes(bytes, MOST);
             }
             if (request.kind === "head") return await s.place.putWholeHead(ws, origin, gen, payload);
+            // (`head-on` below; either refused as `head base mismatch` where the head held is not the one it goes on from)
             if (request.kind === "head-on") {
               // (a whole head put only onto the head held that hashes to `base`)
               const base = request.base;
               if (typeof base !== "string" || !isHex64(base)) throw new Refused("head base mismatch");
-              try {
-                return await s.place.putWholeHead(ws, origin, gen, payload, base);
-              } catch (e) {
-                if ((e as Error).message === "head base mismatch") throw new Refused("head base mismatch");
-                throw e;
-              }
+              return await s.place.putWholeHead(ws, origin, gen, payload, base);
             }
             await s.place.put(ws, origin, gen, "batch", name, payload);
             return undefined;
-          });
+          }).catch(refusedAsHeld);
           return digest === undefined ? { ok: true } : { ok: true, digest };
         }
         case "replica.drop": {

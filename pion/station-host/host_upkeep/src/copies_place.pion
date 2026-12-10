@@ -308,6 +308,13 @@ pub fn kept_put(root : String, ws : String, origin : String, gen : String, kind 
   if head.partial && head.transcript_manifest is Some(_) { return Err("partial head must not reference transcriptManifest") }
   let was = strict_head(root, ws, origin, gen)?
   match was { Some(prev) if prev.to > head.to => return Ok(()); _ => () }
+  // (a head goes on only from one of its own runs: one held of a run it does not know, handed here by another keeper, is
+  // never written over; its sender, told so, finds itself behind from what is held: places.ts `#putHeadLocked`)
+  match was {
+    Some(prev) if prev.to < head.to && behind(head, station_replica::Held::{gens:[station_replica::Holding::{gen:gen,head:Some(prev),batches:[]}],files:[],has_unverified_head:false,unverified_gens:[]}) =>
+    return Err("head base mismatch: the head held is of another run")
+    _ => ()
+  }
   for b in head.batches {
     if !station_replica::is_batch(b) || !is_file_under(root, base + "/" + gen + "/log/" + b) { return Err("batch " + b + " is not here yet") }
   }

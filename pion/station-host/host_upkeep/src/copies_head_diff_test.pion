@@ -96,7 +96,9 @@ test "a pass's head goes as a patch, and a keeper holding another head stops the
   // another run's head handed to the keeper meanwhile: the patch is refused, nothing moves on, the base is gone
   let other = hdt_head(3L, "22222222")
   hdt_batch(root, other)
-  debug_assert(kept_put(root, "ws1", CP_ORIGIN, other.gen, "head", "head.json", station_replica::head_to_bytes(other)).is_ok(), "other run")
+  // (another run's head, as a hand-over from another keeper left it; a put of it here is refused, as the next test says)
+  debug_assert(kept_put(root, "ws1", CP_ORIGIN, other.gen, "head", "head.json", station_replica::head_to_bytes(other)).is_err(), "another run refused")
+  debug_assert(station_sys::write_file_atomic(root + "/ws1/" + CP_ORIGIN + "/" + other.gen + "/head.json", station_replica::head_to_bytes(other)), "other run")
   hdt_batch(root, hdt_head(4L, "11111111"))
   match put_head_known(ask, "ws1", hdt_head(4L, "11111111"), k, patch_ok, fn(p : Bool) -> Unit { patch_ok = p }) {
     Err(f) => debug_assert(f.why.starts_with("head moved"), f.why)

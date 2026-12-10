@@ -537,6 +537,12 @@ export class FolderPlace implements Place {
     const wasInfo = await this.#headMetaStrict(ws, origin, gen);
     const was = wasInfo?.meta ?? null;
     if (was !== null && was.to > head.to) return await this.#digestOf(dir);
+    // (a head goes on only from one of its own runs: one held of a run it does not know, handed here by another keeper,
+    // is never written over; its sender, told so, finds itself `behind` from what is held and begins a generation)
+    if (was !== null && was.to < head.to) {
+      const existing = wasInfo?.head ?? await this.#readHeadStrict(join(dir, "head.json"), ws, origin, gen);
+      if (behind(head, { gens: [{ gen, head: existing, batches: [] }], files: [] })) throw new Error("head base mismatch: the head held is of another run");
+    }
     for (const b of head.batches) if (!(await this.#exists(join(dir, "log", b)))) throw new Error(`batch ${b} is not here yet`);
     let resolvedIncoming: ResolvedManifest | undefined;
     let manifestRefs: Set<string> | undefined;
