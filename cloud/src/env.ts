@@ -67,8 +67,10 @@ export interface Env {
   /** This cloud's own relay; defaults to PUBLIC_ORIGIN (whose /relay is the relay: relay-worker.ts). The others are the
    * cloud's list (relay-registry.ts), its operator's, never a var. */
   RELAY_URL?: string;
-  L4ES_DEFAULT_URL?: string;
-  L4ES_ALLOWED_ORIGINS?: string;
+  /** The L4ES service workspaces connect their compute from (l4es.ts): its OAuth issuer, https://l4es.afk.surf by default. */
+  L4ES_ORIGIN?: string;
+  /** Monoid's OAuth client id there (`monoid` by default). */
+  L4ES_CLIENT_ID?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;
   /** How loaded the relays are, for the console (relay-load.ts). */

@@ -4,7 +4,7 @@ import { clock, nowSeconds, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceSummary, WorkspaceView } from "../types";
-import { readWorkspaceL4es, putWorkspaceL4es } from "./l4es";
+import { managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { capsOf, standardOf, workspaceCapsOf } from "./caps";
 import { referralSteps } from "./referrals";
@@ -125,7 +125,8 @@ export class DirectoryWorkspaces {
     const ownRelays = parseRelays(w.relays);
     const waysOff = parseRelays(w.ways_off);
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    const managed = managedViews(this.#db, id);
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(managed.length > 0 ? { managed } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, rigs: this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -515,25 +516,6 @@ export class DirectoryWorkspaces {
    * still.fail's own left out. Whether one answers is not asked here: the cloud may be where it cannot be reached from
    * (one inside mainland China), and one that does not answer is passed over where it is measured.
    */
-  l4es(sub: string, id: string) {
-    this.#db.role(sub, id, MANAGERS);
-    return { l4es: readWorkspaceL4es(this.#db, id) };
-  }
-
-  setL4es(sub: string, id: string, verified: Parameters<typeof putWorkspaceL4es>[3]) {
-    this.#db.role(sub, id, MANAGERS);
-    const l4es = putWorkspaceL4es(this.#db, id, sub, verified);
-    this.changed(id, false, [], null, "none");
-    return { l4es };
-  }
-
-  deleteL4es(sub: string, id: string) {
-    this.#db.role(sub, id, MANAGERS);
-    this.#db.run("DELETE FROM workspace_l4es WHERE workspace = ?", id);
-    this.changed(id, false, [], null, "none");
-    return { l4es: null };
-  }
-
   setRelays(sub: string, id: string, input: unknown): WorkspaceView {
     this.#db.role(sub, id, MANAGERS);
     if (!Array.isArray(input) || input.length > MAX_RELAYS) fail(400, "invalid_relays");
@@ -623,12 +605,18 @@ export class DirectoryWorkspaces {
     await this.#host.delivered();
   }
 
-  /** A workspace gone: its people told, its stations let go. */
-  remove(id: string): void {
+  /**
+   * A workspace gone: its people told, its stations let go. Every way one goes comes here (its owner, its last member's
+   * account deleted, the operator): one with serverless stations is refused (`l4es_in_use`) until each is deleted, at
+   * L4ES or, where L4ES cannot be reached for it, from Monoid alone (`force` on its own delete); only the operator's
+   * delete goes past them (`force`, directory/l4es.ts `managedGuard`).
+   */
+  remove(id: string, force = false): void {
+    managedGuard(this.#db, id, force);
     const told = [...this.#db.members(id), ...this.#db.invitees(id)];
     const stations = this.#db.stationsIn(id).map((station) => ({ station, home: this.#db.memberships(station)[0] }));
     this.#db.ctx.storage.transactionSync(() => {
-      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_aside", "devices", "lock_requests", "provision_keys", "workspace_l4es", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "enrollments", "lock_entries", "lock_aside", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
     });
     this.#host.resetDevicesSeen({ workspace: id });

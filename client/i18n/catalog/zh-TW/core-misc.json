@@ -500,8 +500,12 @@
   "core-misc.connect.weixin.expired": "QR 碼已過期",
   "core-misc.connect.weixin.failed": "無法綁定微信",
   "core-misc.connect.weixin.failed_because": "無法綁定微信：{error}",
-  "core-misc.cloud.l4es_invalid_url": "請輸入允許使用的 HTTPS L4ES 服務位址。",
-  "core-misc.cloud.l4es_token_rejected": "L4ES 拒絕了權杖。請檢查權杖權限與服務位址。",
-  "core-misc.cloud.l4es_token_required": "請輸入新的 L4ES 喚醒權杖。",
-  "core-misc.cloud.l4es_unavailable": "無法向 L4ES 驗證權杖。請檢查服務位址後重試。"
+  "core-misc.cloud.l4es_unavailable": "暫時無法連接 L4ES，請稍後重試。",
+  "core-misc.cloud.l4es_refused": "L4ES 拒絕了請求，請稍後重試；如果仍然失敗，請檢查 L4ES 工作區的配額。",
+  "core-misc.cloud.l4es_in_use": "工作區還有無伺服器 Station。請先刪除它們。",
+  "core-misc.cloud.l4es_not_connected": "請先在工作區設定的 L4ES 算力中連接 L4ES。",
+  "core-misc.cloud.hub_not_configured": "此雲端尚未設定 Monoid Hub，無法喚醒無伺服器 Station。請聯絡維運人員。",
+  "core-misc.cloud.station_image_unavailable": "無伺服器 Station 的系統映像尚未發布，請稍後再試。",
+  "core-misc.cloud.l4es_images_full": "L4ES 工作區的自訂映像已滿（最多 5 個）。請在 L4ES 中刪除一個不用的映像後重試。",
+  "core-misc.cloud.l4es_unreachable": "L4ES 不再接受此工作區的連接（權杖已被撤銷，或連接它的成員已離開 L4ES 工作區）。請重新連接 L4ES；要刪除無伺服器 Station，可以只從 Monoid 移除。"
 }
