@@ -331,7 +331,7 @@ test "小屏 history's 步骤 / 详情: the tab pressed comes in by a way, never
 }
 
 ///|
-test "小屏 the bar over a finger's pick comes in and goes as a popover does, never whole in one frame" {
+test "小屏 the bar over a finger's pick comes in as a popover does, never whole in one frame, and is gone from what is read as it goes" {
   let faults : Array[String] = []
   for period in mp_periods {
     let at = "小屏 \{dmath::format_double_shortest((1000.0 / period).round())}fps"
@@ -357,7 +357,10 @@ test "小屏 the bar over a finger's pick comes in and goes as a popover does, n
         let shown = mp_words(t)
         ui::picked_let_go()
         let gone = mp_frames(t, period, ui::move_most_ms)
-        for f in mp_faults("\{at} out", shown, gone, period, going=true) {
+        // (its going is a leaving node's, drawn as it fades but none of what the Tester reads of words, nor of what a
+        // replay finds on screen (drive.pion's tree_on_screen): said here only that it is gone from them at once, as a
+        // replay's 「gone」 has it; how it fades is the sffilm probe's to show)
+        for f in mp_faults("\{at} out", shown, gone, period) {
           faults.push(f)
         }
         if pick_bar_offers(t).length() > 0 {

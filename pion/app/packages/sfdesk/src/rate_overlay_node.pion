@@ -442,6 +442,7 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
       }
       host
       .points(.By(fn() { !going.get() }))
+      .hides(.By(fn() { going.get() }))
       .alpha(.By(fn() { look().alpha }), loc=ro_loc)
       .scale(.By(fn() { look().sx }), loc=ro_loc)
       .offset(.By(fn() { drag_delta.get().unwrap_or((0.0, 0.0)) }), loc=ro_loc)

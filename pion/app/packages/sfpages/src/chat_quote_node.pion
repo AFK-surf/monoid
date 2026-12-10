@@ -206,32 +206,12 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
   // else over the list itself. Drawn only while where the pick ends is seen in the list, under its bar and over its
   // composer (View::beside's `while_seen`): its words scrolled out of sight, along or across, none over what is round
   // the list, back as they are; the bar and the pill alike)
-  // (the bar comes in as a popover does where there was none, and goes as one as the pick is let go, kept over where
-  // it was till it has (however the pick was let go: a press, an answer); one pick taken for another (全选, a pick
-  // moved on) makes its bar anew in place, at once: sf's pop_in_for / pop_out_for)
+  // (the bar comes in as a popover does where there was none, and goes as one as the pick is let go, over where it was
+  // as it goes, gone from what is read and pressed from its first frame of going; one pick taken for another (全选, a
+  // pick moved on) makes its bar anew in place, at once: sf's pop_in_for / pop_out_for)
   let had_bar = signals::ref_new(false)
-  let bar_of : signals::Signal[Option[ui::WordsPicked]] = signals::signal(Option::None, same=fn(a, b) { a == b })
-  let bar_going = signals::signal(false, same=fn(a, b) { a == b })
-  let bar_gone : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  v.reacts(fn() { collections::opt_map(chat_finger_picked(v, rows), fn(q) { q.0 }) }, fn(now) {
-    (bar_gone.v)()
-    bar_gone.v = fn() { }
-    match now {
-      Some(_) => {
-        bar_going.set(false)
-        bar_of.set(now)
-      }
-      Option::None => if bar_of.untracked() is Some(_) {
-        bar_going.set(true)
-        bar_gone.v = v.at_moment(v.cause_at() + motion::pop_out_ms, fn() {
-          bar_going.set(false)
-          bar_of.set(Option::None)
-        }, later=true, loc="src/sfpages/chat_quote_node.pion@stillfail")
-      }
-    }
-  })
   let bar_in = fn(at : view::View) {
-    at.pick(fn() { bar_of.get() }, fn(holds, picked) {
+    at.pick(fn() { collections::opt_map(chat_finger_picked(v, rows), fn(q) { q.0 }) }, leave_of=fn(_, to) { if to is None { motion::pop_out_ms } else { 0.0 } }, fn(holds, picked) {
       let comes = !had_bar.v
       had_bar.v = picked is Some(_)
       guard picked is Some(p) && signals::untracked(fn() { chat_finger_picked(v, rows) }) is Some((_, m)) else { return }
@@ -329,15 +309,7 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
       holds.box(fn(b) {
         bar_box.v = Some(b)
         let (enter, exit) = signals::untracked(fn() { (sf::pop_in_for(b), sf::pop_out_for(b)) })
-        let way = motion::NodeWay::new(if comes { 0.0 } else { 1.0 })
-        if comes {
-          way.go(b, 1.0, enter.spec, loc="src/sfpages/chat_quote_node.pion@stillfail")
-        }
-        b.reacts(fn() { bar_going.get() }, at_start=false, fn(going) {
-          way.go(b, if going { 0.0 } else { 1.0 }, if going { exit.spec } else { enter.spec }, loc="src/sfpages/chat_quote_node.pion@stillfail")
-        })
-        b.carries_until(fn() { way.ends_at() }) |> ignore
-        let shown = fn() { way.shown(b) }
+        let shown = motion::presence_in(b, enter.spec, exit=exit.spec, from=if comes { 0.0 } else { 1.0 }, carries=true)
         // (where what it picked is: as it is let go, where it last was, the bar going there, not gone from its frame)
         let piece_now = ui::picked_box_piece(p)
         let piece_was : signals::Ref[Option[(Double, Double, Double, Double)]] = signals::ref_new(Option::None)
@@ -347,21 +319,22 @@ fn chat_quote_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, he
               piece_was.v = Some(r)
               Some(r)
             }
-            Option::None => if bar_going.get() { piece_was.v } else { Option::None }
+            Option::None => if b.leaving() { piece_was.v } else { Option::None }
           }
         }
         ui::keeps_picked(b)
         .beside(p.ends_in, side=view::Side::Top, offset=chat_pick_bar_over, piece=piece, while_seen=true)
         .alpha(.By(fn() {
           let s = shown()
-          (if bar_going.get() { exit.at(s, s) } else { enter.at(s, s) }).alpha
+          (if b.leaving() { exit.at(s, s) } else { enter.at(s, s) }).alpha
         }), loc="src/sfpages/chat_quote_node.pion@stillfail")
         .scale(.By(fn() {
           let s = shown()
-          (if bar_going.get() { exit.at(s, s) } else { enter.at(s, s) }).sx
+          (if b.leaving() { exit.at(s, s) } else { enter.at(s, s) }).sx
         }), about=.FromBeside, loc="src/sfpages/chat_quote_node.pion@stillfail")
-        // (going, it takes no press from its first frame: what is under it is pressed)
-        .points(.By(fn() { !bar_going.get() }))
+        // (going, it takes no press and is read out as none from its first frame: what is under it is pressed)
+        .points(.By(fn() { !b.leaving() }))
+        .hides(.By(fn() { b.leaving() }))
         |> ignore
         sf::pick_bar_node(b, items, compact=bar_w < 420.0, max_w=if bar_w > 16.0 { bar_w - 16.0 } else { 0.0 }, loc="src/sfpages/chat_quote_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/chat_quote_node.pion@stillfail")
