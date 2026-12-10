@@ -245,7 +245,7 @@ async function lanWithin(conn: Connection, waitMs: number): Promise<true | strin
     if (wall.now() >= until) {
       const chosen = paths.find((p) => p.selected);
       if (chosen === undefined) throw new PeerGone();
-      return chosen.relay ? `relay ${chosen.relay}` : chosen.ip ? chosen.ip : JSON.stringify(chosen);
+      return chosen.relay ? `relay ${chosen.relay}` : chosen.ip ? chosen.ip : JSON.stringify(paths);
     }
     await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
   }
