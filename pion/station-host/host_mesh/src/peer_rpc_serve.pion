@@ -324,7 +324,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       // (one that goes only on the local network: its connection's path asked before anything is written)
       if q.lan_only() {
         q.path_until = now + LAN_WAIT_MS
-        self.ask_path(q)
+        self.ask_path(q, now, secs)
         return true
       }
       self.meter_path(q)
@@ -673,8 +673,28 @@ fn Plane::write_head(self : Plane, q : Exchange) -> Unit {
   self.exchange(q,Write,mesh_door::direct_istream_write(q.stream,head_out))
 }
 
-// The path of `q`'s connection asked (`Step::Path`).
-fn Plane::ask_path(self : Plane, q : Exchange) -> Unit {
+// The path of `q`'s connection asked (`Step::Path`): of the front as any other call; the shell answers `conn.paths`
+// only as a call of its own (`conn_paths_now`), handed on as an answer to one issued.
+fn Plane::ask_path(self : Plane, q : Exchange, now : Int64, secs : Int64) -> Unit {
   q.path_again_at = 0L
-  self.exchange(q,Path,mesh_door::ShellEnvelope::{ op: "conn.paths", args: base_codec::json_obj([("id", base_codec::json_int64(q.connection))]), bytes: None })
+  if self.front.is_some() {
+    self.exchange(q,Path,mesh_door::ShellEnvelope::{ op: "conn.paths", args: base_codec::json_obj([("id", base_codec::json_int64(q.connection))]), bytes: None })
+    return
+  }
+  let (json, error) = conn_paths_now(q.connection)
+  q.stage = Path
+  self.serial -= 1L
+  q.call_id = self.serial
+  self.net.active.set(q.call_id, q)
+  let _ = self.peer_completed(host_shim::ShellDone::{ id: q.call_id, error: error, json: json, bytes: None }, now, secs)
+}
+
+// A connection's paths as the shell says them now, or why not.
+fn conn_paths_now(conn : Int64) -> (String, String) {
+  // sync: reads the local transport's paths without waiting for network I/O.
+  let raw = host_shim::shell_sync("conn.paths", base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_int64(conn))])))
+  match base_codec::json_get(decoded(raw), "error") {
+    Some(Str(e)) if e != "" => ("", e)
+    _ => if raw == "" { ("", "no paths said") } else { (raw, "") }
+  }
 }

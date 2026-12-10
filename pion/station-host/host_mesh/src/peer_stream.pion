@@ -755,7 +755,7 @@ fn Plane::active_tick(self : Plane, now : Int64, secs : Int64 = 0L) -> Unit {
     // timer: a deadline (a new connection's path turning direct, asked again till then: `Step::Path`)
     if q.stage is Path && q.path_again_at > 0L && q.path_again_at <= now && q.deadline > now {
       self.remove_active(q)
-      self.ask_path(q)
+      self.ask_path(q, now, secs)
       continue
     }
     if q.deadline > now { continue }
