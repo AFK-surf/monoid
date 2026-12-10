@@ -368,10 +368,13 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
   if (ultra !== undefined) {
     const output = await statusOf(ultra.command, [...ultra.check.args], ultraEnv(ultra, o.home, o.env));
     const said = ultra.check.read(output);
+    const text = `${output.stdout}${output.stderr}`.trim();
+    // Not renewed, why not untold: what to do either way (check again later, else sign in again), then what it said.
+    if (said === "renew_failed") return check("failed", `${t("station.profile.ultraRefreshFailed", { runtime: runtimeLabel(o.runtime!) })}\n${text}`, null);
     if (said === "too_old") return check("failed", t("station.login.ultraTooOld", { runtime: runtimeLabel(o.runtime!), version: ultra.minVersion }), null);
     if (said === "ok") return check("ok", t("station.profile.signedIn"), [...ultra.models]);
     if (said === "login") return check("login", t("station.profile.signedOut"), null);
-    throw new Error(`Command failed: ${[ultra.command, ...ultra.check.args].join(" ")}\n${`${output.stdout}${output.stderr}`.trim()}`);
+    throw new Error(`Command failed: ${[ultra.command, ...ultra.check.args].join(" ")}\n${text}`);
   }
   if (o.kind === "subscription" && o.runtime === "claude") {
     const env: Env = { ...o.env, CLAUDE_CONFIG_DIR: o.home };

@@ -118,26 +118,34 @@ test "accounts parity: a Pi subscription runs Pi's own Google AI Ultra provider,
   debug_assert(model_arg(own) == "google-ai-ultra/gemini-4-carbon", "the profile's model")
   let asked = match build_pi_launch(OpenOptions::{ ..base, model: Some("gemini-3.5-flash-lite") }) { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(model_arg(asked) == "google-ai-ultra/gemini-3.5-flash-lite", "the session's model")
+  // Keyed on the plan: one naming it runs it, one naming another plan does not.
+  let named = match build_pi_launch(OpenOptions::{ ..base, profile: Profile::{ ..ultra, access_plan: Some(ULTRA_PLAN) } }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(model_arg(named) == "google-ai-ultra/gemini-4-hydrogen", "a profile naming the plan")
+  let other = match build_pi_launch(OpenOptions::{ ..base, model: Some("m-x"), profile: Profile::{ ..ultra, access_plan: Some("another") } }) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(model_arg(other) == "m-x", "another plan is not the Google AI Ultra plan's: " + model_arg(other))
 }
 
 test "accounts parity: the Google AI Ultra plan's table decides which runtime has it and how it is signed in to" {
   let fake = UltraHarness::{
-    runtime: "hermes", provider: "ultra-x", models: ["model-a"], min_version: "2.0",
+    runtime: "hermes", provider: "ultra-x", models: ["model-a"], min_version: "2.0", planless: false,
     program: "hermes", login_args: ["login", "ultra-x"], check_args: ["whoami"], terminal: false,
     home_env: fn(home : String) -> Array[(String, String)] { [("HERMES_HOME", home + "/hermes")] },
     quiet_env: [], scrub: [],
     is_link: fn(u : String) -> Bool { u.starts_with("https://ultra.example.test/") },
     paste_marker: "paste it back",
     too_old: fn(_s : String) -> Bool { false },
-    check_state: fn(_s : String) -> String { "ok" },
+    check_state: fn(_s : String, _e : String) -> String { "ok" },
     session_model: fn(m : String) -> String { "ultra-x:" + m },
   }
   let table = [fake]
-  debug_assert(ultra_plan_in(table, "hermes", "subscription", "").is_some(), "a subscription naming no plan is the harness's")
+  debug_assert(ultra_plan_in(table, "hermes", "subscription", "").is_none(), "naming no plan is not the plan's where the harness has another subscription")
+  debug_assert(ultra_plan_in([UltraHarness::{ ..fake, planless: true }], "hermes", "subscription", "").is_some(), "a subscription naming no plan is a planless harness's")
   debug_assert(ultra_plan_in(table, "hermes", "subscription", ULTRA_PLAN).is_some(), "one naming the plan")
   debug_assert(ultra_plan_in(table, "hermes", "subscription", "another").is_none(), "not another plan")
   debug_assert(ultra_plan_in(table, "hermes", "env", "").is_none() && ultra_plan_in(table, "pi", "subscription", "").is_none(), "nor another access or runtime")
   debug_assert(ultra_login_command(fake, "/h") == "HERMES_HOME=/h/hermes hermes login ultra-x", "its login command")
+  let pi_h = match ultra_harness("pi") { Some(h) => h; None => panic("pi") }
+  debug_assert((pi_h.too_old)("Error: Unknown auth command \"login\". Use \"pi auth login\"") && (pi_h.too_old)("Unknown provider \"google-ai-ultra\""), "a Pi from before: no such command or provider")
   debug_assert(ultra_waiting_link(fake, "go to https://ultra.example.test/a?b=1 then paste it back:") == Some("https://ultra.example.test/a?b=1"), "its page once it waits")
   debug_assert(ultra_waiting_link(fake, "go to https://ultra.example.test/a?b=1") is None, "not before")
   debug_assert((fake.session_model)("model-a") == "ultra-x:model-a" && ultra_label(fake) == "Hermes Agent", "its model and name")

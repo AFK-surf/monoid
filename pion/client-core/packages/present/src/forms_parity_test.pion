@@ -160,7 +160,7 @@ test "forms parity: profile_google_ultra says what the TypeScript core says" {
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "11dfb5d6ace5b4b62bdbda50c4c1fca5c37a1444b0f2b0ce62c59155ffa9add5",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "830ee4a51fb767997339f8778d87f97e5271de72f2565a8fdde3f8e9ad017bc4",
+      "09c1f136cb82daa3f4c2baf78d6fe291130a0cc7bbb1c803b60cf680e66a8112",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
       "5776468246d23cc03b70adfcc5f5a29e993eaf407aa70c0a6e73746f06f37f0d",
       "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
@@ -168,10 +168,10 @@ test "forms parity: profile_google_ultra says what the TypeScript core says" {
       "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
       "b938576af47b89cb4827023283f27c68e2fde9958f0bdf382cf32b2302aad85f",
       "4f6b3547e957952b66b437ade172ebb682d1fad856efb81626fb98a18e51ecc3",
-      "9876334741062ee69f23b3b4597fc5756dff46e1547b0d070c006f49076e3cec",
+      "de0ecc2b25d33a9241d7efa794a8e53961c9d602f3f6e05d41ee8b359a052cbe",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
-      "9876334741062ee69f23b3b4597fc5756dff46e1547b0d070c006f49076e3cec",
-      "a954bacb4779fba5655e63f71ed4025cdfaf581f7f582ba930a2eb8d487f6e80",
+      "de0ecc2b25d33a9241d7efa794a8e53961c9d602f3f6e05d41ee8b359a052cbe",
+      "111449506bf2b0eb59f62703d06575f09869bf08d6c5933192ee932e0777f662",
     ],
   )
 }
@@ -210,12 +210,35 @@ test "forms parity: profile_google_ultra_preset says what the TypeScript core sa
       "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
       "20550a6a393cd5651dc8dc3c1e257b40e17cbdca5c1e389b34673e0d4add63d3",
       "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
-      "2eea6cfe7c66a8d75900c75fa1c0fef0291d4ae49fa55a81708470f30d8bbca5",
+      "653847b621f9ed63060abc525b95d3624bcfb1e4d97d967a1b9fe5dd18fdecd4",
       "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
       "5939aab50a6ed252c05a934fd250e8f01d2215f91e10dc92b4aaf38d93401b28",
       "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
       "5939aab50a6ed252c05a934fd250e8f01d2215f91e10dc92b4aaf38d93401b28",
       "e31ed16fbc54f0075d782a9e025cf96be8adb48a76b89246e429c7828a1d508f",
+    ],
+  )
+}
+
+test "forms parity: profile_google_ultra_group says what the TypeScript core says" {
+  fp_check(
+    "profile_google_ultra_group",
+    "{\"name\":\"profile_google_ultra_group\",\"kind\":\"profile\",\"overview\":{\"apiProviders\":[{\"id\":\"google\"}],\"updates\":[{\"id\":\"agy\",\"installed\":true},{\"id\":\"pi\",\"installed\":true}],\"profiles\":[]},\"role\":\"owner\",\"steps\":[{\"provider\":\"google\"},{\"method\":\"ultra\"},{\"method\":\"ultra-pi\"},{\"back\":true},{\"back\":true}]}",
+    [
+      "78fa2886f5e9367182124d9465d8ad8827856f6bce3db3b362e0e90257cf6733",
+      "5a976b31606428fcda61a6211a43a5766e5358bbb371af9bc3820dbf6eaa9e29",
+      "789895ac973a0ac675e6a02d61292b311b3c9f8af283813a71ed51b07c20c7f4",
+      "0373442d07858bae9342fc29a467b7d4c95a1a61ad315d252dfa18526a5e360b",
+      "c016bb151e7f3eef361ebe60a888961628e0057c1514e5d4cfea249d930e8f58",
+      "499dff29b2702bf2b6979cfe3019fc7c0dcd04304e33f2e00e6d66ebfe3f75f0",
+      "3a313247ce5bf4c4510e460d598280d43fe3122f3b0ac195b1b2af04fb5e385b",
+      "284bf0396537484e6c1cbdcf00f7a1742129f74672fcb37b010bd0efa846b771",
+      "5610720c5785c252d0af9cab1a6d9fcb1f0b94434fa07b8ee7163d1a7ee2506f",
+      "3046ea47b7cae9a547a64a70161554e5423a5e4a31bc333d11fd8321372de3b3",
+      "f330ae44aa0717bb90dc26770057322539cf927e31fd7db8d8395855baedd02c",
+      "70a57d9e3fd1ef7dcfbf729d791224b7834177e40eaf47f1b1fa22dbbc69617a",
+      "f330ae44aa0717bb90dc26770057322539cf927e31fd7db8d8395855baedd02c",
+      "fb3647779ccc75ce6220e8f58561f7a0ce3e08cbfcb4901660db1214a227690e",
     ],
   )
 }

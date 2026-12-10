@@ -623,6 +623,8 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
         }
         None => ()
       }
+      // (what Google may do with what is sent on that plan, said where it is signed in to: the page's hint)
+      set("hint", s(i18n::tr(lang, "core-views.flow.ultra_terms")))
       set("signIn", fm_sign_in_for(Some(ultra), plan=Some(ULTRA_PLAN)))
       return base_codec::json_obj(fields)
     }

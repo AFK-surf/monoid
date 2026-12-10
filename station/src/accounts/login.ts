@@ -61,7 +61,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
-import { type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
+import { ULTRA, type UltraHarness, ultraEnv, ultraOf } from "./ultra.ts";
 import { runtimeLabel } from "../agents/runtime.ts";
 import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
@@ -114,8 +114,8 @@ const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_U
 const DEVIN_COLS = 1000;
 const DEVIN_ROWS = 40;
 
-/// The login commands, by runtime (a Google AI Ultra plan harness's by its runtime too).
-export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string; [runtime: string]: string | undefined };
+/// The login commands, by runtime (a Google AI Ultra plan harness's by its runtime too: ultra.ts).
+export type LoginCommands = { claude: string; codex: string; grok?: string; devin?: string; agy?: string; kiro?: string } & Partial<Record<keyof typeof ULTRA, string>>;
 /// How often the Antigravity CLI's sign-in file is looked for once its code went in, and for how long.
 const AGY_POLL_MS = 500;
 const AGY_WAIT_MS = 90_000;

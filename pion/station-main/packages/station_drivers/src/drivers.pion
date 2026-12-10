@@ -1157,7 +1157,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
     ("tools", base_codec::json_obj([("url", base_codec::json_str(opts.mcp_url))])),
   ]
   // The Google AI Ultra plan signed in to: Pi's own provider, which finds its sign-in in Pi's directory.
-  let ultra = if access_kind_eq(opts.profile.access_kind, AccessKind::Subscription) { ultra_harness("pi") } else { None }
+  let ultra = ultra_of_profile(opts.profile, "pi")
   match pi_route(opts.profile) {
     Some(route) => {
       let m = match model {

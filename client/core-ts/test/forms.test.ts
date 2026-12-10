@@ -971,6 +971,8 @@ test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_
   flows.change(topic, 1, "edit", { method: "ultra-pi" });
   view = flows.value(topic);
   assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google" });
+  // (what Google may do with what is sent on that plan, as the page's hint; the app links its terms beneath)
+  assert.equal(view.hint, "使用 Google AI Ultra 额度时，请求按 Google 的 Unpaid Services 条款处理，Google 可能记录和审阅提示词与回复。");
   flows.change(topic, 1, "edit", { back: true });
   assert.equal(flows.value(topic).step, "method");
 });

@@ -19,6 +19,9 @@ pub struct UltraHarness {
   pub models : Array[String]
   /// The first version of it that has the plan's sign-in.
   pub min_version : String
+  /// Whether a subscription of it naming no plan is the plan's: it has no other subscription here (a profile made
+  /// before `plan` was kept).
+  pub planless : Bool
   /// Its command.
   pub program : String
   /// What signs it in, and what says whether it is signed in.
@@ -36,8 +39,9 @@ pub struct UltraHarness {
   pub paste_marker : String
   /// Whether what its sign-in said on failing is a version from before the plan's.
   pub too_old : (String) -> Bool
-  /// What its check printed, as `ok`, `login` (not signed in, or no longer), `too_old` or `failed`.
-  pub check_state : (String) -> String
+  /// What its check printed (stdout, stderr), as `ok`, `login` (not signed in, or no longer), `too_old`,
+  /// `refresh_failed` (it could not renew the sign-in: not one to make again) or `failed`.
+  pub check_state : (String, String) -> String
   /// The model a session runs, for the plan's model.
   pub session_model : (String) -> String
 }
@@ -45,6 +49,12 @@ pub struct UltraHarness {
 /// The harnesses that sign in to the plan.
 pub fn ultra_harnesses() -> Array[UltraHarness] {
   let provider = "google-ai-ultra"
+  // (before 1.9.0 Pi knows no such provider; before 1.6, no `auth login` or `auth check` at all)
+  let pi_too_old = fn(said : String) -> Bool {
+    let lower = station_common::ascii_lower(said)
+    lower.contains("unknown provider") || lower.contains("unknown auth command") ||
+    (lower.contains(provider) && lower.contains("not found"))
+  }
   [
     // Pi (1.9.0): `pi auth login google-ai-ultra` prints a link at accounts.google.com asking for the plan's allowance and
     // comes back to its own loopback port; `pi auth check` says ready / not_ready / invalid as JSON, and a Pi from before
@@ -54,6 +64,7 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
       provider: provider,
       models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"],
       min_version: "1.9.0",
+      planless: true,
       program: "pi",
       login_args: ["auth", "login", provider],
       check_args: ["auth", "check", "--provider", provider, "--json"],
@@ -65,19 +76,18 @@ pub fn ultra_harnesses() -> Array[UltraHarness] {
         u.starts_with("https://accounts.google.com/o/oauth2/") && u.contains("generative-language.peruserquota")
       },
       paste_marker: "paste the final url",
-      too_old: fn(said : String) -> Bool {
-        let lower = station_common::ascii_lower(said)
-        lower.contains("unknown provider") || (lower.contains(provider) && lower.contains("not found"))
-      },
-      check_state: fn(stdout : String) -> String {
+      too_old: pi_too_old,
+      // (`invalid` with `invalid_state` is its renewing failing, the network or Google, not a sign-in to make again)
+      check_state: fn(stdout : String, stderr : String) -> String {
         match base_codec::json_parse(stdout.trim()) {
           Ok(j) if base_codec::json_get(j, "reason") is Some(Str("provider_not_found")) => "too_old"
-          Ok(j) => match base_codec::json_get(j, "status") {
-            Some(Str("ready")) => "ok"
-            Some(Str("not_ready")) | Some(Str("invalid")) => "login"
-            _ => "failed"
+          Ok(j) => {
+            let status = base_codec::json_get(j, "status")
+            if status is Some(Str("ready")) { return "ok" }
+            if status is Some(Str("invalid")) && base_codec::json_get(j, "reason") is Some(Str("invalid_state")) { return "refresh_failed" }
+            match status { Some(Str("not_ready")) | Some(Str("invalid")) => "login"; _ => "failed" }
           }
-          Err(_) => "failed"
+          Err(_) => if pi_too_old(stdout + stderr) { "too_old" } else { "failed" }
         }
       },
       session_model: fn(m : String) -> String { provider + "/" + m },
@@ -99,14 +109,23 @@ pub fn ultra_harness(runtime : String) -> Option[UltraHarness] {
 }
 
 /// The harness a profile of `runtime` on access `kind` with `plan` (its `access.plan`, "" for none) runs the plan
-/// with: a subscription naming the plan, or naming none on a runtime whose only subscription here is the plan.
+/// with (ultra.ts `ultraOf`): a subscription naming the plan, or naming none of a harness whose only subscription here
+/// is the plan (`planless`).
 pub fn ultra_plan_in(table : Array[UltraHarness], runtime : String, kind : String, plan : String) -> Option[UltraHarness] {
-  if kind != "subscription" || (plan != "" && plan != ULTRA_PLAN) { return None }
-  ultra_harness_in(table, runtime)
+  if kind != "subscription" { return None }
+  match ultra_harness_in(table, runtime) {
+    Some(h) if plan == ULTRA_PLAN || (plan == "" && h.planless) => Some(h)
+    _ => None
+  }
 }
 
 pub fn ultra_plan_of(runtime : String, kind : String, plan : String) -> Option[UltraHarness] {
   ultra_plan_in(ultra_harnesses(), runtime, kind, plan)
+}
+
+/// The harness a session's profile runs the plan with (its runtime `runtime`).
+pub fn ultra_of_profile(p : Profile, runtime : String) -> Option[UltraHarness] {
+  ultra_plan_of(runtime, access_kind_to_str(p.access_kind), p.access_plan.unwrap_or(""))
 }
 
 /// The harness's name as people read it (`{runtime}` in the plan's words).

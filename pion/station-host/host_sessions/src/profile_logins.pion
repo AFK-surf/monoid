@@ -50,6 +50,13 @@ struct ProfileLogin {
   kiro : Option[KiroLoginSteps]
   agy : Option[AgyLoginSteps]
   words : host_upkeep::Words
+  /// The plan it signs in to (`login.new`'s `plan`, the profile's `access.plan`: ultra.pion), "" for its runtime's own.
+  plan : String
+}
+
+// The harness signing `p` in to the Google AI Ultra plan (ultra.ts `ultraOf`), none where it signs in otherwise.
+fn login_ultra(p : ProfileLogin) -> Option[station_drivers::UltraHarness] {
+  station_drivers::ultra_plan_of(p.runtime, "subscription", p.plan)
 }
 
 struct ProfileLogins {
@@ -388,7 +395,7 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String, workspace : S
   // (a sign-in to a plan: the Google AI Ultra plan's, with a harness that has it: ultra.pion)
   let plan = field(parsed, "plan").trim()
   if plan != "" && station_drivers::ultra_plan_of(runtime, "subscription", plan).is_none() {
-    return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no " + plan + " sign-in for runtime " + runtime))])))
+    return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown plan " + plan + " for " + runtime))])))
   }
   if runtime == "cursor" {
     return self.launch_interactive_login_with(id, "cursor", "", home, true, curls, workspace=workspace, words=words)
@@ -469,7 +476,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
         started_at: now, expires_at: now, created: None, create_error: None,
         child: None, event_id: ev_id, out_eof: true, err_eof: true, exited: true, exit_code: None,
         raw_output: "", output: "", opened: "", page: host_connects::LoginPageLife::new(), browser: false,
-        screen: None, kiro: None, agy: None, words: w_lang,
+        screen: None, kiro: None, agy: None, words: w_lang, plan: plan,
       }
       self.pending.set(id, p)
       reply(200, base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(id)), ("job", profile_login_job_json(p))])))
@@ -482,7 +489,7 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
         child: Some(child), event_id: ev_id, out_eof: false, err_eof: false, exited: false, exit_code: None,
         raw_output: "", output: "", opened: opened, page: host_connects::LoginPageLife::new(),
         browser: match self.connects { Some(connects) => connects.user_screens.available; None => false },
-        screen: None, kiro: kiro_st, agy: agy_st, words: w_lang,
+        screen: None, kiro: kiro_st, agy: agy_st, words: w_lang, plan: plan,
       }
       self.pending.set(id, p)
       self.events.set(ev_id, id)
@@ -592,7 +599,7 @@ fn ProfileLogins::submit_code(self : ProfileLogins, id : String, body : String, 
   if clean.contains("\u{0}") || clean.contains("\n") || clean.contains("\r") || clean.length() > 16384 {
     return (said(400,"invalid sign-in code"),false)
   }
-  let in_terminal = match station_drivers::ultra_harness(p.runtime) { Some(h) => h.terminal; None => false }
+  let in_terminal = match login_ultra(p) { Some(h) => h.terminal; None => false }
   let eol = if p.runtime == "devin" || p.runtime == "agy" || in_terminal { "\r" } else { "\n" }
   match p.child {
     Some(ch) if ch.write_stdin((clean + eol).to_bytes()) => ()
@@ -733,7 +740,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
 // plan with a harness that has it (ultra.pion) keeps the plan, as `login.new` gave it.
 fn login_plan_of(p : ProfileLogin) -> (String, Array[(String, base_codec::Json)]) {
   let acc_fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("subscription"))]
-  match station_drivers::ultra_harness(p.runtime) {
+  match login_ultra(p) {
     Some(h) => {
       acc_fields.push(("plan", base_codec::json_str(station_drivers::ULTRA_PLAN)))
       (p.words.tr("station.profile.ultraSubscription", [("runtime", station_drivers::ultra_label(h))]), acc_fields)

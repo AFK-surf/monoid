@@ -1272,7 +1272,11 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.usesLine = t("core-views.flow.uses", { uses: runtimeName(ultra) });
     const install = present.installView(ultra, arr(get(overview, "updates")), manages);
     if (install !== null && install.state !== "installed") out.install = install;
-    else out.signIn = signInFor(ultra, undefined, undefined, ULTRA_PLAN);
+    else {
+      // (what Google may do with what is sent on that plan, said where it is signed in to: the page's hint)
+      out.hint = t("core-views.flow.ultra_terms");
+      out.signIn = signInFor(ultra, undefined, undefined, ULTRA_PLAN);
+    }
     return out;
   }
   const kiro = kiroPlan(tile) ? kiroWay(method) : undefined;

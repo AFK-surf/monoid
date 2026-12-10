@@ -32,15 +32,25 @@ fn ultra_too_old(h : station_drivers::UltraHarness, words : host_upkeep::Words) 
   words.tr("station.login.ultraTooOld", [("runtime", station_drivers::ultra_label(h)), ("version", h.min_version)])
 }
 
-// The profile check (profiles.ts `checkInner`) of what the harness's check printed (`None`: it could not run): ready
-// lists the plan's models; not signed in, or no longer, is to sign in; a version from before says to update it.
-fn ultra_check_result_at(now : Int64, h : station_drivers::UltraHarness, stdout : Option[String], words : host_upkeep::Words) -> base_codec::Json {
-  let state = match stdout { Some(out) => (h.check_state)(out); None => "failed" }
-  match state {
+// The profile check (profiles.ts `checkInner`) of the harness's check, `run` running it with the arguments given
+// (`None`: it could not run): ready lists the plan's models; not signed in, or no longer, is to sign in; a version
+// from before says to update it; one that could not renew the sign-in says so. A failed one says what it printed, as
+// profiles.ts' `Command failed` does.
+fn ultra_check_with(now : Int64, h : station_drivers::UltraHarness, run : (Array[String]) -> Option[(Int, String, String)], words : host_upkeep::Words) -> base_codec::Json {
+  let (out, err) = match run(h.check_args) { Some((_, o, e)) => (o, e); None => ("", "") }
+  let said = (out + err).trim()
+  let failed = fn(head : String) -> base_codec::Json {
+    check_result_at(now, "failed", if said == "" { head } else { head + "\n" + said }, None, None)
+  }
+  match (h.check_state)(out, err) {
     "ok" => check_result_at(now, "ok", words.tr("station.profile.signedIn", []), Some(h.models.copy()), None)
     "login" => check_result_at(now, "login", words.tr("station.profile.signedOut", []), None, None)
     "too_old" => check_result_at(now, "failed", ultra_too_old(h, words), None, None)
-    _ => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", h.program + " " + h.check_args.join(" "))]), None, None)
+    "refresh_failed" => failed(words.tr("station.profile.ultraRefreshFailed", [("runtime", station_drivers::ultra_label(h))]))
+    _ => {
+      let command = "Command failed: " + h.program + " " + h.check_args.join(" ")
+      check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", if said == "" { command } else { command + "\n" + said })]), None, None)
+    }
   }
 }
 
@@ -50,8 +60,9 @@ fn ultra_check(w : World, stop : host_runtime::CancelToken, h : station_drivers:
   for kv in station_drivers::ultra_env(h, home) { env_set.set(kv.0, kv.1) }
   let unset : Array[String] = []
   for name in h.scrub { if !env_set.contains(name) { unset.push(name) } }
-  let argv = [h.program]
-  for a in h.check_args { argv.push(a) }
-  let stdout = match run_status_cmd(w, stop, argv, env_set, unset, home) { Some((_, out, _)) => Some(out); None => None }
-  ultra_check_result_at(clock_now_ms(w), h, stdout, words)
+  ultra_check_with(clock_now_ms(w), h, fn(args : Array[String]) -> Option[(Int, String, String)] {
+    let argv = [h.program]
+    for a in args { argv.push(a) }
+    run_status_cmd(w, stop, argv, env_set, unset, home)
+  }, words)
 }

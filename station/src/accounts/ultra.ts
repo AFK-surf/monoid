@@ -11,8 +11,9 @@ import { piHome } from "../agents/pi.ts";
 export const ULTRA_PLAN = "google-ai-ultra";
 
 /// What a harness's check said: signed in (`ok`), to sign in (again) (`login`), too old to know the plan (`too_old`),
+/// its sign-in not renewed for a reason it does not tell (`renew_failed`: the network, the provider, or the grant over),
 /// anything else (`failed`: the check fails with what it said).
-export type UltraCheck = "ok" | "login" | "too_old" | "failed";
+export type UltraCheck = "ok" | "login" | "too_old" | "renew_failed" | "failed";
 
 /// How one harness does the plan.
 export type UltraHarness = {
@@ -54,11 +55,21 @@ export type UltraHarness = {
   sessionModel: (model: string) => string;
 };
 
+/// Whether Pi said, failing, that it is from before 1.9.0: it knows no such provider (1.6 to 1.8), or no `auth login`
+/// or `auth check` at all (0.87 to 1.5: `Unknown auth command "login"`).
+const piTooOld = (output: string) => {
+  const lower = output.toLowerCase();
+  return lower.includes("unknown provider") || lower.includes("unknown auth command") || (lower.includes("google-ai-ultra") && lower.includes("not found"));
+};
+
 /// The harnesses, by runtime.
 export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
   // Pi 1.9.0: `pi auth login google-ai-ultra` prints Google's link (back to its own loopback port, the plan's scope
   // `generative-language.peruserquota`), then asks, from a terminal only, for the final URL; `pi auth check` answers in
-  // JSON (exit 0 ready, 1 not_ready, 2 invalid), renewing a sign-in run out. One from before knows no such provider.
+  // JSON (exit 0 ready, 1 not_ready, 2 invalid), renewing a sign-in run out. `invalid` with `invalid_state` is any
+  // failure to renew it: the network, Google answering 5xx, or its grant over (7 days, revoked), which Pi's commands
+  // do not tell apart (1.9.0 prints none of the renewal's own words). One from before knows no such provider, or no
+  // such command.
   pi: {
     provider: "google-ai-ultra",
     models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"],
@@ -75,20 +86,18 @@ export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
       terminal: true,
       link: (url) => url.startsWith("https://accounts.google.com/o/oauth2/") && url.includes("generative-language.peruserquota"),
       waiting: "paste the final url",
-      tooOld: (output) => {
-        const lower = output.toLowerCase();
-        return lower.includes("unknown provider") || (lower.includes("google-ai-ultra") && lower.includes("not found"));
-      },
+      tooOld: piTooOld,
     },
     check: {
       args: ["auth", "check", "--provider", "google-ai-ultra", "--json"],
-      read: ({ stdout }) => {
+      read: ({ stdout, stderr }) => {
         let said: any = null;
         try {
           said = JSON.parse(stdout);
         } catch {}
-        if (said?.reason === "provider_not_found") return "too_old";
+        if (said?.reason === "provider_not_found" || (said === null && piTooOld(`${stdout}${stderr}`))) return "too_old";
         if (said?.status === "ready") return "ok";
+        if (said?.status === "invalid" && said?.reason === "invalid_state") return "renew_failed";
         if (said?.status === "not_ready" || said?.status === "invalid") return "login";
         return "failed";
       },

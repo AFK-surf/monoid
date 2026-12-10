@@ -603,6 +603,7 @@ fn driver_profile_of_json(p : base_codec::Json) -> station_drivers::Profile {
     access_protocol: opt_field("protocol"),
     access_service: if svc == "" { opt_field("service") } else { Some(svc) },
     access_login: prop(access, "login") is Bool(true),
+    access_plan: opt_field("plan"),
   }
 }
 

@@ -43,11 +43,14 @@ if [ "$1" = auth ] && [ "$2" = check ]; then
     ready) echo '{"status":"ready","provider":"google-ai-ultra"}'; exit 0;;
     invalid) echo '{"status":"invalid","provider":"google-ai-ultra","reason":"refresh_failed"}'; exit 2;;
     old) echo '{"status":"not_ready","provider":"google-ai-ultra","reason":"provider_not_found"}'; exit 1;;
+    unreachable) echo '{"status":"invalid","provider":"google-ai-ultra","reason":"invalid_state"}'; exit 2;;
+    ancient) echo 'Error: Unknown auth command "check". Use "pi auth print-api-key".' >&2; exit 2;;
     broken) echo 'something broke' >&2; exit 3;;
   esac
   echo '{"status":"not_ready","provider":"google-ai-ultra","reason":"credentials_not_configured"}'; exit 1
 fi
 if [ "$FAKE_PI" = old ]; then echo 'Unknown provider "google-ai-ultra".' >&2; echo 'Providers: anthropic, google' >&2; exit 1; fi
+if [ "$FAKE_PI" = ancient ]; then echo 'Error: Unknown auth command "login". Use "pi auth print-api-key" or "pi auth check".' >&2; exit 1; fi
 cat <<'EOF'
 ${SAID}
 EOF
@@ -80,6 +83,7 @@ test("Pi's sign-in is read off what it says: its link once it asks for the final
   const tooOld = ULTRA.pi!.login.tooOld;
   assert.equal(tooOld('Unknown provider "google-ai-ultra".\nProviders: anthropic, google'), true);
   assert.equal(tooOld("Provider google-ai-ultra not found"), true);
+  assert.equal(tooOld('Error: Unknown auth command "login". Use "pi auth print-api-key" or "pi auth check".'), true, "Pi 0.87 to 1.5");
   assert.equal(tooOld("Failed to log in to Google AI Ultra: Sign-in state mismatch"), false);
 });
 
@@ -101,6 +105,15 @@ test("Pi's check says ready with the plan's models, signed out or invalid as a s
   state("old");
   const old = await check();
   assert.deepEqual([old.state, old.detail], ["failed", tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" })]);
+  state("ancient");
+  const ancient = await check();
+  assert.deepEqual([ancient.state, ancient.detail], ["failed", tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" })], "one with no `auth check` at all");
+  // Its sign-in not renewed (`invalid_state`: the network, Google's 5xx, or the grant over, which Pi does not tell
+  // apart): a failed check saying what to do either way, then what Pi said.
+  state("unreachable");
+  const unreachable = await check();
+  assert.equal(unreachable.state, "failed");
+  assert.equal(unreachable.detail, `${tr("en", "station.profile.ultraRefreshFailed", { runtime: "Pi" })}\n{"status":"invalid","provider":"google-ai-ultra","reason":"invalid_state"}`);
   state("broken");
   const broken = await check();
   assert.equal(broken.state, "failed");
@@ -138,9 +151,11 @@ test("Pi's sign-in runs in a terminal of its own: the final URL pasted back is t
     assert.equal(readFileSync(join(piHome(home), "state"), "utf8").trim(), "ready", "signed in where its sessions read it");
     const runs = readFileSync(dump, "utf8").trim().split("\n");
     assert.ok(runs.every((l) => l === `auth login google-ai-ultra|${piHome(home)}|0|1|unset|unset`), runs.join("\n"));
-    env = { ...env, FAKE_PI: "old" };
-    await logins.start({ id: "p", runtime: "pi", home }, "en");
-    assert.equal((await reached("failed")).error, tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" }));
+    for (const version of ["old", "ancient"]) {
+      env = { ...env, FAKE_PI: version };
+      await logins.start({ id: "p", runtime: "pi", home }, "en");
+      assert.equal((await reached("failed")).error, tr("en", "station.login.ultraTooOld", { runtime: "Pi", version: "1.9.0" }), version);
+    }
   } finally {
     await logins.close();
   }

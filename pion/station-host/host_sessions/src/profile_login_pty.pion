@@ -481,7 +481,7 @@ let CLAUDE_CODE_REFUSED : String = "make sure the full code was copied"
 // Why a sign-in whose command exited unsigned failed (login.ts): its last lines since the code (all it said where no
 // code was given), else the words saying how it exited.
 fn profile_login_exit_error(p : ProfileLogin) -> String {
-  match station_drivers::ultra_harness(p.runtime) {
+  match login_ultra(p) {
     Some(h) if (h.too_old)(strip_ansi_full(p.raw_output)) => return ultra_too_old(h, p.words)
     _ => ()
   }
@@ -502,7 +502,7 @@ fn profile_login_parse_output(p : ProfileLogin, raw_chunk : String) -> (Bool, Op
   }
   if p.state != "starting" { return (agy_changed, None) }
   let lower = station_common::ascii_lower(clean)
-  match station_drivers::ultra_harness(p.runtime) {
+  match login_ultra(p) {
     Some(h) => {
       match station_drivers::ultra_waiting_link(h, clean) { Some(u) => { p.url = Some(u); p.state = "needs_code"; return (true, None) }; None => () }
       return (agy_changed, None)

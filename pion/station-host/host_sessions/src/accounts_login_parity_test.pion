@@ -90,7 +90,7 @@ test "parity(accounts-login): ProfileLogins submit_code validation, workspace is
     screen: None,
     kiro: None,
     agy: None,
-    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() },
+    words: host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }, plan: "",
   }
   logins.pending.set(p.id, p)
 
@@ -231,7 +231,7 @@ test "parity(accounts-login): Kiro/Agy/Devin interactive PTY flows, OSC ANSI str
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 10L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
-    kiro: Some(ks), agy: None, words: words,
+    kiro: Some(ks), agy: None, words: words, plan: "",
   }
   logins.pending.set(kp.id, kp)
   logins.events.set(kp.event_id, kp.id)
@@ -387,7 +387,7 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
     created: None, create_error: None, child: None, event_id: PROFILE_LOGIN_EVENTS + 30L,
     out_eof: false, err_eof: false, exited: false, exit_code: None, raw_output: "", output: "",
     opened: "", page: host_connects::LoginPageLife::new(), browser: false, screen: None,
-    kiro: None, agy: None, words: words,
+    kiro: None, agy: None, words: words, plan: "",
   }
   pp.raw_output = "Open this URL to sign in:\r\n  " + url + "\r\nRequests on the Google AI Ultra plan follow Google's Unpaid Services terms: ...\r\n"
   let (c1, e1) = profile_login_parse_output(pp, pp.raw_output)
@@ -408,13 +408,30 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   debug_assert(profile_login_exit_error(other).contains("invalid_grant"), "another failure says what Pi said")
 
   // `pi auth check --provider google-ai-ultra --json`.
-  let st = fn(out : String) -> String { field(ultra_check_result_at(now, pi, Some(out), words), "state") }
-  debug_assert(st("{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n") == "ok", "ready")
-  debug_assert(st("{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"credentials_not_configured\"}") == "login", "not_ready")
-  debug_assert(st("{\"status\":\"invalid\",\"provider\":\"google-ai-ultra\",\"reason\":\"invalid_state\"}") == "login", "invalid")
-  let too_old = ultra_check_result_at(now, pi, Some("{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"provider_not_found\"}"), words)
-  debug_assert(field(too_old, "state") == "failed" && field(too_old, "detail") == words.tr("station.login.ultraTooOld", [("runtime", "Pi"), ("version", "1.9.0")]), "a Pi too old for the provider")
-  debug_assert(st("") == "failed" && st("pi: command not found") == "failed" && field(ultra_check_result_at(now, pi, None, words), "state") == "failed", "anything else fails")
+  let asked : Array[String] = []
+  let check = fn(first : Option[(Int, String, String)]) -> base_codec::Json {
+    asked.clear()
+    ultra_check_with(now, pi, fn(args : Array[String]) -> Option[(Int, String, String)] { asked.push(args.join(" ")); first }, words)
+  }
+  let too_old_said = words.tr("station.login.ultraTooOld", [("runtime", "Pi"), ("version", "1.9.0")])
+  let ready = check(Some((0, "{\"status\":\"ready\",\"provider\":\"google-ai-ultra\"}\n", "")))
+  debug_assert(field(ready, "state") == "ok" && base_codec::json_stringify(prop(ready, "models")) == "[\"gemini-4-hydrogen\",\"gemini-4-neon\",\"gemini-4-carbon\",\"gemini-3.5-flash-lite\"]", "ready lists the plan's models")
+  debug_assert(asked == ["auth check --provider google-ai-ultra --json"], "asked once")
+  for reason in ["credentials_not_configured", "credential_not_available"] {
+    debug_assert(field(check(Some((1, "{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"" + reason + "\"}", ""))), "state") == "login", "not_ready " + reason)
+  }
+  debug_assert(field(check(Some((2, "{\"status\":\"invalid\",\"provider\":\"google-ai-ultra\",\"reason\":\"other\"}", ""))), "state") == "login", "invalid, another reason")
+  let old_json = check(Some((1, "{\"status\":\"not_ready\",\"provider\":\"google-ai-ultra\",\"reason\":\"provider_not_found\"}", "")))
+  debug_assert(field(old_json, "state") == "failed" && field(old_json, "detail") == too_old_said, "a Pi too old for the provider")
+  let old_cmd = check(Some((1, "", "Error: Unknown auth command \"check\". Use \"pi auth login\"")))
+  debug_assert(field(old_cmd, "state") == "failed" && field(old_cmd, "detail") == too_old_said, "a Pi with no auth check")
+  // `invalid_state`: it could not renew the sign-in (the network, Google): failed, saying so and what it printed.
+  let invalid_out = "{\"status\":\"invalid\",\"provider\":\"google-ai-ultra\",\"reason\":\"invalid_state\"}"
+  let refresh = check(Some((2, invalid_out, "")))
+  debug_assert(field(refresh, "state") == "failed" && field(refresh, "detail") == words.tr("station.profile.ultraRefreshFailed", [("runtime", "Pi")]) + "\n" + invalid_out && asked.length() == 1, "refresh failed: " + field(refresh, "detail"))
+  let garbled = check(Some((1, "oops", "TypeError: boom")))
+  debug_assert(field(garbled, "state") == "failed" && field(garbled, "detail").contains("Command failed: pi auth check --provider google-ai-ultra --json") && field(garbled, "detail").contains("TypeError: boom"), "anything else fails with its output")
+  debug_assert(field(check(None), "state") == "failed", "a check that could not run")
 
   // No quota endpoint: unsupported, as Devin's; a Pi subscription naming no plan is the plan's.
   for plan in ["", "google-ai-ultra"] {
@@ -436,6 +453,10 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
   let (name, access) = login_plan_of(pp)
   debug_assert(name == words.tr("station.profile.ultraSubscription", [("runtime", "Pi")]), "named for Pi: " + name)
   debug_assert(base_codec::json_stringify(base_codec::json_obj(access)) == "{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}", "keeps the plan")
+  debug_assert(login_ultra(ProfileLogin::{ ..pp, plan: "google-ai-ultra" }) is Some(_) && login_ultra(ProfileLogin::{ ..pp, plan: "another" }) is None, "the sign-in keyed on its plan")
+  let other_plan = ProfileLogin::{ ..pp, id: "pi-plan", state: "starting", url: None, plan: "another", raw_output: pp.raw_output }
+  let (op_changed, _) = profile_login_parse_output(other_plan, "")
+  debug_assert(!op_changed && other_plan.state == "starting", "another plan's sign-in is not read as the Ultra one")
   let (cname, caccess) = login_plan_of(ProfileLogin::{ ..pp, runtime: "claude" })
   debug_assert(cname == "claude" && caccess.length() == 1, "no plan for another subscription")
 
@@ -445,14 +466,14 @@ test "parity(accounts-login): Pi's Google AI Ultra sign-in in a terminal, its pa
 // A harness that is not wired up, as a second entry would be: what the sign-in and the check do follows its entry alone.
 fn fake_ultra_harness() -> station_drivers::UltraHarness {
   station_drivers::UltraHarness::{
-    runtime: "hermes", provider: "ultra-x", models: ["model-a", "model-b"], min_version: "2.0",
+    runtime: "hermes", provider: "ultra-x", models: ["model-a", "model-b"], min_version: "2.0", planless: false,
     program: "hermes", login_args: ["login", "ultra-x"], check_args: ["whoami", "ultra-x"], terminal: false,
     home_env: fn(home : String) -> Array[(String, String)] { [("HERMES_HOME", home + "/hermes")] },
     quiet_env: [("HERMES_QUIET", "1")], scrub: ["HERMES_HOME"],
     is_link: fn(u : String) -> Bool { u.starts_with("https://ultra.example.test/") },
     paste_marker: "paste it back",
     too_old: fn(said : String) -> Bool { said.contains("no ultra") },
-    check_state: fn(out : String) -> String { match out.trim() { "yes" => "ok"; "no" => "login"; "old" => "too_old"; _ => "failed" } },
+    check_state: fn(out : String, _err : String) -> String { match out.trim() { "yes" => "ok"; "no" => "login"; "old" => "too_old"; "stale" => "refresh_failed"; _ => "failed" } },
     session_model: fn(m : String) -> String { "ultra-x:" + m },
   }
 }
@@ -470,11 +491,16 @@ test "parity(accounts-login): the Google AI Ultra plan's sign-in and check follo
     }
     Err((_, e)) => panic(e)
   }
-  let at = fn(out : Option[String]) -> base_codec::Json { ultra_check_result_at(1L, h, out, words) }
+  let at = fn(out : Option[String]) -> base_codec::Json {
+    ultra_check_with(1L, h, fn(args : Array[String]) -> Option[(Int, String, String)] {
+      if args == ["whoami", "ultra-x"] { match out { Some(o) => Some((0, o, "")); None => None } } else { None }
+    }, words)
+  }
   debug_assert(field(at(Some("yes")), "state") == "ok" && base_codec::json_stringify(prop(at(Some("yes")), "models")) == "[\"model-a\",\"model-b\"]", "ready lists its models")
   debug_assert(field(at(Some("no")), "state") == "login", "signed out")
   debug_assert(field(at(Some("old")), "detail") == words.tr("station.login.ultraTooOld", [("runtime", "Hermes Agent"), ("version", "2.0")]), "too old names it and its version")
   debug_assert(field(at(None), "state") == "failed", "a check that could not run")
+  debug_assert(field(at(Some("stale")), "detail") == words.tr("station.profile.ultraRefreshFailed", [("runtime", "Hermes Agent")]) + "\nstale", "could not renew names it")
   debug_assert(ultra_too_old(h, words) == words.tr("station.login.ultraTooOld", [("runtime", "Hermes Agent"), ("version", "2.0")]), "too old")
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
