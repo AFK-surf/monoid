@@ -1462,7 +1462,8 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
-      STILLFAIL_CHECK_PART: station core
+      # (and the cloud's tests, not check-linux's: beside the root's tests there an `all` run passed its five minutes)
+      STILLFAIL_CHECK_PART: station core cloud-tests
       STILLFAIL_SKIP_RUST_TESTS: '1'
     steps:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
@@ -4579,33 +4580,6 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           [ -z "$(echo $keys)" ] || sh scripts/release-put.sh --drop $keys
 
-  # Old installers, beta blockmaps and TUI archives are pruned after publication, beside done and
-  # station-update, never before them: the release is put and told by then, and an old file Cloudflare's API would not
-  # list or delete (a 5xx, a 429, a reset) stays for the next run's prune, holding nothing back.
-  release-prune:
-    needs: [put, tui-put]
-    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (needs.put.result == 'success' || needs.tui-put.result == 'success')
-    runs-on: ubuntu-24.04
-    environment: production
-    timeout-minutes: 5
-    continue-on-error: true
-    steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: |
-            /scripts/
-            /shared/delta.ts
-            /shared/release-signed.ts
-            /shared/release-keys.ts
-            /.node-version
-            /.github/actions/node/
-          sparse-checkout-cone-mode: false
-      - uses: ./.github/actions/node
-      - env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/release-prune.ts
-
   # (on Mini1, quick: vars.MINI1 == 'off' leaves it out, as check-mac's and natives-mac's place there)
   station-update:
     needs: [station, put]
@@ -4721,34 +4695,18 @@ jobs:
       - if: needs.plan.outputs.relay == 'true'
         run: echo "::warning::the relay changed and is not deployed here, as that drops every connection. Deploy it separately using the configured deployment environment."
 
-  # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
-  # station's watch reads the same of every run and has an agent find why one went over.
-  timing:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
+  # main: every part the plan said changed went out, or this run fails (a job skipped where it should have run went
+  # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
+  # upstream build/native prerequisite failed (the run has failed then anyway). It ran as a step of timing, which now
+  # runs after the run in pipeline-after.yml; on its own it waits only for what it reads (all ended before put in the
+  # runs measured), on Mini1's quick runner as done, with nothing to check out. Independent of done and the tag.
+  planned-out:
+    needs: [plan, natives, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, natives-win-reader, natives-win-reader-main, mbui-web, api, desktop-updater-mac, desktop-build, desktop-updater-win, static, station, android, desktop, desktop-win, desktop-win-arm64]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
+    runs-on: [self-hosted, quick]
+    timeout-minutes: 2
     steps:
-      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
-      - uses: actions/checkout@v5
-        with: { sparse-checkout: "scripts/ci-time.ts\n.node-version\n.github/actions/node", sparse-checkout-cone-mode: false }
-      - uses: ./.github/actions/node
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rc=0
-          node scripts/ci-time.ts "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/timing.txt" || rc=$?
-          cat "$RUNNER_TEMP/timing.txt"
-          { echo '```'; cat "$RUNNER_TEMP/timing.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          if [ $rc = 3 ]; then echo "::warning::$(head -1 "$RUNNER_TEMP/timing.txt")"; elif [ $rc != 0 ]; then exit $rc; fi
-      # main: every part the plan said changed went out, or this run fails (a job skipped where it should have run went
-      # unnoticed for a day: the API, 2026-10-04 to 05). Skipped is right only for a part the plan left alone, or when an
-      # upstream build/native prerequisite failed (the run has failed then anyway).
-      - if: github.ref == 'refs/heads/main' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && contains(fromJSON('["success","skipped"]'), needs.mbui-web.result) && contains(fromJSON('["success","skipped"]'), needs.api.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result)
-        run: |
+      - run: |
           missed=""
           planned() { [ "$1" = true ] && [ "$2" = skipped ] && missed="$missed $3"; return 0; }
           planned '${{ needs.plan.outputs.api }}' '${{ needs.api.result }}' api

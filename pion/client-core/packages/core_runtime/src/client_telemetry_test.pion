@@ -286,6 +286,7 @@ test "client telemetry exports a separate trace for the first local chat view" {
 }
 
 extern "C" fn pion_rt_test_set_queued(n : Int64, taken_wait_ms : Int64) -> Unit
+extern "C" fn pion_rt_test_set_mono_us(us : Int64) -> Unit
 
 test "client telemetry says how long a chat's opening waited on the core thread and where its time went, by part" {
   let h = Harness::new()
@@ -312,18 +313,47 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   // (the core's monotonic clock 1.2 ms on at each reading, so every part timed takes some; the subscription waited
   // 37 ms in the queue before the core thread took it)
   let us = [0L]
-  sess.core.set_spent_clock_us(Some(fn() -> Int64 { us[0] = us[0] + 1200L; us[0] }))
+  // (while a change is measured below, each reading also moves the runtime's clock 10 ms on)
+  let measuring = [false]
+  sess.core.set_spent_clock_us(Some(fn() -> Int64 {
+    if measuring[0] { h.rt.advance(10) }
+    us[0] = us[0] + 1200L
+    us[0]
+  }))
   pion_rt_test_set_queued(0L, 37L)
+  // (meanwhile the core's thread read Markdown ahead for 30 ms of those 37, its longest step: `core_steps.pion`)
+  pion_rt_test_set_mono_us(5_000_000L)
+  sess.telemetry.steps.note("md_ahead", "", 4_970_000L)
   send(h, sess, "{\"id\":93,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
   pion_rt_test_set_queued(0L, 0L)
+  pion_rt_test_set_mono_us(0L)
   ct_must(emitted("\"id\":93,\"value\"") > 0, "the chat's first view")
   ct_pass(h, sess, 3000)
   let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
   ct_must(ct_get(ct_attribute(span, "stillfail.queued_ms"), "intValue") is base_codec::Json::Str("37"), "how long it waited on the core thread")
+  ct_must(ct_get(ct_attribute(span, "stillfail.queued_by"), "stringValue") is base_codec::Json::Str("md_ahead"), "what held it longest meanwhile: " + base_codec::json_stringify(span))
+  ct_must(ct_get(ct_attribute(span, "stillfail.queued_by_ms"), "intValue") is base_codec::Json::Str("30"), "and how long")
   for part in ["chat.make", "chat.sync", "chat.entries", "chat.project", "chat.draw", "chat.agents", "chat.shape", "chat.emit"] {
     ct_must(ct_get(ct_attribute(span, "stillfail.ms." + part), "intValue") is base_codec::Json::Str(_), "its part " + part + ": " + base_codec::json_stringify(span))
   }
   ct_must(ct_get(ct_attribute(span, "stillfail.md_chars"), "intValue") is base_codec::Json::Str(_), "the Markdown it read afresh")
+  // The page made again for a change in it, holding the core's thread 50 ms or more: told as a views' flush is, its
+  // parts by name, `chat.shape` among them (`report_chat_update`).
+  // (a minute on, past any flush told before: a views' flush is told once a minute)
+  h.rt.advance(61000)
+  let _ = sess.core.take_client_spans()
+  measuring[0] = true
+  emit_topic_refresh(sess, "chat")
+  measuring[0] = false
+  let mut flush = ""
+  for one in sess.core.take_client_spans() {
+    let json = base_codec::json_stringify(one)
+    if json.contains("\"name\":\"core.flush\"") { flush = json }
+  }
+  ct_must(flush.contains("\"stillfail.slowest\":\"chat\""), "a chat's page made again: " + flush)
+  for part in ["chat.project", "chat.shape"] {
+    ct_must(flush.contains("\"stillfail.ms." + part + "\":"), "its part " + part + ": " + flush)
+  }
 }
 
 test "client telemetry station open and initial reads share the exported trace" {

@@ -395,7 +395,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
   if !is_warm_kind(kind) { return Ok(()) }
   let bin = match runner_binary(w,owner.assets,data=owner.data) { Some(b) if b != "" => b; _ => return Ok(()) }
   let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
-  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key))?
+  let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=claude_mcp_servers_for(w,db,owner,row))?
   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{compact:false,data:owner.data,profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}

@@ -9,8 +9,8 @@ import "ui"
 // The rail at the wide frame's left, in one block with the sidebar (frame.mbt
 // dock): its top row (in a window with its buttons in the app's top row, their row, dragging the window), the places
 // the person chose on this device as the core has them (prefs `railView`: which, their words and kinds, their order;
-// the rail only draws them), at its foot every workspace to switch to (each with what waits in it; a ＋ over them for
-// making one, another account, invitations) and the settings. It is changed where it is: its menu (a right click) goes
+// the rail only draws them), at its foot the workspace in view (pressed, the list of them all to switch to, each with
+// what waits in it, and making one, another account, invitations) and the settings. It is changed where it is: its menu (a right click) goes
 // to the places left out and takes one out, its 自定义侧边条 has the places dragged up and down, taken out with their −
 // and added from a panel beside it by kind. And the sidebar's edge (SidebarEdge), dragged for its width, pressed to
 // fold it or open it again.
@@ -552,11 +552,8 @@ fn rail_in_view(src : sfbase::Source, w : sfbase::Workspace) -> String {
 // moved to 00_init_order.pion: rail_menu_clear
 
 ///|
-/// A rail's place to the next (its 38 and the 6 between), and how far a press goes before it is a drag.
+/// A rail's place to the next (its 38 and the 6 between).
 // moved to 00_init_order.pion: rail_pitch
-
-///|
-// moved to 00_init_order.pion: rail_slop
 
 ///|
 /// A place's icon in the rail (the stations' is their glyph, rail_place).

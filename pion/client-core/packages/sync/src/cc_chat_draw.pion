@@ -242,21 +242,73 @@ fn ClientCore::forget_drawn_file(self : ClientCore, st : String, session : Strin
   }
 }
 
+/// Where byte `a` (then `b`, where it is not -1) first stands in `text` (`n` long) from `from`, -1 where it does not.
+fn draw_index_from(text : String, a : Int, b : Int, from : Int, n : Int) -> Int {
+  let mut i = from
+  while i < n {
+    if text.code_unit_at(i) == a && (b < 0 || (i + 1 < n && text.code_unit_at(i + 1) == b)) { return i }
+    i += 1
+  }
+  -1
+}
+
 fn hrefs_in(text : String) -> Array[String] {
   let out : Array[String] = []
   if !text.contains("/chats/") && !text.contains("/o/") { return out }
+  // (each `](…)` found from where the last one ended, the text never cut but for the link itself)
+  let n = text.length()
   let mut at = 0
-  while at < text.length() {
-    let from = text.slice(at, text.length()).index_of("](")
+  while at < n {
+    let from = draw_index_from(text, 93, 40, at, n)
     if from < 0 { break }
-    at += from + 2
-    let end = text.slice(at, text.length()).index_of(")")
+    at = from + 2
+    let end = draw_index_from(text, 41, -1, at, n)
     if end < 0 { break }
-    let href = text.slice(at, at + end)
-    if !tl_has_space(href) && views::is_chat_link(href) && !out.contains(href) { out.push(href); at += end + 1 }
+    let href = text.slice(at, end)
+    if !tl_has_space(href) && views::is_chat_link(href) && !out.contains(href) { out.push(href); at = end + 1 }
   }
   for href in views::bare_link_urls(text) {
     if views::is_chat_link(href) && !out.contains(href) { out.push(href) }
+  }
+  out
+}
+
+/// Whether a picture of each file the page's messages and outbox hold is kept (`views.ts` `held`), of those the last
+/// draw did not say (`memo.held`): all of them in one statement (`FILE_KEPT_HAS_MANY`), by `station + "\u{1}" + owner +
+/// "\u{1}" + name`; none where nothing is kept yet (no `file_kept`), and nothing said of them where the read failed.
+fn ClientCore::draw_files_kept(self : ClientCore, view : base_codec::Json, station : String, memo : DrawReads) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  let agents = present::hw_arr(view, "agents")
+  let pairs : Array[base_codec::Json] = []
+  let keys : Array[String] = []
+  for field in ["messages", "outbox"] {
+    for m in present::hw_arr(view, field) {
+      let files = present::hw_arr(m, "attachments")
+      if files.length() == 0 { continue }
+      let author = if present::hw_str(m, "authorKind") == Some("agent") { present::hw_str(m, "author") } else { None }
+      for f in files {
+        let path = present::hw_str(f, "path")
+        let p = path.unwrap_or("")
+        match present::hw_str(f, "upload") { Some(id) if p == "upload:" + id => continue; _ => () }
+        if p.length() == 0 { continue }
+        let owner = match present::attachment_owner(agents, path, author) { Some(s) => s; None => continue }
+        let name = views::chat_file_name(p)
+        let key = station + "\u{1}" + owner + "\u{1}" + name
+        if memo.held.contains(key) || out.contains(key) { continue }
+        out.set(key, false)
+        keys.push(key)
+        pairs.push(base_codec::json_arr([kj_str(owner), kj_str(name)]))
+      }
+    }
+  }
+  if pairs.length() == 0 { return out }
+  match self.db.all(FILE_KEPT_HAS_MANY, [kj_str(base_codec::json_stringify(base_codec::json_arr(pairs))), kj_str(station)]) {
+    sql::SqlResult::Ok(rs) => {
+      for r in rs { out.set(station + "\u{1}" + sql::col_text(r, 0) + "\u{1}" + sql::col_text(r, 1), true) }
+    }
+    sql::SqlResult::Err(e) => if !e.to_string().contains("no such table") {
+      for k in keys { out.remove(k) }
+    }
   }
   out
 }
@@ -293,11 +345,13 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
     }
   }
   let found = memo.named(self.db, parts, true)
+  let asked = self.draw_files_kept(view, station, memo)
   let held : Map[String, Bool] = Map::new()
   let mut out = view
   for field in ["messages", "outbox"] {
     let list = present::hw_arr(view, field)
-    let drawn = list.copy()
+    // (copied as its first item is drawn anew: a page whose files and links say nothing new copies nothing)
+    let mut drawn = list
     let mut changed = false
     for i in 0..<list.length() {
       let m = list[i]
@@ -330,10 +384,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
           let was = match held.get(key) { Some(b) => Some(b); None => memo.held.get(key) }
           let kept = match was {
             Some(b) => b
-            None => match self.db.all(FILE_KEPT_HAS, [kj_str(station), kj_str(owner), kj_str(name)]) {
-              sql::SqlResult::Ok(rs) => rs.length() > 0
-              sql::SqlResult::Err(e) => if e.to_string().contains("no such table") { false } else { continue }
-            }
+            None => match asked.get(key) { Some(b) => b; None => continue }
           }
           held.set(key, kept)
           if kept { owned[j] = present::cj_with(owned[j], "held", base_codec::json_bool(true)) }
@@ -354,7 +405,11 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : base_codec::Json, 
         }
         if chats.length() > 0 { item = present::cj_with(item, "chats", base_codec::json_arr(chats)) }
       }
-      if !physical_equal(item, m) { drawn[i] = item; changed = true }
+      if !physical_equal(item, m) {
+        if !changed { drawn = list.copy() }
+        drawn[i] = item
+        changed = true
+      }
     }
     if changed { out = present::cj_with(out, field, base_codec::json_arr(drawn)) }
   }

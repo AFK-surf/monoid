@@ -219,7 +219,13 @@ fn emit_topic_refresh(
     }
     sub.unseen_change = false
     let began = sess.sh.rt.now()
+    // (a chat's page made again for what changed in it: how long, by part, `report_chat_update`)
+    let parts_from = if topic_name == "chat" && sub.opening.is_none() { Some(sess.core.chat_update_parts_now()) } else { None }
     let got = evaluate_runtime_topic(sess, sub.id, sub.topic, changed_keys=changed_keys, header_only=header_only, chat_work=chat_work)
+    match parts_from {
+      Some(from) => sess.core.report_chat_update(sess.sh.rt.now() - began, from)
+      None => ()
+    }
     let opening = match got {
       Some(protocol::CoreEvent::Value(_, _, _)) | Some(protocol::CoreEvent::Err(_, _)) =>
       take_runtime_chat_opening(sess, sub)

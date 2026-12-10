@@ -45,13 +45,9 @@ fn ClientCore::station_legacy_lock_wait(self : ClientCore, st : String, cause : 
 /// `views.ts` `stations(scope)`: the workspace's stations as its view lists them (`None`: its view not here, or not
 /// one this account may read now).
 fn ClientCore::station_infos(self : ClientCore, ws : String, is_online : Option[(String) -> Bool] = None) -> Option[Array[present::StationInfo]] {
-  let view = match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) =>
-    match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(_) => return None
-    }
-    _ => return None
+  let view = match self.workspace_doc_or_none(ws) {
+    Some(j) => j
+    None => return None
   }
   let out : Array[present::StationInfo] = []
   let systems = self.kept_os(ws)

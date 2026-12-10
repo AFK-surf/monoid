@@ -1662,6 +1662,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaces" =>
     Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("account", account), ("workspaces", if f.mode == "webdemo" {
       codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("ws1")), ("name", codec::Json::String("Acme")), ("stations", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("members", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))])
+    } else if f.mode == "home-workspaces" {
+      fix_many_workspaces()
     } else if f.mode == "chat-screen-tab" ||
     f.mode == "chat-browser-tab" ||
     f.mode == "chat-browser-agent-driving" ||
@@ -1757,6 +1759,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     "workspaceMarks" if f.mode == "home-attention" || f.mode.starts_with("home-shared") =>
     Some(fix_attention_marks())
     "workspaceMarks" if board_mode(f.mode) => Some(board_marks())
+    "workspaceMarks" if f.mode == "home-workspaces" => Some(fix_many_workspaces_marks())
     "workspaceMarks" =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(collections::ordered_map_from_array([(// (each with what the other has waiting)
       "ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("wait", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("alert")), ("others", codec::Json::String("done"))]))), ("ws2", codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unread", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("tone", codec::Json::String("done")), ("others", codec::Json::String("alert"))])))]))), (// what the badge counts, as the core says it (the prefs' badgeKinds, or their defaults)
@@ -3616,4 +3619,27 @@ pub fn account_pages_over(s : sfbase::Source) -> sfbase::Source {
     }, params)
     sfbase::Topic::{ value, error: whole.error, version }
   } }
+}
+
+///|
+/// home-workspaces: a dozen workspaces, as a person in many companies has them (their marks a letter or an emoji), the
+/// rail's switcher and its list with more than its foot holds.
+fn fix_many_workspaces() -> codec::Json {
+  let one = fn(id : String, name : String, emoji : String) -> codec::Json {
+    let pairs : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("name", codec::Json::String(name)), ("emoji", codec::Json::String(emoji)), ("stations", codec::Json::Number(1.0, Option::None)), ("members", codec::Json::Number(3.0, Option::None))]
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  codec::Json::Array([one("ws1", "星火工作室", ""), one("ws2", "个人", ""), one("ws3", "AFFiNE", "🦉"), one("ws4", "ShoeDex", "👟"), one("ws5", "Wonnies", ""), one("ws6", "天天开心", "🪐"), one("ws7", "JINFEI TEST", ""), one("ws8", "AFK AI", "🌀"), one("ws9", "Hypershell", "🐚"), one("ws10", "Nothing", ""), one("ws11", "zanweitest", "")])
+}
+
+///|
+/// What waits in home-workspaces' others: one gone wrong, two the viewer's turn.
+fn fix_many_workspaces_marks() -> codec::Json {
+  let mark = fn(tone : String, alert : Double, wait : Double) -> codec::Json {
+    let pairs : Array[(String, codec::Json)] = [("alert", codec::Json::Number(alert, Option::None)), ("wait", codec::Json::Number(wait, Option::None)), ("unread", codec::Json::Number(wait, Option::None)), ("tone", codec::Json::String(tone))]
+    codec::Json::Object(collections::ordered_map_from_array(pairs))
+  }
+  let ws : Array[(String, codec::Json)] = [("ws1", codec::Json::Object(collections::ordered_map_new())), ("ws3", mark("wait", 0.0, 2.0)), ("ws6", mark("alert", 1.0, 0.0)), ("ws8", mark("wait", 0.0, 1.0))]
+  let pairs : Array[(String, codec::Json)] = [("workspaces", codec::Json::Object(collections::ordered_map_from_array(ws)))]
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
 }

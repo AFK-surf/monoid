@@ -450,7 +450,7 @@ fn Plane::pool_on_conn_closed(self : Plane, pc : PooledConn, stopping : Bool, no
   let act = self.pool_active_on_conn(pc.conn)
   for q in act {
     self.remove_active(q)
-    let pre_write = q.stage is Connect || q.stage is Open
+    let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     q.connection = -1L
     self.end_unreached(q, why, now, stopped=(pc.stopping || !pre_write), stopping=pc.stopping)
   }
@@ -496,7 +496,7 @@ fn Plane::pool_on_probe_done(self : Plane, pc : PooledConn, alive : Bool, now : 
   let act = self.pool_active_on_conn(pc.conn)
   for q in act {
     self.remove_active(q)
-    let pre_write = q.stage is Connect || q.stage is Open
+    let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
     if q.stream >= 0L { let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED)) }
     q.connection = -1L
     self.end_unreached(q, PEER_GONE_ERR, now, stopped=!pre_write)
@@ -772,7 +772,7 @@ fn Plane::pool_tick(self : Plane, now : Int64) -> Unit {
     if pc.in_flight > 0 {
       let mut need_probe = false
       for q in self.pool_active_on_conn(pc.conn) {
-        if q.probed || q.stage is Connect || q.stage is Open || q.stage is WriteBody { continue }
+        if q.probed || q.stage is Connect || q.stage is Open || q.stage is Path || q.stage is WriteBody { continue }
         if now - q.sent_at >= POOL_CHECK_MS {
           q.probed = true
           if pc.last_heard <= q.sent_at { need_probe = true }

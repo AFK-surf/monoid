@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
 import * as format from "../src/format.ts";
-import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, Tokens, ultraEntries } from "../src/forms.ts";
+import { ConnectFlows, DecisionForms, PolicyForms, ProfileFlows, stationRuntimes, Tokens, ultraEntries } from "../src/forms.ts";
 import { holdLanguage } from "../src/i18n.ts";
 import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -947,6 +947,32 @@ test("google_ai_ultra_in_pi_is_a_section_of_its_own_beneath_the_google_tiles_way
   // Its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not.
   assert.deepEqual(signInOf("pi", "", "", "google-ai-ultra"), { provider: "Google", kind: "google-ultra" });
   assert.deepEqual(signInOf("pi", "", "", "chatgpt"), { provider: "", kind: "" });
+});
+
+test("google_ai_ultra_offers_fx_beside_pi_where_the_station_runs_it_and_signs_fx_in_to_the_plan", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  // A station that runs Pi and fx: each a tool of the plan, in the table's order.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "pi", name: "Pi", installed: true }, { id: "fx", name: "fx", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  let view = flows.value(topic);
+  assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
+  assert.deepEqual(view.ultra.providers.map((p: J) => [p.id, p.name, p.runtime, p.kind]), [["ultra-pi", "Pi", "pi", "subscription"], ["ultra-fx", "fx", "fx", "subscription"]]);
+  flows.change(topic, 1, "edit", { method: "ultra-fx" });
+  view = flows.value(topic);
+  assert.deepEqual([view.step, view.method, view.usesLine], ["connect", "ultra-fx", "添加后可用于：fx"]);
+  assert.deepEqual(view.signIn, { runtime: "fx", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
+  // fx alone, Pi not there: fx alone offered; a station that does not list fx offers none of it.
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "fx", name: "fx", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.deepEqual(flows.value(topic).ultra.providers.map((p: J) => p.id), ["ultra-fx"]);
+  s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }] } });
+  flows.change(topic, 1, "edit", { provider: "google" });
+  assert.equal(flows.value(topic).ultra, undefined);
+  assert.deepEqual(signInOf("fx", "", "", "google-ai-ultra"), { provider: "Google", kind: "google-ultra" });
+  // (a runtime the station lists only where its overview says it: fx as Kiro and Hermes are)
+  assert.deepEqual(stationRuntimes({ updates: [] }).includes("fx"), false);
+  assert.deepEqual(stationRuntimes({ updates: [{ id: "fx" }] }).includes("fx"), true);
 });
 
 test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_it_only_for_a_persons_own_google_account_where_pi_runs", () => {
