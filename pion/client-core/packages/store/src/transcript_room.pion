@@ -265,7 +265,8 @@ fn log_count_cursor_made(db : sql::Sql) -> sql::SqlResult[Bool] {
 /// Every count let go of (`ensure_log_bytes` making a trigger again): a station counted in parts let go of with it,
 /// its cursor and triggers gone, so what it counted before is never taken up again over counts no longer there. A
 /// cursor stands only with its triggers (made and let go of in one transaction), so the triggers on the logs (`had`)
-/// say whether there is one.
+/// say whether there is one. (The TypeScript core makes its triggers again only where they differ from its own, which
+/// this core's then also do: opening here again makes them again and lets go of the cursor with them.)
 fn log_count_cursor_reset(db : sql::Sql, had : Map[String, String]) -> Bool {
   for t in log_cursor_tables() {
     let mut any = false
@@ -419,8 +420,11 @@ pub fn count_logs_step(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> Bool {
     if db.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES (?, ?, ?, ?)", params=[tbl, s, last[0], last[1]]) is sql::SqlResult::Err(_) {
       return failed()
     }
-    for t in log_count_cursor_triggers(table) {
-      if db.exec(t.1) is sql::SqlResult::Err(_) { return failed() }
+    // (its triggers made with its first part, standing until it is whole)
+    if at.is_none() {
+      for t in log_count_cursor_triggers(table) {
+        if db.exec(t.1) is sql::SqlResult::Err(_) { return failed() }
+      }
     }
     return done()
   }

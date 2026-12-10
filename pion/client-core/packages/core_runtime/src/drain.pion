@@ -80,7 +80,7 @@ fn refresh_later_for(sess : RuntimeSession, cause : sync::RefreshCause) -> Unit 
 /// `FRAME_REFRESHES_MOST` wait); whether any is left for a later turn.
 fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
   let q = sess.refreshes
-  if q.epoch != sess.core.account_epoch || sess.stopped {
+  if q.epoch != sess.core.account_epoch || sess.stopped || !frame_refreshes_may(sess) {
     q.waiting.clear()
     q.head = 0
     return false
@@ -115,13 +115,32 @@ fn run_frame_refreshes(sess : RuntimeSession) -> Bool {
     q.head = 0
     return false
   }
+  // (those made let go of: what waits held from its start again, so a queue that keeps being added to as it is
+  // made keeps only what still waits)
+  if q.head >= FRAME_REFRESHES_MOST || q.head * 2 >= q.waiting.length() {
+    let left : Array[FrameRefresh] = []
+    for i in q.head..<q.waiting.length() {
+      left.push(q.waiting[i])
+    }
+    q.waiting.clear()
+    for r in left {
+      q.waiting.push(r)
+    }
+    q.head = 0
+  }
   true
+}
+
+/// Whether a slot's frame may say anything: its account signed in and its session standing (what
+/// `drain_slot_frame` lets go of the frame for otherwise).
+fn frame_refreshes_may(sess : RuntimeSession) -> Bool {
+  !sess.core.membership.is_unauthenticated() && !sess.core.membership.is_session_invalidated()
 }
 
 /// Whether a slot's frame left topics to say again in a later turn.
 fn frame_refreshes_left(slots : Array[RuntimeSession]) -> Bool {
   for s in slots {
-    if !s.stopped && s.refreshes.left() > 0 && s.refreshes.epoch == s.core.account_epoch {
+    if !s.stopped && s.refreshes.left() > 0 && s.refreshes.epoch == s.core.account_epoch && frame_refreshes_may(s) {
       return true
     }
   }
@@ -179,6 +198,9 @@ fn earlier_due(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
 fn drain_slot_frame(sess : RuntimeSession, captured_epoch : Int64) -> Bool {
   if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
+    // (and what its earlier frames left to say: none of it is said now, nor waited for)
+    sess.refreshes.waiting.clear()
+    sess.refreshes.head = 0
     return false
   }
   if !sess.live_sync_enabled {

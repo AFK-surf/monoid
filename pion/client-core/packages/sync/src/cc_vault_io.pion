@@ -123,6 +123,7 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
   }
   let r = VaultStationRead::{ again: false, again_force: false, again_dones: [] }
   self.vault.station_reads.set(address, r)
+  let epoch = self.account_epoch
   self.vault_read_station_once(address, force, fn() -> Unit {
     let mine = match self.vault.station_reads.get(address) {
       Some(cur) => physical_equal(cur, r)
@@ -135,6 +136,11 @@ fn ClientCore::vault_read_station_k(self : ClientCore, address : String, force :
     // (asked while it ran: read once more, after it; let go of with the account, those waiting told already)
     if mine && r.again {
       let dones = r.again_dones
+      if self.account_epoch != epoch {
+        // (its account went as it ended: those asked behind it told, nothing read after it)
+        for d in dones { d() }
+        return
+      }
       self.vault_read_station_k(address, r.again_force, fn() -> Unit {
         for d in dones { d() }
       })
