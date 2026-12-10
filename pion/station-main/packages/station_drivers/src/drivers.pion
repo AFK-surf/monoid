@@ -1,6 +1,6 @@
 import "station_common"
-// Pure Pion CLI argv / environment / config / bridge builders for all 11 runtimes:
-//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes.
+// Pure Pion CLI argv / environment / config / bridge builders for all 12 runtimes:
+//   claude, codex, agy, cursor, copilot, pi, acp, dsh, devin, grok, hermes, kiro, fx.
 //
 // Security invariant:
 // - Never writes third-party managed MCP configs or secrets into any runtime driver's
@@ -109,15 +109,17 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     ]
     if !opts.no_local_tools {
       let seen : Array[String] = []
+      // (`<name>@<station>`: another station's server, its route pinned to that station for this process's life)
       for i in 0..<opts.mcp_servers.length() {
         let srv = opts.mcp_servers[i]
-        if srv == "" || srv == "stillfail" || srv == "ember" || seen.contains(srv) {
+        let name = srv.split("@")[0]
+        if name == "" || name == "stillfail" || seen.contains(name) {
           continue
         }
-        seen.push(srv)
+        seen.push(name)
         srv_entries.push(
           (
-            "sf-" + srv,
+            "sf-" + name,
             base_codec::json_obj([
               ("type", base_codec::json_str("http")),
               ("url", base_codec::json_str(base_url + "/x/" + encode_uri_component(srv))),
@@ -1921,7 +1923,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   })
 }
 
-/// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).
+/// Unified dispatcher across all 12 concrete runtime kinds (+ shared ACP layer).
 pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
   // (an external user's chat runs only where no shell or file tool can be turned off for certain: Claude Code)
   if opts.no_local_tools && runtime != RuntimeKind::Claude {
@@ -1939,5 +1941,6 @@ pub fn build_driver_launch(runtime : RuntimeKind, opts : OpenOptions) -> Result[
     RuntimeKind::Grok => build_grok_launch(opts)
     RuntimeKind::Hermes => build_hermes_launch(opts)
     RuntimeKind::Kiro => build_kiro_launch(opts)
+    RuntimeKind::Fx => build_fx_launch(opts)
   }
 }

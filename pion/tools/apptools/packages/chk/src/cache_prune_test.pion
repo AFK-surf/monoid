@@ -534,3 +534,56 @@ test "versioned and toolchain-keyed Pion caches share a family and retire once s
   let tc_new = Cache::{ ..c, id: "tc8", key: "pion-ui-toolchain-linux-x64-v8-" + sha2, size: 3L * mb, accessed: now - 60.0 }
   cache_prune_must(ids([tc_old, tc_new]) == "[tc1]", "toolchain")
 }
+
+test "the default branch keeps each pin's toolchain: an older pin's saved later supersedes nothing" {
+  let mb = 1000000L
+  let h = 3600.0
+  let t = iso_s("2026-12-10T14:52:00Z")
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 3L * mb, created: t, accessed: t }
+  let current = Cache::{
+    ..c,
+    id: "tc-current",
+    key: "pion-ui-toolchain-linux-x64-v8-57380b7aa9941b9bb5cea5be3c528956d79dab79",
+    created: t - 1800.0,
+    accessed: t - 60.0,
+  }
+  let old_pin = Cache::{
+    ..c,
+    id: "tc-old",
+    key: "pion-ui-toolchain-linux-x64-v8-bec1de0f2d339506bc37bad778c25e523b38447b",
+    created: t - 600.0,
+    accessed: t - 600.0,
+  }
+  let now = select_prune_targets([current, old_pin], main, heads, t, never_missing)
+  cache_prune_must(ids_opt(now) == "Some([])", ids_opt(now))
+  // (the old pin's goes once not read for 12 hours, the current one read since)
+  let later = Cache::{ ..current, accessed: t + 12.0 * h }
+  let after = select_prune_targets([later, old_pin], main, heads, t + 12.0 * h + 60.0, never_missing)
+  cache_prune_must(ids_opt(after) == "Some([tc-old])", ids_opt(after))
+  // (a branch's toolchains still supersede by kind)
+  let b_old = Cache::{ ..current, id: "b-old", ref_: "refs/heads/feat/x", created: t - 100.0 }
+  let b_new = Cache::{ ..old_pin, id: "b-new", ref_: "refs/heads/feat/x", created: t - 10.0 }
+  let branch = select_prune_targets([b_old, b_new], main, heads_of([main, "refs/heads/feat/x"]), t, never_missing)
+  cache_prune_must(ids_opt(branch) == "Some([b-old])", ids_opt(branch))
+}
+
+test "an old pin's toolchain saved back on main by an older commit's run leaves the current pin's (14:34-14:52Z)" {
+  let mb = 1000000L
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let at = fn(s : String) -> Double { iso_s(s) }
+  let c = Cache::{ id: "0", key: "", ref_: main, size: 3L * mb, created: 0.0, accessed: 0.0 }
+  let pin_new = "pion-ui-toolchain-linux-x64-v8-57380b7aa9941b9bb5cea5be3c528956d79dab79"
+  let pin_old = "pion-ui-toolchain-linux-x64-v8-bec1de0f2d339506bc37bad778c25e523b38447b"
+  // (14:34: the new pin's saved at 14:30, the old pin's from the morning, read at 13:40)
+  let current = Cache::{ ..c, id: "new", key: pin_new, created: at("2026-12-10T14:30:00Z"), accessed: at("2026-12-10T14:33:00Z") }
+  let morning = Cache::{ ..c, id: "old-1", key: pin_old, created: at("2026-12-10T09:00:00Z"), accessed: at("2026-12-10T13:40:00Z") }
+  let first = select_prune_targets([current, morning], main, heads, at("2026-12-10T14:34:00Z"), never_missing)
+  cache_prune_must(ids_opt(first) == "Some([])", "14:34 " + ids_opt(first))
+  // (14:52: an older commit's run saved the old pin's again at 14:45, newer than the current one)
+  let back = Cache::{ ..c, id: "old-2", key: pin_old, created: at("2026-12-10T14:45:00Z"), accessed: at("2026-12-10T14:45:00Z") }
+  let second = select_prune_targets([current, back], main, heads, at("2026-12-10T14:52:00Z"), never_missing)
+  cache_prune_must(ids_opt(second) == "Some([])", "14:52 " + ids_opt(second))
+}

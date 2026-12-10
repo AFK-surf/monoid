@@ -1,0 +1,262 @@
+// The gates of main's release tail as GitHub evaluates them, read from the workflows themselves: pipeline.yml's
+// `planned-out` (every part the plan said changed went out, or main's run fails: the step timing ran before it moved
+// out) and pipeline-after.yml (timing, and release-prune behind a `released` read outside the production environment).
+// Each case is a run's job results and its event, and what must follow. No credentials, no network.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const pipeline = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8");
+const after = readFileSync(new URL("../.github/workflows/pipeline-after.yml", import.meta.url), "utf8");
+
+// --- a GitHub Actions expression evaluator, for what these `if:`s use -----------------------------------------------
+// A job's `if:` sees the workflow's cancellation (cancelled()) and its needs' results (success(): every need succeeded;
+// failure(): one failed); without a status function GitHub adds `success() &&`. Steps are not modelled: the jobs here
+// have one step and no `if:` on it.
+type Ctx = { lookup: (path: string) => unknown; cancelled: boolean; needs: string[] };
+type Tok = { t: "id" | "str" | "num" | "op" | "(" | ")" | "," ; v: string };
+
+function tokens(src: string): Tok[] {
+  const out: Tok[] = [];
+  const re = /\s*(?:(\$\{\{|\}\})|('(?:[^']|'')*')|(&&|\|\||==|!=|!|\(|\)|,)|([A-Za-z_][\w.-]*)|(\d+))/y;
+  let m: RegExpExecArray | null;
+  src = src.trim();
+  let at = 0;
+  while (at < src.length && (m = re.exec(src))) {
+    at = re.lastIndex;
+    if (m[1]) continue;
+    if (m[2]) out.push({ t: "str", v: m[2].slice(1, -1).replace(/''/g, "'") });
+    else if (m[3]) out.push({ t: m[3] === "(" ? "(" : m[3] === ")" ? ")" : m[3] === "," ? "," : "op", v: m[3] });
+    else if (m[4]) out.push({ t: "id", v: m[4] });
+    else if (m[5]) out.push({ t: "num", v: m[5] });
+  }
+  if (src.slice(at).trim()) throw new Error(`cannot read expression at: ${src.slice(at)}`);
+  return out;
+}
+
+// GitHub compares strings ignoring case; null and missing read as ''.
+const norm = (v: unknown) => (typeof v === "string" ? v.toLowerCase() : v ?? "");
+const truthy = (v: unknown) => !(v === false || v === null || v === undefined || v === "" || v === 0);
+
+function evaluate(src: string, ctx: Ctx): { value: unknown; status: boolean } {
+  const ts = tokens(src);
+  let i = 0;
+  let status = false; // whether a status function (always, cancelled, failure, success) was named
+  const peek = () => ts[i];
+  const next = () => ts[i++];
+  const expect = (t: Tok["t"]) => {
+    const k = next();
+    if (!k || k.t !== t) throw new Error(`expected ${t} in ${src}`);
+  };
+  const call = (name: string, args: unknown[]): unknown => {
+    switch (name) {
+      case "always": status = true; return true;
+      case "cancelled": status = true; return ctx.cancelled;
+      case "failure": status = true; return ctx.needs.some((r) => r === "failure");
+      case "success": status = true; return !ctx.cancelled && ctx.needs.every((r) => r === "success");
+      case "fromJSON": return JSON.parse(String(args[0]));
+      case "contains": {
+        const [hay, needle] = args;
+        if (Array.isArray(hay)) return hay.some((x) => norm(x) === norm(needle));
+        return String(norm(hay)).includes(String(norm(needle)));
+      }
+      default: throw new Error(`function ${name} not modelled`);
+    }
+  };
+  const primary = (): unknown => {
+    const k = next();
+    if (!k) throw new Error(`unexpected end of ${src}`);
+    if (k.t === "op" && k.v === "!") return !truthy(primary());
+    if (k.t === "(") { const v = or(); expect(")"); return v; }
+    if (k.t === "str") return k.v;
+    if (k.t === "num") return Number(k.v);
+    if (k.t === "id") {
+      if (k.v === "true") return true;
+      if (k.v === "false") return false;
+      if (peek()?.t === "(") {
+        next();
+        const args: unknown[] = [];
+        while (peek()?.t !== ")") { args.push(or()); if (peek()?.t === ",") next(); }
+        expect(")");
+        return call(k.v, args);
+      }
+      return ctx.lookup(k.v);
+    }
+    throw new Error(`unexpected ${k.v} in ${src}`);
+  };
+  const cmp = (): unknown => {
+    let l = primary();
+    while (peek()?.t === "op" && (peek()!.v === "==" || peek()!.v === "!=")) {
+      const op = next()!.v; const r = primary();
+      l = op === "==" ? norm(l) === norm(r) : norm(l) !== norm(r);
+    }
+    return l;
+  };
+  const and = (): unknown => {
+    let l = cmp();
+    while (peek()?.t === "op" && peek()!.v === "&&") { next(); const r = cmp(); l = truthy(l) ? r : l; }
+    return l;
+  };
+  function or(): unknown {
+    let l = and();
+    while (peek()?.t === "op" && peek()!.v === "||") { next(); const r = and(); l = truthy(l) ? l : r; }
+    return l;
+  }
+  const value = or();
+  if (i !== ts.length) throw new Error(`left over in ${src}`);
+  return { value, status };
+}
+
+const implied = (ctx: Ctx) => !ctx.cancelled && ctx.needs.every((r) => r === "success");
+/** Whether a job with this `if:` runs. */
+function runs(cond: string | undefined, ctx: Ctx) {
+  if (!cond) return implied(ctx);
+  const { value, status } = evaluate(cond, ctx);
+  return status ? truthy(value) : truthy(value) && implied(ctx);
+}
+
+// --- the `if:`s, read from the files ----------------------------------------------------------------------------------
+const jobBlock = (text: string, name: string) => {
+  const m = text.match(new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, "m"));
+  assert.ok(m, `${name} job present`);
+  return m[1]!;
+};
+// A job's `if:`: one line, or a folded `>-` block.
+const jobIf = (block: string) => {
+  const one = block.match(/^    if: (?!>-)(.+)$/m);
+  if (one) return one[1]!;
+  const folded = block.match(/^    if: >-\n((?: {6}.+\n)+)/m);
+  assert.ok(folded, "job if present");
+  return folded[1]!.split("\n").map((l) => l.trim()).join(" ");
+};
+
+// --- planned-out ---------------------------------------------------------------------------------------------------
+const plannedBlock = jobBlock(pipeline, "planned-out");
+const PLANNED_NEEDS = plannedBlock.match(/^    needs: \[([^\]]*)\]/m)![1]!.split(",").map((s) => s.trim());
+const plannedScript = plannedBlock.match(/^      - run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
+assert.match(plannedBlock, /^    runs-on: \[self-hosted, quick\]$/m, "on Mini1's quick runner, as done");
+assert.doesNotMatch(plannedBlock, /uses: /, "nothing to check out or set up");
+assert.doesNotMatch(jobBlock(pipeline, "done"), /planned-out|scripts\/planned/, "done is left as it was");
+
+type Run = { ref?: string; cancelled?: boolean; results?: Record<string, string>; outputs?: Record<string, string> };
+function planned(run: Run) {
+  const results: Record<string, string> = Object.fromEntries(PLANNED_NEEDS.map((n) => [n, "success"]));
+  Object.assign(results, run.results);
+  const outputs: Record<string, string> = { api: "false", static: "false", station: "false", android_beta: "false", mac_beta: "false", win_beta: "false", ...run.outputs };
+  const lookup = (path: string) => {
+    if (path === "github.ref") return run.ref ?? "refs/heads/main";
+    const m = path.match(/^needs\.([\w-]+)\.(result|outputs\.([\w-]+))$/);
+    assert.ok(m, `unmodelled ${path}`);
+    assert.ok(PLANNED_NEEDS.includes(m[1]!), `planned-out reads needs.${m[1]}, which it must list`);
+    return m[3] ? (m[1] === "plan" ? outputs[m[3]] ?? "" : "") : results[m[1]!];
+  };
+  const ctx: Ctx = { lookup, cancelled: !!run.cancelled, needs: PLANNED_NEEDS.map((n) => results[n]!) };
+  if (!runs(jobIf(plannedBlock), ctx)) return "skipped";
+  const script = plannedScript.replace(/\$\{\{ (.+?) \}\}/g, (_, e) => String(evaluate(e, ctx).value));
+  try { execFileSync("sh", ["-c", script], { stdio: "pipe" }); return "success"; } catch { return "failure"; }
+}
+
+test("planned-out: a clean main run passes; any check's or the tag's state is not its to read", () => {
+  assert.equal(planned({}), "success");
+  assert.ok(!PLANNED_NEEDS.some((n) => n.startsWith("check-")), "it waits on no check");
+});
+
+test("planned-out: a planned part skipped fails main's run, whatever the checks did (the review's counterexample)", () => {
+  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
+  assert.equal(planned({ outputs: { win_beta: "true" }, results: { "desktop-win-arm64": "skipped" } }), "failure");
+});
+
+test("planned-out: a part the plan left alone, or one that failed (red already), is not a miss", () => {
+  assert.equal(planned({ outputs: { api: "false" }, results: { api: "skipped" } }), "success");
+  assert.equal(planned({ outputs: { station: "true" }, results: { station: "failure" } }), "success");
+});
+
+test("planned-out: an upstream build failed: it stands aside, as timing's step did", () => {
+  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", "mbui-web": "failure" } }), "skipped");
+  assert.equal(planned({ outputs: { api: "true" }, results: { api: "skipped", natives: "cancelled" } }), "skipped");
+});
+
+test("planned-out: a branch or a failed plan never runs it; a cancelled run still does, as timing's always() did", () => {
+  assert.equal(planned({ ref: "refs/heads/feature" }), "skipped");
+  assert.equal(planned({ results: { plan: "failure" } }), "skipped");
+  assert.equal(planned({ cancelled: true, outputs: { api: "true" }, results: { api: "skipped" } }), "failure");
+});
+
+// --- pipeline-after ----------------------------------------------------------------------------------------------------
+type Event = { branch?: string; repo?: string; event?: string; conclusion?: string; released?: "true" | "false" | "error" };
+
+assert.match(after, /^on:\n  workflow_run:\n    workflows: \[pipeline\]\n    types: \[completed\]\n    branches: \[main\]\n/m,
+  "the trigger itself is limited to main (branch filters match exactly; expressions ignore case)");
+
+function pipelineAfter(e: Event) {
+  const branch = e.branch ?? "main";
+  // `branches: [main]` on the trigger: a run of any other branch, `Main` too, starts nothing.
+  if (branch !== "main") return { started: false, timing: false, released: false, production: false };
+  const payload: Record<string, string> = {
+    "github.event.workflow_run.head_branch": branch,
+    "github.event.workflow_run.head_repository.full_name": e.repo ?? "AFK-surf/monoid",
+    "github.repository": "AFK-surf/monoid",
+    "github.event.workflow_run.event": e.event ?? "push",
+    "github.event.workflow_run.conclusion": e.conclusion ?? "success",
+  };
+  const lookup = (outs: Record<string, string>) => (path: string) => {
+    if (path in payload) return payload[path];
+    if (path === "needs.released.outputs.released") return outs.released ?? "";
+    throw new Error(`unmodelled ${path}`);
+  };
+  // This workflow's own run is never cancelled by a later one (cancel-in-progress: false).
+  const timing = runs(jobIf(jobBlock(after, "timing")), { cancelled: false, needs: [], lookup: lookup({}) });
+  const released = runs(jobIf(jobBlock(after, "released")), { cancelled: false, needs: [], lookup: lookup({}) });
+  const prune = jobBlock(after, "release-prune");
+  assert.match(prune, /^    needs: released\n/m);
+  assert.match(prune, /^    environment: production\n/m);
+  assert.doesNotMatch(jobBlock(after, "released"), /environment:/, "the released read is outside production");
+  // released's result as release-prune's needs see it: skipped when it did not run, failure when the read failed.
+  const result = !released ? "skipped" : e.released === "error" ? "failure" : "success";
+  const outs = result === "success" ? { released: e.released ?? "true" } : {};
+  const production = runs(jobIf(prune), { cancelled: false, needs: [result], lookup: lookup(outs) });
+  return { started: true, timing, released, production };
+}
+
+test("pipeline-after: main's run with a release prunes it and reports its timing", () => {
+  assert.deepEqual(pipelineAfter({}), { started: true, timing: true, released: true, production: true });
+  assert.deepEqual(pipelineAfter({ event: "workflow_dispatch" }), { started: true, timing: true, released: true, production: true });
+});
+
+test("pipeline-after: another job failed but put succeeded: still pruned", () => {
+  assert.equal(pipelineAfter({ conclusion: "failure" }).production, true);
+});
+
+test("pipeline-after: nothing released: production is never entered", () => {
+  assert.deepEqual(pipelineAfter({ released: "false" }), { started: true, timing: true, released: true, production: false });
+});
+
+test("pipeline-after: reading the jobs failed: red, never a green skip into or past production", () => {
+  assert.equal(pipelineAfter({ released: "error" }).production, false);
+  assert.match(jobBlock(after, "released"), /released=\$\(node scripts\/ci-time\.ts "\$RUN_ID" "\$RUN_ATTEMPT" --released\)\n\s+case "\$released" in true\|false\) ;; \*\) .*exit 1 ;; esac/,
+    "the read's failure or a stray answer fails the job before any output is written");
+});
+
+test("pipeline-after: a cancelled run prunes nothing but is still timed", () => {
+  assert.deepEqual(pipelineAfter({ conclusion: "cancelled" }), { started: true, timing: true, released: false, production: false });
+});
+
+test("pipeline-after: a branch, a main look-alike, a fork, a pull request: nothing in production", () => {
+  for (const e of [{ branch: "feature" }, { branch: "Main" }, { branch: "MAIN" }] as Event[]) {
+    assert.deepEqual(pipelineAfter(e), { started: false, timing: false, released: false, production: false }, JSON.stringify(e));
+  }
+  assert.deepEqual(pipelineAfter({ repo: "someone/monoid" }), { started: true, timing: false, released: false, production: false });
+  assert.deepEqual(pipelineAfter({ event: "pull_request" }), { started: true, timing: false, released: false, production: false });
+});
+
+test("the evaluator reads GitHub's rules: case-blind ==, implied success() over needs, contains over fromJSON", () => {
+  const ctx: Ctx = { lookup: (p) => ({ "a.b": "Main", "n.r": "skipped" } as Record<string, string>)[p], cancelled: false, needs: ["success"] };
+  assert.equal(evaluate("a.b == 'main'", ctx).value, true);
+  assert.equal(evaluate(`contains(fromJSON('["success","skipped"]'), n.r)`, ctx).value, true);
+  assert.equal(runs("true", { ...ctx, needs: ["failure"] }), false);
+  assert.equal(runs("true", { ...ctx, needs: ["skipped"] }), false);
+  assert.equal(runs("always() && true", { ...ctx, needs: ["failure"] }), true);
+  assert.equal(runs("true", { ...ctx, cancelled: true }), false);
+  assert.equal(runs("always() && true", { ...ctx, cancelled: true }), true);
+});

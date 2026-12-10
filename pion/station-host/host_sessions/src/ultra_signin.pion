@@ -16,10 +16,10 @@ fn ultra_login_spec(
   env : Array[String],
   words : host_upkeep::Words,
 ) -> Result[(String, Array[String], String, Option[KiroLoginSteps], Option[AgyLoginSteps]), (Int, String)] {
-  for kv in (h.home_env)(home) {
+  for kv in fx_env_abs((h.home_env)(home)) {
     if !station_sys::mkdir_p(kv.1) { return Err((500, words.tr("station.login.homeFailed", [("error", "cannot prepare " + kv.1)]))) }
   }
-  for kv in station_drivers::ultra_env(h, home) { env.push(kv.0 + "=" + kv.1) }
+  for kv in fx_env_abs(station_drivers::ultra_env(h, home)) { env.push(kv.0 + "=" + kv.1) }
   if !h.terminal { return Ok((h.program, h.login_args, home, None, None)) }
   match pty_wrap_command(h.program, h.login_args, PTY_LOGIN_COLS, PTY_LOGIN_ROWS) {
     Some((prog, args)) => Ok((prog, args, home, None, None))
@@ -57,7 +57,7 @@ fn ultra_check_with(now : Int64, h : station_drivers::UltraHarness, run : (Array
 // Runs the harness's check for a profile at `home`: its variables set, the ones its entry scrubs taken away.
 fn ultra_check(w : World, stop : host_runtime::CancelToken, h : station_drivers::UltraHarness, home : String, words : host_upkeep::Words) -> base_codec::Json {
   let env_set : Map[String, String] = Map::new()
-  for kv in station_drivers::ultra_env(h, home) { env_set.set(kv.0, kv.1) }
+  for kv in fx_env_abs(station_drivers::ultra_env(h, home)) { env_set.set(kv.0, kv.1) }
   let unset : Array[String] = []
   for name in h.scrub { if !env_set.contains(name) { unset.push(name) } }
   ultra_check_with(clock_now_ms(w), h, fn(args : Array[String]) -> Option[(Int, String, String)] {

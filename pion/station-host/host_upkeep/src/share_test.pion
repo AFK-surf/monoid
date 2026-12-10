@@ -209,6 +209,14 @@ test "an account's sign-in goes whole with it, by how it signs in; a file not of
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"opencode-go\",\"login\":true}}") == "opencode-console.json","OpenCode Console")
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"kimi-code\",\"login\":true}}") == "kimi-code.json,kimi-code.token","Kimi Code")
   debug_assert(files("{\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}") == "colab-auth.json","Colab")
+  // (fx's Google AI Ultra sign-in goes alone: its settings and locks stay; ultra.pion `sign_in_files`)
+  let fx = share_json("{\"runtime\":\"fx\",\"access\":{\"kind\":\"subscription\",\"plan\":\"google-ai-ultra\"}}")
+  if sign_in_files(fx).join(",") != "fx/home/google-auth.json" { panic("fx's Google AI Ultra sign-in") }
+  match sign_ins_of(fx,share_json("{\"fx/home/google-auth.json\":\"" + base_codec::base64_encode("{\"schema_version\":1}".to_bytes()) + "\"}")) {
+    Ok(fs) => { let (name,_) = fs[0]; if fs.length() != 1 || name != "fx/home/google-auth.json" { panic("fx's not taken") } }
+    Err(e) => panic(e)
+  }
+  if sign_ins_of(fx,share_json("{\"fx/home/settings.json\":\"e30=\"}")).is_ok() || sign_ins_of(fx,share_json("{\"fx/home/google-auth.lock\":\"e30=\"}")).is_ok() { panic("fx's settings or lock taken") }
   debug_assert(files("{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk\"}}") == "","a key's is in the profile")
   let cursor = share_json("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}")
   match sign_ins_of(cursor,share_json("{\"cursor/auth.json\":\"" + base_codec::base64_encode("{}".to_bytes()) + "\"}")) {

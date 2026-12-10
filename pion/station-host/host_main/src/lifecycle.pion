@@ -295,6 +295,14 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         match ev.failed { Some(err) => fields.push(("error", base_codec::json_str(err))); None => () }
         host_upkeep::station_log_warn(w, "store", "slow query", fields)
       }
+      // (the statements of the most steps since the last slow ones, by fingerprint: sqlite_ffi's meter)
+      if win.slow_events.length() > 0 {
+        let top : Array[base_codec::Json] = []
+        for line in sql_db::take_meter_top() { top.push(base_codec::json_str(line)) }
+        if top.length() > 0 {
+          host_upkeep::station_log_warn(w, "store", "sql steps", [("top", base_codec::json_arr(top))])
+        }
+      }
       if win.by.length() > 0 {
         let summary = sql_db::format_longest_waits(win.by)
         if summary.length() > 0 {

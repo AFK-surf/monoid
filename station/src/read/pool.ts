@@ -380,7 +380,7 @@ export class Readers {
         // tag `background: true` so telemetry tells sweeps apart from foreground reads.
         const slow = asked.background ? execMs > SLOW_MS : now - asked.at > SLOW_MS;
         const changedList = asked.ask.op === "changed" && asked.ask.args !== null && typeof asked.ask.args === "object" && typeof (asked.ask.args as { op?: unknown }).op === "string" ? (asked.ask.args as { op: string }).op : null;
-        if (slow) log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(changedList !== null ? { list: changedList } : {}), ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told, waitedMs: asked.took - asked.at, ms: execMs });
+        if (slow) log.warn("readers", "a read went slowly", { ...(engine !== null ? { engine } : {}), mode: "data", op: asked.ask.op, ...(changedList !== null ? { list: changedList } : {}), ...(asked.session !== null ? { session: asked.session, home: asked.home === slot } : {}), ...(asked.background ? { background: true } : {}), told: line.told, waitedMs: asked.took - asked.at, ms: execMs, ...(typeof answer.sql === "string" && answer.sql !== "" ? { sql: answer.sql } : {}) });
         // A background read rests its line as long as it took before the next: one after another, a history brought on
         // read 40 MB of a transcript in 10 s on a station short of memory (2026-11-03), every write and read waiting on the
         // disk meanwhile.

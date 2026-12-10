@@ -620,3 +620,96 @@ test "parity(vault-joins-bounded): GET /vault/discover minimal metadata, closes 
   debug_assert(ok_join.status == 200, "join succeeds after BoxCert")
   db.close()
 }
+
+fn p_join(ws : String, vid : String, sub : String, dev : String, box_pub : String, state : String, at : Double, seed : Bytes) -> form::Json {
+  p_sign(
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(vid)), ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Str(dev)), ("box", form::Json::Str(box_pub)), ("state", form::Json::Str(state)), ("at", form::Json::Num(at)),
+    ]),
+    station_vault::TAG_JOIN,
+    seed,
+  )
+}
+
+fn p_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Array[String] {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, params) { Ok(r) => r; Err(e) => panic(e.message) }
+  let out : Array[String] = []
+  for r in rows { out.push(row_text(r, "detail")) }
+  out
+}
+
+test "parity(vault-joins-bounded): dismisses past a spent scan budget still give a cursor, pending scans never starve cancelled tombstones, and joins and discovery read by their indexes with no temporary sort" {
+  let seed = test_seed32(61)
+  let ws = "ws_join_budget"
+  let box_pub = p_box_pub(21)
+  let (db, store) = p_db()
+  let wid = "v_01HZZZZZZZZZZZZZZZZZZZZZZW"
+  let wv = p_make_vault(ws, wid, 0.0, "alice", "Team Vault", ["alice"], 0.0, 100.0, seed, vscope="workspace")
+  let _ = store.put_vault(wv)
+  let wbody = form::json_stringify(wv)
+  // 10b. Dismisses all refused by `accept`, the scan budget spent (10 asked, the page's 64 at least): none given, a cursor
+  //      to go on from.
+  for i in 0..<80 {
+    let sub = "user_" + (100 + i).to_string()
+    let dm = p_sign(
+      form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("vault", form::Json::Str(wid)), ("sub", form::Json::Str(sub)), ("upTo", form::Json::Num((500 + i).to_double())), ("at", form::Json::Num((500 + i).to_double()))]),
+      station_vault::TAG_JOIN_DISMISS,
+      seed,
+    )
+    match store.put_join_dismiss_if(dm, wbody, None) { Ok(true) => (); Ok(false) => panic("dismiss not kept"); Err(e) => panic(e) }
+  }
+  let spent = match store.join_dismisses_for_vaults(ws, [wid], 64, max_scan=10, accept=Some(fn(_d : form::Json) -> Bool { false })) { Ok(p) => p; Err(e) => panic(e) }
+  if spent.dismisses.length() != 0 { panic("refused dismisses given") }
+  if spent.next_cursor is None { panic("a spent scan budget on refused dismisses must still give a cursor") }
+  // 10c. 4 vaults of 128 pending asks each spend the pending budget (4 x 128 = 512); 3 cancelled ones on the first are
+  //      still given, two a page, the third on the page after.
+  let vids = ["v_01JSTARVE00000000000000000", "v_01JSTARVE00000000000000001", "v_01JSTARVE00000000000000002", "v_01JSTARVE00000000000000003"]
+  let dev = p_rep("22", 32)
+  let mut first_body = ""
+  for vid in vids {
+    let sv = p_make_vault(ws, vid, 0.0, "alice", "V" + vid, ["alice"], 0.0, 100.0, seed, vscope="workspace")
+    let _ = store.put_vault(sv)
+    let body = form::json_stringify(sv)
+    if first_body == "" { first_body = body }
+    for i in 0..<128 {
+      match store.put_join_if(p_join(ws, vid, "pend_" + i.to_string(), dev, box_pub, "pending", (5000 + i).to_double(), seed), body, None, false) {
+        Ok(_) => ()
+        Err(e) => panic(e)
+      }
+    }
+  }
+  for i in 0..<3 {
+    match store.put_join_if(p_join(ws, vids[0], "canc_ok_" + i.to_string(), dev, box_pub, "cancelled", (8000 + i).to_double(), seed), first_body, None, false) {
+      Ok(_) => ()
+      Err(e) => panic(e)
+    }
+  }
+  let only_cancelled = Some(fn(a : form::Json, _at : Int64, _d : Option[form::Json]) -> Bool {
+    match form::json_field(Some(a), "state") { Some(form::Json::Str(s)) => s == "cancelled"; _ => false }
+  })
+  let res1 = match store.joins_for_vaults(ws, vids, 128, per_vault=64, per_vault_cancelled=64, cancelled_limit=2, per_vault_scan=128, max_scan=512, cancelled_max_scan=512, accept=only_cancelled) { Ok(p) => p; Err(e) => panic(e) }
+  if res1.joins.length() != 2 { panic("a spent pending budget must never starve cancelled tombstones: " + res1.joins.length().to_string()) }
+  let cur = match res1.next_cancelled_cursor { Some(c) => c; None => panic("a cursor to the third cancelled tombstone") }
+  let res2 = match store.joins_for_vaults(ws, vids, 128, per_vault=64, per_vault_cancelled=64, cancelled_limit=2, per_vault_scan=128, max_scan=512, cancelled_max_scan=512, cancelled_after=Some(cur), accept=only_cancelled) { Ok(p) => p; Err(e) => panic(e) }
+  if res2.joins.length() != 1 { panic("the second page brings the third: " + res2.joins.length().to_string()) }
+  if !(res2.next_cancelled_cursor is None) { panic("no cursor past the last") }
+  // 11. Discovery, the joins' keyset seeks and the dismisses read by their indexes, none with a temporary sort.
+  let check = fn(what : String, plan : Array[String], index : String, also : Array[String]) {
+    let mut found = false
+    for d in plan {
+      if d.contains("TEMP B-TREE") { panic(what + ": temporary sort: " + plan.join(" | ")) }
+      if d.contains(index) {
+        let mut all = true
+        for a in also { if !d.contains(a) { all = false } }
+        if all { found = true }
+      }
+    }
+    if !found { panic(what + ": expected " + index + ": " + plan.join(" | ")) }
+  }
+  check("discovery", p_plan(db, "SELECT id, body FROM vaults WHERE ws = ? AND json_valid(body) AND json_extract(body, '$.scope') = 'workspace' AND json_type(body, '$.deleted') IS NOT 'true' ORDER BY id DESC LIMIT 16", [text(ws)]), "vaults_workspace_active", [])
+  check("joins at the same time", p_plan(db, "SELECT at, sub, body, joined_up_to, dismiss_body FROM vault_joins INDEXED BY vault_joins_vault_at WHERE ws = ? AND vault = ? AND state = 'pending' AND at = ? AND sub > ? ORDER BY at DESC, sub ASC LIMIT 64", [text(ws), text(wid), base_codec::json_int(1000), text("bob")]), "vault_joins_vault_at", ["at=?", "sub>?"])
+  check("older joins", p_plan(db, "SELECT at, sub, body, joined_up_to, dismiss_body FROM vault_joins INDEXED BY vault_joins_vault_at WHERE ws = ? AND vault = ? AND state = 'pending' AND at < ? ORDER BY at DESC, sub ASC LIMIT 64", [text(ws), text(wid), base_codec::json_int(1000)]), "vault_joins_vault_at", ["at<?"])
+  check("dismisses", p_plan(db, "SELECT sub, dismiss_body FROM vault_joins INDEXED BY vault_joins_vault_dismiss WHERE ws = ? AND vault = ? AND dismiss_body IS NOT NULL AND sub > ? ORDER BY sub ASC LIMIT 64", [text(ws), text(wid), text("user_010")]), "vault_joins_vault_dismiss", ["sub>?"])
+  db.close()
+}

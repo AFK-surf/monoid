@@ -20,7 +20,9 @@ let TRANSCRIPT_GATHER_MS : Int64 = 30000L
 let RETRY_MS : Int64 = 5000L
 let RETRY_MOST_MS : Int64 = 600000L
 // How long a station found not reached directly on the local network is left out of the places for copies (copies.ts
-// NOT_LAN_MS): a try costs a dial and nothing of the copy.
+// NOT_LAN_FIRST_MS, twice as long each time it is still found so, up to NOT_LAN_MS; a copy's ask gone to it starts
+// over): a new connection's path may not be direct yet. A try costs a dial and nothing of the copy.
+let NOT_LAN_FIRST_MS : Int64 = 10000L
 let NOT_LAN_MS : Int64 = 600000L
 // How often this station's free disk is looked at (disk.ts DISK_EVERY_MS), and while it takes no copies for a low disk
 // (DISK_SOFT_EVERY_MS).
@@ -137,6 +139,8 @@ struct Copies {
   // The stations found not reached directly on the local network (host_mesh `NOT_LAN_WHY`), till when each is left out
   // of the places for copies (copies.ts `#notLan`): copies go only direct on the local network.
   not_lan : Map[String,Int64]
+  // How many times running each was found so (`NOT_LAN_FIRST_MS` doubled as many times).
+  not_lan_tries : Map[String,Int]
 }
 
 fn Copies::now_ms(self : Copies, w : World) -> Int64 {
@@ -150,7 +154,7 @@ pub fn CopiesHandle::start(w : World, s : Scope, data : String, plane : host_mes
   let history = CopyHistory::load(data)
   let s3 = S3Backup::start(w,s,data,exports,history,plane=Some(plane))
   let h = CopiesHandle::{s3:s3,wake:Channel::new(1),woken:AtomicInt::new(0),said:Mutex::new([]),replies:Mutex::new([]),stop:AtomicInt::new(0),stop_token:host_runtime::CancelToken::new(),disk_low:AtomicInt::new(0),peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_dirty:AtomicInt::new(0),chats:ChatReads::new(),history:history,restarts:Channel::new(1),writes:kept_write_gate_new()}
-  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new()}
+  let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],marks:[],want_transcripts:false,gather_at:-1L,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),not_lan:Map::new(),not_lan_tries:Map::new()}
   let kept = kept_root(real_data(data))
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else { serve_replica(data,kept,r,h,fn() -> Int64 { clock_now_ms(w) }) }; None => break } } })
   spawn(s,fn() -> Unit { h.chats.serve(w,data) })
@@ -255,7 +259,10 @@ fn Copies::run(self : Copies, w : World) -> Unit {
     // (cleared only as its one message is taken: then the channel is empty, and the next sender's send never waits)
     match got { Ok(None) => break; Ok(Some(_)) => self.handle.woken.store(0); Err(_) => () }
     // (a station whose time out of the places is over is one again for what this wake does)
-    self.not_lan_over(self.now_ms(w))
+    let back = self.not_lan_over(self.now_ms(w))
+    for ws in back { if self.levelling > 0 { self.relevel.set(ws, true) } else { self.level_all(w, ws) } }
+    // (a copy kept here for want of it may go to it now)
+    if back.length() > 0 { self.hand_at = earliest(self.hand_at, self.now_ms(w)) }
     let said = self.handle.said.lock()
     let items : Array[String] = []
     for x in said { items.push(x) }
@@ -302,6 +309,7 @@ fn Copies::delay(self : Copies, now : Int64, telemetry_at~ : Int64 = -1L) -> Int
   let mut at = earliest(earliest(earliest(self.gather_at,self.transcripts_at),earliest(self.retry_at,self.places_at)),earliest(earliest(self.disk_at,self.hand_at),telemetry_at))
   // (a minute of backup sends to say once it is over: a deadline only while one has something, copies_sent.pion)
   at = earliest(at,self.sent.next_due())
+  for s in self.not_lan.keys() { at = earliest(at,self.not_lan.get(s).unwrap_or(-1L)) }
   for key in self.keeping.keys() { match self.keeping.get(key) { Some(k) => at = earliest(at,k.again_at); None => () } }
   if at < 0L { -1L } else if at <= now { 0L } else { at - now }
 }
@@ -588,9 +596,22 @@ fn Copies::level_all(self : Copies, w : World, ws : String) -> Unit {
   for peer in self.targets(ws) { self.level(w,ws,peer,false,false) }
 }
 
-// `peer` found not reached directly on the local network (copies.ts `#foundNotLan`): left out till NOT_LAN_MS on.
+// `peer` found not reached directly on the local network (copies.ts `#foundNotLan`): left out for NOT_LAN_FIRST_MS,
+// doubled each time it is found so again, up to NOT_LAN_MS.
 fn Copies::found_not_lan(self : Copies, peer : String, now : Int64) -> Unit {
-  self.not_lan.set(peer, now + NOT_LAN_MS)
+  if self.not_lan.get(peer).unwrap_or(0L) > now { return } // (asks under way at once: one finding)
+  let tries = match self.not_lan_tries.get(peer) { Some(t) => t + 1; None => 0 }
+  let shift = if tries > 6 { 6 } else { tries }
+  let wait = NOT_LAN_FIRST_MS * (1L << shift)
+  self.not_lan_tries.set(peer, tries)
+  self.not_lan.set(peer, now + (if wait > NOT_LAN_MS { NOT_LAN_MS } else { wait }))
+}
+
+// A copy's ask gone to `peer` (on the local network, then): found off it again later, it is left out from
+// NOT_LAN_FIRST_MS again (copies.ts `#asker`).
+fn Copies::lan_went(self : Copies, peer : String) -> Unit {
+  let _ = self.not_lan_tries.remove(peer)
+  let _ = self.not_lan.remove(peer)
 }
 
 // What `ask` answered `peer`, a station it did not go to for not being on the local network noted so.
@@ -599,9 +620,17 @@ fn Copies::lan_noted(self : Copies, peer : String, got : Result[host_mesh::PeerA
   got
 }
 
-// The stations whose time out of the places for copies is over, tried again (copies.ts `#notLanNow`).
-fn Copies::not_lan_over(self : Copies, now : Int64) -> Unit {
+// The stations whose time out of the places for copies is over let back in (copies.ts `#foundNotLan`'s timer), and
+// the workspaces each is of, to be levelled again (its place's record may be gone: `prune_non_targets`).
+fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
   let over : Array[String] = []
   for s in self.not_lan.keys() { if self.not_lan.get(s).unwrap_or(0L) <= now { over.push(s) } }
-  for s in over { let _ = self.not_lan.remove(s) }
+  let spaces : Array[String] = []
+  for s in over {
+    let _ = self.not_lan.remove(s)
+    for ws in self.workspaces {
+      if station_common::str_array_contains(self.of.get(ws).unwrap_or([]), s) && !station_common::str_array_contains(spaces, ws) { spaces.push(ws) }
+    }
+  }
+  spaces
 }

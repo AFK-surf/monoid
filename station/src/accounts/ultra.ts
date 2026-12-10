@@ -6,6 +6,7 @@
 // The Pion station keeps the same table.
 import type { Runtime } from "../agents/profiles.ts";
 import { piHome } from "../agents/pi.ts";
+import { fxHome } from "../agents/fx.ts";
 
 /// The plan, as a profile's `access.plan` and `login.new`'s `plan` name it.
 export const ULTRA_PLAN = "google-ai-ultra";
@@ -107,6 +108,53 @@ export const ULTRA: Partial<Record<Runtime, UltraHarness>> = {
       },
     },
     sessionModel: (model) => `google-ai-ultra/${model}`,
+  },
+  // fx 0.0.20: `fx login google` prints Google's link (back to its own loopback port, the plan's scope too), then waits
+  // for the callback URL pasted on its input, a pipe as well as a terminal; its sign-in is kept in `FX_HOME`
+  // (`google-auth.json`, a file with `FX_DISABLE_KEYCHAIN=1` on macOS too) and runs out after 7 days. `fx status --json`
+  // says whether Google is signed in without asking it (`auth` "missing" when not). fx has other subscriptions
+  // (ChatGPT's, Grok's): a subscription naming no plan is none of the plan's. Signed in, its status says `auth`
+  // "Google AI Ultra plan" (`auth_refreshable` true) and `connected_providers` ["google"]. One from before knows no `google`: its
+  // login's usage line says so, and its status refuses the provider (its sessions are refused by their version too:
+  // fx.ts `initialized`).
+  fx: {
+    provider: "google",
+    models: ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"],
+    defaultModel: "gemini-4-hydrogen",
+    minVersion: "0.0.20",
+    planless: false,
+    command: "fx",
+    dir: (home) => fxHome(home),
+    dirEnv: "FX_HOME",
+    // (its sign-in alone: its settings are preferences, its provider the station's to say; one moved with that file alone
+    // says `Google AI Ultra plan` and opens a session)
+    signInFiles: ["fx/home/google-auth.json"],
+    env: { FX_PROVIDER: "google", FX_DISABLE_KEYCHAIN: "1", FX_AUTO_UPGRADE: "0", FX_NO_OPEN_BROWSER: "1" },
+    scrub: ["FX_HOME", "FX_PROVIDER", "FX_MODEL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "AI_GATEWAY_API_KEY", "VERCEL_OIDC_TOKEN"],
+    login: {
+      args: ["login", "google"],
+      terminal: false,
+      link: (url) => url.startsWith("https://accounts.google.com/o/oauth2/") && url.includes("generative-language.peruserquota"),
+      waiting: "paste the full callback url",
+      tooOld: (output) => {
+        const lower = output.toLowerCase();
+        return lower.includes("usage: fx login") && !lower.includes("google");
+      },
+    },
+    check: {
+      args: ["status", "--json"],
+      read: ({ stdout, stderr }) => {
+        if (stderr.toLowerCase().includes("unknown configured provider")) return "too_old";
+        let said: any = null;
+        try {
+          said = JSON.parse(stdout);
+        } catch {}
+        if (said?.kind !== "status" || typeof said.auth !== "string") return "failed";
+        // (signed in to the plan, as fx 0.0.20 says it; anything else, a key or none, is not on the plan)
+        return said.auth === "Google AI Ultra plan" ? "ok" : "login";
+      },
+    },
+    sessionModel: (model) => model,
   },
 };
 

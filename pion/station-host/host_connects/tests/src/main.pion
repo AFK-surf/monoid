@@ -198,7 +198,7 @@ fn test_terminal_workspace_isolation_and_backpressure_512k(w : World, base : Str
           let mut ended_code : Option[Int] = None
           let mut cli_eof = false
           let mut exit_rounds = 0
-          while exit_rounds < 60 && !cli_eof {
+          while exit_rounds < 60 && !cli_eof && ended_code.is_none() {
             exit_rounds = exit_rounds + 1
             match cli_reactor.wait(w, 100) {
               Ok(xs) => {

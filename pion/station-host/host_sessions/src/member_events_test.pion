@@ -699,7 +699,7 @@ test "drain_shared_for_handover drains completed SharedOfJob so hand_over writes
   db.close()
 }
 
-test "resumed filtered tail emits bare head cursor on first_told_ready and open_local" {
+test "resumed filtered tail ends its replay with replay-end and no bare cursor; a fresh stream is told the bare cursor" {
   let dir = scratch("events-filtered-tail")
   let db = events_db(dir)
 
@@ -714,6 +714,9 @@ test "resumed filtered tail emits bare head cursor on first_told_ready and open_
   let (body, resumed) = ev.first_told_ready(home, "en", Some(since), true, fn(_) { None })
   debug_assert(resumed, "first_told_ready resumed")
   debug_assert(body.contains("event: replay-end\ndata: {}\n\n"), "first_told_ready must emit replay-end after filtered tail: " + body)
+  debug_assert(!body.contains("id: " + head + "\n\n"), "a resumed stream is told no bare cursor of its own (events.ts `open`): " + body)
+  let (fresh, fresh_resumed) = ev.first_told_ready(home, "en", None, true, fn(_) { None })
+  debug_assert(!fresh_resumed && fresh.contains("id: " + head + "\n\n"), "a fresh stream is told where the log is, an id alone: " + fresh)
   let mb_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let mb = match mb_r { Ok(x) => x; Err(e) => panic(e) }
   let tok = ev.open_local("since=" + since, None, mb)
@@ -928,5 +931,20 @@ test "a session read the pool refuses fails the shared state closed: every strea
   debug_assert(!ev.shared.sessions.reading && ev.shared.sessions.pending.length() == 0, "no read out, none waiting")
   debug_assert(ev.listened == 0L && ev.log.after(at).length() == 0, "the log let go, so no stream goes on from it")
   host_native::release_shell()
+  db.close()
+}
+
+test "a thread change saying its entries is told as `thread` with them; one saying none as `chat-changed`" {
+  let dir = scratch("events-thread-entries")
+  let db = events_db(dir)
+  let ev = open_member_events(dir, db, None)
+  let since = ev.log.at()
+  let entry = to([("thread", base_codec::json_int(1)), ("n", base_codec::json_int(2)), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str("posted"))])
+  ev.changed([to([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(1)), ("entries", base_codec::json_arr([entry]))])])
+  ev.changed([to([("type", base_codec::json_str("thread")), ("id", base_codec::json_int(1)), ("entries", base_codec::json_arr([]))])])
+  let told = ev.log.after(since)
+  debug_assert(told.length() == 2, "two told")
+  debug_assert(told[0].text.contains("event: thread\ndata: {\"id\":1,\"entries\":[{") && told[0].text.contains("\"text\":\"posted\"") && !told[0].text.contains("chat-changed"), "entries said: `thread` with them: " + told[0].text)
+  debug_assert(told[1].text.contains("event: chat-changed\ndata: {\"thread\":1}"), "none said: `chat-changed`: " + told[1].text)
   db.close()
 }

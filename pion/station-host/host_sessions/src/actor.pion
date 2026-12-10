@@ -50,6 +50,8 @@ fn run_member_fg_guarded[T](db_path : String, method : String, run : () -> T) ->
 pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, passwords : Option[host_passwords::PasswordsService] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, copies : Option[host_upkeep::CopiesHandle] = None, on_rig_yield : Option[host_runtime::CancelToken] = None, shutdown_started : Option[host_runtime::CancelToken] = None, mcp : Option[host_upkeep::ManagedMcp] = None, memory : Option[host_upkeep::MemoryHandle] = None, app : String = "", xshare : Option[XshareHandle] = None, ops : MemberOps = MemberOps::none(), control_fd : Int = -1, status_events : Option[host_runtime::Mailbox[host_http::Publication]] = None, status_procs : Option[StatusProcesses] = None, hooks : Option[ActorHooks] = None, plugins : Option[host_plugins::PluginTools] = None, launcher_handed_over : Option[AtomicInt] = None, on_empty_done : Option[host_runtime::BoundedChan[String]] = None) -> Result[Unit,String] {
   keep_updates_door(ops.updates)
   set_active_read_cancel(Some(stop))
+  // (what the station asks for itself goes through the proxy agentEnv names, told before any of it is asked)
+  host_upkeep::set_agent_egress(agent_env_egress(disk_json(w,data + "/config.json").unwrap_or(base_codec::json_null())))
   host_connects::register_slack_status_upgrade_hook(upgrade_slack_connect_manifest); host_connects::register_slack_models_hook(slack_models_hook_cb)
   let engine = match attach(data,admin) {
     Ok(e) => e
@@ -160,6 +162,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
+    let machine_said : Map[String,String] = Map::new()
+    let machine_read = host_mesh::RosterLatch::new()
     let screens = ScreenUpdates::new(connects)
     let profiles = ProfileDoor::{data:data,stop:stop,box:box,pool:waits,share:share,logins:profile_logins,machine:remoting.logins,tokens:TokenQuotas::new(suppress_bg_io=match hooks { Some(h) => h.runner_launches.is_some(); None => false }),login_cooldown:ProfileLoginCooldown::new(),asks:Map::new(),pending_overviews:PendingOverviews::new(),next:0L,next_round:0L,next_kimi_renew:0L,kimi_scan_in_flight:false,kimi_backoff:Map::new()}
     wire_failover_profile_hooks(db, owner, profiles, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
@@ -206,6 +210,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs)
       connect_pool.start(w,s,runs)
+      // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
+      match machine_logins {
+        Some(ml) => { ml.on_read(machine_read); spawn(s,fn() -> Unit { while machine_read.wait() { if box.try_send(MachineLoginsRead) { wake() } } }) }
+        None => ()
+      }
       match plugins {
         Some(t) => {
           hooks_pool.start(w,s,None)
@@ -449,6 +458,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = consume_undelivered_session_counts(data + "/stillfail.db", profiles.pending_overviews, overview_for, publish)
         profiles.pending_overviews.expire_local(now_mono)
         if profiles.round(w,db,owner,now_tick,remoting.events.followed()) { publish() }
+        else if remoting.events.take_overview_due(events_now()) { publish() }
         profiles.kimi_renew_round(w,now_tick)
         awake.sync(w, data, jobs, owner)
         if let Some(sp) = status_procs {
@@ -670,7 +680,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
               Some(Moved(keys)) => handle_moved_keys(w,s,engine,db,data,connects,owner,admin,events,remoting,passwords,vault,profile_logins,machine_logins,keys)
-              Some(RostersChanged) => if serving { remoting.login_cards_gone() }
+              Some(RostersChanged) => {
+                if serving { remoting.login_cards_gone() }
+                // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
+                let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
+              }
               Some(SharesChanged(raw)) => {
                 let rows = match base_codec::json_parse(raw) { Ok(Arr(xs)) => xs; _ => [] }
                 if rows.length() > 0 {
@@ -724,6 +738,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(MachineProfileFinish(runtime, list_json, done)) => {
                 let r = admin_post_machine_profile_finish(w, db, data, runtime, list_json, connects, owner, admin, events, Some(remoting.events), Some(profile_logins), machine_logins, pending=Some(profiles.pending_overviews))
+                if r.status == 200 { profiles.after_machine_made(w,"machine-" + runtime) }
                 let _ = done.send(r)
               }
               Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
@@ -828,7 +843,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     let _ = profiles.check(w, pid, home_of_profile(data, p), false, None)
                   } else {
                     let (ticket, before) = profiles.tokens.begin_check(pid)
-                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, "", prev_check_json_of(db, pid)), None) {
+                    if !profiles.submit(CheckAny(pid, base_codec::json_stringify(p), false, ticket, "", prev_check_json_of(db, pid)), None, from="actor:846") {
                       profiles.tokens.undo_check(pid, before)
                     }
                   }
@@ -1060,7 +1075,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 Ok(Some((id,moved))) => { if moved { profiles.status_moved(id) }; publish() }
                 Ok(None) => ()
               }
-              Some(Profiled(done)) => { let ok = profiles.done(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }); settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,ok); if ok { publish() } }
+              Some(MachineLoginsRead) => match machine_logins { Some(ml) => { profiles.machine_logins_read(w,db,ml,machine_said); publish() }; None => () }
+              Some(Profiled(done)) => { let ok = profiles.done(w,db,owner,done,overview_for,deadline_fn=fn(id : String) -> Option[Int64] { remoting.logins.deadline_of(id) }, machine_logins=machine_logins); settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,ok); if ok { publish() } }
               Some(Decisions(done)) => { if apply_decisions_done(w,db,data,done,overview_for,profiles.pending_overviews) { publish() } }
               Some(SiteSigninFilled(result)) => site_signin_filled(w,db,owner,result)
               Some(SiteSigninFound(value)) => site_signin_found(w,db,owner,value,stop,connect_pool,plane)
@@ -1068,7 +1084,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(SiteSigninPostFailed(id)) => signin_external_post_failed(w,db,owner,id)
               Some(Titled(done)) => keep_title(w,db,owner,remoting.events,done)
               Some(LoginRelayed(id,by)) => { remoting.logins.mark_relayed(id,by); remoting.logins_said() }
-              Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); publish() } }
+              Some(ProfileCreated(id,ask,reserved)) => { let live = if reserved { profiles.pending_overviews.finish_reserved(ask.token()) } else { true }; if id != "" { profiles.pending_overviews.answer_or_detach(ask, WithField("id", id), overview_for(Some(ask.viewer)), live); profiles.after_machine_made(w,id); publish() } }
               Some(HandoffOpen(raw,back)) => {
                 let _ = back.send(handoff_open(w,db,owner,remoting.events,raw))
                 publish()
@@ -1164,6 +1180,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       waits.stop()
       upkeep_gate.close()
       machine.stop()
+      machine_read.close()
       grants.stop()
       connect_pool.stop()
       for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }

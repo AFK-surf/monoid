@@ -63,10 +63,9 @@
   failure: distinguish planned vs cascading skips via the planner output (`pion-station.yml`'s gates).
 - A check that failed and passed on the same commit is never rerun green (the root AGENTS.md): a branch's `gate`, in a
   run attempted again, fails unless every job that failed or was cancelled before failed for GitHub's or the network's
-  sake (`scripts/gate-rerun-check.mjs`). The gate also allows a job stopped only by `native.ts`'s exact missing-prebuild
-  diagnostic, with no other failure: its build or test never started. Supplying the artifact lets that work start.
-  Do not rerun an old commit's main pipeline: it deploys that commit's beta over
-  the newer one.
+  sake, was cancelled by GitHub idle after all its steps passed, timed out as the runner got its action, or stopped
+  only at `native.ts`'s exact missing-prebuild diagnostic (`scripts/gate-rerun-check.mjs`). Do not rerun an old
+  commit's main pipeline: it deploys that commit's beta over the newer one.
 - An artifact uploaded for people to look at (pictures, logs, what moved) says `continue-on-error: true` so a transient
   upload reset does not fail a passed check. One a later job downloads does not, unless that job is skipped without it
   (monoid's betas, `monoid-upload`'s outcome in the job's outputs). `.github/actions/natives` downloads branch native
@@ -113,8 +112,8 @@
   directly after their builds without waiting on `check*` (`done` still waits on `check*` so `deployed/beta` never
   advances past red main checks). Upload jobs (`deltas-*`, `desktop`, `monoid-desktop-put`,
   `monoid-android`, `monoid-desktop-win*`, `put`, `changelog`) take `.github/actions/node` alone (no pnpm; Cloudflare
-  API with token, wrangler only without). `release-prune` runs after `put`/`tui-put` without blocking `done` or
-  `station-update`.
+  API with token, wrangler only without). `release-prune` and `timing` run after the run ends
+  (`workflows/pipeline-after.yml`).
 - No platform's beta holds back the others' (`put` publishes whatever `desktop`/`desktop-build`, `desktop-win`,
   `desktop-win-arm64`, `station`, and `android` finished): Apple notary, cold Windows builds, or cut uploads must not
   block sibling feeds. A failed or cancelled part leaves its feed unchanged, stays red on main, and `done` waits for it

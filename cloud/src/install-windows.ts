@@ -1068,7 +1068,12 @@ if (-not $hasGitBash) {
     if ($root -and (Test-Path -LiteralPath (Join-Path $root 'Git\\bin\\sh.exe') -PathType Leaf)) { $hasGitBash = $true; break }
   }
 }
-if (-not $hasGitBash) { Say ''; Say (__SAY(cloud.install.win.noGit)) }
+if (-not $hasGitBash) {
+  Say ''
+  Say (__SAY(cloud.install.win.noGit))
+  # (winget there: the one line that installs it, said, never run unasked)
+  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+}
 $missing = @()
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $missing += 'Claude Code' }
 if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { $missing += 'Codex' }

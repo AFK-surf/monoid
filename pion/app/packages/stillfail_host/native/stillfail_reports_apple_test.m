@@ -488,6 +488,17 @@ static void test_mirrored_bounded(void) {
   check(sf_pending_scan(@[ @{@"id" : @"r000", @"kept" : wd_kept(3000, 1)} ], told)->mask == 2, "forgotten id told");
 }
 
+// What a hang summary says of the system: the major version alone, Low Power Mode as 2 on, 1 off, 0 not known.
+static void test_os_major_and_low_power(void) {
+  check(sf_os_major((NSOperatingSystemVersion){15, 7, 3}) == 15, "os_major: the major alone");
+  check(sf_os_major((NSOperatingSystemVersion){26, 0, 0}) == 26, "os_major: 26");
+  check(sf_os_major((NSOperatingSystemVersion){0, 0, 0}) == 0, "os_major: none is 0");
+  check(sf_os_major((NSOperatingSystemVersion){-1, 0, 0}) == 0, "os_major: negative is 0");
+  check(sf_low_power_said(YES, YES) == 2 && sf_low_power_said(YES, NO) == 1, "low_power: 2 on, 1 off");
+  check(sf_low_power_said(NO, YES) == 0 && sf_low_power_said(NO, NO) == 0, "low_power: not known is 0");
+  check(sf_os_major(NSProcessInfo.processInfo.operatingSystemVersion) > 0, "os_major: this Mac's known");
+}
+
 int main(void) {
   @autoreleasepool {
     test_said_events();
@@ -501,6 +512,7 @@ int main(void) {
     test_watchdog_detail();
     test_pending_scan_once();
     test_mirrored_bounded();
+    test_os_major_and_low_power();
     if (!bad) printf("stillfail_reports_apple_test: ok\n");
     return bad ? 1 : 0;
   }

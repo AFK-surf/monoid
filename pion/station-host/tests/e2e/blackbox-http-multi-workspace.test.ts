@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { test } from "node:test";
+import { checks } from "../../../../station/test/fake-control-plane.ts";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
@@ -118,8 +119,10 @@ test("blackbox HTTP: multi-workspace direct session/thread/job routes deny other
   ];
   const state = () => ({ workspace: "w1", workspace_name: "HomeWS", name: "a", peers, grant_keys: grantKeys, joined, revocations: [], workspaces: joined });
   const joinAsked: string[] = [];
+  const pathsAsked: string[] = [];
   let joins = true;
   const p = await plane(() => state(), (path, body) => {
+    pathsAsked.push(path);
     if (path !== "/v1/stations/join") return null;
     joinAsked.push(body);
     // (a plane from before several workspaces has no such route)
@@ -251,6 +254,12 @@ test("blackbox HTTP: multi-workspace direct session/thread/job routes deny other
     const joinedNow = await ask(w2Owner, "POST", "/workspaces/join", { token: "join-w3" });
     assert.equal(joinedNow.status, 200, joinedNow.text);
     assert.deepEqual(joinedNow.json.joined, { workspace: "w3", workspaceName: "Team w3", name: "a" }, joinedNow.text);
+    // The plane's join is signed by the station's own key over the provider's enroll tag (the fake plane's `verified`).
+    assert.equal(joinAsked.length, 1, JSON.stringify(joinAsked));
+    const joinBody = JSON.parse(joinAsked[0]!) as { token: string; station: string; signature: string };
+    assert.equal(joinBody.token, "join-w3");
+    assert.equal(joinBody.station, a.id);
+    assert.ok(checks(a.id, `stillfail-station-enroll-v1:${p.origin}:join-w3:${a.id}`, joinBody.signature), joinAsked[0]);
     const after = readJson(join(a.data, "mesh", "cloud.json"));
     assert.equal(after.workspace, "w1");
     assert.deepEqual((after.joined ?? []).map((j: any) => j.workspace), ["w2", "w3"]);
@@ -270,11 +279,14 @@ test("blackbox HTTP: multi-workspace direct session/thread/job routes deny other
 
     // 6. A plane from before several workspaces is not asked to move the station: refused saying so, nothing changed.
     joins = false;
+    pathsAsked.length = 0;
     const before = JSON.stringify(readJson(join(a.data, "mesh", "cloud.json")));
     const old = await ask(w1Owner, "POST", "/workspaces/join", { token: "join-w4" });
     assert.notEqual(old.status, 200, old.text);
     assert.match(old.text, /cannot add a station to more than one workspace yet; nothing changed/);
     assert.equal(JSON.stringify(readJson(join(a.data, "mesh", "cloud.json"))), before);
+    assert.ok(pathsAsked.includes("/v1/stations/join"), JSON.stringify(pathsAsked));
+    assert.ok(!pathsAsked.some((x) => x.endsWith("/stations/enroll")), `the plane was asked to move the station: ${JSON.stringify(pathsAsked)}`);
   } finally {
     await Promise.all(eps.map((e) => e.close()));
     await station.stop();

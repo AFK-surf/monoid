@@ -60,6 +60,14 @@ pub fn latest_agy(
 
 /// The latest version a registry (npm's, Devin's manifest) says.
 /// When `registry_override` is `None`, reads `npm_config_registry` from the environment.
+/// fx's latest version, as its installer reads it (runtimes.ts `FX_LATEST`: `v0.0.20`).
+pub fn latest_fx(w : World, stop : host_runtime::CancelToken) -> Option[String] {
+  match http_request_cancel(w, stop, "GET", "https://releases.fx.sh/latest.txt", [("user-agent", "stillfail-station")], "", 15000) {
+    Ok((200, body, _)) => host_upkeep::version_in(body)
+    _ => { io_eprintln(w, "updates: the runtime's latest version not read: fx"); None }
+  }
+}
+
 pub fn latest_of(
   w : World,
   stop : host_runtime::CancelToken,

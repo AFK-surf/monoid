@@ -127,6 +127,9 @@ test("blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver work
   const station = await launch(a.data, a.app, env);
   const eps = [await bound(), await bound()];
   const streams: SingleReaderSse[] = [];
+  // (the chat and its change told, looked at again after the restart)
+  let w1Tid = 0;
+  let w1DeltaId = "";
   try {
     const port = await given("mesh listening", () => station.meshPort(), station.err);
     await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
@@ -156,13 +159,14 @@ test("blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver work
 
     // 2. Mutate w1 (create session + update thread title) -> w1 stream receives the specific w1 `event: chat-changed` carrying `{"thread":<tid>}`.
     const w1Sess = (await askJson(homeOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "EventLogW1Only" })) as { key: string; thread: { id: number } };
-    const w1Tid = w1Sess.thread.id;
+    w1Tid = w1Sess.thread.id;
     await askJson(homeOwner, "PUT", `/threads/${w1Tid}/title`, { title: "EventLogW1Renamed" });
     const w1Delta = await sseW1.waitFor(
       (e) => e.event === "chat-changed" && e.data === JSON.stringify({ thread: w1Tid }),
       "w1 chat-changed delta",
     );
     assert.ok(w1Delta.id && w1Delta.id !== lastId, `expected new cursor id on w1 delta: ${JSON.stringify(w1Delta)}`);
+    w1DeltaId = w1Delta.id;
 
     // 3. Mutate w2 as a deterministic observation fence: wait for w2's own chat-changed delta, then assert ZERO w1 events leaked into w2.
     const w2Sess = (await askJson(joinedOwner, "POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "EventLogW2Fence" })) as { key: string; thread: { id: number } };
@@ -224,6 +228,16 @@ test("blackbox HTTP: GET /events SSE stream & ?since= cursor replay deliver work
       "post-restart events.json run continuity",
     );
     assert.ok(postRestartEv.id!.startsWith(`${handedRun}.`), `expected same run id ${handedRun}, got ${postRestartEv.id}`);
+    // What was told before goes on in this process as it was numbered; what is told now is numbered on from there.
+    const replayedAgain = await sseAfterRestart.waitFor((e) => e.event === "chat-changed" && e.data === JSON.stringify({ thread: w1Tid }), "the change told before the restart");
+    assert.equal(replayedAgain.id, w1DeltaId);
+    const told = sseAfterRestart.events.length;
+    const bytes = Buffer.from(JSON.stringify({ title: "EventLogAfterRestart" }));
+    const put = await adminRaw(homeOwner2.conn, "PUT", `/threads/${w1Tid}/title`, { "content-type": "application/json", "stillfail-lang": "en", "content-length": String(bytes.length) }, bytes);
+    assert.equal(put.status, 200, put.body.toString("utf8"));
+    const after = await sseAfterRestart.waitFor((e) => sseAfterRestart.events.indexOf(e) >= told && e.event === "chat-changed", "a change told after the restart");
+    assert.equal(after.data, JSON.stringify({ thread: w1Tid }));
+    assert.ok(after.id!.startsWith(`${handedRun}.`) && numberOf(after.id) > Number(keptOnDisk.log.seq), `numbered on past ${keptOnDisk.log.seq}: ${after.id}`);
   } finally {
     await ep2.close();
     await station2.stop();
@@ -299,6 +313,15 @@ test("blackbox HTTP: a stream goes on from any id in order, a thing said whole t
     assert.ok(rns.every((n, i) => i === 0 || n > rns[i - 1]!), `replayed in order: ${rns}`);
     assert.deepEqual(replayed.filter(changed).map((e) => e.id), told.filter(changed).map((e) => e.id), "a change of the chat each time");
     assert.deepEqual(replayed.filter(projects).map((e) => e.id), [told.filter(projects).at(-1)!.id], "said whole: once, where it was last said");
+    // From the middle (the chat's first change): only what came after it, in order, each as first told.
+    const firstChanged = told.filter(changed)[0]!;
+    const middle = await s.open(`/events?since=${encodeURIComponent(firstChanged.id!)}`);
+    assert.equal((middle as any).headers["stillfail-resumed"], "1");
+    await middle.waitFor((e) => e.event === "replay-end", "a replay from the middle");
+    const fromMiddle = middle.events.slice(0, middle.events.findIndex((e) => e.event === "replay-end")).filter((e) => e.event !== undefined && typeof e.id === "string");
+    assert.ok(fromMiddle.every((e) => numberOf(e.id) > numberOf(firstChanged.id)), `nothing at or before ${firstChanged.id}: ${JSON.stringify(fromMiddle.map((e) => e.id))}`);
+    assert.deepEqual(fromMiddle.filter(changed).map((e) => e.id), told.filter(changed).slice(1).map((e) => e.id));
+    assert.deepEqual(fromMiddle.filter(projects).map((e) => e.id), [told.filter(projects).at(-1)!.id]);
     const lastChanged = told.at(-1)!;
     // From its last id: nothing before it.
     const tail = await s.open(`/events?since=${encodeURIComponent(lastChanged.id!)}`);
@@ -310,7 +333,7 @@ test("blackbox HTTP: a stream goes on from any id in order, a thing said whole t
     assert.ok(after.every((e) => numberOf(e.id) > numberOf(lastChanged.id)), `nothing at or before the last: ${JSON.stringify(after.map((e) => e.id))}`);
     assert.ok(!after.some((e) => e.event === "projects" || (e.event === "chat-changed" && e.data === JSON.stringify({ thread: tid }))), "none of what came before told again");
     // An id of no log (another run, no number, garbage): not gone on from.
-    for (const since of [`0a0a0a0a.${numberOf(start)}`, run, `${run}.x`]) {
+    for (const since of [`0a0a0a0a.${numberOf(start)}`, run, `${run}.x`, String(numberOf(start)), ""]) {
       const fresh = await s.open(`/events?since=${encodeURIComponent(since)}`);
       assert.equal((fresh as any).headers["stillfail-resumed"], undefined, since);
     }
@@ -334,15 +357,20 @@ test("blackbox HTTP: a handed-over log that is no log is not gone on from: the n
   const path = join(a.data, "run", "events.json");
   const kept = readJson(path);
   assert.equal(kept?.log?.run, run, "handed over on a clean stop");
-  // A log whose run is a path: no log, not taken up.
-  writeFileSync(path, JSON.stringify({ ...kept, log: { ...kept.log, run: "../x" } }));
-  const second = await eventsStation(a);
-  try {
-    const resumed = await second.open(`/events?since=${encodeURIComponent(`${run}.0`)}`);
-    assert.equal((resumed as any).headers["stillfail-resumed"], undefined, "not gone on from");
-    const fresh = await resumed.waitFor((e) => typeof e.id === "string" && e.id.includes("."), "a cursor of its own");
-    assert.ok(!fresh.id!.startsWith("../x") && !fresh.id!.startsWith(`${run}.`), `a run of its own: ${fresh.id}`);
-  } finally {
-    await second.stop();
+  // A log whose run is a path, or that says it numbered fewer than it keeps: no log, not taken up.
+  assert.ok(kept.log.events.length > 0 && Number(kept.log.seq) >= 1, JSON.stringify(kept.log).slice(0, 300));
+  for (const bad of [{ ...kept.log, run: "../x" }, { ...kept.log, seq: 0 }]) {
+    writeFileSync(path, JSON.stringify({ ...kept, log: bad }));
+    const second = await eventsStation(a);
+    try {
+      const resumed = await second.open(`/events?since=${encodeURIComponent(`${run}.0`)}`);
+      assert.equal((resumed as any).headers["stillfail-resumed"], undefined, `not gone on from: ${JSON.stringify(bad).slice(0, 120)}`);
+      const fresh = await resumed.waitFor((e) => typeof e.id === "string" && e.id.includes("."), "a cursor of its own");
+      assert.ok(!fresh.id!.startsWith("../x") && !fresh.id!.startsWith(`${run}.`), `a run of its own: ${fresh.id}`);
+      a = second.a;
+    } finally {
+      await second.stop();
+    }
+    // (the next process hands over its own log: the bad one written again from what the first kept)
   }
 });

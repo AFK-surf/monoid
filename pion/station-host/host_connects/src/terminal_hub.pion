@@ -8,51 +8,6 @@ pub let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
 // Wakes a view whose mailbox the hub stopped filling (`lag_view`): never a frame, which starts with its kind.
 let TERM_VIEW_LAG_WAKE : String = "\u{0}"
-pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
-
-// Unified per-terminal inbound backpressure credit: bytes <= 262,144 and items <= 64.
-struct TermInCredit {
-  bytes : Int
-  items : Int
-}
-
-fn new_in_credit() -> Mutex[TermInCredit] {
-  Mutex::new(TermInCredit::{ bytes: 0, items: 0 })
-}
-
-fn try_reserve_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Bool {
-  let c = pending_in.lock()
-  if c.bytes + bytes > MAX_TERM_PENDING_IN_BYTES || c.items + items > term_max_tx_q_items {
-    pending_in.unlock()
-    return false
-  }
-  pending_in.set(TermInCredit::{ bytes: c.bytes + bytes, items: c.items + items })
-  pending_in.unlock()
-  true
-}
-
-fn release_in_credit(pending_in : Mutex[TermInCredit], bytes : Int, items : Int) -> Unit {
-  if bytes <= 0 && items <= 0 { return }
-  let c = pending_in.lock()
-  let nb = if c.bytes > bytes { c.bytes - bytes } else { 0 }
-  let ni = if c.items > items { c.items - items } else { 0 }
-  pending_in.set(TermInCredit::{ bytes: nb, items: ni })
-  pending_in.unlock()
-}
-
-fn read_in_bytes(pending_in : Mutex[TermInCredit]) -> Int {
-  let c = pending_in.lock()
-  let b = c.bytes
-  pending_in.unlock()
-  b
-}
-
-fn reset_in_credit(pending_in : Mutex[TermInCredit]) -> Unit {
-  let _ = pending_in.lock()
-  pending_in.set(TermInCredit::{ bytes: 0, items: 0 })
-  pending_in.unlock()
-}
-
 struct TermView {
   id : Int
   name : String
@@ -91,6 +46,8 @@ struct ManagedTerminal {
   mut rows : Int
   mut typing_view : Int
   mut ended : Bool
+  // Whether its runner said how its program exited (`ended_code`/`ended_signal`); one gone without saying is `null`.
+  mut ended_exit : Bool
   mut ended_code : Option[Int]
   mut ended_signal : Option[String]
   mut screen_inflight : Bool
@@ -119,7 +76,7 @@ pub enum HubCmd {
   RunnerScreen(String, Int64, String, Int, Int)
   RunnerScreenErr(String, String)
   RunnerDetached(String, Channel[Unit])
-  PtyEnded(String, Option[Int], Option[String], Channel[Unit])
+  PtyEnded(String, Bool, Option[Int], Option[String], Channel[Unit])
 }
 
 pub struct TerminalsHub {
@@ -219,6 +176,7 @@ fn run_terminals_hub_pump(
         rows: ar.rows,
         typing_view: 0,
         ended: false,
+        ended_exit: false,
         ended_code: None,
         ended_signal: None,
         screen_inflight: false,
@@ -340,6 +298,7 @@ fn run_terminals_hub_pump(
                       rows: rows,
                       typing_view: if types { view_id } else { 0 },
                       ended: false,
+                      ended_exit: false,
                       ended_code: None,
                       ended_signal: None,
                       screen_inflight: false,
@@ -442,7 +401,8 @@ fn run_terminals_hub_pump(
                       v.lagging = false
                       v.lag.store(0)
                       send_view_nb(t, v, state_frame_for(t, v.id))
-                      if t.ended || t.detached { send_view_nb(t, v, "") } else { request_screen_for(t, v) }
+                      // An ended terminal's view stays, told how it ended by the state (terminals.ts `#add`).
+                      if t.detached { send_view_nb(t, v, "") } else if !t.ended { request_screen_for(t, v) }
                     }
                   }
                 }
@@ -617,14 +577,17 @@ fn run_terminals_hub_pump(
             }
             let _ = ack.send(())
           }
-          HubCmd::PtyEnded(term_id, exit_code, exit_signal, ack) => {
+          HubCmd::PtyEnded(term_id, said, exit_code, exit_signal, ack) => {
             match terms.get(term_id) {
               Some(t) => {
                 let ws_key = t.workspace
                 t.ended = true
+                t.ended_exit = said
                 t.ended_code = exit_code
                 t.ended_signal = exit_signal
-                tell_over(t, true)
+                // The views still on it are told how it ended and stay until they go (terminals.ts `#add`):
+                // it leaves the list once none is left.
+                tell_over(t, true, close=false)
                 if t.views.length() == 0 {
                   drop_terminal_entry(data_dir, terms, term_id)
                 }

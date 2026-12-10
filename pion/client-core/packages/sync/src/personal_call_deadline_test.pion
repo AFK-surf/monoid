@@ -23,7 +23,7 @@ test "personal call: a silent station bounds four calls and two signing operatio
         let chain = if path == PERSONAL_LOCK_PATH { personal } else { workspace }
         if method == "GET" {
           if answer_reads {
-            done(Ok(CloudReply::{ status: 200, body: lw_chain_json(chain[0]) }))
+            done(Ok(CloudReply::{ status: 200, body: lw_chain_json(chain[0]), retry_after_ms: None }))
           }
         } else {
           pr_must(method == "POST", "the operation only uses Cloud reads and signed CAS")
@@ -39,7 +39,7 @@ test "personal call: a silent station bounds four calls and two signing operatio
             }
           }
           posts.push(path)
-          done(Ok(CloudReply::{ status: 200, body: lw_chain_json(chain[0]) }))
+          done(Ok(CloudReply::{ status: 200, body: lw_chain_json(chain[0]), retry_after_ms: None }))
         }
       })
       let signed : Array[Result[base_codec::Json, protocol::CoreError]] = []

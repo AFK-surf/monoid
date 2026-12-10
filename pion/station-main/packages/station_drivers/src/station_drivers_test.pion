@@ -784,7 +784,7 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
 
 test "review P1: migrations 121-203 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 90, "all 90 notes 121..210 present")
+  expect(notes.length() == 91, "all 91 notes 121..211 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
@@ -803,7 +803,8 @@ test "review P1: migrations 121-203 verbatim and session_instructions full templ
   expect(notes[87].0 == 208 && station_common::str_contains(notes[87].1, "STILLFAIL_JOB_NOTIFY"), "note 208 present")
   expect(notes[88].0 == 209 && station_common::str_contains(notes[88].1, "for all the chats they start on this station"), "note 209 present")
   expect(notes[89].0 == 210 && station_common::str_contains(notes[89].1, "sf-<server>"), "note 210 present")
-  expect(latest_told(true) == 210, "latest_told(true) == 210")
+  expect(notes[90].0 == 211 && station_common::str_contains(notes[90].1, "mine: true"), "note 211 present")
+  expect(latest_told(true) == 211, "latest_told(true) == 211")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -2904,6 +2905,7 @@ pub fn runtime_package(kind : RuntimeKind) -> String {
     RuntimeKind::Pi => "@mariozechner/pi-coding-agent"
     RuntimeKind::Copilot => "@microsoft/copilot-sdk"
     RuntimeKind::Kiro => "kiro-cli"
+    RuntimeKind::Fx => "fx"
   }
 }
 
@@ -3588,9 +3590,9 @@ test "no_local_tools: an external user's chat runs Claude Code with no shell or 
   expect(station_common::str_array_contains(member.args, "--dangerously-skip-permissions") && !station_common::str_array_contains(member.args, "--allowedTools"), "a member's chat unchanged")
 }
 
-test "claude MCP server split mounts stillfail on /mcp/core and each external server on sf-<server> -> /mcp/x/<server>" {
+test "claude MCP server split mounts stillfail on /mcp/core and each external server on sf-<server> -> /mcp/x/<mount>" {
   let p_cl = make_profile("p-cl", Some(RuntimeKind::Claude), "/homes/cl", true, false, None, AccessKind::Subscription, "", None, None, [], None)
-  let opts = OpenOptions::{ ..test_opts("s-split", p_cl, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), instructions: "answer", mcp_servers: ["winnow", "open-loop", "cft"] }
+  let opts = OpenOptions::{ ..test_opts("s-split", p_cl, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-1"), instructions: "answer", mcp_servers: ["winnow@bbbb2222", "open-loop", "cft", "ember"] }
   let s = match build_driver_launch(RuntimeKind::Claude, opts) { Ok(s) => s; Err(e) => panic(e) }
   let mut cfg_raw = ""
   for i in 0..<s.args.length() {
@@ -3606,7 +3608,10 @@ test "claude MCP server split mounts stillfail on /mcp/core and each external se
     }
   }
   expect(url_of("stillfail") == "http://127.0.0.1:9000/mcp/core", "stillfail points to /mcp/core: " + cfg_raw)
-  expect(url_of("sf-winnow") == "http://127.0.0.1:9000/mcp/x/winnow", "sf-winnow points to /mcp/x/winnow")
+  // (another station's server mounted under its name, its route pinned to that station)
+  expect(url_of("sf-winnow") == "http://127.0.0.1:9000/mcp/x/winnow%40bbbb2222", "sf-winnow points to /mcp/x/winnow@bbbb2222: " + cfg_raw)
+  // (`ember` is a server name like any other)
+  expect(url_of("sf-ember") == "http://127.0.0.1:9000/mcp/x/ember", "sf-ember mounted")
   expect(url_of("sf-open-loop") == "http://127.0.0.1:9000/mcp/x/open-loop", "sf-open-loop points to /mcp/x/open-loop")
   expect(url_of("sf-cft") == "http://127.0.0.1:9000/mcp/x/cft", "sf-cft points to /mcp/x/cft")
   expect(peer_http_base("http://127.0.0.1:9000/mcp/core") == "http://127.0.0.1:9000/peer", "peer_http_base strips /mcp/core")

@@ -32,6 +32,10 @@
 - A write that need not be committed by itself (a station's event cursor, a transcript nothing reads) still runs in SQLite at once, in the burst's transaction, and only its commit waits. Never hold such a value in memory beside the database to write it later: every read, delete, account change and rollback would have to know of the copy, and the cursor must be in the transaction of what its events changed (`client/core-ts/test/data.test.ts`).
 - If a write fails, roll back the burst and hold the cursors of its stations. A write outside a station event can affect any station in that account. After SQLite accepts a write transaction again, reopen the affected streams from their last committed cursors. Back off between attempts. The device's own writes (`PRECIOUS`) are retried separately.
 
+## Statements under a budget (`client/core-ts/src/host-of.ts` `Sql.allWithin`, `runWithin`, `step`)
+
+- Run a budget only outside any transaction or in a step of its own (`step`), a `SELECT`/`WITH` read alone also inside one: SQLite rolls a whole transaction back when a write in it is interrupted, and a burst (`soon`) keeps one open across turns. Settle the burst before a budgeted write or step; the hosts refuse the rest (`refused`), never run it unbudgeted.
+
 ## Jobs over are kept few (`client/core-ts/src/db/jobs.ts` `CLOSED_JOBS_KEPT`)
 
 - Keep at most `CLOSED_JOBS_KEPT` jobs with `open = 0` per account database, the latest by `rowid` (a row going over is written anew for a new one, `jobs.ts` `#close`), never one whose `job` topic is shown (`Data.jobShown`). A job over that was never held is written only while shown (`putJob` `keepClosed`); a card of one not held reads `GET /jobs/:id` (`client/core-ts/src/station/sync.ts` `jobUnheld`). Hundreds of stations' short background jobs, each kept and written, made one device's `job` table 297,000 rows and 848 MB.

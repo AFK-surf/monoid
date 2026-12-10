@@ -2,6 +2,7 @@
 // Network I/O runs exclusively on the dedicated worker thread with CancelToken shutdown budget enforcement;
 // callers of `station_log_*` check `telemetry.logs` on enqueue so lines written while disabled never leak.
 import "base_codec"
+import "host_mesh"
 import "host_runtime"
 import "js_json"
 import "station_cloud"
@@ -538,8 +539,15 @@ pub fn LogExportHandle::shutdown(self : LogExportHandle, timeout_ms : Int64 = LO
 
 pub fn set_station_log(handle : Option[LogExportHandle]) -> Unit {
   let _ = g_station_log.lock()
+  let on = handle.is_some()
   g_station_log.set(handle)
   g_station_log.unlock()
+  // (the mesh's lines too, as Node's `hearLines` takes every line: host_mesh cannot reach this package itself)
+  host_mesh::set_mesh_log_sink(if on { Some(mesh_line_heard) } else { None })
+}
+
+fn mesh_line_heard(level : String, at : String, message : String, fields : Array[(String, base_codec::Json)], ms : Int64) -> Unit {
+  station_log_emit_ms(ms, log_level_from_str(level), at, message, fields)
 }
 
 let g_error_listener : Mutex[Option[(String, Option[String]) -> Unit]] = Mutex::new(None)

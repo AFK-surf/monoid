@@ -153,7 +153,11 @@ what this host lacks of the Node station: `--summary`, `--json` (same bytes for 
 counts only where dispatch code answers it: never a file's existence, a hand-kept route table, a served prefix, a
 string a request sends, or a test naming a binary it does not start. A member dispatcher reached
 through a cut path is a `MOUNTS` entry with the caller's code proving it. A fix staling a golden updates its condition,
-never the rule.
+never the rule. A black-box manifest entry is `ported_new` only when every runnable Node case of its test file is named
+by a cited case (`node_cases`) or a `node_internal` item (`node_tests`), and what the binary shows is never
+`node_internal`; each CI black-box shard passes `--gate` on the binary it ran. The gaps each part finds are listed one by one in
+`scripts/parity_audit_lib/gaps_baseline.json`, each with where it came from: a change opening one lists it there for
+review to see, one closing one takes it out (`--self-test` fails otherwise), so the list only shrinks unseen.
 
 ## Linux checks
 
