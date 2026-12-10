@@ -721,6 +721,11 @@ test("blackbox HTTP: a station in no workspace refuses its chats' calls of outsi
     const refused = await call("tools/call", { name: "pub__ping", arguments: { msg: "x" } });
     assert.equal(refused.result?.isError, true, JSON.stringify(refused));
     assert.equal(refused.result?.content?.[0]?.text, UNBOUND_REFUSAL);
+    // Reached through station_tool, as by name (mcp.ts: `reached` falls to the same outward check): refused alike,
+    // never sent to the server (its answer would be "pub:ping:x").
+    const viaTool = await call("tools/call", { name: "station_tool", arguments: { name: "pub__ping", arguments: { msg: "x" } } });
+    assert.equal(viaTool.result?.isError, true, JSON.stringify(viaTool));
+    assert.equal(viaTool.result?.content?.[0]?.text, UNBOUND_REFUSAL);
   } finally {
     await station.stop();
   }
