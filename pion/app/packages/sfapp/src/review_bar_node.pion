@@ -59,8 +59,13 @@ fn review_bar_node(v : view::View, src : sfbase::Source) -> Unit {
 
 ///|
 /// The room the list of the chat page of the stack's entry `serial` keeps under its bar for what goes through 待处理 over
-/// it (review_bar_node), while that entry is the one gone through: by its own entry, not by what is on top, so the page
-/// going (back, past the last) keeps its room as it goes, never its list's room taken away in the frame it goes in.
-fn review_room(serial : Int) -> Double {
-  if sfbase::review_at(serial) is Some(_) { review_bar_gap + review_bar_h } else { 0.0 }
+/// it (review_bar_node), while its stay (that entry, its time on top: `stint`) is the one gone through: by its own stay,
+/// not by what is on top, so the page going (back, past the last) keeps its room as it goes, never its list's room
+/// taken away in the frame it goes in; opened anew (its page parked and given again), another stay, none. Its time on
+/// top is read only where the entry is the one gone through: a page opened anew with nothing gone through reads none.
+fn review_room(serial : Int, stint : () -> Int) -> Double {
+  match sfbase::review_stay() {
+    Some((entry, time)) if entry == serial && time == stint() => review_bar_gap + review_bar_h
+    _ => 0.0
+  }
 }

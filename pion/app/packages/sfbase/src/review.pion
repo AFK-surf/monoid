@@ -15,11 +15,13 @@ pub struct ReviewStop {
 }
 
 ///|
-/// What is gone through: its chats as listed, the one shown (`at`), and the stack's entry showing it (`serial`).
+/// What is gone through: its chats as listed, the one shown (`at`), and the stay on the stack showing it (`stay`: its
+/// entry and that entry's time on top, Nav::top_stay; a chat's page parked as it goes back and given again as it is
+/// opened anew keeps its entry but not its time, so what was gone through never comes back on a chat opened anew).
 pub struct Review {
   pub stops : Array[ReviewStop]
   pub at : Int
-  pub serial : Int
+  pub stay : (Int, Int)
 }
 
 ///|
@@ -38,16 +40,26 @@ pub fn review_begin(stops : Array[ReviewStop], at : Int) -> Unit {
     review.set(Option::None)
     return
   }
-  review.set(Some(Review::{ stops, at, serial: signals::untracked(fn() { app.nav.top_stay().0 }) }))
+  review.set(Some(Review::{ stops, at, stay: signals::untracked(fn() { app.nav.top_stay() }) }))
 }
 
 ///|
-/// Where in what is gone through the stack's entry `serial` is: its place, from 1, and how many there are (none: it is
-/// not the one shown).
-pub fn review_at(serial : Int) -> Option[(Int, Int)] {
+/// Where in what is gone through the stay `stay` (an entry of the stack and its time on top) is: its place, from 1, and
+/// how many there are (none: it is not the one gone through).
+pub fn review_at(stay : (Int, Int)) -> Option[(Int, Int)] {
   match review.get() {
-    Some(r) if r.serial == serial => Some((r.at + 1, r.stops.length()))
+    Some(r) if r.stay == stay => Some((r.at + 1, r.stops.length()))
     _ => Option::None
+  }
+}
+
+///|
+/// The stay (its entry of the stack, its time on top) of the chat gone through now, if any: what a chat's page asks of
+/// its own entry first, its time on top only where the entry is its own (none read where nothing is gone through).
+pub fn review_stay() -> Option[(Int, Int)] {
+  match review.get() {
+    Some(r) => Some(r.stay)
+    Option::None => Option::None
   }
 }
 
@@ -55,7 +67,7 @@ pub fn review_at(serial : Int) -> Option[(Int, Int)] {
 /// The chat shown now of what is gone through, while it is at the top of the stack.
 pub fn review_shown() -> Option[ChatRef] {
   match review.get() {
-    Some(r) if r.serial == app.nav.top_stay().0 => Some(r.stops[r.at].chat)
+    Some(r) if r.stay == app.nav.top_stay() => Some(r.stops[r.at].chat)
     _ => Option::None
   }
 }
@@ -65,7 +77,7 @@ pub fn review_shown() -> Option[ChatRef] {
 /// gone through.
 pub fn review_shown_at() -> Option[(Int, Int)] {
   match review.get() {
-    Some(r) if r.serial == app.nav.top_stay().0 => Some((r.at + 1, r.stops.length()))
+    Some(r) if r.stay == app.nav.top_stay() => Some((r.at + 1, r.stops.length()))
     _ => Option::None
   }
 }
@@ -75,14 +87,14 @@ pub fn review_shown_at() -> Option[(Int, Int)] {
 /// opened from.
 pub fn review_next() -> Unit {
   guard signals::untracked(fn() { review.get() }) is Some(r) else { return }
-  guard signals::untracked(fn() { app.nav.top_stay().0 }) == r.serial else {
+  guard signals::untracked(fn() { app.nav.top_stay() }) == r.stay else {
     review.set(Option::None)
     return
   }
   let next = r.at + 1
   if next >= r.stops.length() {
     // (what was gone through left as it was: the page going back keeps its room under its bar as it goes, said by its
-    // own entry (review_at); nothing shows it from then, the stack's top another (review_shown), and the next row
+    // own stay (review_at); nothing shows it from then, the stack's top another (review_shown), and the next row
     // pressed begins anew)
     history_act(fn() { back_pop() })
     return
@@ -91,7 +103,7 @@ pub fn review_next() -> Unit {
   review_open(stop)
   signals::start_batch()
   history_act(fn() { app.nav.replace(.Chat(stop.chat)) })
-  review.set(Some(Review::{ ..r, at: next, serial: app.nav.top_stay().0 }))
+  review.set(Some(Review::{ ..r, at: next, stay: app.nav.top_stay() }))
   signals::end_batch()
 }
 
@@ -101,7 +113,7 @@ pub fn review_next() -> Unit {
 pub fn review_answered(station : String, session : String, seq : Double) -> Unit {
   guard signals::untracked(fn() { review.get() }) is Some(r) else { return }
   let stop = r.stops[r.at]
-  if stop.chat.station == station && stop.chat.session == session && stop.seq == Some(seq) && signals::untracked(fn() { app.nav.top_stay().0 }) == r.serial {
+  if stop.chat.station == station && stop.chat.session == session && stop.seq == Some(seq) && signals::untracked(fn() { app.nav.top_stay() }) == r.stay {
     review_next()
   }
 }

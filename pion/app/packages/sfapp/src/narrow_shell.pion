@@ -616,7 +616,7 @@ fn narrow_made_as(src : sfbase::Source, page : sfbase::Page, place : Bool) -> Op
         if sf::native_input() is .Mouse {
           sfdesk::context_node(col)
         }
-        sfpages::chat_page_body_node(col, s, r, tips=sf::TipLayer::new(fn() { Some(v) }), stint=stint, shows=shows, on_stack=on_stack, cover=fn() { bar_foot_live(col, r) + review_room(k) }, cover_to=fn() { bar_foot_coming(col, r) + review_room(k) }, room=list_room, foot=list_foot, foot_clear_extra=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } }, composer=composer, lead=unread_lead())
+        sfpages::chat_page_body_node(col, s, r, tips=sf::TipLayer::new(fn() { Some(v) }), stint=stint, shows=shows, on_stack=on_stack, cover=fn() { bar_foot_live(col, r) + review_room(k, stint) }, cover_to=fn() { bar_foot_coming(col, r) + review_room(k, stint) }, room=list_room, foot=list_foot, foot_clear_extra=fn() { if ui::system_tabletop() is Some(_) { 0.0 } else { 34.0 } }, composer=composer, lead=unread_lead())
       }, foot_node=fn(n, s, r, shows, _) { chat_foot_node(n, s, r, shows, sf::TipLayer::new(fn() { Some(v) }), stint) }, new_node=fn(n, s) {
         match signals::untracked(fn() { sfbase::workspace_in_view(s).0 }) {
           Some(w) => sfpages::new_chat_node(n, s, w, new_frame_node(s, w, fn() { n.window_w() }), sf::TipLayer::new(fn() { Some(v) }))

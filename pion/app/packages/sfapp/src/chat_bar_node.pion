@@ -228,7 +228,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
   let collapsed_h = fn(s : view::View) { status_top_now(s.window_w()) + bar_h + 28.0 }
   // (and the room of 待处理 gone through under it while this chat is the one gone through: review_bar_node's, veiled as
   // the bar's own)
-  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial) }
+  let extra_h = fn(s : view::View) { state.open_way.shown(s) * state.row2_h.get() + state.crumb_h.get() + review_room(serial, stint) }
   narrow_bar_scrim_node(g, fn(s) { collapsed_h(s) + extra_h(s) }, fn(s) {
     let base = bar_h + 28.0
     let extra : Double = extra_h(s)

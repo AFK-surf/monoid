@@ -175,8 +175,7 @@ test "a row of 待处理 pressed on a phone goes through the workspace's chats f
   // (the card pressed, the second: opened over 待处理, where it is in them said of its entry)
   attention_go(src, w, "ws1", items[1], fn() { }, stops=stops, over=true)
   let top = fn() { signals::untracked(fn() { sfbase::app.nav.top() }) }
-  let serial = fn() { signals::untracked(fn() { sfbase::app.nav.top_stay().0 }) }
-  let at = fn() { signals::untracked(fn() { sfbase::review_at(serial()) }) }
+  let at = fn() { signals::untracked(fn() { sfbase::review_at(sfbase::app.nav.top_stay()) }) }
   guard top() is .Chat(r) && r.session == "k1" else { panic("its chat opened") }
   if at() != Some((2, 3)) || signals::untracked(fn() { sfbase::app.nav.depth() }) != 2 {
     panic("over 待处理, the second of three")
@@ -194,6 +193,32 @@ test "a row of 待处理 pressed on a phone goes through the workspace's chats f
   sfbase::review_next()
   if top() != sfbase::Page::Place("attention") || at() is Some(_) {
     panic("back to 待处理 past the last")
+  }
+  sfbase::reset()
+  attention_reset()
+}
+
+///|
+test "a chat's second card pressed in 待处理: gone through from its own stop, its answer going on" {
+  sfbase::reset()
+  attention_reset()
+  let items = [tr_item("alert", "f1", 3, 7, []), tr_item("wait", "k1", 2, 8, []), tr_item("wait", "k1", 2, 12, ["今晚", "明早"]), tr_item("done", "u1", 1, 3, [])]
+  let src = sfbase::made_source(topic=fn(name, _) { if name == "workspaceMarks" { Some(tr_marks(items)) } else { Option::None } })
+  let w = tr_ws()
+  sfbase::app.nav.replace(sfbase::Page::Place("attention"))
+  attention_go(src, w, "ws1", items[2], fn() { }, stops=attention_stops(items), over=true)
+  let at = fn() { signals::untracked(fn() { sfbase::review_at(sfbase::app.nav.top_stay()) }) }
+  if at() != Some((3, 4)) {
+    panic("not from its own stop (the third of four)")
+  }
+  // (its first card answered: nothing; its own: on to the last)
+  sfbase::review_answered("ws1/st1", "k1", 8.0)
+  if at() != Some((3, 4)) {
+    panic("moved by the chat's other card")
+  }
+  sfbase::review_answered("ws1/st1", "k1", 12.0)
+  if at() != Some((4, 4)) {
+    panic("not on by its own card")
   }
   sfbase::reset()
   attention_reset()

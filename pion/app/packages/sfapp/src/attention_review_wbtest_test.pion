@@ -4,6 +4,7 @@ import "settings"
 import "sfbase"
 import "sffixture"
 import "signals"
+import "ui"
 
 // 待处理 gone through on a phone (sfbase's review.pion) over the triage fixture's chats: what moves it on and what it
 // leaves of the page going.
@@ -64,8 +65,8 @@ test "past the last chat gone through, back to 待处理: the chat page going ke
   sfbase::app.nav.replace(sfbase::Page::Place("attention"))
   sfbase::app.nav.push(.Chat(stops[1].chat))
   sfbase::review_begin(stops, 1)
-  let serial = signals::untracked(fn() { sfbase::app.nav.top_stay().0 })
-  if review_room(serial) <= 0.0 {
+  let serial = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  if review_room(serial.0, fn() { serial.1 }) <= 0.0 {
     panic("no room under the bar of the chat gone through")
   }
   // (完成: back to 待处理; the page going keeps its room, said by its own entry, and nothing gone through shows)
@@ -73,11 +74,81 @@ test "past the last chat gone through, back to 待处理: the chat page going ke
   if signals::untracked(fn() { sfbase::app.nav.top() }) != sfbase::Page::Place("attention") {
     panic("not back to 待处理 past the last")
   }
-  if review_room(serial) <= 0.0 {
+  if review_room(serial.0, fn() { serial.1 }) <= 0.0 {
     panic("the page going lost its room in the frame it goes in")
   }
   if signals::untracked(fn() { sfbase::review_shown() }) is Some(_) {
     panic("gone through still shown on 待处理")
+  }
+  sfbase::review_reset()
+}
+
+///|
+/// The phone's app over the triage fixture, on 待处理's place, gone through from the chat `from` of the fixture's stops
+/// (each chat at its card), as a row of it pressed opens it.
+fn review_app(from : Int) -> (ui::Tester, Array[sfbase::ReviewStop]) {
+  new_run()
+  let src = sffixture::fixture("triage-place")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_review_wbtest.pion:review_app@stillfail")
+  t.run_for(ui::move_most_ms)
+  let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "" } }
+  let stops = [
+    sfbase::ReviewStop::{ chat: ch("thread:21", "夜里的备份"), seq: Option::None },
+    sfbase::ReviewStop::{ chat: ch("s-c1", "整理发布清单"), seq: Some(8.0) },
+    sfbase::ReviewStop::{ chat: ch("s-c4", "给设置页加一个深色模式开关"), seq: Option::None },
+  ]
+  sfbase::app.nav.replace(.Place("attention"))
+  t.run_for(ui::move_most_ms)
+  signals::start_batch()
+  sfbase::open_page(.Chat(stops[from].chat))
+  sfbase::review_begin(stops, from)
+  signals::end_batch()
+  t.run_for(ui::move_most_ms)
+  (t, stops)
+}
+
+///|
+/// Whether anything of what was gone through shows on the chat on top: its bar, its room under the chat's top bar.
+fn review_left_shown(t : ui::Tester) -> Bool {
+  let stay = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  signals::untracked(fn() { sfbase::review_shown() }) is Some(_) || review_room(stay.0, fn() { stay.1 }) > 0.0 || t.find("完成") is Some(_) || t.find("跳过") is Some(_)
+}
+
+test "完成 past the last, then the same chat opened anew from its list: nothing of what was gone through on it" {
+  let (t, stops) = review_app(2)
+  if !review_left_shown(t) {
+    panic("the chat gone through shows nothing of it")
+  }
+  let was = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  sfbase::review_next()
+  t.run_for(ui::move_most_ms)
+  if signals::untracked(fn() { sfbase::app.nav.top() }) != sfbase::Page::Place("attention") {
+    panic("not back to 待处理")
+  }
+  sfbase::open_page(.Chat(stops[2].chat))
+  t.run_for(ui::move_most_ms)
+  let now = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  // (its page parked as it went and given again: the same entry, another time on top)
+  if now.0 != was.0 || now.1 == was.1 {
+    panic("not the page parked as it went: \{was.0}/\{was.1} then \{now.0}/\{now.1}")
+  }
+  if review_left_shown(t) {
+    panic("what was gone through came back on the chat opened anew")
+  }
+  sfbase::review_reset()
+}
+
+test "back out of a chat while it is gone through, then opened anew: nothing of what was gone through on it" {
+  let (t, stops) = review_app(1)
+  if !review_left_shown(t) {
+    panic("the chat gone through shows nothing of it")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  sfbase::open_page(.Chat(stops[1].chat))
+  t.run_for(ui::move_most_ms)
+  if review_left_shown(t) {
+    panic("what was gone through came back on the chat opened anew")
   }
   sfbase::review_reset()
 }

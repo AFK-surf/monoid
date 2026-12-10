@@ -450,9 +450,14 @@ fn attention_go(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : co
   }
   // (on a phone, the workspace's others gone through after it, from where it is in them: sfbase's review.pion)
   if ws == w.id && stops.length() > 1 {
+    // (the row pressed's own stop: its chat, and the card it waits at where it is one, two cards of a chat two stops)
+    let seq = match settings::field(v, "seq") {
+      Some(codec::Json::Number(n, _)) if settings::text(v, "kind") == "wait" => Some(n)
+      _ => Option::None
+    }
     let mut at = -1
     for k, st in stops {
-      if at < 0 && st.chat.station == chat.station && st.chat.session == chat.session {
+      if at < 0 && st.chat.station == chat.station && st.chat.session == chat.session && st.seq == seq {
         at = k
       }
     }
