@@ -28,6 +28,7 @@ fn FormerRecords::copy_rows(self : FormerRecords, query : String, put : String, 
           let agents = match base_codec::json_get(record, "agents") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
           row.push(match store::row_state(agents) { Some(state) => base_codec::json_str(state); None => base_codec::json_null() })
           row.push(base_codec::json_int(if store::has_active_watch(agents) { 1 } else { 0 }))
+          row.push(base_codec::json_int(if store::row_waiting(agents) { 1 } else { 0 }))
         }
         match self.account.run(put, params=row) {
           sql::SqlResult::Err(e) => { self.failed = Some(e.message); return }

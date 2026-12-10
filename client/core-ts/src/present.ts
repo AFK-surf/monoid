@@ -523,6 +523,12 @@ export function rowState(agents: J[]): string | null {
   return ["block", "run", "failed"].find((b) => marks.includes(b)) ?? null;
 }
 
+/// Whether a chat at work (`rowState === "run"`) has every running agent waiting on work it started (none actively
+/// running or queued), matching `rowStateLine`'s `atWork` check.
+export function rowWaiting(agents: J[]): boolean {
+  return rowState(agents) === "run" && !agents.some((a) => shownStatus(a) === "queued" || (shownStatus(a) === "running" && waiting(a) === null));
+}
+
 /// Ended: each of its agents ended all_done and no card waits for the viewer, read or not.
 export function ended(row: J): boolean {
   const agents: J[] = arr(get(row, "agents")) ?? [];

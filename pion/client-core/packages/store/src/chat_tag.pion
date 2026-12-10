@@ -25,7 +25,7 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
 
 /// Every column `ensureChatColumns` adds to `chat`: those only the TypeScript core says, then `chat_columns`.
 pub fn chat_added_columns() -> Array[String] {
-  let out = ["state", "watched", "made"]
+  let out = ["state", "watched", "waiting", "made"]
   let cols = chat_columns("json")
   for i in 0..<cols.length() {
     out.push(cols[i].0)
@@ -174,7 +174,7 @@ pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_watched ON chat (archived, watched, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, thread, session, project, state) WHERE archived = 0 AND watched = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_hidden ON chat (archived, hidden, pinned_at DESC, last_active DESC, station, ord, id, mine, led, watched, thread, session, project, state) WHERE archived = 0 AND hidden = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_mine ON chat (archived, mine, pinned_at DESC, last_active DESC, station, ord, id, hidden, led, watched, thread, session, project, state) WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0;\n" +
-  "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_group ON chat (station, archived, project, last_active DESC, mine, hidden, watched, state, running, waiting, tone, asks, unread, thread, session, led) WHERE archived = 0 AND coalesce(led, 0) = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_archive ON chat (archived, archived_mark, coalesce(archived_at, 0) DESC, station, ord, id, thread, session) WHERE archived = 1 AND archived_mark = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_station_archive ON chat (station, archived, archived_mark, coalesce(archived_at, 0) DESC, ord, id) WHERE archived = 1 AND archived_mark = 1;\n" +
   "CREATE INDEX IF NOT EXISTS chat_station_archive_project ON chat (station, archived, archived_mark, coalesce(project, ''), coalesce(archived_at, 0) DESC, ord, id, thread, session, project) WHERE archived = 1 AND archived_mark = 1;\n" +
@@ -205,7 +205,7 @@ pub fn sql_chat_tag_ddl() -> String {
 
 /// The rows not derived by the TypeScript core (schema.ts `ensureChatColumns` `unmade`).
 pub fn sql_chat_unmade() -> String {
-  "made IS NULL OR made NOT IN (4, -4)"
+  "made IS NULL OR made NOT IN (5, -5)"
 }
 
 /// Derive `chat_columns` of every row not derived yet (once, as the columns are added).
@@ -394,13 +394,14 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
   // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`:
   // made again, as schema.ts does)
   let listed_old = match had.get("chat_listed") { Some(q) => !chat_listed_current(q); None => false }
+  let group_old = had.get("chat_group").is_some() && !chat_index_covers(had.get("chat_group"), ["waiting"])
   let unmade_old = match had.get("chat_unmade") { Some(q) => !spaced(q).contains(sql_chat_unmade()); None => false }
   // (`chat_session` and `chat_thread` as the first schema made them, of their keys alone: made again covering what a
   // link's chat found by them reads, `chat_named_id` beside the primary key, as schema.ts does)
   let session_old = had.get("chat_session").is_some() && !chat_index_covers(had.get("chat_session"), CHAT_SESSION_COVERS)
   let thread_old = had.get("chat_thread").is_some() && !chat_index_covers(had.get("chat_thread"), CHAT_THREAD_COVERS)
   let tag_archive_old = had.get("chat_tag_archive").is_some() && !chat_index_covers(had.get("chat_tag_archive"), ["archived_mark"])
-  let mut idx_ok = !listed_old && !unmade_old && !session_old && !thread_old && !tag_archive_old
+  let mut idx_ok = !listed_old && !group_old && !unmade_old && !session_old && !thread_old && !tag_archive_old
   for name in chat_indexes_checked() { if had.get(name).is_none() { idx_ok = false } }
   for name in chat_indexes_legacy() { if had.get(name).is_some() { idx_ok = false } }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
@@ -446,6 +447,12 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     }
     if listed_old {
       match b.exec("DROP INDEX chat_listed") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    if group_old {
+      match b.exec("DROP INDEX chat_group") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
@@ -531,7 +538,8 @@ fn derive_chat_rows(b : sql::Burst) -> sql::SqlResult[Int] {
       }
       let state = match row_state(agents) { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
       let watched = base_codec::json_int(if has_active_watch(agents) { 1 } else { 0 })
-      match b.run("UPDATE chat SET state = ?, watched = ?, made = 4 WHERE rowid = ?", params=[state, watched, row[0]]) {
+      let waiting = base_codec::json_int(if row_waiting(agents) { 1 } else { 0 })
+      match b.run("UPDATE chat SET state = ?, watched = ?, waiting = ?, made = 5 WHERE rowid = ?", params=[state, watched, waiting, row[0]]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

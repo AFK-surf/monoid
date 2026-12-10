@@ -936,6 +936,7 @@ pub struct ProjectRow {
   pub name : String
   pub chat_count : Int
   pub running_count : Int
+  pub waiting_count : Int
   pub alert_count : Int
   pub asking_count : Int
   pub unread_count : Int
@@ -965,6 +966,7 @@ pub struct ProjectDetail {
   pub info_revision : String
   pub chat_count : Int
   pub running_count : Int
+  pub waiting_count : Int
   pub asking_count : Int
   pub unread_count : Int
   pub complete : Bool
@@ -1004,6 +1006,7 @@ fn project_row_of(j : codec::Json) -> ProjectRow {
     name: settings::text(s, "name"),
     chat_count: settings::number(s, "chatCount").to_int(),
     running_count: settings::number(s, "runningCount").to_int(),
+    waiting_count: settings::number(s, "waitingCount").to_int(),
     alert_count: settings::number(s, "alertCount").to_int(),
     asking_count: settings::number(s, "askingCount").to_int(),
     unread_count: settings::number(s, "unreadCount").to_int(),
@@ -1758,6 +1761,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       info_revision: "",
       chat_count: 0,
       running_count: 0,
+      waiting_count: 0,
       asking_count: 0,
       unread_count: 0,
       complete: false,
@@ -1775,6 +1779,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
   let mut all_live = true
   let mut chat_count = 0
   let mut running_count = 0
+  let mut waiting_count = 0
   let mut asking_count = 0
   let mut unread_count = 0
   let mut loading = false
@@ -1800,6 +1805,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
           updated_at = opt_number(v, "updatedAt")
           chat_count = settings::number(v, "chatCount").to_int()
           running_count = settings::number(v, "runningCount").to_int()
+          waiting_count = settings::number(v, "waitingCount").to_int()
           asking_count = settings::number(v, "askingCount").to_int()
           unread_count = settings::number(v, "unreadCount").to_int()
         } else if rev == "" || rev != first_rev {
@@ -1837,6 +1843,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
       info_revision: "",
       chat_count: chat_count,
       running_count: running_count,
+      waiting_count: waiting_count,
       asking_count: asking_count,
       unread_count: unread_count,
       complete: false,
@@ -1867,6 +1874,7 @@ pub fn ProjectDetailChain::read(self : ProjectDetailChain, src : Source) -> Proj
     info_revision: first_rev,
     chat_count: chat_count,
     running_count: running_count,
+    waiting_count: waiting_count,
     asking_count: asking_count,
     unread_count: unread_count,
     complete: complete,

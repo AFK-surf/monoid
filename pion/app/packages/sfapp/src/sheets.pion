@@ -26,10 +26,11 @@ import "view"
 // ── parts ───────────────────────────────────────────────────────────────
 
 ///|
-/// An agent's state as its mark's badge says it (ChatAgent.state): block, run, failed, or "" (done).
+/// An agent's state as its mark's badge says it (ChatAgent.state, as sfbase's agent_json_badge splits it): block, run,
+/// waiting (on background work it started), failed, or "" (done).
 fn state_of_badge(badge : String) -> String {
   match badge {
-    "block" | "run" | "failed" => badge
+    "block" | "run" | "waiting" | "failed" => badge
     _ => ""
   }
 }
@@ -650,14 +651,14 @@ fn info_agent_row_node(k : view::View, src : sfbase::Source, a : () -> Option[co
     if small && !flat {
       row.box(fn(m) {
         sf::quiet_first_line(m)
-        model_mark_big_node(m, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_tile, fn() { state_of_badge(settings::text(a(), "badge")) }, around=fn() {
+        model_mark_big_node(m, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_tile, fn() { state_of_badge(sfbase::agent_json_badge(a())) }, around=fn() {
           let t = sf::theme()
           sf::over(t.p.bg, sf::alpha(t.p.card, 0.8))
         }, plain=true)
       }, loc="src/sfapp/sheets.pion@stillfail")
       |> ignore
     } else {
-      model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_tile, fn() { state_of_badge(settings::text(a(), "badge")) }, around=fn() {
+      model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_tile, fn() { state_of_badge(sfbase::agent_json_badge(a())) }, around=fn() {
         let t = sf::theme()
         sf::over(t.p.bg, sf::alpha(t.p.card, 0.8))
       }, corner=paint::concentric(sf::quiet_row_corner, sf::corner_inset))
@@ -1070,7 +1071,7 @@ fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef,
       sf::style_node(clear_wrap, fn() { sf::untitled_clear_node(clear_wrap).then(title_row_whole()) }, loc="src/sfapp/sheets.pion@stillfail")
       clear_wrap.box(fn(row) {
         sf::style_node(row, fn() { agent_title_row1() }, loc="src/sfapp/sheets.pion@stillfail")
-        model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, agent_title_mark, fn() { state_of_badge(settings::text(a(), "badge")) }, around=fn() {
+        model_mark_big_node(row, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, agent_title_mark, fn() { state_of_badge(sfbase::agent_json_badge(a())) }, around=fn() {
           let t = sf::theme()
           sf::over(t.p.bg, sf::alpha(t.p.card, 0.8))
         }, plain=true)

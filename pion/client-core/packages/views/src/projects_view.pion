@@ -28,7 +28,8 @@ pub fn sql_project_summary() -> String {
   "SELECT c.project, count(*), sum(CASE WHEN c.state IS NOT NULL THEN c.state IS 'run' ELSE c.running = 1 END), max(c.last_active),\n" +
   "        sum(c.tone IS 'alert'),\n" +
   "        sum(c.asks = 1),\n" +
-  "        sum(c.tone IS 'done')\n" +
+  "        sum(c.tone IS 'done'),\n" +
+  "        sum(c.waiting = 1)\n" +
   "      FROM chat AS c INDEXED BY chat_group\n" +
   "      WHERE c.station = ?1 AND c.archived = 0 AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0\n" +
   "      GROUP BY c.project"
@@ -356,6 +357,7 @@ pub fn projects_info(db : sql::Sql, ws : String) -> Map[String, ProjectInfo] {
 pub struct ProjectCounts {
   pub mut chat_count : Int
   pub mut running_count : Int
+  pub mut waiting_count : Int
   pub mut alert_count : Int
   pub mut asking_count : Int
   pub mut unread_count : Int
@@ -394,6 +396,7 @@ pub fn project_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult
         Some(c) => {
           c.chat_count += count
           c.running_count += num_int(row, 2)
+          c.waiting_count += num_int(row, 7)
           c.alert_count += num_int(row, 4)
           c.asking_count += num_int(row, 5)
           c.unread_count += num_int(row, 6)
@@ -405,6 +408,7 @@ pub fn project_counts(db : sql::Sql, stations : Array[String]) -> sql::SqlResult
         agg.set(proj, ProjectCounts::{
           chat_count: count,
           running_count: num_int(row, 2),
+          waiting_count: num_int(row, 7),
           alert_count: num_int(row, 4),
           asking_count: num_int(row, 5),
           unread_count: num_int(row, 6),
@@ -434,7 +438,7 @@ pub fn project_projects(
   let info_names = info.keys()
   for i in 0..<info_names.length() {
     if agg.get(info_names[i]).is_none() {
-      agg.set(info_names[i], ProjectCounts::{ chat_count: 0, running_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, latest_active_at: 0L })
+      agg.set(info_names[i], ProjectCounts::{ chat_count: 0, running_count: 0, waiting_count: 0, alert_count: 0, asking_count: 0, unread_count: 0, latest_active_at: 0L })
     }
   }
   sql::SqlResult::Ok(projects_page(agg, unclassified, info, ws_scope, pages, cursor, q, collate=collate))
@@ -534,6 +538,9 @@ pub fn projects_page(
         ("chatCount", base_codec::json_int(stats.chat_count)),
         ("runningCount", base_codec::json_int(stats.running_count)),
       ]
+      if stats.waiting_count > 0 {
+        fs.push(("waitingCount", base_codec::json_int(stats.waiting_count)))
+      }
       if stats.alert_count > 0 {
         fs.push(("alertCount", base_codec::json_int(stats.alert_count)))
       }
@@ -815,9 +822,9 @@ pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  let (chat_count, running_count, latest) = match agg.get(name) {
-    Some(c) => (c.chat_count, c.running_count, c.latest_active_at)
-    None => (0, 0, 0L)
+  let (chat_count, running_count, waiting_count, latest) = match agg.get(name) {
+    Some(c) => (c.chat_count, c.running_count, c.waiting_count, c.latest_active_at)
+    None => (0, 0, 0, 0L)
   }
   let info = projects_info(db, ws_scope)
   let (note, refs) = match info.get(name) {
@@ -841,6 +848,9 @@ pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String
     fs.push(("refs", base_codec::json_arr(rs)))
     fs.push(("chatCount", base_codec::json_int(chat_count)))
     fs.push(("runningCount", base_codec::json_int(running_count)))
+    if waiting_count > 0 {
+      fs.push(("waitingCount", base_codec::json_int(waiting_count)))
+    }
     fs.push(("latestActiveAt", base_codec::json_int64(latest)))
     fs.push(("hasInfo", base_codec::json_bool(has_info)))
     fs.push(("infoRevision", base_codec::json_str(revision)))

@@ -320,7 +320,7 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
   let names : Array[String] = []
   let exprs : Array[String] = []
   let updates : Array[String] = []
-  for col in ["ord","thread","session","client_key","last_active","pinned_at","unread","mine","running","tone","asks","desk","json","state","watched"] {
+  for col in ["ord","thread","session","client_key","last_active","pinned_at","unread","mine","running","tone","asks","desk","json","state","watched","waiting"] {
     updates.push(col + " = excluded." + col)
   }
   for col in store::chat_columns("r.json") {
@@ -328,11 +328,11 @@ pub fn sql_chat_upsert(only_new : Bool = false) -> String {
     exprs.push(col.1)
     updates.push(col.0 + " = excluded." + col.0)
   }
-  updates.push("made = CASE WHEN chat.made = 4 THEN -4 ELSE 4 END")
+  updates.push("made = CASE WHEN chat.made = 5 THEN -5 ELSE 5 END")
   let conflict = if only_new { "DO NOTHING" } else { "DO UPDATE SET " + updates.join(", ") }
-  "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, made, " +
-  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, 4, " +
-  exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
+  "INSERT INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, state, watched, waiting, made, " +
+  names.join(", ") + ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, r.state, r.watched, r.waiting, 5, " +
+  exprs.join(", ") + " FROM (SELECT ? AS json, ? AS state, ? AS watched, ? AS waiting) AS r WHERE NOT EXISTS (SELECT 1 FROM moved WHERE station = ?1 AND session = ?6) ON CONFLICT (station, archived, id) " + conflict
 }
 
 pub fn sql_thread_upsert() -> String {

@@ -1021,6 +1021,10 @@ let chat_mark_ring : Double = 1.5
 /// A collapsed project's head's ring (its 6 across mark, only unread in it): chat_mark_ring as much of its dot.
 let proj_mark_ring : Double = 1.25
 
+// origin: chat_mark_node.pion waiting_breath_low
+/// How faint a waiting ring (waiting_ring_node) breathes down to, each breath over sf::breath_ms: every waiting mark's.
+pub let waiting_breath_low : Double = 0.35
+
 // origin: chat_page_node.mbt:394:1:51:51
 let sample_messages : Array[(Bool, Array[Int])] = [(true, [14]), (false, [70, 36]), (true, [22]), (false, [110, 48, 24]), (true, [9]), (false, [56])]
 
