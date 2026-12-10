@@ -1,16 +1,23 @@
 {
- "about": "How each operation a UI can name (client/core-ts/src/ops.ts PARAMS) and each call the Pion core answers by name (packages/sync/src/cc_calls.pion handle_call) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row changed at once and kept. carried: a person's record kept here and carried to the stations. server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, which only falls). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
+ "about": "How each operation a UI can name (client/core-ts/src/ops.ts PARAMS) and each call the Pion core answers by name (packages/sync/src/cc_calls.pion handle_call) is shown, held by scripts/check-structure.mjs rule 7. put: shown at once over its station's overview or agents' memory (cc_puts.pion, cc_put_specs.pion PUT_OPS). watermark: a read mark shown at once. outbox: a message kept and sent behind. overlay: a chat's row, or a workspace's name, changed at once over what was said. carried: a record kept here and carried to the stations (or the operation that carries one). server: shown only as its station or the cloud answers, under the reason why. todo: could be shown at once and is not yet (TODO_MOST, now 0: none may be added). read: asks, changes nothing. local: this device's alone. stream: live input to an open view.",
  "put": [
   "archiving.save",
   "autoChats.save",
+  "automaticDecisions.save",
   "connect.put",
   "context.setAfresh",
   "diagnostics.setLogs",
+  "drive.setRoots",
   "network.setCongestion",
+  "profile.addModel",
   "profile.put",
   "profile.share",
   "runtime.setEnabled",
-  "search.setPersonal"
+  "search.setPersonal",
+  "skill.share",
+  "slack.identity",
+  "software.auto",
+  "software.channel"
  ],
  "watermark": [
   "chat.read"
@@ -29,53 +36,37 @@
   "chat.hide",
   "chat.keep",
   "chat.mute",
+  "chat.outsideShare",
   "chat.pin",
   "chat.rename",
+  "chat.xshare",
+  "chat.xshareAdd",
   "decision.close",
   "decision.dismiss",
   "tag.delete",
   "tag.rename",
+  "workspace.rename",
   "workspace.renameStation"
  ],
  "carried": [
   "board.drafts",
   "gitIdentity.clearMine",
-  "gitIdentity.retry",
-  "gitIdentity.setMine",
-  "preset.setProject",
-  "profiles.reorder",
-  "progress.set",
-  "workspaceSettings.set"
- ],
- "todo": [
-  "automaticDecisions.policy",
-  "automaticDecisions.save",
-  "chat.outsideShare",
-  "chat.xshare",
-  "chat.xshareAdd",
-  "drive.setRoots",
-  "feedback.dismiss",
   "gitIdentity.delete",
+  "gitIdentity.retry",
   "gitIdentity.set",
-  "plugin.setEnabled",
+  "gitIdentity.setMine",
   "preset.add",
   "preset.copy",
   "preset.delete",
   "preset.put",
-  "profile.addModel",
+  "preset.setProject",
   "profile.setPriorities",
-  "session.settings",
-  "skill.share",
-  "slack.identity",
-  "software.auto",
-  "software.channel",
-  "software.wait",
-  "tools.setAccess",
+  "profiles.reorder",
+  "progress.set",
   "widget.setState",
-  "workspace.rename",
-  "workspace.setRelays",
-  "workspace.setWay"
+  "workspaceSettings.set"
  ],
+ "todo": [],
  "server": {
   "it is signed into a lock or coordinated by the cloud's CAS, or asks a device's or its owner's approval: only the answer says it holds": [
    "auth.begin",
@@ -107,6 +98,7 @@
    "plugin.clearQuarantine",
    "plugin.rejectInstall",
    "plugin.resignHead",
+   "plugin.setEnabled",
    "plugin.uninstall",
    "rig.add",
    "rig.decide",
@@ -264,6 +256,7 @@
    "session.new",
    "session.reassign",
    "session.retry",
+   "session.settings",
    "session.stop",
    "session.warm",
    "software.check",
@@ -274,7 +267,9 @@
    "station.resumeInterrupted",
    "station.switchToMonoid",
    "terminal.end",
-   "workspace.feedbackReply"
+   "workspace.feedbackReply",
+   "workspace.setRelays",
+   "workspace.setWay"
   ],
   "it is checked against what it was made from (`baseHash`): a conflict is the station's to say": [
    "memory.put"
@@ -304,6 +299,13 @@
    "admin.setMayCreate",
    "admin.setPending",
    "admin.workspaceSetHub"
+  ],
+  "what it shows is the station's reading of what was asked (a rule parsed into its own words, the chats checked again under a policy): only it can say it": [
+   "automaticDecisions.policy",
+   "software.wait"
+  ],
+  "nothing this core keeps shows it: the page that sets it reads it anew (`tools.access`)": [
+   "tools.setAccess"
   ]
  },
  "read": [
@@ -445,6 +447,7 @@
   "drive.name",
   "drive.upload.part",
   "drive.upload.release",
+  "feedback.dismiss",
   "files.tabs",
   "fill.start",
   "fill.stop",

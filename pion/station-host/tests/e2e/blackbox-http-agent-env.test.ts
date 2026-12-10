@@ -6,11 +6,12 @@
 // against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
 import { makeCa, makeLeaf, pem } from "../../../../station/src/secret-run/x509.ts";
@@ -111,6 +112,26 @@ test("blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env 
     const cleared = await ask(owner, "PUT", "/agent-env", { text: "" });
     assert.equal(cleared.status, 200, cleared.text);
     assert.equal("agentEnv" in (readJson(join(a.data, "config.json")) ?? {}), false);
+
+    // 4b. The variables as written (agent-env.ts parseEnvText): comments, blanks, `export`, spaces round `=`, quotes and
+    //     CRLF; the last of a name kept; an empty value kept; a masked value of what was not a secret taken as written.
+    const parsed = await ask(owner, "PUT", "/agent-env", { text: ["# comment", "", "export HTTPS_PROXY = 'http://127.0.0.1:7890'", "NO_PROXY=a,b", "NO_PROXY=c", "EMPTY=", "PLAIN=abcde…7890"].join("\r\n") });
+    assert.equal(parsed.status, 200, parsed.text);
+    assert.deepEqual(readJson(join(a.data, "config.json"))?.agentEnv, { HTTPS_PROXY: "http://127.0.0.1:7890", NO_PROXY: "c", EMPTY: "", PLAIN: "abcde…7890" });
+    // The first line wrong said, nothing changed: not a pair, a name not a variable's, too long, too many.
+    const before = readJson(join(a.data, "config.json"))?.agentEnv;
+    const refused = async (text: string, error: RegExp) => {
+      const r = await ask(owner, "PUT", "/agent-env", { text });
+      assert.equal(r.status, 400, r.text);
+      assert.match(String(r.json?.error ?? ""), error, r.text);
+      assert.deepEqual(readJson(join(a.data, "config.json"))?.agentEnv, before);
+    };
+    await refused("A=1\nhttp_proxy http://x", /^Line 2 isn't in the form NAME=value$/);
+    await refused("=x", /^Line 1 isn't in the form NAME=value$/);
+    await refused("1A=x", /^Line 1: 1A isn't a valid variable name$/);
+    await refused(`A=${"x".repeat(4097)}`, /^Line 1: the value is too long \(at most 4096 characters\)$/);
+    await refused(Array.from({ length: 65 }, (_, i) => `V${i}=1`).join("\n"), /^Too many variables \(at most 64\)$/);
+    assert.equal((await ask(owner, "PUT", "/agent-env", { text: "" })).status, 200);
 
     // 5. Validation errors: bad JSON, bad name, non-string value, multiline value -> 400.
     assert.equal((await ask(owner, "PUT", "/agent-env", "{bad")).status, 400);
@@ -321,5 +342,169 @@ test("blackbox HTTP: PUT /agent-env enforces manager RBAC, secret masking, .env 
       await new Promise<void>((r) => httpsService.close(() => r()));
       await new Promise<void>((r) => silentLoopback.close(() => r()));
     }
+  }
+});
+
+/// A station whose agents' runtime and jobs say their environment: `agentEnv` in its config, `own` its own environment.
+async function envStation(agentEnv: Record<string, unknown> | undefined, own: Record<string, string>) {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({
+    language: "en",
+    profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }],
+    ...(agentEnv === undefined ? {} : { agentEnv }),
+  });
+  const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers, grant_keys: grantKeys };
+  const p = await plane(() => membership);
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, revocations: [] }));
+  const out = fresh("out");
+  const path = binOf("a-reply");
+  // (the runtime says its environment as it starts, then goes on as the fake Claude Code)
+  renameSync(join(path, "claude"), join(path, "claude-fake"));
+  writeFileSync(join(path, "claude"), `#!/bin/sh\n/usr/bin/env > "$FAKE_OUT/runtime-env-$$"\nexec "$(dirname "$0")/claude-fake" "$@"\n`);
+  chmodSync(join(path, "claude"), 0o755);
+  const station = await launch(a.data, a.app, { PATH: path, FAKE_OUT: out, FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", ...own });
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const port = await given("mesh listening", () => station.meshPort(), station.err);
+  await given("online", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+  const owner = await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id(), "owner", { sub: "u-o", email: "o@example.com" }));
+  const ask = async (method: string, path: string, body?: unknown) => {
+    const bytes = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
+    const r = await adminRaw(owner.conn, method, path, { "content-type": "application/json", "stillfail-lang": "en", ...(bytes ? { "content-length": String(bytes.length) } : {}) }, bytes);
+    const text = r.body.toString("utf8");
+    let json: any = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: r.status, text, json };
+  };
+  const made = await ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Env" });
+  assert.equal(made.status, 200, made.text);
+  const db = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+  const token = (db.prepare("SELECT token FROM sessions WHERE key = ?").get(made.json.key) as { token: string }).token;
+  db.close();
+  const parse = (text: string) => Object.fromEntries(text.split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+  let jobs = 0;
+  /// The environment of a job the chat's agent starts now.
+  const jobEnv = async () => {
+    const file = join(out, `job-env-${++jobs}`);
+    const res = await fetch(`http://127.0.0.1:${station.door}/mcp`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "job_start", arguments: { name: `env-${jobs}`, command: `/usr/bin/env > ${file}.part && mv ${file}.part ${file}` } } }),
+    });
+    const json: any = await res.json();
+    assert.ok(!json.error && json.result?.isError !== true, JSON.stringify(json));
+    return parse(await given(`job ${jobs}'s environment`, () => (existsSync(file) ? readFileSync(file, "utf8") : null), station.err));
+  };
+  /// The environment a new process of the chat's runtime started with as a message reached it (not a probe of the
+  /// runtime's version: the chat's own process, run in its workspace).
+  const sessionRuns = () => readdirSync(out).filter((n) => n.startsWith("runtime-env-"))
+    .filter((n) => readFileSync(join(out, n), "utf8").includes(`PWD=${a.data}/sessions/`));
+  let said = 0;
+  const turns = () => {
+    const d = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      return { ...(d.prepare("SELECT COUNT(*) AS n, COUNT(ended_at) AS ended FROM turns WHERE session_key = ?").get(made.json.key) as { n: number; ended: number }) };
+    } finally {
+      d.close();
+    }
+  };
+  const runtimeEnv = async () => {
+    // (the turn before over, so this message starts a turn of its own rather than going into that one)
+    await given("the turn before ended", () => { const t = turns(); return t.n === t.ended && t.ended >= said; }, station.err);
+    const before = new Set(sessionRuns());
+    assert.equal((await ask("POST", `/threads/${made.json.thread.id}/messages`, { text: `hi ${++said}` })).status, 200);
+    const fresh = await given("a new runtime process's environment", () => sessionRuns().find((n) => !before.has(n)), station.err);
+    return parse(await given("written whole", () => { const t = readFileSync(join(out, fresh), "utf8"); return t.includes("\nPATH=") || t.startsWith("PATH=") ? t : null; }, station.err));
+  };
+  const close = async () => {
+    await ep.close();
+    await station.stop();
+  };
+  return { a, ask, jobEnv, runtimeEnv, close };
+}
+
+test("blackbox: the runtime gets its variables over the station's own environment, scrubbed as before, read again at each start", { skip, timeout: 120000 }, async () => {
+  const s = await envStation(
+    // (read leniently: what is not a variable is left out)
+    { AGENT_ENV_TEST_BOTH: "set", HTTPS_PROXY: "http://127.0.0.1:7890", ANTHROPIC_API_KEY: "sk-ant-not-for-runtimes", STILLFAIL_MESH_FRONT: "/elsewhere/front.sock", OK_LENIENT: "1", "NO WAY": "2", N_NUMBER: 3 },
+    { AGENT_ENV_TEST_OWN: "own", AGENT_ENV_TEST_BOTH: "station's" },
+  );
+  try {
+    const runtime = await s.runtimeEnv();
+    assert.equal(runtime.OK_LENIENT, "1");
+    assert.equal(runtime.N_NUMBER, undefined);
+    assert.equal(runtime["NO WAY"], undefined);
+    assert.equal(runtime.AGENT_ENV_TEST_OWN, "own");
+    assert.equal(runtime.AGENT_ENV_TEST_BOTH, "set");
+    assert.equal(runtime.HTTPS_PROXY, "http://127.0.0.1:7890");
+    assert.match(runtime.NO_PROXY ?? "", /(^|,)127\.0\.0\.1(,|$)/);
+    assert.match(runtime.no_proxy ?? "", /(^|,)127\.0\.0\.1(,|$)/);
+    // A variable that would sign a runtime in as something other than its profile stays out: the profile's own key.
+    assert.equal(runtime.ANTHROPIC_API_KEY, "sk-ant-fixture-key");
+    // The launcher's front socket is never given to what the station starts.
+    assert.equal(runtime.STILLFAIL_MESH_FRONT, undefined);
+    // Read again at each start: removed, it is gone from the next.
+    assert.equal((await s.ask("PUT", "/agent-env", { env: { AGENT_ENV_TEST_BOTH: null, HTTPS_PROXY: null, ANTHROPIC_API_KEY: null, STILLFAIL_MESH_FRONT: null } })).status, 200);
+    const next = await s.runtimeEnv();
+    assert.equal(next.AGENT_ENV_TEST_BOTH, "station's");
+    assert.equal(next.HTTPS_PROXY, undefined);
+    assert.equal(next.NO_PROXY, undefined, "no proxy: no NO_PROXY of the station's making");
+    assert.equal(next.AGENT_ENV_TEST_OWN, "own");
+  } finally {
+    await s.close();
+  }
+});
+
+test("blackbox: with a proxy, this machine is left out of it in both cases of NO_PROXY, beside what they name", { skip, timeout: 120000 }, async () => {
+  const s = await envStation({ https_proxy: "http://p:1", no_proxy: "corp.example,localhost" }, {});
+  try {
+    const named = await s.runtimeEnv();
+    assert.equal(named.https_proxy, "http://p:1");
+    assert.equal(named.NO_PROXY, "corp.example,localhost,127.0.0.1,::1");
+    assert.equal(named.no_proxy, "corp.example,localhost,127.0.0.1,::1");
+    assert.equal((await s.ask("PUT", "/agent-env", { text: "ALL_PROXY=socks5://p:1\nNO_PROXY=*" })).status, 200);
+    const all = await s.runtimeEnv();
+    assert.equal(all.ALL_PROXY, "socks5://p:1");
+    assert.equal(all.NO_PROXY, "*");
+    assert.equal(all.https_proxy, undefined, "the old one gone");
+    assert.equal((await s.ask("PUT", "/agent-env", { text: "HTTPS_PROXY=http://p:1" })).status, 200);
+    const upper = await s.runtimeEnv();
+    assert.equal(upper.NO_PROXY, "localhost,127.0.0.1,::1");
+    assert.equal(upper.no_proxy, "localhost,127.0.0.1,::1");
+  } finally {
+    await s.close();
+  }
+});
+
+// ops/agent-env.ts `startEnv` is what jobs/jobs.ts starts a job with (and logins, clones, managed MCP servers): the
+// variables over the station's own, read at each start, this machine kept out of a proxy.
+test("blackbox: a job the agent starts gets the variables too, this machine kept out of the proxy", { skip, timeout: 120000 }, async () => {
+  const s = await envStation(
+    { AGENT_ENV_TEST_BOTH: "set", HTTPS_PROXY: "http://127.0.0.1:7890", no_proxy: "corp.example", OPENAI_API_KEY: "sk-for-jobs", STILLFAIL_MESH_FRONT: "/elsewhere/front.sock" },
+    { AGENT_ENV_TEST_OWN: "own", AGENT_ENV_TEST_BOTH: "station's" },
+  );
+  try {
+    const job = await s.jobEnv();
+    assert.equal(job.AGENT_ENV_TEST_OWN, "own");
+    assert.equal(job.AGENT_ENV_TEST_BOTH, "set");
+    assert.equal(job.HTTPS_PROXY, "http://127.0.0.1:7890");
+    // (what starts for the station keeps what a runtime would not be given)
+    assert.equal(job.OPENAI_API_KEY, "sk-for-jobs");
+    assert.equal(job.NO_PROXY, "corp.example,localhost,127.0.0.1,::1");
+    assert.equal(job.no_proxy, "corp.example,localhost,127.0.0.1,::1");
+    assert.equal(job.STILLFAIL_MESH_FRONT, undefined, "the launcher's front socket is never given");
+    // The job's own variables stay its own, its PATH led by the jobs' bin.
+    assert.match(job.STILLFAIL_JOB_ID ?? "", /^job_/);
+    assert.match(job.PATH ?? "", new RegExp(`^${s.a.data.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/jobs/bin:`));
+    // Read again at each start: removed, the next job has the station's own again.
+    assert.equal((await s.ask("PUT", "/agent-env", { env: { AGENT_ENV_TEST_BOTH: null, HTTPS_PROXY: null, no_proxy: null } })).status, 200);
+    const next = await s.jobEnv();
+    assert.equal(next.AGENT_ENV_TEST_BOTH, "station's");
+    assert.equal(next.HTTPS_PROXY, undefined);
+    assert.equal(next.NO_PROXY, undefined);
+  } finally {
+    await s.close();
   }
 });

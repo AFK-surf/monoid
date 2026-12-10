@@ -2,28 +2,12 @@
 // Distinguishes `gone` (previous process exited OR `PREVIOUS_LIMIT_MS` elapsed so sessions can
 // be taken up) vs `exited` (previous process actually exited, so backfills don't compete for DB).
 
-import "base_codec"
-import "nodepath"
-import "station_sys"
-
 pub let PREVIOUS_LIMIT_MS : Int64 = 40000.to_int64()
 /// Interpret a `station_sys::proc_kill(pid, SIG_PROBE, false)` return code for `previous.ts:18`:
 /// - POSIX: `0` (exists and signallable) or `-1` (`-EPERM`: exists, owned by another user) means alive.
 /// - Windows (`station_sys.c:1720-1727`): `0` (alive OR `ERROR_ACCESS_DENIED`) means alive; `-1` means dead/not found.
 pub fn is_pid_alive_rc(rc : Int, is_windows : Bool = false) -> Bool {
   rc == 0 || (rc == -1 && !is_windows)
-}
-
-/// Process liveness probe matching `station/src/ops/previous.ts:13-20` (treats POSIX EPERM as alive,
-/// Windows `-1` as exited).
-pub fn is_pid_alive(pid : Int) -> Bool {
-  if pid <= 0 {
-    return false
-  }
-  is_pid_alive_rc(
-    station_sys::proc_kill(pid, station_sys::SIG_PROBE, false),
-    station_sys::os_name() == "win32",
-  )
 }
 
 /// Identity of a previous station process read from `<run>/hub.json`, including optional
@@ -35,98 +19,6 @@ pub struct PreviousIdentity {
   pub start_ticks : Option[Int64]
   pub boot_id : Option[String]
   pub file_mtime_ms : Option[Int64]
-}
-
-/// Read the previous station process identity from `<run>/hub.json`, returning `None` if absent,
-/// `pid <= 1`, or equal to `self_pid`.
-pub fn read_previous_identity(
-  fs : OpsFs,
-  run_dir : String,
-  self_pid : Int,
-  sep : String = "/",
-) -> Option[PreviousIdentity] {
-  let hub_path = nodepath::join(sep, [run_dir, "hub.json"])
-  match fs.read_text(hub_path) {
-    Ok(text) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(v) => match base_codec::json_get(v, "pid") {
-        Some(base_codec::Json::Num(d, _)) => {
-          let pid = d.to_int()
-          if pid.to_double() == d && pid > 1 && pid != self_pid {
-            let start_ms : Option[Int64] = match base_codec::json_get(v, "procStartTimeMs") {
-              Some(base_codec::Json::Num(sd, _)) => {
-                let sv = sd.to_int64()
-                if sv > 0L { Some(sv) } else { None }
-              }
-              _ => None
-            }
-            let start_ticks : Option[Int64] = match base_codec::json_get(v, "procStartTicks") {
-              Some(base_codec::Json::Num(td, _)) => {
-                let tv = td.to_int64()
-                if tv >= 0L { Some(tv) } else { None }
-              }
-              _ => None
-            }
-            let bid : Option[String] = match base_codec::json_get(v, "bootId") {
-              Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-              _ => None
-            }
-            let mtime_ms : Option[Int64] = match (fs.stat)(hub_path) {
-              Ok(meta) => if meta.mtime_ms > 0L { Some(meta.mtime_ms) } else { None }
-              Err(_) => None
-            }
-            Some(PreviousIdentity::{
-              pid: pid,
-              start_time_ms: start_ms,
-              start_ticks: start_ticks,
-              boot_id: bid,
-              file_mtime_ms: mtime_ms,
-            })
-          } else {
-            None
-          }
-        }
-        _ => None
-      }
-      _ => None
-    }
-    Err(_) => None
-  }
-}
-
-/// Returns `true` iff `id` still refers to a live same-UID predecessor process (rejects `pid <= 1`,
-/// `ESRCH`/`EPERM`, Linux `bootId`+`procStartTicks` mismatch immune to wall-clock jumps, or
-/// `procStartTimeMs` mismatch > 500ms / legacy `hub.json` mtime + 5s).
-pub fn is_same_predecessor_alive(id : PreviousIdentity) -> Bool {
-  if id.pid <= 1 {
-    return false
-  }
-  // Only rc == 0 means a live process we can signal (same UID); ESRCH and EPERM both return != 0.
-  if station_sys::proc_kill(id.pid, station_sys::SIG_PROBE, false) != 0 {
-    return false
-  }
-  match (id.boot_id, id.start_ticks) {
-    (Some(expected_boot), Some(expected_ticks)) => {
-      return match (station_sys::boot_id(), station_sys::proc_start_ticks(id.pid)) {
-        (Some(cur_boot), Some(actual_ticks)) => cur_boot == expected_boot && actual_ticks == expected_ticks
-        _ => false
-      }
-    }
-    _ => ()
-  }
-  match (id.start_time_ms, station_sys::proc_start_time_ms(id.pid)) {
-    (Some(expected), Some(actual)) => {
-      let diff = if actual >= expected { actual - expected } else { expected - actual }
-      diff <= 500L
-    }
-    (Some(_), None) => false
-    (None, Some(actual)) => {
-      match id.file_mtime_ms {
-        Some(mtime) => actual <= mtime + 5000L
-        None => true
-      }
-    }
-    _ => false
-  }
 }
 
 pub enum PreviousStatus {
@@ -156,35 +48,4 @@ pub fn PreviousProcess::new(
     started_at_ms: started_at_ms,
     limit_ms: limit_ms,
   }
-}
-
-/// Evaluate current state of the previous process at `now_ms`.
-pub fn PreviousProcess::poll(
-  self : PreviousProcess,
-  now_ms : Int64,
-  is_alive : (Int) -> Bool = is_pid_alive,
-) -> PreviousStatus {
-  match self.pid {
-    None => PreviousStatus::Exited
-    Some(p) => {
-      if !is_alive(p) {
-        PreviousStatus::Exited
-      } else if now_ms >= self.started_at_ms + self.limit_ms {
-        PreviousStatus::GoneTimedOut
-      } else {
-        PreviousStatus::Waiting
-      }
-    }
-  }
-}
-
-/// Evaluate rig handover barrier: returns `PreviousStatus::Exited` when safe to take over,
-/// `PreviousStatus::Waiting` while within `limit_ms`, or `PreviousStatus::GoneTimedOut` when
-/// the previous process failed to exit in time (callers MUST fail loudly instead of overwriting `hub.json`).
-pub fn PreviousProcess::rig_barrier(
-  self : PreviousProcess,
-  now_ms : Int64,
-  is_alive : (Int) -> Bool = is_pid_alive,
-) -> PreviousStatus {
-  self.poll(now_ms, is_alive)
 }

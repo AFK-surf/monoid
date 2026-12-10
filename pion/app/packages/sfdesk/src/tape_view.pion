@@ -947,12 +947,12 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     }
   })
   v.reacts(fn() { (panel_own.leaving.get(), (tape_goes.panel_of)() is None) }, fn(_) { tape_left() })
-  // another place's sidebar at its own width (side_take: as it was left): the tape moved to it from where it is then, as
-  // the sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
+  // the sidebar as it was left (side_take), once the prefs are read: the tape moved to it from where it is then, as the
+  // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
   let side_took = signals::ref_new(false)
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + "\n" + side_group(src, w.id)
+      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + side_kept_key()
       _ => ""
     }
   }, fn(key) {
@@ -1735,11 +1735,7 @@ fn tape_side_edge(n : view::View, holder : view::View, src : sfbase::Source, tip
     sf::edge_node(n, fn() { sf::t("web-pages.workspace.resizeSidebar") }, fn() { tape_side_w(tape_room_now().tw, wide.side_w.get()) }, fn() { side_min }, fn() { tape_side_most(tape_room_now().tw) }, .Right, fn(said, _) {
       match said {
         .Dragging(x) | sf::Resized::Dropped(x) => wide.side_w.set(x)
-        .Twice =>
-        match sfbase::workspace_in_view(src).0 {
-          Some(w) => wide.side_w.set(side_default(side_group(src, w.id)))
-          Option::None => ()
-        }
+        .Twice => wide.side_w.set(side_own)
         sf::Resized::Pressed | .Untouched => ()
       }
     }, fn(h) {

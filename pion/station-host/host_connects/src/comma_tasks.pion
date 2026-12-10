@@ -757,20 +757,3 @@ pub fn comma_tasks_mark_left(
   COMMA_TASKS_LOCK.unlock()
   res
 }
-
-pub fn comma_tasks_forget(path : String, connect_id : String) -> Result[Unit, String] {
-  let _ = COMMA_TASKS_LOCK.lock()
-  let res = match load_strict_unlocked(path) {
-    Err(e) => Err(e)
-    Ok(st) => {
-      if st.by_connect.get(connect_id).is_some() {
-        let _ = st.by_connect.remove(connect_id)
-        save_atomic_unlocked(st)
-      } else {
-        Ok(())
-      }
-    }
-  }
-  COMMA_TASKS_LOCK.unlock()
-  res
-}

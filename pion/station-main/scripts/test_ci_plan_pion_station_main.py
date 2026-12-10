@@ -252,6 +252,21 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(res["test_harness"])
         self.assertFalse(res["host_e2e"])
 
+    def test_codecgen_rt_runs_what_links_it(self) -> None:
+        res = planner.plan_paths(["pion/tools/codecgen/packages/codecgen_rt/src/codecgen_rt.pion"])
+        self.assertTrue(res["main_unit"])
+        for k in planner.HOST_RUNTIME_KEYS:
+            self.assertTrue(res[k], k)
+        self.assertFalse(res["test_harness"])
+        ws = planner.plan_paths(["pion/tools/codecgen/pion.toml"])
+        for k in planner.HOST_RUNTIME_KEYS:
+            self.assertTrue(ws[k], k)
+        gen = planner.plan_paths(["pion/tools/codecgen/packages/codecgen/src/emit.pion"])
+        self.assertTrue(gen["main_unit"])
+        self.assertTrue(gen["host_unit"])
+        self.assertFalse(gen["host_e2e"])
+        self.assertFalse(gen["host_upkeep"])
+
     def test_station_main_test_only(self) -> None:
         res = planner.plan_paths(["pion/station-main/packages/station_ops/src/foo_test.pion"])
         self.assertTrue(res["main_unit"])

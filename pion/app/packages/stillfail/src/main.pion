@@ -423,20 +423,9 @@ fn main() -> Unit {
     out
   })
   ui::perf_also("screens", sfpages::screens_perf)
-  let applied_budget_hz : signals::Ref[Double] = signals::ref_new(-1.0)
-  let sync_frame_budget = fn() {
-    let hz = hostapi::display_hz()
-    if hz != applied_budget_hz.v {
-      applied_budget_hz.v = hz
-      ui::set_frame_work_budget(frame_budget_ms_for_hz(hz), max_bytes=frame_budget_max_bytes())
-    }
-  }
-  sync_frame_budget()
+  // (no frame work budget, ui::set_frame_work_budget: pion/app/AGENTS.md)
   let boot_ready_sent : signals::Ref[Bool] = signals::ref_new(false)
   ui::run_legacy_ctx(run_title(), fn(c) {
-    // Relies on `run_legacy_ctx`'s callback running each frame (same invariant as `report_bar_tick`)
-    // so display refresh-rate updates after window creation (0 Hz -> 60/90/120 Hz) adjust the budget.
-    sync_frame_budget()
     // (what the core said since the last frame is handed to @core.receive as the frame begins, before this:
     // sfcore.start)
     let accounts = core::subscribe("accounts")
@@ -450,28 +439,6 @@ fn main() -> Unit {
       core_mode_boot_ready()
     }
   }, tree=sfapp::app_tree(core_source))
-}
-
-///|
-/// Per-frame inbound byte cap when foreground frame work budgeting is active (256 KiB).
-fn frame_budget_max_bytes() -> Int {
-  256 * 1024
-}
-
-///|
-/// Foreground frame work budget (ms) scaled to display refresh rate:
-/// - 100 Hz+ (120/144 Hz, 8.3 ms frame period): 4.5 ms
-/// - 75–99 Hz (90 Hz, 11.1 ms frame period): 6.5 ms
-/// - <= 74 Hz or unknown before window open (60 Hz, 16.7 ms frame period): 8.0 ms
-/// Automatically bypassed by Invar during `taping()` / `replay_mode`.
-fn frame_budget_ms_for_hz(hz : Double) -> Double {
-  if hz >= 100.0 {
-    4.5
-  } else if hz >= 75.0 {
-    6.5
-  } else {
-    8.0
-  }
 }
 
 ///|

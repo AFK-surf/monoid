@@ -364,11 +364,34 @@ pub fn Shell::pump(self : Shell, ms : Int64) -> Bool {
   }
 }
 
-/// Drive one non-blocking turn for a host run loop, returning when the next timer is due.
-pub fn Shell::turn_taking(self : Shell, take : () -> Bool) -> Option[Int64] {
+/// Take at most one queued answer from the backing transport without waiting: whether one came. A host loop that
+/// gives way between answers (`turn_taking`'s `yield_now`) takes them this way, so one turn never readies every
+/// fiber a burst of answers wakes before it can look again.
+pub fn Shell::pump_one(self : Shell) -> Bool {
+  let pf = self.pump_fn
+  match pf(0.to_int64()) {
+    None => false
+    Some(first) => {
+      if first.length() == 0 {
+        return false
+      }
+      self.answered(first)
+      true
+    }
+  }
+}
+
+/// Drive one non-blocking turn for a host run loop, returning when the next timer is due. With `yield_now`, the turn
+/// gives way as soon as it says so after a step (one `tick` of the runtime), answering `now` so the host runs what
+/// waits on it and comes back for the rest; without it, the turn runs until nothing is ready.
+pub fn Shell::turn_taking(self : Shell, take : () -> Bool, yield_now : Option[() -> Bool] = None) -> Option[Int64] {
   let _ = take()
   while true {
     self.rt.tick()
+    match yield_now {
+      Some(y) => if y() { return Some(self.rt.now()) }
+      None => ()
+    }
     if !take() && self.rt.idle() {
       break
     }

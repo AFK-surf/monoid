@@ -97,6 +97,10 @@ HOST_ONLY_SHARED_PREFIXES = (
     "pion/sched/packages/sched_plugin/",
 )
 
+CODECGEN_RT_PREFIX = "pion/tools/codecgen/packages/codecgen_rt/"
+# (pionc reads it as it resolves the host's path dependency on codecgen_rt)
+CODECGEN_WORKSPACE_MANIFEST = "pion/tools/codecgen/pion.toml"
+
 SHELL_NATIVE_PREFIXES = (
     "client/shell/",
     "libs/mesh-transport/",
@@ -292,6 +296,15 @@ def plan_paths(paths: list[str], force_all: bool = False, main_mode: bool = Fals
             continue
 
         if p.startswith(HOST_ONLY_SHARED_PREFIXES):
+            if not is_test_source(p):
+                for k in HOST_RUNTIME_KEYS:
+                    out[k] = True
+            continue
+
+        if p.startswith(CODECGEN_RT_PREFIX) or p == CODECGEN_WORKSPACE_MANIFEST:
+            # The helpers every generated codec of the host calls: linked into the host like its own sources.
+            out["main_unit"] = True
+            out["host_unit"] = True
             if not is_test_source(p):
                 for k in HOST_RUNTIME_KEYS:
                     out[k] = True

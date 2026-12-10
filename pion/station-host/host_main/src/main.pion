@@ -518,6 +518,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       None
     }
     spawn(owners, fn() -> Unit { host_sessions::run_host_load(w,data,plane,token,workload=Some(workload)) })
+    // (where its traffic leaves, followed from the start as Host.follow follows it: api/egress.ts)
+    // (never in an isolated recording, whose machine is made up: host.ts `egress` none)
+    if env_get(w, "STILLFAIL_TEST_HOST") != Some("1") { spawn(owners, fn() -> Unit { host_upkeep::follow_egress(w,token) }) }
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     // (the watches of the skills it shares and copies: edits to them followed)
     spawn(owners, fn() -> Unit { host_connects::follow_shared_skills(w,token,share) })
@@ -704,7 +707,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               if local_admin { register_backup_settings(w, routes, data, copies); register_mcp_servers(w, routes, data, managed_mcp) }
-              register_host_routes(w,s,routes,data,local_admin,parts,resources,plane)
+              register_host_routes(w,s,token,routes,data,local_admin,parts,resources,plane)
               register_updates_check(routes,app,admin_pool,local_admin,updates)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,plane,share=Some(share))
               register_copilot_door(routes,data,share)
@@ -720,6 +723,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             if i == 1 {
               register_loopback(w,routes,data)
+            }
+            // (the local status socket: the account pool's state and config, share_pool.pion)
+            if i == 2 {
+              host_upkeep::register_pool_routes(routes,share)
             }
             if i == 1 || (i == 0 && local_admin) {
               register_devices_connects(w,routes,data,move door_devices,move door_connects,admin_pool,local_admin,plane=Some(plane))

@@ -546,16 +546,6 @@ fn Logins::to_code(self : Logins, id : String, inws : station_devices::InWorkspa
   Ok(match self.manager.get(started.id) { Some(v) => v; None => started })
 }
 
-fn Logins::browser_url(self : Logins, id : String, inws : station_devices::InWorkspace) -> Result[String,(Int,String)] {
-  let view = match self.manager.get_for(id,Some(inws)) { Some(v) => v; None => return Err((404,"no such login")) }
-  let run = match self.manager.get_run(id) { Some(r) => r; None => return Err((404,"no such login")) }
-  if !run.active() { return Err((409,"this login has ended")) }
-  match view.url {
-    Some(u) if u != "" => Ok(u)
-    _ => Err((409,"no login page to open yet"))
-  }
-}
-
 // A login as a person's client reads it (index.ts `Login`); `kept`: as the history keeps it.
 fn login_json(v : station_devices::LoginView, kept : Bool) -> base_codec::Json {
   let person = fn(p : station_devices::LoginPerson) -> base_codec::Json { base_codec::json_obj([("email",base_codec::json_str(p.email)),("name",base_codec::json_str(p.name))]) }

@@ -312,9 +312,11 @@ fn fs_elsewhere_read_journey(seed : Int) -> Option[String] {
 /// A chat open here and read while its agent's messages come one by one over the station's `/events`: each drawn as
 /// it comes, once and in order, never an unread line over any of them nor one gone and back, and read as it comes (the
 /// station's read mark up to the last while the chat stays open); left and opened again, no unread line over them.
-fn fs_live_journey(seed : Int) -> Option[String] {
-  // (motion as a person keeps it by default: a message said live comes in moving, and is seen whole once in)
-  let fs = Fs::new(seed, motion=true)
+/// With motion (as a person keeps it by default) a message said live comes in moving and is seen whole once in; with
+/// motion reduced (`MBUI_REDUCE_MOTION`) it comes at once, and is seen whole in the frame it comes.
+fn fs_live_journey(seed : Int, motion : Bool) -> Option[String] {
+  let journey = if motion { "live" } else { "live_reduced" }
+  let fs = Fs::new(seed, motion=motion)
   let th = fs_chat_of_three(fs)
   match fs.st.store.set_read(FS_ME, th, 3L, fs.st.now) {
     Ok(_) => ()
@@ -399,7 +401,7 @@ fn fs_live_journey(seed : Int) -> Option[String] {
   if !again.contains(last) || again.contains(line) {
     return Some("opened again, the chat does not show what was said live, read, with no unread line: " + again.join(" | "))
   }
-  fs_note("live", settled)
+  fs_note(journey, settled)
   None
 }
 
@@ -532,8 +534,13 @@ test "fullstack: a chat read on another device while open here drops its unread 
 }
 
 test "fullstack: messages said live in an open, read chat are drawn once in order, no unread line, read to the last (10 seeds)" {
-  effect::for_seeds(10, fs_live_journey)
+  effect::for_seeds(10, fn(seed) { fs_live_journey(seed, true) })
   fs_report("live")
+}
+
+test "fullstack: messages said live in an open, read chat with motion reduced are drawn once in order, no unread line, read to the last (10 seeds)" {
+  effect::for_seeds(10, fn(seed) { fs_live_journey(seed, false) })
+  fs_report("live_reduced")
 }
 
 test "fullstack: the workspace chosen is the one the app opens on when started again on the same device (10 seeds)" {

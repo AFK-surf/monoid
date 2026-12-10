@@ -52,7 +52,7 @@ function installed(data: string, build: string, channel: string | null, more: Pa
   if (channel !== null) writeFileSync(join(app, "CHANNEL"), channel);
   if (installer !== undefined) writeFileSync(join(app, "bin", "install.zh.sh"), installer);
   const updates = new Updates({
-    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/nowhere" },
+    app, data, config: new ConfigFile(data), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" },
     timing: { followLook: 200 }, trusted, ...more,
   });
   return updates;
@@ -794,7 +794,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
     const app = join(dir, "elsewhere");
     mkdirSync(app);
     writeFileSync(join(app, "BUILD"), "1300");
-    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
+    const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", agyManifests: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
     t.after(() => updates.close());
     await updates.check();
     let line = station(updates);
@@ -1078,6 +1078,38 @@ END
     await updates.update("devin", "zh");
     await until("updated", () => devin().state !== "updating", t.signal);
     assert.deepEqual([devin().version, devin().newer, devin().state, devin().message], ["3000.12.0", false, "idle", undefined]);
+  });
+
+  test("Antigravity CLI's latest is its per-platform manifest's, and updates run `agy update`", { skip: WINDOWS && "shell script" }, async (t) => {
+    const build = await machine.agyBuild();
+    if (build === null) return t.skip("unsupported agyBuild on this host");
+    const [manifests, server] = await serve((path) => (path === `/${build}.json` ? { body: JSON.stringify({ version: "1.5.27", url: "https://example.invalid/agy.tar.gz", sha512: "x" }) } : null));
+    t.after(() => server.close());
+    const dir = temp();
+    const bin = join(dir, "bin");
+    const now = join(dir, "now");
+    script(join(bin, "agy"), `#!/bin/sh
+case "$1" in
+  --version) if [ -f "${now}" ]; then cat "${now}"; else echo "1.5.21"; fi ;;
+  update)
+    echo "⟳ Checking for updates... (current version 1.5.21)"
+    echo "✓ Found new version 1.5.27."
+    echo "⟳ Downloading update..."
+    echo "⟳ Extracting files..."
+    echo "⟳ Installing update..."
+    echo "1.5.27" > "${now}"
+    echo "✓ Update successful! Please restart agy."
+    ;;
+esac
+`);
+    const updates = installed(dir, "1300", null, { agyManifests: manifests, env: { PATH: withSystem(bin), HOME: dir } });
+    t.after(() => updates.close());
+    await updates.check();
+    const agy = () => updates.get("zh").find((v) => v.id === "agy")!;
+    assert.deepEqual([agy().installed, agy().version, agy().latest, agy().newer, agy().updatable], [true, "1.5.21", "1.5.27", true, true]);
+    await updates.update("agy", "zh");
+    await until("updated", () => agy().state !== "updating", t.signal);
+    assert.deepEqual([agy().version, agy().latest, agy().newer, agy().state, agy().message], ["1.5.27", "1.5.27", false, "idle", undefined]);
   });
 
   test("on Windows a command beside vp.exe is Vite+'s, updated with it; one in npm's prefix with that npm", { skip: !WINDOWS && "Windows'" }, async () => {

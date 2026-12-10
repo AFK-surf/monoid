@@ -806,9 +806,22 @@ export interface QuotaReset {
 	refills?: string;
 }
 
+/** A chat a Colab pool's machine is held for, as its station tells a viewer of that chat's workspace. */
+export interface QuotaMachineChat {
+	/** The chat's session key on its station. */
+	session: string;
+	/** The station it is on, by its id, where that is not the station telling the quota. */
+	station?: string;
+}
+
 export interface QuotaMachinePool {
 	/** When the pool started it (ms). */
 	startedAt?: number;
+	/**
+	 * The chat whose task holds it now: told only to a viewer of that chat's workspace (a station from before tells
+	 * none).
+	 */
+	chat?: QuotaMachineChat;
 }
 
 /** A machine a Google Colab account runs now, as its station tells it, with its words. */
@@ -1207,6 +1220,15 @@ export interface PickQuotaWindow {
 	refillShort?: string;
 }
 
+/** The chat a machine's task is of, as its row names it and opens it. */
+export interface ProfileMachineChat {
+	/** Its station's address. */
+	station: string;
+	session: string;
+	/** What it is called, as the device's lists have it. */
+	title: string;
+}
+
 /** A machine of an allowance as its page's row says it. */
 export interface ProfileMachine {
 	id: string;
@@ -1216,6 +1238,11 @@ export interface ProfileMachine {
 	note: string;
 	/** As QuotaMachine's. */
 	usage: string;
+	/**
+	 * The chat whose task holds it now, on an account's page (`profileDetail`) alone: where its station told it
+	 * (to a viewer of that chat's workspace) and this device's lists have that chat.
+	 */
+	chat?: ProfileMachineChat;
 }
 
 /** A moment as a page says it: 3 分钟前. (A Stamp's other parts no page of a profile reads.) */
@@ -2327,10 +2354,9 @@ export interface PrefsView {
 	 */
 	previewSizes?: Record<string, string>;
 	/**
-	 * Each sidebar of the wide frame as it was left on this device, by its group
-	 * (`<chats|settings|files|profiles|stations|tabs>`): its width, the person's in every workspace, by `\n<group>`; folded, each
-	 * workspace's own, `closed` by `<workspace>\n<group>` (a width kept there before, `<width>` or `<width>,closed`, is read where
-	 * none is kept by the group alone).
+	 * The wide frame's sidebar as it was left on this device, one for every place and workspace: `\nside` (`\ntabs` beside
+	 * the system's tabs), `<width>` or `<width>,closed`. Kept before by its group (`<chats|settings|files|profiles|stations|tabs>`):
+	 * its width by `\n<group>`, folded by `<workspace>\n<group>`, the chats' read where none is kept.
 	 */
 	sidebars?: Record<string, string>;
 	/**

@@ -97,7 +97,7 @@ pub fn ClientCore::set_db_account_sub(
 }
 
 /// Discard all pending outbound frames and clear EVERY account-scoped in-memory registry
-/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices`,
+/// (`outbox`, `pending_wire_events`, `downloads`, `other_presets_held`, `notices`,
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
@@ -146,6 +146,16 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.ws_settings_read.clear()
   self.feedback_cloud_ready = false
   self.feedback_synced.clear()
+  self.feedback_dirty.clear()
+  self.feedback_inflight.clear()
+  self.feedback_again.clear()
+  self.feedback_live_seq.clear()
+  self.feedback_me_seq = 0L
+  self.feedback_me_fresh = false
+  self.feedback_awaiting_me = false
+  self.feedback_retry_gen += 1
+  self.feedback_retry_active = false
+  self.feedback_retry_ids.clear()
   self.ways_let_go()
   self.gi_let_go()
   self.station_host.clear()
@@ -192,7 +202,9 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_cc.clear()
   self.profile_models.clear()
   self.pc.clear()
-  self.puts_let_go(self.puts.clear())
+  // (the writes shown at once let go of here, their callers told below, after what waited to go out was dropped)
+  let puts_waiting = self.puts.clear()
+  let renames_waiting = self.ws_renames.clear()
   self.overview_cache.clear_entries()
   self.opened_kept.clear()
   self.sync.reset_admitted_cred_epoch()
@@ -201,6 +213,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what is held open for the page is the account's: let go of under the account's new epoch, its `auth_stale`
   // said after what was waiting to go out was dropped)
   self.open_calls_let_go()
+  self.puts_let_go(puts_waiting)
+  self.puts_let_go(renames_waiting)
   self.font_calls_let_go()
   self.drive_replies_stale(drive_replies)
   self.rows_memo = views::RowsMemo::new()
@@ -240,7 +254,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   // (what the account was reading stopped, never shared with what the next one reads)
   self.station_files.clear(file_fail(self.gate_err(), 0))
   self.xshare.clear()
-  self.presets_held.clear()
   self.other_presets_held.clear()
   self.other_presets_reads.clear()
   self.stars_held.clear()

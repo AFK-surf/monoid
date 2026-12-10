@@ -6,11 +6,6 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args : base_codec::Json, post : Bool, drive_state : Option[host_connects::DriveHttpState] = None, pre_staged : Option[PreStagedPost] = None) -> base_codec::Json {
-  let _ = drive_state
-  post_state_at(db, owner, key, args, post, owner.wall_ms(w), now_mono_ms=owner.mono_ms(), places=None, pre_staged=pre_staged)
-}
-
 fn apply_state_write_post_commit(
   owner : TurnOwner,
   key : String,

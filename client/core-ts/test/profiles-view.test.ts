@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
-import { profile as shownProfile, times } from "../src/present.ts";
+import { apiCredits, profile as shownProfile, times } from "../src/present.ts";
 import { choices, models, runtimes, runnableOn, servingIn } from "../src/views/models.ts";
 import { stationProfileSummary, workspaceProfiles } from "../src/views/profiles.ts";
 import { profilesOverview } from "../src/views/profiles-overview.ts";
@@ -821,6 +821,35 @@ test("a Colab account's machines: a row each in words on its page (its GPU's mod
   assert.deepEqual(page(quota([])).machines, []);
 });
 
+test("a Colab machine's chat as its station told it stays in its quota, and its row says a chat only as an account's page named it", () => {
+  const c = { now: 1_900_000_000_000, offsetMin: 0 };
+  const other = "b".repeat(64);
+  const quota = { state: "ok", windows: [], detail: null, checkedAt: c.now, machines: [
+    { id: "m-1", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { session: "chat:c-1" } } },
+    { id: "m-2", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { station: other, session: "chat:c-2" } } },
+    // (what is not well formed is not kept: no key, a station that is an address, not an object)
+    { id: "m-3", gpu: "G4", highRam: false, pool: { startedAt: c.now - 60_000, chat: { session: "" } } },
+    { id: "m-4", gpu: "G4", highRam: false, pool: { chat: { session: "chat:c-4", station: "ws/st" } } },
+    { id: "m-5", gpu: "G4", highRam: false, pool: { chat: "chat:c-5" } },
+  ] };
+  const told = (conform("Quota", times(quota, c)) as { ok: any }).ok.machines.map((m: any) => m.pool);
+  assert.deepEqual(told, [
+    { startedAt: c.now - 60_000, chat: { session: "chat:c-1" } },
+    { startedAt: c.now - 60_000, chat: { session: "chat:c-2", station: other } },
+    { startedAt: c.now - 60_000 },
+    {},
+    {},
+  ]);
+  // (a row: none named; one an account's page named, as it named it, put again as it goes out)
+  const rows = (conform("ProfileQuota", times(quota, c)) as { ok: any }).ok.machines;
+  assert.ok(rows.every((m: any) => !("chat" in m) && !("pool" in m)));
+  const named = times(quota, c) as any;
+  named.machines[0] = { ...named.machines[0], chat: { station: "ws/st", session: "chat:c-1", title: "训练 LoRA" } };
+  const again = (conform("ProfileQuota", times(named, c)) as { ok: any }).ok.machines;
+  assert.deepEqual(again[0].chat, { station: "ws/st", session: "chat:c-1", title: "训练 LoRA" });
+  assert.equal("chat" in again[1], false);
+});
+
 test("workspaceProfiles emits machine: true only for machine login profiles", () => {
   const rows = workspaceProfiles([
     station(A, "Office", true, [
@@ -886,4 +915,79 @@ test("API keys follow explicit priority in workspaceProfiles and models runtime/
   const deepseek = ms.find((m: any) => m.model === "deepseek-chat");
   assert.deepEqual(deepseek.runtimes, ["claude", "dsh"], "priority 1 OpenRouter (claude) ranks ahead of priority 2 DeepSeek (dsh)");
   assert.deepEqual(deepseek.accounts.claude.map((a: any) => a.id), ["or", "ds"], "accounts within a runtime follow API key priority");
+});
+
+test("a subscription whose plan includes API credits: its page offers them to claim on its maker's site, by its runtime and plan; none on any other plan", () => {
+  const sub = (runtime: string, plan: string, kind = "subscription") =>
+    shownProfile(profile("p", { runtime, runtimes: [runtime], access: { kind, key: "" }, check: { state: "ok", detail: "Works", checkedAt: 1, plan } }));
+  setCurrent("zh");
+  assert.deepEqual(apiCredits(sub("agy", "Ultra 20x")), {
+    title: "Gemini API 赠金",
+    claim: "在 AI Studio 领取",
+    amount: "$100/月",
+    text: "在 AI Studio 左侧菜单点「Claim monthly credits」领取，开启自动领取后每月到账。",
+    url: "https://aistudio.google.com/",
+  });
+  assert.equal(apiCredits(sub("agy", "Ultra 5x"))?.amount, "$40/月");
+  // (Google AI Pro: the station's `agyPlan` names g1-pro-tier Pro)
+  assert.equal(apiCredits(sub("agy", "Pro"))?.amount, "$10/月");
+  // (Claude: the station's `claudePlan`, max and ultra; Codex: ChatGPT Pro, as CODEX_PLAN_NAMES names it)
+  const claude = apiCredits(sub("claude", "max"))!;
+  assert.deepEqual([claude.title, claude.claim, claude.amount, claude.url], ["Claude API 赠金", "在 claude.ai 领取", "$100/月", "https://claude.ai/settings/billing"]);
+  assert.equal(claude.text, "在 claude.ai 的 Settings > Billing 绑定一个 Console 组织领取。");
+  assert.equal(apiCredits(sub("claude", "ultra"))?.amount, "$200/月");
+  const codex = apiCredits(sub("codex", "pro"))!;
+  assert.deepEqual([codex.title, codex.claim, codex.amount, codex.url], ["OpenAI API 赠金", "在 ChatGPT 领取", "$200/月", "https://chatgpt.com/settings/billing"]);
+  assert.equal(codex.text, "在 ChatGPT 的 Settings > Billing 绑定一个 API 组织领取。");
+  assert.equal(apiCredits(sub("codex", "prolite"))?.amount, "$100/月");
+  assert.equal(apiCredits(sub("codex", "promax"))?.amount, "$500/月");
+  setCurrent("en");
+  try {
+    assert.deepEqual([apiCredits(sub("agy", "Ultra 5x"))?.amount, apiCredits(sub("claude", "max"))?.claim, apiCredits(sub("codex", "pro"))?.title], ["$40/mo", "Claim on claude.ai", "OpenAI API credits"]);
+    assert.equal(apiCredits(sub("agy", "Ultra 20x"))!.text, "Claim it under “Claim monthly credits” in AI Studio's left menu; with auto-apply on, it arrives every month.");
+  } finally {
+    setCurrent("zh");
+  }
+  // (no credits: Enterprise's, Google AI Plus, Claude Pro and Team, ChatGPT Plus and Team, a plan not known, a key's
+  // profile, a plan of another runtime's)
+  for (const p of [sub("agy", "Enterprise Ultra"), sub("agy", "Plus"), sub("agy", ""), sub("agy", "Ultra 20x", "env"), sub("claude", "pro"), sub("claude", "team"), sub("claude", "enterprise"), sub("codex", "plus"), sub("codex", "team"), sub("codex", "business"), sub("claude", "Ultra 20x"), sub("agy", "max")]) {
+    assert.equal(apiCredits(p), null, JSON.stringify(p.planText));
+  }
+  // (another station's copy of a subscription (`share.role` user): its credits are the subscriber's own to claim)
+  for (const [runtime, plan] of [["agy", "Ultra 20x"], ["claude", "max"], ["codex", "pro"]] as const) {
+    const copy = { ...sub(runtime, plan), share: { role: "user", id: "s1" } };
+    assert.equal(apiCredits(copy), null, `${runtime} copy`);
+    assert.notEqual(apiCredits({ ...copy, share: { role: "host", id: "s1" } }), null, `${runtime} host`);
+  }
+  // (the account's page keeps them through its shape)
+  const page = (conform("ProfileDetail", { v: 1, state: "fresh", apiCredits: apiCredits(sub("agy", "Ultra 20x")) }) as { ok: any }).ok;
+  assert.equal(page.apiCredits.amount, "$100/月");
+});
+
+test("an account pool's copy is its own row, usable by its station's word on the pool, read-only, never merged with an own account", () => {
+  const P = "e".repeat(64); // the pool's station: of another workspace, in no station list here
+  const pooled = { id: "sh-pool000001", host: P, role: "user", allow: null, reachable: true, origin: "pool", hostWorkspace: "pool-ws", poolName: "AFK Pool" };
+  const copy = profile("claude-sub-1", { runtime: "claude", email: "lin@example.com", share: pooled });
+  const own = profile("own", { runtime: "claude", email: "lin@example.com" });
+  const mini = station(B, "mini", true, [copy]);
+  const office = station(A, "office", true, [own]);
+  const view = workspaceProfiles([office, mini]);
+  assert.equal(view.items.length, 2, "never one row with an own account of the same email");
+  const row = view.items.find((i: any) => i.key === "pool:sh-pool000001");
+  assert.ok(row, "keyed by its share");
+  assert.equal(row.usable, true, "its host need not be a station here");
+  assert.equal(row.state, null);
+  assert.equal(row.editable, false);
+  assert.equal(row.hostName, "AFK Pool");
+  assert.equal(row.members[0].about, "由 AFK Pool 提供");
+  assert.deepEqual(row.places.map((p: any) => [p.stationName, p.sourceName]), [["mini", "AFK Pool"]], "no other station waits for a copy");
+  assert.deepEqual(row.stations.map((s: any) => [s.name, s.allowed]), [["office", false], ["mini", true]]);
+  // The pool not reached: unusable, the pool named; a pool without a name is AFK Pool.
+  const away = workspaceProfiles([office, station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: undefined } }])]).items.find((i: any) => i.key === "pool:sh-pool000001");
+  assert.equal(away.usable, false);
+  assert.deepEqual(away.state, { text: "AFK Pool 离线", tone: "red" });
+  const byId = new Map([[B, mini]]);
+  assert.deepEqual(stationProfileSummary(mini.overview, mini, byId).profileStates, {}, "usable with no station of its host here");
+  const unreached = station(B, "mini", true, [{ ...copy, share: { ...pooled, reachable: false, poolName: "Team pool" } }]);
+  assert.deepEqual(stationProfileSummary(unreached.overview, unreached, new Map([[B, unreached]])).profileStates, { "claude-sub-1": { text: "Team pool 离线", tone: "red" } });
 });

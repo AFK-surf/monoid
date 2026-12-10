@@ -70,6 +70,10 @@ pub enum ShareMsg {
   Skill(String,String,host_http::Pending)
   // What a skill's watch follows changed and settled (`SkillWatch`'s key).
   SkillChanged(String)
+  // The account pool's state (`GET /v1/pool/state`, share_pool.pion) and its config put (`PUT /v1/pool/config`, the
+  // config as `parse_pool_config` normalized it).
+  PoolState(host_http::Pending)
+  PoolConfig(String,host_http::Pending)
 }
 
 pub struct ShareHandle {
@@ -135,6 +139,9 @@ enum Asked {
   SkillTold(String,String,base_codec::Json)
   // An edit to a copy of a skill sent to its host: the copy, its host, the copy's generation, the edit's hash.
   SkillPut(String,String,Int,String)
+  // An account pool's target told of its lease (share_pool.pion): the share, `<workspace>/<station>`, the version
+  // (null: its `gone`).
+  PoolTold(String,String,base_codec::Json)
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -187,6 +194,8 @@ struct Sharing {
   watched : Map[String,String]
   // What the profiles' `share.selector`s are judged over (share_selector.pion).
   sel : ShareSelectors
+  // The account pool across workspaces as kept (`<data>/share/pool.json`, share_pool.pion).
+  mut pool : base_codec::Json
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
@@ -200,7 +209,8 @@ pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh
   let made : Result[host_runtime::Mailbox[SkillWatch],String] = host_runtime::Mailbox::new(64)
   let watch = match made { Ok(m) => Some(m); Err(_) => None }
   let h = ShareHandle::{skill_watch:watch,input:input,peers:host_mesh::PeerQueue::new(),answers:host_mesh::ReplyQueue::new(128),roster_latch:host_mesh::RosterLatch::new(),roster_pending:AtomicInt::new(0),seen:Mutex::new(Map::new()),agy:AgyRenewer::start(w,s,input),copilot_exchanger:CopilotExchanger::start(w,s,input),local_active:Mutex::new(Map::new()),slots_view:Mutex::new(Map::new()),slot_freed:AtomicInt::new(0)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new()}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(Some(w),data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),agy:h.agy,sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),auto_peers_checked:Map::new(),auto_peers_gen:Map::new(),auto_describing:Map::new(),seen:h.seen,statuses:None,copilot_leases:CopilotLeases::new(),copilot_exchanger:h.copilot_exchanger,borrowed_copilot:BorrowedCopilotLeases::new(),slots:SlotBook::new(),local_active:h.local_active,slots_view:h.slots_view,slot_freed:h.slot_freed,skill_watch:watch,watched:Map::new(),sel:ShareSelectors::new(),pool:load_pool(Some(w),data)}
+  sharing.pool_reach()
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => if r.is_cancelled() { r.discard_spool() } else if !h.input.send(Peer(r)) { break }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit {
@@ -294,9 +304,12 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       Ok(Some(CopilotExchanged(tok,res))) => self.copilot_exchanged(w,tok,res)
       Ok(Some(Skill(name,body,done))) => { let _ = done.send(self.share_skill(w,name,body)) }
       Ok(Some(SkillChanged(key))) => self.skill_changed(w,key)
+      Ok(Some(PoolState(done))) => self.pool_asked(w,None,done)
+      Ok(Some(PoolConfig(text,done))) => self.pool_asked(w,Some(text),done)
     }
     let now = sh_now(w)
     self.lends_due(w,now)
+    self.pool_keep_due(w,now)
     self.slots_due(now)
     if self.retry_at >= 0L && self.retry_at <= now { self.retry_at = -1L; self.pass(w) }
   }
@@ -324,6 +337,8 @@ fn Sharing::delay(self : Sharing, now : Int64) -> Int64 {
   let mut best = self.lending.delay(now)
   let sd = self.slots.delay(now)
   if sd >= 0L && (best < 0L || sd < best) { best = sd }
+  let kd = self.pool_keep_delay(now)
+  if kd >= 0L && (best < 0L || kd < best) { best = kd }
   if self.retry_at >= 0L {
     let left = if self.retry_at > now { self.retry_at - now } else { 0L }
     if best < 0L || left < best { best = left }
@@ -419,6 +434,7 @@ fn Sharing::shares(self : Sharing, w : Option[World]) -> Map[String,base_codec::
     let s = jget(p,"share")
     if jstr(s,"id") != "" && !jtrue(s,"borrowed") { out.set(jstr(s,"id"),p) }
   }
+  self.pool_shares(out)
   out
 }
 
@@ -546,6 +562,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
     for k in keys_of(told) { if !self.rosters.of.contains(k) { remove_key(told,k) } }
   }
   self.tell_skills(w,skills)
+  self.tell_pool(w,own)
   // No longer shared: each station told is told so, then it is forgotten.
   for id in self.state.hosted.keys() {
     if own.contains(id) || skill_of(skills,id).is_some() { continue }
@@ -555,7 +572,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
       self.outstanding += 1
       self.ask(peer,None,gone_request(id),Tell(id,peer,base_codec::json_null()))
     }
-    if told.length() == 0 { let _ = self.state.hosted.remove(id) }
+    if told.length() == 0 { let _ = self.state.hosted.remove(id); self.clear_hosted_slots_for_share(sh_now(w),id) }
   }
   self.tell_moved()
   self.tell_auto(w)
@@ -668,6 +685,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       if !counted { return }
     }
     ToldRosters => self.rosters_heard(w,result)
+    PoolTold(id,key,version) => self.pool_told(w,id,key,version,result,unreached)
     Tell(id,peer,version) => match result {
       Ok(_) => match self.state.hosted.get(id) {
         Some(h) => { let told = told_of(h); match version { Null => remove_key(told,peer); v => base_codec::json_obj_set(told,peer,v) } }

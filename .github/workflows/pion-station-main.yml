@@ -637,13 +637,13 @@ jobs:
           - shard: blackbox-0
             mode: blackbox
             blackbox_shard: "0/2"
-            suites: 65
-            pass: 87
+            suites: 66
+            pass: 110
           - shard: blackbox-1
             mode: blackbox
             blackbox_shard: "1/2"
             suites: 66
-            pass: 87
+            pass: 125
     name: station-host-e2e (${{ matrix.shard }})
     steps:
       - name: Record job start time
@@ -730,7 +730,7 @@ jobs:
               node pion/station-host/tests/run-node-http-blackbox.mjs \
                 --bin "$host_bin" \
                 --shard "$BLACKBOX_SHARD" \
-                --concurrency 8 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
+                --concurrency 12 2>&1 | tee "$RUNNER_TEMP/blackbox.log"; then
               rc=1
             fi
           elif [ -n "${FILES:-}" ]; then

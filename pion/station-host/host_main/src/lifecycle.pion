@@ -114,10 +114,6 @@ fn handle_directory_watch_event(
   }
 }
 
-fn disable_watch_once(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
-  disable_watch_once_with(watch, ops.remove_watch, ops.close_watch, ops.log_err)
-}
-
 fn drain_or_disable_watch(watch : AtomicInt, ops : SuperviseLoopOps) -> Unit {
   handle_directory_watch_event(watch, 0, ops.clear_watch, ops.remove_watch, ops.close_watch, ops.log_err)
 }

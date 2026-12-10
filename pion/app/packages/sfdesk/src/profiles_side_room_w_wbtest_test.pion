@@ -217,7 +217,7 @@ test "profiles_side_node aligns quota columns across sibling rows (including mis
   sf::set_language(Option::None)
 
   // 2. Pooled Google accounts align vertically at 240pt, 248pt, 280pt, and 320pt
-  for w in [240.0, side_own + 8.0, side_stations, 320.0] {
+  for w in [240.0, side_own + 8.0, 280.0, 320.0] {
     let tg = open_profiles_side_tester([google_one, google_both], laid_w=w)
     if !(tg.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:375: google w=\{dmath::format_double_shortest(w)} audit failed") }
     let g5h = side_slot_centers(tg, "5h")
@@ -274,7 +274,7 @@ test "profiles_side_node: a row's trouble after its station's name is a tag on i
     item("c4", "st1", "dan@example.com", "ChatGPT sign-in is no longer valid. Sign in again.", "red"),
   ]
   // (from the sidebar's own width a tag; below it, at its least, words in their tone's colour)
-  for cfg in [(side_own + 8.0, 1.0), (side_stations, 1.0), (side_own + 8.0, 1.3), (side_min, 1.0), (side_min, 1.3)] {
+  for cfg in [(side_own + 8.0, 1.0), (280.0, 1.0), (side_own + 8.0, 1.3), (side_min, 1.0), (side_min, 1.3)] {
     let (laid_w, scale) = cfg
     let tagged = laid_w >= side_own
     sfbase::reset()
@@ -411,7 +411,7 @@ test "stations_side_node aligns Memory/Disk/Network columns across online statio
       _ => Option::None
     }
   })
-  let laid_w = signals::signal(side_stations)
+  let laid_w = signals::signal(280.0)
   let t = ui::Tester::new(fn(ctx) { sf::begin(ctx) |> ignore }, w=320.0, h=700.0, platform=0, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:578:11-578:94@stillfail")
   ui::set_view_app(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -457,7 +457,7 @@ test "stations_side_node aligns Memory/Disk/Network columns across online statio
   laid_w.set(side_min)
   t.frame()
   if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:622: 180pt stations sidebar audit failed") }
-  laid_w.set(side_stations)
+  laid_w.set(280.0)
   t.set_font_scale(1.3)
   t.frame()
   if !(t.audit() == []) { panic("assert_eq failed at profiles_side_room_w_wbtest.mbt:626: 280pt 1.3x stations sidebar audit failed") }
@@ -499,8 +499,8 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:715:34-715:50@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:715:17-715:63@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
     root.box(fn(s) {
-      s.width(.Is(Some(side_stations)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:718:7-718:39@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:718:7-718:63@stillfail") |> ignore
-      stations_side_node(s, src, tips, fn() { test_side_at(side_stations, true) })
+      s.width(.Is(Some(280.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:718:7-718:39@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:718:7-718:63@stillfail") |> ignore
+      stations_side_node(s, src, tips, fn() { test_side_at(280.0, true) })
     }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:717:5-720:7@stillfail")
     |> ignore
   })
@@ -524,8 +524,8 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
     let popup = root.box(fn(v) { v.over(.Is(true), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:740:34-740:50@stillfail") |> ignore }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:740:17-740:63@stillfail")
     let tips = sf::TipLayer::new(fn() { Some(popup) })
     root.box(fn(s) {
-      s.width(.Is(Some(side_stations)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:743:7-743:39@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:743:7-743:63@stillfail") |> ignore
-      stations_side_node(s, src, tips, fn() { test_side_at(side_stations, false) })
+      s.width(.Is(Some(280.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:743:7-743:39@stillfail").height(.Is(Some(700.0)), loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:743:7-743:63@stillfail") |> ignore
+      stations_side_node(s, src, tips, fn() { test_side_at(280.0, false) })
     }, loc="src/sfdesk/profiles_side_room_w_wbtest.mbt:742:5-745:7@stillfail")
     |> ignore
   })

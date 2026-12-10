@@ -9,6 +9,7 @@ import {
   BLACKBOX_DEFAULT_WEIGHT_MS,
   BLACKBOX_HEAVY_WEIGHTS_MS,
   buildBlackboxChildEnv,
+  casesOf,
   selectBlackboxShard,
   verifyBlackboxManifestResults,
 } from "./run-node-http-blackbox.mjs";
@@ -235,4 +236,22 @@ test("selectBlackboxShard covers every blackbox-http-*.test.ts suite on disk onc
     list.reduce((sum, p) => sum + (BLACKBOX_HEAVY_WEIGHTS_MS[basename(p)] ?? BLACKBOX_DEFAULT_WEIGHT_MS), 0);
   const diff = Math.abs(loadOf(s0) - loadOf(s1));
   assert.ok(diff <= BLACKBOX_DEFAULT_WEIGHT_MS * 2, `expected balanced 2-shard loads, got diff=${diff}ms`);
+});
+
+test("casesOf maps each passed case to the Node test files (and cases) the manifest says it stands for, none else", () => {
+  const suite = "pion/station-host/tests/e2e/blackbox-http-x.test.ts";
+  const entries = [
+    { ts_file: "station/test/a.test.ts", suite_file: suite, status: "ported_new", test_names: ["bb: one"], node_cases: { "bb: one": ["n1", "n2"] } },
+    { ts_file: "station/test/b.test.ts", suite_file: suite, status: "partial", test_names: ["bb: one", "bb: two"], missing_assertions: ["x"] },
+    { ts_file: "station/test/c.test.ts", suite_file: "pion/station-host/tests/e2e/blackbox-http-y.test.ts", status: "ported_new", test_names: ["bb: one"] },
+  ];
+  const got = casesOf({ suite, passed: ["bb: one", "bb: two", "bb: three"] }, entries);
+  assert.deepEqual(got, [
+    { test: "bb: one", node_tests: [
+      { ts_file: "station/test/a.test.ts", status: "ported_new", node_cases: ["n1", "n2"] },
+      { ts_file: "station/test/b.test.ts", status: "partial", node_cases: [] },
+    ] },
+    { test: "bb: two", node_tests: [{ ts_file: "station/test/b.test.ts", status: "partial", node_cases: [] }] },
+    { test: "bb: three", node_tests: [] },
+  ]);
 });

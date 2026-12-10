@@ -13,8 +13,8 @@
 //   applying in a process apart, release.ts applyApart), shown as the installer's download step is, and hands the
 //   installer what it made (STILLFAIL_ARCHIVE in a temporary stillfail-handed directory); the update is answered as
 //   started meanwhile. A delta not used is a line in the log, and the installer downloads the release as without.
-// - Claude Code and Codex: `--version`, and the latest their npm packages say (Devin: its installer's manifest); updated
-//   the way each was installed.
+// - Claude Code and Codex: `--version`, and the latest their npm packages say (Devin and Antigravity CLI: their installers'
+//   manifests); updated the way each was installed.
 //   Cursor and GitHub Copilot are no command: each its SDK's package, in the station's own npm prefix (agents/cursor.ts,
 //   agents/copilot.ts; Copilot's with its platform's runtime package), its version the package's.
 //   Running agents go on with what they started with; the next process starts the new one.
@@ -155,7 +155,7 @@ export type UpdatesOptions = {
   devinManifest?: string;
   /// Where Claude Code's builds are said (its installer's downloads, for how much of one is in).
   claudeReleases?: string;
-  /// Where the Antigravity CLI's installer reads its builds (agy-download.ts AGY_MANIFESTS), for how much of one is in.
+  /// Where the Antigravity CLI's installer reads its builds (agy-download.ts AGY_MANIFESTS), for its latest version and how much of one is in.
   agyManifests?: string;
   /// Where Node's builds are (nodejs.org's), for npm where the machine has none (runtimes.ts OwnNode).
   nodeDist?: string;
@@ -799,8 +799,20 @@ export class Updates {
       at: found?.onPath ?? null,
     };
     if (kind === "hermes") return { ...empty(), ...removed, installed: found !== null, version, latest: null, how: null, note: { key: "station.updates.hermesExternal" } };
-    // The Antigravity CLI says no latest version but to itself (`agy update`, which gets it).
-    if (kind === "agy") return { ...empty(), ...removed, installed: found !== null, version, latest: null, how: found ? ((await howToUpdateSoon(kind, found, env)) as How) : ((await howToInstallSoon(kind, this.env)) as How) };
+    // The Antigravity CLI's latest build is said in its installer's per-platform manifest (`agy-download.ts`).
+    if (kind === "agy") {
+      try {
+        const build = await machine.agyBuild();
+        if (build !== null) {
+          const said = await fetchJson(`${this.agyManifests}/${build}.json`);
+          latest = typeof said?.version === "string" && said.version !== "" ? said.version : null;
+        }
+      } catch (e) {
+        log.warn("updates", "the runtime's latest version not read", { runtime: kind, error: (e as Error).message });
+      }
+      const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);
+      return { ...empty(), ...removed, installed: found !== null, version, latest, how: how instanceof Unable ? null : how, note: how instanceof Unable ? { key: how.key, args: how.args } : null };
+    }
     // Kiro CLI checks and applies updates via `kiro-cli update`.
     if (kind === "kiro") {
       const how = found ? await howToUpdateSoon(kind, found, env) : await howToInstallSoon(kind, this.env);

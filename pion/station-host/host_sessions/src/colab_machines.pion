@@ -1,8 +1,10 @@
 // A Google Colab account's machines for its quota (`station/src/accounts/colab.ts` `fetchColabAssignments`,
 // `colabPoolVms`, `colabMachines`): Colab's `GET /tun/m/assignments`, each matched to this station's pool
-// (`<data>/colab`, colab-sandbox.mjs) where it started it.
+// (`<data>/colab`, colab-sandbox.mjs) where it started it; and the chat whose task holds one, told to a viewer of that
+// chat's workspace alone (`colabPoolHeld`, `colabQuotaSeen`).
 
 import "base_codec"
+import "host_upkeep"
 import "station_sys"
 
 /// The machines a quota lists at most, and the bytes read of Colab's list and of the pool's records for them.
@@ -78,7 +80,8 @@ fn colab_js_number(d : Double) -> base_codec::Json {
 /// The VMs this station's Colab pool (`pool`: colab-sandbox.mjs's state.json and the CLI's `vms/<vm>.json`, whose
 /// `endpoint` is the name Colab lists) started on `account`, by endpoint: when it started each (one with no time of its
 /// own is left out). Not the chat it is held for: a quota is one answer for every viewer of the profile, in each
-/// workspace it serves, and that chat may be another station's or another workspace's.
+/// workspace it serves, and that chat may be another station's or another workspace's (`colab_pool_held` says it, to
+/// each viewer apart: `colab_quota_seen`).
 fn colab_pool_vms(pool : String, account : String) -> Array[(String, Double)] {
   let out : Array[(String, Double)] = []
   let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return out }
@@ -154,4 +157,116 @@ fn colab_machines_json(listed : Array[ColabAssignment], pooled : Array[(String, 
     out.push(base_codec::json_obj(fs))
   }
   base_codec::json_arr(out)
+}
+
+/// The longest chat key (or workspace) a pool record is taken with (colab.ts `HELD_CHAT_MOST`).
+let COLAB_HELD_CHAT_MOST : Int = 512
+
+/// `colabPoolHeld`: the VMs of this station's Colab pool on `account` a chat's task holds now, by endpoint, each with
+/// that chat (this station's session key, or `<station>:<key>` for another station's) and its workspace ("": the home
+/// one): a holder process still running (`alive`), and the chat and its workspace written with it. One taken by a pool
+/// from before workspaces were written with it (no `ws`) says no chat.
+fn colab_pool_held(pool : String, account : String, alive : (Int) -> Bool) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  let raw = match colab_small_file(pool + "/state.json", COLAB_POOL_STATE_MOST_BYTES) { Some(t) => t; None => return out }
+  let st = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return out }
+  let vms = match prop(st, "vms") { Obj(fields) => fields; _ => return out }
+  let mut read = 0
+  for entry in vms {
+    if read >= COLAB_MACHINES_MOST { break }
+    let (vm, v) = entry
+    if !colab_pool_vm_name_ok(vm) || field(v, "account") != account { continue }
+    read = read + 1
+    let holder = match base_codec::json_get(v, "holder") {
+      Some(Num(d, _)) if d > 0.0 && d <= 9007199254740991.0 && d == d.floor() => d
+      _ => continue
+    }
+    let chat = match base_codec::json_get(v, "chat") { Some(Str(c)) if c != "" && c.length() <= COLAB_HELD_CHAT_MOST => c; _ => continue }
+    let ws = match base_codec::json_get(v, "ws") { Some(Str(w)) if w.length() <= COLAB_HELD_CHAT_MOST => w; _ => continue }
+    if holder > 2147483647.0 || !alive(holder.to_int()) { continue }
+    let record = match colab_small_file(pool + "/vms/" + vm + ".json", COLAB_VM_RECORD_MOST_BYTES) { Some(t) => t; None => continue }
+    let endpoint = match base_codec::json_parse(record) {
+      Ok(j) => field(prop(j, vm), "endpoint")
+      Err(_) => continue
+    }
+    if endpoint == "" { continue }
+    out.push((endpoint, chat, ws))
+  }
+  out
+}
+
+/// Whether process `pid` still runs (one this user may not signal still does, as Node's `pidAlive` reads it).
+fn colab_holder_alive(pid : Int) -> Bool {
+  pid > 0 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, 0, false))
+}
+
+/// Another station's chat as the pool names it (`<station>:<key>`, a station by its 64-hex mesh id): the station and
+/// the key; None for this station's own.
+fn colab_other_stations_chat(chat : String) -> Option[(String, String)] {
+  if chat.length() < 66 || chat.code_unit_at(64) != 58 { return None }
+  for i in 0..<64 {
+    let c = chat.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return None }
+  }
+  Some((chat.slice(0, 64), chat.slice(65, chat.length())))
+}
+
+/// `colabQuotaSeen`: a quota as a viewer is told it: each of its machines the pool holds for a chat (`held`) says that
+/// chat (`pool.chat`: its session key, and the station it is on where that is not this one) only where the viewer sees
+/// the chat's workspace (`sees`, given its `ws`, "": the home one). Every other viewer, one of another workspace above
+/// all, is told the quota as it was: nothing of the chat at all.
+fn colab_quota_seen(quota : base_codec::Json, held : Array[(String, String, String)], sees : (String) -> Bool) -> base_codec::Json {
+  if held.length() == 0 { return quota }
+  let fields = match quota { Obj(fs) => fs; _ => return quota }
+  let machines = match prop(quota, "machines") { Arr(ms) => ms; _ => return quota }
+  let mut told = false
+  let next : Array[base_codec::Json] = []
+  for m in machines {
+    let pool_fs = match prop(m, "pool") { Obj(pf) => pf; _ => { next.push(m); continue } }
+    let mut found : Option[(String, String)] = None
+    for h in held {
+      let (endpoint, chat, ws) = h
+      if endpoint == field(m, "id") { if sees(ws) { found = Some((chat, ws)) }; break }
+    }
+    match found {
+      Some((chat, _)) => {
+        let said = match colab_other_stations_chat(chat) {
+          Some((station, session)) => base_codec::json_obj([("station", base_codec::json_str(station)), ("session", base_codec::json_str(session))])
+          None => base_codec::json_obj([("session", base_codec::json_str(chat))])
+        }
+        let pool_next : Array[(String, base_codec::Json)] = []
+        for f in pool_fs { if f.0 != "chat" { pool_next.push(f) } }
+        pool_next.push(("chat", said))
+        let m_next : Array[(String, base_codec::Json)] = []
+        match m { Obj(mf) => { for f in mf { m_next.push(if f.0 == "pool" { ("pool", base_codec::json_obj(pool_next)) } else { f }) } }; _ => () }
+        next.push(base_codec::json_obj(m_next))
+        told = true
+      }
+      None => next.push(m)
+    }
+  }
+  if !told { return quota }
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields { out.push(if f.0 == "machines" { ("machines", base_codec::json_arr(next)) } else { f }) }
+  base_codec::json_obj(out)
+}
+
+/// A Colab profile's allowance as `viewer` is told it (accounts/index.ts `quotaSeen`): read of the pool only where the
+/// quota lists a machine this station's pool started, and none told with no viewer.
+fn colab_quota_for_viewer(data : String, p : base_codec::Json, quota : base_codec::Json, sight : Option[OverviewScope]) -> base_codec::Json {
+  let sees_ws = match sight { Some(s) => s; None => return quota }
+  // (its service as a profile's view reads it: `access.service`, as the Node station writes it, else its own)
+  let svc = { let s = field(prop(p, "access"), "service").trim(); if s != "" { s } else { field(p, "service").trim() } }
+  if svc != COLAB_SERVICE_ID { return quota }
+  let pooled = match prop(quota, "machines") {
+    Arr(ms) => {
+      let mut any = false
+      for m in ms { if prop(m, "pool") is Obj(_) { any = true; break } }
+      any
+    }
+    _ => false
+  }
+  if !pooled { return quota }
+  let held = colab_pool_held(host_upkeep::colab_pool(data), field(p, "id"), colab_holder_alive)
+  colab_quota_seen(quota, held, fn(ws) { scope_sees(Some(sees_ws), ws) })
 }

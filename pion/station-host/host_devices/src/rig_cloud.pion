@@ -714,14 +714,6 @@ pub fn DevicesService::sync_rigs_from_cloud_json(self : DevicesService, data_dir
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
-pub fn DevicesService::clear_rig_workspace(self : DevicesService, workspace : String) -> Result[Int, String] {
-  let reply : Channel[Result[Int, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ClearRigWorkspace(workspace, reply)) {
-    return Err("devices actor stopped")
-  }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
-}
-
 pub fn DevicesService::reload_rig_grants_ws(self : DevicesService, workspace : String, rig_id : String) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::ReloadRigGrants(Some(workspace), rig_id, reply)) { return Err("devices actor stopped") }
@@ -743,11 +735,5 @@ pub fn DevicesService::detach_rig_device_ws(self : DevicesService, workspace : S
 pub fn DevicesService::set_rig_held_ws(self : DevicesService, workspace : String, rig_id : String, held : Bool) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::SetRigHeld(Some(workspace), rig_id, held, reply)) { return Err("devices actor stopped") }
-  reply.recv().unwrap_or(Err("devices actor stopped"))
-}
-
-pub fn DevicesService::set_rig_person_chain_ws(self : DevicesService, workspace : String, rig_id : String, chain_json : String) -> Result[Unit, String] {
-  let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::SetRigPersonChain(Some(workspace), rig_id, chain_json, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }

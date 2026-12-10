@@ -568,7 +568,7 @@ fn news_card_close() -> ui::Style {
 }
 
 // origin: check_node.mbt:97:1:27:27
-let check_side : Double = 18.0
+pub let check_side : Double = 18.0
 
 // origin: check_node.mbt:100:1:29:29
 let check_corner : Double = 6.0
@@ -580,10 +580,10 @@ let check_disabled_alpha : Double = 0.45
 let check_tick_in : motion::Spec = motion::tween(160.0, ease=.Out)
 
 // origin: check_node.mbt:138:1:51:51
-let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
+pub let check_tick_points : Array[(Double, Double)] = [(4.75, 9.25), (7.75, 12.25), (13.25, 5.75)]
 
 // origin: check_node.mbt:141:1:29:29
-let check_tick_w : Double = 2.0
+pub let check_tick_w : Double = 2.0
 
 // origin: chip_node.mbt:72:1:25:25
 let chip_off : Double = 0.35
@@ -1850,7 +1850,7 @@ let loupe_side : Double = 8.0
 let loupe_grow : Double = 1.0
 
 // origin: markdown.mbt:31:1:32:32
-let paragraph_after : Double = 8.0
+pub let paragraph_after : Double = 8.0
 
 // origin: markdown.mbt:36:5:69:108
 pub let markdown_read : signals::Ref[Option[(String, (Option[codec::Json]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
@@ -1914,13 +1914,13 @@ let image_row_most : Double = 200.0
 let image_row_gap : Double = 8.0
 
 // origin: markdown.mbt:478:1:28:28
-let md_marker_w : Double = 20.0
+pub let md_marker_w : Double = 20.0
 
 // origin: markdown.mbt:481:1:30:30
-let md_marker_gap : Double = 5.0
+pub let md_marker_gap : Double = 5.0
 
 // origin: markdown.mbt:485:1:26:26
-let task_room : Double = 25.0
+pub let task_room : Double = 25.0
 
 // origin: markdown.mbt:612:1:27:27
 let code_key_h : Double = 24.0
@@ -1929,7 +1929,7 @@ let code_key_h : Double = 24.0
 let code_tray_icon : Double = 14.0
 
 // origin: markdown.mbt:618:1:28:28
-let code_room_y : Double = 12.0
+pub let code_room_y : Double = 12.0
 
 // origin: markdown.mbt:623:1:31:31
 let code_line_wide : Double = 12.0 * 1.6
@@ -1938,10 +1938,10 @@ let code_line_wide : Double = 12.0 * 1.6
 let code_lang_wide : Double = 11.0
 
 // origin: markdown.mbt:694:1:29:29
-let table_cell_x : Double = 12.0
+pub let table_cell_x : Double = 12.0
 
 // origin: markdown.mbt:697:1:29:29
-let table_cell_y : Double = 7.0
+pub let table_cell_y : Double = 7.0
 
 // origin: markdown_node.mbt:23:5:48:48
 pub let md_typography_default : MdTypography = MdTypography::{
@@ -1967,16 +1967,16 @@ fn code_tray_key_look() -> ui::Style {
 let code_keys_gap : Double = 4.0
 
 // origin: markdown_node.mbt:1802:1:29:29
-let md_quote_bar : Double = 2.0
+pub let md_quote_bar : Double = 2.0
 
 // origin: markdown_node.mbt:1805:1:28:28
-let md_quote_in : Double = 10.0
+pub let md_quote_in : Double = 10.0
 
 // origin: markdown_node.mbt:1809:1:26:26
-let md_rule_h : Double = 1.0
+pub let md_rule_h : Double = 1.0
 
 // origin: markdown_node.mbt:1813:1:29:29
-let md_task_side : Double = 13.0
+pub let md_task_side : Double = 13.0
 
 // origin: markdown_node.mbt:1958:5:71:78
 pub let md_lits : view::Lent[() -> Array[(String, Int64, Option[String])]] = view::Lent::new()
@@ -3923,7 +3923,13 @@ fn update_dot_bad() -> ui::Style {
 
 // origin: parts.mbt:1356:1:36:36
 fn menu_row_capsule() -> ui::Style {
-  css_kept(236, "radius=Full")
+  style_kept(236, fn() {
+    if comma_look_set.untracked() {
+      ui::style(radius=.Exact(6.0))
+    } else {
+      ui::css("radius=Full")
+    }
+  })
 }
 
 // origin: pick_bar_node.mbt:290:1:40:40

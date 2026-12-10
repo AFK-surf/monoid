@@ -277,6 +277,8 @@ export function sandboxCommand(
       data,
       gpu: d.gpu,
       chat: place.session,
+      // (the chat's workspace, kept with it in the pool: its machine's chat is told to that workspace's viewers alone)
+      ws: place.workspace ?? "",
       command,
       cwd,
       ports,

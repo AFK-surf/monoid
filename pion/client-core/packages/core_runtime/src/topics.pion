@@ -313,8 +313,11 @@ fn emit_topic_refresh(
               Some(f) => f
               None => protocol::CoreEvent::Value(sub.id, new_val, None)
             }
+            let timed_emit = sub.topic.name == "chat"
+            let emit_from = if timed_emit { sess.core.spent_from() } else { 0L }
             let (vj, vb) = sess.core.encode_sub_event(sub.topic, fev)
             emit_event_wire(fev, vj, vb)
+            if timed_emit { sess.core.spent_to("chat.emit", emit_from) }
             pool_chats_sent(sess, sub.topic)
           }
         }

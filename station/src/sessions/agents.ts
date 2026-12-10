@@ -79,6 +79,7 @@ import { type Accounts, checkConfig, type LoginLost, makeAccounts } from "../acc
 import { Sharing } from "../share/index.ts";
 import { MemorySync, sharesSkill } from "../share/memory.ts";
 import { ChatShares } from "../xshare/index.ts";
+import { composeOutside } from "../share/pool.ts";
 import { ChatShareIndexBuilder } from "../xshare/index-builder.ts";
 import { overview, type OverviewRound } from "../api/overview.ts";
 import { builtAt } from "../ops/version.ts";
@@ -663,7 +664,10 @@ export const AgentsLive = (control: Control) =>
       });
       hub.onPeer((station, request) => xshare.send(station, request, (r) => remote.ask(station, r)));
       hub.onOutsideChats((ws) => xshare.borrowed(ws));
-      remote.setOutside({ inside: (peer, request, ws) => xshare.inside(peer, request, ws), outside: (peer, request, ws) => xshare.outside(peer, request, ws) });
+      // Stations of other workspaces: an account pool's `share.*` (share/pool.ts OUTSIDE_SHARE_METHODS) is the
+      // shares', every other request xshare's; reached where either says.
+      const outside = composeOutside({ xshare, pool: () => sharing });
+      remote.setOutside({ inside: (peer, request, ws) => xshare.inside(peer, request, ws), outside: (peer, request, ws) => outside.handle(peer, request, ws) });
 
       const agentName = (session: string) => {
         let title = session;
@@ -884,6 +888,10 @@ export const AgentsLive = (control: Control) =>
         accountProtection: (profileId) => hub.accounts.accountInProtection(profileId),
         localActiveForAccount: (accountKey) => hub.localActiveForAccount(accountKey),
         onSlotFreed: () => hub.drainCapQueue(),
+        poolHealth: (id) => {
+          const h = accounts.health(id);
+          return { check: h.check ?? null, quota: h.quota ?? null };
+        },
       });
       hub.setSlotCoordinator(sharing);
       remote.setShares((peer, request, workspace) => sharing!.handle(peer, request, workspace));
@@ -1485,7 +1493,8 @@ export const AgentsLive = (control: Control) =>
       agentsSide.current = self;
       if (agentsSide.keptSends) hub.attachKeptSends(agentsSide.keptSends.exportFn, agentsSide.keptSends.restoreFn);
       // And what the mesh asks of it (services.ts MeshSide).
-      meshSide.outside = xshare;
+      // (asked across workspaces: a station a chat is shared with, or an account pool's host or target)
+      meshSide.outside = outside;
       meshSide.forwarded = (port) => forwards.forwarded(port);
       meshSide.runtimes = () => hub.config().profiles.flatMap((p) => p.runtimes);
       parts.routes(agentsRoutes(self, { store, events }));

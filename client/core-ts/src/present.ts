@@ -233,11 +233,20 @@ export function minutesWords(minutes: number): string {
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
+/// The chat a pool's machine is held for, as its station told it (to a viewer of that chat's workspace alone): its
+/// session key, and its station's id where that is not the station telling it; none where it is not well formed.
+function machineChat(c: unknown): { chat: { session: string; station?: string } } | null {
+  if (!isObject(c) || typeof c.session !== "string" || c.session === "") return null;
+  if (c.station !== undefined && (typeof c.station !== "string" || c.station === "" || c.station.includes("/"))) return null;
+  return { chat: { session: c.session, ...(typeof c.station === "string" ? { station: c.station } : {}) } };
+}
+
 /// A machine of a Colab account as its page's row says it: what it runs on (`title`: its GPU's model, a TPU "v5e-1
 /// TPU" (Colab's key V5E1), else Colab's key, none "CPU"), what else of it (`note`: Colab's key of a GPU it names, its
 /// memory, more of the machine's own, and that this station did not start it where its pool does not hold it), and
 /// what it has cost (`usage`: how long it has run, about how much that used, its rate; each only where it can be
-/// told). Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
+/// told). The chat its task is of (`pool.chat`) stays as the station told it, and the one an account's page named of it
+/// (`chat`, views.ts `#machinesChats`) as that page named it. Its time runs to when the quota was read (`checkedAt`), never to now: a quota read long ago says no time
 /// that grows. What its words are made from stays in it, as a reset's does (`presentReset`): a quota is put again
 /// where it goes out again.
 function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<string, unknown> {
@@ -275,10 +284,14 @@ function presentMachine(m: Record<string, unknown>, checkedAt: unknown): Record<
     gpu,
     highRam,
     ...(finite(m.rateHourly) ? { rateHourly: m.rateHourly } : {}),
-    ...(pool !== null ? { pool: startedAt !== null ? { startedAt } : {} } : {}),
+    ...(pool !== null ? { pool: { ...(startedAt !== null ? { startedAt } : {}), ...(machineChat(pool.chat) ?? {}) } } : {}),
     title,
     note,
     usage,
+    // (the chat its task is of, as an account's page named it: kept as the page's value is put again going out)
+    ...(isObject(m.chat) && typeof m.chat.station === "string" && typeof m.chat.session === "string" && typeof m.chat.title === "string"
+      ? { chat: { station: m.chat.station, session: m.chat.session, title: m.chat.title } }
+      : {}),
   };
 }
 
@@ -1157,6 +1170,48 @@ export function profilePlanText(p: J, quota = legacyCodexQuota(p)): string {
   const newerQuota = typeof checkAt === "number" && typeof quotaAt === "number" && quotaAt > checkAt;
   const plan = newerQuota ? quotaPlan || checkPlan : checkPlan || quotaPlan;
   return plan === undefined ? "" : planName(plan, str(get(p, "runtime")));
+}
+
+/// The API credits a coding subscription includes, by its runtime and the plan its page names (`planText`): its
+/// maker's API (`gemini`, `claude`, `openai`, each with its words under `core-views.present.apiCredits`), how many US
+/// dollars a month or billing cycle, and where they are claimed. Antigravity CLI: Google AI Pro and Ultra (the station's
+/// `agyPlan`, g1-pro-tier, g1-ultra-lite-tier and g1-ultra-tier). Claude: Max and Ultra (the station's `claudePlan`).
+/// Codex: ChatGPT Pro (`CODEX_PLAN_NAMES`). Every other plan has none (Google AI Plus, Claude Pro, ChatGPT Plus, Team,
+/// Business and Enterprise included).
+const API_CREDITS: Record<string, Record<string, [string, number]>> = {
+  agy: { pro: ["gemini", 10], "ultra 5x": ["gemini", 40], "ultra 20x": ["gemini", 100] },
+  claude: { max: ["claude", 100], ultra: ["claude", 200] },
+  codex: { "pro 100": ["openai", 100], "pro 200": ["openai", 200], "pro 500": ["openai", 500] },
+};
+const API_CREDITS_AT: Record<string, string> = {
+  gemini: "https://aistudio.google.com/",
+  claude: "https://claude.ai/settings/billing",
+  openai: "https://chatgpt.com/settings/billing",
+};
+
+export type ApiCredits = { title: string; claim: string; amount: string; text: string; url: string };
+
+/// The API credits a subscription's page offers to claim (`ProfileDetail`'s `apiCredits`): its group's title, its row's
+/// title, how much in words, where and how in words, and the page to claim them on; none for any other profile, and none
+/// for another station's copy of one (`share.role` user: only the subscriber's own account claims them). Of the profile
+/// as its page shows it (its runtime, kind and `planText`).
+export function apiCredits(p: unknown): ApiCredits | null {
+  if (get(get(p, "access"), "kind") !== "subscription") return null;
+  if (get(get(p, "share"), "role") === "user") return null;
+  const runtime = str(get(p, "runtime")) ?? "";
+  const plans = Object.prototype.hasOwnProperty.call(API_CREDITS, runtime) ? API_CREDITS[runtime]! : null;
+  const plan = str(get(p, "planText")) ?? "";
+  const key = plan.toLowerCase();
+  const found = plans !== null && Object.prototype.hasOwnProperty.call(plans, key) ? plans[key]! : null;
+  if (found === null) return null;
+  const [maker, n] = found;
+  return {
+    title: t(`core-views.present.apiCredits.${maker}.title`),
+    claim: t(`core-views.present.apiCredits.${maker}.claim`),
+    amount: t("core-views.present.apiCredits.amount", { n }),
+    text: t(`core-views.present.apiCredits.${maker}.text`),
+    url: API_CREDITS_AT[maker]!,
+  };
 }
 
 /// A profile's display name: `name` if it is a string, else non-empty `label`, else `id` (or `""`).

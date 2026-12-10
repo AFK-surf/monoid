@@ -3,6 +3,7 @@ import "host_runtime"
 import "host_upkeep"
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 import "station_jobs"
 import "station_store"
 import "station_sys"
@@ -239,10 +240,31 @@ fn jobs_tell(db : sql_db::Db, notices : InboxNotices, said : (String) -> Unit) -
   }
 }
 
+// What a job starts with before its own variables (jobs.ts `startEnv()`): the station's environment with config.json's
+// `agentEnv` over it, read again at each start, the station's internal ones left out and this machine kept out of a
+// proxy (station_drivers `clean_env`).
+fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
+  let real = station_jobs::real_proc_backend()
+  station_jobs::ProcBackend::{
+    ..real,
+    base_env: fn() -> Array[String] {
+      let station : Array[(String, String)] = []
+      for entry in (real.base_env)() {
+        let at = entry.index_of("=")
+        if at > 0 { station.push((entry.slice(0, at), entry.slice(at + 1, entry.length()))) }
+      }
+      let agent = agent_env_of(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()))
+      let out : Array[String] = []
+      for pair in station_drivers::clean_env(station, agent, [], case_insensitive=station_sys::os_name() == "win32") { out.push(pair.0 + "=" + pair.1) }
+      out
+    },
+  }
+}
+
 // `fence` / `resolve_fence`: how this machine's jobs are fenced (job_fence_probe.pion), probed lazily if `relaunch`
 // needs to restart a dead job or asynchronously off the startup path otherwise.
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule, notices : InboxNotices, fence : Option[station_jobs::JobFence] = None, resolve_fence : Option[() -> Option[station_jobs::JobFence]] = None) -> station_jobs::JobManager {
-  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
+  let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),job_proc_backend(w,data),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",jobs_tell(db,notices,fn(e : String) -> Unit { io_eprintln(w,e) }),fn(_ : station_jobs::JobRecord) -> Unit {})
   // `stillfail-job` in each job's PATH: the station's `stillfail-cli` (jobs.ts' constructor, processes.ts `installJobCli`).
   match host_upkeep::job_cli(w) {
     Some(cli) => {

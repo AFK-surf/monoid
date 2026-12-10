@@ -465,6 +465,7 @@ fn md_of_kept(md_store : store::MdStore, text : String, thread : Int, now_ms : I
     None => ()
   }
   let parsed_md = parse_md_ast(text)
+  md_store.read_afresh(text.length())
   md_store.put_prepared(md_k, base_codec::json_stringify(parsed_md), "t:" + thread.to_string(), now_ms)
   (parsed_md, false)
 }
