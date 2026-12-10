@@ -294,8 +294,6 @@ pub fn conform_profile_row(raw : base_codec::Json, lang : String = "zh", times :
   base_codec::json_obj(out)
 }
 
-/// The kind of account a profile is listed under (`views/profiles.ts` `group`); `served`: whether a provider is a model
-/// server its station starts itself (`shapes/providers.ts` `served`, given by `present`'s `fm_served`).
 /// `profiles.ts` `ULTRA_RUNTIMES`: the runtimes whose subscription is the Google AI Ultra plan's separate allowance for
 /// third-party coding agents (a Google account's group, Google's tile's `ultra-<runtime>` ways, an account's page's quick
 /// ways to it). Every one of those decisions, here and in `present`, is of this list.
@@ -318,6 +316,8 @@ pub fn is_ultra(p : base_codec::Json) -> Bool {
   j_str(access, "kind") == "subscription" && ULTRA_RUNTIMES.contains(j_str(p, "runtime"))
 }
 
+/// The kind of account a profile is listed under (`views/profiles.ts` `group`); `served`: whether a provider is a model
+/// server its station starts itself (`shapes/providers.ts` `served`, given by `present`'s `fm_served`).
 fn profile_group_of_mpv(p : base_codec::Json, served : (String) -> Bool) -> String {
   let access = match base_codec::json_get(p, "access") {
     Some(a) => a
