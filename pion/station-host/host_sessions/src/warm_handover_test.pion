@@ -222,7 +222,7 @@ test "P2-4 & P2-5: member_status reads presence online, enforces 7-day waiting w
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "R4 P1: attachment-only person_thread_entry_json matches stored GET entries attachments" {
+test "R4 P1: attachment-only member_message_entry matches stored GET entries attachments" {
   let dir = "/tmp/sf-att-entry-" + host_shim::wall_ms().to_string()
   let _ = station_sys::mkdir_p(dir)
   let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
@@ -234,7 +234,7 @@ test "R4 P1: attachment-only person_thread_entry_json matches stored GET entries
     Err(e) => panic("insert: " + e.message)
   }
   let ts = station_store::format_message_ts(2000L, n)
-  let live_entry = person_thread_entry_json(30L, n, ts, "u1@example.com", "", Some(att_raw), 2000L)
+  let live_entry = station_store::member_message_entry(30L, n, ts, "u1@example.com", "", Some(att_raw), 2000L)
   let stored_att = match db.first("SELECT attachments FROM entries WHERE thread=30 AND n=?1", [sql_db::int64_to_json(n)]) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "attachments")) { Ok(v) => v; Err(e) => panic(e) }
     _ => panic("missing stored entry")
@@ -242,14 +242,14 @@ test "R4 P1: attachment-only person_thread_entry_json matches stored GET entries
   debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")) == base_codec::json_stringify(stored_att), "live thread event attachments must match stored entry attachments")
   debug_assert(base_codec::json_stringify(prop(live_entry, "attachments")).contains("shot.png"), "attachment filename preserved")
 
-  // P0-3: quote-only and text+quote person_thread_entry_json preserve quotes on live SSE thread events.
+  // P0-3: quote-only and text+quote member_message_entry preserve quotes on live SSE thread events.
   let quotes_raw = "[{\"ts\":\"1700.1\",\"author\":\"agent\",\"text\":\"quoted snippet\"}]"
   let (nq, _) = match station_store::insert_message_in_tx(db, station_store::NewMessage::{thread:30L,ts:None,author_kind:"person",author:"u1@example.com",agent_identity:None,text:Some(""),attachments:None,quotes:Some(quotes_raw),declared:None,client:None,card:None,options:None,proposal:None,at:2001L}) {
     Ok(p) => p
     Err(e) => panic("insert quoted: " + e.message)
   }
   let tsq = station_store::format_message_ts(2001L, nq)
-  let live_quoted = person_thread_entry_json(30L, nq, tsq, "u1@example.com", "", None, 2001L, quotes=Some(quotes_raw))
+  let live_quoted = station_store::member_message_entry(30L, nq, tsq, "u1@example.com", "", None, 2001L, quotes=Some(quotes_raw))
   let stored_quotes = match db.first("SELECT quotes FROM entries WHERE thread=30 AND n=?1", [sql_db::int64_to_json(nq)]) {
     Ok(Some(r)) => match base_codec::json_parse(text_column(r, "quotes")) { Ok(v) => v; Err(e) => panic(e) }
     _ => panic("missing stored quoted entry")
