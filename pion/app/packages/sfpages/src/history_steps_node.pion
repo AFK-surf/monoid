@@ -3112,7 +3112,8 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
             steps_box_node(s, tool_result_head(), fn(h) {
               steps_words(h, fn() { if failed { "返回 · 失败" } else { "返回" } }, if failed { tool_result_head_red } else { tool_result_head_words })
               steps_box_node(h, h_grow(), fn(_) { }, in_row=true)
-              tool_copy_btn_node(h, result_copy)
+              // (the same icon as the command's over it in the card: one copy key's look in one card)
+              tool_copy_icon_node(h, result_copy)
             })
           }
           s.each(at_once=true, fn() { collections::arr_mapi(result_parts, fn(idx, part) { (idx, part) }) }, fn(x) { x.0 }, fn(slot, x) {
