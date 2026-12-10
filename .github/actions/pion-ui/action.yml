@@ -187,7 +187,6 @@ runs:
           git -C "$PION_SRC" checkout -q FETCH_HEAD
           SEED_FLAG=""
           [ "${{ steps.pin.outputs.use_seed }}" != true ] || SEED_FLAG="--use-seed"
-          TOOLCHAIN_CC=cc
           if [ "$RUNNER_OS" = Windows ]; then
             # (MinGW's gcc builds the Windows pionc, as pion-ui.yml's Windows jobs do; build-qbe.sh times itself with
             # python3, which the image has as python.exe alone)
@@ -201,9 +200,9 @@ runs:
             for g in /c/mingw64/bin/gcc.exe /c/msys64/ucrt64/bin/gcc.exe /c/msys64/mingw64/bin/gcc.exe; do
               if [ -x "$g" ]; then export PATH="$(dirname "$g"):$PATH"; break; fi
             done
-            TOOLCHAIN_CC=gcc
           fi
-          CC="$TOOLCHAIN_CC" sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+          # (the script picks the compiler and linker itself, so every job saving this key saves the same bytes)
+          sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
           rm -rf "$PION_SRC"
           built=true
         fi

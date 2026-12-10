@@ -2511,20 +2511,8 @@ jobs:
             git -C "$PION_SRC" checkout -q FETCH_HEAD
             SEED_FLAG=""
             [ "${{ steps.pin.outputs.use_seed }}" != "true" ] || SEED_FLAG="--use-seed"
-            # (the fast linker pion-ui.yml's jobs build it with, lld or else gold, for this build alone: the rest of the
-            # job keeps the runner's cc)
-            TOOLCHAIN_CC=cc
-            for ld_name in lld gold; do
-              if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-                rm -f "$RUNNER_TEMP/ld_probe"
-                printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-                chmod +x "$RUNNER_TEMP/cc-fast"
-                TOOLCHAIN_CC="$RUNNER_TEMP/cc-fast"
-                echo "Using fast linker: $ld_name"
-                break
-              fi
-            done
-            CC="$TOOLCHAIN_CC" sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            # (the script picks the compiler and linker itself, so every job saving this key saves the same bytes)
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           "$PREFIX/bin/pionc" --version
