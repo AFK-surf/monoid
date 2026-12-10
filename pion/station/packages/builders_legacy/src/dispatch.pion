@@ -1,13 +1,13 @@
 // Entry points and request dispatch for the 3 W5-C SQLite builder modes:
 //   --builder legacy-edits --db <file>
 //   --builder legacy-said --db <file>
-//   --builder session-backfill --db <file> (all 24 kinds)
+//   --builder session-backfill --db <file> (all 25 kinds)
 //
 // Invariants:
 // - `legacy-edits` and `legacy-said` validate `thread` is a JSON number (value unused).
 // - Only `legacy-edits` may return `StepError::Fallback` -> `{"fallback":true}`.
 // - `legacy-said` and `session-backfill` NEVER return `StepError::Fallback`.
-// - `session-backfill` dispatches all 24 exact `kind` strings; unknown string `kind` -> `Ok(None)`
+// - `session-backfill` dispatches all 25 exact `kind` strings; unknown string `kind` -> `Ok(None)`
 //   ("invalid session backfill preparation request"); missing/non-string `kind` or non-object -> `activity`.
 // - `page-letter-gc` lazily creates and reuses a single `builders_stateful::Letters` instance per process.
 
@@ -17,7 +17,7 @@ import "builders_stateful"
 import "host_shim"
 import "sql_db"
 
-/// Canonical list of all 24 supported `session-backfill` kinds.
+/// Canonical list of all 25 supported `session-backfill` kinds.
 pub fn session_backfill_kinds() -> Array[String] {
   [
     "activity",
@@ -41,6 +41,7 @@ pub fn session_backfill_kinds() -> Array[String] {
     "conversation-backfill",
     "job-ends",
     "job-ended-time",
+    "job-workload-ended",
     "usage-files-session",
     "agent-writers-said",
     "agent-writers-letters",
@@ -174,6 +175,8 @@ pub fn dispatch_session_backfill(
     wrap_step(job_ends_step(db))
   } else if kind == "job-ended-time" {
     wrap_step(job_ended_time_step(db))
+  } else if kind == "job-workload-ended" {
+    wrap_step(job_workload_ended_step(db))
   } else if kind == "usage-files-session" {
     wrap_step(
       copy_ids(

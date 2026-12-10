@@ -4613,6 +4613,10 @@ jobs:
     runs-on: [self-hosted, quick]
     timeout-minutes: 5
     steps:
+      # (no checkout, so no ../actions/disk-mark: its line at start and end, as that action says it)
+      - name: Disk at start
+        run: |
+          echo "disk at start on $RUNNER_NAME: $(df -h /System/Volumes/Data | awk 'NR==2 {print $4 " free of " $2}')" || true # (never fails the job)
       - name: Update the configured test station
         run: |
           # (the machine's own, beside its CI's other state: a skill's directory is the workspace's now, one for every
@@ -4623,6 +4627,10 @@ jobs:
           # (its log said whole where it failed: `&& tail` alone said nothing of why, f094fa11's 43845073551 a bare exit 1,
           # the log on the machine "Error: fetch failed")
           ssh -o BatchMode=yes "$target" 'env -u STILLFAIL_DATA STILLFAIL_CHANNEL=beta ~/.local/bin/stillfail update --beta > /tmp/stillfail-station-update.log 2>&1 || { rc=$?; cat /tmp/stillfail-station-update.log >&2 || true; exit $rc; }; tail -2 /tmp/stillfail-station-update.log'
+      - name: Disk at end
+        if: always()
+        run: |
+          echo "disk at end on $RUNNER_NAME: $(df -h /System/Volumes/Data | awk 'NR==2 {print $4 " free of " $2}')" || true # (never fails the job)
 
   # The changelog, when nothing was released (put, which puts it after the releases, did not run): a fix in still.fail
   # cloud counts as out as soon as it is listed, not before the API carrying it is deployed.
@@ -4662,6 +4670,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with: { persist-credentials: false }
+      - uses: ./.github/actions/disk-mark
       - run: |
           # Update the tag through GitHub's Git Refs API using macos-ci's own GitHub login (not the run's token,
           # which lacks `workflows` scope and cannot point a ref at a commit touching `.github/workflows/`,

@@ -109,6 +109,9 @@ struct TurnOwner {
   // The clears a person asked while a turn waited (session_context.pion `clear_session`), by session: that turn and
   // `readBack`, done only as that same turn ends stopped.
   clearing : Map[String,(String,Bool)]
+  // The turns a person's change of their run stopped (session_actions.pion `switch_now`), by session: each, ended stopped, is
+  // taken up again on the new run (`switched_go_on`).
+  switching : Map[String,String]
   // The turn each session's last state write said it waits (post.pion `apply_state_write_post_commit`): one leaving
   // its wait is told as its session's change too.
   waited : Map[String,String]

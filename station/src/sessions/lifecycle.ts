@@ -398,7 +398,9 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
 /// (picked here, among those that run the model), unless given with it. Given back to the station to pick again
 /// (`repick`), its account is picked now as a new session's would be. Whether it goes on afresh once its prompt cache is
 /// over (`afresh`, null: as the station is set) is read as its next turn starts: its process goes on.
-export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang()) {
+/// `now` (a person's change from the app): a turn under way when its runtime, model, effort or speed changed is
+/// stopped and taken up again on the new run at once (GO_ON_AFTER_SWITCH), as the person who changed it waits on it.
+export async function configure(hub: Hub, key: string, change: SessionChange, lang: Lang = stationLang(), now = false) {
   const { afresh, ...rest } = change;
   if (afresh !== undefined) {
     if (!hub.store.getSession(key)) throw new Error(`unknown session ${key}`);
@@ -443,19 +445,21 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   const modeChanged = tui !== (row.tui ?? false);
   if (modeChanged) hub.store.setSessionTui(key, tui);
   if (movedRuntime && speed !== null) hub.store.setSessionSpeed(key, speed);
+  // Another runtime, model, effort or speed: said in its chat, before and after.
+  const after = hub.store.getSession(key);
+  const named = (id: string) => {
+    const name = hub.accounts.profile(id)?.name;
+    return typeof name === "string" ? name : null;
+  };
+  const shown = after ? { was: runShown(row, named), now: runShown(after, named) } : null;
+  const ranAnew = shown !== null && runChanged(shown);
   // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
   // one takes it.
-  await hub.changed(key, movedRuntime || recapped || modeChanged);
-  // Another runtime, model, effort or speed: said in its chat, before and after.
-  const now = hub.store.getSession(key);
-  if (now) {
-    const named = (id: string) => {
-      const name = hub.accounts.profile(id)?.name;
-      return typeof name === "string" ? name : null;
-    };
-    const change = { was: runShown(row, named), now: runShown(now, named) };
-    if (runChanged(change)) await hub.actor(now).runChanged(change);
-  }
+  // (a turn stopped for the change is said changed first, before the turn that goes on after it can start)
+  const switching = now && ranAnew && hub.processState(key) === "running";
+  if (switching && after && shown) await hub.actor(after).runChanged(shown);
+  await hub.changed(key, movedRuntime || recapped || modeChanged, switching);
+  if (!switching && after && shown && ranAnew) await hub.actor(after).runChanged(shown);
   if (recapped && over) await hub.actor(hub.store.getSession(key) ?? row).compactToCap();
   log.info("hub", "session changed", { session: key, profile: hub.store.getSession(key)?.profile ?? "", model, effort, context: hub.store.getSession(key)?.context ?? "" });
   // Its last turn stopped at the allowance, or waits to be tried again on a model at capacity or one it could not reach:

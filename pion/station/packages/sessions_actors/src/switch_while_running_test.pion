@@ -1,0 +1,89 @@
+// A person's change of a session's run while a turn runs (`changed` with `now`, `on_turn_ended_notices_k`): the turn is
+// stopped as by `stop`, not said stopped, and taken up again on the new run once it ended (GO_ON_AFTER_SWITCH); without
+// `now`, or idle, nothing is stopped; a message waiting starts the next turn instead; a failed stop keeps nothing.
+
+import "base_codec"
+import "sessions_core"
+
+fn sw_changed(c : CwScript, now : Bool) -> Unit {
+  c.s.actors.heard("{\"call\":3,\"actor\":\"s1\",\"runtime\":\"agy\",\"method\":\"changed\",\"args\":[false" + (if now { ",true" } else { "" }) + "],\"now\":1200}", c.s.disp)
+  c.drive()
+  assert_run(is_some(cw_returned(c.s, 3)), "changed answered")
+}
+
+/// Where the words `key` were first asked (`node.words`) from `from` on.
+fn sw_words(s : NodeScript, from : Int, key : String) -> Int {
+  for i in from..<s.rpcs.length() {
+    let (_, name, args) = s.rpcs[i]
+    if name == "node.words" && args.length() > 0 && sessions_core::str_of(Some(args[0])) == Some(key) {
+      return i
+    }
+  }
+  -1
+}
+
+test "switch while running: the turn is stopped at once and taken up again on the new run once it ends" {
+  let (c, a) = cw_running("null")
+  sw_changed(c, true)
+  assert_run(c.s.has_rpc("agent.abort"), "the turn is stopped as by stop")
+  assert_run(a.stop_requested, "its end is a stop")
+  assert_run(a.stale, "its process is on the old run")
+  assert_run(a.switch_after == Some("turn-1"), "the switch is kept for that turn")
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(cw_said(c.s, from, "station.notice.stopped") < 0, "not said stopped: it goes on")
+  assert_run(cw_first(c.s, from, "deps.stopJobs") < 0, "its jobs go on")
+  let words = sw_words(c.s, from, "GO_ON_AFTER_SWITCH")
+  let opened = cw_first(c.s, from, "node.open")
+  assert_run(words >= 0, "told why it goes on")
+  assert_run(opened > words, "a new process opened on the new run: " + words.to_string() + " " + opened.to_string())
+  assert_run(is_some(a.turn), "and a turn runs on it")
+  assert_run(!is_some(a.switch_after), "nothing kept to take up again")
+}
+
+test "switch while running: without now, or with no turn, nothing is stopped" {
+  let (c, a) = cw_running("null")
+  sw_changed(c, false)
+  assert_run(!c.s.has_rpc("agent.abort"), "a change for the next turn stops nothing")
+  assert_run(!is_some(a.switch_after) && is_some(a.turn) && a.stale, "the turn goes on, its process ending after it")
+  let c2 = cw_new()
+  sw_changed(c2, true)
+  assert_run(!c2.s.has_rpc("agent.abort"), "an idle session has nothing to stop")
+  assert_run(!is_some(get_actor(c2.s.actors, "s1").switch_after), "nothing kept")
+}
+
+test "switch while running: a message waiting as the turn ends starts the next turn instead" {
+  let (c, a) = cw_running("null")
+  sw_changed(c, true)
+  c.pending_left = true
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_SWITCH") < 0, "not told to go on: the message is the next turn")
+  assert_run(cw_first(c.s, from, "node.open") >= 0 && is_some(a.turn), "the message's turn runs on the new run")
+  assert_run(!is_some(a.switch_after), "nothing kept")
+}
+
+test "switch while running: a stop its runtime refused keeps nothing, the turn finishing on the old run" {
+  let (c, a) = cw_running("null")
+  c.abort_fails = true
+  sw_changed(c, true)
+  assert_run(!is_some(a.switch_after), "a failed stop keeps nothing to take up again")
+  assert_run(is_some(a.turn), "the turn goes on")
+  c.abort_fails = false
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_SWITCH") < 0, "nothing taken up again after it")
+}
+
+test "switch while running: a person's stop before the turn ended is a stop, nothing taken up again" {
+  let (c, a) = cw_running("null")
+  sw_changed(c, true)
+  assert_run(a.switch_after == Some("turn-1"), "the switch is kept")
+  c.s.actors.heard("{\"call\":4,\"actor\":\"s1\",\"method\":\"stop\",\"args\":[],\"now\":1250}", c.s.disp)
+  c.drive()
+  assert_run(!is_some(a.switch_after), "the stop lets the switch go")
+  let from = c.s.rpcs.length()
+  cw_end(c)
+  assert_run(cw_said(c.s, from, "station.notice.stopped") >= 0, "said stopped")
+  assert_run(sw_words(c.s, from, "GO_ON_AFTER_SWITCH") < 0, "nothing taken up again")
+}

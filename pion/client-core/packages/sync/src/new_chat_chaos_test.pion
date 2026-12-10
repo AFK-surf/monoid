@@ -156,7 +156,7 @@ fn chaos_new_stream(st : ChaosStation) -> StationEventStream {
 /// a core draws would be the same one).
 fn chaos_new_setup_core(rt : effect::Runtime, seed : Int, name : String, st : String, tr : StationTransport, es : StationEventStream) -> ClientCore {
   let sim_db = B6c2aSql::new(rt)
-  let rng = effect::Rng::new(seed * 7 + 3)
+  let rng = prop::Rng::new(seed * 7 + 3)
   let sh = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -257,7 +257,7 @@ fn nc_cmd_simpler(c : NcCmd) -> Array[NcCmd] {
 /// send to one of them; a stream dropped; the station going down or back), each write's tries meeting 10% gone, 10%
 /// refused, 15% answers lost, a stream opened again missing its resume `miss_pct`% of the time, the station 1–500 ms
 /// late, each step followed by up to 400 ms.
-fn nc_cmds(rng : effect::Rng, steps : Int, miss_pct : Int) -> Array[NcCmd] {
+fn nc_cmds(rng : prop::Rng, steps : Int, miss_pct : Int) -> Array[NcCmd] {
   let out : Array[NcCmd] = [NcCmd::Seed(1 + rng.below(1000))]
   let mut made = 0
   let off = [false]
@@ -423,9 +423,9 @@ fn nc_replay(cmds : Array[NcCmd]) -> Option[prop::PropFailure] {
 }
 
 test "new chat chaos: create + send-before-made under faults (25 cases)" {
-  prop::check_commands("new chat chaos", prop::config(25, max_shrink_steps=150), fn(rng : effect::Rng) -> Array[NcCmd] { nc_cmds(rng, 40, 0) }, nc_replay, nc_cmd_show, simplify=Some(nc_cmd_simpler))
+  prop::check_commands("new chat chaos", prop::config(25, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[NcCmd] { nc_cmds(rng, 40, 0) }, nc_replay, nc_cmd_show, simplify=Some(nc_cmd_simpler))
 }
 
 test "new chat chaos: with missed resumes (25 cases)" {
-  prop::check_commands("new chat chaos resumes", prop::config(25, max_shrink_steps=150), fn(rng : effect::Rng) -> Array[NcCmd] { nc_cmds(rng, 40, 40) }, nc_replay, nc_cmd_show, simplify=Some(nc_cmd_simpler))
+  prop::check_commands("new chat chaos resumes", prop::config(25, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[NcCmd] { nc_cmds(rng, 40, 40) }, nc_replay, nc_cmd_show, simplify=Some(nc_cmd_simpler))
 }

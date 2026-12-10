@@ -2574,9 +2574,10 @@ export class Hub {
   }
 
   /// How a session runs changed: its process ends now if idle, else before its next turn (the actor's `changed`); `restart`:
-  /// what changed is what its process started with, which only a new one takes.
-  async changed(key: string, restart = false) {
-    await this.actors.get(key)?.changed(restart);
+  /// what changed is what its process started with, which only a new one takes; `now`: a turn under way is stopped and
+  /// taken up again on the new run (a person's change from the app), not left to finish on the old one.
+  async changed(key: string, restart = false, now = false) {
+    await this.actors.get(key)?.changed(restart, now);
   }
 
   /// A manual allowance reset lets every waiting session on the same account, or left to the station and able to move

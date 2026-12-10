@@ -145,9 +145,9 @@ test "share_values enforces 16384 UTF-16 code-unit limit and safe integer bounds
   }
 }
 
-test "all 24 session-backfill kinds classify accurately, unknown string returns None, non-string/missing defaults to activity" {
+test "all 25 session-backfill kinds classify accurately, unknown string returns None, non-string/missing defaults to activity" {
   let kinds = session_backfill_kinds()
-  expect(kinds.length() == 24, "must have exactly 24 session-backfill kinds")
+  expect(kinds.length() == 25, "must have exactly 25 session-backfill kinds")
   for i in 0..<kinds.length() {
     let k = kinds[i]
     let ask = base_codec::json_obj([("kind", base_codec::json_str(k))])
