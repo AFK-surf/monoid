@@ -170,67 +170,95 @@ exit 1
   );
 });
 
-test("existing targets' cache keys remain byte-for-byte identical to origin/main's scripts/native.ts", (t) => {
-  const show = spawnSync("git", ["show", "origin/main:scripts/native.ts"], { cwd: repoRoot, encoding: "utf8" });
-  if (show.status !== 0) {
-    t.skip("origin/main ref unavailable in checkout");
+// What a change is held to: the parts' keys at the commit it branched from main (`git merge-base origin/main HEAD`),
+// never main's head now. Main moves on: a change there that means to change a key (#11550 keyed pion/base's manifest)
+// would else fail every branch behind it for what it did not do. On main itself (HEAD is main's, or behind it) there
+// is nothing to hold: each change met this in its pull request. Null where HEAD has nothing of its own beyond main.
+function keyBase(cwd: string): string | null {
+  const git = (...a: string[]) => spawnSync("git", a, { cwd, encoding: "utf8" });
+  const main = git("rev-parse", "--verify", "--quiet", "origin/main^{commit}");
+  assert.equal(main.status, 0, "no origin/main here: fetch main's history (bash scripts/git-history.sh main)");
+  const base = git("merge-base", "origin/main", "HEAD");
+  assert.equal(base.status, 0, `no merge base of origin/main and HEAD here (a shallow checkout?): fetch main's history (bash scripts/git-history.sh main): ${base.stderr}`);
+  const head = git("rev-parse", "HEAD").stdout.trim();
+  return base.stdout.trim() === head ? null : base.stdout.trim();
+}
+
+/** A copy of `script` (native.ts's text) that keys this checkout's files, written into `dir`. */
+function keying(dir: string, name: string, script: string): string {
+  const patched = script.replace('const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");', `const ROOT = ${JSON.stringify(repoRoot)};`);
+  assert.notEqual(patched, script, "expected ROOT's declaration in scripts/native.ts");
+  const path = join(dir, name);
+  writeFileSync(path, patched);
+  return path;
+}
+const keyBy = (script: string, part: string, target: string) => execFileSync(process.execPath, [script, "key", part, target], { cwd: repoRoot, encoding: "utf8" }).trim();
+
+// The station's parts, readers and shells of every target (Windows on ARM64's station parts are new targets beside
+// them, the keys of those before stay theirs). station-pion is the station host on every platform, its own inputs and
+// recipe; not the engine's (its sources moved to client/hermes-host/engine with apps/mbui, its key changed once there).
+// A change that means to change one of these keys says so here, by what it brings in that its base lacks (the base's
+// text without it, the head's with it), and holds the key to that one difference.
+const STATION = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
+const KEYED: [string, string][] = [
+  ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => STATION.map((t): [string, string] => [p, t])),
+  ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
+  ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
+  ["shell", "win32-x64"], ["shell", "win32-arm64"],
+  ["ghostty-vt", "win32-x64"], ["ghostty-vt", "win32-arm64"],
+  ["shell-apple", "darwin-arm64"], ["shell-apple", "ios-arm64"], ["shell-apple", "ios-sim-arm64"],
+];
+
+test("existing targets' cache keys remain byte-for-byte identical to those at the change's merge base with main", (t) => {
+  const base = keyBase(repoRoot);
+  if (base === null) {
+    t.skip("HEAD has no commit of its own beyond main's: each change met this in its pull request");
     return;
   }
-  const tmp = mkdtempSync(join(tmpdir(), "native-main-keys-"));
+  const show = spawnSync("git", ["show", `${base}:scripts/native.ts`], { cwd: repoRoot, encoding: "utf8" });
+  assert.equal(show.status, 0, `scripts/native.ts at the merge base ${base}: ${show.stderr}`);
+  const tmp = mkdtempSync(join(tmpdir(), "native-base-keys-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const mainScript = join(tmp, "native-main.ts");
-  const patched = show.stdout.replace(
-    'const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");',
-    `const ROOT = ${JSON.stringify(repoRoot)};`,
-  );
-  assert.notEqual(patched, show.stdout, "expected ROOT declaration in origin/main:scripts/native.ts");
-  writeFileSync(mainScript, patched);
+  const baseScript = keying(tmp, "native-base.ts", show.stdout);
+  for (const [part, target] of KEYED) {
+    assert.equal(key(part, target as never), keyBy(baseScript, part, target), `${part}:${target} cache key changed from the merge base ${base.slice(0, 10)}`);
+  }
+});
 
-  // (the station's parts, readers and shells of every target origin/main has: Windows on ARM64's station parts are new
-  // targets beside them, and the keys of those before stay theirs)
-  const mainHasNetwatch = show.stdout.includes('"vendor/netwatch"');
-  const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
-  const mainHasDarwinLdStrip = show.stdout.includes("DARWIN_LD_STRIP_RUSTFLAGS");
-  const darwinLdStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
-  // (the reader is keyed by pion/base's manifest too, through which pionc resolves base_codec's dependencies: until
-  // origin/main keys it so, its key is origin/main's inputs with that one added, every other input and its recipe theirs)
-  const mainKeysBaseManifest = show.stdout.includes('"pion/base/pion.toml"');
-  const readerWithManifest = join(tmp, "native-main-reader-manifest.ts");
-  if (!mainKeysBaseManifest) {
-    const readerList = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(patched)?.[0];
-    assert.ok(readerList?.includes('  "pion/base/packages/base_codec",\n'), "origin/main's PION_READER_INPUTS lists base_codec");
-    writeFileSync(readerWithManifest, patched.replace(readerList!, readerList!.replace('  "pion/base/packages/base_codec",\n', '  "pion/base/packages/base_codec",\n  "pion/base/pion.toml",\n')));
-  }
-  const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
-  const checks: [string, string][] = [
-    ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
-    // (station-pion is the station host on every platform, its own inputs and recipe: its keys are not origin/main's)
-    ["screen", "win32-x64"], ["agent-desktop", "win32-x64"], ["agent-desktop", "darwin-arm64"],
-    ["shell-station", "linux-x64"], ["shell-station", "linux-arm64"], ["shell-station", "win32-x64"],
-    // (not the engine's: its sources moved to client/hermes-host/engine with apps/mbui, so its key changed once there)
-    ["shell", "win32-x64"], ["shell", "win32-arm64"],
-    ["ghostty-vt", "win32-x64"], ["ghostty-vt", "win32-arm64"],
-    ["shell-apple", "darwin-arm64"],
-    ["shell-apple", "ios-arm64"],
-    ["shell-apple", "ios-sim-arm64"],
-  ];
-  for (const [part, target] of checks) {
-    const mainKey = execFileSync(process.execPath, [mainScript, "key", part, target], { cwd: repoRoot, encoding: "utf8" }).trim();
-    const headKey = key(part, target as never);
-    if (!mainHasNetwatch && netwatchParts.has(part)) {
-      assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate vendor/netwatch into its cache key`);
-      continue;
-    }
-    if (!mainKeysBaseManifest && part === "pion-reader") {
-      const expected = execFileSync(process.execPath, [readerWithManifest, "key", part, target], { cwd: repoRoot, encoding: "utf8" }).trim();
-      assert.notEqual(expected, mainKey, `${part}:${target}: pion/base/pion.toml is in its key`);
-      assert.equal(headKey, expected, `${part}:${target}: origin/main's key with pion/base/pion.toml added, nothing else`);
-      continue;
-    }
-    if (!mainHasDarwinLdStrip && target === "darwin-arm64" && darwinLdStripParts.has(part)) {
-      assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate Apple ld strip workaround into its cache key`);
-      continue;
-    }
-    assert.equal(headKey, mainKey, `${part}:${target} cache key changed from origin/main`);
-  }
+test("the keys are held to the merge base, not main's head: main keying anew fails no branch behind it; a branch keying anew fails", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "native-base-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  // A repository whose main changed native.ts's keying after a branch left it, the branch touching other files alone.
+  const repo = join(tmp, "repo");
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith("GIT_")) delete env[k];
+  const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=lin", "-c", "user.email=lin@example.com", ...a], { cwd: repo, encoding: "utf8", env }).trim();
+  const current = readFileSync(join(repoRoot, "scripts/native.ts"), "utf8");
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(repo, "scripts/native.ts"), current);
+  git("add", "-A"); git("commit", "-qm", "base");
+  const baseCommit = git("rev-parse", "HEAD");
+  git("checkout", "-qb", "branch");
+  writeFileSync(join(repo, "other.txt"), "the branch's own change\n");
+  git("add", "-A"); git("commit", "-qm", "branch");
+  git("checkout", "-q", "main");
+  const rekeyed = current.replace('  "pion/base/packages/base_codec",\n', '  "pion/base/packages/base_codec",\n  "pion/base/AGENTS.md",\n');
+  assert.notEqual(rekeyed, current);
+  writeFileSync(join(repo, "scripts/native.ts"), rekeyed);
+  git("commit", "-qam", "main keys the reader anew");
+  git("update-ref", "refs/remotes/origin/main", "main");
+  git("checkout", "-q", "branch");
+  // The branch is held to the base it left from, whose native.ts is its own: no key differs.
+  assert.equal(keyBase(repo), baseCommit);
+  const branchScript = keying(tmp, "native-branch.ts", git("show", `${baseCommit}:scripts/native.ts`));
+  const mainScript = keying(tmp, "native-main.ts", git("show", "origin/main:scripts/native.ts"));
+  assert.equal(keyBy(branchScript, "pion-reader", "linux-x64"), key("pion-reader", "linux-x64"));
+  // (held to main's head, as before, it would have failed for what main did)
+  assert.notEqual(keyBy(mainScript, "pion-reader", "linux-x64"), key("pion-reader", "linux-x64"));
+  // A branch that keys an existing part anew differs from its base, and fails.
+  assert.notEqual(keyBy(keying(tmp, "native-rekeyed.ts", rekeyed), "pion-reader", "linux-x64"), keyBy(branchScript, "pion-reader", "linux-x64"));
+  // On main (HEAD main's own), nothing is held.
+  git("checkout", "-q", "main");
+  assert.equal(keyBase(repo), null);
 });
