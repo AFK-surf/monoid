@@ -152,11 +152,14 @@ test("blackbox HTTP: chat search pages agree with the Node station's documents t
     const strip = (groups: any[]) => groups.map((g) => ({ ...g, hits: g.hits.map(({ link: _link, chat: _chat, ...h }: any) => h) }));
     const compare = async (when: string) => {
       for (const { conn, asker } of askers) {
+        // (the reference's documents read once a round and asker, each page picked of them: reading them again for every
+        // page is the reference's work four times over, nothing the station is asked)
+        const docs = [...stationDocs(read, a.data, {}, new Set(["chat"]), asker)];
         for (const offset of [0, 125, 255, 300]) {
           const r = await adminRaw(conn.conn, "GET", `/search?q=needle&kinds=chat&limit=80&offset=${offset}`, { "stillfail-lang": "en" });
           assert.equal(r.status, 200, r.body.toString());
           const pion = strip(JSON.parse(r.body.toString("utf8")).groups);
-          const node = strip(pick(stationDocs(read, a.data, {}, new Set(["chat"]), asker), ["needle"], asker, { limit: 80, offset }));
+          const node = strip(pick(docs, ["needle"], asker, { limit: 80, offset }));
           assert.deepEqual(pion, node, `${when}: workspace=${asker.workspace} home=${asker.home} offset=${offset}`);
         }
       }
@@ -174,6 +177,34 @@ test("blackbox HTTP: chat search pages agree with the Node station's documents t
     // The workspace's session removed.
     db.prepare("DELETE FROM sessions WHERE key = 'mine'").run();
     await compare("session removed");
+    // A connection of an older process (its statements made before this station's writers, recursive triggers off or
+    // on) replaces a membership by its rowid, moves a session in, and evicts another through its unique token: the
+    // pages follow each.
+    for (const recursive of [false, true]) {
+      const old = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+      try {
+        old.exec(`PRAGMA recursive_triggers = ${recursive ? "ON" : "OFF"}`);
+        const k = recursive ? "r1" : "r0";
+        session(`${k}-a`, "w2");
+        session(`${k}-b`, "w9");
+        const first = chat(`${k}-first`, `${k}-a`, `${k}-a`);
+        const second = chat(`${k}-second`, `${k}-b`, `${k}-b`);
+        const replaceMember = old.prepare("INSERT OR REPLACE INTO thread_sessions(rowid,thread,session,connect,joined_at) VALUES (?,?,?,'ember',1)");
+        const replaceSession = old.prepare("UPDATE OR REPLACE sessions SET token = ? WHERE key = ?");
+        const move = old.prepare("UPDATE sessions SET ws = ? WHERE key = ?");
+        await compare(`recursive=${recursive}: made`);
+        const rowid = (old.prepare("SELECT rowid AS n FROM thread_sessions WHERE thread = ? AND session = ?").get(first, `${k}-a`) as { n: number }).n;
+        replaceMember.run(rowid, second, `${k}-a`);
+        move.run("w2", `${k}-b`);
+        await compare(`recursive=${recursive}: membership replaced, session moved in`);
+        const tokenOfA = (old.prepare("SELECT token FROM sessions WHERE key = ?").get(`${k}-a`) as { token: string }).token;
+        replaceSession.run(tokenOfA, `${k}-b`);
+        assert.equal(old.prepare("SELECT 1 FROM sessions WHERE key = ?").get(`${k}-a`), undefined, "evicted by its token");
+        await compare(`recursive=${recursive}: session evicted through its token`);
+      } finally {
+        old.close();
+      }
+    }
   } finally {
     reader.close();
     db.close();

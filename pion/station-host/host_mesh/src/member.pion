@@ -345,9 +345,11 @@ struct Members {
   refusal_watching : Map[Int64,Bool]
   refusal_stopped : Map[Int64,Bool]
   door_meta : Map[Int64,(String,Int64)]
+  // Doors whose device closed its connection, while why is asked: until when, and what the accept said (member_reply.pion).
+  closing_why : Map[Int64,(Int64,String)]
 }
 
-fn Members::new() -> Members { Members::{allow_moved:false,doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new()} }
+fn Members::new() -> Members { Members::{allow_moved:false,doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),discarding:Map::new(),buffered:0,asked:Map::new(),tool_asks:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,authority:[],quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new(),seen:SeenDevices::new(),device_keys:DeviceKeysHolder::new(),leaves:MemberLeaves::new(),lock_events:LockEvents::new(),refusal_watching:Map::new(),refusal_stopped:Map::new(),door_meta:Map::new(),closing_why:Map::new()} }
 
 fn Plane::conn_via(self : Plane, conn : Int64) -> String {
   let raw = self.conn_value(conn,"via")
@@ -643,6 +645,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   let _ = self.members.doors.remove(door.conn)
   let _ = self.members.refusal_watching.remove(door.conn)
   let _ = self.members.refusal_stopped.remove(door.conn)
+  let _ = self.members.closing_why.remove(door.conn)
   let meta = self.members.door_meta.get(door.conn)
   let _ = self.members.door_meta.remove(door.conn)
   if door.viewer.is_some() {
@@ -739,6 +742,7 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
   let handle = read_handle(decoded(d.json))
   match call.step {
     Closing => ()
+    ClosedWhy => { self.member_closed_why(door,d); return true }
     Credentials => {
       if d.error != "" || handle < 0L { self.member_close(door,0,"no credential"); return true }
       door.control = handle
@@ -746,12 +750,8 @@ fn Plane::member_completed(self : Plane, w : Option[World], d : host_shim::Shell
     }
     CredentialRead | CredentialWrite | CredentialStopped => self.member_control_done(door,call.step,d,secs)
     NextAsk => {
-      // The device closed its connection: preserve the transport close error instead of hardcoding "served".
-      if d.error != "" || handle < 0L {
-        let why = if d.error != "" { d.error } else { "closed" }
-        self.member_close(door,0,why)
-        return true
-      }
+      // The device closed its connection: its end is said with why it closed it (serve.ts `conn.closed()`).
+      if d.error != "" || handle < 0L { self.member_ask_why(door,d.error); return true }
       let actions = door.state.accept_request_stream(handle,fn() -> mesh_door::StreamGuardVerdict { self.member_gone(door,secs) })
       let allowed = actions.length() == 0
       self.member_actions(door,actions)

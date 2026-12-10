@@ -86,11 +86,11 @@ test "PUT and DELETE /connects/:id enforce workspace isolation and manager routi
   let after_put = connects_of(base_codec::json_obj(cfg_fields))
   debug_assert(after_put.length() == 1 && prop(after_put[0], "enabled") is Bool(false) && prop(after_put[0], "autoStation") is Bool(true), "connect updated in place")
 
-  // Owner deletes connect; second delete returns 404
+  // Owner deletes connect; second delete refused 400 as Node's config edit refuses it (connects.ts `save`)
   debug_assert(delete_connect_entry(cfg_fields, owner_home, "c-home").is_ok(), "owner delete succeeds")
   debug_assert(connects_of(base_codec::json_obj(cfg_fields)).length() == 0, "connect removed")
   match delete_connect_entry(cfg_fields, owner_home, "c-home") {
-    Err(r) => debug_assert(r.status == 404, "second delete 404")
+    Err(r) => debug_assert(r.status == 400, "second delete 400")
     Ok(_) => debug_assert(false, "second delete must fail")
   }
 }

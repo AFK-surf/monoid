@@ -94,6 +94,8 @@ struct MemberEvents {
   samples : EventSamples
   // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
   told_overviews : Map[String,String]
+  // The number each device's overview was last told with, and when the next background change may tell one.
+  overviews : OverviewsTold
   // LocalStatus door inbox woken on session/turn/overview changes so `/v1/status?watch=1` pushes debounced updates.
   mut status_sink : Option[host_runtime::Mailbox[host_http::Publication]]
   // Shared process & waiting-tracker change bridge for the LocalStatus door.
@@ -121,7 +123,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),status_sink:None,status_procs:None,last_rows_made_with:None,shared:SharedEventsState::new()}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,local_listened:false,next_ping:0L,samples:EventSamples::new(),told_overviews:Map::new(),overviews:OverviewsTold::new(),status_sink:None,status_procs:None,last_rows_made_with:None,shared:SharedEventsState::new()}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -403,16 +405,15 @@ fn MemberEvents::first_told_ready(self : MemberEvents, viewer : host_mesh::Viewe
   let resumes = had_shared && match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
   match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
   if resumes { for e in self.log.after(since.unwrap_or("")) { if self.replays(viewer,lang,e) { first.write_string(e.text) } }; first.write_string("event: replay-end\ndata: {}\n\n") }
-  first.write_string("id: " + self.log.at() + "\n\n")
-  if resumes {
-    match overview_of(viewer) {
-      Some(payload) => {
-        first.write_string("event: overview\ndata: " + payload + "\n\n")
-        self.told_overviews.set(overview_key(viewer,lang),payload)
-      }
-      None => ()
-    }
+  // Read afresh: where the log is, an id alone. Coming back, none: what comes on it says where it is, and
+  // `stillfail-head` with `replay-end` where the replay ended (events.ts `open`).
+  if !resumes {
+    first.write_string("id: " + self.log.at() + "\n\n")
+    // Afresh: its device's overview is told whole to all its streams as it next is (events.ts `open`: `overviewMemo`
+    // dropped), never a patch against what this one was never told.
+    let _ = self.told_overviews.remove(overview_key(viewer,lang))
   }
+  if resumes { match self.overview_on_resume(viewer,lang,since.unwrap_or(""),overview_of) { Some(frame) => first.write_string(frame); None => () } }
   (first.to_string(),resumes)
 }
 
@@ -428,6 +429,15 @@ fn MemberEvents::followed(self : MemberEvents) -> Bool { self.clients.length() >
 // what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
 // device, language and role however many streams it has.
 fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> Option[String], now~ : Option[Int64] = None) -> Unit {
+  self.overviews.told_at = events_now()
+  self.overviews.due = -1L
+  // (one number for each thing told, however many devices are told the same: events.ts `emitOverviewBatch`)
+  let numbered : Map[String,Int64] = Map::new()
+  let with_id = fn(key : String, body : String) -> String {
+    let n = match numbered.get(body) { Some(n) => n; None => { let n = self.log.next_seq(); numbered.set(body,n); n } }
+    self.overviews.seqs.set(key,n)
+    "id: " + self.log.run + "." + n.to_string() + "\n" + body
+  }
   let made : Map[String,Option[String]] = Map::new()
   let key_needs_full : Map[String, Bool] = Map::new()
   let key_has_non_profile_patch : Map[String, Bool] = Map::new()
@@ -450,7 +460,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           let allow_profile_patch = c.profile_patch && !key_has_non_profile_patch.get(key).unwrap_or(false)
           match compute_overview_patch(before, payload, profile_patch=allow_profile_patch, now=now, sync_raw_profiles=has_full) {
             Some(patch_json) => {
-              let frame = project_sse_piece(c.compat, "event: overview-patch\ndata: " + patch_json + "\n\n")
+              let frame = project_sse_piece(c.compat, with_id(key, "event: overview-patch\ndata: " + patch_json + "\n\n"))
               let _ = c.ask.more(frame, false)
               next_baseline.set(key, apply_overview_patch_json(before, patch_json).unwrap_or(payload))
             }
@@ -458,7 +468,7 @@ fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Vie
           }
         }
         _ => {
-          let frame = project_sse_piece(c.compat, "event: overview\ndata: " + payload + "\n\n")
+          let frame = project_sse_piece(c.compat, with_id(key, "event: overview\ndata: " + payload + "\n\n"))
           let _ = c.ask.more(frame, false)
           next_baseline.set(key, payload)
         }
@@ -557,7 +567,10 @@ fn MemberEvents::wants_ping(self : MemberEvents) -> Bool {
 fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
   let streams = self.streams_delay(now)
   let rates = self.rates_delay(now)
-  if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
+  let both = if streams < 0L { rates } else if rates < 0L || streams < rates { streams } else { rates }
+  if self.overviews.due < 0L { return both }
+  let overview = if self.overviews.due <= now { 0L } else { self.overviews.due - now }
+  if both < 0L || overview < both { overview } else { both }
 }
 
 fn MemberEvents::streams_delay(self : MemberEvents, now : Int64) -> Int64 {
@@ -578,6 +591,7 @@ fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
   if self.clients.length() == 0 && self.local_clients.length() == 0 && self.shared.pending_opens.is_empty() && self.shared.pending_local_opens.is_empty() && self.listened > 0L && now - self.listened >= host_http::EVENTS_KEPT_MS {
     self.log.clear()
     self.told_overviews.clear()
+    self.overviews.seqs.clear()
     self.reset_shared()
     self.listened = 0L
     return

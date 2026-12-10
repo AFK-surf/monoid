@@ -15,7 +15,7 @@ import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHa
 
 setupRetireHarness();
 
-test("blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once", { skip, timeout: 90000 }, async () => {
+test("blackbox HTTP: a session is named by the chat said in last across its chats, following each word; with none said by the newest made; one chat alone at once", { skip, timeout: 180000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", profiles: [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
   const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] as string[] }], grant_keys: grantKeys, joined: [] };
@@ -46,20 +46,22 @@ test("blackbox HTTP: a session is named by the chat said in last across its chat
     const other = await ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title: "Joined chat" });
     assert.equal(other.status, 200, other.text);
     const joinedThread = other.json.thread.id as number;
-    // A check of the session's (as the automatic decisions keep them): where the overview says which chat it names.
-    let checks = 0;
-    const checked = () => {
+    // A check of a session's (as the automatic decisions keep them): where the overview says which chat it names.
+    // (each check named by its row: the overview's newest 30 hold the one just made)
+    const lastCheck = new Map<string, number>();
+    const checkedOf = (k: string) => {
       const w = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 10000 });
-      try { w.prepare("INSERT INTO decision_checks (session, created_at, result) VALUES (?, ?, ?)").run(key, Date.now(), JSON.stringify({ result: { selected: "keep" } })); } finally { w.close(); }
-      checks++;
+      try { lastCheck.set(k, Number(w.prepare("INSERT INTO decision_checks (session, created_at, result) VALUES (?, ?, ?)").run(k, Date.now(), JSON.stringify({ result: { selected: "keep" } })).lastInsertRowid)); } finally { w.close(); }
     };
-    const named = async () => {
+    const namedOf = async (k: string) => {
       const ov = await ask("GET", "/overview");
       assert.equal(ov.status, 200, ov.text);
-      const recent = (ov.json?.automaticDecisions?.recent ?? []).filter((r: any) => r.session === key);
-      return recent.length === checks ? recent[0]?.title ?? null : undefined;
+      const row = (ov.json?.automaticDecisions?.recent ?? []).find((r: any) => r.session === k && r.id === lastCheck.get(k));
+      return row === undefined ? undefined : row.title ?? null;
     };
-    const namedAs = (title: string | null, why: string) => given(why, async () => ((await named()) === title ? true : null), station.err);
+    const namedAsOf = (k: string, title: string | null, why: string) => given(why, async () => ((await namedOf(k)) === title ? true : null), station.err);
+    const checked = () => checkedOf(key);
+    const namedAs = (title: string | null, why: string) => namedAsOf(key, title, why);
 
     // 1. One chat alone: read at once.
     checked();
@@ -131,6 +133,146 @@ test("blackbox HTTP: a session is named by the chat said in last across its chat
       const ov = await ask("GET", "/overview");
       return (ov.json?.automaticDecisions?.recent ?? []).some((r: any) => r.session === tieKey && r.title === "Tie slack") ? true : null;
     }, station.err);
+    // Two more of both surfaces made later, empty: the newest made names it; its membership gone, the next newest does
+    // (the order by creation, then thread id, across both surfaces).
+    let tieChat = 0, tieSlack2 = 0;
+    const w7 = db();
+    try {
+      tieSlack2 = Number(w7.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES('slack','C1','200.2','Tie slack 2',2)").run().lastInsertRowid);
+      tieChat = Number(w7.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES('chat','CHAT','200.3','Tie chat 2',2)").run().lastInsertRowid);
+      for (const t of [tieSlack2, tieChat]) w7.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'c',?)").run(t, tieKey, now);
+    } finally { w7.close(); }
+    checkedOf(tieKey);
+    await namedAsOf(tieKey, "Tie chat 2", "tied later empty chats: the higher thread id of the newest made");
+    const w8 = db();
+    try { w8.prepare("DELETE FROM thread_sessions WHERE thread = ? AND session = ?").run(tieChat, tieKey); } finally { w8.close(); }
+    checkedOf(tieKey);
+    await namedAsOf(tieKey, "Tie slack 2", "the newest left out, the one made with it");
+
+    // Sessions of chats written as older stations wrote them (the store's own rows made by its triggers as they come).
+    const sessionOf = async (title: string) => {
+      const r = await ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "claude-opus-5-5", title });
+      assert.equal(r.status, 200, r.text);
+      return { key: r.json.key as string, thread: r.json.thread.id as number };
+    };
+    const threadOf = (w: DatabaseSync, surface: string, title: string, created: number, session: string) => {
+      const id = Number(w.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES(?,?,?,?,?)").run(surface, "C9", `${title}-ts`, title, created).lastInsertRowid);
+      w.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,'c',?)").run(id, session, now);
+      return id;
+    };
+    const entry = (w: DatabaseSync, thread: number, n: number, at: unknown) =>
+      w.prepare("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?,?,'message',?,'person','p','said',?)").run(thread, n, `${thread}.${n}`, at as number);
+
+    // 6. A name follows the entries that remain when an older writer's deletion took the chat's state row with it: its
+    //    newest left still names it, and once that is older than another chat's, the other does.
+    {
+      const s = await sessionOf("Remaining own");
+      const w = db();
+      let other = 0;
+      try {
+        other = threadOf(w, "slack", "Remaining slack", 1, s.key);
+        w.prepare("UPDATE threads SET created_at = 1 WHERE id = ?").run(s.thread);
+        entry(w, s.thread, 1, 60); entry(w, s.thread, 2, 100); entry(w, other, 1, 50);
+      } finally { w.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Remaining own", "said in last");
+      const w2 = db();
+      try {
+        w2.prepare("DELETE FROM entries WHERE thread = ? AND n = 2").run(s.thread);
+        assert.equal(w2.prepare("SELECT 1 FROM thread_state WHERE thread = ?").get(s.thread), undefined, "an entry's deletion takes its chat's state row");
+      } finally { w2.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Remaining own", "its remaining entry still the latest");
+      const w3 = db();
+      try { w3.prepare("UPDATE entries SET at = 40 WHERE thread = ? AND n = 1").run(s.thread); } finally { w3.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Remaining slack", "its remaining entry made older than the other chat's");
+    }
+
+    // 7. The same with the chat whose state went on either surface, its first entry deleted (its newest remains).
+    for (const surface of ["chat", "slack"]) {
+      const s = await sessionOf(`Second of ${surface}`);
+      const w = db();
+      let first = 0;
+      try {
+        first = threadOf(w, surface, `First on ${surface}`, 1, s.key);
+        entry(w, first, 1, 10); entry(w, first, 2, 100); entry(w, s.thread, 1, 50);
+        w.prepare("DELETE FROM entries WHERE thread = ? AND n = 1").run(first);
+        assert.equal(w.prepare("SELECT 1 FROM thread_state WHERE thread = ?").get(first), undefined);
+      } finally { w.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, `First on ${surface}`, `missing state on ${surface}: its remaining newest entry`);
+    }
+
+    // 8. Ties broken as SQLite orders: four chats made together with entries at 4.25, 4.25, 4.5, 4.5 name the highest id
+    //    of the latest; an old text time sorts after every number, and of two texts the greater names it.
+    {
+      const s = await sessionOf("Tie base");
+      const w = db();
+      const ids: number[] = [];
+      try {
+        w.prepare("DELETE FROM thread_sessions WHERE thread = ? AND session = ?").run(s.thread, s.key);
+        for (let n = 0; n < 4; n++) {
+          const id = threadOf(w, n % 2 ? "chat" : "slack", `Tie ${n}`, 10, s.key);
+          entry(w, id, 1, n < 2 ? 4.25 : 4.5);
+          ids.push(id);
+        }
+      } finally { w.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Tie 3", "equal fractional times: the highest thread id");
+      const w2 = db();
+      try { w2.prepare("UPDATE entries SET at = ? WHERE thread = ? AND n = 1").run("old-text-time", ids[0]!); } finally { w2.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Tie 0", "an old text time sorts after numbers");
+      const w3 = db();
+      try { w3.prepare("UPDATE entries SET at = ? WHERE thread = ? AND n = 1").run("z-old-text-time", ids[1]!); } finally { w3.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Tie 1", "the greater text time");
+    }
+
+    // 9. An entry's row replaced into another chat (as an older writer's INSERT OR REPLACE does), with recursive
+    //    triggers off and on: rolled back, the name stays; kept, the chat it moved to names the session.
+    for (const recursive of [false, true]) {
+      const s = await sessionOf(`Replace own ${recursive}`);
+      const w = db();
+      let other = 0;
+      try {
+        w.exec(`PRAGMA recursive_triggers=${recursive ? "ON" : "OFF"}`);
+        other = threadOf(w, "slack", `Replace other ${recursive}`, 1, s.key);
+        entry(w, s.thread, 1, 30); entry(w, other, 1, 20);
+      } finally { w.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, `Replace own ${recursive}`, "said in last");
+      const w2 = db();
+      try {
+        w2.exec(`PRAGMA recursive_triggers=${recursive ? "ON" : "OFF"}`);
+        const rowid = Number((w2.prepare("SELECT rowid FROM entries WHERE thread = ? AND n = 1").get(s.thread) as any).rowid);
+        const replace = w2.prepare("INSERT OR REPLACE INTO entries(rowid,thread,n,kind,ts,author_kind,author,text,at) VALUES(?,?,2,'message','r','person','p','moved',40)");
+        w2.exec("BEGIN IMMEDIATE");
+        replace.run(rowid, other);
+        w2.exec("ROLLBACK");
+        checkedOf(s.key);
+        await namedAsOf(s.key, `Replace own ${recursive}`, `rolled back (recursive triggers ${recursive})`);
+        replace.run(rowid, other);
+      } finally { w2.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, `Replace other ${recursive}`, `replaced into the other chat (recursive triggers ${recursive})`);
+    }
+
+    // 10. Membership ids past JavaScript's safe integers (an old station's) do not keep another chat from naming it.
+    //     (Last: thread ids made after it would be past them too.)
+    {
+      const s = await sessionOf("Small id");
+      const w = db();
+      try {
+        w.prepare("UPDATE threads SET created_at = 20 WHERE id = ?").run(s.thread);
+        w.exec(`INSERT INTO threads(id,surface,channel,thread_ts,title,created_at) VALUES(9007199254740993,'slack','C','large','Large id',1);
+          INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9007199254740993,'${s.key}','c',1);
+          INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(9007199254740995,'${s.key}','c',1)`);
+      } finally { w.close(); }
+      checkedOf(s.key);
+      await namedAsOf(s.key, "Small id", "64-bit membership ids beside it");
+    }
   } finally {
     await ep.close();
     await station.stop();

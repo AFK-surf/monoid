@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from . import mcp, node_routes, part_b, pion_routes, rpcs, selftest_evidence, selftest_goldens, selftest_rpcs, stubs
+from . import mcp, node_routes, part_b, pion_routes, rpcs, selftest_evidence, selftest_gaps, selftest_goldens, selftest_rpcs, stubs
 from .regex_paths import expand
 
 
@@ -735,6 +735,7 @@ def run_self_test(repo: Path, report: dict[str, Any]) -> int:
     failures: list[str] = []
     n = fixtures(failures) + selftest_evidence.fixtures(failures) + selftest_goldens.goldens(repo, report, failures)
     n += selftest_evidence.goldens(repo, report, failures)
+    n += selftest_gaps.fixtures(failures) + selftest_gaps.goldens(repo, report, failures)
     if failures:
         print("parity_audit self-test FAILED:")
         for x in failures:

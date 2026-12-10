@@ -525,6 +525,15 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     Some(why) => return Err(why)
     None => ()
   }
+  // (accounts.ts `runOn`: a chat kept to its account by hand runs there only while that account runs its model)
+  let row_model = optional(text_column(row, "model"))
+  if row_pinned && station_drivers::profile_refuses_model(live_profile, row_model) {
+    let name = if field(profile_entry_json(w,data,profile_id),"name") != "" { field(profile_entry_json(w,data,profile_id),"name") } else { profile_id }
+    return Err(match row_model {
+      Some(m) => host_upkeep::config_lang(w, data).tr("station.session.modelOff", [("profile", name), ("model", m)])
+      None => "profile \"" + name + "\" has all models disabled; enable a model first"
+    })
+  }
   let profile = resolve_served_profile(live_profile, served_endpoint)
   let raw_profile = profile_entry_json(w,data,profile_id)
   let home = home_workspace(w,data)
@@ -674,6 +683,10 @@ fn build_planned_launch_spec(
     Some(m) => catalog_sees_images_for(data, m)
     None => None
   }
+  let (launch_context, launch_output) = match launch_model {
+    Some(m) => catalog_capacity_for(data, m)
+    None => (None, None)
+  }
   let context_cap : Option[Int] = match row.get("context") {
     Some(Num(n, _)) if n > 0.0 => Some(n.to_int())
     _ => None
@@ -703,6 +716,8 @@ fn build_planned_launch_spec(
       hermes_header_line: hermes_header(profile.home, text_column(row, "runtime"), resume_opt),
       external_token: external,
       model_sees_images: launch_sees_images,
+      model_context: launch_context,
+      model_output: launch_output,
       git_identity: git_identity,
     },
   )?
