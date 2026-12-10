@@ -197,8 +197,10 @@ export interface OperationParams {
   "gitIdentity.delete": { email?: string | null | undefined };
   "workspace.create": { name?: string | null | undefined; invite_code?: string | null | undefined };
   "workspace.rename": { workspace: string; name?: string | null | undefined; emoji?: string | null | undefined; icon?: string | null | undefined };
-  "workspace.setL4es": { workspace: string; url?: string | null | undefined; wakeToken: string };
+  "workspace.connectL4es": { workspace: string };
   "workspace.deleteL4es": { workspace: string };
+  "workspace.addServerless": { workspace: string; size?: string | null | undefined };
+  "workspace.deleteServerless": { workspace: string; id: string };
   "workspace.setRelays": { workspace: string; relays?: string[] | null | undefined };
   "workspace.setWay": { workspace: string; way: string; on: boolean };
   "workspace.delete": { workspace: string };
@@ -456,8 +458,10 @@ export function bindCloudOperations(call: Call) {
   return {
     workspaceCreate: <T = unknown>(params: OperationParams["workspace.create"] = {}) => call("workspace.create", params) as Promise<T>,
     workspaceRename: <T = unknown>(params: OperationParams["workspace.rename"]) => call("workspace.rename", params) as Promise<T>,
-    workspaceSetL4es: <T = unknown>(params: OperationParams["workspace.setL4es"]) => call("workspace.setL4es", params) as Promise<T>,
+    workspaceConnectL4es: <T = unknown>(params: OperationParams["workspace.connectL4es"]) => call("workspace.connectL4es", params) as Promise<T>,
     workspaceDeleteL4es: <T = unknown>(params: OperationParams["workspace.deleteL4es"]) => call("workspace.deleteL4es", params) as Promise<T>,
+    workspaceAddServerless: <T = unknown>(params: OperationParams["workspace.addServerless"]) => call("workspace.addServerless", params) as Promise<T>,
+    workspaceDeleteServerless: <T = unknown>(params: OperationParams["workspace.deleteServerless"]) => call("workspace.deleteServerless", params) as Promise<T>,
     workspaceSetRelays: <T = unknown>(params: OperationParams["workspace.setRelays"]) => call("workspace.setRelays", params) as Promise<T>,
     workspaceSetWay: <T = unknown>(params: OperationParams["workspace.setWay"]) => call("workspace.setWay", params) as Promise<T>,
     workspaceDelete: <T = unknown>(params: OperationParams["workspace.delete"]) => call("workspace.delete", params) as Promise<T>,

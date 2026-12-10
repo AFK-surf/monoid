@@ -1,3 +1,4 @@
+import type { DirectoryCompute } from "./l4es";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { MeshRelay } from "../mesh-relay-registry";
@@ -243,5 +244,10 @@ export interface DirectoryHost {
   resetDevicesSeen(of?: { workspace: string } | { sub: string }): void;
   flushDevices(force?: boolean): void;
   hubUrlFor(hubEnabled: unknown): string | undefined;
+  /** Turns Hub on for a workspace (hub.ts `setWorkspaceHub`), as a managed station needs it to be woken. */
+  enableHub(workspace: string): void;
+  /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */
+  managedEnrolled(enrollment: string, station: string): void;
+  managedWakeTarget(workspace: string, station: string): ReturnType<DirectoryCompute["wakeTarget"]>;
   stationHubFor(rows: ReadonlyArray<{ workspace: unknown; rig: unknown; hub_enabled: unknown }>): { url: string; workspaces: string[] } | null;
 }

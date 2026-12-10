@@ -33,6 +33,7 @@ import { reachedAt } from "./changelog";
 import { isMoveCall, moveApi, moving } from "./move";
 import { asProductOf } from "./here";
 import type { Env } from "./env";
+import { revokeRetired } from "./l4es";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
@@ -226,6 +227,8 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
       await runCron(env, ctx, "checkServices", undefined, () => checkServices(env, full));
     }),
   );
+  // (L4ES tokens no binding holds that L4ES did not answer for as their binding went: l4es.ts)
+  ctx.waitUntil(runCron(env, ctx, "revokeRetired", undefined, () => revokeRetired(env)));
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
   const willProbe = env.RELAY_PROBES === "globalping" && minute % PROBE_EVERY_MIN === 0;
   if (willProbe) ctx.waitUntil(runCron(env, ctx, "probeAndSay", undefined, () => probeAndSay(env)));
@@ -459,6 +462,7 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     if (deleteWorkspace) {
       return audited(env, "admin-token", "workspace.delete", `workspace:${deleteWorkspace[1]!}`, "", () => directory(async () => {
         await env.DIRECTORY.getByName("primary").adminDeleteWorkspace(deleteWorkspace[1]!);
+        await revokeRetired(env);
         return { deleted: true };
       }));
     }

@@ -42,6 +42,8 @@ pub fn settings_fixture(src : sfbase::Source, core : settings::Core) -> Unit {
     }
     "new-connect" => sfpages::new_connect_dialog(src, core, settings::here_of(core, "ws1", "星火工作室"), "ws1/st1")
     "vault-add" => sfpages::fx_vault_add_up.v = true
+    "l4es" => sfpages::ws_l4es_panel(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
+    "serverless-new" => sfpages::open_new_serverless(core, settings::here_of(core, "ws1", "星火工作室"), .Unanchored)
     "vault-editor" => sfpages::vault_editor_dialog(core, "ws1", "v1", Option::None, kind="token")
     "vault-workspace-members" => {
       let here = settings::here_of(core, "ws1", "星火工作室")

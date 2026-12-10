@@ -1485,6 +1485,9 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-vault-recover" => fixture_open.desk = "vault-recover"
     "settings-add-people" => up("add-people", "", 0)
+    // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
+    "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
+    "settings-serverless-new" => fixture_open.desk = "serverless-new"
     "settings-workspace-mark" => up("workspace-mark", "", 0)
     // 外观's 本机字体 open (src/sfpages font_setting.mbt local_tile: the families the host lists)
     // 外观's 本机字体 open (src/sfpages font_setting.mbt local_tile: the families the host lists)
@@ -1627,8 +1630,8 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-l4es-bound" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
-    "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
+    "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-serverless-new" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
     "settings-vault-motion" => "vault-items"
@@ -3319,15 +3322,22 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
           let host = if h.ends_with("/") { utf16::substr(h, start=0, end=utf16::len(h) - 1) } else { h }
           obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
         })))])
-        if mode == "settings-workspace-l4es-bound" {
+        if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
               let _ = next.set("l4es", obj([
-                ("url", str("https://sandbox.example.com")), ("org_id", codec::Json::Number(21.0, None)),
-                ("org_name", str("星火实验室")), ("token_prefix", str("sbx_wake_demo")),
+                ("url", str("https://l4es.afk.surf")), ("org_id", codec::Json::Number(21.0, None)),
+                ("org_name", str("星火实验室")), ("token_prefix", str("sbx_app_demo")),
                 ("updated_at", codec::Json::Number(1796544000.0, None)),
               ]))
+              // (one serverless station joined as Maple, one still starting: workspace_l4es.pion)
+              if mode != "settings-workspace-l4es-bound" {
+                let _ = next.set("managed", codec::Json::Array([
+                  obj([("id", str("0a1b2c3d4e")), ("provider", str("l4es")), ("name", str("Serverless 0a1b")), ("size", str("standard")), ("station", str("st2")), ("created_at", codec::Json::Number(1796544000.0, None))]),
+                  obj([("id", str("9f8e7d6c5b")), ("provider", str("l4es")), ("name", str("Serverless 9f8e")), ("size", str("large")), ("created_at", codec::Json::Number(1796547600.0, None))]),
+                ]))
+              }
               Some(codec::Json::Object(next))
             }
             _ => Some(view)

@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.notice.codexMissingTools" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法启动 agent：Codex 缺少执行组件，无法使用工具"), zh_tw: CatalogEntry::Plain("無法啟動 agent：Codex 缺少執行元件，無法使用工具"), en: CatalogEntry::Plain("Couldn't start the agent: Codex is missing a component its tools need"), ja: CatalogEntry::Plain("agent を起動できませんでした：Codex のツールに必要な実行コンポーネントが不足しています"), ko: CatalogEntry::Plain("agent를 시작할 수 없습니다: Codex에 도구 실행에 필요한 구성 요소가 없습니다") })
+    "core-views.notice.codexNoNewVersion" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可用的更新版本"), zh_tw: CatalogEntry::Plain("沒有可用的新版 Codex"), en: CatalogEntry::Plain("No newer Codex version is available"), ja: CatalogEntry::Plain("利用可能な新しい Codex バージョンがありません"), ko: CatalogEntry::Plain("사용 가능한 새 Codex 버전이 없습니다") })
     "core-views.notice.codexStillOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新后仍不支持此模型"), zh_tw: CatalogEntry::Plain("Codex 更新後仍不支援此模型"), en: CatalogEntry::Plain("Codex still doesn't support this model after the update"), ja: CatalogEntry::Plain("更新後も Codex がこのモデルに対応していません"), ko: CatalogEntry::Plain("업데이트 후에도 Codex가 이 모델을 지원하지 않습니다") })
     "core-views.notice.codexUpdateFailed" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败：{why}"), zh_tw: CatalogEntry::Plain("Codex 更新失敗：{why}"), en: CatalogEntry::Plain("Couldn't update Codex: {why}"), ja: CatalogEntry::Plain("Codex の更新に失敗しました：{why}"), ko: CatalogEntry::Plain("Codex 업데이트 실패: {why}") })
     "core-views.notice.codexUpdateFailedBare" => Some(LangEntries::{ zh: CatalogEntry::Plain("Codex 更新失败"), zh_tw: CatalogEntry::Plain("Codex 更新失敗"), en: CatalogEntry::Plain("Couldn't update Codex"), ja: CatalogEntry::Plain("Codex の更新に失敗しました"), ko: CatalogEntry::Plain("Codex 업데이트 실패") })
@@ -1401,8 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "station.proposal.refs" => Some(LangEntries::{ zh: CatalogEntry::Plain("参考：{refs}"), zh_tw: CatalogEntry::Plain("參考：{refs}"), en: CatalogEntry::Plain("Refs: {refs}"), ja: CatalogEntry::Plain("参考：{refs}"), ko: CatalogEntry::Plain("참고: {refs}") })
     "station.proposal.refsSep" => Some(LangEntries::{ zh: CatalogEntry::Plain("、"), zh_tw: CatalogEntry::Plain("、"), en: CatalogEntry::Plain(", "), ja: CatalogEntry::Plain("、"), ko: CatalogEntry::Plain(", ") })
     "station.proposal.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("建议新建项目「{name}」。"), zh_tw: CatalogEntry::Plain("建議新建專案「{name}」。"), en: CatalogEntry::Plain("Proposed creating project \"{name}\"."), ja: CatalogEntry::Plain("プロジェクト「{name}」の新規作成を提案します。"), ko: CatalogEntry::Plain("프로젝트 “{name}” 생성을 제안합니다.") })
-    "station.publish.hidden" => Some(LangEntries::{ zh: CatalogEntry::Plain("[已隐藏]"), zh_tw: CatalogEntry::Plain("[已隱藏]"), en: CatalogEntry::Plain("[hidden]"), ja: CatalogEntry::Plain("[非表示]"), ko: CatalogEntry::Plain("[숨김]") })
-    "station.quota.accountRestricted" => Some(LangEntries::{ zh: CatalogEntry::Plain("账号已被服务商限制，请前往验证门户处理"), zh_tw: CatalogEntry::Plain("帳號已被服務商限制，請前往驗證頁面處理"), en: CatalogEntry::Plain("This account is restricted by the provider; complete verification first"), ja: CatalogEntry::Plain("このアカウントはプロバイダにより制限されています。先に認証手続きを完了してください"), ko: CatalogEntry::Plain("서비스 제공자에 의해 제한된 계정입니다. 먼저 인증 포털에서 인증을 완료하세요") })
     _ => catalog_entries_3(key)
   }
 }

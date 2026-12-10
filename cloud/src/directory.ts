@@ -31,6 +31,7 @@ import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
 import { DirectoryLocks, type LockRequestNotify } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
+import { DirectoryCompute, type ManagedSize } from "./directory/l4es";
 import { DirectoryRelays } from "./directory/relays";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
@@ -57,6 +58,7 @@ export class Directory extends DurableObject<Env> {
   #workspaces: DirectoryWorkspaces;
   #members: DirectoryMembers;
   #referrals: DirectoryReferrals;
+  #compute!: DirectoryCompute;
   #admin: DirectoryAdmin;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
@@ -129,6 +131,9 @@ export class Directory extends DurableObject<Env> {
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
       flushDevices: (force) => this.#locks.flushDevices(force),
       hubUrlFor: (hubEnabled) => this.#hub.urlForWorkspace(hubEnabled),
+      enableHub: (workspace) => void this.#hub.setWorkspaceHub(workspace, true),
+      managedEnrolled: (enrollment, station) => this.#compute.enrolled(enrollment, station),
+      managedWakeTarget: (workspace, station) => this.#compute.wakeTarget(workspace, station),
       stationHubFor: (rows) => this.#hub.stationHubFor(rows),
     };
     this.#locks = new DirectoryLocks(this.#db, host, this.lockSeen);
@@ -138,6 +143,7 @@ export class Directory extends DurableObject<Env> {
     this.#workspaces = new DirectoryWorkspaces(this.#db, host);
     this.#members = new DirectoryMembers(this.#db, host);
     this.#referrals = new DirectoryReferrals(this.#db, host);
+    this.#compute = new DirectoryCompute(this.#db, host, (sub, workspace, station) => this.#stations.removeStation(sub, workspace, station));
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#feedback = new DirectoryFeedback(this.#db, host);
     this.#hub = new DirectoryHub(this.#db, host);
@@ -732,15 +738,51 @@ export class Directory extends DurableObject<Env> {
   }
 
   workspaceL4es(sub: string, workspace: string) {
-    return this.#workspaces.l4es(sub, workspace);
+    return this.#compute.l4es(sub, workspace);
   }
 
-  setWorkspaceL4es(sub: string, workspace: string, verified: Parameters<DirectoryWorkspaces["setL4es"]>[2]) {
-    return this.#workspaces.setL4es(sub, workspace, verified);
+  l4esBeginGrant(sub: string, workspace: string, url: string, state: string, verifier: string) {
+    return this.#compute.beginGrant(sub, workspace, url, state, verifier);
   }
 
-  deleteWorkspaceL4es(sub: string, workspace: string) {
-    return this.#workspaces.deleteL4es(sub, workspace);
+  l4esTakeGrant(state: string) {
+    return this.#compute.takeGrant(state);
+  }
+
+  l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) {
+    return this.#compute.connect(sub, workspace, granted);
+  }
+
+  l4esRetired(limit: number) {
+    return this.#compute.retired(limit);
+  }
+
+  l4esRevoked(tokens: string[]) {
+    return this.#compute.revoked(tokens);
+  }
+
+  l4esDisconnect(sub: string, workspace: string) {
+    return this.#compute.disconnect(sub, workspace);
+  }
+
+  createManaged(sub: string, workspace: string, size: ManagedSize) {
+    return this.#compute.createManaged(sub, workspace, size);
+  }
+
+  managedMade(workspace: string, id: string, externalId: number) {
+    return this.#compute.managedMade(workspace, id, externalId);
+  }
+
+  managedFailed(workspace: string, id: string) {
+    return this.#compute.managedFailed(workspace, id);
+  }
+
+  managedDeleting(sub: string, workspace: string, id: string) {
+    return this.#compute.deleting(sub, workspace, id);
+  }
+
+  managedDeleted(sub: string, workspace: string, id: string) {
+    return this.#compute.deleted(sub, workspace, id);
   }
 
   hubWakeTarget(jwt: string, bodySha256B64: string, workspace: string, station: string) {

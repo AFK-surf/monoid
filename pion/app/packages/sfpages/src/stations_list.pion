@@ -122,6 +122,9 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
           for addr in station_keys.get() {
             xs.push("station/" + addr)
           }
+          if serverless_listed(core, here()) {
+            xs.push("serverless")
+          }
           xs
         }
         if !rigs.is_empty() {
@@ -169,6 +172,7 @@ pub fn stations_list_node(v : view::View, core : settings::Core, here : () -> se
         }, loc="src/sfpages/stations_list.pion@stillfail")
       }
       "hub" => hub_row_node(b, hub, fn() { (core.push)(.Hub) })
+      "serverless" => serverless_block_node(b, core, here)
       "rigs" => sf::section_heading_node(b, fn() { sf::t("web-pages.rigs.mode.tasks") }, loc="src/sfpages/stations_list.pion@stillfail")
       "devices" => sf::section_heading_node(b, fn() { sf::t("web-pages.devices.title") }, loc="src/sfpages/stations_list.pion@stillfail")
       k if k.starts_with("station/") => {
@@ -412,8 +416,9 @@ fn sl_station_row_node(b : view::View, core : settings::Core, s : () -> Option[c
           .shrink(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail")
           .min_width(.Is(Some(0.0)), loc="src/sfpages/stations_list.pion@stillfail")
           |> ignore
-          n.show(fn() { settings::is_this_machine(s()) }, fn(x) {
-            sf::pill_node(x, fn() { sf::t("web-pages.stations.thisMachine") }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
+          // (本机, or one still.fail runs at the workspace's L4ES: workspace_l4es.pion; one pill, so a row makes no more)
+          n.show(fn() { settings::is_this_machine(s()) || (!sample && serverless_of(core, s())) }, fn(x) {
+            sf::pill_node(x, fn() { sf::t(if settings::is_this_machine(s()) { "web-pages.stations.thisMachine" } else { "web-pages.settings.serverless.mark" }) }, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
           }, loc="src/sfpages/stations_list.pion@stillfail")
         }, loc="src/sfpages/stations_list.pion@stillfail")
         |> ignore
@@ -1044,3 +1049,14 @@ fn sl_joined(s : Option[codec::Json]) -> String {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: sl_wait_words
+
+///|
+/// Whether station `s` of the list is one of the workspace's serverless stations (its address `<workspace>/<id>`).
+fn serverless_of(core : settings::Core, s : Option[codec::Json]) -> Bool {
+  let address = settings::text(s, "station")
+  let cut = address.split("/")
+  if cut.length() != 2 {
+    return false
+  }
+  managed_station(core, settings::here_of(core, cut[0], ""), cut[1]) is Some(_)
+}
