@@ -587,9 +587,14 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       // with `listing.mine` (the same plaintext; a personal vault of the approver's own, checked above) and that version
       // granted. It is written on the request's own station alone, taken only by that station's receipt: its keeper
       // refuses a `mine` grant unless its own copy of the item is shared, so another station taking it first, or it
-      // held here alone, is not enough. Not taken there, nothing is signed (`vault_mine_untaken`: approve again once it
-      // is connected); the other stations are brought it as it spreads.
-      if !mine || vault_core::mine_listed(item) {
+      // held here alone, is not enough. If the request asked to share (`mineAsk`) and this device already holds a
+      // shared version (turned on elsewhere meanwhile), that signed version is pushed as a copy without bumping
+      // version. Not taken there (connectivity/timeout), nothing is signed (`vault_mine_untaken`: approve again once
+      // it is connected); deterministic errors pass through. If a newer or different item superseded the confirmed
+      // version while writing, refuse with `vault_conflict` so the earlier `bytes` is never sealed.
+      let mine_ask = vj_true(r, "mineAsk")
+      let already_mine = vault_core::mine_listed(item)
+      if !mine || (already_mine && !mine_ask) {
         renew_and_grant(item)
         return
       }
@@ -597,6 +602,42 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
         vault_core::zero_bytes(priv_key)
         vault_core::zero_bytes(bytes)
         k(Err(vault_err("vault_mine_shared", i18n::tr(self.lang, "core-misc.vault.mineShared", []))))
+      }
+      let push_target = fn(target : base_codec::Json, copy : Bool) -> Unit {
+        self.vault_put_item_k(ws, target, v, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match p {
+            Err(e) => {
+              vault_core::zero_bytes(priv_key)
+              vault_core::zero_bytes(bytes)
+              if !vault_mine_untaken(e) {
+                k(Err(e))
+              } else {
+                k(Err(vault_err("vault_mine_untaken", i18n::tr(self.lang, "core-misc.vault.mineUntaken", []))))
+              }
+            }
+            Ok(_) => {
+              let shared = match self.vault_items(ws, vid) {
+                Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => target }
+                Err(_) => target
+              }
+              if vj_true(shared, "deleted") || !vault_core::mine_listed(shared) {
+                refused()
+                return
+              }
+              if vj_num(shared, "epoch") != vj_num(target, "epoch") || vj_num(shared, "version") != vj_num(target, "version") || vj_sig(shared) != vj_sig(target) {
+                vault_core::zero_bytes(priv_key)
+                vault_core::zero_bytes(bytes)
+                k(Err(vault_err("vault_conflict", "the item changed while it was being written")))
+                return
+              }
+              renew_and_grant(shared)
+            }
+          }
+        }, copy, at=Some(station))
+      }
+      if already_mine {
+        push_target(item, true)
+        return
       }
       guard current && base_codec::json_get(item, "listing") is Some(_) else {
         refused()
@@ -610,31 +651,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
           vault_core::zero_bytes(bytes)
           k(Err(e))
         }
-        Ok(next) =>
-        self.vault_put_item_k(ws, next, v, cap, true, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-          match p {
-            Err(e) => {
-              vault_core::zero_bytes(priv_key)
-              vault_core::zero_bytes(bytes)
-              if e.code == "auth_stale" || e.code == "vault_conflict" {
-                k(Err(e))
-              } else {
-                k(Err(vault_err("vault_mine_untaken", i18n::tr(self.lang, "core-misc.vault.mineUntaken", []))))
-              }
-            }
-            Ok(_) => {
-              let shared = match self.vault_items(ws, vid) {
-                Ok(all) => match base_codec::json_obj_get(all, iid) { Some(i) => i; None => next }
-                Err(_) => next
-              }
-              if vj_true(shared, "deleted") || !vault_core::mine_listed(shared) {
-                refused()
-                return
-              }
-              renew_and_grant(shared)
-            }
-          }
-        }, at=Some(station))
+        Ok(next) => push_target(next, false)
       }
     }
     if vj_num(item, "epoch") >= vj_num(v, "epoch") {

@@ -373,3 +373,120 @@ test "vault mine: an item shared from the card (`mineAsk`) is written on the req
   let _ = rt.run_ready()
   vt_must(!unshared(st), "brought to the other station as it spreads")
 }
+
+test "vault mine: an approval sharing an item from the card refuses with `vault_conflict` when a newer shared version supersedes the write, never sealing the earlier plaintext" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-rotated", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", "")), "id")
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int(1800))])
+  let q = vault_merge(b6b3c_request("r_rot", vid, item, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mineAsk", base_codec::json_bool(true))])
+  st.requests.push(q)
+  core.station_memory_told(vt_addr(), "vault-request", q)
+  let _ = rt.run_ready()
+  // Station answers the approval's PUT with a concurrent rotation at version+1 (still listing.mine: true).
+  st.tomb.push(fn(body : base_codec::Json) -> base_codec::Json {
+    let next_ver = vj_num(body, "version") + 1L
+    match vault_core::sign_record(lw_keys().a1_sign, vault_core::tag_item, codec_to_form(vault_merge(body, [("version", base_codec::json_int64(next_ver))]))) {
+      Ok(value) => form_to_codec(value)
+      Err(e) => panic(e)
+    }
+  })
+  let args = "{" + vt_ws() + ",\"request\":\"r_rot\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":1800},\"mine\":true}"
+  let r = vt_call(core, 20, "vault.approve", args)
+  vt_must(vt_code(r) == "vault_conflict", "refused with vault_conflict: " + base_codec::json_stringify(r))
+  vt_must(st.count("POST /vault/grants") == 0, "no grant sealed with stale plaintext")
+  match st.items.get(vid + "/" + item) {
+    Some(x) => vt_must(vj_num(x, "version") == 2L, "station holds rotated v2: " + base_codec::json_stringify(x))
+    None => panic("item gone")
+  }
+}
+
+test "vault mine: when `mineAsk` was pending and local state already flipped to `mine: true` elsewhere, approval pushes the existing signed item to the requesting station without bumping version before signing the grant" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let st_b = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-flipped", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", "")), "id")
+  vr5_with_b(core, st_b)
+  core.vault_read_station(LW_WS + "/" + VR5_ST_B, true)
+  let _ = rt.run_ready()
+  let key = vid + "/" + item
+  vt_must(st_b.items.get(key).is_some(), "v0 held on second station")
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int(1800))])
+  let q = vault_merge(b6b3c_request("r_flip", vid, item, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mineAsk", base_codec::json_bool(true))])
+  st_b.requests.push(q)
+  core.station_memory_told(LW_WS + "/" + VR5_ST_B, "vault-request", q)
+  let _ = rt.run_ready()
+  // Cut off st_b while st receives shared v1 (so local core & st have v1 mine: true, but st_b still has v0 unshared).
+  st_b.refuse_items = true
+  let _ = vt_ok(vm_put(core, 12, vid, ",\"id\":\"" + item + "\"", ",\"mine\":true"))
+  let _ = rt.run_ready()
+  match st.items.get(key) {
+    Some(x) => vt_must(vj_num(x, "version") == 1L && vault_core::mine_listed(x), "st has shared v1")
+    None => panic("no item on st")
+  }
+  match st_b.items.get(key) {
+    Some(x) => vt_must(vj_num(x, "version") == 0L && !vault_core::mine_listed(x), "st_b still has unshared v0")
+    None => panic("no item on st_b")
+  }
+  let args = "{" + vt_ws() + ",\"request\":\"r_flip\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":1800},\"mine\":true}"
+  let refused = vt_call(core, 20, "vault.approve", args)
+  vt_must(vt_code(refused) == "vault_mine_untaken", "refused while st_b cannot take copy: " + base_codec::json_stringify(refused))
+  vt_must(st_b.count("POST /vault/grants") == 0, "no grant sent while st_b is unshared")
+
+  // Connected again: pushes existing v1 as a copy (no version bump) before posting the grant.
+  st_b.refuse_items = false
+  let _ = vt_ok(vt_call(core, 21, "vault.approve", args))
+  match st_b.items.get(key) {
+    Some(x) => vt_must(vj_num(x, "version") == 1L && vault_core::mine_listed(x), "st_b received v1 without version bump: " + base_codec::json_stringify(x))
+    None => panic("no item on st_b after approve")
+  }
+  match st.items.get(key) {
+    Some(x) => vt_must(vj_num(x, "version") == 1L, "no extra version written on st")
+    None => panic("no item on st")
+  }
+  let mut put_at = -1
+  let mut grant_at = -1
+  for i in 0..<st_b.seen.length() {
+    if st_b.seen[i] == "PUT /vault/items?copy=1" {
+      put_at = i
+    }
+    if st_b.seen[i] == "POST /vault/grants" {
+      grant_at = i
+    }
+  }
+  vt_must(put_at >= 0 && put_at < grant_at, "copy PUT precedes grant: " + put_at.to_string() + " " + grant_at.to_string())
+  vt_must(st_b.count("POST /vault/grants") == 1 && vj_true(vs_body(st_b, "POST /vault/grants"), "mine"), "mine grant sent")
+  vt_must(vs_granted(vs_body(st_b, "POST /vault/grants"), "r_flip").contains("ghp_x"), "sealed plaintext")
+}
+
+test "vault mine: deterministic `vault_invalid` refusal during `mineAsk` item write passes through instead of mapping to `vault_mine_untaken`" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vm-invalid", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let vid = vt_made(core, st)
+  let item = vj_text(vt_ok(vm_put(core, 11, vid, "", "")), "id")
+  let timeout = base_codec::json_obj([("kind", base_codec::json_str("fixed")), ("seconds", base_codec::json_int(1800))])
+  let q = vault_merge(b6b3c_request("r_inv", vid, item, []), [("timeout", timeout), ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])), ("mineAsk", base_codec::json_bool(true))])
+  st.requests.push(q)
+  core.station_memory_told(vt_addr(), "vault-request", q)
+  let _ = rt.run_ready()
+  // Broken receipt produces a deterministic `vault_invalid` error from `vault_put_item_k`.
+  st.broken_receipt = true
+  let args = "{" + vt_ws() + ",\"request\":\"r_inv\",\"scope\":\"chat\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":1800},\"mine\":true}"
+  let r = vt_call(core, 20, "vault.approve", args)
+  vt_must(vt_code(r) == "vault_invalid", "passes through vault_invalid: " + base_codec::json_stringify(r))
+  vt_must(st.count("POST /vault/grants") == 0, "no grant sent")
+}

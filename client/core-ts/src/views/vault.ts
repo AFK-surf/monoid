@@ -963,6 +963,21 @@ const isLockTrustRefusal = (e: CoreError): boolean =>
 const localFallback = (e: CoreError) =>
   e.status === undefined || e.status >= 500 || e.status === 408 || e.status === 429 || e.status === 404 || e.code === "vault_needs_lock" || e.code === "vault_handover";
 
+/// Whether a targeted `mine` item write failure means the requesting station could not take it right now
+/// (connectivity, timeout, handover, lock pending, 5xx/408/429), as opposed to a deterministic refusal (`vault_invalid`,
+/// `vault_conflict`, `vault_unknown`, `auth_stale`, etc.) that should pass through as-is.
+const mineUntaken = (e: CoreError): boolean =>
+  e.code === "vault_no_station"
+  || e.code === "vault_needs_lock"
+  || e.code === "vault_handover"
+  || e.code === "unavailable"
+  || e.code === "vault_error"
+  || e.code === "timeout"
+  || e.code === "network"
+  || e.code === "gone"
+  || e.code === "host"
+  || (e.status !== undefined && (e.status >= 500 || e.status === 408 || e.status === 429));
+
 function held(inner: Inner, ws: string): Held {
   const h = inner.data.record("vault", ws);
   return isObject(h) ? { ...EMPTY, ...(h as Partial<Held>) } : EMPTY;
@@ -10064,23 +10079,33 @@ export class Vaults {
       // (the same plaintext; a personal vault of the approver's own, checked above) and that version granted. It is
       // written on the request's own station alone, taken only by that station's receipt: its keeper refuses a `mine`
       // grant unless its own copy of the item is shared, so another station taking it first, or it held here alone,
-      // is not enough. Not taken there, nothing is signed (`vault_mine_untaken`: approve again once it is connected);
-      // the other stations are brought it as it spreads.
-      if (mine && item.listing?.mine !== true) {
-        if (item.listing === undefined || as !== lock) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+      // is not enough. If the request asked to share (`mineAsk`) and this device already holds a shared version (turned
+      // on elsewhere meanwhile), that signed version is pushed as a copy without bumping version. Not taken there
+      // (connectivity/timeout), nothing is signed (`vault_mine_untaken`: approve again once it is connected);
+      // deterministic errors pass through. If a newer or different item superseded the confirmed version while writing,
+      // refuse with `vault_conflict` so the earlier `bytes` is never sealed.
+      if (mine && (item.listing?.mine !== true || r.mineAsk === true)) {
+        const already = item.listing?.mine === true;
+        if (!already && (item.listing === undefined || as !== lock)) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
         yield* cap.assertValid();
-        const version = item.version + 1;
-        const nonce = new Uint8Array(12);
-        inner.host.randomBytes(nonce);
-        const ct = encryptWith(key, bytes, itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
-        const shared = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, listing: { ...item.listing, mine: true as const }, at: nowS(inner) }, TAG.item, signer);
-        const put = yield* Effect.result(self.#putItem(shared, v, cap, { at: station }));
+        let target: Item = item;
+        if (!already) {
+          const version = item.version + 1;
+          const nonce = new Uint8Array(12);
+          inner.host.randomBytes(nonce);
+          const ct = encryptWith(key, bytes, itemContext(self.ws, v.id, item.id, version, v.epoch), nonce);
+          target = sign({ v: 1 as const, ws: self.ws, vault: v.id, id: item.id, version, epoch: v.epoch, ct, listing: { ...item.listing!, mine: true as const }, at: nowS(inner) }, TAG.item, signer);
+        }
+        const put = yield* Effect.result(self.#putItem(target, v, cap, { at: station, ...(already ? { copy: true } : {}) }));
         if (put._tag === "Failure") {
-          if (put.failure.code === "auth_stale" || put.failure.code === "vault_conflict") return yield* Effect.fail(put.failure);
+          if (!mineUntaken(put.failure)) return yield* Effect.fail(put.failure);
           return yield* fail("vault_mine_untaken", t("core-misc.vault.mineUntaken"));
         }
-        item = items(inner, self.ws, v.id)[r.item] ?? shared;
+        item = items(inner, self.ws, v.id)[r.item] ?? target;
         if (item.deleted || item.listing?.mine !== true) return yield* fail("vault_mine_shared", t("core-misc.vault.mineShared"));
+        if (item.epoch !== target.epoch || item.version !== target.version || item.sig?.sig !== target.sig?.sig) {
+          return yield* fail("vault_conflict", "the item changed while it was being written");
+        }
       }
       // A sign-in's newer cookies ( 登录态 写回): written as its next version, and granted (not into a vault waiting
       // to be keyed anew: the cookies it holds granted).

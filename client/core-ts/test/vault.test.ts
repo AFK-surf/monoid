@@ -6621,3 +6621,105 @@ test("an item shared from the card (`mineAsk`) is written on the request's own s
   assert.equal(r.st.items.get(put.id)?.listing?.mine, true, "brought to the other station as it spreads");
   r.core.close();
 });
+
+test("an approval sharing an item from the card refuses with `vault_conflict` when a newer shared version supersedes the write, never sealing the earlier plaintext", async () => {
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_old" } }, listing });
+  const keeper = fill(6);
+  const timeout = { kind: "fixed" as const, seconds: 1800 };
+  const q: Request = { id: "r_rot", ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper), at: 1, status: "pending", timeout, mineAsk: true };
+  r.st.requests.push(q);
+  r.push("vault-request", q);
+  await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(500);
+  // While the approval's strict PUT is in flight, another device's newer shared version (version 2, mine: true) supersedes it.
+  stationLater(r.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/items") && req.body) {
+      const sent = JSON.parse(new TextDecoder().decode(req.body)) as Item;
+      const { sig: _, ...rest } = sent;
+      const rotated = sign({ ...rest, version: sent.version + 1, listing: { ...sent.listing!, mine: true as const } }, TAG.item, r.phone);
+      r.st.items.set(put.id, rotated);
+      return Promise.resolve(jsonResponse(200, { item: rotated }));
+    }
+    return undefined;
+  });
+  await fails(r.ask("vault.approve", { request: "r_rot", scope: "chat", timeout, mine: true }), "vault_conflict");
+  assert.equal(r.st.grants.length, 0, "no grant sealed with stale plaintext");
+  assert.equal(r.st.items.get(put.id)?.version, 2);
+  r.core.close();
+});
+
+test("when `mineAsk` was pending and local state already flipped to `mine: true` elsewhere, approval pushes the existing signed item to the requesting station without bumping version before signing the grant", async () => {
+  const r = await rig(false, true);
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_flipped" } }, listing });
+  await r.host.time.pass(1000);
+  assert.deepEqual([r.st.items.get(put.id)?.version, r.st2.items.get(put.id)?.version], [0, 0], "v0 on both");
+  const keeper = fill(6);
+  const timeout = { kind: "fixed" as const, seconds: 1800 };
+  const q: Request = { id: "r_flip", ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper), at: 1, status: "pending", timeout, mineAsk: true };
+  r.st2.requests.push(q);
+  await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(1000);
+  // Cut off st2 while st receives the shared v1 (so local core & st have v1 mine: true, but st2 still has v0 unshared).
+  const AT = "x-test-station";
+  const toSt2 = (req: HttpRequest) => req.headers.some(([k, v]) => k === AT && v === "st2");
+  const st2Log: string[] = [];
+  const off = { on: true };
+  stationLater(r.host, (req) => {
+    if (toSt2(req)) {
+      if (off.on && req.method === "PUT" && req.url.includes("/vault/items")) return Promise.resolve(jsonResponse(503, { error: "away", code: "unavailable" }));
+      if (req.method === "PUT" && req.url.includes("/vault/items")) st2Log.push(`PUT ${req.url.replace("https://stillfail.test/admin/api", "")}`);
+      if (req.method === "POST" && req.url.includes("/vault/grants")) st2Log.push("POST /vault/grants");
+    }
+    return undefined;
+  });
+  await r.ask("vault.putItem", { vault: id, id: put.id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_flipped" } }, listing: { ...listing, mine: true } });
+  await r.host.time.pass(500);
+  assert.deepEqual([r.st.items.get(put.id)?.version, r.st.items.get(put.id)?.listing?.mine], [1, true], "st has shared v1");
+  assert.deepEqual([r.st2.items.get(put.id)?.version, r.st2.items.get(put.id)?.listing?.mine], [0, undefined], "st2 still has unshared v0");
+
+  // While st2 is still away, approving r_flip refuses with vault_mine_untaken and signs nothing.
+  await fails(r.ask("vault.approve", { request: "r_flip", scope: "chat", timeout, mine: true }), "vault_mine_untaken");
+  assert.equal(r.st2.grants.length, 0);
+
+  // When st2 is reachable again, approving pushes existing v1 as a copy (no version bump) before posting the grant.
+  off.on = false;
+  await r.ask("vault.approve", { request: "r_flip", scope: "chat", timeout, mine: true });
+  assert.deepEqual([r.st2.items.get(put.id)?.version, r.st2.items.get(put.id)?.listing?.mine], [1, true], "st2 received v1 without bumping version");
+  assert.equal(r.st.items.get(put.id)?.version, 1, "no extra version written");
+  const putIdx = st2Log.findIndex((x) => x.startsWith("PUT /vault/items?copy=1"));
+  const grantIdx = st2Log.indexOf("POST /vault/grants");
+  assert.ok(putIdx >= 0 && putIdx < grantIdx, `copy PUT precedes grant: ${JSON.stringify(st2Log)}`);
+  assert.equal(r.st2.grants.length, 1);
+  assert.equal((r.st2.grants[0] as any).mine, true);
+  assert.equal(JSON.parse(new TextDecoder().decode(openSeal(keeper, (r.st2.grants[0] as any).secret, grantContext("ws", "r_flip")))).fields.value, "ghp_flipped");
+  r.core.close();
+});
+
+test("deterministic `vault_invalid` refusal during `mineAsk` item write passes through instead of mapping to `vault_mine_untaken`", async () => {
+  const r = await rig();
+  r.putLock();
+  const { made: id } = await r.ask("vault.setup", {});
+  const listing = { name: "gh", kind: "token", modes: ["proxy"], hosts: ["api.github.com"] };
+  const put = await r.ask("vault.putItem", { vault: id, plain: { kind: "token", name: "GitHub", fields: { value: "ghp_inv" } }, listing });
+  const keeper = fill(6);
+  const timeout = { kind: "fixed" as const, seconds: 1800 };
+  const q: Request = { id: "r_inv", ws: "ws", vault: id, item: put.id, session: "k1", chat: "7", mode: "proxy", reason: "list PRs", hosts: ["api.github.com"], box: boxPublic(keeper), at: 1, status: "pending", timeout, mineAsk: true };
+  r.st.requests.push(q);
+  r.push("vault-request", q);
+  await r.watch(2, { topic: "vaults", workspace: "ws" });
+  await r.host.time.pass(500);
+  stationLater(r.host, (req) => {
+    if (req.method === "PUT" && req.url.includes("/vault/items")) return Promise.resolve(jsonResponse(400, { error: "bad item", code: "vault_invalid" }));
+    return undefined;
+  });
+  await fails(r.ask("vault.approve", { request: "r_inv", scope: "chat", timeout, mine: true }), "vault_invalid");
+  assert.equal(r.st.grants.length, 0);
+  r.core.close();
+});

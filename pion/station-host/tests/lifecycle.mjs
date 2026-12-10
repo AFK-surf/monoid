@@ -138,7 +138,7 @@ try {
     "live.plans": [["a", 3]],
     "live.tails": [1],
     vault: {
-      keeper: { boxes: [carriedBox], held: [] },
+      keeper: { boxes: [carriedBox], held: [], pool: [] },
       unsaved: [],
     },
   };
