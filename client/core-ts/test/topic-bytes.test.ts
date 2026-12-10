@@ -37,6 +37,8 @@ import { base, started } from "./station-fixture.ts";
 import { applyKeyed } from "../src/collections.ts";
 import { setup } from "./views-rig.ts";
 import { ASKED, CAUSES, CHANGELOG_PAGE, LONG, causesOfAll, topicOf, held, firstOfAll } from "./real-size-asked.ts";
+// (the app's real-size values, on the same sweep: real-size-app.ts, its test run here)
+import "./real-size-app.ts";
 
 holdLanguage();
 // deno-lint-ignore no-explicit-any
@@ -501,9 +503,6 @@ test("what each topic the app asks is sent whole fills what its shape declares",
   assert.deepEqual(faults, []);
 });
 
-/// What goes out to each of `ASKED` as each cause of `CAUSES` happens (real-size-asked.ts), made once for the tests here.
-let causesMade: ReturnType<typeof causesOfAll> | undefined;
-const causesSent = () => (causesMade ??= causesOfAll());
 
 /// What op `op` (a keyed message's) does, where, and what it weighs: as a line of the table.
 const opLine = (op: J) => `        ${(["put", "patch", "drop", "move", "set", "append", "remove"].find((k) => k in op) ?? "?").padEnd(6)} ${JSON.stringify(op.path).padEnd(42)} ${JSON.stringify(op.key ?? "").slice(0, 40).padEnd(40)} ${String(bytes(op)).padStart(9)} B`;
@@ -513,7 +512,7 @@ test("what each topic the app asks is sent as the workspace changes holds to its
   const rows: { name: string; bytes: number; bar: number; value?: unknown }[] = [];
   /// Of each message over the bar, its ops (or that it is a value whole), the heaviest first.
   const ops: string[] = [];
-  for (const { cause, sent } of await causesSent()) {
+  for (const { cause, sent } of await causesOfAll()) {
     for (const [name, messages] of sent) {
       const sizes = messages.map(bytes);
       const top = Math.max(...sizes);
@@ -566,7 +565,7 @@ const REACHED_ELSEWHERE: Record<string, string> = { live: "a working agent's str
 
 test("every way the app asks a topic has a change weighed, or says why it has none", async () => {
   const reached = new Map<string, string[]>();
-  for (const { cause, sent } of await causesSent()) for (const name of sent.keys()) reached.set(name, [...(reached.get(name) ?? []), cause]);
+  for (const { cause, sent } of await causesOfAll()) for (const name of sent.keys()) reached.set(name, [...(reached.get(name) ?? []), cause]);
   for (const [name, test] of Object.entries(REACHED_ELSEWHERE)) reached.set(name, [...(reached.get(name) ?? []), test]);
   const faults: string[] = [];
   for (const name of Object.keys(ASKED)) {
