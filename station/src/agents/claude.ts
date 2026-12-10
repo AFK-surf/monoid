@@ -364,9 +364,10 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
       const baseMcpUrl = normalizeMcpUrl(options.mcpUrl);
       mcpServersConfig.stillfail = { type: "http", url: `${baseMcpUrl}/core`, headers: authHeader };
       const seenExtra = new Set<string>();
-      // (`<name>@<station>`: another station's server, its route pinned to that station for this process's life)
+      // (`[<display>=]<server>[@<station>]`: shown as `sf-<display>`; another station's server, its route pinned to
+      // that station for this process's life)
       for (const srv of options.mcpServers ?? []) {
-        const name = srv.split("@")[0]!;
+        const name = srv.split("@")[0]!.split("=")[0]!;
         if (!name || name === "stillfail" || seenExtra.has(name)) continue;
         seenExtra.add(name);
         mcpServersConfig[`sf-${name}`] = {

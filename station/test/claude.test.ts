@@ -193,7 +193,7 @@ describe("the Claude Code driver", { concurrency: true }, () => {
 
   test("each external server is mounted as sf-<name>, another station's pinned to it and `ember` like any other", async () => {
     const d = driver();
-    const o = options({ mcpServers: ["winnow@bbbb2222", "ember", "cft"] });
+    const o = options({ mcpServers: ["winnow@bbbb2222", "ember", "cft", "aaaa11_winnow=winnow@aaaa1111"] });
     const session = await d.open(o, listen().push);
     await eventually(() => existsSync(o.dump) && readFileSync(o.dump, "utf8").endsWith("\n"));
     const args = JSON.parse(readFileSync(o.dump, "utf8").trim()).argv as string[];
@@ -203,6 +203,8 @@ describe("the Claude Code driver", { concurrency: true }, () => {
       "sf-winnow": `${o.mcpUrl}/x/winnow%40bbbb2222`,
       "sf-ember": `${o.mcpUrl}/x/ember`,
       "sf-cft": `${o.mcpUrl}/x/cft`,
+      // (shown otherwise than its server's real name: `<display>=<server>@<station>`)
+      "sf-aaaa11_winnow": `${o.mcpUrl}/x/aaaa11_winnow%3Dwinnow%40aaaa1111`,
     });
     await session.dispose();
   });

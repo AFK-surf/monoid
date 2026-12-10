@@ -331,6 +331,9 @@ export class McpEndpoint {
   private dynamicMounts?: (session: string) => readonly string[];
   private resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+  /// The station's own tools a session is withheld, read at once (comma/cmft.ts `withheldFor`): `/mcp/core` needs
+  /// nothing else of `sessionTools`, whose session servers' handshake it must not wait on.
+  private withheldFor?: (session: string) => ReadonlySet<string> | undefined;
 
   constructor(
     resolve: (token: string) => string | undefined,
@@ -344,6 +347,7 @@ export class McpEndpoint {
       dynamicMounts?: (session: string) => readonly string[];
       resolveDynamicTool?: (session: string, name: string, server?: string) => Promise<Tool | undefined> | Tool | undefined;
       sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
+      withheldFor?: (session: string) => ReadonlySet<string> | undefined;
     },
   ) {
     this.tools = typeof tools === "function" ? tools : () => tools;
@@ -356,11 +360,25 @@ export class McpEndpoint {
     this.dynamicMounts = options?.dynamicMounts;
     this.resolveDynamicTool = options?.resolveDynamicTool;
     this.sessionTools = options?.sessionTools;
+    this.withheldFor = options?.withheldFor;
   }
 
-  /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`).
-  setSessionTools(provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined): void {
+  /// Installs or clears the per-session isolated MCP tool provider (e.g. CMFT v2 `session_mcp`) and what it withholds.
+  setSessionTools(
+    provider: ((session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot) | undefined,
+    withheldFor?: (session: string) => ReadonlySet<string> | undefined,
+  ): void {
     this.sessionTools = provider;
+    this.withheldFor = provider === undefined ? undefined : withheldFor;
+  }
+
+  /// What `/mcp/core` reads of a session's own tools: only what it is withheld, at once where that is known apart.
+  private async coreScoped(session: string): Promise<SessionToolsSnapshot> {
+    if (this.withheldFor) {
+      const withheld = this.withheldFor(session);
+      return withheld === undefined ? { tools: [] } : { tools: [], withheld };
+    }
+    return { tools: [], withheld: (await this.readSessionTools(session)).withheld };
   }
 
   private async readSessionTools(session: string): Promise<SessionToolsSnapshot> {
@@ -426,7 +444,8 @@ export class McpEndpoint {
       if (shadowed?.has(t.mcpServer)) continue;
       names.add(t.mcpServer);
     }
-    for (const m of this.dynamicMounts?.(session) ?? []) if (!shadowed?.has(m.split("@")[0]!)) names.add(m);
+    // (a mount's display name, `[<display>=]<server>[@<station>]`, is what a session server of that name shadows)
+    for (const m of this.dynamicMounts?.(session) ?? []) if (!shadowed?.has(m.split("@")[0]!.split("=")[0]!)) names.add(m);
     return [...names].sort();
   }
 
@@ -487,11 +506,11 @@ export class McpEndpoint {
         if (scope.kind === "core") {
           const [extra, scoped] = await Promise.all([
             this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
-            this.readSessionTools(session),
+            this.coreScoped(session),
           ]);
           const nativeExtra = extra.filter((t) => !t.mcpServer);
           const coreTools = this.tools().filter((t) => !t.mcpServer);
-          const merged = this.mergeTools(coreTools, nativeExtra, { tools: [], withheld: scoped.withheld });
+          const merged = this.mergeTools(coreTools, nativeExtra, scoped);
           const { loaded } = this.listing?.(session) ?? {};
           const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN_SET.has(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
           return reply({ result: { tools: merged.filter((t) => !HIDDEN_SET.has(t.name)).map(say) } });
@@ -516,7 +535,7 @@ export class McpEndpoint {
         this.heardBy.set(session, this.heard(session) + 1);
         let name = typeof params?.name === "string" ? params.name : "";
         let given = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-        const scoped = await this.readSessionTools(session);
+        const scoped = scope.kind === "core" ? await this.coreScoped(session) : await this.readSessionTools(session);
         // One left undeclared, called through INDIRECT: its description and parameters, or its run as any call's; no
         // name, the list of them (its declaration may name none, `indirectTool`).
         let reached: Tool | undefined;
