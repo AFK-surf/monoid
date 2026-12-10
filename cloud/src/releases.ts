@@ -4,6 +4,7 @@
 // answered as multipart/byteranges. The bucket reads one range at a time, so ranges near each other are read as one.
 
 import { TUI_ARCHIVE } from "./install-tui.ts";
+import { L4ES_IMAGE } from "./install.ts";
 
 /** The part of R2Bucket this needs. */
 export interface ReleaseBucket {
@@ -21,7 +22,7 @@ const MAX_READS = 40;
 export const VERSIONED = /^(fonts|natives)\/|-[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)(\.blockmap|\.raw\.zst|\.from-[0-9]+\.delta)?$|^desktop\/web\/stillfail-beta-web-[0-9.]+\.tar\.gz$|-[0-9]+\.apk(\.from-[0-9]+\.delta)?$|^linux\/stillfail-mbui-[0-9]+-(x64|arm64)-linux\.tar\.gz\.from-[0-9]+\.delta$|^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f]{64}-|^node\/node-v[0-9.]+-[a-z0-9-]+\.(tar\.gz|zip)(\.sha256)?$|^modules\/[a-z][a-z0-9]*\/[a-z][a-z0-9]*-0\.1\.[0-9]+(-[a-z0-9-]+)?\.tar\.gz$|^site\/film-[a-z]+-[0-9]+\.mp4$/;
 
 /** Whether `file` is immutable (content- or version-addressed) and safe to cache at Cloudflare's edge. */
-export const isImmutableRelease = (file: string): boolean => VERSIONED.test(file) || TUI_ARCHIVE.test(file);
+export const isImmutableRelease = (file: string): boolean => VERSIONED.test(file) || TUI_ARCHIVE.test(file) || L4ES_IMAGE.test(file);
 
 /**
  * Serves an immutable release through Cloudflare's edge cache (`caches.default`) when available, so repeated downloads

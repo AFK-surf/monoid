@@ -1,10 +1,13 @@
 // The API Worker's side of a workspace's L4ES compute (directory/l4es.ts keeps the records): connecting an L4ES
 // workspace by OAuth 2.0 (RFC 6749 authorization code with RFC 7636 PKCE S256, endpoints found by RFC 8414 metadata,
 // the token given back by RFC 7009 revocation), its sandboxes made and deleted for managed stations, and Hub's wakes
-// forwarded, each call to L4ES an RFC 6750 bearer request with the granted token. still.fail is a public client there
-// (`L4ES_CLIENT_ID`), whose redirect URI, this cloud's `/v1/l4es/callback`, L4ES's operator registers.
+// forwarded, each call to L4ES an RFC 6750 bearer request with the granted token. Monoid is a public client there
+// (`L4ES_CLIENT_ID`), whose redirect URI, this cloud's `/v1/l4es/callback`, L4ES's operator registers. The station's
+// system image is Monoid's own (station/l4es), added to the workspace as a custom image (L4ES §27) as a station is made.
 import * as oauth from "oauth4webapi";
 import { readText, reply } from "./auth";
+import { L4ES_IMAGE_MANIFEST } from "./install.ts";
+import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
 import type { L4esAccess, ManagedSize } from "./directory/l4es";
 import { MANAGED_SIZES } from "./directory/l4es";
@@ -13,12 +16,12 @@ import { validKeyHex } from "./grants";
 import { hubBearerToken, readRequestBytes, sha256B64Url } from "./hub-identity";
 
 const DEFAULT_L4ES = "https://l4es.afk.surf";
-const DEFAULT_CLIENT_ID = "stillfail";
-/** What still.fail asks of an L4ES workspace: waking its stations, and making and deleting their sandboxes. */
-const SCOPES = ["wake", "sandboxes"];
+const DEFAULT_CLIENT_ID = "monoid";
+/** What Monoid asks of an L4ES workspace: waking its stations, making and deleting their sandboxes, adding their image. */
+const SCOPES = ["wake", "sandboxes", "images"];
 const MAX_RESPONSE_BYTES = 16 * 1024;
-/** The operator image a managed station runs (l4h-sandbox's `stillfail-station`). */
-const STATION_IMAGE = "stillfail-station";
+/** The name of the station's image among the workspace's custom images (L4ES §27). */
+const STATION_IMAGE = "monoid-station";
 
 /** The L4ES service this cloud connects to (`L4ES_ORIGIN`): https, or http on loopback for a local setup. */
 function l4esOrigin(env: Env): URL {
@@ -155,7 +158,53 @@ async function l4esCall(access: Pick<L4esAccess, "url" | "token">, method: strin
   return { status: response.status, data: data as Record<string, unknown> };
 }
 
-const sandboxName = (id: string) => `stillfail-${id}`;
+const sandboxName = (id: string) => `monoid-${id}`;
+
+type StationImage = { url: string; sha256: string; verity: { root_hash: string; salt: string; data_blocks: number } };
+
+/** The station image a new serverless station gets, as its manifest in the releases bucket says (this cloud's or the one it shares stations with); null while none is published. */
+async function stationImage(env: Env): Promise<StationImage | null> {
+  const asked = new Request(`${env.PUBLIC_ORIGIN}/releases/${L4ES_IMAGE_MANIFEST}`);
+  let answer = await serveRelease(asked, env.RELEASES, L4ES_IMAGE_MANIFEST, "application/json");
+  if (answer.status === 404 && env.RELEASES_UPSTREAM) {
+    await answer.body?.cancel().catch(() => {});
+    answer = await upstreamRelease(asked, env.RELEASES_UPSTREAM, L4ES_IMAGE_MANIFEST);
+  }
+  if (answer.status !== 200) {
+    await answer.body?.cancel().catch(() => {});
+    return null;
+  }
+  const said = JSON.parse(await readText(answer, MAX_RESPONSE_BYTES)) as { file?: unknown; sha256?: unknown; verity?: { root_hash?: unknown; salt?: unknown; data_blocks?: unknown } };
+  const hex = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{64}$/.test(v);
+  const { verity } = said;
+  if (typeof said.file !== "string" || !/^l4es\/monoid-station-[0-9a-f]{64}\.erofs\.zst$/.test(said.file) || !hex(said.sha256) || !hex(verity?.root_hash) || !hex(verity?.salt) || !positiveId(verity?.data_blocks)) return null;
+  return { url: `${env.PUBLIC_ORIGIN}/releases/${said.file}`, sha256: said.sha256, verity: { root_hash: verity.root_hash, salt: verity.salt, data_blocks: verity.data_blocks } };
+}
+
+/**
+ * The workspace's L4ES has the station image as now published: kept when it has this one, replaced when it has an
+ * older one (a soft delete there: sandboxes on it keep it), added when it has none; a Response when it cannot be.
+ */
+async function ensureStationImage(access: L4esAccess, image: StationImage): Promise<Response | null> {
+  const at = `/api/workspaces/${access.org_id}/images`;
+  const listed = await l4esCall(access, "GET", at);
+  if (listed.status === 401 || listed.status === 403) return reconnect();
+  if (listed.status !== 200 || !Array.isArray(listed.data.images)) return reply({ error: "l4es_refused" }, 502);
+  const images = listed.data.images as { name?: unknown; sha256?: unknown }[];
+  const held = images.find((i) => i.name === STATION_IMAGE);
+  if (held?.sha256 === image.sha256) return null;
+  if (held) {
+    const { status } = await l4esCall(access, "DELETE", `${at}/${STATION_IMAGE}`);
+    if (status === 401 || status === 403) return reconnect();
+    if (status !== 404 && (status < 200 || status > 299)) return reply({ error: "l4es_refused" }, 502);
+  } else if (images.length >= (positiveId(listed.data.max) ? listed.data.max : 5)) {
+    return reply({ error: "l4es_images_full" }, 409);
+  }
+  const added = await l4esCall(access, "POST", at, { name: STATION_IMAGE, url: image.url, sha256: image.sha256, verity: image.verity });
+  if (added.status === 401 || added.status === 403) return reconnect();
+  if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
+  return null;
+}
 
 /**
  * `POST /v1/workspaces/:id/serverless-stations {size?}`: a managed station's record and enrollment made (directory/l4es.ts
@@ -165,9 +214,16 @@ const sandboxName = (id: string) => `stillfail-${id}`;
 export async function createServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, input: Record<string, unknown>, env: Env): Promise<Response | object> {
   const size = input.size === undefined ? "standard" : input.size;
   if (!MANAGED_SIZES.includes(size as ManagedSize)) return reply({ error: "invalid_request" }, 400);
+  const image = await stationImage(env);
+  if (!image) return reply({ error: "station_image_unavailable" }, 503);
   const made = await dir.createManaged(sub, workspace, size as ManagedSize);
   const name = sandboxName(made.managed.id);
   try {
+    const refused = await ensureStationImage(made.l4es, image);
+    if (refused) {
+      await dir.managedFailed(workspace, made.managed.id);
+      return refused;
+    }
     const { status, data } = await l4esCall(made.l4es, "POST", `/api/workspaces/${made.l4es.org_id}/sandboxes`, {
       name,
       image: STATION_IMAGE,
@@ -180,7 +236,7 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       env: { STILLFAIL_ORIGIN: env.PUBLIC_ORIGIN },
       secrets: { STILLFAIL_ENROLL_TOKEN: made.token },
       required_secrets: [],
-      metadata: { stillfail_workspace: workspace },
+      metadata: { monoid_workspace: workspace },
     });
     if ((status === 200 || status === 201) && positiveId(data.id)) {
       await dir.managedMade(workspace, made.managed.id, data.id);

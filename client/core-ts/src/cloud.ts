@@ -184,6 +184,8 @@ function message(code: string): string | null {
     l4es_in_use: "core-misc.cloud.l4es_in_use",
     l4es_not_connected: "core-misc.cloud.l4es_not_connected",
     hub_not_configured: "core-misc.cloud.hub_not_configured",
+    station_image_unavailable: "core-misc.cloud.station_image_unavailable",
+    l4es_images_full: "core-misc.cloud.l4es_images_full",
     invalid_relay: "core-misc.cloud.invalid_relay",
     invalid_relays: "core-misc.cloud.invalid_relays",
     already_member: "core-misc.cloud.already_member",

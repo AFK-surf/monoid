@@ -69,7 +69,7 @@ export interface Env {
   RELAY_URL?: string;
   /** The L4ES service workspaces connect their compute from (l4es.ts): its OAuth issuer, https://l4es.afk.surf by default. */
   L4ES_ORIGIN?: string;
-  /** still.fail's OAuth client id there (`stillfail` by default). */
+  /** Monoid's OAuth client id there (`monoid` by default). */
   L4ES_CLIENT_ID?: string;
   /** "globalping": the relays are probed from China's networks every half hour (probes.ts). */
   RELAY_PROBES?: string;

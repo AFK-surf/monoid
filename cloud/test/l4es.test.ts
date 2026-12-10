@@ -32,6 +32,8 @@ function fakeL4es() {
     /** The token the token endpoint grants now, and the one the API takes. */
     access: ACCESS,
     create: { status: 201, body: JSON.stringify({ id: 34, name: "x", state: "pending" }) },
+    /** The workspace's custom images (L4ES §27), as its images API keeps them. */
+    images: [] as { name: string; sha256: string }[],
     wake: { status: 202, body: '{"status":"retry","code":"starting","retry_after_ms":1000}' },
   };
   const respond = (request: OutboundRequest) => {
@@ -45,13 +47,24 @@ function fakeL4es() {
     if (url.pathname === "/oauth/token") {
       const form = new URLSearchParams(body);
       const verified = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url") === state.challenge;
-      if (state.tokenError || form.get("grant_type") !== "authorization_code" || form.get("client_id") !== "stillfail" || form.get("code") !== state.code || !verified) {
+      if (state.tokenError || form.get("grant_type") !== "authorization_code" || form.get("client_id") !== "monoid" || form.get("code") !== state.code || !verified) {
         return json(400, { error: state.tokenError ?? "invalid_grant" });
       }
-      return json(200, { access_token: state.access, token_type: "Bearer", scope: "wake sandboxes", workspace_id: 21, workspace_name: "Example Compute" });
+      return json(200, { access_token: state.access, token_type: "Bearer", scope: "wake sandboxes images", workspace_id: 21, workspace_name: "Example Compute" });
     }
     if (url.pathname === "/oauth/revoke") return { status: 200 };
     if (request.headers.authorization !== `Bearer ${state.access}`) return { status: 401, headers: { "www-authenticate": 'Bearer error="invalid_token"' } };
+    if (url.pathname === "/api/workspaces/21/images") {
+      if (request.method === "GET") return json(200, { default: "standard", standard: {}, max: 5, images: state.images });
+      const added = JSON.parse(body) as { name: string; sha256: string };
+      state.images.push({ name: added.name, sha256: added.sha256 });
+      return json(201, added);
+    }
+    if (request.method === "DELETE" && url.pathname.startsWith("/api/workspaces/21/images/")) {
+      const name = url.pathname.split("/").at(-1);
+      state.images = state.images.filter((i) => i.name !== name);
+      return { status: 204 };
+    }
     if (request.method === "POST" && url.pathname === "/api/workspaces/21/sandboxes") return { ...state.create, headers: { "content-type": "application/json" } };
     if (request.method === "DELETE") return { status: 204 };
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
@@ -97,7 +110,7 @@ test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the bi
   const denied = await authorize(h, owner, root, l4es, (state) => ({ error: "access_denied", state }));
   assert.equal(denied.at.origin + denied.at.pathname, L4ES + "/oauth/authorize");
   assert.deepEqual(Object.fromEntries([...denied.at.searchParams].filter(([k]) => !["state", "code_challenge"].includes(k))), {
-    response_type: "code", client_id: "stillfail", redirect_uri: h.origin + "/v1/l4es/callback", scope: "wake sandboxes", code_challenge_method: "S256",
+    response_type: "code", client_id: "monoid", redirect_uri: h.origin + "/v1/l4es/callback", scope: "wake sandboxes images", code_challenge_method: "S256",
   });
   assert.equal(denied.location.href, `${h.origin}/l4es/connected?workspace=${ws}&error=l4es_denied`);
   const again = await h.fetch(`/v1/l4es/callback?code=x&state=${denied.state}`, { redirect: "manual" });
@@ -123,7 +136,7 @@ test("Connecting L4ES runs OAuth with PKCE and keeps the granted token as the bi
   l4es.state.access = "sbx_app_second_access";
   await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
   assert.equal((await (await owner("GET", root + "/l4es")).json() as { l4es: { token_prefix: string } }).l4es.token_prefix, "sbx_app_seco");
-  assert.deepEqual(revoked(), [{ token: ACCESS, client_id: "stillfail" }]);
+  assert.deepEqual(revoked(), [{ token: ACCESS, client_id: "monoid" }]);
   assert.equal((await member("DELETE", root + "/l4es")).status, 403);
   assert.deepEqual(await (await owner("DELETE", root + "/l4es")).json(), { l4es: null });
   assert.deepEqual(revoked().map((r) => r.token), [ACCESS, "sbx_app_second_access"]);
@@ -149,6 +162,11 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
     assert.equal((await r.json() as { error: string }).error, error);
   };
 
+  await refusal(await make(), 503, "station_image_unavailable");
+  // The station image as monoid-station-image.yml publishes it.
+  const image = { file: `l4es/monoid-station-${"a".repeat(64)}.erofs.zst`, sha256: "a".repeat(64), verity: { root_hash: "b".repeat(64), salt: "c".repeat(64), data_blocks: 289100 } };
+  const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+  await bucket.put("l4es/monoid-station.json", JSON.stringify(image));
   await refusal(await make(), 409, "l4es_not_connected");
   l4es.state.code = "the-code";
   await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
@@ -157,6 +175,11 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal((await member("POST", root + "/serverless-stations", {})).status, 403);
   await refusal(await make("huge"), 400, "invalid_request");
 
+  // A workspace with no room for another image is told so before anything is made.
+  l4es.state.images = ["a", "b", "c", "d", "e"].map((name) => ({ name, sha256: "0".repeat(64) }));
+  await refusal(await make(), 409, "l4es_images_full");
+  // An older station image is replaced (a soft delete there), the rest left alone.
+  l4es.state.images = [{ name: "mine", sha256: "0".repeat(64) }, { name: "monoid-station", sha256: "9".repeat(64) }];
   // L4ES no longer takes the token: nothing is left behind, and the person is told to connect again.
   l4es.state.create = { status: 401, body: '{"error":"invalid_token"}' };
   await refusal(await make(), 409, "l4es_reconnect");
@@ -170,18 +193,27 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   const { managed } = await made.json() as { managed: { id: string; name: string } };
   assert.deepEqual(managed, { id: managed.id, provider: "l4es", name: managed.name, size: "large", created_at: h.now() });
   const create = l4es.calls.at(-1)!;
+  assert.deepEqual(l4es.state.images, [{ name: "mine", sha256: "0".repeat(64) }, { name: "monoid-station", sha256: image.sha256 }]);
+  const addedImage = l4es.calls.filter((c) => c.method === "POST" && c.path === "/api/workspaces/21/images").at(-1)!;
+  assert.deepEqual(JSON.parse(addedImage.body), { name: "monoid-station", url: `${h.origin}/releases/${image.file}`, sha256: image.sha256, verity: image.verity });
+  const imageCalls = l4es.calls.filter((c) => c.path.startsWith("/api/workspaces/21/images")).length;
   assert.equal(create.auth, `Bearer ${ACCESS}`);
   assert.equal(create.path, "/api/workspaces/21/sandboxes");
   const sent = JSON.parse(create.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } };
   const enrollToken = sent.secrets.STILLFAIL_ENROLL_TOKEN;
   assert.deepEqual(sent, {
-    name: `stillfail-${managed.id}`, image: "stillfail-station", volume: `stillfail-${managed.id}`, size: "large",
+    name: `monoid-${managed.id}`, image: "monoid-station", volume: `monoid-${managed.id}`, size: "large",
     semi_persistent: true, keep: true, start: true, env: { STILLFAIL_ORIGIN: h.origin },
-    secrets: { STILLFAIL_ENROLL_TOKEN: enrollToken }, required_secrets: [], metadata: { stillfail_workspace: ws },
+    secrets: { STILLFAIL_ENROLL_TOKEN: enrollToken }, required_secrets: [], metadata: { monoid_workspace: ws },
   });
   const workspaces = await (await admin("GET", "/v1/admin/workspaces")).json() as { workspaces: { id: string; hub_enabled: boolean }[] };
   assert.equal(workspaces.workspaces.find((w) => w.id === ws)?.hub_enabled, true);
 
+  // A second station finds the image there and adds nothing.
+  const second = await make();
+  assert.equal(second.status, 200);
+  assert.deepEqual(l4es.calls.filter((c) => c.path.startsWith("/api/workspaces/21/images")).map((c) => c.method).slice(imageCalls), ["GET"]);
+  assert.equal((await owner("DELETE", `${root}/serverless-stations/${(await second.json() as { managed: { id: string } }).managed.id}`)).status, 200);
   // The machine enrolls with the minted enrollment: the record names its station, for every member.
   const station = await enrollStation(h, enrollToken);
   assert.equal(station.status, 200);
@@ -236,8 +268,8 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal((await member("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 403);
   assert.equal((await owner("DELETE", `${root}/serverless-stations/${managed.id}`)).status, 200);
   assert.deepEqual(l4es.calls.slice(-2).map((c) => `${c.method} ${c.path} ${c.auth}`), [
-    `DELETE /api/workspaces/21/sandboxes/stillfail-${managed.id}?force=1 Bearer ${ACCESS}`,
-    `DELETE /api/workspaces/21/volumes/stillfail-${managed.id} Bearer ${ACCESS}`,
+    `DELETE /api/workspaces/21/sandboxes/monoid-${managed.id}?force=1 Bearer ${ACCESS}`,
+    `DELETE /api/workspaces/21/volumes/monoid-${managed.id} Bearer ${ACCESS}`,
   ]);
   const after = await (await owner("GET", root)).json() as { stations: { id: string }[] };
   assert.ok(!("managed" in after));
