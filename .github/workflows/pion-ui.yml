@@ -1394,8 +1394,34 @@ jobs:
             --include-file panel_node_wbtest_test.pion \
             --include-file row_swipe_refused_wbtest_test.pion \
             --include-file reader_layout_wbtest_test.pion \
+            --include-file motion_press_wbtest_test.pion \
+            --save-testbin "$RUNNER_TEMP/sfapp.testbin" \
             --chunk-size 4 --jobs 4
           echo "Phase sfapp ui-motion (60+120fps, ${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
+
+      # (a few screens of the press sweep ui-switches.yml runs whole each day: the switches that once changed twice,
+      # and switches_known_upstream_red.json's, each as its own reds say, on the testbin just linked)
+      - name: Press a few screens' switches (shard ${{ matrix.shard }})
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/pion/app"
+          T0="$(date +%s)"
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard "${{ matrix.shard }}" \
+            --reuse-testbin "$RUNNER_TEMP/sfapp.testbin" \
+            --include-name-substr "switches still: screen 38" \
+            --include-name-substr "switches still: screen 48" \
+            --include-name-substr "switches still: screen 58" \
+            --include-name-substr "switches still: screen 68" \
+            --include-name-substr "switches still: screen 291" \
+            --include-name-substr "switches still: screen 61" \
+            --include-name-substr "switches still: screen 255" \
+            --include-name-substr "switches still: screen 273" \
+            --include-name-substr "switches still: screen 314" \
+            --known-fail-file pion/app/scripts/switches_known_upstream_red.json \
+            --strict-known --allow-empty-shard \
+            --chunk-size 1 --jobs 4
+          echo "Phase switches still subset (${{ matrix.shard }}): $(( $(date +%s) - T0 ))s"
 
       - name: Warn if job exceeded 60s budget
         if: always()

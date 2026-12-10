@@ -1,10 +1,12 @@
 import "codec"
 import "collections"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
 import "sfpages"
 import "signals"
+import "ui"
 import "view"
 
 // An agent's history as a page of the narrow shell's stack made once as nodes (narrow_made's): its bar, the agent at
@@ -80,9 +82,32 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   v.show(at_once=true, fn() { agent() is Some(_) }, fn(h) { history_summary_node(h, agent, tips) }, loc="src/sfapp/history_node.pion@stillfail")
   // kept per tab so switching 步骤 <-> 详情 preserves the steps scroll position
   v.box(fn(tabs) {
+    // (the tab switched to by a press comes in as the wide panel's side tabs do (sfdesk's panel_node tab_enter): from
+    // none, a little along from the side it is on, over a short ease-out; the one left at once, kept as it was. Opened
+    // at a tab, or woken back to it, there at once)
+    let ways = [motion::NodeWay::new(1.0), motion::NodeWay::new(1.0)]
+    let dir = signals::ref_new(1.0)
+    let tab_was = signals::ref_new(signals::untracked(fn() { history_tab.get() }))
+    tabs.reacts(fn() { history_tab.get() }, at_start=false, fn(t) {
+      let was = tab_was.v
+      tab_was.v = t
+      guard t != was && t >= 0 && t < ways.length() else { return }
+      if ui::reduced_motion() || view::answering_now() {
+        ways[t].put(1.0, loc="src/sfapp/history_node.pion@stillfail")
+      } else {
+        dir.v = if t > was { 1.0 } else { -1.0 }
+        ways[t].go_from(tabs, 0.0, 1.0, motion::tween(140.0, ease=ui::Ease::Out), loc="src/sfapp/history_node.pion@stillfail")
+      }
+    })
     tabs.grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
     tabs.each(fn() { if agent() is Some(_) { [history_tab.get()] } else { [] } }, fn(k) { k }, keeps=fn() { if agent() is Some(_) { [0, 1] } else { [] } }, fn(slot, tab) {
       slot.grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
+      let way = ways[if tab.untracked() == 1 { 1 } else { 0 }]
+      slot
+      .offset(.By(fn() { (dir.v * 8.0 * (1.0 - way.shown(slot)), 0.0) }), loc="src/sfapp/history_node.pion@stillfail")
+      .alpha(.By(fn() { way.shown(slot) }), loc="src/sfapp/history_node.pion@stillfail")
+      .carries_until(fn() { way.ends_at() })
+      |> ignore
       if tab.untracked() == 1 {
         history_details_node(slot, src, r, key, agent, tips)
       } else {

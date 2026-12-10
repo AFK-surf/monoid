@@ -198,6 +198,17 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
   // (while it closes, what it holds still there, let go once it has)
   let closing = signals::signal(false)
   let stop : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  // (whether it shows as it is made, read as `parent` is made: what it holds is made only as it is first laid out, which
+  // may be later, as it comes to show, a press's frame; then it opens from none as one that comes to show later does)
+  let first : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)
+  parent.reacts(shown, fn(on) {
+    if first.v is None {
+      first.v = Some(on)
+    }
+  })
+  // (set going before what it holds was laid out, as it is made by the change itself: its way said again, from where
+  // it is, as long as it is tall, in the layout that first tells it, before any frame of it is drawn)
+  let far_said = signals::ref_new(true)
   parent.by_room(loc=loc, fn(b, room) {
     let inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let tall = fn() {
@@ -216,14 +227,20 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
       i.alpha(.By(fn() { 0.5 + 0.5 * share.shown(b) }), loc="src/controls/agent_stats_node.pion@ui") |> ignore
       i.show(at_once=true, fn() { shown() || closing.get() }, make, loc="src/controls/agent_stats_node.pion@ui")
     }, loc="src/controls/agent_stats_node.pion@ui"),)
-    b.reacts(shown, fn(on) {
-      if !made.v {
-        made.v = true
-        share.put(if on { 1.0 } else { 0.0 }, loc="src/controls/agent_stats_node.pion@ui")
-        return
+    b.reacts(tall, at_start=false, fn(h) {
+      guard !far_said.v && h > 0.0 else { return }
+      far_said.v = true
+      share.go(b, share.target(), motion::moved(points=h), loc="src/controls/agent_stats_node.pion@ui")
+      if closing.untracked() {
+        (stop.v)()
+        stop.v = b.at_moment(share.end(), fn() { closing.set(false) }, loc="src/controls/agent_stats_node.pion@ui")
       }
+    })
+    let go_to = fn(on : Bool) {
       // (as far as it is tall once made: what has not been laid out yet goes as a row of words does)
-      let far = dmax(signals::untracked(tall), reveal_least)
+      let h = signals::untracked(tall)
+      far_said.v = h > 0.0
+      let far = dmax(h, reveal_least)
       share.go(b, if on { 1.0 } else { 0.0 }, motion::moved(points=far), loc="src/controls/agent_stats_node.pion@ui")
       (stop.v)()
       stop.v = fn() { }
@@ -231,6 +248,23 @@ pub fn reveal_part_node(parent : view::View, shown : () -> Bool, make : (view::V
         closing.set(true)
         stop.v = b.at_moment(share.end(), fn() { closing.set(false) }, loc="src/controls/agent_stats_node.pion@ui")
       }
+    }
+    b.reacts(shown, fn(on) {
+      (stop.v)()
+      stop.v = fn() { }
+      if !made.v {
+        made.v = true
+        let was = first.v.unwrap_or(on)
+        share.put(if was { 1.0 } else { 0.0 }, loc="src/controls/agent_stats_node.pion@ui")
+        if on == was {
+          return
+        }
+        // (made in the layout of the change that shows it: set off from the moment after, from where it was, drawn
+        // there first, as any part that comes to show later)
+        stop.v = b.at_moment(b.cause_at(), fn() { go_to(signals::untracked(shown)) }, later=true, loc="src/controls/agent_stats_node.pion@ui")
+        return
+      }
+      go_to(on)
     })
   })
   |> ignore

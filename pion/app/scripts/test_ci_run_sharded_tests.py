@@ -235,6 +235,15 @@ def main() -> int:
             sys.stderr.write(f"CASE 6 FAILED (rc={r6.returncode}):\n{r6.stdout}\n{r6.stderr}\n")
             return 1
         print("PASS 6/10: newly passing allowlisted test emits ::notice::")
+        # 6b) --strict-known: the same newly passing allowlisted test fails the run
+        r6b = run_runner(
+            [pkg, "--shard", "1/1", "--include-file-substr", "b_clean", "--known-fail-file", pass_allow, "--strict-known", "--jobs", "1"],
+            env,
+        )
+        if r6b.returncode != 1 or "::error::Known upstream-red test now PASSES" not in r6b.stdout:
+            sys.stderr.write(f"CASE 6b FAILED (rc={r6b.returncode}):\n{r6b.stdout}\n{r6b.stderr}\n")
+            return 1
+        print("PASS 6b: --strict-known fails on a newly passing allowlisted test")
 
         # 7) Geometric regression counterexample: `346×8` allowlisted vs `346×80` actual -> MUST exit 1
         prefix_allow = os.path.join(tmp, "prefix_allow.json")

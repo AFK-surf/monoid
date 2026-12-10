@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "headless"
+import "motion"
 import "paint"
 import "settings"
 import "sf"
@@ -183,7 +184,49 @@ fn ro_seg_btn_node(parent : view::View, i : Int, label : () -> String, active : 
 /// Mount the opt-in floating rate & running-agent overlay above the wide frame (`overlays_node`).
 pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
   let ws_now = fn() { sfbase::workspace_in_view(src).0 }
-  v.show(at_once=true, fn() { sfbase::rate_overlay_feature.get() && ws_now() is Some(_) }, fn(layer) {
+  // (turned on by its switch from here on: the overlay comes in as a popover does, and goes as one as it is turned off;
+  // on as the app opens, or its workspace come to be known, there at once: what the app only now knows moves nothing)
+  let turned = signals::ref_new(false)
+  // (turned on, it waits for the rates' first answer where they are asked, made only then: it comes in once, at what
+  // it says, never "1 · 运行中" first and wider a moment later, nor a shell of it meanwhile)
+  let waits = signals::signal(false, same=fn(a, b) { a == b })
+  // (turned off, it goes as a popover does, kept till it has, however the switch was told: its press, an answer)
+  let kept = signals::signal(signals::untracked(fn() { sfbase::rate_overlay_feature.get() }), same=fn(a, b) { a == b })
+  let going = signals::signal(false, same=fn(a, b) { a == b })
+  let gone_due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  v.reacts(fn() { sfbase::rate_overlay_feature.get() }, at_start=false, fn(on) {
+    turned.v = on
+    waits.set(on)
+    (gone_due.v)()
+    gone_due.v = fn() { }
+    if on {
+      going.set(false)
+      kept.set(true)
+    } else if kept.untracked() {
+      going.set(true)
+      gone_due.v = v.at_moment(v.cause_at() + motion::pop_out_ms, fn() {
+        going.set(false)
+        kept.set(false)
+      }, later=true, loc=ro_loc)
+    }
+  })
+  let rates_told = fn() {
+    let id = collections::opt_map_or(ws_now(), "", fn(w) { w.id })
+    if id != "" && (src.asks_agent_rates)() {
+      let st = src.topic("agentRates", collections::ordered_map_from_array([("scope", settings::str(id))])).get()
+      st.is_confirmed() || st.error is Some(_)
+    } else {
+      true
+    }
+  }
+  v.reacts(fn() { waits.get() && rates_told() }, fn(told) {
+    if told {
+      waits.set(false)
+    }
+  })
+  v.show(at_once=true, fn() { kept.get() && ws_now() is Some(_) && !waits.get() }, fn(layer) {
+    let comes = turned.v
+    turned.v = false
     let temp_expanded : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
     let menu_open : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
     let menu_at : signals::Ref[(Double, Double)] = signals::ref_new((0.0, 0.0))
@@ -382,8 +425,25 @@ pub fn rate_overlay_node(v : view::View, src : sfbase::Source) -> Unit {
     |> ignore
 
     layer.box(fn(host) {
+      // (in as a popover comes from none; out as one goes, taking no press from the moment it begins to: sf's
+      // pop_in_for / pop_out_for, its popovers')
+      let (enter, exit) = signals::untracked(fn() { (sf::pop_in_for(host), sf::pop_out_for(host)) })
+      let way = motion::NodeWay::new(if comes { 0.0 } else { 1.0 })
+      if comes {
+        way.go(host, 1.0, enter.spec, loc=ro_loc)
+      }
+      host.reacts(fn() { going.get() }, at_start=false, fn(g) {
+        way.go(host, if g { 0.0 } else { 1.0 }, if g { exit.spec } else { enter.spec }, loc=ro_loc)
+      })
+      host.carries_until(fn() { way.ends_at() }) |> ignore
+      let look = fn() {
+        let p = way.shown(host)
+        if going.get() { exit.at(p, p) } else { enter.at(p, p) }
+      }
       host
-      .points(.Is(true))
+      .points(.By(fn() { !going.get() }))
+      .alpha(.By(fn() { look().alpha }), loc=ro_loc)
+      .scale(.By(fn() { look().sx }), loc=ro_loc)
       .offset(.By(fn() { drag_delta.get().unwrap_or((0.0, 0.0)) }), loc=ro_loc)
       |> ignore
 

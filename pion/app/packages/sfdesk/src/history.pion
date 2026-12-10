@@ -126,7 +126,9 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       |> ignore
     }, loc="src/sfdesk/history.mbt:53:5-148:7@stillfail")
     |> ignore
-    top.show(fn() { !history_own.shut.get() }, fn(d) {
+    // (unfolded, its details open their room from none as the steps under them go down with it, and close it again as
+    // they fold: never all of it in one frame; there whole as the panel is made unfolded: sf's reveal_part_node)
+    sf::reveal_part_node(top, fn() { !history_own.shut.get() }, fn(d) {
       wh_details_node(d, src, station, key, a, tips)
       // (its details set apart from its steps by a line across the panel: kept, 2026-10-25 用户「这两个的分割线可以保留」)
       d.box(fn(l) { sf::style_node(l, fn() { sfpages::triple_rule_h }, loc="src/sfdesk/history.mbt:153:21-153:71@stillfail") }, loc="src/sfdesk/history.mbt:153:7-153:74@stillfail") |> ignore

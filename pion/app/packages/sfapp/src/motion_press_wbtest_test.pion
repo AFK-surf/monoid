@@ -1,0 +1,401 @@
+import "collections"
+import "dmath"
+import "sfbase"
+import "sffixture"
+import "ui"
+import "view"
+
+// What a press brings in, opens or switches comes and goes by a way, never in one frame (mbui-ui-craft's 本体论过渡):
+// 连接 › 按复杂度自动选模 (its tiers in the model's place), the wide history's 详情 (its details over its steps), the
+// narrow history's 步骤 / 详情, the bar over a finger's pick, and 实验性功能 › 实时速率悬浮窗's pill. Each watched frame
+// by frame, its core answering at once and 400 ms late: at 60 and 120 a second, every word on the screen before and
+// after that moved got there over more than one frame, each word that came in was drawn less than whole the first
+// frame it was and, where it is said, each that went less than whole the last frame it was; at 24 and 7 a second, where
+// a way of 140 ms is over in a frame or three, the same presses with no fault the Tester finds.
+
+///|
+/// The rates frames are drawn at here: 60, 120, 24 and 7 a second.
+let mp_periods : Array[Double] = [1000.0 / 60.0, 1000.0 / 120.0, 1000.0 / 24.0, 1000.0 / 7.0]
+
+///|
+/// The words drawn now, each its text, where it is across and down, and how clear it is (those not seen left out).
+fn mp_words(t : ui::Tester) -> Array[(String, Double, Double, Double)] {
+  collections::arr_filter_map(t.words(), fn(w) {
+    let (txt, x, y, _, _, a) = w
+    if a > 0.01 && txt != "" { Some((txt, x, y, a)) } else { None }
+  })
+}
+
+///|
+/// The words of `frame` said once in it, by their text.
+fn mp_once(frame : Array[(String, Double, Double, Double)]) -> collections::OrderedMap[String, (Double, Double, Double)] {
+  let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for w in frame {
+    count.set(w.0, collections::ordered_map_get_mapkey(count, w.0).unwrap_or(0) + 1)
+  }
+  let out : collections::OrderedMap[String, (Double, Double, Double)] = collections::ordered_map_new()
+  for w in frame {
+    if collections::ordered_map_get_mapkey(count, w.0) == Some(1) {
+      out.set(w.0, (w.1, w.2, w.3))
+    }
+  }
+  out
+}
+
+///|
+/// `fixture`'s app in a window `w` × `h` (`platform`), its core answering `ms` late (0: at once), a frame drawn each
+/// `period`, at rest.
+fn mp_open(fixture : String, w : Double, h : Double, platform : Int, ms : Double, period : Double) -> (ui::Tester, sfbase::Source) {
+  let app = fixture_app(fixture)
+  let src = if ms > 0.0 { sffixture::round_trip(app, ms) } else { app }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/motion_press_wbtest.mbt:52:11-52:89@stillfail")
+  t.set_frame_period(period)
+  // (at rest: what the first open of a run reads, fonts and pictures, come and laid out)
+  t.run_for(ms * 8.0 + ui::move_most_ms + 3000.0)
+  (t, src)
+}
+
+///|
+/// The words of each frame drawn over `ms` from now, a cause just done: the first as it is drawn at once.
+fn mp_frames(t : ui::Tester, period : Double, ms : Double) -> Array[Array[(String, Double, Double, Double)]] {
+  t.draw()
+  let out = [mp_words(t)]
+  let start = t.time()
+  while t.time() - start < ms {
+    t.run_for(period)
+    out.push(mp_words(t))
+  }
+  out
+}
+
+///|
+/// What is wrong with `frames` after a cause, the words `before` it as `at` names them: a word there before and at the
+/// end that moved more than 12 there in one frame; a word come (there at the end, not before) whole the first frame it
+/// is seen, where frames come 60 a second or more; with `going`, a word gone (there before, not at the end) whole the
+/// last frame it is seen, as fast.
+fn mp_faults(at : String, before : Array[(String, Double, Double, Double)], frames : Array[Array[(String, Double, Double, Double)]], period : Double, going? : Bool, skip? : (String) -> Bool, moves? : Bool) -> Array[String] {
+  let going = going.unwrap_or(false)
+  let moves = moves.unwrap_or(true)
+  let skip = match skip { Some(f) => f, None => fn(_) { false } }
+  let out : Array[String] = []
+  let quick = period <= 1000.0 / 60.0 + 0.001
+  let b = mp_once(before)
+  let e = mp_once(frames[frames.length() - 1])
+  let fmt = fn(v : Double) { dmath::format_double_shortest((v * 10.0).round() / 10.0) }
+  // (whether what is under a part moved by a way, more than a frame: the part's room opening or closing, what it holds
+  // drawn as that room lets it be, not a part come whole)
+  let mut room_moved = false
+  let stepped : Array[(String, Bool, String)] = []
+  for k in b.keys() {
+    match (collections::ordered_map_get_mapkey(b, k), collections::ordered_map_get_mapkey(e, k)) {
+      (Some((x0, y0, _)), Some((x1, y1, _))) if quick && (x1 - x0).abs() < 1.0 && (y1 - y0).abs() > 12.0 => {
+        let total = (y1 - y0).abs()
+        let mut prev = y0
+        let mut most = 0.0
+        // (said twice in a frame: two things saying the same, one going as the other comes, not one moved)
+        let twice = collections::arr_iter(frames).any(fn(f) {
+          collections::ordered_map_get_mapkey(mp_once(f), k) is None && collections::arr_iter(f).any(fn(w) { w.0 == k })
+        })
+        guard !twice else { continue }
+        for f in frames {
+          match collections::ordered_map_get_mapkey(mp_once(f), k) {
+            Some((_, y, _)) => {
+              let step = (y - prev).abs()
+              if step > most {
+                most = step
+              }
+              prev = y
+            }
+            None => ()
+          }
+        }
+        if most < total * 0.95 {
+          room_moved = true
+        }
+        if most >= total * 0.95 {
+          // (there in its place from the press's frame on, still: either a step, or another thing saying the same come
+          // as this one went, told apart below by whether what is under them moved by a way)
+          let still = collections::arr_iter(frames).all(fn(f) {
+            match collections::ordered_map_get_mapkey(mp_once(f), k) {
+              Some((_, y, _)) => (y - y1).abs() <= 1.0
+              None => true
+            }
+          })
+          stepped.push((k, still, "\{at}: 「\{k}」 moved \{fmt(y1 - y0)} in one frame: \{mp_path(frames, k)}"))
+        }
+      }
+      _ => ()
+    }
+  }
+  for st in stepped {
+    if moves && !(room_moved && st.1) {
+      out.push(st.2)
+    }
+  }
+  // (what came in the press's frame, where something stepped: what it made room for)
+  if moves && out.length() > 0 {
+    let f0 = mp_once(frames[0])
+    let came = collections::arr_filter(f0.keys(), fn(k) { !collections::ordered_map_contains_mapkey(b, k) })
+    let gone = collections::arr_filter(b.keys(), fn(k) { !collections::ordered_map_contains_mapkey(f0, k) })
+    out.push("\{at}: in the press's frame came \{collections::array_slice_clamp(came, 0, 8).join(" | ")}; went \{collections::array_slice_clamp(gone, 0, 8).join(" | ")}")
+  }
+  guard quick else { return out }
+  // (words said anew where others were, the same place: what a row says changed, not a part come)
+  let in_place = fn(k : String, from : collections::OrderedMap[String, (Double, Double, Double)], to : collections::OrderedMap[String, (Double, Double, Double)]) {
+    match collections::ordered_map_get_mapkey(to, k) {
+      Some((x, y, _)) => collections::arr_iter(from.keys()).any(fn(o) {
+        !collections::ordered_map_contains_mapkey(to, o) && (match collections::ordered_map_get_mapkey(from, o) { Some((ox, oy, _)) => (ox - x).abs() < 1.0 && (oy - y).abs() < 1.0; None => false })
+      })
+      None => false
+    }
+  }
+  for k in e.keys() {
+    guard !room_moved && !collections::ordered_map_contains_mapkey(b, k) && !in_place(k, b, e) && !skip(k) else { continue }
+    // (one drawn whole as it is first seen may still come by a way: moved in from out of sight, along with the room
+    // opening for it, as long as it moves after)
+    let mut first : Option[(Int, Double, Double)] = None
+    for i, f in frames {
+      match collections::ordered_map_get_mapkey(mp_once(f), k) {
+        Some((_, y, a)) => {
+          first = Some((i, y, a))
+          break
+        }
+        None => ()
+      }
+    }
+    match first {
+      Some((i, y, a)) if a >= 0.95 => {
+        let moves = collections::arr_iter(collections::array_slice_clamp(frames, i + 1, frames.length())).any(fn(f) {
+          match collections::ordered_map_get_mapkey(mp_once(f), k) {
+            Some((_, y2, _)) => (y2 - y).abs() > 1.0
+            None => false
+          }
+        })
+        if !moves {
+          out.push("\{at}: 「\{k}」 came whole in one frame: \{mp_path(frames, k)}")
+        }
+      }
+      _ => ()
+    }
+  }
+  if going {
+    for k in b.keys() {
+      guard !collections::ordered_map_contains_mapkey(e, k) && !in_place(k, e, b) && !skip(k) else { continue }
+      // (as it was before the cause, where no frame after it draws it: gone in that frame)
+      let mut last = match collections::ordered_map_get_mapkey(b, k) {
+        Some((_, _, a)) => a
+        None => -1.0
+      }
+      for f in frames {
+        match collections::ordered_map_get_mapkey(mp_once(f), k) {
+          Some((_, _, a)) => last = a
+          None => ()
+        }
+      }
+      if last >= 0.95 {
+        out.push("\{at}: 「\{k}」 went whole in one frame: \{mp_path(frames, k)}")
+      }
+    }
+  }
+  out
+}
+
+///|
+/// Where word `k` is drawn down and how clear, frame by frame ("-" where it is not seen): what a fault is shown with.
+fn mp_path(frames : Array[Array[(String, Double, Double, Double)]], k : String) -> String {
+  let fmt = fn(v : Double) { dmath::format_double_shortest((v * 10.0).round() / 10.0) }
+  let parts = collections::arr_map(collections::array_slice_clamp(frames, 0, 16), fn(f) {
+    match collections::ordered_map_get_mapkey(mp_once(f), k) {
+      Some((_, y, a)) => "\{fmt(y)}@\{fmt(a)}"
+      None => "-"
+    }
+  })
+  parts.join(" ")
+}
+
+///|
+/// The middle of the switch `label` on `t`'s screen.
+fn mp_switch(t : ui::Tester, label : String) -> Option[(Double, Double)] {
+  collections::opt_map(t.query(view::Role::Switch, label=label), fn(n) {
+    let (x, y, w, h) = n.rect
+    (x + w / 2.0, y + h / 2.0)
+  })
+}
+
+///|
+/// The screens a page of the settings is drawn on: a phone's and a wide window's.
+let mp_screens : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)]
+
+///|
+test "连接 › 按复杂度自动选模 turned on and off: its tiers take the model's place by a way, what is under them going down and up with them, never in one frame" {
+  let faults : Array[String] = []
+  for s in mp_screens {
+    for ms in [0.0, 400.0] {
+      for period in mp_periods {
+        let at = "\{s.0} \{ms}ms \{dmath::format_double_shortest((1000.0 / period).round())}fps"
+        let (t, _) = mp_open("settings-connect-auto", s.1, s.2, s.3, ms, period)
+        for turn in ["on", "off"] {
+          match mp_switch(t, "按复杂度自动选模") {
+            Some((x, y)) => {
+              let before = mp_words(t)
+              t.tap(x, y)
+              let frames = mp_frames(t, period, ms + ui::move_most_ms + 600.0)
+              for f in mp_faults("\{at} \{turn}", before, frames, period) {
+                faults.push(f)
+              }
+            }
+            None => panic("abort: \{at}: no switch 按复杂度自动选模")
+          }
+        }
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic("abort: " + faults.join("\n"))
+  }
+}
+
+///|
+test "大屏 history's 详情 pressed and pressed again: its details come and go by their way, never whole in one frame" {
+  let faults : Array[String] = []
+  for ms in [0.0, 400.0] {
+    for period in mp_periods {
+      let at = "大屏 \{ms}ms \{dmath::format_double_shortest((1000.0 / period).round())}fps"
+      let (t, _) = mp_open("history", 1280.0, 800.0, 0, ms, period)
+      for turn in ["open", "fold"] {
+        // (the chip at the head's end, as a hand presses it: its middle)
+        // (the history's head's in the panel at the window's right, the highest of those so called there: a step's own
+        // 详情 is another's, and the chat's agent card's opens its sheet)
+        let chip = collections::arr_iter(collections::arr_filter(t.all(view::Role::Button, label="详情"), fn(n) { n.rect.0 > 900.0 })).fold(init=Option::None, fn(best, n) {
+          match best {
+            Some(b) if b.rect.1 <= n.rect.1 => Some(b)
+            _ => Some(n)
+          }
+        })
+        match collections::opt_map(chip, fn(n) {
+          let (x, y, w, h) = n.rect
+          (x + w / 2.0, y + h / 2.0)
+        }) {
+          Some((x, y)) => {
+            let before = mp_words(t)
+            t.tap(x, y)
+            let frames = mp_frames(t, period, ms + ui::move_most_ms + 600.0)
+            // (what is said of the details alone: they come by their way, never whole in one frame. The steps under
+            // them, a list held at its foot once it overflows the room left, go down as far as it had to spare (29
+            // here) in the details' first frames and stay: the list's own, an open question of the motion batch's
+            // report, not judged here)
+            // (the steps' top line, under the bar, out of sight while the list is so held and back as the details close:
+            // the list's, as above)
+            for f in mp_faults("\{at} \{turn}", before, frames, period, moves=false, skip=fn(k) { k == "Willow" }) {
+              faults.push(f)
+            }
+          }
+          None => panic("abort: \{at}: no 详情")
+        }
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic("abort: " + faults.join("\n"))
+  }
+}
+
+///|
+test "小屏 history's 步骤 / 详情: the tab pressed comes in by a way, never all of it in one frame, each its own scroll kept" {
+  let faults : Array[String] = []
+  for ms in [0.0, 400.0] {
+    for period in mp_periods {
+      let at = "小屏 \{ms}ms \{dmath::format_double_shortest((1000.0 / period).round())}fps"
+      let (t, _) = mp_open("history", 390.0, 844.0, 2, ms, period)
+      for tab in ["详情", "步骤", "详情"] {
+        match t.query(view::Role::Radio, label=tab) {
+          Some(n) => {
+            let (x, y, w, h) = n.rect
+            let before = mp_words(t)
+            t.tap(x + w / 2.0, y + h / 2.0)
+            let frames = mp_frames(t, period, ms + ui::move_most_ms + 600.0)
+            // (the bar's own control at its end, the steps' filter, shown on 步骤 alone: the bar's, not the tab's (sf's
+            // nav_bar_node trailing_shown, as the usage page's export is))
+            for f in mp_faults("\{at} → \{tab}", before, frames, period, skip=fn(k) { k == "Opus 5.5" }) {
+              faults.push(f)
+            }
+          }
+          None => panic("abort: \{at}: no tab \{tab}")
+        }
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic("abort: " + faults.join("\n"))
+  }
+}
+
+///|
+test "小屏 the bar over a finger's pick comes in and goes as a popover does, never whole in one frame" {
+  let faults : Array[String] = []
+  for period in mp_periods {
+    let at = "小屏 \{dmath::format_double_shortest((1000.0 / period).round())}fps"
+    let t = find_nodes_open([], 390.0, 844.0, 2)
+    t.set_frame_period(period)
+    match t.run_rects("做完了：列表、跳到最新的按钮") {
+      xs if xs.length() >= 1 => {
+        let (px, py, _, ph) = xs[0]
+        let before = mp_words(t)
+        // (from the finger's press, through its hold, its lift and after: the bar comes as the hold picks)
+        t.press_at(px + 6.0, py + ph / 2.0)
+        let frames = mp_frames(t, period, ui::long_press_ms)
+        t.release(px + 6.0, py + ph / 2.0)
+        for f in mp_frames(t, period, ui::move_most_ms) {
+          frames.push(f)
+        }
+        if !(pick_bar_offers(t).contains("引用")) {
+          panic("abort: \{at}: no bar over the pick")
+        }
+        for f in mp_faults("\{at} in", before, frames, period) {
+          faults.push(f)
+        }
+        let shown = mp_words(t)
+        ui::picked_let_go()
+        let gone = mp_frames(t, period, ui::move_most_ms)
+        for f in mp_faults("\{at} out", shown, gone, period, going=true) {
+          faults.push(f)
+        }
+        if pick_bar_offers(t).length() > 0 {
+          panic("abort: \{at}: the bar still there once the pick was let go")
+        }
+      }
+      _ => panic("abort: \{at}: the message's words not drawn")
+    }
+  }
+  if faults.length() > 0 {
+    panic("abort: " + faults.join("\n"))
+  }
+}
+
+///|
+test "实验性功能 › 实时速率悬浮窗 turned on and off: its pill comes in once, at what it says, and goes as a popover does" {
+  let faults : Array[String] = []
+  for ms in [0.0, 400.0] {
+    for period in mp_periods {
+      let at = "大屏 \{ms}ms \{dmath::format_double_shortest((1000.0 / period).round())}fps"
+      let (t, _) = mp_open("settings-experimental", 1280.0, 800.0, 0, ms, period)
+      for turn in ["on", "off"] {
+        match mp_switch(t, "实时速率悬浮窗") {
+          Some((x, y)) => {
+            let before = mp_words(t)
+            t.tap(x, y)
+            let frames = mp_frames(t, period, ms * 3.0 + ui::move_most_ms + 600.0)
+            // (the settings' own count of what is on, said on its row, is no part of the pill)
+            for f in mp_faults("\{at} \{turn}", before, frames, period, going=true, skip=fn(k) { k.starts_with("已开") }) {
+              faults.push(f)
+            }
+          }
+          None => panic("abort: \{at}: no switch 实时速率悬浮窗")
+        }
+      }
+    }
+  }
+  if faults.length() > 0 {
+    panic("abort: " + faults.join("\n"))
+  }
+}

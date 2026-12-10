@@ -570,6 +570,11 @@ def main() -> int:
         help="Also select tests whose name contains this (union with the file selectors), so a few single tests ride on the same linked testbin",
     )
     ap.add_argument("--known-fail-file", default=None)
+    ap.add_argument(
+        "--strict-known",
+        action="store_true",
+        help="Fail when an allowlisted known-red test passes (it must be removed from the allowlist)",
+    )
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
     ap.add_argument("--reuse-testbin", default=None)
@@ -790,10 +795,13 @@ def main() -> int:
                 flush=True,
             )
             for name in unexpected_passed:
+                level = "error" if args.strict_known else "notice"
                 print(
-                    f"::notice::Known upstream-red test now PASSES{fps_tag} (remove from allowlist): {name}",
+                    f"::{level}::Known upstream-red test now PASSES{fps_tag} (remove from allowlist): {name}",
                     flush=True,
                 )
+            if args.strict_known and unexpected_passed:
+                any_failed = True
             for name, detail in unexpected_failed:
                 print(f"::error::FAIL{fps_tag}: {name}\n{detail}", flush=True)
             if unexpected_failed:

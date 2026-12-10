@@ -403,7 +403,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // its model by how demanding a new conversation is (ConnectView `auto`), switched where its station offers it
       let auto_on = fn(worker : Bool) { settings::field(settings::field(item(), "auto"), if worker { "worker" } else { "run" }) is Some(codec::Json::Object(_)) }
       g.show(fn() { settings::field(item(), "auto") is Some(codec::Json::Object(_)) }, fn(a) {
-        cd_auto_switch_node(a, core, station, id, item, false)
+        cd_auto_switch_node(a, g, src, core, station, id, item, false)
       }, loc="src/sfpages/connect.pion:cd_run_node:auto")
       g.show(fn() { auto_on(false) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, false) }, loc="src/sfpages/connect.pion:cd_run_node:tiers")
       // its model: picked here, or none its station runs for its runtime (to the station's profiles); its tiers' in
@@ -425,7 +425,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // where its station takes it (`workerBindOn`, false too) and runs a model for it, or the Workers have one of their
       // own (its × still puts them back when nothing runs here)
       let comma_auto = fn() { settings::text(cv(), "kind") == "comma" && settings::field(item(), "auto") is Some(codec::Json::Object(_)) && (match settings::field(cv(), "workerBindOn") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }) }
-      g.show(comma_auto, fn(a) { cd_auto_switch_node(a, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
+      g.show(comma_auto, fn(a) { cd_auto_switch_node(a, g, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerAuto")
       g.show(fn() { comma_auto() && auto_on(true) }, fn(a) { cd_auto_tiers_node(a, src, core, station, id, item, true) }, loc="src/sfpages/connect.pion:cd_run_node:workerTiers")
       g.show(fn() { !auto_on(true) && (match settings::field(cv(), "workerBindOn") { Option::Some(codec::Json::True) | Option::Some(codec::Json::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
         let own = fn() { settings::flag(cv(), "workerBindOn") }
@@ -523,19 +523,32 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
 /// A connect's (or its Comma Workers') run chosen by how demanding each new conversation's first message is (ConnectView
 /// `auto`, station sessions/model-tiers.ts), switched: on, it asks the first decision model its station verified (every
 /// tier the run it had), off, it runs as before.
-fn cd_auto_switch_node(b : view::View, core : settings::Core, station : String, id : String, item : () -> Option[codec::Json], worker : Bool) -> Unit {
+fn cd_auto_switch_node(b : view::View, card : view::View, src : sfbase::Source, core : settings::Core, station : String, id : String, item : () -> Option[codec::Json], worker : Bool) -> Unit {
   let auto = fn() { settings::field(item(), "auto") }
   let on = fn() { settings::field(auto(), if worker { "worker" } else { "run" }) is Some(codec::Json::Object(_)) }
   let key = if worker { "workerBind" } else { "bind" }
+  // (its tiers' picks read while the switch is offered, turned on or not: turned on, each tier's model is there with
+  // its row in the press's frame, the card changing once, not again as they come)
+  b.reacts(fn() {
+    let mut v = 0
+    for tier in ["high", "medium", "low"] {
+      v = v + src.topic("pick", pick_params(station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier)).get().version
+    }
+    v
+  }, fn(_) { })
   sf::switch_row_node(b, fn() { sf::t(if worker { "web-pages.connect.workerAuto" } else { "web-pages.connect.auto" }) }, on, fn(turn) {
     let models = settings::items(signals::untracked(auto), "models")
     let mut first : Option[String] = None
     for m in models { if first.is_none() && settings::text(Some(m), "id") != "" { first = Some(settings::text(Some(m), "id")) } }
-    match (turn, first) {
-      (true, Some(model)) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), done=sf::t("web-pages.connect.autoOn"))
-      (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", codec::Json::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
-      _ => ()
-    }
+    // (what it turns in the card, its tiers in its model's place or back, a cause's change: they take each other's
+    // place by their way, what is under them going with them, in the press's frame, never stepping)
+    view::transition(within=card, fn() {
+      match (turn, first) {
+        (true, Some(model)) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", settings::obj([("decisionModel", codec::Json::String(model))]))]))]), done=sf::t("web-pages.connect.autoOn"))
+        (false, _) => cd_put(core, station, id, settings::obj([(key, settings::obj([("auto", codec::Json::Null)]))]), done=sf::t("web-pages.connect.autoOff"))
+        _ => ()
+      }
+    })
   }, note=fn() { if worker { "" } else { sf::t("web-pages.connect.autoNote") } }, disabled=fn() { !on() && settings::items(auto(), "models").length() == 0 }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.pion:cd_auto_switch_node")
 }
 
@@ -596,6 +609,9 @@ fn cd_auto_tiers_node(b : view::View, src : sfbase::Source, core : settings::Cor
   for tier in ["high", "medium", "low"] {
     let title = match tier { "high" => "web-pages.connect.autoTier.high"; "medium" => "web-pages.connect.autoTier.medium"; _ => "web-pages.connect.autoTier.low" }
     sf::said_row_node(b, fn() { sf::t(title) }, fn(e) {
+      // (as tall as its model's control from the first, before what it picks is told: the row not growing under the
+      // switch a moment after it opened, as that comes)
+      e.min_height(.Is(Some(ui::Space::px(ui::Space::S7))), loc="src/sfpages/connect.pion@stillfail") |> ignore
       model_triple_node(e, src, station, (if worker { "connect-worker-tier:" } else { "connect-tier:" }) + id + ":" + tier, saved=sf::t(if worker { "web-pages.connect.workerBindSaved" } else { "web-pages.connect.bindSaved" }))
     }, loc="src/sfpages/connect.pion:cd_auto_tiers_node:tier")
   }

@@ -120,14 +120,14 @@ fn pop_out_ms_for() -> Double {
 ///|
 /// Popover enter transition for node `v`: Comma's 120 ms snap when `commaLook` is on, single-layer liquid glass
 /// (`glass_pop_in`), or solid `pop_in`.
-fn pop_in_for(v : view::View) -> motion::Trans {
+pub fn pop_in_for(v : view::View) -> motion::Trans {
   if comma_look_set.untracked() { comma_pop_in } else if v.glass_solid() { motion::pop_in } else { motion::glass_pop_in }
 }
 
 ///|
 /// Popover exit transition for node `v`: Comma's 80 ms snap when `commaLook` is on, single-layer liquid glass
 /// (`glass_pop_out`), or solid `pop_out`.
-fn pop_out_for(v : view::View) -> motion::Trans {
+pub fn pop_out_for(v : view::View) -> motion::Trans {
   if comma_look_set.untracked() { comma_pop_out } else if v.glass_solid() { motion::pop_out } else { motion::glass_pop_out }
 }
 

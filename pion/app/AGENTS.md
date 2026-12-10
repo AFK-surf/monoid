@@ -2,7 +2,7 @@
 
 The still.fail app: hand-written pure Pion on Invar (`pion/ui`'s components, `invar`'s host), on still.fail's core: the TypeScript one in Hermes (`client/hermes-host`, `STILLFAIL_CORE=ts`), `pion/client-core`'s (`STILLFAIL_CORE=pion`, opt-in), or both (`STILLFAIL_CORE=dual`, what every native release ships). Its sources are first-class: every file here is edited by hand (first transpiled from the MoonBit app retired with apps/mbui, the root `AGENTS.md`; nothing makes them again). No generator writes into `packages/` but where another source is what the app holds: its words (sfbase's and settings' five tables, changed in `client/i18n/catalog` alone), the web's files a page of it carries (`scripts/gen-carried.mjs`) and the topic policy's parity test (`scripts/gen-topic-policy-parity.mjs`), each run with `--check` by `scripts/check.sh`.
 
-This file holds rules only. What a package or script does is in its own head comment and sources; which CI job runs what is in the workflows (`pion-ui.yml`, `pipeline.yml`, `preview.yml`). Never add a per-package inventory, test counts, a platform's build status or a list of remaining gaps here.
+This file holds rules only. What a package or script does is in its own head comment and sources; which CI job runs what is in the workflows (`pion-ui.yml`, `ui-switches.yml`, `pipeline.yml`, `preview.yml`). Never add a per-package inventory, test counts, a platform's build status or a list of remaining gaps here.
 
 ## It is the app
 
