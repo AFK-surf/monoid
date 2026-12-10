@@ -474,7 +474,7 @@ pub fn recent_threads(
   for i in j_take..<joined.length() {
     order.push(joined[i])
   }
-  let seen : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
   let rows : Array[Map[String, base_codec::Json]] = []
   for i in 0..<order.length() {
     if rows.length() == limit {
@@ -482,17 +482,11 @@ pub fn recent_threads(
     }
     let r = order[i]
     let id = readops_core::field(r, "id")
-    let mut dup = false
-    for j in 0..<seen.length() {
-      if mb_json_eq(seen[j], id) {
-        dup = true
-        break
-      }
-    }
-    if dup {
+    let id_key = sql_db::stringify_json(id)
+    if seen.contains(id_key) {
       continue
     }
-    seen.push(id)
+    seen.set(id_key, true)
     rows.push(r)
   }
   Ok(rows)

@@ -428,3 +428,134 @@ test("D68 medium-scale (500 archived + 100 live) parity and millisecond diagnost
     rmSync(data, { recursive: true, force: true });
   }
 });
+
+test("OPENERS_OF_SQL and OPENED_OF_SQL seek opened_chats by index", () => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-plan-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  try {
+    const openersPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("openers_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
+      .map((r) => r.detail).join("\n");
+    assert.match(openersPlan, /SEARCH o USING INDEX sqlite_autoindex_opened_chats_1 \(child_station=\? AND child=\?\)/);
+    assert.doesNotMatch(openersPlan, /\bSCAN o\b/);
+
+    const openedPlan = (store.db.prepare(`EXPLAIN QUERY PLAN ${parseSharedSqlConst("opened_of_sql")}`).all('["s-1","s-2"]') as { detail: string }[])
+      .map((r) => r.detail).join("\n");
+    assert.match(openedPlan, /SEARCH o USING INDEX opened_chats_by_key \(parent_station=\? AND parent=\?\)/);
+    assert.doesNotMatch(openedPlan, /\bSCAN o\b/);
+  } finally {
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});
+
+test("shared_rows merges large opened_chats lists with 0-diff parity and millisecond diagnostics", { skip: binary === null ? "the reader is not built here" : false }, async (t) => {
+  const data = mkdtempSync(join(tmpdir(), "mb-reader-opened-scale-"));
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+  const db = store.db;
+  const now = wall.now();
+  const addSession = (key: string, archivedAt: number | null = null) => {
+    store.insertSession({
+      key,
+      connect: "chat",
+      runtime: "claude",
+      profile: "p",
+      workspace: "/w",
+      token: key,
+      createdAt: 1000,
+      lastActiveAt: 10_000,
+      ws: "w",
+      createdBy: "p@x",
+    } as Parameters<Store["insertSession"]>[0]);
+    const id = store.openThread("chat", "CHAT", key, `Chat ${key}`, null).id;
+    db.prepare("UPDATE threads SET home = ? WHERE id = ?").run(key, id);
+    store.joinThread(id, key, "chat");
+    store.insertMessage({ ...newMessage(id, "1", "person", "p@x", `hello ${key}`), at: now - 10_000 } as ReturnType<typeof newMessage>);
+    if (archivedAt !== null) {
+      db.prepare("UPDATE threads SET hidden_at = ?, hidden_by = 'auto' WHERE id = ?").run(archivedAt, id);
+      db.prepare("UPDATE sessions SET archived_at = ?, archived_by = 'auto' WHERE key = ?").run(archivedAt, key);
+    }
+    return id;
+  };
+
+  // Two heavy live parents (1,500 opened children each), one archived parent (500 children),
+  // and one multi-member thread whose two session keys each open children.
+  addSession("heavy-a");
+  addSession("heavy-b");
+  addSession("archived-parent", 20_000);
+  const multiThread = addSession("multi-1");
+  store.insertSession({
+    key: "multi-2",
+    connect: "chat",
+    runtime: "codex",
+    profile: "p",
+    workspace: "/w",
+    token: "multi-2",
+    createdAt: 1001,
+    lastActiveAt: 10_001,
+    ws: "w",
+    createdBy: "p@x",
+  } as Parameters<Store["insertSession"]>[0]);
+  store.joinThread(multiThread, "multi-2", "chat");
+
+  const insertOpened = db.prepare(
+    "INSERT INTO opened_chats (child_station, child, parent_station, parent, key, title, link, state, created_at, opener_title, led) VALUES (?, ?, '', ?, ?, ?, NULL, ?, ?, ?, ?)",
+  );
+  db.exec("BEGIN");
+  for (let i = 0; i < 1500; i++) {
+    insertOpened.run("", `child-a-${i}`, "heavy-a", `k-a-${i}`, `Sub A ${i}`, i % 5 === 0 ? "running" : "all_done", 1000 + i, "Heavy A", 1);
+    insertOpened.run("", `child-b-${i}`, "heavy-b", `k-b-${i}`, `Sub B ${i}`, "all_done", 2000 + i, "Heavy B", 1);
+  }
+  for (let i = 0; i < 500; i++) {
+    insertOpened.run("", `child-arch-${i}`, "archived-parent", `k-arch-${i}`, `Archived Sub ${i}`, "all_done", 3000 + i, "Archived", 1);
+  }
+  // Multi-member merge: verify cross-mkeys order and local/remote child mix (PK (child_station, child)
+  // prevents true cross-parent duplicates in SQLite; dedup itself is unit-tested in readops_chats_test.pion).
+  insertOpened.run("", "m-child-1", "multi-1", "km1", "Shared 1", "running", 4001, "Multi", 1);
+  insertOpened.run("st-remote", "m-child-2", "multi-1", "km2", "Remote 2", "waiting", 4002, "Multi", 1);
+  insertOpened.run("", "m-child-3", "multi-2", "km3", "Shared 3", "all_done", 4003, "Multi", 1);
+  db.exec("COMMIT");
+
+  const viewer = { email: "p@x", workspace: "w", home: true };
+  const worker = readersOf(data, null);
+  const program = readersOf(data, binary);
+  try {
+    // Warm one cheap call so process startup is excluded from the read latency measurement.
+    await program.read("sharedOf", { sessions: ["multi-1"], threads: [multiThread] }, "en");
+
+    const t0 = performance.now();
+    const gotOf = JSON.parse(await program.read("sharedOf", { sessions: null, threads: null }, "en")) as { rows: Record<string, any>[]; scope: unknown };
+    const sharedOfMs = Math.round(performance.now() - t0);
+    const wantOf = JSON.parse(await worker.read("sharedOf", { sessions: null, threads: null }, "en")) as { rows: Record<string, any>[]; scope: unknown };
+    assert.deepEqual(gotOf, wantOf);
+
+    const byId = new Map(gotOf.rows.map((r) => [r.id, r]));
+    assert.equal(byId.get("heavy-a")?.opened?.length, 1500);
+    assert.equal(byId.get("heavy-b")?.opened?.length, 1500);
+    assert.equal(byId.get("multi-1")?.opened?.length, 3);
+    assert.deepEqual(
+      (byId.get("multi-1")?.opened as { session: string }[]).map((x) => x.session),
+      ["m-child-1", "m-child-2", "m-child-3"],
+    );
+
+    const t1 = performance.now();
+    const gotChats = JSON.parse(await program.read("sharedChats", { viewer, sessions: null, threads: null }, "en")) as Record<string, any>[];
+    const sharedChatsMs = Math.round(performance.now() - t1);
+    const wantChats = JSON.parse(await worker.read("sharedChats", { viewer, sessions: null, threads: null }, "en")) as Record<string, any>[];
+    assert.deepEqual(gotChats, wantChats);
+
+    const held: Record<string, string> = {};
+    for (const row of gotChats) held[String(row.id)] = digest(row);
+    const t2 = performance.now();
+    const gotChanged = JSON.parse(await program.read("changed", { op: "sharedChats", args: { viewer, sessions: null, threads: null }, id: "id", held }, "en"));
+    const changedMs = Math.round(performance.now() - t2);
+    assert.equal(gotChanged.rows.length, 0);
+    assert.equal(gotChanged.order.length, gotChats.length);
+
+    t.diagnostic(`opened_chats scale (2x1500 live + 500 archived): sharedOf=${sharedOfMs}ms sharedChats=${sharedChatsMs}ms changed(sharedChats)=${changedMs}ms`);
+  } finally {
+    worker.close();
+    program.close();
+    store.close();
+    rmSync(data, { recursive: true, force: true });
+  }
+});

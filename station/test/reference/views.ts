@@ -970,7 +970,19 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (Array.isArray(row.agents)) for (const a of row.agents) if (typeof a?.key === "string" && !out.includes(a.key)) out.push(a.key);
     return out;
   };
-  const ids = scope === null ? null : rows.flatMap((row) => (typeof row.id === "string" && scope.rows.has(row.id) ? rowKeys(row) : []));
+  const ids = (() => {
+    if (scope === null && archived) return null;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const row of rows) {
+      if (typeof row.id !== "string") continue;
+      if (scope !== null && !scope.rows.has(row.id)) continue;
+      for (const mk of rowKeys(row)) {
+        if (!seen.has(mk)) { seen.add(mk); out.push(mk); }
+      }
+    }
+    return out;
+  })();
   // When a viewer pinned it is theirs (chat-row.ts).
   for (const row of rows) row.pinned = null;
   // The chat an agent opened it from (chat_create), for its way back there: that chat's station (left out: this one),
@@ -988,10 +1000,12 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
       if (o) { row.opener = named(o); break; }
     }
     const children: Json[] = [];
+    const seenChildren = new Set<string>();
     for (const mk of mkeys) {
       for (const c of opened.get(mk) ?? []) {
         const nc = named(c);
-        if (!children.some((x) => JSON.stringify(x) === JSON.stringify(nc))) children.push(nc);
+        const key = JSON.stringify(nc);
+        if (!seenChildren.has(key)) { seenChildren.add(key); children.push(nc); }
       }
     }
     if (children.length > 0) row.opened = children;
