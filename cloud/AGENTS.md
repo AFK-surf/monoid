@@ -63,7 +63,7 @@
   conflicting writes return 409 with `{ head, entries }`, and replacing an active genesis requires explicit
   `replace: <currentGenesis>` (while a terminally retired active chain may be replaced by a fresh active `seq === 0`
   genesis, archiving the retired chain under `personal-lock-root:<root>`; `extendReplacedRevoke` accepts `device.remove`
-  and `chain.retire`, `Account` keeps up to 16 non-evicting external retired tombstones in
+  and `chain.retire`, `Account` keeps up to 32 non-evicting external retired tombstones in
   `personal-lock-external-retired` without ever evicting active or `personal-lock-root:*` entries,
   and `GET /v1/me/personal-lock` advertises `serves: ["person-retire"]`). A write with `reconcile: true` that does not extend the kept chain replaces it only with
   the chain `personChain` chooses among both, where that holds every entry written, hangs off the kept genesis or an

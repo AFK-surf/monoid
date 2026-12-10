@@ -114,7 +114,10 @@
   `stillfail-person-recovery-genesis/1`), with global DAG dominance in `person_chain` — maximizing `seq` then
   minimizing `hash` over all non-recovery branches regardless of fork depth, device-signed `ws` entries, or arrival
   order — and exact 1:1 matching `preservesRevocations` (guaranteeing order-independent convergence across all keepers);
-  per-workspace `recovery_pub` on `seq >= 1` remains strictly immutable and cannot authorize `chain.retire`;
-  `admit_person`/`linear`/`state4`/`roster` emit zero devices on retired chains while preserving historical
-  `by == "device"` + `successor` rebinds in `linear.mbt`) under the untrusted-cloud coordinator model, with
-  corresponding planted negative checks in `rules/protocol/check.sh`.
+  per-workspace `recovery_pub` on `seq >= 1` remains strictly immutable and cannot authorize `chain.retire` (pre-Phase-2
+  chains without genesis `recovery_pub` retire via single-device `by: "device"` or supersede per-workspace via
+  `recovery_succeeds`; pre-Phase-1 readers reject `recovery_pub` on `seq == 0`, so Phase 2 writers must gate both
+  `chain.retire` and genesis `recovery_pub` behind the `serves: "person-retire"` rolling floor);
+  `admit_person`/`linear`/`state4`/`roster` emit zero devices on retired chains while `linear.mbt` preserves historical
+  `by == "device"` rebinds and accepts `by == "recovery"` + `successor == root` rebinds) under the untrusted-cloud
+  coordinator model, with corresponding planted negative checks in `rules/protocol/check.sh`.

@@ -48,6 +48,8 @@ struct FoldedPerson {
   genesis : String
   head : String
   retired : Bool
+  successor : Option[String]
+  retired_at : Int64
   non_removal_at : Int64
   genesis_at : Int64
   chain : Array[form::Json]
@@ -96,6 +98,7 @@ fn fold_one_person(
   // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
   // outrank a newer replacement root in the no-vault/no-box fallback.
   let mut non_removal_at : Int64 = genesis_at
+  let mut retired_at : Int64 = 0.to_int64()
   let signed_log_keys : Array[String] = []
   let raw_removed_keys : Array[String] = []
   let mut ei = 0
@@ -113,7 +116,12 @@ fn fold_one_person(
         }
         _ => ()
       }
-    } else if kind_s != "chain.retire" {
+    } else if kind_s == "chain.retire" {
+      match form::json_field(Some(chain[ei]), "at") {
+        Some(form::Json::Num(n)) => retired_at = n.to_int64()
+        _ => ()
+      }
+    } else {
       match form::json_field(Some(chain[ei]), "at") {
         Some(form::Json::Num(n)) => {
           let t = n.to_int64()
@@ -157,6 +165,8 @@ fn fold_one_person(
     genesis: genesis,
     head: p.head,
     retired: p.retired,
+    successor: p.successor,
+    retired_at: retired_at,
     non_removal_at: non_removal_at,
     genesis_at: genesis_at,
     chain: chain,
@@ -367,6 +377,46 @@ fn succession_result(
       _ => ()
     }
     yi = yi + 1
+  }
+  // Forward-only directed edges for cryptographically signed `chain.retire { successor }`:
+  // intentionally NOT added to `in_edges` so an attacker chain pointing `successor` at an honest root cannot bridge into it.
+  let mut xi = 0
+  while xi < logs.length() {
+    let x = logs[xi]
+    if x.retired {
+      match x.successor {
+        Some(succ) if succ != "" && succ != x.genesis => {
+          match by_gen.get(succ) {
+            Some(y) => {
+              let list = match out_edges.get(x.genesis) {
+                Some(arr) => arr
+                None => []
+              }
+              let mut exists = false
+              let mut ej = 0
+              while ej < list.length() {
+                if list[ej].0 == y.genesis {
+                  if x.retired_at > list[ej].1 {
+                    list[ej] = (y.genesis, x.retired_at)
+                  }
+                  exists = true
+                  break
+                }
+                ej = ej + 1
+              }
+              if !exists {
+                list.push((y.genesis, x.retired_at))
+                out_edges.set(x.genesis, list)
+                edge_count = edge_count + 1
+              }
+            }
+            None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    xi = xi + 1
   }
   if edge_count == 0 {
     return (if base.retired { None } else { Some(base) }, [base])

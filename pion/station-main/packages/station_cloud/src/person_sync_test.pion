@@ -1910,6 +1910,53 @@ test "chain.retire Phase 1 (Refs #11352): personal_vault_lock all-retired fail-c
   let lock_cycle = personal_vault_lock(ws, src_cycle)
   assert_true(lock_cycle.persons.get("alice") is None)
   assert_true(lock_cycle.devices.length() == 0)
+
+  // Completion review P2-5: forward-only `chain.retire { successor }` advances A -> B (active),
+  // fails closed when B is also retired, and never lets unilateral EVIL1 (successor: A) -> EVIL2 hijack active A.
+  let a1_ret_to_b = make_signed_entry(ps_dev1_seed, d1_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_a)), ("at", form::Json::Num(1150.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device")), ("successor", form::Json::Str(g_b))])),
+  ])
+  let src_succ_ok = PersonalLockSources::{
+    chains: [(g_a, [a0, a1_ret_to_b]), (g_b, [b0])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_succ_ok = personal_vault_lock(ws, src_succ_ok)
+  assert_true(lock_succ_ok.persons.get("alice") == Some(g_b))
+  let b1_ret_only = make_signed_entry(ps_dev2_seed, d2_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(g_b)), ("at", form::Json::Num(1200.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device"))])),
+  ])
+  let src_succ_dead = PersonalLockSources::{
+    chains: [(g_a, [a0, a1_ret_to_b]), (g_b, [b0, b1_ret_only])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_succ_dead = personal_vault_lock(ws, src_succ_dead)
+  assert_true(lock_succ_dead.persons.get("alice") is None)
+  // Anti-hijack: EVIL1 (retired, successor: g_a) + EVIL2 (recovery_succeeds: EVIL1) must NOT hijack active g_a
+  let b1_ret_to_a = make_signed_entry(ps_dev2_seed, d2_pub, [
+    ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("person:alice")), ("seq", form::Json::Num(2.0)),
+    ("prev", form::Json::Str(hash_of_entry(b1_suc))), ("at", form::Json::Num(1250.0)), ("kind", form::Json::Str("chain.retire")),
+    ("body", form::Json::Obj([("by", form::Json::Str("device")), ("successor", form::Json::Str(g_a))])),
+  ])
+  let c0 = ps_make_genesis("alice", ps_dev3_seed, 1300.0, "dev3")
+  let g_c = hash_of_entry(c0)
+  let c1_suc_b = ps_make_recovery_entry(
+    "alice", ps_dev3_seed, 1.0, g_c, 1310.0, "dev3",
+    Some(form::Json::Obj([("t", form::Json::Str(t_ws)), ("pub", form::Json::Str(rec_pub)), ("sig", form::Json::Str(mk_ws_pub_sig(g_c)))])),
+    Some(form::Json::Obj([("t", form::Json::Str(t_ws)), ("roots", form::Json::Arr([form::Json::Obj([("root", form::Json::Str(g_b)), ("sig", form::Json::Str(mk_suc_sig(g_b, g_c)))])]))])),
+  )
+  let src_anti_hijack = PersonalLockSources::{
+    chains: [(g_a, [a0]), (g_b, [b0, b1_suc, b1_ret_to_a]), (g_c, [c0, c1_suc_b])],
+    member_emails: members, member_roles: roles, vaults: [v_by_a], boxes: [],
+    cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
+  }
+  let lock_anti_hijack = personal_vault_lock(ws, src_anti_hijack)
+  assert_true(lock_anti_hijack.persons.get("alice") == Some(g_a))
 }
 
 test "chain.retire Phase 1 (Refs #11352): global recovery dominance & preserves_revocations convergence at higher fork depth" {

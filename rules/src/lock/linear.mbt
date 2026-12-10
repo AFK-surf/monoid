@@ -274,15 +274,22 @@ fn walk(
                 let by_cur = match log_of(sub, cur) {
                   Some(p) =>
                     !by.passkey &&
-                    (!p.retired || (p.retired_by == Some("device") && p.successor == Some(root))) &&
+                    (!p.retired || p.retired_by == Some("device") || p.successor == Some(root)) &&
                     key_on_person(p, key)
+                  None => false
+                }
+                let rec_successor = match log_of(sub, cur) {
+                  Some(was) =>
+                    was.retired &&
+                    was.retired_by == Some("recovery") &&
+                    was.successor == Some(root)
                   None => false
                 }
                 let succeeds = match (log_of(sub, cur), log_of(sub, root)) {
                   (Some(was), Some(p)) => succeeds(was, p, sub, st.ws, cur, c)
                   _ => false
                 }
-                if by_cur || succeeds {
+                if by_cur || rec_successor || succeeds {
                   bound[sub] = root
                 }
               }

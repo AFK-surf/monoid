@@ -24,7 +24,7 @@ import { log } from "../ops/log.ts";
 /// peer brings anything back.
 export const CHAINS_A_PERSON = 8;
 /// At most this many non-exempt retired personal chains kept per person on a station (never evicted; past it new geneses require `stillfail lock reset --person`).
-export const RETIRED_CHAINS_A_PERSON = 16;
+export const RETIRED_CHAINS_A_PERSON = 32;
 /// At most this many entries in a chain: a person's devices, added and removed (as the cloud kept, cloud/src/personal-lock.ts).
 export const CHAIN_MOST = 1024;
 

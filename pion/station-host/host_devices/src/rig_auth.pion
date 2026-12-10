@@ -8,6 +8,7 @@ import "base_codec"
 import "rig_proto"
 import "rig_signed_proto"
 import "station_rig"
+import "station_rules_bridge"
 
 pub let RIG_TIMEOUT_MIN : Int64 = 60L
 pub let RIG_TIMEOUT_MAX : Int64 = 2592000L
@@ -117,78 +118,8 @@ fn str_to_bytes_with_nul(prefix : String) -> Bytes {
   out
 }
 
-fn verify_lock_entry_sig(sig_json : form::Json, hash : String) -> Bool {
-  let alg = match form::json_field(Some(sig_json), "alg") {
-    Some(form::Json::Str(s)) => s
-    _ => return false
-  }
-  if alg != "Ed25519" {
-    return false
-  }
-  let key_id = match form::json_field(Some(sig_json), "key") {
-    Some(form::Json::Str(s)) => s
-    _ => return false
-  }
-  let sig_hex = match form::json_field(Some(sig_json), "sig") {
-    Some(form::Json::Str(s)) => s
-    _ => return false
-  }
-  let pubkey = match ed25519_pubkey_from_key_id(key_id) {
-    Some(pk) => pk
-    None => return false
-  }
-  if !is_hex_lower(sig_hex, 128) {
-    return false
-  }
-  let sig_bytes = match hex_decode(sig_hex) {
-    Some(sb) => sb
-    None => return false
-  }
-  let hash_bytes = match hex_decode(hash) {
-    Some(hb) => hb
-    None => return false
-  }
-  if hash_bytes.length() != 32 {
-    return false
-  }
-  // Matches shared/lock.ts::signedBytes: Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), Buffer.from(hash, "hex")])
-  let msg = concat_bytes(str_to_bytes_with_nul("stillfail-lock/1 sig"), hash_bytes)
-  crypto::ed25519_verify(pubkey, msg, sig_bytes)
-}
-
 fn make_lock_crypto() -> lock::Crypto {
-  lock::Crypto::{
-    sha256_hex: fn(text : String) -> String { bytes_to_hex(crypto::sha256(text.to_bytes())) },
-    sig_valid: fn(sig_json : form::Json, hash : String, _origins : Array[String], _rp : String, _pk : Bool) -> Bool {
-      verify_lock_entry_sig(sig_json, hash)
-    },
-    valid_key_id: fn(id : String) -> Bool {
-      match ed25519_pubkey_from_key_id(id) {
-        Some(_) => true
-        None => false
-      }
-    },
-    endpoint_proof: fn(_ws : String, _base : String, _ep : String, _proof : String) -> Bool { false },
-    tagged_sig_valid: fn(key : String, sig : String, tag : String, dig : String) -> Bool {
-      let pubkey = match ed25519_pubkey_from_key_id(key) {
-        Some(pk) => pk
-        None => return false
-      }
-      if !is_hex_lower(sig, 128) || !is_hex_lower(dig, 64) {
-        return false
-      }
-      let sig_bytes = match hex_decode(sig) {
-        Some(sb) => sb
-        None => return false
-      }
-      let dig_bytes = match hex_decode(dig) {
-        Some(db) => db
-        None => return false
-      }
-      let msg = concat_bytes(str_to_bytes_with_nul(tag), dig_bytes)
-      crypto::ed25519_verify(pubkey, msg, sig_bytes)
-    },
-  }
+  station_rules_bridge::lock_crypto()
 }
 
 // Verifies a personal lock chain JSON array using `lock::fold_person` (matching Node `shared/lock.ts::personFold`)

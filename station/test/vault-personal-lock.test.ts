@@ -1670,8 +1670,8 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
   pc.take(boundUnseen.genesis, "alice", [boundUnseen.g0, boundRet], WS);
   assert.equal(pc.kept(boundUnseen.genesis)?.length, 2, "workspace-bound unseen retired chain must be kept");
 
-  // 1b. Non-evicting bounded retired storage (Opus P1-B & Astra P1-2): creating & retiring 16 chains keeps ALL 16 permanently
-  //     (never evicting tombstones so old prefixes can never resurrect), and a 17th new genesis hits PersonFull!
+  // 1b. Non-evicting bounded retired storage (Opus P1-B & Astra P1-2): creating & retiring 32 chains keeps ALL 32 permanently
+  //     (never evicting tombstones so old prefixes can never resurrect), and a 33rd new genesis hits PersonFull!
   const pcCap = new PersonChains(null);
   const retGens: { genesis: string; g0: Entry }[] = [];
   for (let i = 0; i < RETIRED_CHAINS_A_PERSON; i++) {
@@ -1680,9 +1680,9 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
     pcCap.take(c.genesis, "bob", [c.g0, signRetireDev("bob", c.g0, c.log, 3005 + i * 10)], WS);
     retGens.push({ genesis: c.genesis, g0: c.g0 });
   }
-  assert.equal(pcCap.of("bob").length, RETIRED_CHAINS_A_PERSON, "all 16 retired chains retained without eviction");
-  const extra17 = mkSolo("bob", "ret-17", 3900);
-  assert.throws(() => pcCap.take(extra17.genesis, "bob", [extra17.g0], WS), PersonFull, "17th genesis past retired cap hits PersonFull");
+  assert.equal(pcCap.of("bob").length, RETIRED_CHAINS_A_PERSON, "all 32 retired chains retained without eviction");
+  const extra33 = mkSolo("bob", "ret-33", 3900);
+  assert.throws(() => pcCap.take(extra33.genesis, "bob", [extra33.g0], WS), PersonFull, "33rd genesis past retired cap hits PersonFull");
   // Replaying old pre-retire prefix of the oldest retired chain NEVER resurrects it!
   pcCap.take(retGens[0]!.genesis, "bob", [retGens[0]!.g0], WS, true);
   assert.equal(pcCap.kept(retGens[0]!.genesis)?.length, 2, "oldest retired chain stays retired and is never resurrected");
@@ -1869,6 +1869,67 @@ test("chain.retire Phase 1 (Refs #11352): PersonChains quota exclusion, unseen-r
   const stCycle = personalVaultLock({}, WS, srcOf(chainsCycle), held([vByB], []));
   assert.equal(stCycle.persons.has("alice"), false, "cyclic succession A <-> B_retired must fail closed (0 devices)");
   assert.equal(stCycle.devices.size, 0);
+
+  // 2f. Completion review P2-5: `chain.retire { successor: B }` advances vault-lock forward from A to active B,
+  //     fails closed when B is also retired, and is FORWARD-ONLY so an attacker's `EVIL1 (successor: A) -> EVIL2`
+  //     can NEVER bridge into honest active chain A's component!
+  const succA = mkSolo("frank", "A", 1000);
+  const succB = mkSolo("frank", "B", 1100);
+  const retAtoB = signRetireDev("frank", succA.g0, succA.log, 1150, succB.genesis);
+  const vFrankA: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "frank", name: "Personal", members: ["frank"], epoch: 0,
+      keys: [{ cert: signed({ v: 1 as const, ws: WS, device: succA.base.hex, box: succA.box.pub, at: 1010 }, TAG.box, succA.signer), wrapped: seal(succA.box.pub, fill(29), keyContext(WS, VAULT, 0)) }],
+      at: 1020,
+    },
+    TAG.vault, succA.signer,
+  );
+  const srcFrank = (chains: [string, unknown[]][]) => ({
+    chains: { version: () => 1, every: () => chains },
+    members: { version: () => 1, members: () => new Map([["frank", "frank@example.com"]]) },
+  });
+  const stSucc = personalVaultLock({}, WS, srcFrank([[succA.genesis, [succA.g0, retAtoB]], [succB.genesis, [succB.g0]]]), held([vFrankA], []));
+  assert.equal(stSucc.persons.get("frank"), succB.genesis, "vault-lock advances forward along retired A -> successor B");
+  assert.equal(stSucc.devices.has(succB.base.hex), true);
+  // If B is also retired with no successor, fails closed (0 devices)
+  const retB = signRetireDev("frank", succB.g0, succB.log, 1200);
+  const stSuccBothRet = personalVaultLock({}, WS, srcFrank([[succA.genesis, [succA.g0, retAtoB]], [succB.genesis, [succB.g0, retB]]]), held([vFrankA], []));
+  assert.equal(stSuccBothRet.persons.has("frank"), false, "A (successor: B) -> B_retired must fail closed");
+  assert.equal(stSuccBothRet.devices.size, 0);
+  // Anti-hijack: attacker creates EVIL1 (retired, successor: succA) + EVIL2 (recovery_succeeds: EVIL1); active succA MUST stay chosen!
+  const evilRec = ed();
+  const evil1 = mkSolo("frank", "evil1", 1500);
+  const evil2 = mkSolo("frank", "evil2", 1600);
+  const tFrank = recoveryWsTag("frank", WS);
+  const evil1PinU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:frank", seq: 1, prev: evil1.genesis, at: 1510, kind: "device",
+    body: {
+      key: evil1.log.id, id: evil1.base.hex, label: "evil1", sign_key: evil1.signer.id,
+      recovery_pub: { t: tFrank, pub: evilRec.id, sig: signTagged(evilRec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest("frank", tFrank, evil1.genesis, evilRec.id)) },
+    },
+  };
+  const evil1Pin = { ...evil1PinU, sig: { key: evil1.log.id, alg: "Ed25519" as const, sig: evil1.log.sign(lockBytes(entryHash(evil1PinU as Entry))) } } as Entry;
+  const evil1RetU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:frank", seq: 2, prev: entryHash(evil1Pin), at: 1520, kind: "chain.retire",
+    body: { by: "device", successor: succA.genesis },
+  };
+  const evil1Ret = { ...evil1RetU, sig: { key: evil1.log.id, alg: "Ed25519" as const, sig: evil1.log.sign(lockBytes(entryHash(evil1RetU as Entry))) } } as Entry;
+  const evil2SucU: Omit<Entry, "sig"> = {
+    v: 1, ws: "person:frank", seq: 1, prev: evil2.genesis, at: 1610, kind: "device",
+    body: {
+      key: evil2.log.id, id: evil2.base.hex, label: "evil2", sign_key: evil2.signer.id,
+      recovery_pub: { t: tFrank, pub: evilRec.id, sig: signTagged(evilRec, PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest("frank", tFrank, evil2.genesis, evilRec.id)) },
+      recovery_succeeds: { t: tFrank, roots: [{ root: evil1.genesis, sig: signTagged(evilRec, PERSON_RECOVERY_SUCCEED_TAG, personRecoverySucceedDigest("frank", tFrank, evil1.genesis, evil2.genesis)) }] },
+    },
+  };
+  const evil2Suc = { ...evil2SucU, sig: { key: evil2.log.id, alg: "Ed25519" as const, sig: evil2.log.sign(lockBytes(entryHash(evil2SucU as Entry))) } } as Entry;
+  const stAntiHijack = personalVaultLock(
+    {}, WS,
+    srcFrank([[succA.genesis, [succA.g0]], [evil1.genesis, [evil1.g0, evil1Pin, evil1Ret]], [evil2.genesis, [evil2.g0, evil2Suc]]]),
+    held([vFrankA], []),
+  );
+  assert.equal(stAntiHijack.persons.get("frank"), succA.genesis, "unilateral successor pointer from EVIL1 into active A MUST NOT pull EVIL2 into A's component");
+  assert.equal(stAntiHijack.devices.has(evil2.base.hex), false);
 
   // 3. Opus R5 P1 + Astra R5 P1-3: a compromised device injecting a `ws {t, h}` commitment (at the same parent
   //    OR higher fork depth) MUST NOT block genesis recovery retirement or cause arrival-order divergence across stations.

@@ -13,7 +13,7 @@ const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "persona
 /** Per-root KV key prefix for retired personal-lock chains (monotonic, never FIFO-evicted). */
 const REPLACED_ROOT_PREFIX = "personal-lock-root:";
 /** Cap on external (never-active-in-Cloud) retired roots stored per account to bound KV growth without evicting existing tombstones. */
-const MAX_EXTERNAL_RETIRED_ROOTS = 16;
+const MAX_EXTERNAL_RETIRED_ROOTS = 32;
 /** The minutes requests are counted in (`charge`). */
 type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };

@@ -346,12 +346,12 @@ test "chain.retire Phase 1 (Refs #11352): retired chains excluded from quota and
     Ok((_, chosen, on, _)) => if !on || chosen.length() != 1 { panic("9th active chain after retire failed") }
     Err((_, e)) => panic("9th active chain must succeed after retiring slot 0: " + e)
   }
-  // Bounded non-evicting retired storage (Opus R2 P1-B / Astra R2 P1-2): 16 retired chains are ALL retained
-  // (never evicted, so stale prefixes can never resurrect them), and a 17th new genesis fails closed with PERSON_FULL.
+  // Bounded non-evicting retired storage (Opus R2 P1-B / Astra R2 P1-2): 32 retired chains are ALL retained
+  // (never evicted, so stale prefixes can never resurrect them), and a 33rd new genesis fails closed with PERSON_FULL.
   let bob_gens : Array[String] = []
   let bob_first_g : Array[form::Json] = []
-  for i in 0..<16 {
-    let bs = lp_seed(240 + i)
+  for i in 0..<32 {
+    let bs = lp_seed(200 + i)
     let bg = lp_person_genesis("bob", bs, "bob-" + i.to_string())
     let bgh = station_cloud::hash_of_entry(bg)
     bob_gens.push(bgh)
@@ -370,13 +370,13 @@ test "chain.retire Phase 1 (Refs #11352): retired chains excluded from quota and
       Err((_, e)) => panic("bob retire " + i.to_string() + " should succeed: " + e)
     }
   }
-  let bg17 = lp_person_genesis("bob", lp_seed(256), "bob-16")
-  match take_person_chain(store, "bob", ws, [bg17], false, 1700000300.0) {
-    Err((409, msg)) => if msg != PERSON_FULL { panic("17th new genesis should hit PERSON_FULL, got: " + msg) }
-    _ => panic("17th new genesis past retired cap 16 must fail with 409 PERSON_FULL")
+  let bg33 = lp_person_genesis("bob", lp_seed(240), "bob-32")
+  match take_person_chain(store, "bob", ws, [bg33], false, 1700000300.0) {
+    Err((409, msg)) => if msg != PERSON_FULL { panic("33rd new genesis should hit PERSON_FULL, got: " + msg) }
+    _ => panic("33rd new genesis past retired cap 32 must fail with 409 PERSON_FULL")
   }
   if find_person_chain(store, bob_gens[0]).is_none() { panic("oldest bob retired chain must NEVER be evicted") }
-  if find_person_chain(store, bob_gens[15]).is_none() { panic("16th bob retired chain must be kept") }
+  if find_person_chain(store, bob_gens[31]).is_none() { panic("32nd bob retired chain must be kept") }
   match take_person_chain(store, "bob", ws, bob_first_g, false, 1700000301.0) {
     Ok((_, chosen, _, _)) => if chosen.length() != 2 { panic("stale prefix replay must keep 2-entry retired chain") }
     Err((_, e)) => panic("stale prefix replay should return kept retired chain: " + e)

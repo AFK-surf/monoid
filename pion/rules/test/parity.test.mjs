@@ -1010,7 +1010,9 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
     body: { key: d1.id, id: d1.hex, label: "D1", sign_key: d1.id, recovery_pub: { t: tWs, pub: rec.id, sig: rec.signTagged(PERSON_RECOVERY_PUB_TAG, personRecoveryPubDigest(sub, tWs, rootA, rec.id)) } },
     sig: { key: d1.id, alg: "Ed25519", sig: "" },
   });
+  const eRetDevNoSucc = d1.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "device" }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
   const eRetDevToB = d1.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "device", successor: rootB }, sig: { key: d1.id, alg: "Ed25519", sig: "" } });
+  const eRetRecNoSucc = rec.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "recovery" }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
   const eRetRecToB = rec.signEntry({ v: 1, ws, seq: 2, prev: entryHash(ePinWs), at: 1020, kind: "chain.retire", body: { by: "recovery", successor: rootB }, sig: { key: rec.id, alg: "Ed25519", sig: "" } });
   const eBRecSucceeds = d3.signEntry({
     v: 1, ws, seq: 1, prev: rootB, at: 2010, kind: "device",
@@ -1032,6 +1034,13 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.equal(linRetMb.state.devices.length, 0);
   assert.deepEqual(linRetMb.needs, []);
 
+  // Rebind A -> B after device retire WITHOUT successor -> preserves historical rebind (emits D3, no lockout/split)
+  const linDevNoSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevNoSucc], [gB]], 2050, realCrypto);
+  const linDevNoSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevNoSucc], [gB]], 2050, realCrypto);
+  assert.deepEqual(stripHandles(linDevNoSuccPi), stripHandles(linDevNoSuccMb));
+  assert.equal(linDevNoSuccMb.state.devices.length, 1);
+  assert.equal(linDevNoSuccMb.state.devices[0][0], d3.hex);
+
   // Rebind A -> B after device retire with successor=B -> succeeds (emits D3)
   const linDevSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevToB], [gB]], 2050, realCrypto);
   const linDevSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetDevToB], [gB]], 2050, realCrypto);
@@ -1039,15 +1048,22 @@ test("chain.retire parity: person_fold_js, person_chain_js, admit_person_js, lin
   assert.equal(linDevSuccMb.state.devices.length, 1);
   assert.equal(linDevSuccMb.state.devices[0][0], d3.hex);
 
-  // Rebind A -> B after recovery retire WITHOUT 24-word recovery_succeeds on B -> stays on retired A (0 devices)
-  const linRecNoSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
-  const linRecNoSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
+  // Rebind A -> B after recovery retire WITH successor=B -> succeeds (emits D3) even without per-ws recovery_succeeds
+  const linRecToBMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
+  const linRecToBPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB]], 2050, realCrypto);
+  assert.deepEqual(stripHandles(linRecToBPi), stripHandles(linRecToBMb));
+  assert.equal(linRecToBMb.state.devices.length, 1);
+  assert.equal(linRecToBMb.state.devices[0][0], d3.hex);
+
+  // Rebind A -> B after recovery retire WITHOUT successor and WITHOUT 24-word recovery_succeeds -> blocked (stays on retired A, 0 devices)
+  const linRecNoSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecNoSucc], [gB]], 2050, realCrypto);
+  const linRecNoSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecNoSucc], [gB]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linRecNoSuccPi), stripHandles(linRecNoSuccMb));
   assert.equal(linRecNoSuccMb.state.devices.length, 0);
 
-  // Rebind A -> B after recovery retire WITH 24-word recovery_succeeds on B -> succeeds (emits D3)
-  const linRecSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
-  const linRecSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecToB], [gB, eBRecSucceeds]], 2050, realCrypto);
+  // Rebind A -> B after recovery retire WITHOUT successor WITH 24-word recovery_succeeds on B -> succeeds (emits D3)
+  const linRecSuccMb = mbRules.linear_js(wsRebindMb.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecNoSucc], [gB, eBRecSucceeds]], 2050, realCrypto);
+  const linRecSuccPi = pionRules.linear_js(wsRebindPi.rules, [wsGen, wsBind, wsRebind], [[gA, ePinWs, eRetRecNoSucc], [gB, eBRecSucceeds]], 2050, realCrypto);
   assert.deepEqual(stripHandles(linRecSuccPi), stripHandles(linRecSuccMb));
   assert.equal(linRecSuccMb.state.devices.length, 1);
   assert.equal(linRecSuccMb.state.devices[0][0], d3.hex);

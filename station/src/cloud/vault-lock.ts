@@ -45,6 +45,8 @@ type Folded = {
   genesis: string;
   head: string;
   retired: boolean;
+  successor: string | null;
+  retiredAt: number;
   nonRemovalAt: number;
   genesisAt: number;
   chain: unknown[];
@@ -61,6 +63,7 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     const p = personFold(chain, sub) as unknown as {
       head: string;
       retired?: boolean;
+      successor?: string;
       devices: { key: string; id: string; label: string; sign_key?: string; sign_keys?: string[] }[];
       recovery_pubs?: Record<string, string>;
       recovery_succeeds?: Record<string, PersonSucceed[]>;
@@ -70,13 +73,16 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     // Track the newest non-`device.remove`/`chain.retire` entry timestamp so a late revocation pushed onto an older
     // root cannot outrank a newer replacement root in the no-vault/no-box fallback.
     let nonRemovalAt = genesisAt;
+    let retiredAt = 0;
     const signedLogKeys = new Set<string>();
     const rawRemovedKeys = new Set<string>();
     for (const raw of chain) {
       const e = raw as { kind?: unknown; at?: unknown; body?: { key?: unknown }; sig?: { key?: unknown } } | undefined;
       if (e?.kind === "device.remove") {
         if (typeof e?.body?.key === "string" && e.body.key !== "") rawRemovedKeys.add(e.body.key);
-      } else if (e?.kind !== "chain.retire" && typeof e?.at === "number" && e.at > nonRemovalAt) {
+      } else if (e?.kind === "chain.retire") {
+        if (typeof e?.at === "number") retiredAt = e.at;
+      } else if (typeof e?.at === "number" && e.at > nonRemovalAt) {
         nonRemovalAt = e.at;
       }
       if (typeof e?.sig?.key === "string" && e.sig.key !== "") signedLogKeys.add(e.sig.key);
@@ -90,7 +96,9 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
       if (!activeLogKeys.has(k)) removedLogKeys.add(k);
     }
     return {
-      genesis, head: p.head, retired: p.retired === true, nonRemovalAt, genesisAt, chain,
+      genesis, head: p.head, retired: p.retired === true,
+      successor: typeof p.successor === "string" && p.successor !== "" ? p.successor : null,
+      retiredAt, nonRemovalAt, genesisAt, chain,
       devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
       activeLogKeys,
       removedLogKeys,
@@ -174,6 +182,22 @@ function successionResult(ws: string, sub: string, logs: Folded[], base: Folded)
         rev.push(x.genesis);
         inEdges.set(y.genesis, rev);
       }
+    }
+  }
+  // Forward-only directed edges for cryptographically signed `chain.retire { successor }`:
+  // intentionally NOT added to `inEdges` (undirected BFS) because `y` does not counter-sign `x`'s `successor`,
+  // preventing an attacker chain `EVIL1 (successor: A) -> EVIL2` from bridging into `A`'s component.
+  for (const x of logs) {
+    if (!x.retired || x.successor === null || x.successor === x.genesis) continue;
+    const y = byGen.get(x.successor);
+    if (y === undefined) continue;
+    const list = outEdges.get(x.genesis) ?? [];
+    const existing = list.find((e) => e.to === y.genesis);
+    if (existing !== undefined) {
+      if (x.retiredAt > existing.at) existing.at = x.retiredAt;
+    } else {
+      list.push({ to: y.genesis, at: x.retiredAt });
+      outEdges.set(x.genesis, list);
     }
   }
   if (outEdges.size === 0) return { winner: base.retired ? null : base, component: [base] };

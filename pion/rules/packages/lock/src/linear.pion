@@ -239,14 +239,18 @@ fn linear_walk(
               Some(cur) => {
                 if cur != root {
                   let by_cur = match linear_log_of(logs, by_ws, sub, cur, c) {
-                    Some(p) => !b.passkey && (!p.retired || (opt_str_eq(p.retired_by, "device") && opt_str_eq(p.successor, root))) && linear_key_on_person(p, key)
+                    Some(p) => !b.passkey && (!p.retired || opt_str_eq(p.retired_by, "device") || opt_str_eq(p.successor, root)) && linear_key_on_person(p, key)
+                    None => false
+                  }
+                  let rec_successor = match linear_log_of(logs, by_ws, sub, cur, c) {
+                    Some(was) => was.retired && opt_str_eq(was.retired_by, "recovery") && opt_str_eq(was.successor, root)
                     None => false
                   }
                   let succeeds = match (linear_log_of(logs, by_ws, sub, cur, c), linear_log_of(logs, by_ws, sub, root, c)) {
                     (Some(was), Some(p)) => linear_succeeds(was, p, sub, st.ws, cur, c)
                     _ => false
                   }
-                  if by_cur || succeeds {
+                  if by_cur || rec_successor || succeeds {
                     bound.set(sub, root)
                   }
                 }
