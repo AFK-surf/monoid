@@ -312,11 +312,11 @@ tests_ran=0
 # not keyed; shared/release-signed.ts, shared/pq-sig.ts and client/limits.ts neither). shared/rules-runtime.ts loads
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 cloud_inputs="cloud client/i18n client/limits.ts client/core-ts/src/lock-form.ts client/core-ts/src/picture-relay.ts client/core-ts/src/plain.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rules-runtime.ts rules/js pion/rules/js bin/stillfail bin/stillfail.ps1"
-# paths_re <paths>: the ERE `touches` takes for them: a directory's files, a file itself.
+# paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
+# (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
   for p in $1; do
-    q=$(printf '%s' "$p" | sed 's/[.]/\\./g')
-    if [ -d "$p" ]; then printf '%s\n' "^$q/"; else printf '%s\n' "^$q\$"; fi
+    printf '%s\n' "^$(printf '%s' "$p" | sed 's/[.]/\\./g')(/|\$)"
   done | paste -sd '|' -
 }
 ts_cloud=$(paths_re "$cloud_inputs")

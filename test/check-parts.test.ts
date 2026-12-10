@@ -113,12 +113,13 @@ function keyChanges(inputs: string[], file: string) {
   }
 }
 
-// The ERE check.sh's paths_re makes of cloud_inputs (ts_cloud), run as check.sh runs it, from the repository's root.
-function tsCloud() {
+// The ERE check.sh's paths_re makes of cloud_inputs (ts_cloud), run as check.sh runs it, in the given tree (the
+// repository's root: the change's tree).
+function tsCloud(cwd = root) {
   const fn = check.match(/^paths_re\(\) \{\n[\s\S]*?^\}\n/m)![0];
-  return execFileSync("sh", ["-c", `${fn}paths_re "$1"`, "sh", cloudInputs.join(" ")], { cwd: root, encoding: "utf8" }).trim();
+  return execFileSync("sh", ["-c", `${fn}paths_re "$1"`, "sh", cloudInputs.join(" ")], { cwd, encoding: "utf8" }).trim();
 }
-const selects = (file: string) => new RegExp(tsCloud()).test(file);
+const selects = (file: string, cwd = root) => new RegExp(tsCloud(cwd)).test(file);
 
 test("a change to one file outside cloud/ that the tests read changes their markers' key", () => {
   assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "shared/release-keys.ts"), true);
@@ -133,4 +134,17 @@ test("a change to the Pion rules' Wasm build alone selects the cloud's tests and
   }
   assert.equal(selects("pion/rules/packages/lock/src/a.pion"), false, "the rules' sources reach the cloud only as the build");
   assert.equal(keyChanges([...cloudInputs, "scripts/check.sh"], "pion/rules/js/rules.wasm"), true);
+});
+
+test("a change deleting a listed directory whole still selects the cloud's tests by the files git names", () => {
+  // The tree after such a change has no such directory: in an empty one, none of the listed paths is there.
+  const empty = mkdtempSync(join(tmpdir(), "check-parts-empty-"));
+  try {
+    for (const f of ["pion/rules/js/rules.wasm", "rules/js/rules.js", "shared/release-keys.ts", "bin/stillfail"]) {
+      assert.equal(selects(f, empty), true, `${f} selects the cloud's tests with its directory gone`);
+    }
+    assert.equal(selects("bin/stillfail.cmd", empty), false, "a listed file selects only itself and what is under it");
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
 });
