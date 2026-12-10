@@ -725,6 +725,8 @@ async function sweepOf(): Promise<Sweep> {
     for (const long of c.long ? [false, true] : [false]) {
       const h = await held(long);
       try {
+        // (frozen before the cause runs: what it was sent whole stays as sent, whatever the cause or a test does)
+        for (const m of h.first.values()) deepFreeze(m);
         if (!kinds.has(long)) {
           kinds.add(long);
           for (const [name, m] of h.first) first.set(name, m);
@@ -737,8 +739,11 @@ async function sweepOf(): Promise<Sweep> {
   }
   // (no cause done with the chat's six pages: none would have been sent whole)
   if (kinds.size !== 2) throw new Error("CAUSES: none done with the chat's six pages (`long`)");
-  for (const { sent, first: before } of causes) for (const m of [...sent.values(), ...before.values()]) deepFreeze(m);
-  return { first, causes };
+  for (const caused of causes) {
+    for (const ms of caused.sent.values()) deepFreeze(ms);
+    Object.freeze(caused);
+  }
+  return { first, causes: Object.freeze(causes) as Caused[] };
 }
 
 /// What goes out to each of `ASKED` as each cause happens (`sweep`).

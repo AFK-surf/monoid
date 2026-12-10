@@ -21,7 +21,7 @@ test("the iOS app's own files run the Mac's checks", () => {
 
 test("the usage fixture the core writes runs the core's tests", () => {
   assert.equal(plan("pion/app/packages/settings/src/usage_real.pion").core_tests, "true");
-  // (and the real-size values real-size-app.test.ts holds to what the core sends)
+  // (and the real-size values real-size-app.ts holds to what the core sends)
   assert.equal(plan("pion/app/packages/sfrealsize/src/00_init_order.pion").core_tests, "true");
   assert.equal(plan("pion/app/packages/sfrealsize/src/v_workspace.pion").core_tests, "true");
 });

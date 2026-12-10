@@ -37,10 +37,12 @@ import { base, started } from "./station-fixture.ts";
 import { applyKeyed } from "../src/collections.ts";
 import { setup } from "./views-rig.ts";
 import { ASKED, CAUSES, CHANGELOG_PAGE, LONG, causesOfAll, topicOf, held, firstOfAll } from "./real-size-asked.ts";
-// (the app's real-size values, on the same sweep: real-size-app.ts, its test run here)
-import "./real-size-app.ts";
+import { REAL_SIZE_APP_NAME, checkRealSizeApp } from "./real-size-app.ts";
 
 holdLanguage();
+
+// The app's real-size values (real-size-app.ts), checked here on the same sweep of real-size-asked.ts.
+test(REAL_SIZE_APP_NAME, checkRealSizeApp);
 // deno-lint-ignore no-explicit-any
 type J = any;
 
