@@ -156,10 +156,16 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
   match current_session() {
     None => (-1).to_int64()
     Some(sess) => {
+      // (each part a step of the core's thread, `core_steps.pion`)
+      let steps = sess.telemetry.steps
+      let mut from = pion_core_mono_us()
       let mut next_due = drain_and_emit(sess)
+      steps.note("sse", "", from)
       // (the app's messages waiting: they go first, this wake's upkeep after them, `core_pion.c` running one a turn)
       if app_waits() { return 0L }
+      from = pion_core_mono_us()
       flush_credential_receipts(sess)
+      steps.note("maintenance", "credential_receipts", from)
       // (each account's slot's own Markdown and rows, the primary's first: `account_slots.pion`)
       let mut ready = false
       for s in all_slots(sess) {
@@ -167,18 +173,29 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
           continue
         }
         // Keep Markdown and list rows once queued foreground requests have yielded.
+        from = pion_core_mono_us()
         flush_session_md_stores(s)
+        steps.note("flush", "", from)
         // Pre-parse at most one cooperative batch (8 items) of queued Markdown AFTER all pending
         // `FrameOutbox` updates and topic refreshes have been emitted; return relative `0L`
         // (matching TS `laterSleep(0)`) while backlog remains — `core_pion.c` runs queued UI messages
         // first (a wake after `CORE_MSG_FIRST_CAP` of them), so any queued message runs before the next batch,
         // `pion_core_runtime_send` never blocks on background Markdown, and `stop()` leaves 0 timers.
-        if s.core.cache_usage_turn() { ready = true }
+        from = pion_core_mono_us()
+        let counted = s.core.cache_usage_turn()
+        steps.note("maintenance", "cache_usage", from)
+        if counted { ready = true }
         if s.core.md_ahead_has_work() {
-          let more = s.core.md_ahead_step()
+          // (giving way before each of them while the app's messages wait)
+          from = pion_core_mono_us()
+          let more = s.core.md_ahead_step(yield_now=app_waits)
+          steps.note("md_ahead", "", from)
           if more || s.core.outbox.waiting() > 0 || app_waits() { return 0L }
         }
-        match s.core.md_upgrade_turn() {
+        from = pion_core_mono_us()
+        let upgrade = s.core.md_upgrade_turn()
+        steps.note("maintenance", "md_upgrade", from)
+        match upgrade {
           Some(delay) => {
             let due = s.sh.rt.now() + delay
             if due <= next_due.unwrap_or(due) { next_due = Some(due) }
@@ -187,7 +204,12 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
         }
       }
       // (the former records of every account's database, one pool: once a wake)
-      if !sess.stopped && runtime_former_history_turn(sess) { ready = true }
+      if !sess.stopped {
+        from = pion_core_mono_us()
+        let former = runtime_former_history_turn(sess)
+        steps.note("maintenance", "former_history", from)
+        if former { ready = true }
+      }
       if ready { return 0L }
       match next_due {
         None => (-1).to_int64()
@@ -263,7 +285,13 @@ pub extern "C" fn pion_core_runtime_send(
     }
     protocol::ParseRequestResult::Ok(r) => r
   }
+  // (a step of the core's thread: what it was, how long it held it, `core_steps.pion`)
+  let steps = sess.telemetry.steps
+  let from = pion_core_mono_us()
+  steps.taken_at = from
   route_request(sess, raw, req)
+  let (kind, name) = core_step_of(req)
+  steps.note(kind, name, from)
 }
 
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the

@@ -1,0 +1,78 @@
+// What held the core's thread: its latest steps, each a name of the program's own and when it began and ended (the
+// host's monotonic clock, µs, read once as a step begins and once as it ends), so a chat's opening says which of them
+// held it longest while it waited to be taken (`chat.open`'s `queued_by`, `queued_by_ms`, beside `queued_ms`).
+//
+// A step is one message of the app's (`topic:<topic>`, `call:<call>`, `unsubscribe`, `message`) or one part of a wake
+// (`sse`: the shell's answers and the frames they make; `flush`; `md_ahead`; `maintenance:<part>`). Its name is a
+// topic's, a call's or a part's as the program names them: never what the person asked or wrote.
+
+/// How many of the latest steps are kept.
+let CORE_STEPS_KEPT : Int = 64
+
+struct CoreSteps {
+  kinds : Array[String]
+  names : Array[String]
+  starts : Array[Int64]
+  ends : Array[Int64]
+  mut next : Int
+  mut count : Int
+  /// When the message being taken now began (the window a chat's opening waited in ends there).
+  mut taken_at : Int64
+}
+
+fn CoreSteps::new() -> CoreSteps {
+  CoreSteps::{
+    kinds: Array::make(CORE_STEPS_KEPT, ""),
+    names: Array::make(CORE_STEPS_KEPT, ""),
+    starts: Array::make(CORE_STEPS_KEPT, 0L),
+    ends: Array::make(CORE_STEPS_KEPT, 0L),
+    next: 0,
+    count: 0,
+    taken_at: 0L,
+  }
+}
+
+/// A step of `kind` (and `name`, its topic's, call's or part's, "" none) that began at `from` ended now.
+fn CoreSteps::note(self : CoreSteps, kind : String, name : String, from : Int64) -> Unit {
+  let i = self.next
+  self.kinds[i] = kind
+  self.names[i] = name
+  self.starts[i] = from
+  self.ends[i] = pion_core_mono_us()
+  self.next = (i + 1) % CORE_STEPS_KEPT
+  if self.count < CORE_STEPS_KEPT {
+    self.count += 1
+  }
+}
+
+/// Of the steps within `waited_ms` before the message taken now, the one that held the thread longest within it: its
+/// name (`kind`, or `kind:name`) and those µs; none where none is kept.
+fn CoreSteps::longest_before(self : CoreSteps, waited_ms : Int64) -> Option[(String, Int64)] {
+  let until = self.taken_at
+  let since = until - waited_ms * 1000L
+  let mut best = -1
+  let mut best_us = 0L
+  for i in 0..<self.count {
+    let from = if self.starts[i] > since { self.starts[i] } else { since }
+    let to = if self.ends[i] < until { self.ends[i] } else { until }
+    if to - from > best_us {
+      best_us = to - from
+      best = i
+    }
+  }
+  if best < 0 {
+    return None
+  }
+  let name = if self.names[best].length() > 0 { self.kinds[best] + ":" + self.names[best] } else { self.kinds[best] }
+  Some((name, best_us))
+}
+
+/// The step a message of the app's is: its topic's or call's name.
+fn core_step_of(req : protocol::CoreRequest) -> (String, String) {
+  match req {
+    protocol::CoreRequest::Subscribe(_, topic, _, _, _, _) => ("topic", topic.name)
+    protocol::CoreRequest::Call(_, name, _, _) => ("call", name)
+    protocol::CoreRequest::Unsubscribe(_, _, _) => ("unsubscribe", "")
+    _ => ("message", "")
+  }
+}
