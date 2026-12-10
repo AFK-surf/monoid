@@ -13,9 +13,20 @@ pub struct AskMeter {
   pub recv : AtomicInt
   // 0: not known; 1: direct; 2: through a relay.
   pub path : AtomicInt
+  // The ask goes only direct on the local network (Node bus.ts `LAN_ONLY`): its stream's connection's chosen path is
+  // asked before anything is written (`Step::Path`), and where that is not one, nothing goes (`NOT_LAN_WHY`).
+  pub lan_only : Bool
 }
 
-pub fn AskMeter::new() -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0) } }
+pub fn AskMeter::new(lan_only~ : Bool = false) -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only } }
+
+// What an ask kept off a path not of the local network is told (Node bus.ts `NotLan`), as one not reached.
+pub let NOT_LAN_WHY : String = "that station is not reached directly on this station's local network"
+
+// Whether `q` goes only direct on the local network.
+fn Exchange::lan_only(self : Exchange) -> Bool {
+  match self.meter { Some(m) => m.lan_only; None => false }
+}
 
 pub fn AskMeter::sent(self : AskMeter) -> Int64 { self.sent.load().to_int64() }
 

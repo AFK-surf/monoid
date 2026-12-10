@@ -278,7 +278,7 @@ fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerReque
   }
 }
 
-enum Step { Connect; Open; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
+enum Step { Connect; Open; Path; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
 
 // Bytes read on a stream: the head line, then what follows it.
 struct Frame {

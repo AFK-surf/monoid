@@ -69,3 +69,39 @@ test "an ask refused before any stream counts nothing; what came back is counted
   debug_assert(selected_path_kind(base_codec::json_null()) == "", "no paths")
   debug_assert(selected_path_kind(match base_codec::json_parse("{\"value\":[{\"selected\":true,\"ip\":\"1.2.3.4:5\"}]}") { Ok(j) => j; Err(e) => panic(e) }) == "direct", "the shell's")
 }
+
+test "an ask that goes only on the local network writes nothing where its connection goes by a relay, and goes where it is direct on the local network" {
+  let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let p = stream_test_plane(spool_scratch("ask-meter-lan"), peer, true)
+  let secs = 1800000000L
+  p.mesh_tick_bind(BindEnv::of(None, None, None, None), 1000L, secs)
+  meter_done(p, p.net.binding, "{\"id\":11,\"sockets\":[]}", "", 1005L, secs)
+  let req = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("kind", base_codec::json_str("batch")), ("workspace", base_codec::json_str("w1"))])
+
+  let relayed = AskMeter::new(lan_only=true)
+  let q1 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q1, token: 1L, wake: 0L }, 1010L, secs, meter=Some(relayed))
+  meter_done(p, meter_call_of(p, peer, Step::Connect), "{\"id\":21}", "", 1020L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":31}", "", 1030L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "no head written before the path is known")
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"paths\":[{\"selected\":true,\"relay\":\"https://r.example/\"},{\"selected\":false,\"ip\":\"192.168.1.2:1\"}]}", "", 1040L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) == 0L, "nothing written through a relay")
+  match q1.recv_timeout(0L) {
+    Ok(Some(r)) => match r.result {
+      Err(why) => debug_assert(why == NOT_LAN_WHY && r.unreached, "told it is not on the local network, as not reached")
+      Ok(_) => panic("sent through a relay")
+    }
+    _ => panic("no answer")
+  }
+  debug_assert(relayed.sent() == 0L, "nothing counted as sent")
+
+  let direct = AskMeter::new(lan_only=true)
+  let q2 = ReplyQueue::new(1)
+  p.ask(Some("w1"), peer, req, Some(Bytes::new(500)), None, Reply::{ queue: q2, token: 2L, wake: 0L }, 1050L, secs, meter=Some(direct))
+  let connect = meter_call_of(p, peer, Step::Connect)
+  if connect != 0L { meter_done(p, connect, "{\"id\":22}", "", 1060L, secs) }
+  meter_done(p, meter_call_of(p, peer, Step::Open), "{\"id\":32}", "", 1070L, secs)
+  meter_done(p, meter_call_of(p, peer, Step::Path), "{\"value\":[{\"selected\":true,\"ip\":\"192.168.1.2:7000\"}]}", "", 1080L, secs)
+  debug_assert(meter_call_of(p, peer, Step::Write) != 0L, "its head written on the local network")
+  debug_assert(direct.path() == "direct", "the path its connection said")
+}

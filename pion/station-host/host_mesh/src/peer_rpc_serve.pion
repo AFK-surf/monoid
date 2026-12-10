@@ -263,6 +263,18 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.end_unreached(q, "local stream handoff: " + d.error, now, stopped=false)
     return true
   }
+  // (the path of the connection of a request that goes only on the local network: on it, the head is written; else,
+  // its path not said, or its deadline gone, nothing goes and its connection stays as it is)
+  if q.stage is Path {
+    if q.connection < 0L || d.error != "" || q.deadline <= now || !station_mesh::paths_on_lan(decoded(d.json)) {
+      let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
+      self.end_unreached(q, NOT_LAN_WHY, now)
+      return true
+    }
+    match q.meter { Some(m) => m.path.store(1); None => () }
+    self.write_head(q)
+    return true
+  }
   if q.connection<0L || d.error!="" || q.deadline<=now {
     let pre_write = q.stage is Connect || q.stage is Open
     if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
@@ -298,14 +310,15 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     Open => {
       q.stream=handle
       if q.pooled { self.pool_note_heard(q.connection, now) }
-      self.meter_path(q)
-      let head_out = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) && q.head.length() > 0 && q.head[q.head.length() - 1] == (10 as Byte) {
-        q.head.slice(0, q.head.length() - 1)
-      } else {
-        q.head
+      // (one that goes only on the local network: its connection's path asked before anything is written)
+      if q.lan_only() {
+        self.exchange(q,Path,mesh_door::ShellEnvelope::{ op: "conn.paths", args: base_codec::json_obj([("id", base_codec::json_int64(q.connection))]), bytes: None })
+        return true
       }
-      self.exchange(q,Write,mesh_door::direct_istream_write(handle,head_out))
+      self.meter_path(q)
+      self.write_head(q)
     }
+    Path => ()
     Write => {
       q.sent_at = now
       match (q.source,q.body) {
@@ -636,4 +649,14 @@ fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
     self.release_accepted_conn(q.connection)
     let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "no bytes alpn"))
   }
+}
+
+// A request's head written on the stream it opened (`Step::Write` next).
+fn Plane::write_head(self : Plane, q : Exchange) -> Unit {
+  let head_out = if is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) && q.head.length() > 0 && q.head[q.head.length() - 1] == (10 as Byte) {
+    q.head.slice(0, q.head.length() - 1)
+  } else {
+    q.head
+  }
+  self.exchange(q,Write,mesh_door::direct_istream_write(q.stream,head_out))
 }
