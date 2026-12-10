@@ -6750,7 +6750,8 @@ export class Views implements Owner {
     const asking = found !== undefined && found !== null ? decisions.asked(found) : null;
     const lettingGo = found !== undefined && found !== null && asking !== null && this.local.lettingGo(station, id, u64(asking.seq) ?? -1);
     const row = lettingGo ? decisions.withLetGo(found) : (found ?? undefined);
-    const open = (d: J) => !this.local.answered(station, id, u64(d.seq) ?? 0);
+    // (words sent here settle no system card: its station keeps it waiting, and so does its page)
+    const open = (d: J) => decisions.system(d.card) || !this.local.answered(station, id, u64(d.seq) ?? 0);
     let pendingCard: [number, boolean] | null | undefined;
     if (found !== undefined) {
       const d = row !== undefined ? decisions.ofRow(row) : null;

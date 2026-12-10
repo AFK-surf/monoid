@@ -3376,6 +3376,56 @@ test("a_chats_decisions_show_their_options_and_where_they_stand", async () => {
   assert.deepEqual(busy.ok.messages[3].decision, { resolved: false });
 });
 
+test("a_login_card_still_waits_after_words_sent_here_and_the_page_still_leads_to_it", async () => {
+  // A person's message never settles a system card (station/src/store/card-kinds.ts): neither an in-flight outbox
+  // message nor one already sent from here may mark it resolved or drop its bell/marks.
+  let loginEnds = 0;
+  const t = setup({ env: () => ({ loginOf: (st, id) => (st === "ws/st" && id === "l1" ? { name: "gh", ends: loginEnds } : null) }) });
+  const [u, marks] = [ui(), ui()];
+  t.subscribe(1, chatTopic("ws/st", 7));
+  t.subscribe(2, { topic: "workspaceMarks" });
+  await t.readAll([[u, 1], [marks, 2]]);
+  t.set({ topic: "workspaces" }, [{ workspaces: [{ id: "ws" }] }]);
+  t.set(workspace(), oneStation());
+  t.set(prefs(), {});
+  t.set(link("ws/st"), { state: "online" });
+  const now = t.host.nowMs();
+  loginEnds = now + 60_000;
+  t.set(threads("ws/st"), [thread(7, ["k"], now)]);
+  const login = { type: "login", login: "l1" };
+  const asks = { ...entry(2, "登录一下"), authorKind: "agent", author: "k", card: login };
+  t.set(pageOf("ws/st", 7), { first: 1, last: 2, entries: [entry(1, "做吧"), asks], thread: null });
+  const loginRow = { ...row("k", now), thread: 7, mine: true, creator: { email: "me@x.com" }, card: { seq: 2, card: login, message: { seq: 2, text: "登录一下" }, before: [] } };
+  const optRow = deciding("k2", 8, 2, now - 1000, false);
+  t.set(rows("ws/st"), [loginRow, optRow]);
+  await t.readAll([[u, 1], [marks, 2]]);
+  // While a message is still in outbox (sending): login card stays open on both chat page and workspaceMarks;
+  // a conversational card on thread 8 still clears optimistically.
+  const id = t.views.outboxAdd("ws/st", 7, { text: "稍等", attachments: [], quotes: [] });
+  t.views.outboxAdd("ws/st", 8, { text: "好", attachments: [], quotes: [] });
+  await t.readAll([[u, 1], [marks, 2]]);
+  assert.deepEqual(u.value.asks.map((a: J) => a.seq), [2]);
+  assert.deepEqual(u.value.messages[1].decision, { resolved: false });
+  assert.ok(u.value.decision !== undefined);
+  assert.deepEqual([marks.value.workspaces.ws.wait, marks.value.badge], [1, 1]);
+  assert.deepEqual(
+    marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq, i.login, i.loginEnds]),
+    [["wait", "k", 2, "l1", loginEnds]],
+  );
+  // Once sent from here and present on the station: still open on both chat page and workspaceMarks.
+  t.views.outboxSent("ws/st", 7, id, 3);
+  t.set(pageOf("ws/st", 7), { first: 1, last: 4, entries: [entry(1, "做吧"), asks, entry(3, "稍等"), { ...entry(4, "好"), authorKind: "agent", author: "k" }], thread: null });
+  await t.readAll([[u, 1], [marks, 2]]);
+  assert.deepEqual(u.value.asks.map((a: J) => a.seq), [2]);
+  assert.deepEqual(u.value.messages[1].decision, { resolved: false });
+  assert.ok(u.value.decision !== undefined);
+  assert.deepEqual([marks.value.workspaces.ws.wait, marks.value.badge], [1, 1]);
+  assert.deepEqual(
+    marks.value.workspaces.ws.items.map((i: J) => [i.kind, i.session, i.seq, i.login, i.loginEnds]),
+    [["wait", "k", 2, "l1", loginEnds]],
+  );
+});
+
 test("an_agents_need_without_a_card_is_let_go_where_the_chats_end_says_it", async () => {
   const t = setup();
   const u = ui();

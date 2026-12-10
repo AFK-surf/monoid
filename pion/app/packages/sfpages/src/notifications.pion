@@ -184,13 +184,8 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
 /// changes: the preview (as wide as the page `page_w` wide leaves its blocks), the ways of telling, the kinds told of,
 /// each workspace heard of or not, the rest.
 fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
-  let pending = fn() { settings::is_doing(core, ["notify.set"], []) || settings::notify_switched.get() is Some(_) }
-  let on = fn() {
-    match settings::notify_switched.get() {
-      Some(v) => v
-      Option::None => settings::flag(notify(), "on")
-    }
-  }
+  let pending = fn() { settings::is_doing(core, ["notify.set"], []) || settings::notify_sending.get() }
+  let on = fn() { settings::notify_on(notify(), settings::flag(notify(), "on")) }
   let badge = fn(kind : String) { badge_kind(core, kind) }
   match key {
     "preview" => notify_preview_node(b, core, here, notify, on, page_w)
