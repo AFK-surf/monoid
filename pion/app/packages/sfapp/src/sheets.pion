@@ -1773,6 +1773,27 @@ fn subchats_sheet_rows(subchats : Array[sfbase::OpenedChat], done_open : Bool, a
 }
 
 ///|
+/// A side chat (侧边对话) of chat `r` in a sheet over it on a phone, drawn as its tab draws it on a wide window
+/// (sfdesk's side_chat_node): 侧边对话 over it, 关闭 at its head's end. Tab `tab` is the new chat not sent yet
+/// (`side:new`), the sheet the chat's as it is sent.
+fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Unit {
+  let shown : signals::Signal[String] = signals::signal(tab)
+  let closing : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  sf::panel_nodes(sfbase::tr("web-pages.chat.side"), from=.Unanchored, tall=0.9, grows=true, head_end=fn(e) {
+    sf::icon_button_node(e, "close", fn() { sfbase::tr("common.close") }, fn() { (closing.v)() }, loc="src/sfapp/sheets.pion@stillfail") |> ignore
+  }, fn(v, close) {
+    closing.v = close
+    let tips = sf::panel_tips_of(v).unwrap_or(sf::window_tips())
+    v.pick(fn() { shown.get() }, fn(p, t) {
+      // (as tall as the sheet lets it be: what it shows over its composer, both in sight, whatever is in it)
+      p.height(.By(fn() { Some(p.window().1 * 0.79) }), loc="src/sfapp/sheets.pion@stillfail") |> ignore
+      sfpages::composer_in_sheet(p)
+      sfdesk::side_chat_node(p, src, r, t, tips, fn(c) { shown.set(sfpages::side_tab_of(c)) })
+    }, at_once=true, loc="src/sfapp/sheets.pion@stillfail")
+  })
+}
+
+///|
 /// The chat's led sub-chats bottom sheet on Small screens (`open_subchats`): grouped cards in a virtualized
 /// `panel_list_node` with live running/waiting counts in `head_end`, pull-down search bar, and collapsible done and
 /// archived groups.

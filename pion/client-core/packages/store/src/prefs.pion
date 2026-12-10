@@ -28,7 +28,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" || f == "typography" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "pokeModel" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "rateOverlay" || f == "sendKey" || f == "moveTo" || f == "saveTo" || f == "webPartitions" || f == "experimental" ||
   f == "reports"
 }
 
@@ -464,6 +464,7 @@ pub fn apply_prefs_patch(
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
   prefs.remove("openLinks")
+  prefs.remove("pokeModel")
 
   let (patch_m, _) = obj_to_map(patch)
   let patch_keys = patch_m.keys()
@@ -1062,12 +1063,6 @@ pub fn apply_prefs_patch(
   match prefs.get("screenCodec") {
     Some(base_codec::Json::Str("h264")) => ()
     Some(_) => return Err("invalid:screenCodec")
-    None => ()
-  }
-  match prefs.get("pokeModel") {
-    Some(base_codec::Json::Str(s)) =>
-    if !is_valid_poke_model(s) { return Err("invalid:pokeModel") }
-    Some(_) => return Err("invalid:pokeModel")
     None => ()
   }
   match prefs.get("screenMouse") {

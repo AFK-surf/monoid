@@ -450,6 +450,15 @@ fn chat_read_focus(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVi
   } else {
     -1.0
   }
+  // (a side chat drawn beside the chat shown: never told as shown, which stays the chat beside it (side_quiet); what
+  // it has had seen whole told read alone, as a row's 标为已读 tells it (`chat.read`))
+  if side_is_quiet(r.station + "\u{1}" + r.session) {
+    let read = "read \{dmath::format_double_shortest(a.whole)}"
+    guard !src.read_only && a.whole >= 0.0 && a.told_focus != read && v.thread is Some(thread) else { return }
+    a.told_focus = read
+    (src.call)("chat.read", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(a.whole, Option::None))])), sfbase::answer_unread)
+    return
+  }
   let said = "\{end} \{dmath::format_double_shortest(end_seq)} \{dmath::format_double_shortest(a.whole)}"
   guard !src.read_only && a.told_focus != said else { return }
   a.told_focus = said
@@ -573,7 +582,7 @@ pub fn chat_read_left(src : sfbase::Source, r : sfbase::ChatRef, v : Option[sfba
   find_goes.remove(k)
   match v {
     Some(view) if !src.read_only => {
-      if told_left {
+      if told_left && !side_is_quiet(k) {
         sfbase::focus_said_of(src, a.wid, collections::ordered_map_from_array([("left", sfbase::focus_chat(r, view, Option::None))]))
       }
       chat_read_place(src, r, view, a, exact=true, leaving=true)

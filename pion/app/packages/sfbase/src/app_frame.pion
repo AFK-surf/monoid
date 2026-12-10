@@ -28,7 +28,7 @@ pub fn language_from_prefs(prefs : Option[codec::Json]) -> Unit {
 }
 
 ///|
-/// Experimental switches on this device (实验性功能: `board`, `selectionIntent`, `cmdQuote`, `plugins`), told their signals as the
+/// Experimental switches on this device (实验性功能: `board`, `cmdQuote`, `plugins`), told their signals as the
 /// kept choices change and as the app's tree is made, before any page of nodes; turning `board` off puts away any
 /// active board state and returns Home to the ordinary chat list.
 pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
@@ -41,11 +41,6 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
       board_transient_reset()
       (board_listed.v)()
     }
-  }
-  let si = settings::feature_from(prefs, "selectionIntent")
-  if si != selection_intent_told.v {
-    selection_intent_told.v = si
-    selection_intent_feature.set(si)
   }
   let cq = settings::feature_from(prefs, "cmdQuote")
   if cq != cmd_quote_told.v {
@@ -73,9 +68,6 @@ pub fn features_from_prefs(prefs : Option[codec::Json]) -> Unit {
 ///|
 /// The experimental switches last told from `prefs`: none on as a run begins.
 // moved to 00_init_order.pion: board_told
-
-///|
-// moved to 00_init_order.pion: selection_intent_told
 
 ///|
 // moved to 00_init_order.pion: cmd_quote_told
@@ -734,7 +726,6 @@ fn app_frame_reset() -> Unit {
   told_list_query_pref.v = Option::None
   board_told.v = false
   test_channel_told.v = Option::None
-  selection_intent_told.v = false
   cmd_quote_told.v = false
   rate_overlay_told.v = false
   plugins_told.v = false

@@ -1,7 +1,9 @@
 import "codec"
 import "collections"
 import "motion"
+import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "ui"
@@ -311,6 +313,18 @@ fn btw_app_tester(calls : Array[Made], w : Double, h : Double, platform : Int, c
 }
 
 ///|
+/// Whether the side NewChat is open beside the chat `/btw` was typed in: its tab in front of the chat's side panel on a
+/// wide window (`w`), its sheet (侧边对话) on a phone.
+fn btw_side_open(t : ui::Tester, src : sfbase::Source, w : Double) -> Bool {
+  let r = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  if sf::layout(w) is sf::Layout::Small {
+    t.find("侧边对话") is Some(_)
+  } else {
+    sfdesk::side_now(src, r) == ([sfpages::side_new_tab()], sfpages::side_new_tab())
+  }
+}
+
+///|
 test "parse_btw_command: recognizes /btw with optional question case-insensitively and ignores non-boundary prefixes" {
   if !(sfpages::parse_btw_command("/btw") == Some("")) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:311") }
   if !(sfpages::parse_btw_command("  /btw  ") == Some("")) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:312") }
@@ -325,7 +339,7 @@ test "parse_btw_command: recognizes /btw with optional question case-insensitive
 }
 
 ///|
-test "/btw in chat composer jumps to NewChat with current chat @ref and optional question without calling chat.send" {
+test "/btw in chat composer opens the side NewChat with current chat @ref and optional question without calling chat.send" {
   for scene in [("大屏", 1280.0, 800.0, 0), ("小屏", 390.0, 844.0, 2)] {
     let (name, w, h, platform) = scene
     for case_ in [
@@ -342,7 +356,7 @@ test "/btw in chat composer jumps to NewChat with current chat @ref and optional
       t.draw()
       tap_send(t)
       t.run_for(ui::move_most_ms)
-      if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at chat_ref_told_wbtest.mbt:341: \{name} \{typed}: jumped to NewChat") }
+      if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, w)) { panic("assertion failed at chat_ref_told_wbtest.mbt:341: \{name} \{typed}: side NewChat opened beside the chat") }
       if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:342: \{name} \{typed}: chat.send not called") }
       if !(named(calls, "chat.ref").length() == 1) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:343: \{name} \{typed}: chat.ref called once") }
       if !(sfbase::writing(src, "ws1/st1:s-c1").field.text() == "") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:344: \{name} \{typed}: chat draft cleared") }
@@ -363,7 +377,7 @@ test "/btw preserves an existing NewChat draft on a following line" {
   t.draw()
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at chat_ref_told_wbtest.mbt:366: expected true") }
+  if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:366: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:367") }
   if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "@[整理发布清单] 顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:368") }
 }
@@ -396,7 +410,7 @@ test "/btw keeps question text and existing NewChat draft when chat.ref fails" {
   t.draw()
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at chat_ref_told_wbtest.mbt:402: expected true") }
+  if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:402: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:403") }
   if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "顺便看下\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:404") }
   if !(t.find("ref failed") is Some(_)) { panic("assertion failed at chat_ref_told_wbtest.mbt:405: failure toast shown") }
@@ -414,7 +428,7 @@ test "/btw keeps question text and existing NewChat draft when chat.ref returns 
   t.draw()
   tap_send(t)
   t.run_for(ui::move_most_ms)
-  if !(sfbase::app.nav.top() is .NewChat) { panic("assertion failed at chat_ref_told_wbtest.mbt:420: expected true") }
+  if !(sfbase::app.nav.top() is .Chat(_) && btw_side_open(t, src, 1280.0)) { panic("assertion failed at chat_ref_told_wbtest.mbt:420: side NewChat opened beside the chat") }
   if !(named(calls, "chat.send").length() == 0) { panic("assert_eq failed at chat_ref_told_wbtest.mbt:421") }
   if !(sfbase::writing(src, sfpages::new_chat_drafts + "ws1").field.text() == "帮我查一下这个报错\n已有草稿") { panic("assert_eq failed at chat_ref_told_wbtest.mbt:422") }
 }

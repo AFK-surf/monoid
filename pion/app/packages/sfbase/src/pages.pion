@@ -166,11 +166,6 @@ pub fn chat_page_kind() -> String {
 // moved to 00_init_order.pion: board_feature
 
 ///|
-/// Whether selecting text in a chat offers the experimental intent-inference action (实验性功能 › 选中文本自动推测意图).
-// kept across runs: false as a run begins (reset)
-// moved to 00_init_order.pion: selection_intent_feature
-
-///|
 /// Whether holding ⌘ (Ctrl on Windows/Linux) highlights and underlines message text on hover so clicking quotes it
 /// directly into the composer (实验性功能 › 按住 ⌘ 点击引用文本).
 // kept across runs: false as a run begins (reset)
@@ -1821,12 +1816,8 @@ pub fn reset() -> Unit {
   fresh_reset()
   // how times are said (message_words.mbt)
   absolute_times.set(false)
-  // whether the board, selection intent or Cmd-click quote is enabled
+  // whether the board or Cmd-click quote is enabled
   board_feature.set(false)
-  selection_intent_feature.set(false)
-  selection_intent_reset()
-  selection_intent_pins_reset()
-  intent_notes_reset()
   cmd_quote_feature.set(false)
   rate_overlay_feature.set(false)
   plugins_feature.set(false)

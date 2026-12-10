@@ -131,7 +131,8 @@ fn take_asked(what : String) -> Bool {
 /// words taken, the chat made, what is written meanwhile on into its draft; then the message sent into it, once both
 /// are. The chat not made: the page the new chat again, its scene back (`back`), what was taken back in its composer,
 /// saying why; the message not taken in: back in the chat's composer.
-fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, back : () -> Unit) -> Unit {
+fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Option[codec::Json], station : String, key : String, make : Bool, d : sfbase::Writing, rk : String, row : String, r : sfbase::ChatRef, carries : () -> Unit, leaves : () -> Unit, stays? : Bool, back : () -> Unit) -> Unit {
+  let stays = match stays { Some(x) => x, None => false }
   let fresh = sfbase::fresh
   let draft = station + ":" + key
   let sig = sfbase::picked_sig(v)
@@ -152,7 +153,10 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     // said before `became` mounts it)
     fresh.scene.set(v)
     leaves()
-    fresh.became.set(Some(r))
+    // (a page that stays where it is (a side chat's): none becomes the chat in its place)
+    if !stays {
+      fresh.became.set(Some(r))
+    }
   })
   sfbase::writing_starting(src, d, true)
   // what the core does, in order: the words taken, the chat made, what is written meanwhile on into its draft; then
@@ -334,8 +338,14 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
   navigated.v = true
   view::transition(fn() {
     new_chat_reset()
-    sent(r)
-    sfbase::app.nav.become(sfbase::Page::Chat(r))
+    // (staying where it is: begun anew for what is asked next, the chat shown where the frame shows it)
+    if stays {
+      sfbase::fresh_reset()
+      sent(r)
+    } else {
+      sent(r)
+      sfbase::app.nav.become(sfbase::Page::Chat(r))
+    }
   })
 }
 

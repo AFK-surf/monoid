@@ -31,7 +31,8 @@ import "view"
 /// carried over it to let go into its message), given the page's node and whether it shows (not leaving); whether its
 /// composer stands apart from the page's edges (`apart`: on the tape, in a panel of its own) and the corners of the
 /// panel it stands in (`pane`: a tape's panel's, so what is in its corners is concentric with them), as a chat's
-/// composer is given them (chat_composer_node's).
+/// composer is given them (chat_composer_node's). `stays`: the page stays where it is as its chat is made, `sent`
+/// showing that chat (a side chat's, sfpages' side_chat.pion), nothing navigated nor become in its place.
 pub struct NewChatNodeFrame {
   pub core : settings::Core
   pub ground : (view::View) -> Int64
@@ -42,6 +43,7 @@ pub struct NewChatNodeFrame {
   pub over : (view::View, () -> Bool) -> Unit
   pub foot : () -> Double
   pub in_place : Bool
+  pub stays : Bool
   pub sent : (sfbase::ChatRef) -> Unit
 }
 
@@ -1095,7 +1097,7 @@ fn new_send_at(on : NewOn, station : String, name : String, d : sfbase::Writing)
   }
   // (its scene leaving as the page does, as it becomes the chat (chat_page_made's show); the chat not made, reverse
   // choreography smoothly back from current mid-flight values (or arm anew if page remounts via fresh_back))
-  new_send_go(src, on.frame.sent, v, station, key, make, d, rk, row, r, fn() { }, fn() { }, fn() {
+  new_send_go(src, on.frame.sent, v, station, key, make, d, rk, row, r, fn() { }, fn() { }, stays=on.frame.stays, fn() {
     sfbase::fresh_choreo_reverse(on.page.cause_at())
     if on.page.alive() {
       sfbase::fresh_choreo.v.arm(on.page)
