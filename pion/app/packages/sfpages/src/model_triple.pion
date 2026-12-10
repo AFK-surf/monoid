@@ -1918,7 +1918,7 @@ fn triple_foot_node(f : view::View, src : sfbase::Source, station : String, of :
       row.show(fn() { pool() != "" }, fn(n) {
         sf::style_node(n, fn() { triple_pool_room() }, in_row=true, loc="src/sfpages/model_triple.pion@stillfail")
         n.grow(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
-        sf::words_node(n, pool, fn() { triple_pools_look }, loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").margin(.Is((0.0, 0.0, triple_pool_gap, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
+        sf::words_node(n, pool, fn() { triple_pools_look }, loc="src/sfpages/model_triple.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_triple.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_triple.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/model_triple.pion@stillfail").margin(.Is((triple_pool_in, 0.0, triple_pool_gap, 0.0)), loc="src/sfpages/model_triple.pion@stillfail") |> ignore
       }, loc="src/sfpages/model_triple.pion@stillfail")
     }
     // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
@@ -3426,3 +3426,9 @@ fn triple_pool_room() -> ui::Style {
 /// The words' room from the buttons after them, the foot's own gap between its buttons, which the line's box gives
 /// back (as wide as nothing where the foot has no room for it, its buttons where they were without it).
 let triple_pool_gap : Double = 8.0
+
+///|
+/// How far the pool's words are in from the foot's start (itself 8 in from the panel's side): 16 from the panel's side,
+/// as far in as the models' icons and 常用搭配 over them; the words' own, so where the foot has no room for them its
+/// buttons are where they were without them.
+let triple_pool_in : Double = 8.0
