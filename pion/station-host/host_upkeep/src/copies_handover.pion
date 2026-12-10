@@ -579,7 +579,7 @@ fn Copies::run_hand_over_on(
 fn Copies::run_hand_over(self : Copies, w : World) -> Unit {
   let _ = self.run_hand_over_on(
     fn(ws : String, peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      ask_place(self.plane, self.stop, ws, peer, r, b)
+      self.ask_counted(w, "handover", ws, peer, r, b)
     },
     fn() -> Int64 { self.now_ms(w) },
   )

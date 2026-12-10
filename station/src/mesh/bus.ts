@@ -23,6 +23,16 @@ export const CHECK_BYTES = Symbol("check-bytes");
 /// Marks an inbound request admitted via unverified safe-mode bootstrap (mesh/peer.ts), never settable over JSON.
 export const BOOTSTRAP_PEER = Symbol("bootstrap-peer");
 export type Bytes = AsyncIterable<Buffer> & { [CHECK_BYTES]?: () => void };
+/// The path a connection to another station goes on: through a relay, direct, or not known.
+export type PathKind = "direct" | "relay" | "unknown";
+/// What one request carried, counted for its asker as it went (replica/sent.ts; Pion host_mesh `AskMeter`): the bytes
+/// its stream took (its head and the bytes after it, each write once taken, so a failed one counts what went before),
+/// those that came back on it (its answer's head and bytes, one cut short's so far), and the path of the connection it
+/// went on, asked of that connection as its stream opened ("unknown" until that answers). Set on a request under
+/// `METER`; the transport fills it in.
+export const METER = Symbol("meter");
+export type Meter = { sent: number; recv: number; path: PathKind };
+export const meterOf = (json: Json): Meter | null => (json !== null && typeof json === "object" && (json[METER] as Meter | undefined)) || null;
 /// One connection's round trip now (its chosen path's), by the station it goes to.
 export type Rtt = { key: string; ms: number };
 

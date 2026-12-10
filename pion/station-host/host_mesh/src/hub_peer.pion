@@ -205,7 +205,8 @@ fn Plane::hub_route(self : Plane, wanted : Option[String], peer : String, reques
 }
 
 // `wait_slot`: what to do instead of refusing `PEER_TRANSPORT_BUSY` when the Hub's slots for `peer` are full and no
-// direct fallback is configured (an ordinary ask waits for one: peer_slots.pion).
+// direct fallback is configured (an ordinary ask, or a background one `told_in_background`, waits for one:
+// peer_slots.pion).
 fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, listed : Option[String], answer : Reply, now : Int64, secs : Int64, background : Bool = false, wait_slot : Option[() -> Unit] = None) -> Bool {
   let h = self.hub
   if station_mesh::hub_iroh_only(peer, request, false) { return false }
@@ -228,8 +229,8 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   if !self.hub_below_capacity(peer,method,background=is_bg) {
     if cfg.fallback { return false }
     match wait_slot {
-      Some(wait) if !is_bg => wait()
-      _ => answer.tell_unreached(PEER_TRANSPORT_BUSY)
+      Some(wait) => wait()
+      None => answer.tell_unreached(PEER_TRANSPORT_BUSY)
     }
     return true
   }
