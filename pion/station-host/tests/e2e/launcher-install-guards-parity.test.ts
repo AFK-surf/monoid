@@ -9,7 +9,7 @@ import { describe, it, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { windowsInstallScript } from "../../../../cloud/src/install-windows.ts";
-import { inputsIn, inputsOf, key, tree } from "../../../../scripts/native.ts";
+import { inputsIn, inputsOf, key, readInputsOffListing, tree } from "../../../../scripts/native.ts";
 
 const execFileAsync = promisify(execFile);
 const ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -143,6 +143,11 @@ function findLauncherBinary(): string | null {
 
 describe("launcher-install-guards-parity", () => {
   test("cache-key isolation and pion-station-main.yml paths dispatch cover exhaustive native inputs", () => {
+    // The key a single command reads by git, the default (two git processes a part), before the keys below are read
+    // off one listing (some 30 of them, each recipe's shell part by git, took 50-90 s of a 4 vCPU runner).
+    const byGit = key("station-pion", "linux-x64");
+    readInputsOffListing();
+    assert.equal(key("station-pion", "linux-x64"), byGit, "one listing and git read station-pion's inputs alike");
     const pushPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "push");
     const prPaths = parseWorkflowPaths(join(ROOT, ".github/workflows/pion-station-main.yml"), "pull_request");
     assert.ok(pushPaths.length > 0, "pion-station-main.yml must declare on.push.paths");
@@ -152,6 +157,7 @@ describe("launcher-install-guards-parity", () => {
     const target = "linux-x64" as const;
     const baseReader = keyWithMutatedTree(baseTree, "pion-reader", target);
     const baseStation = keyWithMutatedTree(baseTree, "station-pion", target);
+    assert.equal(baseStation, byGit);
 
     for (const part of ["station-pion", "shell-station"] as const) {
       const entries = inputsIn(baseTree, inputsOf(part));
