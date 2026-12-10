@@ -563,6 +563,12 @@ def main() -> int:
     ap.add_argument("--include-file", action="append", default=[])
     ap.add_argument("--include-file-substr", action="append", default=[])
     ap.add_argument("--exclude-file-substr", action="append", default=[])
+    ap.add_argument(
+        "--include-name-substr",
+        action="append",
+        default=[],
+        help="Also select tests whose name contains this (union with the file selectors), so a few single tests ride on the same linked testbin",
+    )
     ap.add_argument("--known-fail-file", default=None)
     ap.add_argument("--weights-file", default=None)
     ap.add_argument("--save-testbin", default=None)
@@ -633,12 +639,25 @@ def main() -> int:
             )
             return 2
 
-    has_include = bool(args.include_file or args.include_file_substr)
+    if args.include_name_substr:
+        unmatched_names = [
+            s for s in args.include_name_substr if not any(s in name for _, _, name in eligible)
+        ]
+        if unmatched_names:
+            sys.stderr.write(
+                f"FAIL: --include-name-substr selector(s) matched 0 tests in {args.pkg_dir}: {unmatched_names} "
+                f"(exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            )
+            return 2
+
+    has_include = bool(args.include_file or args.include_file_substr or args.include_name_substr)
     exact_files = set(args.include_file)
     selected: list[tuple[int, str, str]] = []
     for idx, fn, name in eligible:
         if has_include and not (
-            fn in exact_files or any(s in fn for s in args.include_file_substr)
+            fn in exact_files
+            or any(s in fn for s in args.include_file_substr)
+            or any(s in name for s in args.include_name_substr)
         ):
             continue
         selected.append((idx, fn, name))
@@ -646,7 +665,7 @@ def main() -> int:
     if not selected:
         sys.stderr.write(
             f"FAIL: 0 tests matched filters in {args.pkg_dir} "
-            f"(include_file={args.include_file}, include={args.include_file_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
+            f"(include_file={args.include_file}, include={args.include_file_substr}, include_name={args.include_name_substr}, exclude={args.exclude_file_substr}, total={len(all_tests)})\n"
         )
         return 2
 
