@@ -365,6 +365,8 @@ test("no store statement reads chat whole, and the others' gaps are the known on
   const { whole, parts } = storeStatements();
   assert.ok(whole.length > 150, `the store's statements were found (${whole.length}, ${parts} built of parts)`);
   const db = dbs[3].sql.raw;
+  // (made only as a station's logs are first counted in parts: `transcript_room.pion` `log_count_cursor_ddl`)
+  db.exec("CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID");
   const plan = (sql) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
   const gaps = {};
   const chatGaps = {};

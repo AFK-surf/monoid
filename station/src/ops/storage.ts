@@ -180,6 +180,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "config.json.bak-*", class: "bounded-ephemeral", what: "settings as they were before a change", reclaim: `Upkeep: the newest ${CONFIG_BACKUPS_KEPT} kept` },
   { name: "presence.json", class: "bounded-ephemeral", what: "whether the station is online (older stations)", maxBytes: MiB },
   { name: "model-catalog.json", class: "bounded-ephemeral", what: "the models' catalog as last read", maxBytes: 16 * MiB },
+  { name: "mcp-catalog.json", class: "bounded-ephemeral", what: "cached local and peer-shared managed MCP tool catalogs (tools/managed-mcp.ts)", maxBytes: 16 * MiB, reclaim: "rewritten in place by ManagedMcp" },
   { name: "repo-index.json", class: "bounded-ephemeral", what: "the repositories found on the machine", maxBytes: 64 * MiB },
   { name: UPKEEP_STATE_FILE, class: "bounded-ephemeral", what: "persistent timestamps and idle-rebuildable memo for periodic upkeep", maxBytes: MiB, reclaim: "Upkeep / Hub: rewritten in place, idleMeasured capped at 4096" },
   { name: "remote-connects.json", class: "authoritative", what: "connects of other stations (connects/keys.ts)" },

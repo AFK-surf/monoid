@@ -69,6 +69,30 @@ libs/mesh-transport/target/release/mesh-relay --global /path/to/global-relay-dat
   - 中继进程要换成能验转交 token 的构建（zzj3720/iroh `relay/signed-token-delegate`，`cloud/Dockerfile` 和 `relay-update.sh` 钉的版本），否则带 `~` 的 token 一律计为 `invalid`。
   - rescue 只在站点活着时拿得到新 token：站点停摆超过 token 有效期（30 天）后，最后写下的 token 过期，rescue 就连不上官方中继了，只剩直连地址可用。
 
+## 独立中继的公网地址发现（QAD）与单客户端限速
+
+- **公网地址发现（QAD）**：`iroh` 1.0+ 移除了 STUN。当通信双方都在 NAT 后且缺少路由器端口映射（portmapper）或显式公网地址时，station 依赖中继的 QUIC Address Discovery（QAD）发现自己的公网 UDP `IP:port`；若目标中继未开启 QAD，跨 NAT 节点无法获知公网 UDP 地址，流量更容易退化到中继。在具备公网入口的独立中继（自有机器 / 公网 VM）上启用 QAD 时，须满足以下前提：
+  - **由 `iroh-relay` 自身加载 TLS（`[tls]`）**：没有 `[tls]` 配置（例如 TLS 由前置反代终结）时开启 QAD，`iroh-relay` 会拒绝启动（`TLS must be configured in order to spawn a QUIC endpoint`）。
+  - **放行入站 UDP 7842**：QAD 的 UDP 监听默认沿用 HTTPS 的绑定 IP，且当前 station 固定探测中继 URL 主机的 **UDP 7842**（即使 HTTPS 使用 `:24444` 等非 443 端口，也必须把同一公网 IP 的 UDP 7842 映射到中继进程）。
+  - **TOML 位置**：在 `/etc/iroh-relay/relay.toml` **首个 `[table]` 表头之前**修改已有的根键 `enable_quic_addr_discovery = true`（切勿直接追加在 `[access.signed_token]` 之后，该结构带 `deny_unknown_fields` 会导致重启失败；追加在 `[tls]` 之后则会被静默忽略）。
+  - **灰度节点选择**：当前 station 对有效 `RelayMap` 按 `RelayUrl` 字典序只取前 **5** 个中继做 QAD 探测（`MAX_RELAYS = 5`）。灰度开启时应先核对目标 station 的实际中继列表，选择排在前 5 位的节点。
+  - **外部验收**：重启中继后，确认中继 `/metrics` 中的 `qad_connections` 计数增长；从 NAT 后的 station 观察到 QAD 返回公网地址，且业务连接实际选中直连路径。
+- **单客户端入站限速**：表名必须为 **`[limits.client.rx]`**（若旧配置写了 `[limits.client_rx]`，请就地更名；`iroh-relay` 会静默忽略未知表名）。默认值 `bytes_per_second = 4194304`（4 MiB/s）、`max_burst_bytes = 8388608`（8 MiB）用于压平单连接峰值：单连接持续打满且双向计费时，入站约 362.4 GB/天、收发合计约 724.8 GB/天（未计协议开销，十进制 1 TB 约 1.38 天）。按流量包计费的独立中继应按额度与并发下调限速，并在部署后核对实际字节数。配置示意（根键位于文件顶部，表位于其后）：
+
+  ```toml
+  # 位于文件顶部、任何 [table] 表头之前：
+  enable_quic_addr_discovery = true
+
+  # 已有 [limits.client_rx] 请就地更名为：
+  [limits.client.rx]
+  bytes_per_second = 4194304
+  max_burst_bytes = 8388608
+  ```
+
+- **托管中继例外**：
+  - Cloudflare Worker 中继（`cloud/relay-entrypoint.sh`）仅在容器内接收 Worker 转发的内部 HTTP，没有公网 TLS/UDP 入口，因此保持 `enable_quic_addr_discovery = false`，并启用 `[limits.client.rx]`。
+  - L4ES 托管中继没有 `/etc/iroh-relay/relay.toml`（每次启动由环境变量渲染），且目前 `expose` 仅转发 TCP、无法开启 QAD；其配置与运维见 `AFK-surf/l4h-sandbox` 的 `deployments/gke-l4es/stillfail-relay.md`。
+
 ## 管理界面
 
 管理 station 从 workspace 内进入，通过客户端 core 与 station 建立带成员凭证的连接。本机旧管理端口 4760 仅重定向到 cloud，已经不再提供独立管理页；4750 是 agent MCP 端点，不要对公网暴露。这两个端口都默认只监听本机，实际端口以 station 的运行记录为准。

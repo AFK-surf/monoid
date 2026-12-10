@@ -27,12 +27,13 @@ struct AcpWarmMeta {
   grok_windows : Map[String, Int]
   mut aborting : Bool
   mut asked_stop_wall_ms : Int64
+  mut silent_since_wall_ms : Option[Int64]
   // Kiro's config options as its session last said them (kiro.ts `configOptions`), Null where not said.
   mut config_options : base_codec::Json
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, config_options: base_codec::json_null() }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null() }
 }
 
 fn devin_logical_model(raw : String) -> String {
@@ -230,7 +231,7 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   let steering_json = match prop(tr, "steering") { Arr(_) => prop(tr, "steering"); _ => base_codec::json_arr([]) }
   let calls_json = match prop(st, "calls") { Arr(_) => prop(st, "calls"); _ => base_codec::json_arr([]) }
   let children_json = match prop(st, "children") { Arr(_) => prop(st, "children"); _ => base_codec::json_arr([]) }
-  let said_last_json = match prop(st, "saidLast") { Str(_) => prop(st, "saidLast"); _ => base_codec::json_str("") }
+  let said_last_json = match prop(st, "saidLast") { Str(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_str(self.last_said) }
   let fields : Array[(String,base_codec::Json)] = [
     ("runtime",base_codec::json_str(rt)),
     ("id",base_codec::json_str(self.session)),
@@ -248,6 +249,15 @@ fn AcpProcess::snapshot(self : AcpProcess, runner : String) -> String {
   ]
   if aborting && self.warm.asked_stop_wall_ms > 0L {
     fields.push(("abortingSince", base_codec::json_int64(self.warm.asked_stop_wall_ms)))
+  }
+  if busy {
+    match self.warm.silent_since_wall_ms {
+      Some(v) if v >= 0L => fields.push(("silentSince", base_codec::json_int64(v)))
+      _ => ()
+    }
+    if self.state.proxy_rearms > 0 {
+      fields.push(("proxyRearms", base_codec::json_int(self.state.proxy_rearms)))
+    }
   }
   if rt == "devin" {
     let fams : Array[base_codec::Json] = []
@@ -328,6 +338,24 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
   }
   self.warm.aborting = prop(prop(snap, "turn"), "aborting") is Bool(true)
   self.warm.asked_stop_wall_ms = match prop(snap, "abortingSince") { Num(v, _) if v > 0.0 => v.to_int64(); _ => 0L }
+  let snap_busy = prop(prop(snap, "turn"), "busy") is Bool(true) || self.owner != ""
+  self.warm.silent_since_wall_ms = if snap_busy {
+    match prop(snap, "silentSince") { Num(v, _) if v >= 0.0 => Some(v.to_int64()); _ => None }
+  } else {
+    None
+  }
+  self.state.proxy_rearms = if snap_busy {
+    match prop(snap, "proxyRearms") {
+      Num(v, _) if v > 0.0 => {
+        let n = v.to_int()
+        if n > AGY_PROXY_MAX_REARMS { AGY_PROXY_MAX_REARMS } else { n }
+      }
+      _ => 0
+    }
+  } else {
+    0
+  }
+  self.last_said = field(snap, "saidLast")
   let (until, opened) = agy_adopted_lease(borrowed, snap)
   self.sign_in_until = until
   self.sign_in_opened_at = opened
@@ -418,6 +446,74 @@ fn AcpProcess::take(self : AcpProcess, snap : base_codec::Json, resume : String,
     let s_jv = match js_json::parse(base_codec::json_stringify(s_obj)) { Ok(v) => Some(v); Err(_) => None }
     self.kept.session = parse_acp::Session::of_state(self.kept.runtime, true, t_jv, s_jv)
     self.kept.sid = if kept_sid_valid(self.session) { self.session } else { "" }
+  }
+}
+
+// Track the main session's latest contiguous assistant text (ignoring sub-session `session/update` frames by
+// `sessionId`, matching Node `acp.ts` `!live.id.startsWith("sub:")`), clearing on main-session thought or tool steps.
+fn acp_track_last_said(p : AcpProcess, frame : base_codec::Json, session_id : String, stage : Int) -> Unit {
+  if stage != 4 || field(frame, "method") != "session/update" {
+    return
+  }
+  let params = prop(frame, "params")
+  let from_sid = field(params, "sessionId")
+  if from_sid != "" && session_id != "" && from_sid != session_id {
+    return
+  }
+  let up = prop(params, "update")
+  let ev_kind = field(up, "sessionUpdate")
+  let chunk = acp_message_chunk_text(params)
+  if chunk != "" {
+    p.last_said = p.last_said + chunk
+    if p.last_said.length() > 16384 {
+      p.last_said = "\n" + p.last_said.slice(p.last_said.length() - 8192, p.last_said.length())
+    }
+  } else if ev_kind == "agent_thought_chunk" || ev_kind == "tool_call" || ev_kind == "tool_call_update" {
+    p.last_said = ""
+  }
+}
+
+// Seed an adopted turn's `AcpTurnGuard` from restored `kept.session` live state (open foreground/background calls,
+// children, passive-wait text, and `fastReset`) before arming its initial stall deadline with elapsed silence subtracted.
+fn acp_seed_and_arm_turn_guard(
+  spec : station_drivers::DriverLaunchSpec,
+  p : AcpProcess,
+  stall : station_drivers::AcpTurnGuard,
+  adopted : Bool,
+  wall_now : Int64,
+  mono_now : Int64,
+) -> Unit {
+  if adopted {
+    let st = match base_codec::json_parse(js_json::stringify(p.kept.session.state())) {
+      Ok(j) => j
+      Err(_) => base_codec::json_obj([])
+    }
+    let seed_fields : Array[(String, base_codec::Json)] = [
+      ("live", prop(st, "live")),
+      ("children", prop(st, "children")),
+    ]
+    match p.fast_reset {
+      Some(v) => seed_fields.push(("fastReset", base_codec::json_bool(v)))
+      None => ()
+    }
+    stall.seed_from_state(base_codec::json_obj(seed_fields))
+  }
+  acp_sync_terminal_notice(spec, p, stall)
+  let init_elapsed = if adopted {
+    match p.warm.silent_since_wall_ms {
+      Some(since) if since >= 0L && wall_now > since => wall_now - since
+      _ => 0L
+    }
+  } else {
+    0L
+  }
+  let _ = stall.arm_stall(mono_now, elapsed_ms=init_elapsed)
+  if stall.stall_deadline_at.is_some() {
+    if !adopted || p.warm.silent_since_wall_ms.is_none() {
+      p.warm.silent_since_wall_ms = Some(wall_now)
+    }
+  } else {
+    p.warm.silent_since_wall_ms = None
   }
 }
 

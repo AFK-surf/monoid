@@ -550,7 +550,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
           sf::style_node(f, fn() { filter_box() }, loc="src/sfdesk/side_node.pion@stillfail")
           // (round as its ground is while it shows one, as an old view's is drawn: at rest nothing of it stands in the
           // panel's corner; in the closed bar's, its corner linked, below)
-          f.radius(.By(fn() { if band_at().in_bar || hot() > 0.0 { 1.0e6 } else { 0.0 } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
+          f.radius(.By(fn() { if band_at().in_bar || hot() > 0.0 { if sf::comma_look() { sf::comma_control_corner } else { 1.0e6 } } else { 0.0 } }), loc="src/sfdesk/side_node.pion@stillfail") |> ignore
           // (in the closed bar's corner, its ground's corner linked to that corner, concentric with it: filter_box_bar)
           ui::tree_corners_linked(f, fn() {
             if band_at().in_bar {

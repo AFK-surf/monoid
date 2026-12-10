@@ -278,6 +278,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     choice_hydrating: false,
     startup_sync_fiber: None,
     wakes: 0,
+    refreshes: FrameRefreshes::new(),
   }
 }
 

@@ -2734,9 +2734,9 @@ pub fn composer_capsule_in(corner : Double, side : Double) -> Double {
 }
 
 ///|
-/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's card corner.
+/// A composer's box's corner in the look the app is drawn in: its place's own, or Comma's expanded composer corner (radius-3xl: 20 pt).
 pub fn composer_box_corner(own : Double) -> Double {
-  if comma_look_set.untracked() { comma_card_corner } else { own }
+  if comma_look_set.untracked() { comma_composer_corner } else { own }
 }
 
 ///|

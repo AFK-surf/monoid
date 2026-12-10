@@ -564,7 +564,7 @@ fn board_wide(p : view::View, src : sfbase::Source, tips : sf::TipLayer, own : B
   }
   let beside_w = fn() { sf::dmax(sfbase::board_chat_least, sf::dmin(beside_most(), sfbase::board_chat_w_of(src))) }
   // (a Move as far as the chat is wide as it sets off)
-  let spec = fn() { motion::moved(over=signals::untracked(beside_w)) }
+  let spec = fn() { sf::comma_move_unit(over=signals::untracked(beside_w)) }
   // (how far open the chat beside it is, 0 to 1; the chat it shows, kept as it slides out; where the columns are
   // brought sideways from and to, how far along that is)
   let opened = motion::Way::new(if signals::untracked(split) { 1.0 } else { 0.0 })
@@ -1050,7 +1050,7 @@ fn board_group_grid_node(parent : view::View, own : BoardOwn) -> Unit {
     sfbase::board_pick.set(Option::None)
     (own.to_start)()
     sfbase::set_board_group(own.src, signals::untracked(own.ws), key)
-  }, round=fn(chip) { chip.radius(.By(fn() { ui::tree_theme().corner(.Lg) }), loc="src/sfpages/board_node.pion@stillfail") |> ignore })
+  }, round=fn(chip) { chip.radius(.By(fn() { if sf::comma_look() { sf::comma_menu_row_corner } else { ui::tree_theme().corner(.Lg) } }), loc="src/sfpages/board_node.pion@stillfail") |> ignore })
 }
 
 ///|

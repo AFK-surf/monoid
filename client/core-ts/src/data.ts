@@ -632,7 +632,15 @@ function namedBefore(a: { archived: boolean; id: string }, aOrd: number, b: { ar
   return a.id < b.id;
 }
 
-export type OpenTiming = { openMs: number; ensureMs: number; importMs: number };
+/// What opening the databases at a start took, ms: `ensureMs` the `AccountDb` constructors whole, `steps` each of their
+/// steps summed by name (`AccountDb.openSteps`), said as `stillfail.ensure.<step>` of `core.start` (core.ts).
+export type OpenTiming = { openMs: number; ensureMs: number; importMs: number; steps?: Record<string, number> };
+
+/// Each step of an opened database added to `timing.steps`.
+function addSteps(timing: OpenTiming, db: AccountDb): void {
+  const steps = (timing.steps ??= {});
+  for (const [step, ms] of Object.entries(db.openSteps)) steps[step] = (steps[step] ?? 0) + ms;
+}
 
 export class Data {
   readonly #host: Host;
@@ -1077,7 +1085,8 @@ export class Data {
             unstored = sql;
             const tEnsure = timing ? this.#host.monotonicMs() : 0;
             try {
-              db = new AccountDb(sub, name, sql, this.#runner, this.#derive);
+              db = new AccountDb(sub, name, sql, this.#runner, this.#derive, timing ? () => this.#host.monotonicMs() : undefined);
+              if (timing) addSteps(timing, db);
               this.#ephemeral.add(db);
               unstored = db;
             } catch (e) {
@@ -1135,8 +1144,11 @@ export class Data {
       const sql = opened.success;
       const tEnsure = timing ? this.#host.monotonicMs() : 0;
       try {
-        const db = new AccountDb(sub, name, new Watched(sql, (error) => this.#sawDamage(name, error)), this.#runner, this.#derive);
-        if (timing) timing.ensureMs += this.#host.monotonicMs() - tEnsure;
+        const db = new AccountDb(sub, name, new Watched(sql, (error) => this.#sawDamage(name, error)), this.#runner, this.#derive, timing ? () => this.#host.monotonicMs() : undefined);
+        if (timing) {
+          timing.ensureMs += this.#host.monotonicMs() - tEnsure;
+          addSteps(timing, db);
+        }
         return { db, sql };
       } catch (e) {
         if (timing) timing.ensureMs += this.#host.monotonicMs() - tEnsure;
@@ -3609,7 +3621,8 @@ export class Data {
   }
 
   /// Moves one-time `LOG_NUMBERS` covering index builds for non-empty upgrading tables off cold start to after the
-  /// first views (`mdTurn`), running one `CREATE INDEX` per turn outside active write transactions.
+  /// first views (`mdTurn`), running one `CREATE INDEX` per turn outside active write transactions; before them, what
+  /// schema.ts ensureChatColumns left to `later` (the chat indexes, `chat_agent` and `chat_tag` made again).
   #ensureLogNumbers(db: AccountDb): void {
     if (!db.hasPendingLogNumbers() || this.#indexingLogs.has(db)) return;
     this.#indexingLogs.add(db);

@@ -463,7 +463,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
       if at == set_off_at.v && foot.was_placed() && now != foot_was.v {
         let by = foot_shift.value_at(at) + now - foot_was.v
         foot_shift.put(by, loc="src/sfpages/composer_node.pion@stillfail")
-        foot_shift.go(foot, 0.0, motion::moved(over=set_off_over.v), loc="src/sfpages/composer_node.pion@stillfail")
+        foot_shift.go(foot, 0.0, sf::comma_move_px(over=set_off_over.v), loc="src/sfpages/composer_node.pion@stillfail")
       }
       foot_was.v = now
     })
@@ -1465,8 +1465,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // control answering, never laid out again for it)
     .radius(.By(fn() {
       let k = sf::composer_box_corner(stand.place().corner)
-      // (Comma's look: its box's corner whatever its height, never a capsule)
-      let pill = if sf::comma_look() { k } else { sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale()) }
+      let pill = sf::theme().round.side / 2.0 + stand.place().capsule_pad + node_capsule_extra(scale())
       let p = shape.shown(box)
       pill + (k - pill) * p
     }), loc="src/sfpages/composer_node.pion@stillfail")
@@ -3137,7 +3136,7 @@ fn notice_restore(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
 /// ＋'s sheet for draft `key` on a touch system, opened by ＋ (`plus`, a node: attach_open's).
 fn attach_open_node(plus : view::View, src : sfbase::Source, key : String) -> Unit {
   recent_opened()
-  sf::floating_sheet_nodes(fn(v, close, risen) { attach_body_node(v, src, key, close, risen, plus) }, from=.Node(plus), w=attach_w)
+  sf::panel_nodes("", fn(v, close) { attach_body_node(v, src, key, close) }, from=.Node(plus), w=attach_w, hugs=true)
 }
 
 ///|
@@ -3292,8 +3291,13 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   ignore(marks)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w)
+  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(w.key) }
   signals::start_batch()
   let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, signals::untracked(fn() { up_files(w) }), going=signals::untracked(fn() { going_files(w) }), quotes=signals::untracked(fn() { sent_quotes(w) }), runs=runs, from=from, now=(src.now)())
+  match composer_box {
+    Some(rect) => sfbase::sent_box_said(row, rect)
+    Option::None => ()
+  }
   sfbase::chat_latest_now(src, r, v, sf::t("web-main.chat.toLatest")) |> ignore
   // (emptied in the change its sent key comes in, as the old composer's take was asked in the build that sent it: its
   // foot giving back its room as that key comes, in the one way of its column; what the core answers a change of its

@@ -306,7 +306,7 @@ test("admin-managed Hub config, workspace allowlist, dynamic ML-DSA-87 key rotat
 });
 
 test("Cloud trusts only the default L4ES origin without an explicit allowlist", async (t) => {
-  const first = "https://sandbox.l4es.dev";
+  const first = "https://l4es.afk.surf";
   const wakeToken = "sbx_wake_default_example";
   const calls: string[] = [];
   const h = await harness({ l4es: {
@@ -336,7 +336,7 @@ test("Cloud trusts only the default L4ES origin without an explicit allowlist", 
 });
 
 test("Workspace L4ES bindings verify the token and gate Hub wakes by workspace, station and organization", async (t) => {
-  const first = "https://sandbox.l4es.dev";
+  const first = "https://l4es.afk.surf";
   const custom = "https://l4es.example.test";
   const token = "sbx_wake_first_example";
   const replacement = "sbx_wake_second_example";

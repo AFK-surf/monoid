@@ -174,6 +174,10 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
       sql::SqlResult::Err(e) => return fail(e)
       sql::SqlResult::Ok(_) => ()
     }
+    // (and a station counted in parts here with them)
+    if !log_count_cursor_reset(db, had) {
+      return fail(shell::ShellError::{ message: "log count cursor" })
+    }
   }
   match db.exec("COMMIT") {
     sql::SqlResult::Err(e) => fail(e)
@@ -181,15 +185,111 @@ pub fn ensure_log_bytes(db : sql::Sql, tables_present : Option[Bool] = None) -> 
   }
 }
 
-/// `countLogs`: one step of counting the logs not counted yet, each station's of a table whole, once (`log_bytes_done`;
-/// every station's once all are, `''`); whether any step is left.
-pub fn count_logs_step(db : sql::Sql) -> Bool {
+/// The most rows of a log one step of `count_logs_step` reads: each step's work stays bounded (a few milliseconds of the
+/// core's thread) however many a station keeps; the TypeScript core's `countLogs` counts a station whole in one step.
+pub let COUNT_ROWS_STEP : Int = 256
+
+/// Each log table, the column its logs are kept by and the column numbering its items: its primary key's order.
+fn log_cursor_tables() -> Array[(String, String, String)] {
+  [("entry", "thread", "n"), ("transcript", "session", "i")]
+}
+
+/// The station whose logs of `table` are being counted a part at a time here, with the last row counted (this core's
+/// alone, `pc_log_count`: neither core takes it for counted, `log_bytes_done` written only as the station is whole).
+pub fn log_count_cursor_ddl() -> String {
+  "CREATE TABLE IF NOT EXISTS pc_log_count (tbl TEXT NOT NULL PRIMARY KEY, station TEXT NOT NULL, k NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID"
+}
+
+/// The triggers keeping a station's count while it is counted a part at a time: a row at or before the last counted,
+/// put, changed or deleted, counted as `log_triggers` counts it of a station counted whole (never of one in
+/// `log_bytes_done`, which those count), so nothing written between two steps is missed or counted twice. They stand
+/// only while a station is counted in parts (`log_count_cursor_drop`): made by this core alone and never one
+/// `ensureLogBytes` looks at (`client/core-ts/src/db/schema.ts`), so the shared triggers stay byte for byte the same.
+pub fn log_count_cursor_triggers(table : String) -> Array[(String, String)] {
+  let mut key = ""
+  let mut num = ""
+  for t in log_cursor_tables() {
+    if t.0 == table {
+      key = t.1
+      num = t.2
+    }
+  }
+  let within = fn(row : String) -> String {
+    "EXISTS (SELECT 1 FROM pc_log_count AS c WHERE c.tbl = '" + table + "' AND c.station = " + row + ".station AND (" + row + "." + key + ", " +
+    row + "." + num + ") <= (c.k, c.n)) AND NOT EXISTS (SELECT 1 FROM log_bytes_done AS d WHERE d.tbl = '" + table + "' AND d.station IN ('', " +
+    row + ".station))"
+  }
+  let add = fn(row : String, sign : String, from : String) -> String {
+    "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT '" + table + "', " + row + ".station, " + row + "." + key + ", " + sign + "length(" +
+    (if from == "" { row + ".json" } else { "w.json" }) + ") " + (if from == "" { "WHERE" } else { from + " AND" }) + " " + within(row) +
+    " ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes;"
+  }
+  let gone = fn(row : String) -> String {
+    "DELETE FROM log_bytes WHERE tbl = '" + table + "' AND station = " + row + ".station AND id = " + row + "." + key + " AND bytes = 0;"
+  }
+  let name = "pc_log_count_" + table + "_"
+  [
+    (
+      name + "was",
+      "CREATE TRIGGER IF NOT EXISTS " + name + "was BEFORE INSERT ON " + table + " BEGIN " +
+      add("new", "-", "FROM " + table + " AS w WHERE w.station = new.station AND w." + key + " = new." + key + " AND w." + num + " = new." + num) +
+      " END",
+    ),
+    (name + "put", "CREATE TRIGGER IF NOT EXISTS " + name + "put AFTER INSERT ON " + table + " BEGIN " + add("new", "", "") + " " + gone("new") + " END"),
+    (
+      name + "set",
+      "CREATE TRIGGER IF NOT EXISTS " + name + "set AFTER UPDATE ON " + table + " BEGIN " + add("old", "-", "") + " " + gone("old") + " " +
+      add("new", "", "") + " " + gone("new") + " END",
+    ),
+    (name + "drop", "CREATE TRIGGER IF NOT EXISTS " + name + "drop AFTER DELETE ON " + table + " BEGIN " + add("old", "-", "") + " " + gone("old") + " END"),
+  ]
+}
+
+/// What counts a station a part at a time let go of: its cursor and its triggers (each where it stands).
+fn log_count_cursor_drop(db : sql::Sql, table : String) -> Bool {
+  if db.run("DELETE FROM pc_log_count WHERE tbl = ?", params=[base_codec::json_str(table)]) is sql::SqlResult::Err(_) { return false }
+  for t in log_count_cursor_triggers(table) {
+    if db.exec("DROP TRIGGER IF EXISTS " + t.0) is sql::SqlResult::Err(_) { return false }
+  }
+  true
+}
+
+/// Whether this core counts a station of a log a part at a time now (`pc_log_count` made).
+fn log_count_cursor_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pc_log_count'") {
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Every count let go of (`ensure_log_bytes` making a trigger again): a station counted in parts let go of with it,
+/// its cursor and triggers gone, so what it counted before is never taken up again over counts no longer there. A
+/// cursor stands only with its triggers (made and let go of in one transaction), so the triggers on the logs (`had`)
+/// say whether there is one. (The TypeScript core makes its triggers again only where they differ from its own, which
+/// this core's then also do: opening here again makes them again and lets go of the cursor with them.)
+fn log_count_cursor_reset(db : sql::Sql, had : Map[String, String]) -> Bool {
+  for t in log_cursor_tables() {
+    let mut any = false
+    for tr in log_count_cursor_triggers(t.0) {
+      if had.contains(tr.0) { any = true }
+    }
+    if any && !log_count_cursor_drop(db, t.0) { return false }
+  }
+  true
+}
+
+/// `countLogs`: one step of counting the logs not counted yet; whether any step is left. A step reads at most `rows`
+/// rows of one station's log, after the last it counted (`pc_log_count`), by the primary key: a station counted whole
+/// (`log_bytes_done`) once its last row is, every station's once all are (`''`), as the TypeScript core counts them.
+/// What the step counted is in `log_bytes` and its cursor moved in one transaction; the rows before the cursor are kept
+/// counted meanwhile by `log_count_cursor_triggers`, made only while a station takes more than one step.
+pub fn count_logs_step(db : sql::Sql, rows : Int = COUNT_ROWS_STEP) -> Bool {
   if db.is_read_only() { return false }
-  for tk in log_tables() {
-    let (table, key) = tk
+  for tk in log_cursor_tables() {
+    let (table, key, num) = tk
     let params = [base_codec::json_str(table)]
     match db.all("SELECT 1 FROM log_bytes_done WHERE tbl = ? AND station = ''", params=params) {
-      sql::SqlResult::Ok(rows) => if rows.length() > 0 { continue }
+      sql::SqlResult::Ok(rs) => if rs.length() > 0 { continue }
       sql::SqlResult::Err(_) => return false
     }
     // Select and count from the same snapshot. A new station can arrive between steps.
@@ -211,50 +311,122 @@ pub fn count_logs_step(db : sql::Sql) -> Bool {
       }
       false
     }
-    let stations = match db.all(
-      "WITH RECURSIVE s(station) AS (SELECT min(station) FROM " + table +
-      " UNION ALL SELECT (SELECT min(t.station) FROM " + table +
-      " t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
-      "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS " +
-      "(SELECT 1 FROM log_bytes_done d WHERE d.tbl = ? AND d.station IN ('', s.station)) LIMIT 1",
-      params=params,
-    ) {
-      sql::SqlResult::Err(_) => return failed()
-      sql::SqlResult::Ok(rows) => rows
+    let done = fn() -> Bool {
+      match db.exec(if ours { "COMMIT" } else { "RELEASE count_logs" }) {
+        sql::SqlResult::Err(_) => failed()
+        sql::SqlResult::Ok(_) => true
+      }
     }
-    let next = if stations.length() > 0 { Some(sql::col_text(stations[0], 0)) } else { None }
     let tbl = base_codec::json_str(table)
-    let stmts : Array[(String, Array[base_codec::Json])] = match next {
-      // (every station of the table counted: from now on all of them are; a count of one not counted goes)
-      None => [
-        ("DELETE FROM log_bytes WHERE tbl = ?1 AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', log_bytes.station))", [tbl]),
-        ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
-        ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),
-      ]
-      Some(st) => {
-        let s = base_codec::json_str(st)
-        [
-          ("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", [tbl, s]),
-          (
-            "INSERT INTO log_bytes (tbl, station, id, bytes) SELECT ?, station, " + key + ", sum(length(json)) FROM " + table +
-            " WHERE station = ? GROUP BY " + key + " HAVING sum(length(json)) <> 0",
-            [tbl, s],
-          ),
-          ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, ?)", [tbl, s]),
-        ]
-      }
-    }
-    for st in stmts {
-      match db.run(st.0, params=st.1) {
-        sql::SqlResult::Err(_) => return failed()
-        sql::SqlResult::Ok(_) => ()
-      }
-    }
-    match db.exec(if ours { "COMMIT" } else { "RELEASE count_logs" }) {
+    let cursor_made = match log_count_cursor_made(db) {
+      sql::SqlResult::Ok(b) => b
       sql::SqlResult::Err(_) => return failed()
-      sql::SqlResult::Ok(_) => ()
     }
-    return true
+    // (a station counted in parts here: taken up after its last row counted; one the other core counted whole since,
+    // or gone, let go of)
+    let mut at : Option[(String, base_codec::Json, base_codec::Json)] = None
+    if cursor_made {
+      match db.all(
+        "SELECT c.station, c.k, c.n, EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = c.tbl AND d.station IN ('', c.station)) FROM pc_log_count c WHERE c.tbl = ?",
+        params=params,
+      ) {
+        sql::SqlResult::Err(_) => return failed()
+        sql::SqlResult::Ok(cs) =>
+        if cs.length() > 0 {
+          if sql::col_int(cs[0], 3) != 0 {
+            if !log_count_cursor_drop(db, table) { return failed() }
+            return done()
+          }
+          at = Some((sql::col_text(cs[0], 0), cs[0][1], cs[0][2]))
+        }
+      }
+    }
+    let station = match at {
+      Some(a) => a.0
+      None => {
+        let stations = match db.all(
+          "WITH RECURSIVE s(station) AS (SELECT min(station) FROM " + table +
+          " UNION ALL SELECT (SELECT min(t.station) FROM " + table +
+          " t WHERE t.station > s.station) FROM s WHERE s.station IS NOT NULL) " +
+          "SELECT station FROM s WHERE station IS NOT NULL AND NOT EXISTS " +
+          "(SELECT 1 FROM log_bytes_done d WHERE d.tbl = ? AND d.station IN ('', s.station)) LIMIT 1",
+          params=params,
+        ) {
+          sql::SqlResult::Err(_) => return failed()
+          sql::SqlResult::Ok(ss) => ss
+        }
+        if stations.length() == 0 {
+          // (every station of the table counted: from now on all of them are; a count of one not counted goes)
+          for st in [
+            ("DELETE FROM log_bytes WHERE tbl = ?1 AND NOT EXISTS (SELECT 1 FROM log_bytes_done d WHERE d.tbl = ?1 AND d.station IN ('', log_bytes.station))", [tbl]),
+            ("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, '')", [tbl]),
+            ("DELETE FROM log_bytes_done WHERE tbl = ? AND station <> ''", [tbl]),
+          ] {
+            if db.run(st.0, params=st.1) is sql::SqlResult::Err(_) { return failed() }
+          }
+          return done()
+        }
+        let st = sql::col_text(stations[0], 0)
+        // (a station begun: what was counted of it before goes, to be counted anew)
+        if db.run("DELETE FROM log_bytes WHERE tbl = ? AND station = ?", params=[tbl, base_codec::json_str(st)]) is sql::SqlResult::Err(_) {
+          return failed()
+        }
+        st
+      }
+    }
+    let s = base_codec::json_str(station)
+    let limit = base_codec::json_int(if rows < 1 { 1 } else { rows })
+    let read = match at {
+      None =>
+      db.all("SELECT " + key + ", " + num + ", length(json) FROM " + table + " WHERE station = ? ORDER BY " + key + ", " + num + " LIMIT ?", params=[s, limit])
+      Some(a) =>
+      db.all(
+        "SELECT " + key + ", " + num + ", length(json) FROM " + table + " WHERE station = ? AND (" + key + ", " + num + ") > (?, ?) ORDER BY " + key + ", " +
+        num + " LIMIT ?",
+        params=[s, a.1, a.2, limit],
+      )
+    }
+    let got = match read {
+      sql::SqlResult::Err(_) => return failed()
+      sql::SqlResult::Ok(rs) => rs
+    }
+    // (each log's rows next to each other, in the key's order: one count put a log)
+    let mut i = 0
+    while i < got.length() {
+      let id = got[i][0]
+      let mut bytes = 0L
+      while i < got.length() && base_codec::json_stringify(got[i][0]) == base_codec::json_stringify(id) {
+        bytes = bytes + sql::col_int64(got[i], 2)
+        i += 1
+      }
+      if bytes != 0L {
+        match db.run(
+          "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES (?, ?, ?, ?) ON CONFLICT (tbl, station, id) DO UPDATE SET bytes = bytes + excluded.bytes",
+          params=[tbl, s, id, base_codec::json_int64(bytes)],
+        ) {
+          sql::SqlResult::Err(_) => return failed()
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+    }
+    if got.length() < (if rows < 1 { 1 } else { rows }) {
+      // (its last row counted: the station whole, its cursor and triggers let go of)
+      if cursor_made && !log_count_cursor_drop(db, table) { return failed() }
+      if db.run("INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES (?, ?)", params=[tbl, s]) is sql::SqlResult::Err(_) { return failed() }
+      return done()
+    }
+    let last = got[got.length() - 1]
+    if !cursor_made && db.exec(log_count_cursor_ddl()) is sql::SqlResult::Err(_) { return failed() }
+    if db.run("INSERT OR REPLACE INTO pc_log_count (tbl, station, k, n) VALUES (?, ?, ?, ?)", params=[tbl, s, last[0], last[1]]) is sql::SqlResult::Err(_) {
+      return failed()
+    }
+    // (its triggers made with its first part, standing until it is whole)
+    if at.is_none() {
+      for t in log_count_cursor_triggers(table) {
+        if db.exec(t.1) is sql::SqlResult::Err(_) { return failed() }
+      }
+    }
+    return done()
   }
   false
 }
