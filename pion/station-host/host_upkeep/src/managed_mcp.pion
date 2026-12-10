@@ -189,8 +189,13 @@ pub fn ManagedMcp::clear_dynamic(self : ManagedMcp, source_key : String) -> Unit
 // source's tag where another took the name); "" for none.
 fn ManagedMcp::source_of(self : ManagedMcp, ws : String, name : String) -> String {
   let dyn_map = self.dynamic.lock()
+  let keys : Array[String] = []
+  for k in dyn_map.keys() { keys.push(k) }
+  keys.sort()
+  // (in `effective_entries`' order, so the bare name is the first of its connects')
   let mut out = ""
-  for k in dyn_map.keys() {
+  for k in keys {
+    if out != "" { break }
     match dyn_map.get(k) {
       Some(e) if e.workspace == Some(ws) => {
         let base = if e.name.length() > 57 { e.name.slice(0, 57) } else { e.name }

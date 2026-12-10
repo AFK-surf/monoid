@@ -1017,7 +1017,9 @@ export class ManagedMcp {
     }
     for (const [name, snap] of (ws !== null ? this.dynamicSnapshots.get(ws) : undefined) ?? []) {
       const live = this.servers.get(name);
-      if (snap.shared && (!live || (live.workspace !== null && live.workspace !== ws))) out.set(name, { name, status: "stopped", tools: snap.tools });
+      // (a snapshot no connect is known to have made, kept from before sources were kept, seeds tools alone: no clear
+      // could ever reach it)
+      if (snap.shared && snap.source && (!live || (live.workspace !== null && live.workspace !== ws))) out.set(name, { name, status: "stopped", tools: snap.tools });
     }
     return [...out.keys()].sort().map((n) => out.get(n)!);
   }
@@ -1400,7 +1402,8 @@ export class ManagedMcp {
   /// The connect whose dynamic server `effectiveEntries` names `name` in `ws` (its own name, or its name with its
   /// source's tag where another took the name).
   private sourceOf(ws: string, name: string): string | undefined {
-    for (const [sourceKey, spec] of this.dynamicServers) {
+    // (in `effectiveEntries`' order, so the bare name is the first of its connects')
+    for (const [sourceKey, spec] of [...this.dynamicServers.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
       if (spec.workspace !== ws) continue;
       if (spec.name === name || name === `${spec.name.slice(0, 57)}_${createHash("sha256").update(sourceKey).digest("hex").slice(0, 6)}`) return sourceKey;
     }

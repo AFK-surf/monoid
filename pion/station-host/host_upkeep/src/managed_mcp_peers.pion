@@ -338,7 +338,9 @@ fn ManagedMcp::shared_dynamic_snapshot_names(self : ManagedMcp, ws : String) -> 
     Some(raw) => match base_codec::json_parse(raw) {
       Ok(Obj(fs)) => {
         for kv in fs {
-          if base_codec::json_get(kv.1, "shared") is Some(Bool(true)) { out.push(kv.0) }
+          // (a snapshot no connect is known to have made, kept from before sources were kept, seeds tools alone: no
+          // clear could ever reach it)
+          if base_codec::json_get(kv.1, "shared") is Some(Bool(true)) && base_codec::json_get(kv.1, "source") is Some(Str(_)) { out.push(kv.0) }
         }
       }
       _ => ()
