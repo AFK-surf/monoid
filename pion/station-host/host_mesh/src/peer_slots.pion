@@ -1,0 +1,138 @@
+import "base_codec"
+import "station_common"
+import "station_sys"
+
+// An ordinary ask the local slot budget has no room for (`below_capacity`, `hub_below_capacity`) waits its turn,
+// in the order asked for each station, instead of being refused. The budget is this station's own fairness between
+// its stations and kinds of traffic, never a word about the other station: Node (mesh/peer.ts) keeps none, and QUIC
+// holds an `openBi` past the peer's stream credit until a stream frees. Refusing it made a burst of a station's own
+// asks (three tasks stopped at once: `task.stop`, `sync.changes`, `file.get` to one station) fail the fourth for
+// good, a mirror then kept busy until released by hand.
+//
+// Waiting asks are taken up again once the plane has handled what may have freed a slot (every exchange ends on a
+// completion the plane loop handles, then ticks), never on a timer of their own; one still waiting after
+// `SLOT_WAIT_MS` (`LIST_MS` for a `station_list` row) is refused `PEER_TRANSPORT_BUSY` as before. Background syncs
+// are still refused at once: each asks again with its own backoff or wake (`on_outbound_freed`).
+
+// No outbound exchange holds a slot longer than its dial and answer deadlines (`CONNECT_MS` + `ANSWER_MS`) without
+// its bytes moving, so a waiting ask is due one within about this; a synchronous `PlaneInbox::ask_reply` (75 s)
+// still sees the answer of one that waited it out.
+let SLOT_WAIT_MS : Int64 = 30000L
+// Asks waiting for a slot at most, all stations together: past it one is refused at once, so a station asked far
+// more than it can carry never holds what it was asked in memory without bound.
+let SLOT_WAITERS_MOST : Int = 256
+
+// Dial `id` and ask it `request` in workspace `wanted` (the shared one when absent). `slot_deadline` (0: none yet)
+// is when an ask taken up again from the slot queue stops waiting.
+fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_rig : Bool=false,keep_on_no_bytes : Bool=false,background : Bool=false,slot_deadline : Int64=0L) -> Unit {
+  let method = station_common::json_str_field(request,"method").unwrap_or("")
+  // (none waits once the station is stopping: `fail_all_pending` answered those waiting already)
+  let waits = !background && !background_peer_method(method) && self.inbox.stopping.load() == 0
+  let deadline = if slot_deadline > 0L { slot_deadline } else { now + (if listed.is_some() { LIST_MS } else { SLOT_WAIT_MS }) }
+  let wait = fn() -> Unit {
+    self.wait_for_slot(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: deadline })
+  }
+  // (none goes before an ask of its kind already waiting for the same station)
+  if waits && slot_deadline == 0L && self.net.bus.slot_waits_for(slot_lane(id,method)) { wait(); return }
+  if body.is_none() && source.is_none() && self.hub_ask(wanted,id,request,listed,answer,now,secs,background=background,wait_slot=if waits { Some(wait) } else { None }) { return }
+  match self.ask_start(wanted,id,request,body,listed,answer,now,secs,source=source,allow_rig=allow_rig,keep_on_no_bytes=keep_on_no_bytes,background=background) {
+    Ok(_) => ()
+    Err((why,unreached)) => {
+      if unreached && self.net.endpoint < 0L && self.mesh_bind_eligible() && self.net.bus.wait_ms > 0L && self.inbox.stopping.load() == 0 {
+        self.net.bus.enqueue_pending(PendingAsk::{ wanted: wanted, peer: id, request: request, body: body, listed: listed, answer: answer, source: source, allow_rig: allow_rig, keep_on_no_bytes: keep_on_no_bytes, background: background, deadline_ms: now + self.net.bus.wait_ms })
+        return
+      }
+      if waits && why == PEER_TRANSPORT_BUSY { wait(); return }
+      match source { Some(f) => { let _=f.close() }; None => () }
+      if unreached { answer.tell_unreached(why) } else { deliver(answer,Err(why)) }
+    }
+  }
+}
+
+// Asks wait in order within a lane: one station's notifications (`priority_peer_method`), which have slots kept for
+// them, never wait behind its ordinary asks.
+fn slot_lane(peer : String, method : String) -> String {
+  (if priority_peer_method(method) { "p:" } else { "n:" }) + peer
+}
+
+fn ask_lane(ask : PendingAsk) -> String {
+  slot_lane(ask.peer, station_common::json_str_field(ask.request,"method").unwrap_or(""))
+}
+
+fn PeerBus::slot_waits_for(self : PeerBus, lane : String) -> Bool {
+  for q in self.slot_waiting { if ask_lane(q) == lane { return true } }
+  false
+}
+
+fn Plane::wait_for_slot(self : Plane, ask : PendingAsk) -> Unit {
+  if self.net.bus.slot_waiting.length() >= SLOT_WAITERS_MOST {
+    refuse_slot(ask)
+    return
+  }
+  self.net.bus.slot_waiting.push(ask)
+}
+
+fn refuse_slot(ask : PendingAsk) -> Unit {
+  match ask.source { Some(f) => { let _ = f.close() }; None => () }
+  ask.answer.tell_unreached(PEER_TRANSPORT_BUSY)
+}
+
+// Whether the Hub, connected now, carries `ask` (no bytes, `hub_ask`'s routing): a direct dial failing says nothing
+// of it.
+fn Plane::hub_takes(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
+  ask.body.is_none() && ask.source.is_none() && self.hub_route(ask.wanted, ask.peer, ask.request, secs).is_some() &&
+  self.hub_up(self.hub_ws(ask.wanted, ask.request))
+}
+
+// Whether `ask` might find a slot now, in the budget it would take as `hub_ask` routes it: the Hub's alone with no
+// fallback (or none while the Hub is down: `hub_ask` then says so at once), the direct one where the Hub does not
+// carry it, the Hub's while it is up or else the direct one with a fallback.
+fn Plane::slot_may_be_free(self : Plane, ask : PendingAsk, secs : Int64) -> Bool {
+  let method = station_common::json_str_field(ask.request,"method").unwrap_or("")
+  let direct = fn() -> Bool { self.net.below_capacity(ask.peer,Some(priority_peer_method(method))) }
+  if ask.body.is_some() || ask.source.is_some() { return direct() }
+  match self.hub_route(ask.wanted,ask.peer,ask.request,secs) {
+    None => direct()
+    Some(fallback) => {
+      let up = self.hub_up(self.hub_ws(ask.wanted,ask.request))
+      if fallback { (up && self.hub_below_capacity(ask.peer,method)) || direct() } else { !up || self.hub_below_capacity(ask.peer,method) }
+    }
+  }
+}
+
+// Takes up the asks waiting for a slot, in order: each lane's first that finds none keeps the rest of that lane
+// behind it; one past its deadline is refused.
+fn Plane::slot_waits_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  let bus = self.net.bus
+  // (stations a direct dial just failed to reach: an ask waiting for one would only dial it again, so it is answered
+  // with that failure, unless the Hub carries it now)
+  let failed : Map[String,String] = Map::new()
+  for peer in bus.dial_failed.keys() { failed.set(peer, bus.dial_failed[peer]) }
+  bus.dial_failed.clear()
+  // (a stopping station answered what waited, `fail_all_pending`, and takes none up)
+  if bus.slot_waiting.length() == 0 || self.inbox.stopping.load() != 0 { return }
+  let queued : Array[PendingAsk] = []
+  for q in bus.slot_waiting { queued.push(q) }
+  bus.slot_waiting.clear()
+  let blocked : Map[String,Bool] = Map::new()
+  for q in queued {
+    match failed.get(q.peer) {
+      Some(why) if !self.hub_takes(q,secs) => {
+        match q.source { Some(f) => { let _ = f.close() }; None => () }
+        q.answer.tell_unreached(why)
+        continue
+      }
+      _ => ()
+    }
+    if q.deadline_ms <= now { refuse_slot(q); continue }
+    let lane = ask_lane(q)
+    if blocked.contains(lane) || !self.slot_may_be_free(q,secs) {
+      bus.slot_waiting.push(q)
+      blocked.set(lane,true)
+      continue
+    }
+    let before = bus.slot_waiting.length()
+    self.ask(q.wanted,q.peer,q.request,q.body,q.listed,q.answer,now,secs,source=q.source,allow_rig=q.allow_rig,keep_on_no_bytes=q.keep_on_no_bytes,background=q.background,slot_deadline=q.deadline_ms)
+    if bus.slot_waiting.length() > before { blocked.set(lane,true) }
+  }
+}

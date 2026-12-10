@@ -180,11 +180,36 @@ fn Plane::hub_dir_exchange(self : Plane, ws : String, method : String, request :
   true
 }
 
-fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, listed : Option[String], answer : Reply, now : Int64, secs : Int64, background : Bool = false) -> Bool {
+// Whether the Hub carries an ask to `peer` in workspace `ws` (with no bytes, not iroh-only), Hub settings given.
+fn Plane::hub_serves(self : Plane, ws : String, peer : String, secs : Int64) -> Bool {
+  self.hub.workspaces.contains(ws) && !self.hub_locked(ws, secs) && eligible(self.client.store, ws, peer, secs).is_some()
+}
+
+// The workspace an ask of `request` in `wanted` is carried in over the Hub (`hub_ask`'s).
+fn Plane::hub_ws(self : Plane, wanted : Option[String], request : base_codec::Json) -> String {
+  let ws = wanted.unwrap_or(hub_text(request, "workspace"))
+  if ws == "" { self.client.store.home().unwrap_or("") } else { ws }
+}
+
+// Whether the Hub is connected and announced in `ws`, so it carries what it serves there now.
+fn Plane::hub_up(self : Plane, ws : String) -> Bool {
+  self.hub.machine.welcomed && self.hub.announced.contains(ws)
+}
+
+// Which slots an ask of `request` to `peer` with no bytes takes (`hub_ask`'s routing): None for the direct ones alone,
+// Some(fallback) for the Hub's, falling back to the direct ones only when `fallback`.
+fn Plane::hub_route(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, secs : Int64) -> Option[Bool] {
+  if station_mesh::hub_iroh_only(peer, request, false) { return None }
+  let cfg = match self.hub.settings { Some(s) => s; None => return None }
+  if self.hub_serves(self.hub_ws(wanted, request), peer, secs) { Some(cfg.fallback) } else { None }
+}
+
+// `wait_slot`: what to do instead of refusing `PEER_TRANSPORT_BUSY` when the Hub's slots for `peer` are full and no
+// direct fallback is configured (an ordinary ask waits for one: peer_slots.pion).
+fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request : base_codec::Json, listed : Option[String], answer : Reply, now : Int64, secs : Int64, background : Bool = false, wait_slot : Option[() -> Unit] = None) -> Bool {
   let h = self.hub
   if station_mesh::hub_iroh_only(peer, request, false) { return false }
-  let ws = wanted.unwrap_or(hub_text(request, "workspace"))
-  let ws = if ws == "" { self.client.store.home().unwrap_or("") } else { ws }
+  let ws = self.hub_ws(wanted, request)
   let method = hub_text(request, "method")
   let is_bg = background || background_peer_method(method)
   if peer == station_mesh::HUB_PEER && (method == "meshScopes.exchange" || method == "meshRelays.exchange") {
@@ -194,7 +219,7 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
     return self.hub_memory_call(ws, method, request, answer, now, secs)
   }
   let cfg = match h.settings { Some(s) => s; None => return false }
-  if !h.workspaces.contains(ws) || self.hub_locked(ws, secs) || eligible(self.client.store, ws, peer, secs).is_none() { return false }
+  if !self.hub_serves(ws, peer, secs) { return false }
   if !h.machine.welcomed || !h.announced.contains(ws) {
     if cfg.fallback { return false }
     answer.tell_unreached("the Hub is not connected")
@@ -202,7 +227,10 @@ fn Plane::hub_ask(self : Plane, wanted : Option[String], peer : String, request 
   }
   if !self.hub_below_capacity(peer,method,background=is_bg) {
     if cfg.fallback { return false }
-    answer.tell_unreached(PEER_TRANSPORT_BUSY)
+    match wait_slot {
+      Some(wait) if !is_bg => wait()
+      _ => answer.tell_unreached(PEER_TRANSPORT_BUSY)
+    }
     return true
   }
   let deadline = if listed.is_some() { LIST_MS } else { 30000L }
