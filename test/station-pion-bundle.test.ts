@@ -192,6 +192,8 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
   const netwatchParts = new Set(["mesh", "rescue", "pion-reader", "shell-station", "shell", "shell-apple"]);
   const mainHasDarwinLdStrip = show.stdout.includes("DARWIN_LD_STRIP_RUSTFLAGS");
   const darwinLdStripParts = new Set(["launcher", "mesh", "runner", "rescue"]);
+  // (the reader is keyed by pion/base's manifest too, through which pionc resolves base_codec's dependencies)
+  const mainKeysBaseManifest = show.stdout.includes('"pion/base/pion.toml"');
   const station = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64"];
   const checks: [string, string][] = [
     ...["launcher", "mesh", "runner", "rescue", "pion-reader"].flatMap((p) => station.map((t): [string, string] => [p, t])),
@@ -210,6 +212,10 @@ test("existing targets' cache keys remain byte-for-byte identical to origin/main
     const headKey = key(part, target as never);
     if (!mainHasNetwatch && netwatchParts.has(part)) {
       assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate vendor/netwatch into its cache key`);
+      continue;
+    }
+    if (!mainKeysBaseManifest && part === "pion-reader") {
+      assert.notEqual(headKey, mainKey, `${part}:${target} must incorporate pion/base/pion.toml into its cache key`);
       continue;
     }
     if (!mainHasDarwinLdStrip && target === "darwin-arm64" && darwinLdStripParts.has(part)) {
