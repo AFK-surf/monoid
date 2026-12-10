@@ -340,3 +340,47 @@ test "parity(accounts-routes): devices asking a profile's check while one is und
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
+
+test "parity(accounts-routes): a signed-out allowance answer a newer reading passed by asks no check; the current one asks it once" {
+  let root = "/tmp/sf-ar-stale-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
+  debug_assert(station_sys::mkdir_p(root), "mkdir root")
+  let prof = base_codec::json_obj([
+    ("id", base_codec::json_str("cx")),
+    ("runtime", base_codec::json_str("codex")),
+    ("home", base_codec::json_str("homes/cx")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let (door, db) = ar_make_door(root)
+  let words = host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
+  let now = 1800000000000L
+  keep_checked_at(db, "cx", base_codec::json_obj([("state", base_codec::json_str("ok")), ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra")]))]), "", false, now)
+  let over = "{\"state\":\"unavailable\",\"windows\":[],\"signedOut\":true}"
+  // Two readings under way; the older answers last-asked-first: it is passed by.
+  let (t_old, _) = door.tokens.begin_quota("cx")
+  let (t_new, _) = door.tokens.begin_quota("cx")
+  let (prev_old, _) = status_of(db, "cx")
+  let old_current = door.quota_answer_current("cx", t_old, 1L)
+  debug_assert(!old_current, "the older reading is passed by")
+  let _ = door.apply_quota_checked(db, "cx", over, now + 1000L, t_old, 1L, Some(prof), None, words)
+  debug_assert(!door.recheck_quota_over(db, "cx", over, old_current, prev_old, Some(prof)), "a passed-by answer asks no check")
+  debug_assert(door.tokens.checks.get("cx").is_none(), "no check begun")
+  debug_assert(field(status_of(db, "cx").0.unwrap_or(base_codec::json_null()), "state") == "ok", "the kept check unchanged")
+  // The current one: said to sign in (codexRevoked), checked again once.
+  let (prev_new, _) = status_of(db, "cx")
+  let new_current = door.quota_answer_current("cx", t_new, 1L)
+  let _ = door.apply_quota_checked(db, "cx", over, now + 2000L, t_new, 1L, Some(prof), None, words)
+  debug_assert(door.recheck_quota_over(db, "cx", over, new_current, prev_new, Some(prof)), "the current answer asks the check")
+  let first = door.tokens.checks.get("cx").unwrap_or(0L)
+  debug_assert(first > 0L, "one check begun")
+  let kept = status_of(db, "cx").0.unwrap_or(base_codec::json_null())
+  debug_assert(field(kept, "state") == "login" && prop(kept, "codexRevoked") is Bool(true), "said to sign in, codexRevoked: " + base_codec::json_stringify(kept))
+  // Read again: said already, no check.
+  let (t_again, _) = door.tokens.begin_quota("cx")
+  let (prev_again, _) = status_of(db, "cx")
+  let again_current = door.quota_answer_current("cx", t_again, 1L)
+  let _ = door.apply_quota_checked(db, "cx", over, now + 3000L, t_again, 1L, Some(prof), None, words)
+  debug_assert(!door.recheck_quota_over(db, "cx", over, again_current, prev_again, Some(prof)), "said already: no check")
+  debug_assert(door.tokens.checks.get("cx").unwrap_or(0L) == first, "still the one check")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

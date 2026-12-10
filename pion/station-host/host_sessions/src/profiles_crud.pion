@@ -156,7 +156,7 @@ fn ProfileDoor::maybe_recheck_after_edit(self : ProfileDoor, db : sql_db::Db, id
   let (prev_check, _) = status_of(db, id)
   if put_profile_should_recheck(body_keys, self.data, next_prof, prev_check) {
     let (ticket, before) = self.tokens.begin_check(id)
-    if !self.submit(CheckAny(id, base_codec::json_stringify(next_prof), false, ticket, "", prev_check_opt_json(prev_check)), None) {
+    if !self.submit(CheckAny(id, base_codec::json_stringify(next_prof), false, ticket, "", prev_check_opt_json(prev_check)), None, from="profiles_crud:159") {
       self.tokens.undo_check(id, before)
     }
   }
