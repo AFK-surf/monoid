@@ -181,9 +181,15 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
     t.click(.Button, label=banner)
     t.draw()
     if !(calls.length() == 1) { panic("assert_eq failed at notify_node_wbtest.mbt:179: \{at}: turned again while on its way") }
-    notify.set(notify_with(notify.get(), [("on", codec::Json::False)]))
+    // answered before the core's `notify` says it (the topic comes after the answer): still as turned, never the old
+    // value for a frame, and the spinner stops as soon as `notify.set` answers
     (calls[0].2)(Ok(codec::Json::Object(collections::ordered_map_new())))
     t.draw()
+    if !(t.get(.Button, label=banner).pressed == Some(false)) { panic("assertion failed: \{at}: the old value shown between the answer and the topic") }
+    if !(!settings::notify_sending.get() && in_tile(sf::t("web-pages.notifications.off"))) { panic("assertion failed: \{at}: spinner kept running after notify.set answered") }
+    notify.set(notify_with(notify.get(), [("on", codec::Json::False)]))
+    t.draw()
+    if !(settings::notify_switched.get() == Option::None) { panic("assertion failed: \{at}: still as switched once the core says the same") }
     if !(t.get(.Button, label=banner).pressed == Some(false)) { panic("assert_eq failed at notify_node_wbtest.mbt:183: " + at) }
     if !(in_tile(sf::t("web-pages.notifications.off"))) { panic("assertion failed at notify_node_wbtest.mbt:184: " + at) }
   }
