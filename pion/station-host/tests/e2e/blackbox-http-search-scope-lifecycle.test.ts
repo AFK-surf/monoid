@@ -152,11 +152,14 @@ test("blackbox HTTP: chat search pages agree with the Node station's documents t
     const strip = (groups: any[]) => groups.map((g) => ({ ...g, hits: g.hits.map(({ link: _link, chat: _chat, ...h }: any) => h) }));
     const compare = async (when: string) => {
       for (const { conn, asker } of askers) {
+        // (the reference's documents read once a round and asker, each page picked of them: reading them again for every
+        // page is the reference's work four times over, nothing the station is asked)
+        const docs = [...stationDocs(read, a.data, {}, new Set(["chat"]), asker)];
         for (const offset of [0, 125, 255, 300]) {
           const r = await adminRaw(conn.conn, "GET", `/search?q=needle&kinds=chat&limit=80&offset=${offset}`, { "stillfail-lang": "en" });
           assert.equal(r.status, 200, r.body.toString());
           const pion = strip(JSON.parse(r.body.toString("utf8")).groups);
-          const node = strip(pick(stationDocs(read, a.data, {}, new Set(["chat"]), asker), ["needle"], asker, { limit: 80, offset }));
+          const node = strip(pick(docs, ["needle"], asker, { limit: 80, offset }));
           assert.deepEqual(pion, node, `${when}: workspace=${asker.workspace} home=${asker.home} offset=${offset}`);
         }
       }
