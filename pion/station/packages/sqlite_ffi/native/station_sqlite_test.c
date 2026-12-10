@@ -26,6 +26,12 @@ struct sqlite3 {
     int busy_timeout;
     int changes;
     int autocommit;
+    int progress_every;
+    int (*progress)(void *);
+    void *progress_arg;
+    int (*busy)(void *, int);
+    void *busy_arg;
+    int cache_misses;
 };
 
 struct sqlite3_stmt {
@@ -35,10 +41,15 @@ struct sqlite3_stmt {
     int reset_count;
     int clear_count;
     int vm_steps;
+    struct sqlite3 *db;
+    int pragma_busy; // `PRAGMA busy_timeout`: one row, the connection's busy timeout
 };
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
+
+// The connection the mock opened last.
+static sqlite3 *g_last_opened;
 
 int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     (void)vfs;
@@ -53,7 +64,32 @@ int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *v
     conn->flags = flags;
     conn->autocommit = 1;
     *db = conn;
+    __atomic_store_n(&g_last_opened, conn, __ATOMIC_RELAXED);
     return 0;
+}
+
+void sqlite3_progress_handler(sqlite3 *db, int n, int (*cb)(void *), void *arg) {
+    db->progress_every = n;
+    db->progress = n > 0 ? cb : NULL;
+    db->progress_arg = n > 0 ? arg : NULL;
+}
+
+int sqlite3_db_status(sqlite3 *db, int op, int *cur, int *hiwtr, int resetFlg) {
+    (void)resetFlg;
+    *cur = op == 8 ? db->cache_misses : 0;
+    *hiwtr = 0;
+    return 0;
+}
+
+// Runs the VM `steps` steps as SQLite would, its progress handler looked at every `progress_every`: the step it was
+// interrupted at, or -1.
+static int run_steps(sqlite3 *db, int steps) {
+    for (int i = 1; i <= steps; i++) {
+        if (db->progress != NULL && db->progress_every > 0 && i % db->progress_every == 0 && db->progress(db->progress_arg)) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 int sqlite3_close_v2(sqlite3 *db) {
@@ -64,7 +100,16 @@ int sqlite3_close_v2(sqlite3 *db) {
 int sqlite3_busy_timeout(sqlite3 *db, int ms) {
     if (db != NULL) {
         db->busy_timeout = ms;
+        db->busy = NULL;
+        db->busy_arg = NULL;
     }
+    return 0;
+}
+
+int sqlite3_busy_handler(sqlite3 *db, int (*cb)(void *, int), void *arg) {
+    db->busy = cb;
+    db->busy_arg = arg;
+    db->busy_timeout = -1;
     return 0;
 }
 
@@ -108,8 +153,10 @@ int sqlite3_wal_checkpoint_v2(sqlite3 *db, const char *zDb, int eMode, int *pnLo
 }
 
 int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **stmt, const char **tail) {
-    (void)db;
     (void)tail;
+    if (sql != NULL && bytes < 0) {
+        bytes = (int)strlen(sql); // as SQLite reads -1: to its NUL
+    }
     if (sql == NULL || bytes <= 0) {
         *stmt = NULL;
         return 1;
@@ -126,6 +173,8 @@ int sqlite3_prepare_v2(sqlite3 *db, const char *sql, int bytes, sqlite3_stmt **s
         }
     }
     s->param_count = qmarks;
+    s->db = db;
+    s->pragma_busy = sql != NULL && strcmp(sql, "PRAGMA busy_timeout") == 0;
     *stmt = s;
     return 0;
 }
@@ -151,6 +200,7 @@ int sqlite3_clear_bindings(sqlite3_stmt *stmt) {
 int sqlite3_step(sqlite3_stmt *stmt) {
     if (stmt == NULL) return 21;
     stmt->vm_steps++;
+    if (stmt->pragma_busy && stmt->vm_steps == 1) return 100; // SQLITE_ROW
     return 101; // SQLITE_DONE
 }
 
@@ -219,9 +269,8 @@ int sqlite3_column_type(sqlite3_stmt *stmt, int i) {
 }
 
 int64_t sqlite3_column_int64(sqlite3_stmt *stmt, int i) {
-    (void)stmt;
     (void)i;
-    return 0;
+    return stmt != NULL && stmt->pragma_busy ? stmt->db->busy_timeout : 0;
 }
 
 double sqlite3_column_double(sqlite3_stmt *stmt, int i) {
@@ -269,7 +318,125 @@ static void *worker_thread(void *arg) {
     return NULL;
 }
 
+static void test_budgets(void) {
+    int64_t db = stq_open("budget.db", 2 | 64 | 32768, 0);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(conn != NULL && conn->progress == NULL);
+    // No budget armed: no handler, nothing interrupted.
+    REQUIRE(run_steps(conn, 100000) == -1);
+    // Steps: 100, looked at every 12 (an eighth of it): interrupted at the first look past 100.
+    REQUIRE(stq_budget_arm(db, 100, -1, 0) == 0);
+    REQUIRE(conn->progress != NULL && conn->progress_every == 12);
+    REQUIRE(run_steps(conn, 100000) == 108);
+    REQUIRE(stq_budget_by(db) == 1);
+    REQUIRE(stq_budget_steps(db) == 108);
+    REQUIRE(stq_budget_disarm(db) == 1);
+    REQUIRE(conn->progress == NULL);
+    // A deadline already passed: the first look.
+    REQUIRE(stq_budget_arm(db, -1, 0, 0) == 0);
+    REQUIRE(conn->progress_every == 1000);
+    REQUIRE(run_steps(conn, 100000) == 1000);
+    REQUIRE(stq_budget_disarm(db) == 2);
+    // Giving way: not while nothing waits, at the first look once something does.
+    static int64_t waiting = 0;
+    stq_set_waiting(&waiting);
+    REQUIRE(stq_budget_arm(db, -1, -1, 1) == 0);
+    REQUIRE(run_steps(conn, 5000) == -1);
+    __atomic_store_n(&waiting, 1, __ATOMIC_RELEASE);
+    REQUIRE(run_steps(conn, 5000) == 1000);
+    REQUIRE(stq_budget_disarm(db) == 3);
+    REQUIRE(stq_waiting_now() == 1);
+    // A budget that did not run out says so.
+    REQUIRE(stq_budget_arm(db, 1000000, 60000, 0) == 0);
+    REQUIRE(run_steps(conn, 5000) == -1);
+    REQUIRE(stq_budget_disarm(db) == 0);
+    stq_set_waiting(NULL);
+    REQUIRE(stq_waiting_now() == 0);
+    // A budget of time bounds waiting on another's lock: given up at once past its deadline (by ms), the connection's
+    // own busy timeout put back as it is let go of; one of steps alone leaves the busy timeout as it is.
+    int64_t waits = stq_open("busy.db", 2 | 64 | 32768, 250);
+    sqlite3 *wconn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    REQUIRE(waits > 0 && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_arm(waits, -1, 0, 0) == 0);
+    REQUIRE(wconn->busy != NULL && wconn->busy(wconn->busy_arg, 0) == 0);
+    REQUIRE(stq_budget_disarm(waits) == 2);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_arm(waits, -1, 60000, 0) == 0);
+    REQUIRE(wconn->busy(wconn->busy_arg, 0) == 1);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    REQUIRE(stq_budget_arm(waits, 100, -1, 0) == 0);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 250);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    // (a busy timeout set since the open, as `PRAGMA busy_timeout` sets it: the one put back)
+    wconn->busy_timeout = 400;
+    REQUIRE(stq_budget_arm(waits, -1, 0, 0) == 0);
+    REQUIRE(stq_budget_disarm(waits) == 0);
+    REQUIRE(wconn->busy == NULL && wconn->busy_timeout == 400);
+    REQUIRE(stq_close(waits) == 0);
+    conn->cache_misses = 7;
+    REQUIRE(stq_cache_misses(db) == 7);
+    // The meter: a fingerprint's entry, statements counted to it (the connection's cache misses from its open: the
+    // first statement's too), the sums taken (the table and its last statements emptied, a generation begun: an entry
+    // looked up before is stale, looked up again), one connection's last statements, and a closed connection's sums
+    // kept for the next take.
+    int32_t prc = 0;
+    int64_t st = stq_prepare(db, "SELECT 1", 8, &prc);
+    REQUIRE(st > 0);
+    int32_t e1 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(e1 == 0 && stq_meter_entry(db, 0x1234, (const uint8_t *)"x", 1) == 0);
+    REQUIRE(stq_meter_note(st, db, e1, 40, 1000, 0) >= 0);
+    conn->cache_misses = 9;
+    REQUIRE(stq_meter_note(st, db, e1, 60, 2000, 1) >= 0);
+    int64_t len = 0;
+    char *j = (char *)stq_meter_turn(db, 1500, 3, &len);
+    REQUIRE(strstr(j, "\"calls\":1") && strstr(j, "\"us\":60") && strstr(j, "\"lost\":false"));
+    stq_free(j);
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(j != NULL && strstr(j, "\"fp\":\"0000000000001234\"") && strstr(j, "\"text\":\"SELECT \\\"q\\\" ?\"") && strstr(j, "\"calls\":2") && strstr(j, "\"us\":100") && strstr(j, "\"preempted\":1") && strstr(j, "\"misses\":9"));
+    stq_free(j);
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"entries\":[]") != NULL);
+    stq_free(j);
+    j = (char *)stq_meter_turn(db, 0, 3, &len);
+    REQUIRE(strstr(j, "\"top\":[]") != NULL);
+    stq_free(j);
+    REQUIRE(stq_meter_note(st, db, e1, 5, 3000, 0) == -2);
+    int32_t e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(e2 != e1 && e2 >= 0);
+    REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
+    // A table full and never taken: it spills (its sums to `other`, the last statements keeping their own
+    // fingerprints), and the fingerprint past it has an entry of its own at once.
+    for (int64_t h = 0; h < 511; h++) {
+        REQUIRE(stq_meter_entry(db, 0x5000 + h, (const uint8_t *)"f", 1) >= 0);
+    }
+    int32_t past = stq_meter_entry(db, 0x9999, (const uint8_t *)"new", 3);
+    REQUIRE(past % 1024 == 0 && past / 1024 != e2 / 1024);
+    REQUIRE(stq_meter_note(st, db, e2, 5, 3100, 0) == -2);
+    REQUIRE(stq_meter_note(st, db, past, 7, 3200, 0) >= 0);
+    j = (char *)stq_meter_turn(db, 2900, 3, &len);
+    REQUIRE(strstr(j, "\"fp\":\"0000000000009999\"") && strstr(j, "\"text\":\"new\"") && strstr(j, "\"fp\":\"0000000000001234\"") && strstr(j, "\"text\":\"SELECT \\\"q\\\" ?\""));
+    stq_free(j);
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"fp\":\"0000000000009999\"") && strstr(j, "\"other\":{\"calls\":1,"));
+    stq_free(j);
+    e2 = stq_meter_entry(db, 0x1234, (const uint8_t *)"SELECT \"q\" ?", 13);
+    REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) >= 0);
+    REQUIRE(stq_finalize(st) == 0);
+    REQUIRE(stq_meter_note(st, db, e2, 5, 3000, 0) == -1);
+    // Closed: its budget and handle gone; a stale handle arms nothing; its sums kept for the next take.
+    REQUIRE(stq_close(db) == 0);
+    j = (char *)stq_meter_take(1, &len);
+    REQUIRE(strstr(j, "\"calls\":1") && strstr(j, "\"us\":5"));
+    stq_free(j);
+    REQUIRE(stq_meter_entry(db, 1, (const uint8_t *)"x", 1) == -1);
+    REQUIRE(stq_budget_arm(db, 1, -1, 0) == 21);
+    REQUIRE(stq_budget_disarm(db) == 0);
+    REQUIRE(stq_cache_misses(db) == 0);
+}
+
 int main(void) {
+    test_budgets();
     // 1. Open failure returns negative rc; errstr works.
     int64_t bad_db = stq_open("fail_open", 2 | 64 | 32768, 250);
     REQUIRE(bad_db == -14);

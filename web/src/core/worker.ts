@@ -7,7 +7,7 @@
 // frozen (its page kept in the back/forward cache) and would hold the lock for good, so the lock is taken from it.
 // The core is the TypeScript one (client/core-ts, its web host); of Rust only iroh is left,
 // client/iroh-wasm, loaded once the mesh is first needed while the core starts from its database.
-import { checkShared, startWeb, type WasmSqlite, type WebCore } from "@stillfail/core-ts/web";
+import { checkShared, startWeb, type WasmSqlite, wasmCapiOf, type WebCore } from "@stillfail/core-ts/web";
 import { BUILT_AT } from "./built.ts";
 import initIroh, * as iroh from "./iroh-pkg/stillfail_iroh_wasm.js";
 import type { WorkerFault } from "./client.ts";
@@ -175,6 +175,7 @@ const loadSqlite = async (): Promise<WasmSqlite> => {
     reserve: async (files) => {
       if (pool) await pool.reserveMinimumCapacity(pool.getFileCount() + files);
     },
+    capi: wasmCapiOf(sqlite3),
   };
 };
 

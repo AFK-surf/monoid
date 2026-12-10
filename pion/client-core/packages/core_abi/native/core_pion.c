@@ -551,6 +551,12 @@ int64_t mb_core_queued(void) {
     return __atomic_load_n(&g_queued, __ATOMIC_ACQUIRE);
 }
 
+// Where `g_queued` is, for the shell (`shell_native::set_waiting`): a statement the core runs under a budget that gives
+// way does, while the app's messages wait.
+const int64_t *mb_core_queued_word(void) {
+    return (const int64_t *)&g_queued;
+}
+
 // How long (ms) the message `on_send` runs now waited in the queue before the worker took it: read on the worker
 // within `on_send` (a chat's opening tells it, `queued_ms`).
 int64_t mb_core_taken_wait_ms(void) {

@@ -45,6 +45,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false, comma : Opt
       return 0
     }
   }
+  // (a statement run under a budget that gives way does, while the app's messages wait: client/shell sql_meter.rs)
+  shell_native::set_waiting(mb_core_queued_word())
   let shell_opened = rt.now()
   // Startup directory durability fence (Codex P1-4): confirm `<dir>` metadata is synced BEFORE
   // reading `<dir>/accounts` so any prior `-2` rename/unlink is durable before any token is used.

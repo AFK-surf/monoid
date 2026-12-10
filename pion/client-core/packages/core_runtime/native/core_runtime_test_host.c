@@ -126,6 +126,10 @@ int64_t mb_core_queued(void) {
     return g_queued;
 }
 
+const int64_t *mb_core_queued_word(void) {
+    return &g_queued;
+}
+
 int64_t mb_core_taken_wait_ms(void) {
     return g_taken_wait_ms;
 }
