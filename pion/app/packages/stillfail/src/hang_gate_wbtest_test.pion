@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "dmath"
+import "hostapi"
 import "sfbase"
 import "signals"
 import "ui"
@@ -409,4 +410,166 @@ test "hang_summary_metric_params emits real invar worst_frame 4-bucket telemetry
   if !ph.contains("\"worst_frame_ms\":") || !ph.contains("\"worst_tree_ms\":") || !ph.contains("\"worst_msgs_ms\":") || !ph.contains("\"worst_paint_ms\":") {
     panic("expected PostHog summary.json() to contain 4-bucket worst_frame fields: \{ph}")
   }
+}
+
+///|
+fn present_sample_of(jank : Int, gpu_over_8 : Int, gpu_worst : Double, miss : Double) -> hostapi::PresentSample {
+  hostapi::PresentSample::{
+    present_frames: 240,
+    present_jank: jank,
+    present_missed_beats: jank * 2,
+    active_frames: 180,
+    active_jank: jank,
+    active_low_hz: 12,
+    true_gpu_frames: 240,
+    true_gpu_over_8: gpu_over_8,
+    true_gpu_over_16: gpu_over_8 / 2,
+    true_gpu_worst_ms: gpu_worst,
+    worst_miss_ms: miss,
+    top_hz: 119.6,
+  }
+}
+
+///|
+/// A real invar summary window: `late` frames late to the screen by `late_ms` each, then the host's present samples,
+/// flushed as the app is hidden.
+fn sealed_summary(late : Int, late_ms : Double, samples : Array[hostapi::PresentSample]) -> ui::HangSummary {
+  let label_sig : signals::Signal[Int] = signals::signal(0)
+  let got : signals::Ref[Option[ui::HangSummary]] = signals::ref_new(Option::None)
+  let t = ui::Tester::tree(
+    fn(root) {
+      root.box(fn(b) { b.words(view::Live::By(fn() { "tick \{label_sig.get()}" })) |> ignore }) |> ignore
+    },
+    begun=fn() {
+      ui::journal_shows("Chat")
+      ui::hang_summary_told(Some(fn(s) { got.v = Some(s) }))
+    },
+  )
+  t.frame(ms=16.0)
+  for _ in 0..<late {
+    t.frame_late(late_ms)
+    label_sig.set(label_sig.untracked() + 1)
+    t.frame(ms=16.0)
+  }
+  for s in samples {
+    t.push_present_sample(s)
+  }
+  label_sig.set(label_sig.untracked() + 1)
+  t.frame(ms=16.0)
+  t.app_state(false, false)
+  ui::hang_summary_told(Option::None)
+  t.dispose()
+  match got.v {
+    Some(s) => s
+    Option::None => panic("expected a summary flushed on app hide")
+  }
+}
+
+///|
+fn attrs_of(payload : codec::Json) -> collections::OrderedMap[String, codec::Json] {
+  guard payload is codec::Json::Object(top) else { panic("expected object payload") }
+  guard collections::ordered_map_get_mapkey(top, "attrs") is Some(codec::Json::Object(attrs)) else {
+    panic("expected attrs object")
+  }
+  attrs
+}
+
+///|
+fn attr_is(attrs : collections::OrderedMap[String, codec::Json], k : String, want : Double) -> Unit {
+  match collections::ordered_map_get_mapkey(attrs, k) {
+    Some(codec::Json::Number(v, _)) if v == want => ()
+    other => panic("unexpected attr \{k}: \{other is Some(_)}")
+  }
+}
+
+///|
+test "hang_summary_metric_params carries the screen's present stats, late vsyncs and moved totals of a real invar window" {
+  let s = sealed_summary(3, 41.256, [
+    present_sample_of(2, 3, 12.345, 25.004),
+    present_sample_of(1, 1, 30.0, 8.0),
+  ])
+  let (late_n, late_max) = s.late_to_screen()
+  if !(late_n == 3 && late_max == 41.256) { panic("late_to_screen: \{late_n} \{late_max}") }
+  guard s.present_stats() is Some(p) else { panic("present_stats must be Some") }
+  if !(p.frames == 480 && p.jank == 3 && p.true_gpu_over_8 == 4) { panic("present summed: \{p.frames} \{p.jank}") }
+  if !hang_summary_should_send(s) {
+    panic("late_vsync>=3 and present_jank>=3 must send")
+  }
+  let attrs = attrs_of(hang_summary_metric_params(s, 10.0))
+  let (moved, moved_laid) = s.moved_totals()
+  attr_is(attrs, "moved_frames", moved.to_double())
+  attr_is(attrs, "moved_laid_frames", moved_laid.to_double())
+  attr_is(attrs, "late_vsync", 3.0)
+  attr_is(attrs, "late_vsync_max_ms", 41.26)
+  attr_is(attrs, "present_frames", 480.0)
+  attr_is(attrs, "present_jank", 3.0)
+  attr_is(attrs, "present_missed_beats", 6.0)
+  attr_is(attrs, "active_frames", 360.0)
+  attr_is(attrs, "active_jank", 3.0)
+  attr_is(attrs, "active_low_hz", 24.0)
+  attr_is(attrs, "true_gpu_frames", 480.0)
+  attr_is(attrs, "true_gpu_over_8", 4.0)
+  attr_is(attrs, "true_gpu_over_16", 1.0)
+  attr_is(attrs, "true_gpu_max_ms", 30.0)
+  attr_is(attrs, "present_miss_max_ms", 25.0)
+  attr_is(attrs, "top_hz", 120.0)
+
+  // Sleep / clock-jump outliers (> 60 s) leave the maxima out, the counts kept.
+  let o = sealed_summary(1, 90_000.0, [present_sample_of(0, 0, 4_440_000.0, 120_000.0)])
+  let oattrs = attrs_of(hang_summary_metric_params(o, 10.0))
+  attr_is(oattrs, "late_vsync", 1.0)
+  attr_is(oattrs, "present_jank", 0.0)
+  attr_is(oattrs, "true_gpu_frames", 240.0)
+  attr_is(oattrs, "top_hz", 120.0)
+  for k in ["late_vsync_max_ms", "true_gpu_max_ms", "present_miss_max_ms"] {
+    if collections::ordered_map_get_mapkey(oattrs, k) is Some(_) {
+      panic(k + " > 60s outlier must be omitted")
+    }
+  }
+  if hang_summary_should_send(o) {
+    panic("one late vsync and no jank must not send")
+  }
+
+  // A host that says nothing of the screen (every host but Android's): no present fields, no late_vsync.
+  let n = sealed_summary(0, 0.0, [])
+  if n.present_stats() is Some(_) { panic("no host sample: present_stats None") }
+  let nattrs = attrs_of(hang_summary_metric_params(n, 10.0))
+  attr_is(nattrs, "moved_frames", n.moved_totals().0.to_double())
+  for k in ["late_vsync", "late_vsync_max_ms", "present_frames", "present_jank", "true_gpu_frames", "top_hz"] {
+    if collections::ordered_map_get_mapkey(nattrs, k) is Some(_) {
+      panic(k + " must be omitted when the host says nothing")
+    }
+  }
+}
+
+///|
+test "hang_summary_should_send passes present jank, true GPU, late vsync and moved bands at their thresholds alone" {
+  let gate = fn(late : Int, samples : Array[hostapi::PresentSample]) { hang_summary_should_send(sealed_summary(late, 20.0, samples)) }
+  if gate(0, []) { panic("a quiet window must not send") }
+  if !gate(0, [present_sample_of(3, 0, 5.0, 16.7)]) { panic("present_jank=3 must send") }
+  if gate(0, [present_sample_of(2, 0, 5.0, 16.7)]) { panic("present_jank=2 must not send") }
+  if !gate(0, [present_sample_of(0, 5, 9.0, 0.0)]) { panic("true_gpu_over_8=5 must send") }
+  if gate(0, [present_sample_of(0, 4, 9.0, 0.0)]) { panic("true_gpu_over_8=4 must not send") }
+  if !gate(3, []) { panic("late_vsync=3 must send") }
+  if gate(2, []) { panic("late_vsync=2 must not send") }
+  let quiet = ui::HangSummary::{
+    shown_ms: 10_000.0,
+    work_ms: 500.0,
+    frames: 600,
+    stalls: 0,
+    late: 0,
+    blocking: 0,
+    still: [600],
+    still_laid: [],
+    moved: [500, 0, 3, 0, 0],
+    moved_laid: [500, 0, 1, 0, 0],
+    by_page: [("Home", 600, 0, 0, 0)],
+    gpu: ui::GpuFrames::{ timed: 600, over_120: 0, over_60: 0, over_hang: 0, dropped: 0, worst_ms: 0.0 },
+  }
+  if hang_summary_should_send(quiet) { panic("moved_over_8 + moved_laid_over_8 = 4 must not send") }
+  let moved = ui::HangSummary::{ ..quiet, moved: [500, 0, 2, 1, 1], moved_laid: [500, 0, 0, 1, 0] }
+  if !hang_summary_should_send(moved) { panic("moved_over_8 + moved_laid_over_8 = 5 must send") }
+  let attrs = attrs_of(hang_summary_metric_params(moved, 10.0))
+  attr_is(attrs, "moved_frames", 504.0)
+  attr_is(attrs, "moved_laid_frames", 501.0)
 }

@@ -83,9 +83,22 @@ fn hang_summary_worst_page(by_page : Array[(String, Int, Int, Int, Int)]) -> Str
 }
 
 ///|
+/// Sends a window with any stall, 3+ hangs, 3+ dropped or 5+ over-8 ms GPU frames, 3+ frames late to the screen, 5+
+/// over-8 ms frames after a finger's move, or (where the host says what the screen did: Android) 3+ frames shown late
+/// or never and 5+ frames whose true GPU work took over 8 ms; mirrored by both cores' `ui.hang_summary` gates.
 fn hang_summary_should_send(s : ui::HangSummary) -> Bool {
   let hangs = s.stalls + s.late + s.blocking
-  s.stalls > 0 || hangs >= 3 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5
+  if s.stalls > 0 || hangs >= 3 || s.gpu.dropped >= 3 || s.gpu.over_120 >= 5 {
+    return true
+  }
+  let (late_vsync, _) = s.late_to_screen()
+  if late_vsync >= 3 || hang_bands_over_8(s.moved) + hang_bands_over_8(s.moved_laid) >= 5 {
+    return true
+  }
+  match s.present_stats() {
+    Some(p) => p.jank >= 3 || p.true_gpu_over_8 >= 5
+    Option::None => false
+  }
 }
 
 ///|
@@ -153,6 +166,40 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
   }
   match decode_ms {
     Some(d) if d >= 0.0 => attrs.set("core_decode_ms", codec::Json::Number(bar_round2(d), Option::None))
+    _ => ()
+  }
+  let (moved_frames, moved_laid_frames) = s.moved_totals()
+  attrs.set("moved_frames", codec::Json::Number(moved_frames.to_double(), Option::None))
+  attrs.set("moved_laid_frames", codec::Json::Number(moved_laid_frames.to_double(), Option::None))
+  let (late_n, late_max) = s.late_to_screen()
+  if late_n > 0 {
+    attrs.set("late_vsync", codec::Json::Number(late_n.to_double(), Option::None))
+    if late_max > 0.0 && late_max <= hang_outlier_ms {
+      attrs.set("late_vsync_max_ms", codec::Json::Number(bar_round2(late_max), Option::None))
+    }
+  }
+  match s.present_stats() {
+    Some(p) if p.frames > 0 || p.true_gpu_frames > 0 => {
+      let n = fn(k : String, v : Int) { attrs.set(k, codec::Json::Number(v.to_double(), Option::None)) }
+      n("present_frames", p.frames)
+      n("present_jank", p.jank)
+      n("present_missed_beats", p.missed_beats)
+      n("active_frames", p.active_frames)
+      n("active_jank", p.active_jank)
+      n("active_low_hz", p.active_low_hz)
+      n("true_gpu_frames", p.true_gpu_frames)
+      n("true_gpu_over_8", p.true_gpu_over_8)
+      n("true_gpu_over_16", p.true_gpu_over_16)
+      if p.true_gpu_worst_ms > 0.0 && p.true_gpu_worst_ms <= hang_outlier_ms {
+        attrs.set("true_gpu_max_ms", codec::Json::Number(bar_round2(p.true_gpu_worst_ms), Option::None))
+      }
+      if p.worst_miss_ms > 0.0 && p.worst_miss_ms <= hang_outlier_ms {
+        attrs.set("present_miss_max_ms", codec::Json::Number(bar_round2(p.worst_miss_ms), Option::None))
+      }
+      if p.top_hz > 0.0 {
+        attrs.set("top_hz", codec::Json::Number(dmath::round_half_up(p.top_hz), Option::None))
+      }
+    }
     _ => ()
   }
   match s.worst_frame() {

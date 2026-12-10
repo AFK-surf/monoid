@@ -140,6 +140,62 @@ test("slow client.* calls never emit RPC root spans colliding with telemetry spa
   }
 });
 
+test("ui.hang_summary: the screen's present jank, true GPU, late vsyncs and moved frames each send at their thresholds alone, their fields allowed", async () => {
+  const host = new FakeHost();
+  const core = await Core.create(host, { clock: host.time.clock, sample: 1, usage: null, reports: true });
+  const bodies: unknown[] = [];
+  core.inner.tracer.setExport((b) => Effect.sync(() => void bodies.push(parseJson(b))));
+  const ui = core.connect();
+  const present = {
+    present_frames: 240,
+    present_missed_beats: 4,
+    active_frames: 180,
+    active_jank: 2,
+    active_low_hz: 12,
+    true_gpu_frames: 240,
+    true_gpu_over_16: 1,
+    true_gpu_max_ms: 12.35,
+    present_miss_max_ms: 25.01,
+    top_hz: 120,
+    moved_frames: 300,
+    moved_laid_frames: 120,
+    late_vsync_max_ms: 41.26,
+    panel: "/secret",
+  };
+  const send = (id: number, attrs: Record<string, number>) =>
+    core.receive(ui, { kind: "call", id, call: "client.metric", params: { kind: "ui_hang_summary", duration_ms: 60000, attrs: { ...attrs, ...present } } });
+  try {
+    // each below its threshold: none sent
+    send(1, { present_jank: 2, true_gpu_over_8: 4, late_vsync: 2, moved_over_8: 2, moved_laid_over_8: 2 });
+    send(2, { present_jank: 3 });
+    send(3, { true_gpu_over_8: 5 });
+    send(4, { late_vsync: 3 });
+    send(5, { moved_over_8: 3, moved_laid_over_8: 2 });
+    await host.time.pass(EXPORT_MS + 50, 50);
+    const hangs = exportedSpans(bodies)
+      .filter((s) => s.name === "ui.hang_summary")
+      .map(attrsOf);
+    assert.equal(hangs.length, 4, "present_jank>=3, true_gpu_over_8>=5, late_vsync>=3, moved_over_8+moved_laid_over_8>=5 each sent; all below none");
+    assert.deepEqual(
+      hangs.map((h) => [h["stillfail.present_jank"], h["stillfail.true_gpu_over_8"], h["stillfail.late_vsync"], h["stillfail.moved_over_8"], h["stillfail.moved_laid_over_8"]]),
+      [
+        [3, undefined, undefined, undefined, undefined],
+        [undefined, 5, undefined, undefined, undefined],
+        [undefined, undefined, 3, undefined, undefined],
+        [undefined, undefined, undefined, 3, 2],
+      ],
+    );
+    const h = hangs[0]!;
+    for (const [k, v] of Object.entries(present)) {
+      if (k === "panel") continue;
+      assert.equal(h[`stillfail.${k}`], v, k);
+    }
+    assert.equal(h["stillfail.panel"], undefined, "an unknown attr stripped");
+  } finally {
+    await core.close();
+  }
+});
+
 test("client.metric enforces strict allowlist, 20%/slow/cut/failed sampling for bar.switch, and thresholds for ui.hang_summary", async () => {
   // Reject unknown metric kind.
   assert.throws(() => parseCall("client.metric", { kind: "unknown", duration_ms: 10 }));
