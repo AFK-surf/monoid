@@ -434,3 +434,42 @@ test "hub keepalive: a burst that stops gives the socket up at the end of the gr
     l.h.stop()
   }
 }
+
+/// Under suspicion, `frame` each second and a wake (`note_wake(false, true)`) every `gap` ms of the probe's grace and
+/// after; when the socket closed (ms from the start), or -1.
+fn LateHub::busy_woken(self : LateHub, ms : Int, frame : String, gap : Int) -> Int {
+  let from = self.clock[0]
+  let mut at = 0
+  while at < ms {
+    if at > 0 && at % gap == 0 {
+      self.h.pool.note_wake(false, true)
+    }
+    self.h.control(frame)
+    self.pass(1000)
+    if self.h.closed > 0 { return (self.clock[0] - from).to_int() }
+    at += 1000
+  }
+  -1
+}
+
+test "hub keepalive: a wake while a probe under suspicion waits never lengthens its grace" {
+  // (one wake inside the grace, and wakes closer together than it: only a new probe begins a window, `start_probe`)
+  for gap in [4000, 2000, 1000] {
+    let l = LateHub::new()
+    l.suspected(HK_DRIP)
+    let closed = l.busy_woken(HUB_PING_MS, HK_DRIP, gap)
+    hub_must(closed > 0 && closed <= HUB_PROBE_GRACE_MS, "woken every " + gap.to_string() + " ms: let go of " + closed.to_string() + " ms after its probe")
+    l.h.stop()
+  }
+}
+
+test "hub keepalive: a wake while a burst holds a probe under suspicion holds it as before, HUB_PING_MS at most" {
+  for gap in [4000, 1000] {
+    let l = LateHub::new()
+    let burst = hk_burst()
+    l.suspected(burst)
+    let closed = l.busy_woken(2 * HUB_PING_MS, burst, gap)
+    hub_must(closed > HUB_PING_MS - HUB_PROBE_GRACE_MS && closed <= HUB_PING_MS, "woken every " + gap.to_string() + " ms: let go of " + closed.to_string() + " ms after its probe")
+    l.h.stop()
+  }
+}

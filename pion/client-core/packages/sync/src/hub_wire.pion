@@ -302,10 +302,12 @@ pub fn HubClientPool::note_wake(self : HubClientPool, suspect : Bool, checks : B
     for url in self.links.keys() {
       match self.links.get(url) {
         Some(link) if !link.closed && link.welcomed => {
+          // (one in flight keeps its sending and its grace's window: a wake never lengthens a probe's grace)
           if link.probe_sent_at < 0L {
-            link.probe_sent_at = now
+            link.start_probe(now)
+          } else {
+            link.send_probe(now)
           }
-          link.send_probe(now)
         }
         _ => ()
       }
@@ -990,8 +992,7 @@ fn SharedHubLink::heartbeat_k(self : SharedHubLink, k : (effect::Exit[Unit]) -> 
             } else {
               self.suspect = false
             }
-            self.probe_sent_at = now
-            self.send_probe(now)
+            self.start_probe(now)
           }
         }
         self.heartbeat_k(k, wait_ms_opt=next_wait)
@@ -1023,8 +1024,7 @@ fn SharedHubLink::suspect_on_timeout(self : SharedHubLink) -> Unit {
       }
       None => ()
     }
-    self.probe_sent_at = now
-    self.send_probe(now)
+    self.start_probe(now)
   }
   self.suspect = true
   match self.heartbeat {
@@ -1044,10 +1044,18 @@ fn SharedHubLink::is_suspect(self : SharedHubLink) -> Bool {
   self.suspect
 }
 
-/// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
-fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
+/// A new probe begun now: its sending and the first window of its grace (`probe_rx`, `probe_rx_at`; `hub-wire.ts`
+/// `#sendProbe`), then its `ping` sent. Only a new probe starts a window: a probe in flight sent again (`note_wake`)
+/// keeps its own.
+fn SharedHubLink::start_probe(self : SharedHubLink, now : Int64) -> Unit {
+  self.probe_sent_at = now
   self.probe_rx = self.rx_bytes
   self.probe_rx_at = now
+  self.send_probe(now)
+}
+
+/// A probe `ping` sent (its id kept for the round trip `pong` answers); none while the last one is still being sent.
+fn SharedHubLink::send_probe(self : SharedHubLink, now : Int64) -> Unit {
   if self.ping.is_some() {
     return
   }

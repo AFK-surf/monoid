@@ -905,3 +905,31 @@ test("hub return: the backoff's waits", () => {
   [30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000].forEach((want, i) => assert.equal(hubReturnDelayMs(i), want));
   assert.equal(hubReturnDelayMs(1000), HUB_RETURN_MOST_MS);
 });
+
+/// Under suspicion, `bytes` each second and a wake (`noteWake(false, true)`) every `gap` ms of the probe's grace and
+/// after; when the socket closed (ms from the start), or -1.
+async function busyWoken(h: ReturnType<typeof hub>, ms: number, bytes: number, gap: number): Promise<number> {
+  const from = h.host.monotonicMs();
+  for (let at = 0; at < ms; at += 1_000) {
+    if (at > 0 && at % gap === 0) h.wire.noteWake(false, true);
+    h.tell({ type: "replayed", pad: "x".repeat(bytes) });
+    await h.host.time.pass(1_000, 250);
+    if (!h.online()) return h.host.monotonicMs() - from;
+  }
+  return -1;
+}
+
+for (const gap of [4_000, 2_000, 1_000]) test(`a wake every ${gap / 1000}s while a probe under suspicion waits never lengthens its grace`, async (t) => {
+  // (only a new probe begins a window: `hub_wire.pion` `start_probe`)
+  const h = hub(t);
+  await suspected(h, DRIP);
+  const closed = await busyWoken(h, HUB_PING_MS, DRIP, gap);
+  assert.ok(closed > 0 && closed <= HUB_PROBE_GRACE_MS + 250, `let go of ${closed} ms after its probe`);
+});
+
+for (const gap of [4_000, 1_000]) test(`a wake every ${gap / 1000}s while a burst holds a probe under suspicion holds it as before, HUB_PING_MS at most`, async (t) => {
+  const h = hub(t);
+  await suspected(h, BURST);
+  const closed = await busyWoken(h, 2 * HUB_PING_MS, BURST, gap);
+  assert.ok(closed > HUB_PING_MS - HUB_PROBE_GRACE_MS && closed <= HUB_PING_MS + 250, `let go of ${closed} ms after its probe`);
+});
