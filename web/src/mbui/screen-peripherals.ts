@@ -263,8 +263,11 @@ export class ScreenPeripherals {
       try {
         if (!ctx.audioWorklet) throw new Error("no worklet");
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-        await ctx.audioWorklet.addModule(url);
-        URL.revokeObjectURL(url);
+        try {
+          await ctx.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
         if (open.gone) return;
         const node = new AudioWorkletNode(ctx, "sf-mic", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
         node.port.onmessage = (e: MessageEvent) => take(e.data as Float32Array);
@@ -276,9 +279,8 @@ export class ScreenPeripherals {
         node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice());
         source.connect(node).connect(ctx.destination);
       }
-    }, () => {
-      // refused (the person said no, or no microphone): nothing goes; asked again as it is shared again
-      if (this.#mic === open) this.#mic = null;
+    }).catch(() => {
+      if (this.#mic === open) this.#micOff();
     });
   }
 
