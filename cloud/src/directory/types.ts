@@ -1,5 +1,6 @@
 import { RIGS_PER_WORKSPACE, STATIONS_PER_WORKSPACE } from "../../../client/limits.ts";
 import type { Env } from "../env";
+import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
@@ -65,7 +66,7 @@ export const LIST: AccountEvent = { type: "workspaces" };
 export const OPERATOR_KEPT_S = 7 * 24 * 60 * 60;
 /** The picture an account is shown with, of its row in users: the one it put up for itself (setOwnPicture), else its sign-in's. */
 export const SHOWN_PICTURE = "COALESCE(own_picture, picture)";
-export type Attachment = { station: string; at: number; dropped?: boolean } | { sub: string; sid?: string };
+export type Attachment = { station: string; at: number; dropped?: boolean; member?: MemberGiven; memberWant?: MemberWant } | { sub: string; sid?: string };
 
 /**
  * Where devices' events sockets and stations' presence sockets open, and who says whether a station is enrolled: their
