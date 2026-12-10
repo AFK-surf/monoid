@@ -3031,90 +3031,12 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
           sh scripts/release-put.sh --drop "$HANDED"
 
-  # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
-  # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built, signed and notarized on the
-  # GitHub's Mac, warm from the build caches this job keeps (scripts/release.sh desktop). The beta Windows app is
-  # desktop-win's.
-  # monoid's beta Mac app: still.fail's unsigned bundle (desktop-build's mac-unsigned artifact) renamed, signed and
-  # notarized in parallel with desktop (not built again), its archive put in monoid's bucket and its feed handed to
-  # monoid-desktop-put on ubuntu-24.04 for delta generation and feed publishing (offloading ~77 s of deltas from macos-26).
-  monoid-desktop:
-    needs: [plan, desktop-build]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.desktop-build.result == 'success' }}
-    runs-on: macos-26
-    outputs:
-      hand: ${{ steps.hand.outputs.key }}
-    environment: production
-    timeout-minutes: 5
-    env:
-      STILLFAIL_BUILD: ${{ needs.plan.outputs.build_number }}
-      MBUI_CACHE: ${{ github.workspace }}/.ci/release
-      MBUI_MAC_FROM: ${{ github.workspace }}/.ci/mac-unsigned/youdid.wtf.app
-    steps:
-      - run: |
-          sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
-          git config --global http.lowSpeedLimit 1024 && git config --global http.lowSpeedTime 20
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: |
-            /.github/actions/node/
-            /.github/release-desktop.sh
-            /.github/mac_signing.py
-            /.node-version
-            /scripts/
-            /shared/
-            /pion/app/mbui.json
-            /pion/app/scripts/
-          sparse-checkout-cone-mode: false
-      - uses: ./.github/actions/node
-      - name: Fetch unsigned beta Mac bundle from R2 handoff
-        if: needs.desktop-build.outputs.hand != ''
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.desktop-build.outputs.hand }}
-          STILLFAIL_HAND_EXPECT_SHA256: ${{ needs.desktop-build.outputs.hand_sha256 }}
-        run: |
-          set -eu
-          [ -n "$STILLFAIL_HAND_EXPECT_SHA256" ] || { echo "::error::missing desktop-build.outputs.hand_sha256"; exit 1; }
-          # shellcheck disable=SC2086 # names, one word each
-          sh scripts/release-put.sh --unhand .ci/mac-unsigned $HANDED
-      - if: needs.desktop-build.outputs.hand == ''
-        uses: actions/download-artifact@v4
-        with:
-          name: mac-unsigned-${{ github.sha }}
-          path: .ci/mac-unsigned
-      - name: Check the app handed over for signing
-        run: |
-          set -eu
-          case "${STILLFAIL_BUILD:-}" in ''|*[!0-9]*|0*) echo "::error::monoid-desktop: missing/invalid STILLFAIL_BUILD: '${STILLFAIL_BUILD:-}'"; exit 1 ;; esac
-          ditto -x -k .ci/mac-unsigned/bundle.zip .ci/mac-unsigned
-          plist="$MBUI_MAC_FROM/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
-          test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
-          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
-      - name: Rename, sign and notarize still.fail's beta Mac app as monoid's
-        env:
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
-          MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
-          KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: sh .github/release-desktop.sh --product monoid --out "$RUNNER_TEMP/release"
-      - name: Put its files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
-      - id: hand
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-        run: |
-          set -o pipefail
-          sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
-          echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
-
-  # Offload monoid Mac delta generation and feed publishing from macos-26 to ubuntu-24.04.
+  # monoid's beta Mac app (build.monoid.desktop.beta), signed and notarized by desktop beside still.fail's on its one
+  # macos-26 Mac, its files put in monoid's bucket and its feed handed here (desktop's monoid_hand): its deltas made and
+  # its feed put on ubuntu-24.04 (~77 s of deltas off the Mac).
   monoid-desktop-put:
-    needs: [plan, monoid-desktop]
-    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.monoid-desktop.result == 'success' && needs.monoid-desktop.outputs.hand != '' }}
+    needs: [plan, desktop]
+    if: ${{ !cancelled() && vars.MONOID_CI == 'on' && github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true' && needs.desktop.result == 'success' && needs.desktop.outputs.monoid_hand != '' }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -3132,7 +3054,7 @@ jobs:
       - name: Make monoid Mac deltas and put its feed
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
-          HANDED: ${{ needs.monoid-desktop.outputs.hand }}
+          HANDED: ${{ needs.desktop.outputs.monoid_hand }}
         run: |
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/monoid" "$HANDED"
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
@@ -3199,7 +3121,7 @@ jobs:
 
   desktop-build:
     # (the Apple parts alone: shell-apple for darwin-arm64, natives-mac's, never natives' slower Linux build; on main
-    # built warm on Mini1 unless vars.MINI1 == 'off' and handed to desktop/monoid-desktop through R2 --hand, mirroring
+    # built warm on Mini1 unless vars.MINI1 == 'off' and handed to desktop through R2 --hand, mirroring
     # stable.yml and freeing a hosted macos-26 slot for signing/notarization)
     needs: [plan, natives-mac, desktop-updater-mac]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-mac.result) && ((github.ref == 'refs/heads/main' && needs.plan.outputs.mac_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
@@ -3569,6 +3491,10 @@ jobs:
         with:
           path: ${{ env.PNPM_STORE }}
           key: ${{ env.PNPM_CACHE_KEY }}
+  # The Mac app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place), on mac/beta/latest.json and
+  # desktop/stillfail-beta-mac.yml (which moves an installed Electron beta over): built by desktop-build and
+  # signed and notarized here on GitHub's Mac, monoid's beside it (scripts/release.sh desktop). The beta Windows app is
+  # desktop-win's.
   # The expensive build is already handed over; keep signing, notarization and release checks in their own budget.
   desktop:
     needs: [plan, desktop-build]
@@ -3576,6 +3502,7 @@ jobs:
     runs-on: macos-26
     outputs:
       hand: ${{ steps.hand.outputs.key }}
+      monoid_hand: ${{ steps.monoid-hand.outputs.key }}
     environment: ${{ github.ref == 'refs/heads/main' && 'production' || '' }}
     timeout-minutes: 5
     env:
@@ -3591,6 +3518,7 @@ jobs:
           sparse-checkout: |
             /.github/actions/node/
             /.github/release-desktop.sh
+            /.github/release-desktop-both.sh
             /.github/mac_signing.py
             /.node-version
             /scripts/
@@ -3625,7 +3553,12 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = fail.still.desktop.beta
           test "$(plutil -extract CFBundleExecutable raw "$plist")" = youdid.wtf
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$STILLFAIL_BUILD"
-      - name: Sign and notarize the beta Mac app
+      # still.fail's and (MONOID_CI=on) monoid's beta Mac apps, signed and notarized beside each other on this one Mac in
+      # one keychain opened once (.github/release-desktop-both.sh): mostly waits on Apple's notary service, so one
+      # hosted macos-26 does both in the time of the longer instead of a second queued for minutes (monoid-desktop's,
+      # 6-17 min queued for under 2 min of work, main 48456517507, 2026-12-09). monoid's failing never fails this job.
+      # No Cloudflare token here: each bucket's is given to its own put below alone.
+      - name: Sign and notarize the beta Mac app (and monoid's beside it)
         if: github.ref == 'refs/heads/main'
         env:
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
@@ -3634,7 +3567,8 @@ jobs:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: sh .github/release-desktop.sh --out "$RUNNER_TEMP/release"
+          MONOID_CI: ${{ vars.MONOID_CI }}
+        run: python3 .github/mac_signing.py run -- sh .github/release-desktop-both.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/monoid"
       - name: Sign and verify the beta Mac app without publishing
         if: github.ref != 'refs/heads/main'
         env:
@@ -3660,6 +3594,33 @@ jobs:
           set -o pipefail
           sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" | tee "$RUNNER_TEMP/hand.out"
           echo "key=$(tail -1 "$RUNNER_TEMP/hand.out")" >> "$GITHUB_OUTPUT"
+      # monoid's, when it was made: its files in monoid's bucket (nothing points at them until monoid-desktop-put writes
+      # the feed), then its feed handed to monoid-desktop-put, each with monoid's token alone. Either failing warns and
+      # hands nothing: monoid's app comes with the next release, still.fail's was put above all the same.
+      - name: Put monoid's files (named by its version, nothing points at them until monoid-desktop-put writes the feed)
+        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made: nothing to put"; exit 0; }
+          sh scripts/release-put.sh --files "$RUNNER_TEMP/monoid" && exit 0
+          echo "::warning::monoid's beta Mac app's files were not put: left for the next release"
+          rm -rf "$RUNNER_TEMP/monoid"
+      - id: monoid-hand
+        if: github.ref == 'refs/heads/main' && vars.MONOID_CI == 'on'
+        continue-on-error: true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          [ -f "$RUNNER_TEMP/monoid/mac/beta/latest.json" ] || { echo "monoid's beta Mac app was not made or put: nothing to hand"; exit 0; }
+          if sh scripts/release-put.sh --hand "$RUNNER_TEMP/monoid" > "$RUNNER_TEMP/monoid-hand.out"; then
+            cat "$RUNNER_TEMP/monoid-hand.out"
+            echo "key=$(tail -1 "$RUNNER_TEMP/monoid-hand.out")" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/monoid-hand.out"
+            echo "::warning::monoid's beta Mac app's feed was not handed over: left for the next release"
+          fi
   # The beta Windows app (fail.still.desktop.beta: the pure-Pion app, pion/app, in the Electron app's place, as the Mac
   # one), on win/beta/latest.json and desktop/stillfail-beta.yml (which moves an installed Electron beta over): built on
   # GitHub's Windows runner as preview.yml's windows job builds it, packed in its installer (pion/app/windows/setup.c)
@@ -4608,9 +4569,8 @@ jobs:
         if: ${{ success() && contains(fromJSON('["success","skipped"]'), needs.station.result) && contains(fromJSON('["success","skipped"]'), needs.android.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-build.result) && contains(fromJSON('["success","skipped"]'), needs.desktop.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win.result) && contains(fromJSON('["success","skipped"]'), needs.desktop-win-arm64.result) }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          # Drop desktop-build's R2 handoff here only when monoid-desktop is disabled; when MONOID_CI=on,
-          # monoid-desktop may still be queued/unhanding in parallel, so scripts/release-prune.ts prunes it after 2 days.
-          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }} ${{ vars.MONOID_CI != 'on' && needs.desktop-build.outputs.hand || '' }}
+          # (desktop-build's R2 handoff too: desktop, which signs both apps from it, is its one reader and done by now)
+          HANDED: ${{ needs.station.outputs.hand }} ${{ needs.android.outputs.hand }} ${{ needs.desktop.outputs.hand }} ${{ needs.desktop-build.outputs.hand }}
         run: |
           keys="$HANDED"
           [ -z "${STILLFAIL_STAGED_LIST:-}" ] || [ ! -f "$STILLFAIL_STAGED_LIST" ] || keys="$keys $(tr '\n' ' ' < "$STILLFAIL_STAGED_LIST")"
@@ -4753,7 +4713,7 @@ jobs:
   # How long this run took against its budget (scripts/ci-time.ts): in the run's summary, and a warning when over. A
   # station's watch reads the same of every run and has an agent find why one went over.
   timing:
-    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
+    needs: [plan, natives-build-linux, natives-readers-linux, natives, natives-win-reader, natives-win-reader-main, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, check-base, check-rust, check-mac, check-linux, check-station, check-core, check-side-core, bundle, mac-build, mbui-web, api, static, monoid-api, monoid-static, monoid-desktop-put, station, station-update, android, desktop-updater-mac, desktop-build, desktop, desktop-updater-win, desktop-win, desktop-win-arm64, deltas-station, deltas-android, deltas-desktop, deltas-desktop-win, deltas-desktop-win-arm64, put, release-prune, changelog, done, tui-linux, tui-mac, tui-put]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

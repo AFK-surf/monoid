@@ -205,9 +205,10 @@ mac() {
   sign=(python3 "$REPO/.github/mac_signing.py" run --)
   [ -z "${MAC_SIGN_IDENTITY:-}" ] || sign=()
   MBUI_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
-  # (mac-app.sh's for the core asked: out/mac, or the Pion core's out/mac-pion, never the other's)
-  local macout=$WORK/out/mac
-  [ "$CORE" != pion ] || macout=$WORK/out/mac-pion
+  # (mac-app.sh's for the core asked: out/mac (or MBUI_MAC_OUT), or the Pion core's out/mac-pion, never the other's)
+  local macout=${MBUI_MAC_OUT:-$WORK/out/mac}
+  macout=${macout%/}
+  [ "$CORE" != pion ] || macout=$macout-pion
   case $variant in
     stable) zip=$macout/stillfail-$n-arm64-mac.zip ;;
     beta) zip=$macout/stillfail-beta-$n-arm64-mac.zip ;;
