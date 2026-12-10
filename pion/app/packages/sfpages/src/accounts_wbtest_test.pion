@@ -4638,3 +4638,21 @@ test "available models panel: 只选最新 is off while only each series' newest
     if !(t.audit() == []) { panic("\{at}: audit") }
   }
 }
+
+///|
+test "newest only over real accounts' models: a Claude subscription's fourteen, an Antigravity account's eleven" {
+  let claude = newest_models([
+    ("Fable", ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"]),
+    ("Opus", ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5-20251101"]),
+    ("Sonnet", ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"]),
+    ("Haiku", ["claude-haiku-5-5", "claude-haiku-4-5-20251001"]),
+  ])
+  if claude != ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] { panic("claude: " + claude.join(", ")) }
+  let agy = newest_models([
+    ("Opus", ["claude-opus-5-5"]),
+    ("Sonnet", ["claude-sonnet-5-5"]),
+    ("GPT", ["gpt-oss-120b"]),
+    ("Gemini", ["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash", "gemini-pro-orchestrator", "gemini-pro-orchestrator-argon", "gemini-pro-orchestrator-neon"]),
+  ])
+  if agy != ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"] { panic("agy: " + agy.join(", ")) }
+}
