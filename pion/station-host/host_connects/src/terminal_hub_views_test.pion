@@ -42,7 +42,7 @@ fn hub_test_terminal(views : Array[TermView], typing_view : Int) -> ManagedTermi
   ManagedTerminal::{
     id: "term-test", workspace: "ws", by: "alice", by_email: "", at: 0L, chat: None, cwd: "/tmp", osc_tail: "",
     tx_box: tx_box, reader_stop: host_runtime::CancelToken::new(), abort_flag: AtomicInt::new(0),
-    pending_in: new_in_credit(), detached: false, cols: 80, rows: 24, typing_view: typing_view, ended: false,
+    pending_in: new_in_credit(), detached: false, cols: 80, rows: 24, typing_view: typing_view, ended: false, ended_exit: false,
     ended_code: None, ended_signal: None, screen_inflight: false, screen_gen: 0, screen_req_gen: 0, views: views,
   }
 }
