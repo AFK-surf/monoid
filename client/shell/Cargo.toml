@@ -78,6 +78,10 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 opus-rs = "=0.1.42"
 # The phone's own adb session (src/adb.rs): pairing with its adbd and the TLS it speaks, on rustls with ring as here.
 libadb = { version = "=0.7.0", default-features = false, features = ["tokio", "pairing", "host-keys"] }
+# The Android TV client identity's RSA-2048 key (src/android_tv_tls.rs) by AWS-LC, the crate rustls' provider here
+# already is (no feature of its own: it takes the ones rustls turns on): RustCrypto's prime search took up to 1.3 s
+# alone and past 11 s on a busy machine.
+aws-lc-rs = { version = "1.19", default-features = false }
 embedded-io-async = "0.6"
 # Station image thumbnails and ThumbHashes (`image.thumb`, matching station/native/mesh/src/thumbs.rs): exact versions
 # so both produce byte-identical thumbnails and hashes.

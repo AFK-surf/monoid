@@ -5,6 +5,7 @@ import "host_runtime"
 import "protobuf"
 import "station_common"
 import "station_devices"
+import "station_ops"
 
 pub struct AndroidRemotePair {
   link : TvRemoteLink
@@ -24,8 +25,36 @@ fn tv_string(doc : base_codec::Json, name : String) -> String {
   station_common::json_str_field(doc,name).unwrap_or("")
 }
 
-fn tv_pair_call(error : String) -> station_devices::AndroidTvError {
-  if error.contains("certificate changed") { android_error("auth_failed",error) } else { android_error("connection_error",error) }
+// What a person is told where a call to the TV ended unanswered, each with what to do next (the pair route codes them,
+// `android_tv_refusal_code`, in `station.refused.androidTv.*`).
+let TV_TIMED_OUT : String = "The Android TV didn't answer in time; check that it's on and on the same network as this station, then try again"
+let TV_STOPPED : String = "Connecting to the Android TV was cancelled because this station is stopping; try again once it's back"
+let TV_UNAVAILABLE : String = "This station couldn't start its network component to reach the Android TV; restart the station, then try again"
+
+fn tv_pair_call(error : host_native::TvTlsError) -> station_devices::AndroidTvError {
+  match error {
+    host_native::TvTlsError::Ended(host_native::NativeEnd::TimedOut) => android_error("connection_error",TV_TIMED_OUT)
+    host_native::TvTlsError::Ended(host_native::NativeEnd::Stopped) => android_error("connection_error",TV_STOPPED)
+    host_native::TvTlsError::Ended(host_native::NativeEnd::Unavailable) => android_error("connection_error",TV_UNAVAILABLE)
+    host_native::TvTlsError::Said(said) => {
+      if said.contains("certificate changed") { android_error("auth_failed",said) } else { android_error("connection_error",said) }
+    }
+  }
+}
+
+/// The station's code for a pairing refusal a client says in its own words (`station.refused.androidTv.*`): only where
+/// a call to the TV ended unanswered.
+pub fn android_tv_refusal_code(message : String) -> Option[base_codec::Json] {
+  let key = if message == TV_TIMED_OUT {
+    "station.refused.androidTv.timedOut"
+  } else if message == TV_STOPPED {
+    "station.refused.androidTv.stopped"
+  } else if message == TV_UNAVAILABLE {
+    "station.refused.androidTv.unavailable"
+  } else {
+    return None
+  }
+  Some(station_ops::notice_code(key))
 }
 
 fn tv_connect(identity : base_codec::Json, host : String, port : Int, wake : Int, pairing : Bool) -> Result[(TvRemoteLink,base_codec::Json),station_devices::AndroidTvError] {

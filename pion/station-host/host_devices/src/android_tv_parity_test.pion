@@ -64,7 +64,7 @@ test "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_targe
   // 1. Real RSA-2048 self-signed X.509 certificate generation via host_native::android_tv_tls.
   let raw_id = match host_native::android_tv_tls(true, "{}", -1) {
     Ok(v) => v
-    Err(e) => panic("android_tv_tls cert gen failed: " + e)
+    Err(_) => panic("android_tv_tls cert gen failed")
   }
   let id_doc = match base_codec::json_parse(raw_id) { Ok(j) => j; Err(e) => panic(e) }
   let cert_pem = tv_string(id_doc, "certPem")
@@ -80,7 +80,7 @@ test "parity(android-tv): RSA-2048 X.509 cert generation, tv_pair_key, adb_targe
   // 2. tv_pair_key concatenates own (modulus||exponent) + peer (modulus||exponent) in exact order using two distinct certs.
   let raw_peer = match host_native::android_tv_tls(true, "{}", -1) {
     Ok(v) => v
-    Err(e) => panic("android_tv_tls peer cert gen failed: " + e)
+    Err(_) => panic("android_tv_tls peer cert gen failed")
   }
   let peer_doc = match base_codec::json_parse(raw_peer) { Ok(j) => j; Err(e) => panic(e) }
   let peer_pk = base_codec::json_get(peer_doc, "publicKey").unwrap_or(base_codec::json_null())
