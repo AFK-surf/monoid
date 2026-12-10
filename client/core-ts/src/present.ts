@@ -1403,12 +1403,13 @@ export const KIRO_SIGN_IN: Record<string, string> = { "kiro-google": "Google", "
 
 /// A sign-in, for a profile's page (`signInProvider`, `signInKind`) and the add-profile pages (`FlowSignIn`) alike: who
 /// it goes to as the steps name it, and its kind, which steps' words the app shows (claude, chatgpt, grok, cursor, devin,
-/// copilot, kiro, google, colab, opencode, kimi; both empty for a runtime with no subscription). `access`, `service` as
+/// copilot, kiro, google, google-ultra, colab, opencode, kimi; both empty for a runtime with no subscription). `access`, `service` as
 /// `login.new` takes them: OpenCode Go, Kimi Code and Colab sign in to their own; Kiro's ways each to whom its account is.
 export function signInOf(runtime: string, access = "", service = "", plan = ""): { provider: string; kind: string } {
   if (service === "colab") return { provider: "Google Colab", kind: "colab" };
-  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's)
-  if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google" };
+  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's, its
+  // steps' words its own: no code shown, the address the browser ends on pasted back)
+  if (plan === ULTRA_PLAN || (plan === "" && ULTRA_RUNTIMES.includes(runtime))) return { provider: "Google", kind: "google-ultra" };
   if (access === "opencode-go") return { provider: "OpenCode", kind: "opencode" };
   if (access === "kimi-code") return { provider: "Kimi", kind: "kimi" };
   // (own keys alone: a profile whose runtime or access is `constructor` is no sign-in, never a prototype's)

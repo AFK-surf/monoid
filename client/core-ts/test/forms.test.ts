@@ -496,7 +496,7 @@ test("every_sign_in_names_whom_it_goes_to_and_its_steps_words_alike_on_the_add_p
   assert.deepEqual(format.RUNTIMES.filter((r) => signInOf(r).provider !== ""), format.RUNTIMES.filter((r) => planned.has(r)));
   assert.deepEqual(
     [...new Set(signIns.map((x) => x.kind))].sort(),
-    ["chatgpt", "claude", "colab", "copilot", "cursor", "devin", "google", "grok", "kimi", "kiro", "opencode"],
+    ["chatgpt", "claude", "colab", "copilot", "cursor", "devin", "google", "google-ultra", "grok", "kimi", "kiro", "opencode"],
   );
   assert.deepEqual(signIns.find((x) => x.runtime === "copilot"), { runtime: "copilot", provider: "GitHub", kind: "copilot" });
   // A runtime or access named as an object's own (a profile written by hand) is no sign-in, nor breaks the list.
@@ -922,7 +922,7 @@ test("google_ai_ultra_in_pi_is_a_section_of_its_own_beneath_the_google_tiles_way
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
   assert.deepEqual([view.step, view.method, view.canSubmit, view.usesLine], ["connect", "ultra-pi", false, "添加后可用于：Pi"]);
-  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google" });
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
   // Back goes to the ways, the plan's sign-in is still the Antigravity CLI's.
   flows.change(topic, 1, "edit", { back: true });
   assert.equal(flows.value(topic).step, "method");
@@ -943,9 +943,9 @@ test("google_ai_ultra_in_pi_is_a_section_of_its_own_beneath_the_google_tiles_way
   assert.deepEqual(flows.value(topic).choices.map((c: J) => c.id), ["plan", "enterprise", "key"]);
   assert.equal(flows.value(topic).ultra, undefined);
   // A profile signed in so names Google as whom it signs in to, as the Antigravity CLI's does.
-  assert.deepEqual(signInOf("pi"), { provider: "Google", kind: "google" });
+  assert.deepEqual(signInOf("pi"), { provider: "Google", kind: "google-ultra" });
   // Its plan says whom it signs in to, whichever runtime: Google AI Ultra Google's, another plan of Pi's not.
-  assert.deepEqual(signInOf("pi", "", "", "google-ai-ultra"), { provider: "Google", kind: "google" });
+  assert.deepEqual(signInOf("pi", "", "", "google-ai-ultra"), { provider: "Google", kind: "google-ultra" });
   assert.deepEqual(signInOf("pi", "", "", "chatgpt"), { provider: "", kind: "" });
 });
 
@@ -970,7 +970,7 @@ test("an_accounts_page_starts_the_google_tiles_ultra_way_in_one_edit_and_offers_
   // A tool picked: its sign-in at once, and back to the ways.
   flows.change(topic, 1, "edit", { method: "ultra-pi" });
   view = flows.value(topic);
-  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google" });
+  assert.deepEqual(view.signIn, { runtime: "pi", plan: "google-ai-ultra", provider: "Google", kind: "google-ultra" });
   // (what Google may do with what is sent on that plan, as the page's hint; the app links its terms beneath)
   assert.equal(view.hint, "使用 Google AI Ultra 额度时，请求按 Google 的 Unpaid Services 条款处理，Google 可能记录和审阅提示词与回复。");
   flows.change(topic, 1, "edit", { back: true });

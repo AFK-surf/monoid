@@ -445,9 +445,10 @@ fn fm_sign_in_of(runtime : String, access : String, service : String, plan : Str
   if service == "colab" {
     return ("Google Colab", "colab")
   }
-  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's)
+  // (the Google AI Ultra plan, whichever runtime signs in to it, or a runtime of it that says no plan: Google's, its
+  // steps' words its own: no code shown, the address the browser ends on pasted back)
   if plan == ULTRA_PLAN || (plan == "" && ch_has(ULTRA_RUNTIMES, runtime)) {
-    return ("Google", "google")
+    return ("Google", "google-ultra")
   }
   if access == "opencode-go" {
     return ("OpenCode", "opencode")

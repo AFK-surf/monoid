@@ -1718,7 +1718,7 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
               "claude" => "web-pages.profiles.step1"
               "devin" => "web-pages.profiles.step1Devin"
               "colab" => "web-pages.profiles.step1Colab"
-              "google" => "web-pages.profiles.step1Google"
+              "google" | "google-ultra" => "web-pages.profiles.step1Google"
               _ => "web-pages.profiles.step1Generic"
             }
             sf::t(key, args=[("name", sf::product())])
@@ -1738,13 +1738,14 @@ pub fn login_steps_node(v : view::View, core : settings::Core, job : () -> Optio
           |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
         |> ignore
+        // (the Google AI Ultra plan's shows no code: the browser ends on a local address, pasted back whole)
         typed_step(q, fn() {
-          if sign_in() == "devin" {
-            sf::t("web-pages.profiles.step2Devin")
-          } else {
-            sf::t("web-pages.profiles.step2")
+          match sign_in() {
+            "devin" => sf::t("web-pages.profiles.step2Devin")
+            "google-ultra" => sf::t("web-pages.profiles.step2Address")
+            _ => sf::t("web-pages.profiles.step2")
           }
-        }, sf::t("web-pages.profiles.pasteCode"))
+        }, if signals::untracked(sign_in) == "google-ultra" { sf::t("web-pages.profiles.pasteAddress") } else { sf::t("web-pages.profiles.pasteCode") })
       }
       6 => typed_step(q, fn() { sf::t("web-pages.profiles.projectStep") }, sf::t("web-pages.profiles.projectPlaceholder"))
       2 => {
