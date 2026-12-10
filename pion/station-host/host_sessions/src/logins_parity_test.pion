@@ -515,27 +515,3 @@ test "a dropped sign-in's home the pool would not take is owed and given it agai
   debug_assert(station_sys::read_dir(data + "/homes").unwrap_or(["?"]).length() == 0, "nothing left in homes")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
-
-test "homes a station before set aside are removed as it starts, no other name touched" {
-  let data = "/tmp/sf-pl-sweep-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
-  debug_assert(station_sys::mkdir_p(data + "/homes/.dropped-login-a-0123ab/.claude"), "a set-aside home")
-  debug_assert(station_sys::mkdir_p(data + "/homes/cc"), "a profile's home")
-  debug_assert(station_sys::mkdir_p(data + "/homes/.stage-cc-9f9f9f"), "another dot name")
-  let pool = WaitPool::new(1, 16)
-  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
-  let box = match made { Ok(b) => b; Err(e) => panic(e) }
-  let pl = open_profile_logins(data, pool=Some(pool), box=Some(box), stop=Some(host_runtime::CancelToken::new()))
-  pl.sweep_dropped_homes()
-  let ran : Array[String] = []
-  while true {
-    match pool.queue.try_recv() {
-      Ok(Some(Job::Profile(pj))) => match pj.work { RemoveLoginHome(path) => { remove_login_home(path); ran.push(path) }; _ => () }
-      _ => break
-    }
-  }
-  debug_assert(ran == [data + "/homes/.dropped-login-a-0123ab"], "the set-aside home alone, on the pool")
-  let left = station_sys::read_dir(data + "/homes").unwrap_or([])
-  left.sort()
-  debug_assert(left == [".stage-cc-9f9f9f", "cc"], "the others kept")
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
-}

@@ -87,15 +87,6 @@ fn ProfileLogins::give_owed_homes(self : ProfileLogins) -> Unit {
   for h in left { self.owed.push(h) }
 }
 
-// What a station before this one set aside and did not remove (stopped, or its pool full): `.dropped-` homes have no
-// owner by their name, so each is removed on the pool as the station starts; no other name in homes is touched.
-fn ProfileLogins::sweep_dropped_homes(self : ProfileLogins) -> Unit {
-  let homes = self.data + "/homes"
-  for name in station_sys::read_dir(homes).unwrap_or([]) {
-    if name.starts_with(".dropped-") { self.cleanup_home_async(homes + "/" + name) }
-  }
-}
-
 fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : ProfileLogin, err : String) -> Unit {
   let mut can_cleanup = true
   match self.interactive.get(id) {

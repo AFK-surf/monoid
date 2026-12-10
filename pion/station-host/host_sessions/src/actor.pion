@@ -160,7 +160,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     remoting.install_waits(waits); remoting.on_usage_count = fn(k : String) -> Unit { counter.changed(k) }
     let awake = AwakeHolder::new()
     let profile_logins = open_profile_logins(data, share=share, connects=connects, pool=Some(waits), box=Some(box), stop=Some(stop))
-    profile_logins.sweep_dropped_homes()
     let machine_logins : Option[host_upkeep::MachineLogins] = match moves { Some(m) => Some(m.logins); None => None }
     let machine = MachineDoor::new()
     let machine_said : Map[String,String] = Map::new()
