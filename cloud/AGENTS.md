@@ -9,7 +9,9 @@
   each works only while its maker manages the workspace and is not blocked, and opens `/v1/provision/*` alone),
   still.fail's relays: its own (`RELAY_URL`) and a list its operator keeps as it runs, never a deploy's config (the
   user, 2026-11-17: 「env 不保留，外部要用让他们自己配」), a relay putting itself on it only with a token the operator
-  made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. A workspace's own relays and the ways it turned off are its stations'
+  made for it (`src/relay-registry.ts`), so deploying a relay puts it on no cloud's list. An enrolled IPv4 relay whose row
+  has an operator-configured `move_to` allowlist may move its own URL to an allowed target IPv4 (or IPv4:port) via
+  `x-stillfail-relay-now` on `POST /v1/relays/load` when the request comes from that IP and the previous URL has been quiet. A workspace's own relays and the ways it turned off are its stations'
   (`station/src/mesh/ways.ts`): what is kept of them here is for the stations and devices from before, and for a
   browser or a device that reaches no station yet (its relays only `/v1/me` names), told to stations once as their
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A

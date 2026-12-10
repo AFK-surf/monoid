@@ -64,6 +64,16 @@ export type ClosedCounts = Record<`${(typeof LIVES)[number]}_${"fwd" | "idle"}`,
 export const SIZES = ["le128", "le512", "le1200", "gt1200"] as const;
 export type SizeCounts = Record<`${"frames" | "bytes"}_${(typeof SIZES)[number]}`, number>;
 
+export function hasMetricSample(text: string): boolean {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const m = /^[a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}\r\n]*\})?[ \t]+(\S+)(?:[ \t]+\S+)?$/.exec(line);
+    if (m && Number.isFinite(Number(m[1]))) return true;
+  }
+  return false;
+}
+
 export function relayLoad(text: string): Load {
   const value = (name: string) => Number(new RegExp(`^${name} (\\S+)$`, "m").exec(text)?.[1] ?? NaN);
   const counter = (name: string) => value(`relayserver_${name}_total`) || 0;
