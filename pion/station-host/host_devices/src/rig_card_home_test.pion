@@ -1,6 +1,8 @@
 import "host_upkeep"
 import "station_ops"
 import "station_rig"
+import "sqlite_ffi"
+import "station_sys"
 
 test "rig_card_home: external Comma thread is handed its plain-text notice and the interactive rig card goes to the still.fail home chat" {
   let store = match DevicesStore::open(":memory:", "st-host-1") {
@@ -68,8 +70,8 @@ test "rig_card_home: external Comma thread is handed its plain-text notice and t
   //    and carries the interactive card.
   let posted = post_rig_request_card_host(store, req, 1800000000000L, words, notice)
   let (home_id, home_n, _) = match posted {
-    Some(triple) => triple
-    None => panic("expected card posted to home chat")
+    Ok(Some(triple)) => triple
+    _ => panic("expected card posted to home chat")
   }
   debug_assert(home_id != 1L, "card posted to newly created home chat, not external thread")
   debug_assert(home_n == 1L, "first entry on home chat")
@@ -89,8 +91,8 @@ test "rig_card_home: external Comma thread is handed its plain-text notice and t
   let req2 = station_rig::RigRequest::{ ..req, id: "rq_ext_2", reason: "run second build" }
   notice[0] = None
   match post_rig_request_card_host(store, req2, 1800000010000L, words, notice) {
-    Some((hid2, n2, _)) => debug_assert(hid2 == home_id && n2 == 2L, "reuses existing home chat")
-    None => panic("expected second card on existing home chat")
+    Ok(Some((hid2, n2, _))) => debug_assert(hid2 == home_id && n2 == 2L, "reuses existing home chat")
+    _ => panic("expected second card on existing home chat")
   }
 
   // 3. Manually hidden home chat falls back to plain text on external thread with no card posted to home chat.
@@ -100,7 +102,35 @@ test "rig_card_home: external Comma thread is handed its plain-text notice and t
   )
   let req3 = station_rig::RigRequest::{ ..req, id: "rq_ext_3", reason: "hidden fallback" }
   notice[0] = None
-  debug_assert(post_rig_request_card_host(store, req3, 1800000030000L, words, notice) is None, "hidden home chat skips card")
+  debug_assert(match post_rig_request_card_host(store, req3, 1800000030000L, words, notice) { Ok(None) => true; _ => false }, "hidden home chat skips card")
   debug_assert(notice[0] == Some(("TASK/100.1", "Request to use station “build-box”: hidden fallback" + hint)), "the words alone")
   store.close()
+}
+
+// A rig card written into a thread another writer writes too (the sessions actor writing a card's outcome, a notice):
+// the number it is put at is the thread's next as it is written, never one read before another took it.
+test "rig_card_home: a card is written at the thread's next number though another writer took the one read before" {
+  let path = station_sys::tmpdir() + "/sf-rig-card-n-" + station_sys::random_hex(6).unwrap_or("1") + ".db"
+  let store = match DevicesStore::open(path, "st-host-1") { Ok(s) => s; Err(e) => panic("open DevicesStore: " + e) }
+  debug_assert(store.db.exec(
+    "CREATE TABLE IF NOT EXISTS entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY (thread, n));" +
+    "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 1, 'message', '1.1', 'agent', 'p', 'the card before', 1);",
+  ).is_ok(), "a thread with its first card")
+  let other = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  // What the card's writer read as the thread's next number, before another connection wrote that number (the
+  // previous card's outcome, as a decide's card outbox does).
+  let read_before = match store.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = 1") {
+    Ok(s) => { let v = if s.step() == sqlite_ffi::SQLITE_ROW { s.column_int64(0) } else { 0L }; let _ = s.finalize(); v }
+    Err(e) => panic(e.message)
+  }
+  debug_assert(other.exec("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 2, 'edit', '1.2', 'agent', 'p', 'its outcome', 2);").is_ok(), "the other writer took n 2")
+  // (written at the number read before, as it was: refused, the card lost)
+  debug_assert(read_before == 2L && store.db.exec("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 2, 'message', '1.3', 'agent', 'p', 'lost', 3);").is_err(), "a number read before is taken")
+  match insert_rig_entry_host(store.db, 1L, "p", "Request to use station", Some("{\"type\":\"options\"}"), 1800000000000L) {
+    Ok((tid, n, _)) => debug_assert(tid == 1L && n == 3L, "written at the next number as it is written: " + n.to_string())
+    Err(e) => panic("the card not written: " + e)
+  }
+  let _ = other.close()
+  store.close()
+  let _ = station_sys::unlink(path)
 }
