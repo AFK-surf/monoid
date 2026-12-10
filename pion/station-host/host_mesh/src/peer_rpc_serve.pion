@@ -281,6 +281,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         q.call_id = self.serial
         self.net.active.set(q.call_id, q)
       } else if station_mesh::paths_chosen(said) {
+        self.said.push("mesh: a copy not sent to " + q.peer + ": its connection goes by " + station_mesh::chosen_path_said(said) + ", not direct on the local network")
         let _ = self.issue(mesh_door::direct_istream_reset(q.stream, STREAM_STOPPED))
         self.end_unreached(q, NOT_LAN_WHY, now)
       } else {
