@@ -51,7 +51,7 @@ function startup(t: TestContext, bindAddr: string | undefined, congestion?: "cub
   let station: Endpoint | null = null;
   const inputs = Layer.mergeAll(
     Layer.succeed(MeshSide)({ net: new Net(), peers: { route: null }, outside: null, forwarded: () => false, runtimes: () => [], device: null }),
-    Layer.succeed(Previous)({ pid: scenario.front ? 123 : null, gone: previous.promise, exited: exited.promise }),
+    Layer.succeed(Previous)({ pid: scenario.front ? 123 : null, gone: previous.promise, exited: exited.promise, mark: `{"pid":${process.pid}}\n` }),
     Layer.succeed(Own)({ paths: () => [] } as never),
     Layer.succeed(Peers)(scenario.peers ?? ({ attach: () => {}, detach: () => {}, close: () => {} } as never)),
     Layer.succeed(Parts)(new StationParts()),

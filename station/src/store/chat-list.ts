@@ -36,6 +36,14 @@ export const SEARCH_CHAT_LIST = `SELECT t.*, e.at AS said_at,
 // A reader with an unfinished old edit lookup gets each summary separately through its bounded read.
 export const SEARCH_CHAT_LIST_KEYS = `SELECT t.*, e.at AS said_at, ${SEARCH_CHAT_MEMBERS}
   ${SCOPED_CHATS} ${CHAT_ORDER}`;
+const SEARCH_CHAT_TEXTS_BATCH = `SELECT CAST(j.value AS INTEGER) AS id,
+    CASE WHEN e.n IS NULL THEN NULL ELSE COALESCE((SELECT m.text FROM merged m WHERE m.thread = s.thread AND m.n = s.said_n), '') END AS said_text,
+    (SELECT substr(m.text, 1, 300) FROM merged m WHERE m.thread = s.thread AND m.n = s.person_n) AS first_text
+  FROM json_each(?) j
+  LEFT JOIN thread_state s ON s.thread = CAST(j.value AS INTEGER)
+  LEFT JOIN entries e ON e.thread = s.thread AND e.n = s.said_n AND e.kind = 'message'`;
+const SEARCH_CHAT_FIRST_TEXT = "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?";
+const SEARCH_TEXT_BATCH_SIZE = 500;
 
 export function recentChatIds(db: DatabaseSync, ws: string | null, home: string | null, limit: number): { ids: number[]; total: number } {
   if (limit === 0) return { ids: [], total: 0 };
@@ -85,16 +93,34 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
   last: (id: number) => MessageRow | null, summary?: (id: number) => SearchSummary, filter?: ChatListFilter): RecentChatList {
   if (limit === 0) return { threads: [], sessions: [], total: 0 };
   const offset = typeof filter?.offset === "number" && Number.isFinite(filter.offset) && filter.offset > 0 ? Math.trunc(filter.offset) : 0;
+  const hasFilter = filter !== undefined && (filter.archived !== undefined || filter.project !== undefined || Boolean(filter.model) || Boolean(filter.createdBy));
+  const needTextsInSql = summary === undefined && query !== "" && !hasFilter;
+  const useBatchTexts = summary === undefined && query !== "" && hasFilter;
   const threads: ChatListThread[] = [];
   const sessions = new Map<string, ChatListSession>();
   let total = 0;
-  for (const row of db.prepare(summary ? SEARCH_CHAT_LIST_KEYS : SEARCH_CHAT_LIST).iterate(ws, home)) {
+  const candidates: { row: Record<string, unknown>; thread: ReturnType<typeof toThread>; members: SearchMember[] }[] = [];
+  for (const row of db.prepare(needTextsInSql ? SEARCH_CHAT_LIST : SEARCH_CHAT_LIST_KEYS).iterate(ws, home)) {
     const thread = toThread(row);
     const members = JSON.parse(row.members as string) as SearchMember[];
     if (!matchesChatFilter(thread, members, filter)) continue;
+    candidates.push({ row, thread, members });
+  }
+  const batchTexts = new Map<number, SearchSummary>();
+  if (useBatchTexts && candidates.length > 0) {
+    const stmt = db.prepare(SEARCH_CHAT_TEXTS_BATCH);
+    for (let start = 0; start < candidates.length; start += SEARCH_TEXT_BATCH_SIZE) {
+      const ids = candidates.slice(start, start + SEARCH_TEXT_BATCH_SIZE).map((c) => String(c.thread.id));
+      for (const r of stmt.all(JSON.stringify(ids)) as { id: number; said_text: string | null; first_text: string | null }[]) {
+        batchTexts.set(r.id, { saidText: r.said_text, firstText: r.first_text });
+      }
+    }
+  }
+  let firstTextStmt: ReturnType<DatabaseSync["prepare"]> | null = null;
+  for (const { row, thread, members } of candidates) {
     let firstText: string | null = null;
     if (query !== "") {
-      const found = summary?.(thread.id);
+      const found = summary ? summary(thread.id) : useBatchTexts ? (batchTexts.get(thread.id) ?? { saidText: null, firstText: null }) : undefined;
       firstText = found === undefined ? row.first_text as string | null : found.firstText;
       const titles = [thread.title, thread.autoTitle, firstText, ...members.map((m) => m.title ?? null)].filter((x): x is string => x !== null);
       const saidText = found === undefined ? row.said_text : found.saidText;
@@ -103,9 +129,12 @@ export function searchChats(db: DatabaseSync, ws: string | null, home: string | 
     }
     total++;
     if (total > offset && threads.length < limit) {
-      if (query === "") {
-        const found = summary && thread.title === null && thread.autoTitle === null ? summary(thread.id) : undefined;
-        firstText = found === undefined ? (thread.title === null && thread.autoTitle === null ? row.first_text as string | null : null) : found.firstText;
+      if (query === "" && thread.title === null && thread.autoTitle === null) {
+        if (summary) firstText = summary(thread.id).firstText;
+        else {
+          firstTextStmt ??= db.prepare(SEARCH_CHAT_FIRST_TEXT);
+          firstText = (firstTextStmt.get(thread.id) as { t: string | null } | undefined)?.t ?? null;
+        }
       }
       for (const m of members) {
         if (m.present) {

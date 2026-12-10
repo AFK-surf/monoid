@@ -714,6 +714,9 @@ export const windows: Platform = {
   },
   groupAlive: (pgid) => pidAlive(pgid),
   startTimeOf,
+  // No clock-free identity of a process here: its start (startTimeOf) says it.
+  processIdentity: () => null,
+  processIdentitySoon: async () => null,
   // A leader gone leaves nothing to know its tree by.
   groupOutlivesLeader: false,
   groupMemory,

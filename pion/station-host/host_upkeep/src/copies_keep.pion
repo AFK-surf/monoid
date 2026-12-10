@@ -82,6 +82,10 @@ fn Copies::level_newest_on(
       station_replica::drop_files_page,
       peer_zstd=self.peer_zstd.get(peer).unwrap_or(false),
       on_zstd=fn(z : Bool) -> Unit { self.peer_zstd.set(peer, z) },
+      peer_patch=self.peer_patch.get(peer).unwrap_or(false),
+      on_patch=fn(p : Bool) -> Unit { self.peer_patch.set(peer, p) },
+      // (a keeper station holds the chats alone, copies.ts `#level`)
+      include_transcripts=false,
     ) {
       Ok(done) => return Ok((cur,done))
       Err(f) if f.why.starts_with("ENOENT") => {
@@ -125,7 +129,7 @@ fn Copies::level(self : Copies, w : World, ws : String, peer : String, now : Boo
     now,
     fresh,
     fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      ask_place(self.plane, self.stop, w2, p2, r, b)
+      self.ask_counted(w, "sync", w2, p2, r, b)
     },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
     fn() -> Int64 { self.now_ms(w) },
@@ -325,7 +329,7 @@ fn Copies::prune_non_targets(self : Copies, ws : String) -> Unit {
 fn Copies::fire_due_keeping(self : Copies, w : World) -> Unit {
   self.fire_due_keeping_on(
     fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      ask_place(self.plane, self.stop, w2, p2, r, b)
+      self.ask_counted(w, "sync", w2, p2, r, b)
     },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
     fn() -> Int64 { self.now_ms(w) },

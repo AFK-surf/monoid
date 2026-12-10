@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, AgyNoExperiments, SESSIONS, agyAccountFile, agyBringIn, agyHasCustomUpstreamEnv, agyIsConsumerToken, agyRunnerIsProxied, agyVersionSupportsProxy, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, isUnixSocketListening, probeAgyProxyVersion, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure, readBoundedRegularFile, type AgyVersionProbeChild } from "../src/agents/agy.ts";
 import { stationPionBinary } from "../src/read/mb-reader.ts";
 import { mcpSocket, mcpUnixUrl, openAgentsDoor } from "../src/tools/http.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
@@ -5085,4 +5085,86 @@ test("Antigravity open() retries consumer subscriptions on AGY_CATALOG_RETRY_MS 
 
   // Sanity: AgyNoExperiments classifies as network when thrown directly.
   assert.equal(failureOf(new AgyNoExperiments().message), "network");
+});
+
+test("agy handover preserves elapsed silence budget, fatal notice hang ends in 15s as auth, and expired-lease stall classifies as auth", async () => {
+  const time = testClock();
+  const driver = new AgyDriver({ data, clock: time.clock });
+  drivers.push(driver);
+  const ended = (ev: RuntimeEvent[]) => ev.filter((e): e is Extract<RuntimeEvent, { type: "turnEnded" }> => e.type === "turnEnded");
+  const closed = (ev: RuntimeEvent[]) => ev.some((e) => e.type === "closed");
+  const heardDelta = (ev: RuntimeEvent[], text: string) => ev.some((e) => e.type === "live" && e.event.kind === "delta" && e.event.text.includes(text));
+
+  // 1. Handover mid-silent-turn subtracts already-elapsed silence instead of resetting the 15-minute stall budget.
+  const ho = setup();
+  const sHo = await driver.open(ho.options, (e) => ho.events.push(e));
+  await sHo.prompt("deaf");
+  await until(() => heardDelta(ho.events, "first "));
+  await settle(5);
+  const preElapsed = 10 * 60_000;
+  await time.adjust(preElapsed);
+  await settle(20);
+  assert.deepEqual(ended(ho.events), [], "still alive after 10m of silence before handover");
+  await driver.freeze();
+  const snap = sHo.snapshot();
+  assert.equal(typeof snap.silentSince, "number", "snapshot persists silentSince on busy silent turn");
+  sHo.detach();
+  await allLeft();
+  const next = new AgyDriver({ data, clock: time.clock });
+  drivers.push(next);
+  const hoLater: RuntimeEvent[] = [];
+  await next.adopt(ho.options, snap, (e) => hoLater.push(e));
+  await settle(5);
+  await time.adjust(ACP_STALL_MS - preElapsed - 1);
+  await settle(20);
+  assert.deepEqual(ended(hoLater), [], "still alive 1 ms before remaining 5m ceiling");
+  await time.adjust(1);
+  await until(() => closed(hoLater));
+  assert.equal(ended(hoLater).length, 1);
+  const hoOutcome = ended(hoLater)[0]!.outcome;
+  assert.equal(hoOutcome.kind, "failed");
+  if (hoOutcome.kind === "failed") {
+    assert.equal(hoOutcome.reason, "network");
+    assert.equal(hoOutcome.silent, true);
+  }
+
+  // 2. Fatal `⚠ agent executor error: ... oauth2: token expired` that hangs without replying to session/prompt
+  //    ends in AGY_TERMINAL_NOTICE_GRACE_MS (15s) and classifies as `auth` instead of waiting 15m as `network, silent`.
+  const oauthHang = setup();
+  const sOauth = await driver.open(oauthHang.options, (e) => oauthHang.events.push(e));
+  await sOauth.prompt("oauth2-expired-hang");
+  await until(() => heardDelta(oauthHang.events, "oauth2: token expired"));
+  await settle(5);
+  await time.adjust(AGY_TERMINAL_NOTICE_GRACE_MS - 1);
+  await settle(20);
+  assert.deepEqual(ended(oauthHang.events), [], "still alive 1 ms before AGY_TERMINAL_NOTICE_GRACE_MS");
+  await time.adjust(1);
+  await until(() => closed(oauthHang.events));
+  assert.equal(ended(oauthHang.events).length, 1);
+  const oauthOutcome = ended(oauthHang.events)[0]!.outcome;
+  assert.equal(oauthOutcome.kind, "failed");
+  if (oauthOutcome.kind === "failed") {
+    assert.equal(oauthOutcome.reason, "auth", "fatal oauth2 notice hang must classify as auth");
+    assert.match(oauthOutcome.message, /oauth2: token expired and refresh token is not set/);
+    assert.equal("silent" in oauthOutcome, false, "real auth failure must not be marked silent");
+  }
+
+  // 3. Silent stall on an already-expired borrowed lease classifies as `auth` so actors trigger borrowed-lease reopen.
+  const lentStall = setup();
+  const sLent = await driver.open(lentStall.options, (e) => lentStall.events.push(e));
+  sLent.signInUntil = Date.now() - 60_000;
+  sLent.signInOpenedAt = Date.now() - 3_600_000;
+  await sLent.prompt("deaf");
+  await until(() => heardDelta(lentStall.events, "first "));
+  await settle(5);
+  await time.adjust(ACP_STALL_MS);
+  await until(() => closed(lentStall.events));
+  assert.equal(ended(lentStall.events).length, 1);
+  const lentOutcome = ended(lentStall.events)[0]!.outcome;
+  assert.equal(lentOutcome.kind, "failed");
+  if (lentOutcome.kind === "failed") {
+    assert.equal(lentOutcome.reason, "auth", "silent stall on expired borrowed lease must classify as auth");
+    assert.equal(lentOutcome.message, "Antigravity CLI sign-in expired");
+    assert.equal("silent" in lentOutcome, false);
+  }
 });

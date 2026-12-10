@@ -576,6 +576,11 @@ class FrontConnection implements Connection {
     this.#again();
     return this.#seen.paths;
   }
+  async pathsNow() {
+    const seen: Seen = await this.#front.ask("conn.seen", { conn: this.#id });
+    this.#seen = seen;
+    return seen.paths;
+  }
   stats() {
     this.#again();
     return this.#seen.stats;

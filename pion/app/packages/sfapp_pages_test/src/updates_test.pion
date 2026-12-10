@@ -229,6 +229,16 @@ test "an update's download answered otherwise: its status in Updates.kt's words"
 }
 
 ///|
+/// FB-138: a cache's copy of a build put again under its name, not the feed's file: told as such, never as a network
+/// cut (网络中断，正在继续下载) nor as bare English.
+test "an update's bytes not the feed's file: told so in the person's words" {
+  let said = "下载的更新包校验失败（与发布的版本不一致），请稍后重试"
+  if !(sfbase::update_error("mismatch") == said) { panic("mismatch: " + sfbase::update_error("mismatch")) }
+  if !(sfbase::update_error("not the signed one (SHA-256)") == said) { panic("a Windows host from before") }
+  if sfbase::update_error("mismatch") == sf::t("android-misc.updates.retrying") { panic("never a network cut") }
+}
+
+///|
 /// The update key drawn at 34, its mark 20, `busy` or not: the names of the icons it draws.
 fn update_key_marks(busy : Bool) -> (ui::Tester, Array[String]) {
   sfapp::new_run()

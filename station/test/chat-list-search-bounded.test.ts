@@ -63,3 +63,50 @@ test("chat selection seeks each chat's messages and edits by their existing inde
     }
   } finally { store.close(); }
 });
+
+test("empty-query and filtered searchChatList skip merged scans on excluded rows", () => {
+  const store = Store.open(":memory:");
+  const db = store.db;
+  try {
+    store.insertSession({ key: "agent", connect: "ember", runtime: "claude", profile: "cc", workspace: "/work",
+      token: "token", createdAt: 1, lastActiveAt: 1 });
+    const put = db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person',?,?,?)");
+    for (let n = 1; n <= 120; n++) {
+      const title = n <= 2 ? null : `Chat ${n}`;
+      const thread = store.openThread("ember", "CHAT", `chat-${n}`, title, null).id;
+      store.joinThread(thread, "agent", "ember");
+      store.setThreadClassification(thread, { project: n <= 10 ? "alpha" : "beta", force: true });
+      put.run(thread, "person", n === 3 ? "findable alpha body" : `words ${n}`, 1000 + n);
+    }
+    const sqls: string[] = [];
+    const instrumented = new Proxy(db, {
+      get(target, property) {
+        if (property === "prepare") return (sql: string) => { sqls.push(sql); return target.prepare(sql); };
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    Object.defineProperty(store, "db", { value: instrumented, configurable: true });
+    const emptyRes = store.searchChatList(null, null, 5, "", { project: "alpha" });
+    assert.equal(emptyRes.total, 10);
+    assert.deepEqual(emptyRes.threads.map((t) => t.thread.id), [10, 9, 8, 7, 6]);
+    assert.ok(!sqls.some((s) => s.includes("FROM threads t") && s.includes("merged")), "empty-query driving SQL must not touch merged");
+
+    const page2 = store.searchChatList(null, null, 5, "", { project: "alpha", offset: 8 });
+    assert.deepEqual(page2.threads.map((t) => [t.thread.id, t.firstText]), [[2, "words 2"], [1, "words 1"]]);
+
+    sqls.length = 0;
+    const filtRes = store.searchChatList(null, null, 5, "findable alpha", { project: "alpha" });
+    assert.equal(filtRes.total, 1);
+    assert.deepEqual(filtRes.threads.map((t) => [t.thread.id, t.firstText]), [[3, "findable alpha body"]]);
+    assert.ok(!sqls.some((s) => s.includes("FROM threads t") && s.includes("merged")), "filtered driving SQL must not touch merged");
+
+    sqls.length = 0;
+    const zeroRes = store.searchChatList(null, null, 5, "findable", { project: "missing" });
+    assert.equal(zeroRes.total, 0);
+    assert.ok(!sqls.some((s) => s.includes("merged")), "zero-candidate filtered search must not touch merged");
+  } finally {
+    Object.defineProperty(store, "db", { value: db, configurable: true });
+    store.close();
+  }
+});

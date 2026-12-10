@@ -882,6 +882,10 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         if pf == slot_dir {
           return true
         }
+        if !invalidate_run_dir_for_build(root, build, state_dir) {
+          let _ = updater_sys::rm_rf(pf)
+          return false
+        }
         if updater_sys::exists(slot_dir) {
           let backup = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
           let _ = updater_sys::rm_rf(backup)
@@ -902,6 +906,13 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         updater_sys::rename(pf, slot_dir)
       }
     }
+  }
+
+  let write_slot_marker = fn() -> Bool {
+    if !invalidate_run_dir_for_build(root, build, state_dir) {
+      return false
+    }
+    updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body)
   }
 
   match loaded {
@@ -936,7 +947,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
                 None => ()
               }
             }
-            if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+            if !write_slot_marker() {
               let _ = updater_sys::lock_release(lock_h)
               updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
               return 1
@@ -964,7 +975,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
           updater_sys::write_stderr("stage-slot: failed to promote initial slot\n")
           return 1
         }
-        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+        if !write_slot_marker() {
           let _ = updater_sys::lock_release(lock_h)
           updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
           return 1
@@ -1052,7 +1063,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
               None => ()
             }
           }
-          if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+          if !write_slot_marker() {
             let _ = updater_sys::lock_release(lock_h)
             updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
             return 1
@@ -1072,7 +1083,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
           updater_sys::write_stderr("stage-slot: failed to promote reset slot\n")
           return 1
         }
-        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+        if !write_slot_marker() {
           let _ = updater_sys::lock_release(lock_h)
           updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
           return 1
@@ -1115,7 +1126,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
           updater_sys::write_stderr("stage-slot: failed to promote repaired same-build slot\n")
           return 1
         }
-        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+        if !write_slot_marker() {
           let _ = updater_sys::lock_release(lock_h)
           updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
           return 1
@@ -1145,7 +1156,7 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
         return 1
       }
-      if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+      if !write_slot_marker() {
         let _ = updater_sys::lock_release(lock_h)
         updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
         return 1
@@ -1754,6 +1765,314 @@ fn recover_interrupted_replacements(releases_dir : String, state_dir : String) -
   }
 }
 
+pub fn is_valid_run_dir_name(name : String) -> Bool {
+  let n = name.length()
+  if n == 0 || n > 64 {
+    return false
+  }
+  let mut has_letter = false
+  for i in 0..<n {
+    let c = name.code_unit_at(i)
+    let is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    let is_digit = c >= 48 && c <= 57
+    let is_sep = c == 45 || c == 95
+    if i == 0 && !(is_alpha || is_digit) {
+      return false
+    }
+    if !(is_alpha || is_digit || is_sep) {
+      return false
+    }
+    if is_alpha {
+      has_letter = true
+    }
+  }
+  if !has_letter {
+    return false
+  }
+  let low = updater_core::ascii_lower(name)
+  if low == "con" || low == "prn" || low == "aux" || low == "nul" {
+    return false
+  }
+  if low.length() == 4 && (str_has_prefix(low, "com") || str_has_prefix(low, "lpt")) {
+    let d = low.code_unit_at(3)
+    if d >= 49 && d <= 57 {
+      return false
+    }
+  }
+  true
+}
+
+pub fn is_legacy_flat_marker(marker : String) -> Bool {
+  let needle = "source=legacy-flat"
+  let n = marker.length()
+  let m = needle.length()
+  if n < m {
+    return false
+  }
+  for i in 0..<(n - m + 1) {
+    if marker.slice(i, i + m) == needle {
+      return true
+    }
+  }
+  false
+}
+
+fn str_has_prefix(s : String, prefix : String) -> Bool {
+  s.length() >= prefix.length() && s.slice(0, prefix.length()) == prefix
+}
+
+fn invalidate_run_dir_for_build(root : String, build : Int64, state_dir : String) -> Bool {
+  let releases_dir = join_path(root, "releases")
+  let want_prefix = "build=" + build.to_string() + "\n"
+  let entries = updater_sys::list_dir(releases_dir)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    if !is_valid_run_dir_name(name) {
+      continue
+    }
+    let dir_p = join_path(releases_dir, name)
+    if !updater_sys::is_dir(dir_p) {
+      continue
+    }
+    let marker_p = join_path(dir_p, ".updater-slot-verified")
+    match updater_sys::read_file_text(marker_p) {
+      Some(txt) => if str_has_prefix(txt, want_prefix) {
+        if !updater_sys::rm_rf(marker_p) && updater_sys::exists(marker_p) {
+          log_msg(state_dir, "stage-slot: failed to invalidate run-dir " + name + " marker for build=" + build.to_string())
+          return false
+        }
+        log_msg(state_dir, "stage-slot: invalidated run-dir " + name + " marker for build=" + build.to_string())
+      }
+      None => ()
+    }
+  }
+  true
+}
+
+fn invalidate_named_run_dir_marker(root : String, run_dir_name : String, state_dir : String) -> Unit {
+  if run_dir_name.length() == 0 {
+    return ()
+  }
+  let marker_p = join_path(join_path(join_path(root, "releases"), run_dir_name), ".updater-slot-verified")
+  if updater_sys::exists(marker_p) {
+    let _ = updater_sys::rm_rf(marker_p)
+    log_msg(state_dir, "launch-slot: invalidated run-dir " + run_dir_name + " marker")
+  }
+}
+
+fn is_run_dir_fresh(slot_dir : String, run_dir : String, rel_exe : String) -> Bool {
+  let slot_marker = match updater_sys::read_file_text(join_path(slot_dir, ".updater-slot-verified")) {
+    Some(t) => if t.length() > 0 && !is_legacy_flat_marker(t) { t } else { return false }
+    None => return false
+  }
+  let run_marker = match updater_sys::read_file_text(join_path(run_dir, ".updater-slot-verified")) {
+    Some(t) => t
+    None => return false
+  }
+  if run_marker != slot_marker {
+    return false
+  }
+  if !updater_sys::is_exec(join_path(run_dir, rel_exe)) {
+    return false
+  }
+  let slot_entries = updater_sys::list_dir(slot_dir)
+  let run_entries = updater_sys::list_dir(run_dir)
+  if slot_entries.length() == 0 || slot_entries.length() != run_entries.length() {
+    return false
+  }
+  for i in 0..<slot_entries.length() {
+    let name = slot_entries[i]
+    let sp = join_path(slot_dir, name)
+    if updater_sys::is_dir(sp) {
+      return false
+    }
+    let rp = join_path(run_dir, name)
+    if !updater_sys::exists(rp) || updater_sys::is_dir(rp) {
+      return false
+    }
+    if updater_sys::file_size(sp) != updater_sys::file_size(rp) {
+      return false
+    }
+  }
+  true
+}
+
+// Materialize immutable slot `releases/<build>` into fixed `releases/<run_dir_name>` using hard links
+// (falling back to byte copy) so Windows Firewall sees one stable executable path across updates.
+// Never mutates `releases/<build>`; on any busy/unsupported/IO failure, falls back cleanly to `releases/<build>`.
+fn materialize_run_dir(
+  root : String,
+  build : Int64,
+  rel_exe : String,
+  run_dir_name : String,
+  state_dir : String,
+) -> String {
+  let releases_dir = join_path(root, "releases")
+  let slot_dir = join_path(releases_dir, build.to_string())
+  if run_dir_name.length() == 0 {
+    return slot_dir
+  }
+  let slot_marker = match updater_sys::read_file_text(join_path(slot_dir, ".updater-slot-verified")) {
+    Some(t) => if t.length() > 0 && !is_legacy_flat_marker(t) { t } else { return slot_dir }
+    None => return slot_dir
+  }
+  let run_dir = join_path(releases_dir, run_dir_name)
+  if is_run_dir_fresh(slot_dir, run_dir, rel_exe) {
+    return run_dir
+  }
+  let slot_entries = updater_sys::list_dir(slot_dir)
+  if slot_entries.length() == 0 {
+    return slot_dir
+  }
+  for i in 0..<slot_entries.length() {
+    if updater_sys::is_dir(join_path(slot_dir, slot_entries[i])) {
+      log_msg(state_dir, "launch-slot: slot build=" + build.to_string() + " has subdirectory; running in place")
+      return slot_dir
+    }
+  }
+  if updater_sys::exe_in_use_status(join_path(run_dir, rel_exe)) != 0 {
+    log_msg(state_dir, "launch-slot: run-dir " + run_dir_name + " is busy; falling back to slot build=" + build.to_string())
+    return slot_dir
+  }
+  let pid_s = updater_sys::pid().to_string()
+  let tmp_dir = join_path(releases_dir, run_dir_name + ".staging-" + pid_s)
+  let _ = updater_sys::rm_rf(tmp_dir)
+  if !updater_sys::mkdir_p(tmp_dir) {
+    log_msg(state_dir, "launch-slot: failed to create run-dir staging " + tmp_dir + "; falling back to slot")
+    return slot_dir
+  }
+  for i in 0..<slot_entries.length() {
+    let name = slot_entries[i]
+    if name == ".updater-slot-verified" {
+      continue
+    }
+    let src = join_path(slot_dir, name)
+    let dst = join_path(tmp_dir, name)
+    if !updater_sys::link_or_copy(src, dst) {
+      let _ = updater_sys::rm_rf(tmp_dir)
+      log_msg(state_dir, "launch-slot: failed to materialize " + name + "; falling back to slot")
+      return slot_dir
+    }
+  }
+  if !updater_sys::write_text_atomic(join_path(tmp_dir, ".updater-slot-verified"), slot_marker) {
+    let _ = updater_sys::rm_rf(tmp_dir)
+    log_msg(state_dir, "launch-slot: failed to write run-dir marker; falling back to slot")
+    return slot_dir
+  }
+  if updater_sys::exists(run_dir) {
+    let backup_dir = join_path(releases_dir, run_dir_name + ".replaced-" + pid_s)
+    let _ = updater_sys::rm_rf(backup_dir)
+    if !updater_sys::rename_retry(run_dir, backup_dir, 1500L) {
+      let _ = updater_sys::rm_rf(tmp_dir)
+      log_msg(state_dir, "launch-slot: failed to move old run-dir aside; falling back to slot")
+      return slot_dir
+    }
+    if !updater_sys::rename_retry(tmp_dir, run_dir, 1500L) {
+      let _ = updater_sys::rename_retry(backup_dir, run_dir, 1500L)
+      let _ = updater_sys::rm_rf(tmp_dir)
+      log_msg(state_dir, "launch-slot: failed to promote run-dir; restored previous and falling back to slot")
+      return slot_dir
+    }
+    let _ = updater_sys::rm_rf(backup_dir)
+  } else {
+    if !updater_sys::rename_retry(tmp_dir, run_dir, 1500L) {
+      let _ = updater_sys::rm_rf(tmp_dir)
+      log_msg(state_dir, "launch-slot: failed to promote initial run-dir; falling back to slot")
+      return slot_dir
+    }
+  }
+  if updater_sys::is_exec(join_path(run_dir, rel_exe)) {
+    log_msg(state_dir, "launch-slot: materialized build=" + build.to_string() + " into " + run_dir_name)
+    run_dir
+  } else {
+    slot_dir
+  }
+}
+
+// Conservative check: both confirmed busy (`1`) and probe error (`-1`) defer mutation so we never
+// clobber a running instance or spuriously quarantine a staged build on an unconfirmed probe.
+fn any_active_exe_in_use(root : String, build : Int64, rel_exe : String, run_dir_name : String) -> Bool {
+  if build > 0L && updater_sys::exe_in_use_status(slot_exe_path(root, build, rel_exe)) != 0 {
+    return true
+  }
+  if run_dir_name.length() > 0 {
+    let run_exe = join_path(join_path(join_path(root, "releases"), run_dir_name), rel_exe)
+    if updater_sys::exe_in_use_status(run_exe) != 0 {
+      return true
+    }
+  }
+  false
+}
+
+fn wait_active_exe_free(
+  root : String,
+  build : Int64,
+  rel_exe : String,
+  run_dir_name : String,
+  timeout_ms : Int64,
+) -> Bool {
+  if !any_active_exe_in_use(root, build, rel_exe, run_dir_name) {
+    return true
+  }
+  let deadline = updater_sys::mono_ms() + timeout_ms
+  while updater_sys::mono_ms() < deadline {
+    updater_sys::sleep_ms(50L)
+    if !any_active_exe_in_use(root, build, rel_exe, run_dir_name) {
+      return true
+    }
+  }
+  !any_active_exe_in_use(root, build, rel_exe, run_dir_name)
+}
+
+fn resolve_live_forward_dir(root : String, build : Int64, rel_exe : String, run_dir_name : String) -> String {
+  let releases_dir = join_path(root, "releases")
+  let slot_dir = join_path(releases_dir, build.to_string())
+  if run_dir_name.length() > 0 {
+    let run_dir = join_path(releases_dir, run_dir_name)
+    let run_exe = join_path(run_dir, rel_exe)
+    if updater_sys::is_exec(run_exe) &&
+    (updater_sys::exe_in_use_status(run_exe) == 1 || is_run_dir_fresh(slot_dir, run_dir, rel_exe)) {
+      return run_dir
+    }
+  }
+  slot_dir
+}
+
+fn launch_cwd(root : String, exec_dir : String, run_dir_name : String) -> String {
+  if run_dir_name.length() > 0 { root } else { exec_dir }
+}
+
+// Spawn `exec_dir/<rel_exe>` (must be called while holding `updater.lock` whenever `exec_dir` is mutable `run_dir`).
+// If spawning from `releases/<run_dir>` fails (e.g. corrupt copy), invalidate its marker and retry from `releases/<build>`.
+fn spawn_slot_with_fallback(
+  root : String,
+  build : Int64,
+  exec_dir : String,
+  rel_exe : String,
+  run_dir_name : String,
+  app_args : Array[String],
+  state_dir : String,
+) -> Result[Int64, String] {
+  let exe = join_path(exec_dir, rel_exe)
+  let argv : Array[String] = [exe]
+  for i in 0..<app_args.length() { argv.push(app_args[i]) }
+  match updater_sys::spawn_detached(exe, argv, cwd=launch_cwd(root, exec_dir, run_dir_name)) {
+    Ok(p) => Ok(p)
+    Err(e) => {
+      let slot_dir = join_path(join_path(root, "releases"), build.to_string())
+      if run_dir_name.length() > 0 && exec_dir != slot_dir {
+        log_msg(state_dir, "launch-slot: spawn from run-dir failed (" + e + "); invalidating and retrying slot build=" + build.to_string())
+        invalidate_named_run_dir_marker(root, run_dir_name, state_dir)
+        let slot_exe = join_path(slot_dir, rel_exe)
+        let slot_argv : Array[String] = [slot_exe]
+        for i in 0..<app_args.length() { slot_argv.push(app_args[i]) }
+        return updater_sys::spawn_detached(slot_exe, slot_argv, cwd=launch_cwd(root, slot_dir, run_dir_name))
+      }
+      Err(e)
+    }
+  }
+}
+
 fn cmd_launch_slot(args : Array[String]) -> Int {
   let root = match parse_flag(args, "--root") {
     Some(p) => p
@@ -1772,6 +2091,15 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
       updater_sys::write_stderr("launch-slot: missing --exe\n")
       return 2
     }
+  }
+  let run_dir_name = match parse_flag(args, "--run-dir") {
+    Some(rd) => if is_valid_run_dir_name(rd) {
+      rd
+    } else {
+      updater_sys::write_stderr("launch-slot: invalid --run-dir " + rd + "\n")
+      return 2
+    }
+    None => ""
   }
   let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
   let initial_build_flag = parse_i64_flag(args, "--initial-build", 0L)
@@ -1846,16 +2174,22 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     StateLoad::Corrupt(err) => {
       // Never blindly boot the highest unverified/quarantined slot on corrupt state.json!
       // Fall back strictly to last-known-good (`lkg.json`), otherwise fail closed.
+      // Keep `lock_h` held across spawn so a concurrent launcher cannot swap `releases/<run_dir>` mid-spawn.
       log_msg(state_dir, "launch-slot: corrupt state.json (" + err + "); consulting lkg.json")
-      let _ = updater_sys::lock_release(lock_h)
       match load_lkg(state_dir) {
         Some(lkg_b) => {
-          let lkg_exe = slot_exe_path(root, lkg_b, rel_exe)
-          if updater_sys::is_exec(lkg_exe) {
-            let lkg_argv : Array[String] = [lkg_exe]
-            for i in 0..<app_args.length() { lkg_argv.push(app_args[i]) }
+          let lkg_slot_dir = join_path(releases_dir, lkg_b.to_string())
+          let lkg_slot_exe = slot_exe_path(root, lkg_b, rel_exe)
+          if updater_sys::is_exec(lkg_slot_exe) {
+            let lkg_dir = if run_dir_name.length() > 0 && is_run_dir_fresh(lkg_slot_dir, join_path(releases_dir, run_dir_name), rel_exe) {
+              join_path(releases_dir, run_dir_name)
+            } else {
+              lkg_slot_dir
+            }
             let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-            match updater_sys::spawn_detached(lkg_exe, lkg_argv, cwd=join_path(releases_dir, lkg_b.to_string())) {
+            let spawn_res = spawn_slot_with_fallback(root, lkg_b, lkg_dir, rel_exe, run_dir_name, app_args, state_dir)
+            let _ = updater_sys::lock_release(lock_h)
+            match spawn_res {
               Ok(p) => {
                 log_msg(state_dir, "launch-slot: booted lkg build=" + lkg_b.to_string() + " pid=" + p.to_string())
                 return 0
@@ -1866,11 +2200,13 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
               }
             }
           } else {
+            let _ = updater_sys::lock_release(lock_h)
             updater_sys::write_stderr("launch-slot: corrupt state.json and lkg slot missing\n")
             return 1
           }
         }
         None => {
+          let _ = updater_sys::lock_release(lock_h)
           updater_sys::write_stderr("launch-slot: corrupt state.json and no lkg.json fallback\n")
           return 1
         }
@@ -1880,6 +2216,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
 
   let mut in_trial = false
   let mut trial_nonce = ""
+  let mut prepared_dir = ""
 
   if updater_core::phase_eq(st.phase, updater_core::Phase::RollingBack) {
     st = updater_core::finish_rollback(st, "recovered interrupted rollback", updater_sys::wall_unix())
@@ -1900,17 +2237,23 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
       }
       None => {
         // If the trial process is STILL ALIVE, do NOT overwrite trial_nonce or burn a retry attempt!
-        if st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid) {
+        let trial_alive = (st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)) ||
+        (st.trial_pid == 0L && run_dir_name.length() > 0 && any_active_exe_in_use(root, st.trial_build, rel_exe, run_dir_name))
+        if trial_alive {
           log_msg(state_dir, "launch-slot: trial build=" + st.trial_build.to_string() + " pid=" + st.trial_pid.to_string() + " is already running; leaving state untouched")
-          let _ = updater_sys::lock_release(lock_h)
-          // Forward launch (window focus and/or protocol/URL passthrough args) to the live trial binary
-          // without mutating state or injecting trial nonce so single-instance IPC activates the window.
-          let fwd_exe = slot_exe_path(root, st.trial_build, rel_exe)
-          let fwd_argv : Array[String] = [fwd_exe]
-          for i in 0..<app_args.length() { fwd_argv.push(app_args[i]) }
+          let fwd_dir = resolve_live_forward_dir(root, st.trial_build, rel_exe, run_dir_name)
+          // Forward launch while holding `lock_h` so `releases/<run_dir>` cannot be swapped before spawn.
           let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-          let _ = updater_sys::spawn_detached(fwd_exe, fwd_argv, cwd=join_path(releases_dir, st.trial_build.to_string()))
-          return 0
+          let fwd_res = spawn_slot_with_fallback(root, st.trial_build, fwd_dir, rel_exe, run_dir_name, app_args, state_dir)
+          let _ = updater_sys::lock_release(lock_h)
+          match fwd_res {
+            Ok(_) => return 0
+            Err(fe) => {
+              log_msg(state_dir, "launch-slot: failed to forward launch to live trial: " + fe)
+              updater_sys::write_stderr("launch-slot: failed to forward launch to live trial: " + fe + "\n")
+              return 1
+            }
+          }
         }
         // Previous trial process exited without committing health!
         let next_nonce = make_nonce()
@@ -1942,6 +2285,31 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
       }
     }
   } else if updater_core::phase_eq(st.phase, updater_core::Phase::Staged) && st.pending_build > 0L {
+    // When running in fixed `--run-dir` mode (Windows), check whether the currently active build is still
+    // executing before replacing `releases/<run_dir>` or entering Trial. Always allow a bounded grace window
+    // (3s with `--wait-pid`, 1.5s otherwise — shorter than concurrent `launch-slot`'s 3s lock timeout) so
+    // `MBUI_WINDOW` child windows tearing down after `setup.exe` or transient AV scans do not spuriously defer.
+    if run_dir_name.length() > 0 && st.current_build > 0L {
+      let grace_ms = if wait_pid > 0L { 3000L } else { 1500L }
+      if !wait_active_exe_free(root, st.current_build, rel_exe, run_dir_name, grace_ms) {
+        // Do NOT activate the staged build while the previous build is still executing: a second instance
+        // would hand off via single-instance IPC and exit 0 before commit-health, falsely quarantining it.
+        // Hold `lock_h` across spawn so `releases/<run_dir>` cannot be swapped between path selection and spawn.
+        log_msg(state_dir, "launch-slot: active build=" + st.current_build.to_string() + " still running; deferring staged build=" + st.pending_build.to_string() + " and forwarding launch")
+        let fwd_dir = resolve_live_forward_dir(root, st.current_build, rel_exe, run_dir_name)
+        let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+        let fwd_res = spawn_slot_with_fallback(root, st.current_build, fwd_dir, rel_exe, run_dir_name, app_args, state_dir)
+        let _ = updater_sys::lock_release(lock_h)
+        match fwd_res {
+          Ok(_) => return 0
+          Err(fe) => {
+            log_msg(state_dir, "launch-slot: failed to forward launch to live build: " + fe)
+            updater_sys::write_stderr("launch-slot: failed to forward launch to live build: " + fe + "\n")
+            return 1
+          }
+        }
+      }
+    }
     let cand_dir = join_path(releases_dir, st.pending_build.to_string())
     let cand_exe = slot_exe_path(root, st.pending_build, rel_exe)
     let want_marker = "build=" + st.pending_build.to_string() + "\nsha256=" + st.staged_sha256 + "\n"
@@ -1951,6 +2319,8 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     }
     let path_bound = st.staged_path == cand_dir && slot_verified
     if path_bound && updater_sys::is_exec(cand_exe) && !updater_core::is_bad_build(st, st.pending_build) {
+      // Materialize the fixed run-dir BEFORE persisting Trial WAL so an interrupted swap never burns a trial attempt.
+      prepared_dir = materialize_run_dir(root, st.pending_build, rel_exe, run_dir_name, state_dir)
       let nonce = make_nonce()
       match updater_core::enter_trial(st, nonce, updater_sys::wall_unix()) {
         Ok(ns) => {
@@ -1967,6 +2337,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
         }
         Err(e) => {
           log_msg(state_dir, "launch-slot: enter_trial rejected: " + e)
+          prepared_dir = ""
           st = updater_core::clear_stage(st, e, updater_sys::wall_unix())
           let _ = save_state(state_dir, st)
         }
@@ -1984,12 +2355,12 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     updater_sys::write_stderr("launch-slot: no installed build found under " + releases_dir + "\n")
     return 1
   }
-  let exe = slot_exe_path(root, run_build, rel_exe)
-  let spawn_argv : Array[String] = [exe]
-  for i in 0..<app_args.length() {
-    spawn_argv.push(app_args[i])
+  let exec_dir = if prepared_dir.length() > 0 {
+    prepared_dir
+  } else {
+    materialize_run_dir(root, run_build, rel_exe, run_dir_name, state_dir)
   }
-  let slot_dir = join_path(releases_dir, run_build.to_string())
+  let exe = join_path(exec_dir, rel_exe)
 
   // Inject trial env vars and spawn child WHILE STILL HOLDING lock so `trial_pid` is
   // persisted atomically before any concurrent `launch-slot` can inspect `state.json`.
@@ -2001,7 +2372,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
   }
 
-  let child_pid = match updater_sys::spawn_detached(exe, spawn_argv, cwd=slot_dir) {
+  let child_pid = match spawn_slot_with_fallback(root, run_build, exec_dir, rel_exe, run_dir_name, app_args, state_dir) {
     Ok(p) => {
       log_msg(state_dir, "launch-slot: launched build=" + run_build.to_string() + " pid=" + p.to_string())
       p
@@ -2015,16 +2386,19 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
           updater_sys::wall_unix(),
         )
         let saved_rb = save_state(state_dir, rb)
-        let _ = updater_sys::lock_release(lock_h)
         if !saved_rb {
+          let _ = updater_sys::lock_release(lock_h)
           log_msg(state_dir, "launch-slot: failed to persist spawn-failure rollback state")
           return 1
         }
+        let prev_dir = materialize_run_dir(root, rb.current_build, rel_exe, run_dir_name, state_dir)
+        if run_dir_name.length() > 0 && prev_dir != join_path(releases_dir, run_dir_name) {
+          invalidate_named_run_dir_marker(root, run_dir_name, state_dir)
+        }
         let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-        let prev_exe = slot_exe_path(root, rb.current_build, rel_exe)
-        let prev_argv : Array[String] = [prev_exe]
-        for i in 0..<app_args.length() { prev_argv.push(app_args[i]) }
-        match updater_sys::spawn_detached(prev_exe, prev_argv, cwd=join_path(releases_dir, rb.current_build.to_string())) {
+        let prev_res = spawn_slot_with_fallback(root, rb.current_build, prev_dir, rel_exe, run_dir_name, app_args, state_dir)
+        let _ = updater_sys::lock_release(lock_h)
+        match prev_res {
           Ok(_) => return 0
           Err(pe) => {
             log_msg(state_dir, "launch-slot: failed to spawn fallback slot after trial spawn failure: " + pe)
@@ -2158,6 +2532,9 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     let _ = updater_sys::terminate_pid(child_pid, 1500L)
     log_msg(state_dir, "launch-slot: terminated hung trial pid=" + child_pid.to_string())
   }
+  if run_dir_name.length() > 0 {
+    let _ = wait_active_exe_free(root, run_build, rel_exe, run_dir_name, 3000L)
+  }
   log_msg(state_dir, "launch-slot: ROLLBACK build=" + run_build.to_string() + " reason=" + fail_why)
   let rb = updater_core::finish_rollback(
     updater_core::begin_rollback(fresh, fail_why, updater_sys::wall_unix()),
@@ -2165,18 +2542,22 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     updater_sys::wall_unix(),
   )
   let saved_rb = save_state(state_dir, rb)
-  let _ = updater_sys::lock_release(commit_h)
   if !saved_rb {
+    let _ = updater_sys::lock_release(commit_h)
     log_msg(state_dir, "launch-slot: failed to persist rollback state.json")
     return 1
   }
   if rb.current_build > 0L && rb.current_build != run_build {
+    let prev_dir = materialize_run_dir(root, rb.current_build, rel_exe, run_dir_name, state_dir)
+    if run_dir_name.length() > 0 && prev_dir != join_path(releases_dir, run_dir_name) {
+      // Never leave a quarantined build's verified marker in `releases/<run_dir>` when rolling back
+      // to a legacy-flat or subdirectory slot that runs in place.
+      invalidate_named_run_dir_marker(root, run_dir_name, state_dir)
+    }
     let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-    let prev_exe = slot_exe_path(root, rb.current_build, rel_exe)
-    let prev_argv : Array[String] = [prev_exe]
-    for i in 0..<app_args.length() { prev_argv.push(app_args[i]) }
-    let prev_dir = join_path(releases_dir, rb.current_build.to_string())
-    match updater_sys::spawn_detached(prev_exe, prev_argv, cwd=prev_dir) {
+    let prev_res = spawn_slot_with_fallback(root, rb.current_build, prev_dir, rel_exe, run_dir_name, app_args, state_dir)
+    let _ = updater_sys::lock_release(commit_h)
+    match prev_res {
       Ok(ppid) => {
         log_msg(state_dir, "launch-slot: relaunched previous healthy slot build=" + rb.current_build.to_string() + " pid=" + ppid.to_string())
         return 0
@@ -2185,7 +2566,9 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
         log_msg(state_dir, "launch-slot: failed to relaunch previous slot: " + pe)
       }
     }
+    return 1
   }
+  let _ = updater_sys::lock_release(commit_h)
   1
 }
 

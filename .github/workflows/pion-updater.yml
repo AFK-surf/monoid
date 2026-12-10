@@ -99,10 +99,15 @@ jobs:
           bash pion/updater/scripts/test.sh
           out="$RUNNER_TEMP/updater-bins"
           mkdir -p "$out"
-          bash pion/updater/scripts/build.sh linux-x64 "$out/stillfail-updater-linux-x64"
-          bash pion/updater/scripts/build.sh linux-arm64 "$out/stillfail-updater-linux-arm64"
-          bash pion/updater/scripts/build.sh win32-x64 "$out/stillfail-updater-win32-x64.exe"
-          bash pion/updater/scripts/build.sh win32-arm64 "$out/stillfail-updater-win32-arm64.exe"
+          # Run cross-builds concurrently across the 4-vCPU runner so cold Zig MinGW CRT compilation
+          # stays comfortably within the 3-minute Pion workflow budget.
+          (
+            bash pion/updater/scripts/build.sh linux-x64 "$out/stillfail-updater-linux-x64"
+            bash pion/updater/scripts/build.sh linux-arm64 "$out/stillfail-updater-linux-arm64"
+          ) & p_lin=$!
+          bash pion/updater/scripts/build.sh win32-x64 "$out/stillfail-updater-win32-x64.exe" & p_wx64=$!
+          bash pion/updater/scripts/build.sh win32-arm64 "$out/stillfail-updater-win32-arm64.exe" & p_wa64=$!
+          wait "$p_lin" "$p_wx64" "$p_wa64"
           ls -lh "$out"/stillfail-updater-*
           file "$out"/stillfail-updater-*
           # Each Windows build for its machine (PE's IMAGE_FILE_MACHINE: x64's 0x8664, ARM64's 0xAA64)
