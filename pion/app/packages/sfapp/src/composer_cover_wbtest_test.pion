@@ -257,10 +257,15 @@ test "tall multiline composer taller than the viewport stays covered to its bott
   t.type_text(buf.to_string())
   t.run_for(ui::move_most_ms)
   let draft = sfbase::writing(src, "ws1/st1:s-c1")
-  for i in 0..<42 {
+  // Quotes are capped at min(240pt, 30% of window height), so stack wrapped file cards alongside quotes
+  // to push the composer past 2720pt and above the 600pt viewport.
+  for i in 0..<4 {
     sfbase::writing_quote(src, draft, codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位")), ("ts", codec::Json::String("ts\{i}"))])))
-    t.run_for(ui::move_most_ms)
   }
+  for i in 0..<90 {
+    sfbase::writing_add(src, draft, "ws1/st1", "tall-\{i}.txt", "note".to_bytes())
+  }
+  t.run_for(ui::move_most_ms)
   let (_, gy, _, gh) = composer_cover_glass_box(t)
   match ({ let xs = composer_cover_backdrop(t); if xs.length() >= 1 { let a = xs[0]; Option::Some({
 
