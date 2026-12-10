@@ -654,12 +654,15 @@ test "interactive login R3: committed-before-timeout race, off-actor rm_rf, kimi
   debug_assert(rep_arm.status == 200, "async-rm launch 200")
   let arm_exp = pl2.pending["login-async-rm"].expires_at
   debug_assert(pl2.tick_with(fn(_) { () }, arm_exp + 1L).0, "async-rm timeout ticked")
-  debug_assert(station_sys::lstat_raw(home_async + "/marker.txt").is_some(), "actor did NOT synchronously rm_rf home on timeout")
+  // (set aside first, then removed on the pool: what was set aside is what the pool is given)
+  let mut aside_async = ""
+  for n in station_sys::read_dir(dir + "/homes").unwrap_or([]) { if n.starts_with(".dropped-login-async-rm-") { aside_async = dir + "/homes/" + n } }
+  debug_assert(aside_async != "" && station_sys::lstat_raw(aside_async + "/marker.txt").is_some(), "actor did NOT synchronously rm_rf home on timeout: set aside")
   let mut saw_rm_job = false
   while true {
     match pool2.queue.try_recv() {
       Ok(Some(Job::Profile(pj))) => match pj.work {
-        RemoveLoginHome(path) if path == home_async => {
+        RemoveLoginHome(path) if path == aside_async => {
           saw_rm_job = true
           break
         }

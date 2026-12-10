@@ -705,10 +705,10 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
         match (if p.fresh { p.created } else { Some(p.id) }) { Some(pid) => signed_in.push(pid); None => () }
         let home = if p.fresh { match p.created { Some(cid) => self.data + "/homes/" + cid; None => "" } } else { p.home }
         self.close_page(p, home)
-        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+        if p.fresh && p.created.is_none() { self.drop_home(p.home) }
       } else {
         self.close_page(p, if p.fresh { "" } else { p.home })
-        if p.fresh && p.created.is_none() { self.cleanup_home_async(p.home) }
+        if p.fresh && p.created.is_none() { self.drop_home(p.home) }
       }
       changed = true
       continue
@@ -732,7 +732,7 @@ fn ProfileLogins::tick_with(self : ProfileLogins, settle : (ProfileLogin) -> Uni
     p.error = Some(timeout_msg)
     self.close_page(p,if p.fresh { "" } else { p.home })
     if p.fresh && p.created.is_none() && can_cleanup {
-      self.cleanup_home_async(p.home)
+      self.drop_home(p.home)
     }
     changed = true
   }

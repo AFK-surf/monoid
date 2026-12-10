@@ -53,24 +53,23 @@ fn ProfileLogins::submit_interactive(self : ProfileLogins, work : ProfileWork) -
 
 // A dropped sign-in's home is gone before it is answered (accounts/index.ts `dropLogin`), never removed on the actor:
 // one rename sets it aside under a dot name beside it, which no list of homes takes for one (`.stage-` too), and the pool
-// removes it there. One that cannot be set aside is removed on the pool as it is.
+// removes that. Only what this process renamed aside is ever removed, never a home by its own name, which a sign-in
+// begun again or a person may hold by then: one that cannot be set aside is left where it is, said on stderr. Every
+// sign-in home let go of comes here (`sign_in_homes_only_dropped` holds it).
 fn ProfileLogins::drop_home(self : ProfileLogins, home : String) -> Unit {
   if home == "" { return }
   let aside = nodepath::dirname("/", home) + "/.dropped-" + nodepath::basename("/", home) + "-" + station_sys::random_hex(6).unwrap_or(host_shim::wall_ms().to_string())
-  if station_sys::rename(home, aside) { return self.cleanup_home_async(aside) }
-  if station_sys::lstat_raw(home).is_some() { let _ = host_shim::write_stderr_line("logins: cannot set " + home + " aside, removing it in place") }
-  self.cleanup_home_async(home)
+  if station_sys::rename(home, aside) { return self.remove_set_aside(aside) }
+  if station_sys::lstat_raw(home).is_some() { let _ = host_shim::write_stderr_line("logins: cannot set " + home + " aside, left where it is") }
 }
 
-// Schedules temp login home deletion off-actor on `WaitPool` (never blocks sessions actor with sync `rm_rf`). One the
-// pool does not take now (full, or stopping) is owed: given it again at each tick until taken, never dropped, as a
-// set-aside home holds the sign-in's credentials.
-fn ProfileLogins::cleanup_home_async(self : ProfileLogins, home : String) -> Unit {
-  if home == "" { return }
-  if self.submit_interactive(RemoveLoginHome(home)) { return }
+// The pool removes a home `drop_home` set aside (never on the actor). One the pool does not take now (full, or
+// stopping) is owed: given it again at each tick until taken, as it holds the sign-in's credentials.
+fn ProfileLogins::remove_set_aside(self : ProfileLogins, aside : String) -> Unit {
+  if self.submit_interactive(RemoveLoginHome(aside)) { return }
   match self.pool {
-    Some(_) => if !self.owed.contains(home) { self.owed.push(home) }
-    None => { let _ = (station_jobs::sys_fs().remove_dir_all)(home) }
+    Some(_) => if !self.owed.contains(aside) { self.owed.push(aside) }
+    None => { let _ = (station_jobs::sys_fs().remove_dir_all)(aside) }
   }
 }
 
@@ -102,7 +101,7 @@ fn ProfileLogins::fail_interactive(self : ProfileLogins, id : String, p : Profil
   p.error = Some(err)
   self.close_page(p, if p.fresh { "" } else { p.home })
   if p.fresh && p.created.is_none() && can_cleanup {
-    self.cleanup_home_async(p.home)
+    self.drop_home(p.home)
   }
 }
 

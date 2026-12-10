@@ -515,3 +515,54 @@ test "a dropped sign-in's home the pool would not take is owed and given it agai
   debug_assert(station_sys::read_dir(data + "/homes").unwrap_or(["?"]).length() == 0, "nothing left in homes")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
+
+test "a sign-in home is only ever removed as what this process set aside, never by its own name" {
+  // Every sign-in home let go of goes through `drop_home`: the pool is given a removal only there (its set-aside path)
+  // and where an owed one is given again.
+  let root = match txg_repo_root() { Some(r) => r; None => panic("the repository's root") }
+  let src = root + "/pion/station-host/host_sessions/src"
+  for name in station_sys::read_dir(src).unwrap_or([]) {
+    if !name.ends_with(".pion") || name.ends_with("_test.pion") { continue }
+    let text = match station_sys::read_file_strict(src + "/" + name) { Ok(b) => b.to_string(); Err(_) => panic("read " + name) }
+    let asked = text.split("RemoveLoginHome(").length() - 1
+    let want = if name == "accounts_interactive_flow.pion" { 2 } else if name == "profile_jobs.pion" { 2 } else { 0 }
+    debug_assert(asked == want, name + " names RemoveLoginHome " + asked.to_string() + " times, " + want.to_string() + " allowed")
+    if name == "accounts_interactive_flow.pion" {
+      debug_assert(text.contains("self.submit_interactive(RemoveLoginHome(aside))") && text.contains("self.submit_interactive(RemoveLoginHome(h))"), "only the set-aside path and an owed one are given the pool")
+    }
+  }
+}
+
+test "a home set aside the pool did not take is not the name a sign-in makes again" {
+  let data = "/tmp/sf-pl-again-" + host_shim::wall_ms().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let home = data + "/homes/login-a1"
+  debug_assert(station_sys::mkdir_p(home + "/.claude"), "home made")
+  debug_assert(station_sys::write_file_atomic(home + "/.claude/old.json", "{}".to_bytes(), mode=384), "the old sign-in's file")
+  let pool = WaitPool::new(1, 1)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let pl = open_profile_logins(data, pool=Some(pool), box=Some(box), stop=Some(host_runtime::CancelToken::new()))
+  debug_assert(pl.submit_interactive(RemoveLoginHome(data + "/elsewhere")), "the pool's one place taken")
+  // Let go of while the pool is full: owed.
+  pl.drop_home(home)
+  debug_assert(pl.owed.length() == 1 && pl.owed[0] != home, "what is owed is the set-aside path, never the home's name")
+  // The name made again by a new sign-in, a file in it.
+  debug_assert(station_sys::mkdir_p(home + "/.claude"), "made again")
+  debug_assert(station_sys::write_file_atomic(home + "/.claude/new.json", "{}".to_bytes(), mode=384), "the new sign-in's file")
+  // The pool has room again and runs all it is given.
+  let drain = fn() -> Unit {
+    while true {
+      match pool.queue.try_recv() {
+        Ok(Some(Job::Profile(pj))) => { let _ = pool.held.fetch_add(-1); match pj.work { RemoveLoginHome(path) => remove_login_home(path); _ => () } }
+        _ => break
+      }
+    }
+  }
+  drain()
+  let _ = pl.tick_with(fn(_p : ProfileLogin) -> Unit { () }, 0L)
+  drain()
+  debug_assert(station_sys::lstat_raw(home + "/.claude/new.json").is_some(), "the new sign-in's file is kept")
+  let left = station_sys::read_dir(data + "/homes").unwrap_or([])
+  debug_assert(left == ["login-a1"], "only the set-aside home is gone: " + left.join(","))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
