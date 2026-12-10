@@ -138,7 +138,7 @@ while [ $# -gt 0 ]; do
 done
 say() { printf '%s\\n' "$1"; }
 if [ -z "$sid" ]; then exit 0; fi
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
 if [ -z "$url" ]; then
   printf 'helper sid=%s\\n' "$sid" >> "$FAKE_OUT/helper-calls"
   while IFS= read -r line; do
@@ -160,7 +160,7 @@ if [ -z "$url" ]; then
   done
   exit 0
 fi
-url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"url":"\\([^"]*\\)".*/\\1/p')
+url=$(printf '%s' "$cfg" | /usr/bin/sed -n 's/.*"stillfail":{[^}]*"url":"\\([^"]*\\)".*/\\1/p')
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
   n=$(( $(/bin/cat "$FAKE_OUT/main-turns" 2>/dev/null || echo 0) + 1 )); printf '%s' "$n" > "$FAKE_OUT/main-turns"
