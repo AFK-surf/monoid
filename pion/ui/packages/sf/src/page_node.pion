@@ -1107,7 +1107,7 @@ pub fn group_node(parent : view::View, rows : (view::View) -> Unit, card? : Bool
         .shadow(.By(fn() { if comma_look() { comma_shadow_xs() } else { (0.0, 0.0, 0L) } }), loc="src/controls/page_node.pion@ui")
         |> ignore
       }
-      corner_card_node(card, fn() { corner }, inset=fn() { pad })
+      corner_card_node(card, fn() { look_corner(corner) }, inset=fn() { pad })
       rows(card)
     }, loc="src/controls/page_node.pion@ui")
     |> ignore

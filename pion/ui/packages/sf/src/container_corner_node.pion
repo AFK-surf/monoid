@@ -52,13 +52,18 @@ fn concentric_fit(c : Option[view::ContainerCorner], alone : () -> Double, extra
       let inset = (c.inset)() + extra
       let roots = ui::tree_corner_roots_now()
       let r = (c.radius)()
-      let k = paint::CornerOf::Follow(.Own(r), inset, alone()).radius(roots)
+      let a = alone()
+      let k = paint::CornerOf::Follow(.Own(r), inset, a).radius(roots)
       if comma && r > 0.0 {
         let least = match roots.fit {
           Some(f) => f.least
           Option::None => 0.0
         }
-        dmin(k, dmax(paint::concentric(r, inset), least))
+        if k == 0.0 && a == 0.0 {
+          least
+        } else {
+          dmin(k, dmax(paint::concentric(r, inset), least))
+        }
       } else {
         k
       }

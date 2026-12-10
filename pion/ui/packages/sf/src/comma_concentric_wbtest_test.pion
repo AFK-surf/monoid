@@ -221,7 +221,7 @@ test "comma concentric: pick_bar and pick_bar_desk ripples match the concentric 
 }
 
 ///|
-test "comma concentric: small_panel, anchored_popover_shell and dialog_group Inner rows follow look_corner in both looks and stay snapshotted at build time" {
+test "comma concentric: small_panel, anchored_popover_shell, dialog_group and group_node Inner rows follow look_corner in both looks and stay snapshotted at build time" {
   let fails : Array[String] = []
   let row_inner = ui::css("h=S8 w=Full radius=Inner")
   let row_inner_or = ui::css("h=S8 w=Full radius=InnerOr(Full)")
@@ -255,11 +255,22 @@ test "comma concentric: small_panel, anchored_popover_shell and dialog_group Inn
         host.width(.Is(Some(260.0)), loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
         dialog_group_node(host, inset_out=false, fn(k) {
           dlg_ref.v = Some(k)
+          k.box(fn(row) { style_node(row, fn() { row_inner }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
           k.box(fn(row) { style_node(row, fn() { row_inner_or }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
         }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
       }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
       |> ignore
-      [collections::opt_unwrap(sp_ref.v), collections::opt_unwrap(pop_ref.v), collections::opt_unwrap(dlg_ref.v)]
+      let grp_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      page.box(fn(host) {
+        host.width(.Is(Some(260.0)), loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
+        group_node(host, fn(k) {
+          grp_ref.v = Some(k)
+          k.box(fn(row) { style_node(row, fn() { row_inner }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
+          k.box(fn(row) { style_node(row, fn() { row_inner_or }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") }, loc="src/controls/comma_concentric_wbtest_test.pion@ui") |> ignore
+        }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+      }, loc="src/controls/comma_concentric_wbtest_test.pion@ui")
+      |> ignore
+      [collections::opt_unwrap(sp_ref.v), collections::opt_unwrap(pop_ref.v), collections::opt_unwrap(dlg_ref.v), collections::opt_unwrap(grp_ref.v)]
     })
     let check_panels = fn(stage : String) {
       let want_panel_r = if comma { comma_float_corner } else { r_menu }
@@ -278,18 +289,40 @@ test "comma concentric: small_panel, anchored_popover_shell and dialog_group Inn
       }
     }
     check_panels("built")
-    // (dialog_group_node draws look_corner(dialog_card_corner) and lends it to its InnerOr row)
+    // (dialog_group_node draws look_corner(dialog_card_corner) and lends it to both Inner and InnerOr rows;
+    // in Comma look 12 - 8 < least(6) so radius=Inner must land on 6.0, not 0.0)
     let want_dlg_r = if comma { comma_float_corner } else { dialog_card_corner }
     let want_dlg_row = if comma { corner_fit.least } else { paint::concentric(dialog_card_corner, corner_inset) }
     let (dc, d_inside) = ccx_laid(t, panels[2])
     if (dc.radius - want_dlg_r).abs() > 0.01 {
       fails.push("built comma=\{comma} dialog_group: outer \{dc.radius}, want \{want_dlg_r}")
     }
-    let drows = collections::arr_filter(d_inside, fn(b) { b.radius > 0.0 })
-    if drows.length() == 0 {
-      fails.push("built comma=\{comma} dialog_group: no inner row found")
-    } else if (drows[0].radius - want_dlg_row).abs() > 0.01 {
-      fails.push("built comma=\{comma} dialog_group: inner row \{drows[0].radius}, want \{want_dlg_row}")
+    let drows = collections::arr_filter(d_inside, fn(b) { b.parent == dc.index })
+    if drows.length() != 2 {
+      fails.push("built comma=\{comma} dialog_group: expected 2 rows, got \{drows.length()}")
+    } else {
+      for ri, row in drows {
+        if (row.radius - want_dlg_row).abs() > 0.01 {
+          fails.push("built comma=\{comma} dialog_group row=\{ri}: radius \{row.radius}, want \{want_dlg_row}")
+        }
+      }
+    }
+    // (group_node outside a panel draws look_corner(list_card_corner) and lends it to both Inner and InnerOr rows)
+    let want_grp_r = if comma { comma_float_corner } else { list_card_corner }
+    let want_grp_row = if comma { corner_fit.least } else { paint::concentric(list_card_corner, list_pad) }
+    let (gc, g_inside) = ccx_laid(t, panels[3])
+    if (gc.radius - want_grp_r).abs() > 0.01 {
+      fails.push("built comma=\{comma} group_node: outer \{gc.radius}, want \{want_grp_r}")
+    }
+    let grows = collections::arr_filter(g_inside, fn(b) { b.parent == gc.index })
+    if grows.length() != 2 {
+      fails.push("built comma=\{comma} group_node: expected 2 rows, got \{grows.length()}")
+    } else {
+      for ri, row in grows {
+        if (row.radius - want_grp_row).abs() > 0.01 {
+          fails.push("built comma=\{comma} group_node row=\{ri}: radius \{row.radius}, want \{want_grp_row}")
+        }
+      }
     }
     // (toggling the look after build must not retroactively flip already-built small_panel / popover concentric corners)
     set_comma_look(!comma)

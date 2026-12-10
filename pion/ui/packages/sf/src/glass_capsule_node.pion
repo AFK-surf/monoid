@@ -28,7 +28,8 @@ pub fn glass_capsule_node(b : view::View, min_height? : Option[Double], radius? 
   let panel = match panel { Some(v) => v, None => false }
   let trigger = match trigger { Some(v) => v, None => false }
 
-  // (in Comma's look the corner it is drawn with lent to what it holds, made then or later, theirs concentric with it;
+  // (in Comma's look the corner it is drawn with lent at inset=0 for segments flush with the capsule's edge only;
+  // padded capsules hosting concentric children supply extra_inset or their own corner_card_node;
   // still.fail's capsule follows its height, lending none as before)
   match radius {
     Some(r) if comma_made => corner_card_node(b, fn() { r })
