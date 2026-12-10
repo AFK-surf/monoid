@@ -879,4 +879,174 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/pion/app/linux/install.sh" ]; then
   echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, and quarantine verified"
 fi
 
+echo "=== [4s] E2E: launch-slot --run-dir current (fixed path, cwd=root, rollback, live-instance deferral, repair, fallbacks) ==="
+T20="$work/e2e-run-dir"
+mkdir -p "$T20/root/releases/1600" "$T20/state"
+T20_ROOT_REAL="$(cd "$T20/root" && pwd -P)"
+make_slot_app() {
+  dir="$1"; ver="$2"; mode="$3"
+  mkdir -p "$dir"
+  cat > "$dir/app" <<EOF
+#!/bin/sh
+echo "ver=$ver path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
+if [ "$mode" = "crash" ]; then
+  exit 1
+fi
+if [ "$mode" = "commit" ] && [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
+  "$BIN" commit-health --state-dir "$T20/state" --build $ver
+  sleep 0.3
+fi
+EOF
+  chmod +x "$dir/app"
+  printf 'hbc-%s\n' "$ver" > "$dir/core.hbc"
+}
+make_slot_app "$T20/root/releases/1600" 1600 ok
+
+# Invalid --run-dir names rejected with exit 2
+for bad_rd in "../escape" "12345" "a/b" "a\\b" ".hidden"; do
+  set +e
+  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir "$bad_rd" 2>/dev/null
+  bad_rc=$?
+  set -e
+  if [ "$bad_rc" != 2 ]; then
+    echo "FAIL: invalid --run-dir '$bad_rd' expected rc=2, got $bad_rc" >&2
+    exit 1
+  fi
+done
+
+# 1. Fresh 1600 -> materializes releases/current once, runs from releases/current/app with cwd=root; second steady launch is an idempotent no-op
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1600 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1600 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=" 30 0.05
+cmp -s "$T20/root/releases/1600/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+mat_count="$(grep -Fc 'materialized build=1600 into current' "$T20/state/updater.log")"
+[ "$mat_count" = "1" ]
+
+# 2. Upgrade 1600 -> 1601 -> 1602 with stale temp dirs: fixed path preserved, GC keeps current + 1601, deletes 1600 + stale temps
+make_slot_app "$T20/root/releases/1601" 1601 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1601 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"currentBuild":1601' "$T20/state/state.json"
+grep -Fq "ver=1601 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+mkdir -p "$T20/root/releases/current.staging-999999" "$T20/root/releases/current.replaced-999998"
+make_slot_app "$T20/root/releases/1602" 1602 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1602 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1602' "$T20/state/state.json"
+grep -Fq "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+[ -d "$T20/root/releases/current" ]
+[ -d "$T20/root/releases/1601" ]
+[ ! -d "$T20/root/releases/1600" ]
+[ ! -d "$T20/root/releases/current.staging-999999" ]
+[ ! -d "$T20/root/releases/current.replaced-999998" ]
+
+# 3. Crashing build 1603 -> rolls back to 1602, quarantines 1603, re-materializes current to 1602, relaunches from current
+: > "$T20/ran.log"
+make_slot_app "$T20/root/releases/1603" 1603 crash
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1603 --exe app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
+wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce=" 30 0.05
+grep -Fq '"currentBuild":1602' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
+cmp -s "$T20/root/releases/1602/.updater-slot-verified" "$T20/root/releases/current/.updater-slot-verified"
+
+# 4. Live-instance Staged deferral: while current/app is busy, launching with args forwards to 1602 without quarantining 1604
+: > "$T20/ran.log"
+make_slot_app "$T20/root/releases/1604" 1604 commit
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1604 --exe app
+STILLFAIL_UPDATER_TEST_IN_USE_PATH="$T20/root/releases/current/app" \
+  "$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000 -- "monoid://deep-link"
+wait_file_grep "$T20/ran.log" "ver=1602 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://deep-link" 30 0.05
+grep -Fq '"phase":"staged"' "$T20/state/state.json"
+grep -Fq '"pendingBuild":1604' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603]' "$T20/state/state.json"
+# Once no longer busy, next launch activates and commits 1604 from releases/current/app
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1604' "$T20/state/state.json"
+grep -Fq "ver=1604 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+# 4b. Active Trial with --run-dir current: concurrent second launch forwards via releases/current without disturbing trial nonce
+mkdir -p "$T20/root/releases/1605"
+cat > "$T20/root/releases/1605/app" <<EOF
+#!/bin/sh
+echo "ver=1605 path=\$0 cwd=\$(pwd -P) nonce=\$STILLFAIL_UPDATER_NONCE args=\$*" >> "$T20/ran.log"
+if [ -n "\$STILLFAIL_UPDATER_NONCE" ]; then
+  sleep 0.6
+  "$BIN" commit-health --state-dir "$T20/state" --build 1605
+  sleep 0.2
+fi
+EOF
+chmod +x "$T20/root/releases/1605/app"
+printf 'hbc-1605\n' > "$T20/root/releases/1605/core.hbc"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 5000 &
+TRIAL_BG=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  grep -Fq '"phase":"trial"' "$T20/state/state.json" 2>/dev/null && break
+  sleep 0.05
+done
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current -- "monoid://during-trial"
+wait "$TRIAL_BG"
+grep -Fq '"phase":"committed"' "$T20/state/state.json"
+grep -Fq '"currentBuild":1605' "$T20/state/state.json"
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL nonce= args=monoid://during-trial" 30 0.05
+
+# 5. Integrity recovery & same-build EQUAL-LENGTH repair invalidation
+rm -f "$T20/root/releases/current/core.hbc"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
+[ -f "$T20/root/releases/current/core.hbc" ]
+
+mkdir -p "$T20/repair-1605"
+cp "$T20/root/releases/1605/app" "$T20/repair-1605/app"
+# Exact same byte length (9 bytes) as 'hbc-1605\n' with unchanged exe SHA-256!
+printf 'FIX-1605\n' > "$T20/repair-1605/core.hbc"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1605 --exe app --promote-from "$T20/repair-1605"
+[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app" 30 0.05
+grep -Fq 'FIX-1605' "$T20/root/releases/current/core.hbc"
+
+# 6. Corrupt state.json with FRESH releases/current boots from releases/current read-only
+cp "$T20/state/state.json" "$T20/state/state.json.bak"
+printf '{corrupt\n' > "$T20/state/state.json"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/current/app cwd=$T20_ROOT_REAL" 30 0.05
+mv "$T20/state/state.json.bak" "$T20/state/state.json"
+
+# 7. Fallbacks: legacy-flat rollback invalidates quarantined build's current marker + subdirectory slot runs in place
+printf 'source=legacy-flat\n' >> "$T20/root/releases/1605/.updater-slot-verified"
+make_slot_app "$T20/root/releases/1606" 1606 crash
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1606 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 2000
+wait_file_grep "$T20/ran.log" "ver=1605 path=$T20/root/releases/1605/app cwd=$T20_ROOT_REAL" 30 0.05
+grep -Fq '"currentBuild":1605' "$T20/state/state.json"
+grep -Fq '"badBuilds":[1603,1606]' "$T20/state/state.json"
+[ ! -f "$T20/root/releases/current/.updater-slot-verified" ]
+
+mkdir -p "$T20/root/releases/1607/resources"
+make_slot_app "$T20/root/releases/1607" 1607 commit
+printf 'asar\n' > "$T20/root/releases/1607/resources/app.asar"
+"$BIN" stage-slot --root "$T20/root" --state-dir "$T20/state" --build 1607 --exe app
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current --health-timeout-ms 4000
+grep -Fq '"currentBuild":1607' "$T20/state/state.json"
+grep -Fq "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" "$T20/ran.log"
+
+# Corrupt state.json with stale/missing current -> read-only boot from LKG slot (1607)
+printf '{corrupt\n' > "$T20/state/state.json"
+: > "$T20/ran.log"
+"$BIN" launch-slot --root "$T20/root" --state-dir "$T20/state" --exe app --run-dir current
+wait_file_grep "$T20/ran.log" "ver=1607 path=$T20/root/releases/1607/app cwd=$T20_ROOT_REAL" 30 0.05
+echo "E2E 4s PASS: launch-slot --run-dir current fixed path, cwd=root, idempotency, active-trial forward, rollback marker invalidation, live-instance deferral, equal-length repair, and fallbacks verified"
+
 echo "ALL pion/updater TESTS PASSED"
