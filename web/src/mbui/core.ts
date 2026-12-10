@@ -17,7 +17,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, type DriveCall } from "./drive-held.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
+import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -261,9 +261,10 @@ startWorker();
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) =>
-  fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null), () => null)
-    .then((b) => { if (b) assets[name] = new Uint8Array(b); });
+const fetchCarried = async (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) => {
+  const bytes = await fetchOptionalAsset(url);
+  if (bytes !== null) assets[name] = bytes;
+};
 const starting = fetchCarried("inter.woff2", interLatin);
 // the app's script fetched beside the host's, run only once the mark has gone (boot.ts)
 const appScript = `/mbui/app.js?b=${BUILT_AT}`;

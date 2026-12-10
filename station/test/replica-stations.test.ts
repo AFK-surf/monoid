@@ -13,11 +13,11 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
-import { NoLink, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { LAN_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import { Copies, GATHER_MS, HANDOVER_QUIET_MS, PEER_LEVEL_MIN_MS, RETRY_MOST_MS, RETRY_MS, keptDir, levelNewest } from "../src/replica/copies.ts";
+import { Copies, GATHER_MS, HANDOVER_QUIET_MS, NOT_LAN_FIRST_MS, NOT_LAN_MS, PEER_LEVEL_MIN_MS, RETRY_MOST_MS, RETRY_MS, keptDir, levelNewest } from "../src/replica/copies.ts";
 import { type Head, asHead, isHex64 } from "../src/replica/format.ts";
 import { keepers } from "../src/replica/peers.ts";
 import { FolderPlace, type Known, type Place, level, nothingHeld } from "../src/replica/places.ts";
@@ -62,6 +62,11 @@ class Mesh {
   readonly old = new Set<string>();
   /// Stations no link to which opens (mesh/peer.ts `NoLink`: its dial failed).
   readonly gone = new Set<string>();
+  /// Stations reached only through a relay or across the internet: a request that may go only on the local network
+  /// (mesh/bus.ts `LAN_ONLY`) is not sent to them (`NotLan`), as mesh/peer.ts keeps it off such a path.
+  readonly offLan = new Set<string>();
+  /// How many requests were kept off such a path.
+  offLanRefused = 0;
   /// Stations that answer, but whose `replica.put` gets no answer in time, as over a saturated uplink.
   readonly slow = new Set<string>();
   /// Every request, in the order asked: to which station, and what.
@@ -74,6 +79,10 @@ class Mesh {
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, workspaces, bus } as Node;
     bus.attach(async (to, ws, request) => {
+      if ((this.offLan.has(to) || this.offLan.has(id)) && request?.[LAN_ONLY] === true) {
+        this.offLanRefused++;
+        throw new NotLan("that station is not reached directly on this station's local network");
+      }
       this.asks++;
       let m = this.asked.get(to);
       if (m === undefined) this.asked.set(to, (m = new Map()));
@@ -427,6 +436,73 @@ test("while a keeper is not reached, the next station holds the copy; once it is
   await mesh.clock.move(60_000);
   await mesh.settle();
   assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
+});
+
+test("copies go only to stations on the local network: one reached through a relay is sent nothing, said nowhere, and the next station keeps the copy", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const others = ["b", "c", "d"].map(id);
+  mesh.rosters.set(HOME, [A, ...others]);
+  const a = mesh.add(A, [HOME], station());
+  for (const s of others) mesh.add(s, [HOME]);
+  const [first, second] = keepers(HOME, A, [A, ...others]);
+  const third = others.find((s) => s !== first && s !== second)!;
+  mesh.offLan.add(first!);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [second!, third].sort(), "the stations on the local network hold it");
+  const toFirst = mesh.asked.get(first!) ?? new Map();
+  assert.deepEqual([...toFirst.keys()].filter((k) => k !== "replica.hello"), [], "nothing but hellos went to the one off the local network");
+  const o = (await a.copies.overview(HOME)) as Json;
+  assert.equal(o.keepers.some((k: Json) => k.station === first), false, "it is not said to keep the copy");
+  assert.equal(a.copies.history(HOME).some((r) => r.target === first), false, "nor written in the history as failing");
+  // still away from the local network once it is tried again: the copy stays where it is, and nothing more goes to it
+  await mesh.clock.move(11 * 60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [second!, third].sort());
+  assert.deepEqual([...(mesh.asked.get(first!) ?? new Map()).keys()].filter((k) => k !== "replica.hello"), []);
+  // on the local network again: once its mark is over, it is brought the copy and the stand-in lets its own go
+  mesh.offLan.delete(first!);
+  await mesh.clock.move(11 * 60_000);
+  await a.copies.placesChanged();
+  await mesh.settle();
+  await mesh.clock.move(60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
+});
+
+test("a station whose connection is not direct yet as its first copy is asked gets the copy once it is, with nothing else asking again", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const B = id("b");
+  mesh.rosters.set(HOME, [A, B]);
+  const a = mesh.add(A, [HOME], station());
+  mesh.add(B, [HOME]);
+  // (the two stations started together: the first ask finds the path not direct yet)
+  mesh.offLan.add(B);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(5_000);
+  await mesh.settle();
+  assert.ok(mesh.offLanRefused > 0, "its copy was asked while the path was not direct");
+  assert.deepEqual(holders(mesh, HOME, A), [], "nothing went off the local network");
+  // (still off it once let back in: left out twice as long, nothing sent)
+  const refused = mesh.offLanRefused;
+  await mesh.clock.move(NOT_LAN_FIRST_MS);
+  await a.copies.levelsSettled();
+  assert.ok(mesh.offLanRefused > refused, "tried again once let back in, by its own timer");
+  assert.deepEqual(holders(mesh, HOME, A), []);
+  // (its path direct a moment later: the copy goes once it is let back in, by its own timer alone: no pass asked)
+  mesh.offLan.delete(B);
+  await mesh.clock.move(NOT_LAN_FIRST_MS);
+  await a.copies.levelsSettled();
+  assert.deepEqual(holders(mesh, HOME, A), [], "not before its time out is over (twice as long now)");
+  await mesh.clock.move(NOT_LAN_FIRST_MS);
+  await a.copies.levelsSettled();
+  assert.deepEqual(holders(mesh, HOME, A), [B], "kept on the station once its path is direct");
+  assert.ok(NOT_LAN_FIRST_MS * 2 < NOT_LAN_MS);
 });
 
 test("a keeper that answers but whose copies time out is tried again and gets no stand-in; it is not said offline", async () => {

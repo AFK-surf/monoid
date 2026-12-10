@@ -35,6 +35,7 @@ import { boxKeyKnown, itemsView, usesView, vaultsView } from "../src/views/vault
 import { PresetViews } from "../src/views/presets.ts";
 import { BoardDraftViews } from "../src/views/board-drafts.ts";
 import type { Views, ViewsEnv } from "../src/views/views.ts";
+import { GitIdentityViews } from "../src/views/git-identity.ts";
 import { waysView } from "../src/views/ways.ts";
 import * as xshare from "../src/views/xshare.ts";
 import { Workspaces } from "../src/workspace.ts";
@@ -371,6 +372,11 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
     if (!inners.has(parts.data)) inners.set(parts.data, innerOf(parts));
     return inners.get(parts.data)!;
   };
+  const gitIdentities = new WeakMap<Data, GitIdentityViews>();
+  const gitIdentityFor = (parts: { host: FakeHost; store: Store; data: Data }) => {
+    if (!gitIdentities.has(parts.data)) gitIdentities.set(parts.data, new GitIdentityViews(innerFor(parts)));
+    return gitIdentities.get(parts.data)!;
+  };
   let changelog: Changelog | null = null;
   let presetViews: PresetViews | null = null;
   const t = setup({
@@ -384,6 +390,8 @@ export async function held(long = false, on: { host?: FakeHost; cold?: boolean }
         const w = (me?.workspaces ?? []).find((x: J) => x.id === ws);
         return me === undefined ? undefined : waysView(me.relay_urls, me.relay_names, w?.relays ?? [], w?.ways_off ?? []);
       },
+      // (the person's Git commit identity in it, as core.ts gives the views it: views/git-identity.ts `shown`)
+      gitIdentityOf: (ws) => gitIdentityFor(parts).shown(ws),
       ...on.env?.({ ...parts, inner: innerFor(parts) }),
     }),
     owners: ({ host, store, data, views }) => {

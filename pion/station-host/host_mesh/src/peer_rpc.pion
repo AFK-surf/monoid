@@ -278,7 +278,7 @@ fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerReque
   }
 }
 
-enum Step { Connect; Open; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
+enum Step { Connect; Open; Path; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
 
 // Bytes read on a stream: the head line, then what follows it.
 struct Frame {
@@ -383,6 +383,9 @@ struct Exchange {
   // What the asker counts of it (ask_meter.pion), and the bytes of the write under way on `call_id` and on
   // `write_call_id`, counted once the stream took them.
   mut meter : Option[AskMeter]
+  // Till when an ask that goes only on the local network waits for its path to turn direct, and when it is asked next.
+  mut path_until : Int64
+  mut path_again_at : Int64
   mut c_writing : Int
   mut w_writing : Int
 }
@@ -442,7 +445,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
     priority:if answer.is_some() { Some(false) } else { None },background:false,
     deadline:deadline,peer:peer,workspace:ws,wanted_workspace:None,method:"",head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,pooled:false,sent_at:0L,probed:false,meter:None,c_writing:0,w_writing:0,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,keep_on_no_bytes:false,allow_lock_off:false,allow_moved_offered:false,allow_rig:false,bootstrap_peer:false,outsider:false,outside:false,outside_as:"",outside_chat:"",outside_put_to:"",outside_msg_to:"",outside_owed:false,outside_reply_ok:false,req_cancelled:None,pooled:false,sent_at:0L,probed:false,meter:None,c_writing:0,w_writing:0,path_until:0L,path_again_at:0L,
   }
 }
 

@@ -351,6 +351,7 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "devin" => "Devin"
     "hermes" => "Hermes Agent"
     "kiro" => "Kiro"
+    "fx" => "fx"
     _ => prog
   }
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
@@ -573,7 +574,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("pi", Some(sid)) => if pi_session_exists(w, profile.home, sid) { Some(sid) } else { None }
-    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
+    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) | ("fx", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
     ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
@@ -636,7 +637,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instructions, skills)?
     station_drivers::RuntimeKind::Copilot => copilot_prepare_launch(profile.home)?
     station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instructions)?
-    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok => acp_prepare_launch(kind, profile, spec, skey, instructions, skills)?
+    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok | station_drivers::RuntimeKind::Fx => acp_prepare_launch(kind, profile, spec, skey, instructions, skills)?
     _ => ()
   }
   Ok((spec,profile.home,instructions))
@@ -677,7 +678,7 @@ fn build_planned_launch_spec(
     Some(Num(n, _)) if n > 0.0 => Some(n.to_int())
     _ => None
   }
-  station_drivers::build_driver_launch(
+  let spec = station_drivers::build_driver_launch(
     kind,
     station_drivers::OpenOptions::{
       ..opts,
@@ -704,7 +705,9 @@ fn build_planned_launch_spec(
       model_sees_images: launch_sees_images,
       git_identity: git_identity,
     },
-  )
+  )?
+  // (fx's home absolute, as fx.ts `fxHome` resolves it: fx refuses a relative one)
+  Ok(if kind is station_drivers::RuntimeKind::Fx { station_drivers::DriverLaunchSpec::{ ..spec, env: fx_env_abs(spec.env) } } else { spec })
 }
 
 fn link_workspace_skills_into(w : World, cwd : String, skills_dir : String) -> Unit {

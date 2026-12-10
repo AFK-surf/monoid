@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::log;
+use crate::{Within, poll_timeout};
 
 /// Where the release has the front's program (beside the station's main.js).
 const PROGRAM_IN_APP: &str = "station/stillfail-pion";
@@ -38,17 +39,20 @@ const PROBE_BACKOFF_FILE: &str = "front-probe-backoff.json";
 static BACKOFF_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// How long `--version` capability probing of the program may take.
 /// macOS verifies a freshly replaced binary on its first run, which right after an update on a loaded
-/// machine can take longer than 3 s. Tests keep 3 s so their `sleep 5` stand-ins still time out.
+/// machine can take longer than 3 s. Tests hold the clock; one of the timeout starts past its deadline.
 #[cfg(not(test))]
-const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(10);
+const PROBE_VERSION_WITHIN: Within = Within::Wall(Duration::from_secs(10));
 #[cfg(test)]
-const PROBE_VERSION_WITHIN: Duration = Duration::from_secs(3);
+const PROBE_VERSION_WITHIN: Within = Within::Held;
 /// Cooldown after a `--version` probe timeout for the same binary stamp (matches TS 30s cooldown).
 const PROBE_TIMEOUT_COOLDOWN: Duration = Duration::from_secs(30);
 /// Cap on bytes read from `stillfail-pion --version`.
 const PROBE_STDOUT_LIMIT: usize = 64 * 1024;
-/// How long it may take to listen.
-const LISTENS_WITHIN: Duration = Duration::from_secs(10);
+/// How long it may take to listen (tests hold the clock: a stand-in that listens is waited for).
+#[cfg(not(test))]
+const LISTENS_WITHIN: Within = Within::Wall(Duration::from_secs(10));
+#[cfg(test)]
+const LISTENS_WITHIN: Within = Within::Held;
 
 /// Backoff cache for timed-out `--version` probes: `(binary_path, stamp, retry_after)`.
 static PROBE_TIMEOUT_BACKOFF: Mutex<Option<(PathBuf, Option<PionStamp>, Instant)>> = Mutex::new(None);
@@ -191,7 +195,7 @@ impl Front {
         // None of this launcher's runs (it starts one only where it has none): any other of this data directory is left
         // from before (a launcher killed, one from before front.pid) and holds the station's key on the relays.
         clean_orphans(data, None);
-        let program = usable_program(app, Some(data), var)?;
+        let program = usable_program(app, Some(data), var, PROBE_VERSION_WITHIN)?;
         spawn_front(&program, data)
     }
 
@@ -458,24 +462,39 @@ fn program_with(app: &Path, var: Option<&OsStr>) -> PathBuf {
 
 /// The front's program where it is on disk, executable, not in a probe timeout's cooldown, and its `--version` says it
 /// serves `mesh`; else none (said, but for a release that simply has none).
-fn usable_program(app: &Path, data: Option<&Path>, var: Option<&OsStr>) -> Option<PathBuf> {
+fn usable_program(app: &Path, data: Option<&Path>, var: Option<&OsStr>, within: Within) -> Option<PathBuf> {
+    usable_program_with_clock(app, data, var, within, &|| (Instant::now(), now_unix_ms()))
+}
+
+/// `usable_program` on `clock`, which says the time now both ways: as an `Instant` (a timeout's cooldown in this
+/// process) and in Unix milliseconds (the one kept in the backoff file). It is read where the cooldown is checked and
+/// again where a timeout is recorded, so a cooldown runs from the timeout, not from the probe's start.
+fn usable_program_with_clock(
+    app: &Path,
+    data: Option<&Path>,
+    var: Option<&OsStr>,
+    within: Within,
+    clock: &dyn Fn() -> (Instant, u64),
+) -> Option<PathBuf> {
     let program = program_with(app, var);
     if !is_executable_file(&program) {
         return None;
     }
     let stamp = PionStamp::of(&program);
-    if is_probe_timeout_in_cooldown(data, &program, &stamp) {
+    let (now, now_ms) = clock();
+    if is_probe_timeout_in_cooldown(data, &program, &stamp, now, now_ms) {
         log::warn(&format!("the front's program {} timed out its capability probe lately; each Node binds the station's endpoint itself for now", program.display()));
         return None;
     }
-    match probe_pion_mesh_support(&program, PROBE_VERSION_WITHIN) {
+    match probe_pion_mesh_support(&program, within) {
         Ok(()) => {
             clear_probe_timeout_backoff(data, &program);
             Some(program)
         }
         Err(ProbeError::TimedOut(reason)) => {
             // A bounded cooldown for this stamp, so a wedged binary does not hold up every handover and retry.
-            record_probe_timeout_backoff(data, &program, stamp);
+            let (now, now_ms) = clock();
+            record_probe_timeout_backoff(data, &program, stamp, now, now_ms);
             log::warn(&format!("the front's program {} capability probe timed out ({reason}); each Node binds the station's endpoint itself for now", program.display()));
             None
         }
@@ -485,12 +504,12 @@ fn usable_program(app: &Path, data: Option<&Path>, var: Option<&OsStr>) -> Optio
         }
     }
 }
-fn is_probe_timeout_in_cooldown(data: Option<&Path>, path: &Path, current_stamp: &Option<PionStamp>) -> bool {
+fn is_probe_timeout_in_cooldown(data: Option<&Path>, path: &Path, current_stamp: &Option<PionStamp>, now: Instant, now_ms: u64) -> bool {
     {
         let mut guard = PROBE_TIMEOUT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_path, cached_stamp, until)) = guard.as_ref() {
             if cached_path == path && cached_stamp == current_stamp {
-                if Instant::now() < *until {
+                if now < *until {
                     return true;
                 }
                 *guard = None;
@@ -518,13 +537,13 @@ fn is_probe_timeout_in_cooldown(data: Option<&Path>, path: &Path, current_stamp:
     let Some(retry_after_ms) = raw.get("retryAfterMs").and_then(Value::as_u64) else {
         return false;
     };
-    saved_key == stamp.key() && now_unix_ms() < retry_after_ms
+    saved_key == stamp.key() && now_ms < retry_after_ms
 }
 
-fn record_probe_timeout_backoff(data: Option<&Path>, path: &Path, stamp: Option<PionStamp>) {
+fn record_probe_timeout_backoff(data: Option<&Path>, path: &Path, stamp: Option<PionStamp>, now: Instant, now_ms: u64) {
     {
         let mut guard = PROBE_TIMEOUT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some((path.to_path_buf(), stamp.clone(), Instant::now() + PROBE_TIMEOUT_COOLDOWN));
+        *guard = Some((path.to_path_buf(), stamp.clone(), now + PROBE_TIMEOUT_COOLDOWN));
     }
     let (Some(d), Some(s)) = (data, stamp.as_ref()) else {
         return;
@@ -533,7 +552,7 @@ fn record_probe_timeout_backoff(data: Option<&Path>, path: &Path, stamp: Option<
     if let Some(parent) = file.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let retry_after_ms = now_unix_ms().saturating_add(PROBE_TIMEOUT_COOLDOWN.as_millis() as u64);
+    let retry_after_ms = now_ms.saturating_add(PROBE_TIMEOUT_COOLDOWN.as_millis() as u64);
     let payload = json!({ "v": 1, "stampKey": s.key(), "retryAfterMs": retry_after_ms });
     if let Ok(bytes) = serde_json::to_vec(&payload) {
         let seq = BACKOFF_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -622,7 +641,7 @@ enum ProbeError {
 }
 
 /// Runs `<program> --version` with a bounded timeout so a broken or wedged binary can never block launcher startup.
-fn probe_pion_mesh_support(program: &Path, within: Duration) -> std::result::Result<(), ProbeError> {
+fn probe_pion_mesh_support(program: &Path, within: Within) -> std::result::Result<(), ProbeError> {
     let mut child = Command::new(program)
         .arg("--version")
         .stdin(Stdio::null())
@@ -635,20 +654,19 @@ fn probe_pion_mesh_support(program: &Path, within: Duration) -> std::result::Res
         let _ = child.wait();
         return Err(ProbeError::Deterministic("missing stdout pipe".to_string()));
     };
-    let deadline = Instant::now() + within;
+    let deadline = within.deadline();
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
     let mut timed_out = false;
     let mut overflowed = false;
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        let Some(timeout) = poll_timeout(deadline) else {
             timed_out = true;
             break;
-        }
+        };
         let mut pfd = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: poll on one live pollfd.
-        let polled = unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(i32::MAX as u128) as libc::c_int) };
+        let polled = unsafe { libc::poll(&mut pfd, 1, timeout) };
         if polled < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
@@ -683,16 +701,16 @@ fn probe_pion_mesh_support(program: &Path, within: Duration) -> std::result::Res
     if timed_out {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(ProbeError::TimedOut(format!("--version timed out after {} ms", within.as_millis())));
+        return Err(ProbeError::TimedOut(format!("--version timed out after {within}")));
     }
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(ProbeError::TimedOut(format!("--version did not exit within {} ms", within.as_millis())));
+                    return Err(ProbeError::TimedOut(format!("--version did not exit within {within}")));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1011,17 +1029,14 @@ mod identity_tests {
 /// Where it said it listens and how it hands streams (`{"listening": path, "streams": n}`, its first line), within
 /// LISTENS_WITHIN.
 fn listening(out: &mut std::process::ChildStdout) -> Option<(String, u64)> {
-    let deadline = Instant::now() + LISTENS_WITHIN;
+    let deadline = LISTENS_WITHIN.deadline();
     let mut line = vec![];
     let mut byte = [0u8; 1];
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return None;
-        }
+        let timeout = poll_timeout(deadline)?;
         let mut fd = libc::pollfd { fd: out.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: poll on one live pollfd.
-        let polled = unsafe { libc::poll(&mut fd, 1, left.as_millis().min(i32::MAX as u128) as libc::c_int) };
+        let polled = unsafe { libc::poll(&mut fd, 1, timeout) };
         if polled < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
             continue;
         }
@@ -1107,8 +1122,9 @@ fn connect_now(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
 #[cfg(test)]
 mod engine_tests {
     use super::{
-        CurrentFront, ENGINE, Front, GENERATION, PROBE_STDOUT_LIMIT, ProbeError, STREAMS, clear_probe_timeout_backoff,
-        engine_of_args, probe_pion_mesh_support, resolve_override_path, usable_program, version_supports_mesh,
+        CurrentFront, ENGINE, Front, GENERATION, PROBE_STDOUT_LIMIT, PROBE_TIMEOUT_BACKOFF, PROBE_TIMEOUT_COOLDOWN, ProbeError,
+        STREAMS, engine_of_args, probe_pion_mesh_support, resolve_override_path,
+        usable_program_with_clock, version_supports_mesh,
     };
     use serde_json::json;
     use std::ffi::{OsStr, OsString};
@@ -1118,6 +1134,13 @@ mod engine_tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
+
+    use crate::Within;
+
+    /// Probes on a held clock: a stand-in that answers is waited for however busy the machine is.
+    const HELD: Within = Within::Held;
+    /// Already past its deadline: a probe times out however fast or slow the stand-in starts.
+    const PASSED: Within = Within::Wall(Duration::ZERO);
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
     /// Serializes tests that exercise the process-global probe timeout backoff.
@@ -1186,7 +1209,7 @@ mod engine_tests {
         // A slow binary is killed and classified as TimedOut (transient).
         let slow = dir.join("pion-slow");
         write_script(&slow, "#!/bin/sh\nsleep 5\n", true);
-        match probe_pion_mesh_support(&slow, Duration::from_millis(200)) {
+        match probe_pion_mesh_support(&slow, PASSED) {
             Err(ProbeError::TimedOut(msg)) => assert!(msg.contains("timed out"), "{msg}"),
             other => panic!("expected ProbeError::TimedOut, got {other:?}"),
         }
@@ -1199,7 +1222,7 @@ mod engine_tests {
             &format!("#!/bin/sh\nawk 'BEGIN{{for(i=0;i<{pad_len};i++) printf \" \"; printf \"modes:mesh2\\n\"}}'\n"),
             true,
         );
-        match probe_pion_mesh_support(&big, Duration::from_secs(3)) {
+        match probe_pion_mesh_support(&big, HELD) {
             Err(ProbeError::Deterministic(msg)) => assert!(msg.contains("exceeded"), "{msg}"),
             other => panic!("expected ProbeError::Deterministic(exceeded), got {other:?}"),
         }
@@ -1207,7 +1230,7 @@ mod engine_tests {
         // `modes:mesh` with exit 1 fails.
         let exit1 = dir.join("pion-exit1");
         write_script(&exit1, "#!/bin/sh\necho 'stillfail-pion 0.3.0 modes:mesh'\nexit 1\n", true);
-        match probe_pion_mesh_support(&exit1, Duration::from_secs(3)) {
+        match probe_pion_mesh_support(&exit1, HELD) {
             Err(ProbeError::Deterministic(msg)) => assert!(msg.contains("exited"), "{msg}"),
             other => panic!("expected ProbeError::Deterministic(exited), got {other:?}"),
         }
@@ -1231,43 +1254,79 @@ mod engine_tests {
         let app = dir.join("app");
         let data = dir.join("data");
         std::fs::create_dir_all(data.join("run")).unwrap();
+        // The probes' clock, moved only by the test: each read says the next of `reads` (seconds from `t0`), then the
+        // last again; the cooldown's `Instant` and the backoff file's Unix milliseconds move together.
+        let t0 = std::time::Instant::now();
+        let ms0 = 1_800_000_000_000u64;
+        let at = |secs: u64| (t0 + Duration::from_secs(secs), ms0 + secs * 1000);
+        let scripted = |reads: Vec<u64>| {
+            let next = std::cell::Cell::new(0usize);
+            move || {
+                let i = next.get();
+                next.set(i + 1);
+                at(reads[i.min(reads.len() - 1)])
+            }
+        };
+        let usable_program = |app: &Path, data: Option<&Path>, var: Option<&OsStr>, within| {
+            usable_program_with_clock(app, data, var, within, &scripted(vec![0]))
+        };
 
         // The release's own.
         let in_app = app.join("station/stillfail-pion");
         write_pion(&in_app);
-        assert_eq!(usable_program(&app, Some(&data), None), Some(in_app.clone()));
+        assert_eq!(usable_program(&app, Some(&data), None, HELD), Some(in_app.clone()));
         // An override instead of it (a blank one is none).
         let given = dir.join("pion-given");
         write_pion(&given);
-        assert_eq!(usable_program(&app, Some(&data), Some(given.as_os_str())), Some(given.clone()));
-        assert_eq!(usable_program(&app, Some(&data), Some(OsStr::new("  "))), Some(in_app.clone()));
+        assert_eq!(usable_program(&app, Some(&data), Some(given.as_os_str()), HELD), Some(given.clone()));
+        assert_eq!(usable_program(&app, Some(&data), Some(OsStr::new("  ")), HELD), Some(in_app.clone()));
         // Missing, not executable, without exact `mesh`, failing `--version`: none.
-        assert_eq!(usable_program(&app, Some(&data), Some(dir.join("pion-missing").as_os_str())), None);
+        assert_eq!(usable_program(&app, Some(&data), Some(dir.join("pion-missing").as_os_str()), HELD), None);
         let nonexec = dir.join("pion-nonexec");
         write_script(&nonexec, "#!/bin/sh\necho 'stillfail-pion 0.3.0 modes:mesh'\n", false);
-        assert_eq!(usable_program(&app, Some(&data), Some(nonexec.as_os_str())), None);
+        assert_eq!(usable_program(&app, Some(&data), Some(nonexec.as_os_str()), HELD), None);
         let mesh2 = dir.join("pion-mesh2");
         write_script(&mesh2, "#!/bin/sh\necho 'stillfail-pion 0.3.0 modes:footprint,mesh2'\n", true);
-        assert_eq!(usable_program(&app, Some(&data), Some(mesh2.as_os_str())), None);
+        assert_eq!(usable_program(&app, Some(&data), Some(mesh2.as_os_str()), HELD), None);
         let failing = dir.join("pion-fail");
         write_script(&failing, "#!/bin/sh\nexit 1\n", true);
-        assert_eq!(usable_program(&app, Some(&data), Some(failing.as_os_str())), None);
+        assert_eq!(usable_program(&app, Some(&data), Some(failing.as_os_str()), HELD), None);
 
-        // A probe that timed out is not run again for the same file within the cooldown, across a `renew` too (the
-        // backoff file), and is once the file changes.
-        let slow = dir.join("pion-slow");
-        let count = dir.join("slow-count");
-        write_script(&slow, &format!("#!/bin/sh\necho x >> '{}'\nsleep 5\n", count.display()), true);
-        let probes = || std::fs::read_to_string(&count).unwrap_or_default().lines().count();
-        assert_eq!(usable_program(&app, Some(&data), Some(slow.as_os_str())), None);
-        assert_eq!(probes(), 1);
-        assert_eq!(usable_program(&app, Some(&data), Some(slow.as_os_str())), None);
-        assert_eq!(probes(), 1, "a timed-out probe is not run again within the cooldown");
-        assert!(data.join("run/front-probe-backoff.json").is_file());
+        // A probe begun at 0 s that timed out at 10 s is not run again for the same file until 10 s + the cooldown,
+        // in this process and across a `renew` (the backoff file alike), and is once the file changes. The stand-in
+        // answers once its `ready` is there: run again within the cooldown, it would be taken.
+        let cooldown = PROBE_TIMEOUT_COOLDOWN.as_secs();
+        let slow_pion = |name: &str| {
+            let program = dir.join(name);
+            let ready = dir.join(format!("{name}-ready"));
+            write_script(
+                &program,
+                &format!("#!/bin/sh\nif [ ! -f '{}' ]; then exec sleep 10; fi\necho 'stillfail-pion 0.3.0 modes:mesh'\n", ready.display()),
+                true,
+            );
+            (program, ready)
+        };
+        for renewed in [false, true] {
+            let (slow, ready) = slow_pion(if renewed { "pion-slow-renewed" } else { "pion-slow" });
+            let probe = |reads: Vec<u64>, within| usable_program_with_clock(&app, Some(&data), Some(slow.as_os_str()), within, &scripted(reads));
+            assert_eq!(probe(vec![0, 10], PASSED), None, "begun at 0 s, timed out at 10 s");
+            assert!(data.join("run/front-probe-backoff.json").is_file());
+            std::fs::write(&ready, b"").unwrap();
+            if renewed {
+                // As a launcher after `renew` has it: only the backoff file.
+                *PROBE_TIMEOUT_BACKOFF.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            assert_eq!(probe(vec![cooldown], HELD), None, "the cooldown runs from the timeout (renewed: {renewed})");
+            assert_eq!(probe(vec![10 + cooldown - 1], HELD), None, "still within it (renewed: {renewed})");
+            assert_eq!(probe(vec![10 + cooldown], HELD), Some(slow.clone()), "probed again once it is over (renewed: {renewed})");
+            assert!(!data.join("run/front-probe-backoff.json").exists());
+        }
+        let (slow, _) = slow_pion("pion-slow-changed");
+        let probe = |reads: Vec<u64>, within| usable_program_with_clock(&app, Some(&data), Some(slow.as_os_str()), within, &scripted(reads));
+        assert_eq!(probe(vec![0, 10], PASSED), None);
         write_pion(&slow);
-        assert_eq!(usable_program(&app, Some(&data), Some(slow.as_os_str())), Some(slow.clone()));
+        assert_eq!(probe(vec![11], HELD), Some(slow.clone()), "a changed file is probed at once");
         assert!(!data.join("run/front-probe-backoff.json").exists());
-        clear_probe_timeout_backoff(Some(&data), &slow);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -9,7 +9,7 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
-import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
+import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, LAN_ONLY, NoBytes, NoLink, NotLan, type PeerBus, type Meter, type PathKind, type PeerCall, Refused, type Rtt, bytesOf, meterOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
 import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
@@ -18,6 +18,7 @@ import { answerWays, waysOf } from "./ways.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
 import { Reader } from "./serve.ts";
+import { onLan } from "./lan.ts";
 
 export const PEER_ALPN = Buffer.from("stillfail/station/1");
 /// The station transport with bytes after a head: offered first, and listed before `/1` by a station, which picks by its
@@ -225,6 +226,31 @@ async function pathNow(conn: Connection): Promise<PathKind> {
   return p?.relay ? "relay" : p?.ip ? "direct" : "unknown";
 }
 
+/// How long a request that may go only on the local network waits for its connection's path to turn direct: iroh
+/// answers a dial as its handshake ends, often on a relay, and moves it to a direct path a moment later.
+export const LAN_WAIT_MS = 3_000;
+/// How often its path is asked again meanwhile.
+const LAN_ASK_MS = 250;
+
+/// Whether `conn` goes direct on the local network (mesh/lan.ts), asked of it as `pathNow` is, again every LAN_ASK_MS
+/// for `waitMs`. Its paths not given, the connection gone meanwhile, or no path chosen by then (a connection gone or
+/// dead), throws as that (`PeerGone`), never NotLan: only a path chosen off the local network is, said as what it goes
+/// by (its relay, or its address).
+async function lanWithin(conn: Connection, waitMs: number): Promise<true | string> {
+  const until = wall.now() + waitMs;
+  for (;;) {
+    const paths = conn.pathsNow !== undefined ? await conn.pathsNow() : (conn.paths?.() ?? []);
+    if (onLan(paths)) return true;
+    if (conn.isClosed()) throw new PeerGone();
+    if (wall.now() >= until) {
+      const chosen = paths.find((p) => p.selected);
+      if (chosen === undefined) throw new PeerGone();
+      return chosen.relay ? `relay ${chosen.relay}` : (chosen.ip ?? "");
+    }
+    await wall.sleep(LAN_ASK_MS); // timer: a deadline (a new connection's path turning direct, asked again till then)
+  }
+}
+
 /// Stations of other workspaces this one shares chats with (xshare/index.ts): whether it may ask one.
 export type Outside = { reaches(target: string, workspace: string): boolean };
 
@@ -327,7 +353,7 @@ const received = (conn: Connection): number | null => {
 /// ask takes at most, `idleMs` how long a request's bytes wait for the other end to take a piece (tests shorten them).
 export function peerCall(
   endpoint: Endpoint, cloud: Cloud, given?: (id: string, workspace?: string | null) => Addr, outside?: Outside, answerMs = ANSWER_MS,
-  timing: { checkMs?: number; heardMs?: number; idleMs?: number } = {},
+  timing: { checkMs?: number; heardMs?: number; idleMs?: number; lanWaitMs?: number } = {},
   meshScope?: (target: string, workspace: string | null) => string | undefined,
 ): StationCall {
   const addr = given ?? ((id: string, workspace?: string | null) => stationAddr(cloud, id, workspace ?? null));
@@ -346,6 +372,7 @@ export function peerCall(
   const checkMs = timing.checkMs ?? CHECK_MS;
   const heardMs = timing.heardMs ?? HEARD_MS;
   const idleMs = timing.idleMs ?? IDLE_MS;
+  const lanWaitMs = timing.lanWaitMs ?? LAN_WAIT_MS;
   const connections = new Map<string, Connection>();
   /// The workspace each station was last asked in: what a connection kept to it is held to as the ways change.
   const askedIn = new Map<string, string | null>();
@@ -531,6 +558,13 @@ export function peerCall(
       try {
         const stream = body === null ? await c.openBi() : await within(answerMs, c.openBi(), late);
         opened = stream;
+        // (a request that may go only on the local network: its connection's path asked before anything is written)
+        const lan = lanOnly ? await lanWithin(c, lanWaitMs) : true;
+        if (lan !== true) {
+          log.info("mesh", `a copy not sent: its connection goes by ${lan}, not direct on the local network`, { peer: target });
+          void stream.reset(STOPPED).catch(() => {});
+          throw new NotLan("that station is not reached directly on this station's local network");
+        }
         if (meter !== null) {
           void pathNow(c).then((p) => { meter.path = p; }, () => {});
           return metered(stream, meter);
@@ -545,6 +579,7 @@ export function peerCall(
     };
     const late = lateWords(request?.method);
     const meter = meterOf(request);
+    const lanOnly = request !== null && typeof request === "object" && request[LAN_ONLY] === true;
     // What goes after the request (a file): sent as the other end takes it, however long that is; the answer is
     // waited for answerMs once they all went.
     const body = bytesOf(request);
@@ -637,6 +672,8 @@ export function peerCall(
       // Local front-to-Node Unix socket handoff failed (e.g. backlog full under local load): the remote peer QUIC
       // connection itself is healthy, so fail only this request without closing or probing/evicting the peer link.
       if (error instanceof LocalStreamHandoffError) throw mark(error);
+      // (a request kept off a path not of the local network: nothing went, and its connection is as it was)
+      if (error instanceof NotLan) throw error;
       // (its connection found gone, by this request or another: said so, whatever the stream failed with as it closed)
       if (failed !== null && found.has(failed)) throw mark(error instanceof PeerGone ? error : new PeerGone());
       // (no stream came in time on a connection that is there: it has none left to give, whatever its other end answers;

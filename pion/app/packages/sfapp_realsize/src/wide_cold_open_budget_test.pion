@@ -316,8 +316,8 @@ test "wide cold-open budget: Medium (600x900) key Place cold-open 5-dim sweep" {
         )
       })
       wide_cold_record("medium/attention", m_att, t_att, c_att, alive_pre_att)
-      // Exclude only the pre-existing rail top-left workspace badge (at 19,33 30x30 in 「星 个」) corner radius on platform=2.
-      let non_rail_ws_corner = fn(s : String) { !(s.contains("in 「星 个」 (at 19,33 30×30") && s.contains("from its edges")) }
+      // Exclude only the pre-existing rail top-left workspace badge (at 19,33 30x30 in 「星」) corner radius on platform=2.
+      let non_rail_ws_corner = fn(s : String) { !(s.contains("in 「星」 (at 19,33 30×30") && s.contains("from its edges")) }
       if !(collections::arr_filter(t_att.audit(), non_rail_ws_corner) == []) { panic("assert_eq failed at wide_cold_open_budget_test.mbt:418") }
     }
     None => { panic("abort: fail at wide_cold_open_budget_test.mbt:420: medium rail attention bell button not found in semantics") }

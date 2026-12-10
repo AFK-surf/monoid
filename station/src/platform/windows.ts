@@ -828,6 +828,8 @@ export const windows: Platform = {
   },
   /// Kiro CLI does not provide a native Windows installer.
   kiroInstall: null,
+  /// fx has no Windows build.
+  fxInstall: null,
   agyBuild: async () => (process.arch === "arm64" ? "windows_arm64" : process.arch === "x64" ? "windows_amd64" : null),
   agyStaging: (env, _url) => (env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "antigravity", "staging", "agy.exe") : null),
   installerExt: "ps1",

@@ -81,13 +81,13 @@ test("blackbox HTTP: POST /updates/{check,channel,auto,wait,} enforces RBAC, val
       assert.equal((await ask(nonMgr, "POST", "/updates", { id: "codex", repair: true })).status, 403);
     }
 
-    // 2. POST /updates/check returns station + all 11 runtime lines, with beta channel from app/CHANNEL.
+    // 2. POST /updates/check returns station + all 12 runtime lines, with beta channel from app/CHANNEL.
     const chk = await ask(owner, "POST", "/updates/check", {});
     assert.equal(chk.status, 200, chk.text);
     assert.ok(Array.isArray(chk.json), chk.text);
     assert.deepEqual(
       chk.json.map((l: any) => l.id),
-      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro"],
+      ["station", "claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx"],
     );
     const stLine = stationOf(chk.json);
     assert.ok(stLine, `missing station line: ${chk.text}`);

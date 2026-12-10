@@ -59,7 +59,7 @@ const GROUP_ORDER = new Map<string, number>(GROUPS.map((g, i) => [g, i]));
 /// The runtimes whose subscription is the Google AI Ultra plan's separate allowance for third-party coding agents: a Google
 /// account signed in through one is Google's (`agy`'s group), Google's tile offers a way of each the station runs
 /// (`ultra-<runtime>`), and a Google account's page a quick way to each. Every one of those decisions is of this list.
-export const ULTRA_RUNTIMES: readonly string[] = ["pi"];
+export const ULTRA_RUNTIMES: readonly string[] = ["pi", "fx"];
 /// The plan a profile signed in to Google AI Ultra carries (`access.plan`, `login.new` plan): a runtime of
 /// `ULTRA_RUNTIMES` may sign in to other subscriptions too.
 export const ULTRA_PLAN = "google-ai-ultra";

@@ -2519,7 +2519,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -2942,7 +2942,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -3269,7 +3269,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -3505,12 +3505,24 @@ jobs:
           restore-keys: |
             pion-client-core-git-v1-
 
+      # (the CAS's key names the pionc it was made by, byte for byte: every one of its entries is keyed from that pionc,
+      # so a CAS another build of the same pin made is never an exact hit, which would restore it cold and never save)
+      - name: Key the client-core CAS by its sources and pionc
+        id: cas-key
+        run: |
+          set -euo pipefail
+          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+          pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
+          [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
+          echo "pionc sha256 $pionc_sha"
+          echo "key=pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
+          key: ${{ steps.cas-key.outputs.key }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
@@ -3546,11 +3558,14 @@ jobs:
           set -euo pipefail
           # (a run that fails saves its CAS only when it wrote entries newer than this mark)
           [ -n "${CORE_TEST_DEADLINE:-}" ] || : > "$RUNNER_TEMP/cas-test-start"
-          # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 20 s before the job
-          # is cut, and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs
-          # none of them, and every later run starts as cold and is cut again. On branches the job cuts it as before)
+          # (on main and dispatch, under a deadline of its own: a run that cannot finish fails here, 14 s before JOB_END,
+          # and the steps after it save what it compiled for the next commit. A job cut at its 3 minutes runs none of
+          # them, and every later run starts as cold and is cut again. On branches the job cuts it as before. The 14 s:
+          # with-timeout.sh's 5 s from TERM to KILL, 1 s to stop what is left and start the next steps, the 7 s the
+          # save budget asks (saves on 2026-12-10, compressed upload in decimal MB: 273.2 MB in 5.00 s and 303.9 MB in
+          # 4.99 s cut, 105.0 MB in 3.34 s green) and 1 s)
           if [ -z "${CORE_TEST_DEADLINE:-}" ] && { [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; }; then
-            export CORE_TEST_DEADLINE="@$((JOB_END - 20))"
+            export CORE_TEST_DEADLINE="@$((JOB_END - 14))"
             run="$$-$(date +%s%N)"
             rc=0
             CORE_TEST_RUN="$run" bash scripts/with-timeout.sh "$CORE_TEST_DEADLINE" bash -euo pipefail "$0" || rc=$?
@@ -3570,6 +3585,30 @@ jobs:
           fi
           T0="$(date +%s)"
           echo "Available CPUs: $(nproc)"
+          # (to find why under pion 57380b7a no CAS key carries from one run to the next: what pionc's fingerprint reads,
+          # compared between two runs. Delete once two consecutive main runs show the same pionc sha256 and warm hits. By name alone:
+          # no other variable is printed, this log is public. Nothing here can fail the step)
+          (
+            set +euo pipefail
+            echo "::group::pionc's inputs (CAS keys across runs)"
+            if [ -n "${PIONC:-}" ]; then
+              "$PIONC" --version
+              tc="$(cd "$(dirname "$PIONC")/.." && pwd)"
+              [ -z "$tc" ] || find "$tc" -maxdepth 2 -type f | LC_ALL=C sort | while read -r f; do
+                echo "$(sha256sum "$f" | cut -c1-64) $(stat -c '%s %Y' "$f") ${f#"$tc"/}"
+              done
+              "$PIONC" cache key --json 2>&1 || echo "(pionc cache key: not in this pionc)"
+            fi
+            echo "cc: $(command -v cc) $(cc --version 2>&1 | head -n 1)"
+            echo "workspace: $RUNNER_TEMP/client-core-tests"
+            # (by name: what the fingerprint and the CAS read, never a pattern a secret could match)
+            for v in PION_CACHE_SALT PION_J2_DISABLE PION_CACHE_DIR PION_CACHE_MAX_MB PION_CAS_TRACE PION_RT_LIB PION_TARGET \
+              HOME PWD RUNNER_TEMP CC LANG LC_ALL TZ SOURCE_DATE_EPOCH PATH; do
+              eval "set=\${$v+x} val=\${$v-}"
+              [ -z "$set" ] && echo "$v (unset)" || echo "$v=$val"
+            done
+            echo "::endgroup::"
+          ) || true
           # Give the unit suites one dependency graph. The checkout keeps core_runtime
           # standalone for its C bridge, which calls the standalone initializer symbol.
           # Keep native test sources at the same paths across hosted runners for the CAS.
@@ -3794,17 +3833,21 @@ jobs:
             exit 0
           fi
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 10 ]; then
+          if [ "$left" -ge 7 ]; then
             # Keep test binaries and their metadata so the next job can run the suites from the CAS. Of ssa/ keep only
             # the `.syms` sidecars (about 5 MB): a `--profile` build (core-alloc-gate's alloc_gate, pc-scale-gate's
             # parity_cli) takes a cached object only with its sidecar, and without them it compiles every package again.
             find ~/.cache/pion/cas/ssa -type f ! -name '*.syms' -delete 2>/dev/null || true
+            # (and the temporaries of a unit pionc was compiling as the run was cut, `testbin/<key>.ssa.tmp.*` and
+            # `<key>.o.tmp.*`, about 190 MB a cut run: no run reads them again and pionc's sweep never takes them, so
+            # saved they grew the CAS to 1.2-1.3 GB. Drop this once the pinned pionc clears them itself)
+            find ~/.cache/pion/cas -mindepth 1 -maxdepth 1 -type d ! -name git -exec find {} -type f -name '*.tmp.*' -delete \; 2>/dev/null || true
             rm -rf ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             # (a run that failed or ran out of time saves what it compiled under a key of its run. The restore-keys
             # find it, and `chk cache-prune` takes it as the same kind as the full key, which replaces it)
             base="pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}"
             if [ "${{ steps.test.outcome }}" = success ]; then
-              key="$base-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+              key="${{ steps.cas-key.outputs.key }}"
             else
               key="$base-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             fi
@@ -3812,7 +3855,7 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "key=$key" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS save (${left}s left, 10 s reserve required)"
+            echo "Skipping CAS save (${left}s left, 7 s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -3825,8 +3868,16 @@ jobs:
           path: ~/.cache/pion/cas
           key: ${{ steps.save-budget.outputs.key }}
 
-      - name: Save client-core git checkouts (main / workflow_dispatch)
+      # (the git checkouts, saved when their lockfiles changed: 233,957,805 B took 4.73 s, so as much as is left then)
+      - name: Check client-core git checkouts save budget (main / workflow_dispatch)
+        id: git-budget
         if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 6 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "Skipping the git checkouts' save (${left}s left, 6 s required)"; echo "ok=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Save client-core git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true' && steps.git-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -3981,11 +4032,23 @@ jobs:
           restore-keys: |
             pion-client-core-git-v1-
 
+      # (as pion-client-core-test keys it: the CAS's key names the pionc it was made by, byte for byte: every one of its entries is keyed from that pionc,
+      # so a CAS another build of the same pin made is never an exact hit, which would restore it cold and never save)
+      - name: Key the client-core CAS by its sources and pionc
+        id: cas-key
+        run: |
+          set -euo pipefail
+          inputs="${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}"
+          pionc_sha="$(sha256sum "$PIONC" | cut -c1-64)"
+          [ "${#pionc_sha}" -eq 64 ] || { echo "::error::no pionc at '$PIONC' to key the CAS by"; exit 1; }
+          echo "pionc sha256 $pionc_sha"
+          echo "key=pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-$(printf '%s\n%s\n' "$pionc_sha" "$inputs" | sha256sum | cut -c1-64)" >> "$GITHUB_OUTPUT"
+
       - name: Restore Pion CAS
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/client-core/**', 'pion/base/**', 'pion/rules/**', 'pion/sched/**', 'pion/plugin_sdk/packages/plugin_proto/**', 'pion/plugin_registry/packages/plugin_registry/**', 'pion/station/packages/sqlite_ffi/**') }}
+          key: ${{ steps.cas-key.outputs.key }}
           restore-keys: |
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
