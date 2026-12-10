@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "dmath"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -299,4 +300,193 @@ test "小屏: the side NewChat's sheet at 320 to 480: its choices whole over its
     let faults = t.audit()
     if !(faults == []) { panic("\{side_n(w)}: audit: \{faults.join("; ")}") }
   }
+}
+
+///|
+/// The workspace's new chat page (its frame the pane's, 820 wide) and chat s-c1's side NewChat (430 wide) drawn side
+/// by side over the made-up core by automatic assignment, each call it makes kept in `calls`, those `hook` answers
+/// (true) never reaching the made-up core; the side NewChat's chat made given to `became`.
+fn side_beside_page(calls : Array[Made], hook : (String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit) -> Bool, became : Array[sfbase::ChatRef]) -> (ui::Tester, sfbase::Source) {
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name, params, bytes: Option::None, done })
+    if !hook(name, params, done) { (base.call)(name, params, done) }
+  } }
+  (src.call)("newChat.pick", codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("autoStation", codec::Json::True)])), fn(_) { })
+  sf::set_words(sfbase::fill)
+  let t = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.row(.Is(true), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    let (shown, all, _, _) = signals::untracked(fn() { sfbase::workspace_in_view(src) })
+    let w = match collections::arr_iter(all).find_first(fn(x) { x.id == "ws1" }) {
+      Some(x) => x
+      Option::None =>
+      match shown {
+        Some(x) => x
+        Option::None => panic("no workspace in view")
+      }
+    }
+    root.box(fn(m) {
+      m.width(.Is(Some(820.0)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfpages::new_chat_node(m, src, w, sfpages::NewChatNodeFrame::{
+        core: sfbase::settings_core(src, w),
+        ground: fn(_) { sf::theme().p.bg },
+        width: fn() { 820.0 },
+        apart: fn() { false },
+        pane: fn() { Option::None },
+        bar: fn(_) { },
+        over: fn(_, _) { },
+        foot: fn() { 0.0 },
+        in_place: false,
+        stays: Option::None,
+        beside: false,
+        sent: fn(_) { },
+      }, sf::window_tips())
+    }, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    root.box(fn(s) {
+      s.width(.Is(Some(430.0)), loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      sfdesk::side_chat_node(s, src, side_parent(), sfpages::side_new_tab(), sf::window_tips(), fn(c) { became.push(c) }, fn(_) { })
+    }, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    // (held to what Tester::new holds the app's own tree to: none of the tree-only audits)
+  }, w=1250.0, h=800.0, platform=0, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/side_chat_wbtest.mbt:1:1-1:1@stillfail")
+  t.run_for(ui::move_most_ms)
+  (t, src)
+}
+
+///|
+/// The send button of the page (`side` false: left of the side NewChat) or of the side NewChat, pressed.
+fn side_beside_send(t : ui::Tester, side : Bool) -> Unit {
+  let at = collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label == "发送" && s.role is view::Role::Button && (s.rect.0 >= 820.0) == side })
+  guard at.length() >= 1 else { panic("no send button of the " + (if side { "side NewChat" } else { "NewChat page" })) }
+  let (x, y, w, h) = at[0].rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+fn side_placed(station : String, name : String) -> Result[codec::Json, codec::Json] {
+  Ok(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("name", codec::Json::String(name))])))
+}
+
+///|
+test "automatic assignment: the side NewChat's asking where and the NewChat page's never wait on, drop nor let go of each other's" {
+  let calls : Array[Made] = []
+  let places : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let became : Array[sfbase::ChatRef] = []
+  let (t, src) = side_beside_page(calls, fn(name, _, done) {
+    if name != "newChat.place" { return false }
+    places.push(done)
+    true
+  }, became)
+  sfbase::writing_set_text(src, sfpages::new_chat_drafts + "ws1", "新对话页上的问题")
+  sfbase::writing_set_text(src, sfpages::side_draft_key(side_parent()), "侧边的问题")
+  t.run_for(ui::move_most_ms)
+  side_beside_send(t, true)
+  if places.length() != 1 { panic("the side NewChat did not ask where its chat goes: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
+  // (the page sends while the side NewChat's asking is out: asked too, never held for the side's)
+  side_beside_send(t, false)
+  if places.length() != 2 { panic("the NewChat page's send waited on the side NewChat's asking: \{named(calls, "newChat.place").length()} asked") }
+  // (the page's answered first: its chat made and sent, the page let go of as it becomes it)
+  places[1](side_placed("ws1/st1", "Willow"))
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "newChat.create").length() != 1 { panic("the NewChat page's chat not made") }
+  // (then the side's, answered after the page was let go of: its own still, its chat made, nothing left holding it)
+  places[0](side_placed("ws1/st1", "Willow"))
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if named(calls, "newChat.create").length() != 2 { panic("the side NewChat's chat not made once the page was let go of: \{named(calls, "newChat.create").length()} made") }
+  if became.length() != 1 { panic("the side NewChat never became its chat") }
+}
+
+///|
+test "automatic assignment: the side NewChat's chat made never takes the NewChat page's: its words sent again go to the station they were made on" {
+  let calls : Array[Made] = []
+  let seen : Array[String] = []
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let became : Array[sfbase::ChatRef] = []
+  let (t, src) = side_beside_page(calls, fn(name, params, done) {
+    if name == "newChat.place" || name == "composer.take" || name == "newChat.create" || name == "chat.send" {
+      seen.push(name + " " + settings::text(Some(params), "station"))
+    }
+    if name == "newChat.place" {
+      // (the page's put on Maple, the side's on Willow)
+      done(if named(calls, "newChat.place").length() == 1 { side_placed("ws1/st2", "Maple") } else { side_placed("ws1/st1", "Willow") })
+      return true
+    }
+    // (the page's first taking held till its chat is made, then refused: its chat made, its words not gone)
+    if name == "composer.take" && held.is_empty() && named(calls, "composer.take").length() == 1 {
+      held.push(done)
+      return true
+    }
+    false
+  }, became)
+  sfbase::writing_set_text(src, sfpages::new_chat_drafts + "ws1", "新对话页上的问题")
+  t.run_for(ui::move_most_ms)
+  side_beside_send(t, false)
+  if !(seen.contains("newChat.create ws1/st2")) { panic("the page's chat made on Maple: " + seen.join(" | ")) }
+  held[0](Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("the files could not be read"))]))))
+  t.run_for(ui::move_most_ms)
+  // (the side NewChat sends: put on Willow, its chat made there)
+  sfbase::writing_set_text(src, sfpages::side_draft_key(side_parent()), "侧边的问题")
+  t.run_for(ui::move_most_ms)
+  side_beside_send(t, true)
+  t.run_for(ui::move_most_ms)
+  if !(seen.contains("newChat.create ws1/st1")) { panic("the side's chat made on Willow: " + seen.join(" | ")) }
+  // (the page's words sent again: to Maple, where its chat was made, not asked where again)
+  let before = seen.length()
+  side_beside_send(t, false)
+  if !(seen.length() > before) { panic("the page's words not sent again: " + seen.join(" | ")) }
+  for i in before..<seen.length() {
+    if seen[i].starts_with("newChat.place") || !seen[i].ends_with(" ws1/st2") { panic("the page's words sent again elsewhere than Maple: " + seen.join(" | ")) }
+  }
+}
+
+///|
+test "大屏: the same chat in the side panel and the main pane, the side tab closed: the main pane goes on telling the core it is the chat shown" {
+  let calls : Array[Made] = []
+  let (t, src) = btw_app_tester(calls, 1280.0, 800.0, 0)
+  sfdesk::side_chat_became(side_parent(), side_parent())
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  sfdesk::side_change(src, side_parent(), "close", Some(sfpages::side_tab_of(side_parent())))
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if side_tabs_now(src).0.contains(sfpages::side_tab_of(side_parent())) { panic("the side chat's tab not closed") }
+  calls.clear()
+  t.wheel(400.0, 400.0, -600.0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let focused = collections::arr_filter(named(calls, "client.focus"), fn(m) { m.params.stringify().contains("s-c1") && m.params.stringify().contains("\"chat\"") })
+  if !(focused.length() >= 1) { panic("the main pane told the core nothing of the chat it shows once the side tab of it closed: " + collections::arr_map(calls, fn(m) { m.name }).join(",")) }
+}
+
+///|
+test "大屏: asked aside again while its chat is being made: that send untouched, the ask made as it settles, nothing of it lost" {
+  let calls : Array[Made] = []
+  let (t, src) = side_app_tester(calls, true)
+  sfpages::side_ask(src, side_parent(), Option::None, "截图放在哪个目录？", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  side_tap_send(t)
+  t.run_for(ui::move_most_ms)
+  let made = named(calls, "newChat.create")
+  guard made.length() == 1 else { panic("newChat.create called \{made.length()} times") }
+  let key = settings::text(Some(made[0].params), "key")
+  let station = settings::text(Some(made[0].params), "station")
+  let tab = sfpages::side_tab_of(sfbase::ChatRef::{ station, session: key, title: "", station_name: "" })
+  let draft = sfbase::writing(src, sfpages::side_draft_key(side_parent()))
+  let held_text = draft.field.text()
+  // (asked again while that chat is made: its tab and its draft as they were)
+  sfpages::side_ask(src, side_parent(), Option::None, "第二个问题", Option::None, 1280.0)
+  t.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src) == ([tab], tab)) { panic("the tab of the chat being made left: " + side_tabs_now(src).0.join(",")) }
+  if !(draft.field.text() == held_text) { panic("the draft being sent written into: \{draft.field.text()}") }
+  // (made: the ask made then, a side NewChat again with it)
+  (made[0].done)(Ok(codec::Json::Object(collections::ordered_map_new())))
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  if !(side_tabs_now(src).1 == sfpages::side_new_tab()) { panic("the ask not made as the chat was: " + side_tabs_now(src).0.join(",")) }
+  if !(draft.field.text() == "@[整理发布清单] 第二个问题") { panic("the ask's words: \{draft.field.text()}") }
 }

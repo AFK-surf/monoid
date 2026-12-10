@@ -26,6 +26,7 @@ pub fn side_chat_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef,
     .min_height(.Is(Some(0.0)), loc="src/sfdesk/side_chat_node.pion@stillfail")
     .clips(.Is(true), loc="src/sfdesk/side_chat_node.pion@stillfail")
     |> ignore
+    sfpages::side_pane(p)
     match sfpages::side_tab_chat(tab) {
       Some(c) => side_chat_nodes(p, src, c, tips)
       Option::None => sfpages::side_new_node(p, src, r, tips, became, failed)
@@ -42,7 +43,7 @@ fn side_chat_nodes(p : view::View, src : sfbase::Source, c : sfbase::ChatRef, ti
   let own = src.owned_by(p)
   own.lease_topic("chat", sfbase::chat_params(c)).bind_to(p)
   // (let go: where it was left told, not that it shows no more: it was never told as shown)
-  p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false) |> ignore }) |> ignore
+  p.owns(fn() { sfpages::chat_read_left(src, c, sfbase::chat_kept_from(own, c), unless_shown=true, told_left=false, quiet=true) |> ignore }) |> ignore
   sfpages::side_quiet(p)
   let shows = fn() { true }
   // (on a phone's sheet, the sheet's own ground, one with its head: sfpages' side_ground)

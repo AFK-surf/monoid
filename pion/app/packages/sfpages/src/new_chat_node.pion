@@ -56,11 +56,13 @@ pub struct NewChatNodeFrame {
 ///|
 /// What a new chat that stays where it is (a side chat's) keeps apart from the new chat page's, so that neither touches
 /// the other: its draft (`draft`, never the workspace's `new:<workspace>`), what it keeps while its chat is made
-/// (`fresh`, never sfbase's `fresh` nor its choreography), and what its frame does as the chat it showed (`sent`) was
+/// (`fresh`, never sfbase's `fresh` nor its choreography), what its sends keep (`sends`: where its chat is asked to go,
+/// the chat made for it; never the page's), and what its frame does as the chat it showed (`sent`) was
 /// not made after all or its words not taken (`failed`): the new chat shown again, what was written back in its draft.
 pub struct NewChatStays {
   pub draft : String
   pub fresh : sfbase::FreshChat
+  pub sends : NewChatSends
   pub failed : (sfbase::ChatRef) -> Unit
 }
 
@@ -79,6 +81,15 @@ fn new_frame_fresh(frame : NewChatNodeFrame) -> sfbase::FreshChat {
   match frame.stays {
     Some(s) => s.fresh
     Option::None => sfbase::fresh
+  }
+}
+
+///|
+/// What the sends of the new chat in `frame` keep: a side chat's own, else the page's.
+fn new_frame_sends(frame : NewChatNodeFrame) -> NewChatSends {
+  match frame.stays {
+    Some(s) => s.sends
+    Option::None => new_chat_state.sends
   }
 }
 
@@ -1063,18 +1074,19 @@ fn new_blocked_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace,
 fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writing) -> Unit {
   let src = on.src
   let fresh = new_frame_fresh(on.frame)
+  let sends = new_frame_sends(on.frame)
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  if signals::untracked(fn() { fresh.starting.get() }) || new_chat_state.placing {
+  if signals::untracked(fn() { fresh.starting.get() }) || sends.placing {
     return
   }
   let v = signals::untracked(on.view)
   // (its chat made already, its words not gone: they go again to the station it was made on, whichever the page shows)
   let made = signals::untracked(fn() { fresh.made.get() })
-  if made != "" && new_chat_state.made_key == made && new_chat_state.made_at != "" {
-    new_send_at(on, new_chat_state.made_at, if new_chat_state.made_name == "" { name } else { new_chat_state.made_name }, d)
+  if made != "" && sends.made_key == made && sends.made_at != "" {
+    new_send_at(on, sends.made_at, if sends.made_name == "" { name } else { sends.made_name }, d)
     return
   }
   // (by automatic assignment, a chat not made yet: where the workspace's scheduler puts it asked first, before anything
@@ -1083,9 +1095,9 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
   // after the page was let go of, nothing)
   let key = settings::text(v, "next")
   if settings::flag(v, "autoStation") && made == "" && key != "" {
-    new_chat_state.placing = true
-    new_chat_state.place_seq += 1
-    let seq = new_chat_state.place_seq
+    sends.placing = true
+    sends.place_seq += 1
+    let seq = sends.place_seq
     fresh.starting.set(true)
     sfbase::writing_starting(src, d, true)
     let let_go = fn() {
@@ -1094,12 +1106,16 @@ fn new_send_node(on : NewOn, station : String, name : String, d : sfbase::Writin
     }
     let asked : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(on.w.id)), ("station", codec::Json::String(station)), ("key", codec::Json::String(key))])
     (src.call)("newChat.place", codec::Json::Object(asked), fn(res) {
-      // (asked for a page let go of since: its composer's hold let go of, never what a newer send holds)
-      if new_chat_state.place_seq != seq {
+      // (asked for a new chat let go of since: its composer's hold let go of, and its own hold unless a newer send's
+      // asking holds it now: never left holding what nothing will let go of)
+      if sends.place_seq != seq {
         sfbase::writing_starting(src, d, false)
+        if !sends.placing {
+          fresh.starting.set(false)
+        }
         return
       }
-      new_chat_state.placing = false
+      sends.placing = false
       let_go()
       if !on.page.alive() || signals::untracked(fn() { (on.going)() }) {
         return

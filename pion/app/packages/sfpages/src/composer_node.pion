@@ -487,7 +487,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, m
     }
     // (wide-layout composer handoff: NewChat -> Chat on send via fresh_composer_at, or bidirectional sidebar
     // NewChat <-> Chat via composer_handoff_at / composer_departed; both use container=true morph on composer_move_flight)
-    let from_at = if signals::untracked(fn() { room.width() }) >= sf::page_narrow_most {
+    let from_at = if !side_pane_is(foot) && signals::untracked(fn() { room.width() }) >= sf::page_narrow_most {
       if made is Option::None && signals::untracked(fn() { sfbase::fresh.became.get() }) == Some(r) {
         let was = signals::untracked(fn() { sfbase::fresh_composer_at.get() })
         sfbase::fresh_composer_at.set(Option::None)
@@ -817,6 +817,10 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let over_in = match over_in { Some(v2) => v2, None => Option::None }
 
   let draft = w.key
+  // (a side chat's (side_pane) kept apart from the main pane's in composer_nodes, the same chat drawn in both: what
+  // flies from it and what the main pane's composers hand each other never the other's)
+  let in_side = side_pane_is(foot)
+  let node_key = if in_side { draft + "\u{1}side" } else { draft }
   let will_focus = composing_node.focus_waits == draft
   let focused = fn() { w.field.focused() }
   // (roomy, a new chat's in the page's middle: a box all along, its words over its row)
@@ -838,7 +842,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
       Some(m) => (m.send)(w)
       Option::None =>
       match signals::untracked(head) {
-        Some(v) => send_in_chat_node(src, r, v, w)
+        Some(v) => send_in_chat_node(src, r, v, w, box_key=node_key)
         Option::None => ()
       }
     }
@@ -1156,7 +1160,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (a chat's alone: what flies from it and what is set beside it find it)
     if spec.chat {
       let entry = (box, foot, sent_over, foot_shift)
-      composer_nodes.set(draft, entry)
+      composer_nodes.set(node_key, entry)
       let extra_fn = fn() {
         let (box_was, box_speed) = box.height_going_now()
         let was = if box_speed != 0.0 {
@@ -1177,23 +1181,23 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
         let one = stand.at(fn() { node_open_room(stand, wide) - 12.0 - composer_foot_at(wide) })
         sf::dmax(0.0, was - one)
       }
-      composer_extra_heights.set(draft, extra_fn)
+      composer_extra_heights.set(node_key, extra_fn)
       // (none found while its page is put by at rest (a chat's page kept as it is left: drawn nowhere, where it is not
       // the window's), nor once it is let go; found again as it wakes)
       box.on_rest(fn() {
-        if collections::ordered_map_get_mapkey(composer_nodes, draft) is Some(now) && now.0.id() == box.id() {
+        if collections::ordered_map_get_mapkey(composer_nodes, node_key) is Some(now) && now.0.id() == box.id() {
           if !ui::reduced_motion() && box.was_placed() {
-            composer_departed.v = Some((own is Some(_), box.placed_window_now()))
+            if !in_side { composer_departed.v = Some((own is Some(_), box.placed_window_now())) }
           }
-          composer_nodes.remove(draft)
-          composer_extra_heights.remove(draft)
+          composer_nodes.remove(node_key)
+          composer_extra_heights.remove(node_key)
         }
       }, wake=fn() {
         if box.alive() {
-          composer_nodes.set(draft, entry)
-          composer_extra_heights.set(draft, extra_fn)
+          composer_nodes.set(node_key, entry)
+          composer_extra_heights.set(node_key, extra_fn)
           // (kept chat page woken from a wide NewChat sidebar switch: morph composer from departed box)
-          if !ui::reduced_motion() && signals::untracked(stand.wide) >= sf::page_narrow_most {
+          if !in_side && !ui::reduced_motion() && signals::untracked(stand.wide) >= sf::page_narrow_most {
             let wake_from = match signals::untracked(fn() { sfbase::composer_handoff_at.get() }) {
               Some(rect) => {
                 sfbase::composer_handoff_at.set(Option::None)
@@ -1409,13 +1413,13 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     box.ground_drawn(.By(fn() { ground_now(box) }), loc="src/sfpages/composer_node.pion@stillfail")
     |> ignore
     box.owns(fn() {
-      match collections::ordered_map_get_mapkey(composer_nodes, draft) {
+      match collections::ordered_map_get_mapkey(composer_nodes, node_key) {
         Some((b, _, _, _)) if b.id() == box.id() => {
           if !ui::reduced_motion() && box.was_placed() {
-            composer_departed.v = Some((own is Some(_), box.placed_window_now()))
+            if !in_side { composer_departed.v = Some((own is Some(_), box.placed_window_now())) }
           }
-          composer_nodes.remove(draft)
-          composer_extra_heights.remove(draft)
+          composer_nodes.remove(node_key)
+          composer_extra_heights.remove(node_key)
         }
         _ => ()
       }
@@ -3282,8 +3286,10 @@ fn composer_sent_part_at(key : String, keep_bottom? : Bool) -> Option[(Double, D
 /// What is written sent into chat `r` from a composer made as nodes (send_in_chat's): in the list in the moment it is
 /// sent, before the core has it (sent_local: its list goes to its end for it, chat_body_node's), the composer empty at
 /// once; then what the core took (`composer.take`) goes (`chat.send`). Not taken in at all: back in the composer unless
-/// something new is written there, saying why.
-pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing) -> Unit {
+/// something new is written there, saying why. `box_key`: what the composer it is sent from is kept by in composer_nodes
+/// (a side chat's its own: composer_box_node's `node_key`), its draft's where none is said.
+pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, w : sfbase::Writing, box_key? : String) -> Unit {
+  let box_key = box_key.unwrap_or(w.key)
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
@@ -3296,7 +3302,7 @@ pub fn send_in_chat_node(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::
   ignore(marks)
   let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w)
-  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(w.key) }
+  let composer_box = if ui::reduced_motion() { Option::None } else { composer_node_box(box_key) }
   signals::start_batch()
   let row = sfbase::sent_local(rk, Some(chat_whole(src, r, v)), words, signals::untracked(fn() { up_files(w) }), going=signals::untracked(fn() { going_files(w) }), quotes=signals::untracked(fn() { sent_quotes(w) }), runs=runs, from=from, now=(src.now)())
   match composer_box {
@@ -3751,11 +3757,12 @@ pub fn composer_node_room(draft : String, at : Double) -> Option[Double] {
 
 ///|
 /// Where the composer made as nodes shown now is laid out (composer_node_box's), whichever draft's it is: none where none
-/// shows. (`at`: what its ground holds over it as words leave it is drawn, not laid out: composer_node_room's.)
+/// shows; never a side chat's (side_pane), which is no main pane's to hand over. (`at`: what its ground holds over it as
+/// words leave it is drawn, not laid out: composer_node_room's.)
 pub fn composer_node_shown(at : Double) -> Option[(Double, Double, Double, Double)] {
   ignore(at)
-  { let it = collections::ordered_map_iter_lazy(composer_nodes); while true { match (it.next)() { Some((_, c)) => {
-    if c.0.alive() {
+  { let it = collections::ordered_map_iter_lazy(composer_nodes); while true { match (it.next)() { Some((k, c)) => {
+    if c.0.alive() && !k.ends_with("\u{1}side") {
       return Some(c.0.placed_window_now())
     }
   }, None => break } } }

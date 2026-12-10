@@ -5829,7 +5829,7 @@ let triple_mark_room : Double = 14.0 + ui::Space::S1_5.px()
 pub let new_chat_drafts : String = "new:"
 
 // origin: new_chat.mbt:35:1:36:36
-let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, placing: false, place_seq: 0, made_key: "", made_at: "", made_name: "" }
+let new_chat_state : NewChatPage = NewChatPage::{ asked: "", send_seq: 0, sends: new_chat_sends_new() }
 
 // origin: new_chat.mbt:47:1:49:49
 let new_chat_asked_seq : signals::Signal[Int] = signals::signal(0)
@@ -6381,6 +6381,8 @@ let init_pages : Unit = {
   sfbase::screen_made_input.v = screen_fixture_input
   sf::picture_out_now_by.v = fn(png, said) { picture_out_now(png, copy_said=said) }
   sfbase::on_account_revoked(screen_revoke_account)
+  // (side chats' memory, an account's alone: gone as it signs out or is switched from, as their tabs are)
+  sfbase::on_account_revoked(fn(_) { side_chat_reset() })
   sfbase::on_workspace_owner_change(screen_revoke_workspace_owner)
   sfbase::on_workspace_switched.v = screen_workspace_switched
   ui::on_reset(screen_leases_reset)
