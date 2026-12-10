@@ -323,7 +323,9 @@ if part ts; then
   if touches "$ts_cloud"; then
     prep cloud deps cloud
     prep cloud-types after_cloud_types
-    if [ $full = 1 ]; then
+    # (release branch: with a part named, the cloud's tests are part station's, check-base's, below: beside the
+    # root's tests in check-linux they passed its five minutes)
+    if [ $full = 1 ] && [ -z "${STILLFAIL_CHECK_PART:-}" ]; then
       remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
     fi
   fi
@@ -959,6 +961,10 @@ if [ $full = 1 ]; then
   # station's archive command and the launcher).
   station_natives="mesh runner pion-reader cli"
   case "$(uname -s)-$(uname -m)" in Darwin-*|Linux-x86_64) station_natives="mesh runner archive-rs launcher pion-reader cli" ;; esac
+  if [ -n "${STILLFAIL_CHECK_PART:-}" ] && part station && [ $full = 1 ] && touches '^cloud/|^shared/(lock|log-keep|rules-runtime)\.ts$|^client/core-ts/src/lock-form\.ts$|^rules/js/|^bin/stillfail(\.ps1)?$'; then
+    prep cloud deps cloud
+    remembered "tests: cloud" "cloud client/i18n shared/lock.ts shared/log-keep.ts shared/rules-runtime.ts client/core-ts/src/lock-form.ts rules/js bin/stillfail bin/stillfail.ps1" after cloud sh -c 'cd cloud && pnpm test'
+  fi
   if part station && touches_but "$station_paths" "$station_paths_but"; then
     prep station deps station
     step "typecheck: station" after station sh -c 'cd station && pnpm exec tsgo --noEmit'

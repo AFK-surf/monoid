@@ -6,7 +6,7 @@ let STATUS_TASKS_MOST : Int = 50
 let STATUS_WAITING_WINDOW_MS : Int64 = 7L * 24L * 60L * 60L * 1000L
 
 fn local_status(w : World,dir : String) -> Result[String,String] {
-  if owner(w,dir + "/hub.json") == 0 { return Err("station is not running") }
+  if owner(dir + "/hub.json") == 0 { return Err("station is not running") }
   let record = read_object(w,dir + "/health.json")?
   let version = string_field(record,"version")
   if version != "" { return Ok("Station " + version + " running (pid " + json::stringify(field_value(record,"pid")) + ")") }

@@ -301,7 +301,7 @@ fn channel(w : World,args : Array[String],names : Array[String],data : String) -
 }
 
 fn file_request(w : World,dir : String,req : String,answer : String,value : String,timeout : Int) -> Result[String,String] {
-  if owner(w,dir + "/hub.json") == 0 { return Err("station is not running") }
+  if owner(dir + "/hub.json") == 0 { return Err("station is not running") }
   let watch = host_watch_dir(dir.as_cstr())
   if watch < 0 { return Err("cannot watch station run directory") }
   let r : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,host_runtime::CancelToken::new())

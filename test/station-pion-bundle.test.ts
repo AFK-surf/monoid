@@ -171,7 +171,9 @@ exit 1
 });
 
 test("existing targets' cache keys remain byte-for-byte identical to origin/main's scripts/native.ts", (t) => {
-  const show = spawnSync("git", ["show", "origin/main:scripts/native.ts"], { cwd: repoRoot, encoding: "utf8" });
+  // (release branch: its base is yesterday's main, whose scripts/native.ts the keys are held to, not today's)
+  const base = spawnSync("git", ["merge-base", "origin/main", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).stdout.trim() || "origin/main";
+  const show = spawnSync("git", ["show", `${base}:scripts/native.ts`], { cwd: repoRoot, encoding: "utf8" });
   if (show.status !== 0) {
     t.skip("origin/main ref unavailable in checkout");
     return;
