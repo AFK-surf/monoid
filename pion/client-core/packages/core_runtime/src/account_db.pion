@@ -342,7 +342,9 @@ fn open_checked_account_db(sh : shell::Shell, db_name : String) -> Result[(sql::
       let _ = store::ensure_chat_indexes_later(acct.db, fn(name : String) -> Bool {
         name == "chat_recent" || name == "chat_client" || name == "chat_marks"
       })
-      let _ = acct.db.exec("DROP INDEX IF EXISTS chat_marked")
+      if objects.get("chat_marked").is_some() {
+        let _ = acct.db.exec("DROP INDEX chat_marked")
+      }
     }
     sql::SqlResult::Err(_) => ()
   }
