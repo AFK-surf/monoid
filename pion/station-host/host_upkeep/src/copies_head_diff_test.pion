@@ -1,6 +1,7 @@
 import "base_codec"
 import "crypto"
 import "host_mesh"
+import "station_common"
 import "station_replica"
 import "station_sys"
 
@@ -137,4 +138,67 @@ test "a whole head given a base goes only onto that head, and a place taking pat
     Ok(_) => panic("no digest taken for done")
   }
   let _ = remove_tree_under_root(parent, root)
+}
+
+// The SFP1 format as Node reads it (station/test/replica-patch.test.ts): the shared golden vectors.
+fn hd_golden() -> base_codec::Json {
+  let candidates = [
+    "station/test/replica-patch-golden.json",
+    "../../station/test/replica-patch-golden.json",
+    "../../../station/test/replica-patch-golden.json",
+    "../../../../station/test/replica-patch-golden.json",
+    "../../../../../station/test/replica-patch-golden.json",
+  ]
+  for path in candidates {
+    match station_sys::read_file_strict_capped(path, 1048576L) {
+      Ok(b) => match base_codec::json_parse(b.to_string()) {
+        Ok(v) => return v
+        Err(e) => panic("golden JSON parse failed: " + e)
+      }
+      Err(_) => ()
+    }
+  }
+  panic("unable to locate station/test/replica-patch-golden.json")
+}
+
+fn hd_hex(s : String) -> Bytes {
+  let raw = s.to_bytes()
+  let out = Bytes::new(raw.length() / 2)
+  let nib = fn(c : Int) -> Int { if c >= 0x61 { c - 0x61 + 10 } else { c - 0x30 } }
+  for i in 0..<out.length() {
+    out[i] = ((nib(raw[2 * i].to_int() & 0xFF) << 4) | nib(raw[2 * i + 1].to_int() & 0xFF)).to_byte()
+  }
+  out
+}
+
+fn hd_cases(doc : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(doc, key) {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("missing " + key)
+  }
+}
+
+fn hd_str(o : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(o, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("missing " + key)
+  }
+}
+
+test "SFP1 golden vectors: valid patches give their bytes, malformed ones are refused" {
+  let doc = hd_golden()
+  for c in hd_cases(doc, "valid") {
+    let target = hd_hex(hd_str(c, "target"))
+    match station_replica::apply_patch(hd_hex(hd_str(c, "base")), hd_hex(hd_str(c, "patch")), target.length()) {
+      Ok(got) => debug_assert(got.to_string() == target.to_string(), hd_str(c, "note"))
+      Err(e) => panic(hd_str(c, "note") + ": " + e)
+    }
+  }
+  for c in hd_cases(doc, "invalid") {
+    let size = match station_common::json_int64_field(c, "size") { Some(n) => n.to_int(); None => panic("size") }
+    match station_replica::apply_patch(hd_hex(hd_str(c, "base")), hd_hex(hd_str(c, "patch")), size) {
+      Ok(_) => panic("applied: " + hd_str(c, "note"))
+      Err(e) => debug_assert(e.starts_with("head patch does not apply"), e)
+    }
+  }
 }
