@@ -399,6 +399,7 @@ export const AgentsLive = (control: Control) =>
           kiro,
         ],
         mcpUrl: () => door?.url ?? "",
+        mcpServersFor: (session) => mcp.externalServersFor(session),
         toolsHeard: (session) => mcp.heard(session),
         internal: new InternalChat(),
         link: pageOf,
@@ -829,6 +830,7 @@ export const AgentsLive = (control: Control) =>
           traces: () => meshSide.traces ?? null,
           runtimeOf: (session) => store.getSession(session)?.runtime ?? undefined,
           dynamicTools: (session) => managedMcp.exposedFor(store.sessionWs(session) ?? cloud.home()),
+          resolveDynamicTool: (session, name, server) => managedMcp.resolveToolFor(store.sessionWs(session) ?? cloud.home(), name, server),
         },
       );
 
@@ -863,6 +865,7 @@ export const AgentsLive = (control: Control) =>
       jobs.setSandboxes((name, workspace) => sandboxesFor(workspace).find((s) => s.name === name) ?? null);
       sharing = new Sharing({
         data, config, cloud,
+        sign: (message) => key.sign(message),
         ask: (station, workspace, request) => remote.ask(station, workspace === null ? request : { workspace, ...request }),
         agentHome: () => settings().agentHome,
         env: process.env as Record<string, string | undefined>,

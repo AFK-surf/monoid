@@ -68,7 +68,7 @@ import { kimiSignedIn, machineProxy } from "../agents/profiles.ts";
 import type { Cloud } from "../cloud/state.ts";
 import { Refused } from "../mesh/bus.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { Fibers } from "../ops/fibers.ts";
+import { Fibers, wall } from "../ops/fibers.ts";
 import { PrivateFile, writePrivateSoon } from "../ops/files.ts";
 import { FollowedTree } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
@@ -81,8 +81,9 @@ import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
-import { clipped, emptyPool, POOL_GONE_SETTLED, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readPoolKept, type PoolTarget, targetKey, targetOf } from "./pool.ts";
+import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
+import { verifyMembership } from "../mesh/credential.ts";
 
 type Json = any;
 
@@ -199,6 +200,8 @@ export type SharingDeps = {
   /// one, `formerly`): it is neither told nor asked anything, as this station would answer itself.
   itself?: (station: string) => boolean;
   clock?: Clock.Clock;
+  /// Signs `message` with this station's key (hex): its records of a workspace's pool hosts (share/pool.ts).
+  sign?: (message: string) => string;
   /// Whether this station takes automatically assigned chats (`acceptAutoChats`) and whether it only runs tasks (a rig
   /// in its home workspace): what it tells the others of itself as that changes (share.autoChats).
   autoChats?: () => { accept: boolean; tasksOnly: boolean };
@@ -269,6 +272,9 @@ const whoSaid = (e: unknown) => (e instanceof Refused ? "them" : "here");
 /// in as the cloud's list has it (NOT_THERE), any while that list is not known (STATIONS_UNKNOWN), and one asking of a
 /// share it does not have (NOT_SHARED: no longer shared, or moved and forgotten).
 const NOT_FOR_IT = "that share is not for this station";
+/// How soon an account pool not reached as it was asked what may be borrowed is asked again, doubling to the most.
+const POOL_LIST_RETRY_MS = 5_000;
+const POOL_LIST_RETRY_MOST_MS = 5 * 60_000;
 const NOT_THERE = "that share is not for this station's workspaces";
 const STATIONS_UNKNOWN = "this station does not know its workspaces' stations yet";
 const NOT_SHARED = "this station does not share that";
@@ -356,17 +362,40 @@ function poolAgyLent(lent: Json): Json {
   return { runtime: "agy", token: pick(lent?.token, POOL_AGY_TOKEN), email: typeof lent?.email === "string" ? lent.email : null, auth_method: typeof lent?.auth_method === "string" ? lent.auth_method : null, stored: pick(lent?.stored, POOL_AGY_STORED), expiresAt: lent.expiresAt };
 }
 
+/// Whether two lists of pool hosts name the same ones (each by station and workspace) with the same names.
+function sameHosts(a: PoolHostRecord["hosts"], b: PoolHostRecord["hosts"]): boolean {
+  const key = (h: PoolHostRecord["hosts"][number]) => `${h.workspace}/${h.station}/${h.name}`;
+  const x = a.map(key).sort();
+  const y = b.map(key).sort();
+  return x.length === y.length && x.every((k, i) => k === y[i]);
+}
+
 /// What both of two pool configs allow (a lease's targets in both, the hosts trusted in both), with `next`'s gones owed
 /// and `before`'s revision: what stands when `next` could not be kept.
-function poolMeet(before: PoolKept, next: PoolKept): PoolKept {
+/// `resign`: a console's record narrowed so, signed anew by this station.
+function poolMeet(before: PoolKept, next: PoolKept, home: string | null, resign: (ws: string, owner: string, r: PoolHostRecord) => PoolHostRecord): PoolKept {
   const leases = next.role !== "pool" || before.role !== "pool" ? [] : next.leases.flatMap((l) => {
     const had = before.leases.find((b) => b.share_id === l.share_id && b.profile_id === l.profile_id);
     if (had === undefined) return [];
-    return [{ ...l, targets: l.targets.filter((t) => had.targets.some((x) => x.workspace === t.workspace && x.station === t.station)) }];
+    return [{ ...l, targets: l.targets.filter((t) => had.targets.some((x) => x.workspace === t.workspace && x.station === t.station && x.scope === t.scope)) }];
   });
-  const same = (a: PoolHost, b: PoolHost) => a.station === b.station && a.workspace === b.workspace && a.source === b.source && (a.consumerWorkspace ?? null) === (b.consumerWorkspace ?? null);
-  const hosts = next.hosts.filter((h) => before.hosts.some((b) => same(b, h)));
-  return { revision: before.revision, role: next.role === before.role ? next.role : "none", leases, hosts, told: next.told, owed: next.owed };
+  // (each workspace's records of its pool hosts: those in both, as `next` dates them)
+  // (each workspace's records of its pool hosts: a console's narrowed to those in both, signed anew where narrowed)
+  const records: Record<string, PoolHostRecords> = structuredClone(next.records);
+  for (const [ws, by] of Object.entries(records)) {
+    for (const [owner, r] of Object.entries(by.consoles ?? {})) {
+      const was = before.records[ws]?.consoles?.[owner]?.hosts ?? [];
+      const both = r.hosts.filter((h) => was.some((b) => b.station === h.station && b.workspace === h.workspace));
+      if (both.length < r.hosts.length) by.consoles![owner] = resign(ws, owner, { ...r, hosts: both });
+    }
+  }
+  // (this machine's own hosts in both; paused where either is; nothing borrowed where either is a pool, until a config
+  // is written)
+  const local = next.local.filter((h) => before.local.some((b) => b.station === h.station && b.workspace === h.workspace && (b.consumerWorkspace ?? null) === (h.consumerWorkspace ?? null)));
+  const paused = before.paused || next.paused;
+  const borrowBlocked = before.role === "pool" || next.role === "pool" || before.borrowBlocked === true;
+  const role = next.role === before.role ? next.role : "none";
+  return { revision: before.revision, role, leases, hosts: hostsOf({ role, records, local, paused, borrowBlocked }, home), told: next.told, owed: next.owed, heard: next.heard, records, local, paused, owned: before.owned, ...(borrowBlocked ? { borrowBlocked } : {}), ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
 }
 
 class TooLarge extends Error {}
@@ -503,6 +532,16 @@ export class Sharing {
   /// Stations still to be told what this station says of itself (share.autoChats): each once a run, again as it
   /// changes, again later where one did not answer.
   private autoUntold = new Set<string>();
+  /// The workspaces whose records of their pool hosts each other station is still to be told (`share.poolHosts`).
+  private poolHostsUntold = new Map<string, Set<string>>();
+  private poolHostsMet = new Set<string>();
+  /// How many times each workspace's records of its pool hosts changed here this run (a telling under way when one
+  /// changes is told again).
+  private poolHostsSeq = new Map<string, number>();
+  /// The pools being asked what may be borrowed (`poolListSoon`).
+  private poolListing: { run: Promise<void>; again: boolean } | null = null;
+  private poolListRetryMs = POOL_LIST_RETRY_MS;
+  private poolListRetryStop: (() => void) | null = null;
   /// What this station told of itself last (null: nothing yet this run).
   private autoSaid: string | null = null;
   /// The skills' files read, hashed and written off the station's thread (stillfail-pion), let go idle.
@@ -724,7 +763,10 @@ export class Sharing {
     if (self === null || rosters === null) return;
     const said = JSON.stringify(self);
     if (said === this.autoSaid) return;
+    const was = this.autoSaid;
     this.autoSaid = said;
+    // (an account pool asked again as this station goes on or off the whitelist: what it lends by it follows)
+    if (was !== null && this.pool.hosts.length > 0) this.poolListSoon();
     for (const peer of rosters.keys()) if (this.deps.itself?.(peer) !== true) this.autoUntold.add(peer);
     this.outboundChangeSeq++;
     if (send) void this.tellAuto(rosters);
@@ -909,7 +951,8 @@ export class Sharing {
   /// What this station shares now, by id: what it is and who may use it, as configured (nothing of it read).
   private shares(): Map<string, Shared> {
     const out = new Map<string, Shared>();
-    for (const p of this.profiles()) {
+    const profiles = this.profiles();
+    for (const p of profiles) {
       if (!isObject(p.share) || p.share.borrowed === true || typeof p.share.id !== "string") continue;
       const auto = p.share.allowAuto === true;
       out.set(p.share.id, { kind: "profile", name: String(p.name ?? p.id), allow: auto ? this.autoAllow(p.share.allow) : Array.isArray(p.share.allow) ? p.share.allow : null, ...(auto ? { allowAuto: true } : {}), profile: p });
@@ -918,9 +961,10 @@ export class Sharing {
     // A profile an account pool lends and that is shared with no station of this one's workspaces: lent to the
     // pool's targets alone (`externalAllowed`), to none of them (`allow: []`).
     if (this.pool.role === "pool") {
+      const byId = new Map(profiles.filter((x) => typeof x?.id === "string").map((x) => [x.id as string, x]));
       for (const lease of this.pool.leases) {
         if (out.has(lease.share_id)) continue;
-        const p = this.profiles().find((x) => x?.id === lease.profile_id);
+        const p = byId.get(lease.profile_id);
         if (!p || (isObject(p.share) && typeof p.share.id === "string")) continue;
         out.set(lease.share_id, { kind: "profile", name: String(p.name ?? p.id), allow: [], profile: p, pool: true });
       }
@@ -1040,6 +1084,9 @@ export class Sharing {
       this.reconcile();
     }));
     this.notifyAutoChats();
+    // (a consumer asks its account pools what it may borrow as each membership token comes: its workspaces said, or
+    // its word renewed before the pools' copy of it ends, share/pool.ts `heard`)
+    this.deps.cloud.onMembership = () => this.poolListSoon();
     this.reconcile();
   }
 
@@ -1058,6 +1105,8 @@ export class Sharing {
     this.slotRenewCancel = null;
     this.poolKeepStop?.();
     this.poolKeepStop = null;
+    this.poolListRetryStop?.();
+    this.poolListRetryStop = null;
     await this.time.close();
     await this.program.close();
     // (the links' turn, files alone, done; a pass still asking other stations is not waited for, its watches refused)
@@ -1158,6 +1207,7 @@ export class Sharing {
       moved.tell = moved.tell.filter((peer) => peer !== moved.to && !itself(peer) && (rosters === null || rosters.has(peer)));
       if (moved.tell.length === 0) delete state.moved[id];
     }
+    this.poolLegacy();
     await this.dropUntrustedPool();
     if (rosters !== null) {
       for (const [id, had] of Object.entries(state.borrowed)) {
@@ -1187,10 +1237,24 @@ export class Sharing {
     const state = this.readState();
     const itself = (station: string) => this.deps.itself?.(station) === true;
     if (rosters !== null) {
+      // (each other station's records of the pool hosts of the workspaces both are in, met once a run where this
+      // station keeps any of that workspace: share/pool.ts; one keeping none asks nobody, told by those that keep some)
+      for (const [peer, of] of rosters) {
+        if (itself(peer)) continue;
+        for (const ws of of) {
+          const r = this.pool.records[ws];
+          if (r === undefined || (r.member === undefined && Object.keys(r.consoles ?? {}).length === 0)) continue;
+          // (met for each workspace both are in: one they are in together later is met then)
+          if (this.poolHostsMet.has(`${peer}\n${ws}`)) continue;
+          this.poolHostsMet.add(`${peer}\n${ws}`);
+          (this.poolHostsUntold.get(peer) ?? this.poolHostsUntold.set(peer, new Set()).get(peer)!).add(ws);
+        }
+      }
       const peers = new Set<string>(rosters.keys());
       for (const hosted of Object.values(state.hosted)) for (const p of Object.keys(hosted.told)) peers.add(p);
       for (const moved of Object.values(state.moved)) for (const p of moved.tell) peers.add(p);
       for (const p of this.autoUntold) peers.add(p);
+      for (const p of this.poolHostsUntold.keys()) peers.add(p);
       for (const peer of peers) {
         if (!itself(peer) && rosters.has(peer)) {
           const failed = this.peerFailedSeq.get(peer);
@@ -1321,6 +1385,10 @@ export class Sharing {
           } else pending = true;
         }
       }
+    }
+    if (this.poolHostsUntold.has(peer)) {
+      if (await this.tellPoolHosts(peer, rosters)) progressed = true;
+      else pending = true;
     }
     if ([...this.shares().values()].some((x) => x.allowAuto === true) && !this.autoPeersChecked.has(peer)) {
       try {
@@ -1910,6 +1978,12 @@ export class Sharing {
     if (method === "share.slots") return this.heardSlots(peer, id, request);
     if (method === "share.slotRelease") return this.handleSlotRelease(peer, id, request);
     if (method === "share.slotRenew") return this.handleSlotRenew(peer, request);
+    // Another station of a workspace says its records of the workspace's pool hosts (share/pool.ts).
+    if (method === "share.poolHosts") {
+      const ws = typeof request?.workspace === "string" ? request.workspace : workspace ?? this.deps.cloud.home();
+      if (ws === null || (workspace !== undefined && workspace !== ws)) throw new Error("not a station of that workspace");
+      return this.heardPoolHosts(peer, ws, request);
+    }
     const state = this.readState();
     const moved = state.moved[id];
     if (moved && method === "share.version") return { moved: moved.to };
@@ -3616,6 +3690,33 @@ export class Sharing {
     } catch {
       this.pool = emptyPool();
     }
+    // (a pool.json from before `local`: the hosts its machine's agent put are this machine's own)
+    if (this.pool.local.length === 0 && Object.keys(this.pool.records).length === 0) this.pool.local = this.pool.hosts.filter((h) => h.source === "local");
+    // (its managers' hosts not made a record yet, whatever the role or the other workspaces' records (a Pion station
+    // keeps them aside, and its hosts as they came): kept aside to be made one where this station is not known yet)
+    const home = this.deps.cloud.home();
+    const legacy = legacyHostsOf(this.pool, home);
+    if (legacy.length > 0) this.pool.legacyHosts = legacy;
+    else delete this.pool.legacyHosts;
+    // (made records where this station is known now: `poolLegacy` once it is, else)
+    if ((this.pool.legacyHosts ?? []).length > 0 && this.me() !== null && this.deps.sign !== undefined) {
+      this.pool.records = this.poolRecords(this.pool);
+      // (only those made a record let go: one whose workspace is not known yet kept aside until it is)
+      const left = legacyHostsOf(this.pool, home);
+      if (left.length > 0) this.pool.legacyHosts = left;
+      else delete this.pool.legacyHosts;
+    }
+    // (the hosts as the records make them now, as the role says: a Pion station before keeps the records level, not
+    // the hosts; a pool trusts none, its copies taken back as it starts; a managers' host not made a record yet, this
+    // station not known yet, trusted still until it is: `poolLegacy`)
+    this.pool.hosts = hostsOf(this.pool, home);
+    if (this.pool.role !== "pool" && this.pool.borrowBlocked !== true) for (const h of this.pool.legacyHosts ?? []) if (this.pool.records[h.consumerWorkspace ?? home ?? ""]?.member === undefined && !this.pool.hosts.some((x) => x.station === h.station && x.workspace === h.workspace && x.consumerWorkspace === h.consumerWorkspace)) this.pool.hosts.push(h);
+    // (the stations heard whose word ended, or one kept without it, let go as it is read)
+    const now = Math.floor(wall.now() / 1000);
+    for (const [ws, by] of Object.entries(this.pool.heard)) {
+      for (const [station, k] of Object.entries(by)) if (k.exp <= now) delete by[station];
+      if (Object.keys(by).length === 0) delete this.pool.heard[ws];
+    }
   }
 
   /// pool.json written through (0600), the latest only.
@@ -3699,12 +3800,149 @@ export class Sharing {
     return this.pool.role === "pool" ? (this.pool.leases.find((l) => l.profile_id === p.id)?.share_id ?? null) : null;
   }
 
-  /// Whether station `station` of workspace `workspace` may borrow pool share `id` now: a target of its lease, its
-  /// profile still one that is lent.
+  /// Whether station `station` of workspace `workspace` may borrow pool share `id` now: a target of its lease (named,
+  /// or heard of a whole workspace it names, `poolConcrete`), its profile still one that is lent.
   private externalAllowed(id: string, workspace: string, station: string): boolean {
     const lease = this.poolLease(id);
-    if (!lease || !lease.targets.some((t) => t.workspace === workspace && t.station === station)) return false;
-    return this.poolRefusal(this.profiles().find((p) => p?.id === lease.profile_id)) === null;
+    return lease !== undefined && this.leaseAllowed(lease, workspace, station);
+  }
+
+  /// `externalAllowed` of a lease in hand (`byId`: the profiles by id, read once for a walk of every lease).
+  private leaseAllowed(lease: PoolKept["leases"][number], workspace: string, station: string, byId?: Map<string, Json>): boolean {
+    if (this.pool.role !== "pool" || !this.poolLends(lease, workspace, station)) return false;
+    return this.poolRefusal(byId !== undefined ? byId.get(lease.profile_id) : this.profiles().find((p) => p?.id === lease.profile_id)) === null;
+  }
+
+  /// This station's profiles by id, for a walk of every lease.
+  private profilesById(): Map<string, Json> {
+    const out = new Map<string, Json>();
+    for (const p of this.profiles()) if (typeof p?.id === "string") out.set(p.id, p);
+    return out;
+  }
+
+  /// Whether lease `lease` lends to station `station` of workspace `ws` now, as `poolConcrete` lists it, without
+  /// listing the whole workspace.
+  private poolLends(lease: PoolKept["leases"][number], ws: string, station: string, pool: PoolKept = this.pool): boolean {
+    return lease.targets.some((t) => !isZone(t) && t.workspace === ws && t.station === station) || this.poolZoneLends(lease, ws, station, pool);
+  }
+
+  /// Whether a whole workspace's target of lease `lease` lends to station `station` of `ws` now: heard, its word not
+  /// ended, on the whitelist where the target lends by it.
+  private poolZoneLends(lease: PoolKept["leases"][number], ws: string, station: string, pool: PoolKept = this.pool): boolean {
+    const zone = lease.targets.find((t) => isZone(t) && t.workspace === ws);
+    const k = pool.heard[ws]?.[station];
+    return zone !== undefined && k !== undefined && k.exp > Math.floor(wall.now() / 1000) && (zone.scope === "all" || k.auto);
+  }
+
+  /// The stations a lease lends to now: those it names, and each heard of a whole workspace it names whose word has
+  /// not ended (`heard`; for a `whitelist` one, each that last said it takes automatically assigned chats).
+  private poolConcrete(lease: PoolKept["leases"][number], pool: PoolKept = this.pool): PoolTarget[] {
+    const out = lease.targets.filter((t) => !isZone(t));
+    const seen = new Set(out.map((t) => targetKey(t)));
+    const now = Math.floor(wall.now() / 1000);
+    for (const z of lease.targets) {
+      if (!isZone(z)) continue;
+      for (const [station, k] of Object.entries(pool.heard[z.workspace] ?? {})) {
+        const key = targetKey({ workspace: z.workspace, station });
+        if (k.exp <= now || !(z.scope === "all" || k.auto) || seen.has(key)) continue;
+        seen.add(key);
+        out.push({ workspace: z.workspace, station });
+      }
+    }
+    return out;
+  }
+
+  /// A consumer's ask as workspace `as` (`askedAsPool`) with the cloud's word that it is one of that workspace's
+  /// stations (`proof`, mesh/credential.ts `verifyMembership`, by this station's own grant keys and origin): kept as
+  /// heard (`heard`) until its word ends, with whether it takes automatically assigned chats (`accept_auto_chats`), a
+  /// target of each lease naming that whole workspace from then on. One heard before that shows no word now, or one
+  /// that does not hold (expired, another workspace's, forged), is forgotten and owed its `gone` of what it was lent
+  /// so. Whether its word holds now.
+  private async poolZoneHeard(peer: string, as: string, request: Json): Promise<boolean> {
+    let why: string | null = request?.proof === undefined ? "no membership token" : null;
+    let exp = 0;
+    if (why === null) try {
+      ({ exp } = verifyMembership(request.proof, this.deps.cloud.grantKeys(null), typeof this.deps.cloud.state?.origin === "string" ? this.deps.cloud.state.origin : "", peer, as));
+    } catch (e) {
+      why = (e as Error).message;
+    }
+    const auto = request?.accept_auto_chats === true;
+    const had = this.pool.heard[as]?.[peer];
+    if (why === null) {
+      if (had?.auto === auto && had.exp >= exp) return true;
+      const lent = this.poolLentTo(as, peer);
+      // (kept in the order last heard, the oldest let go past POOL_HEARD_MOST)
+      const of = (this.pool.heard[as] ??= {});
+      delete of[peer];
+      of[peer] = { auto, exp: Math.max(exp, had?.exp ?? 0) };
+      this.trimHeard();
+      const key = targetKey({ workspace: as, station: peer });
+      // (off the whitelist now: owed its gone, told again as it is on it again; on it again: lent, owed no gone)
+      this.poolWithdraw(as, peer, lent);
+      const byId = this.profilesById();
+      for (const l of this.pool.leases) {
+        const to = this.pool.owed[l.share_id];
+        if (to === undefined || !to.includes(key) || !this.leaseAllowed(l, as, peer, byId)) continue;
+        const left = to.filter((k) => k !== key);
+        if (left.length > 0) this.pool.owed[l.share_id] = left;
+        else delete this.pool.owed[l.share_id];
+      }
+    } else {
+      if (had === undefined) return false;
+      this.forgetHeard(as, peer);
+    }
+    await this.writePool();
+    if (this.pool.role === "pool") this.kickPool();
+    return why === null;
+  }
+
+  /// Whether a lease names station `station` of workspace `ws` itself (never only as one of a whole workspace).
+  private poolNamed(ws: string, station: string): boolean {
+    return this.pool.leases.some((l) => l.targets.some((t) => !isZone(t) && t.workspace === ws && t.station === station));
+  }
+
+  /// Station `station` of workspace `ws` no longer heard: owed its `gone` of each share it was lent so alone.
+  private forgetHeard(ws: string, station: string): void {
+    const lent = this.poolLentTo(ws, station);
+    delete this.pool.heard[ws]?.[station];
+    if (this.pool.heard[ws] !== undefined && Object.keys(this.pool.heard[ws]!).length === 0) delete this.pool.heard[ws];
+    this.poolWithdraw(ws, station, lent);
+  }
+
+  /// The shares station `station` of workspace `ws` has of this pool: lent to it now, told of, or a slot of held.
+  private poolLentTo(ws: string, station: string): Set<string> {
+    const key = targetKey({ workspace: ws, station });
+    const out = new Set<string>();
+    if (this.pool.role !== "pool") return out;
+    const byId = this.profilesById();
+    for (const l of this.pool.leases) if (this.leaseAllowed(l, ws, station, byId) || this.pool.told[l.share_id]?.[key] !== undefined) out.add(l.share_id);
+    for (const slot of this.hostedSlots.values()) if (slot.peer === station && slot.as === ws) out.add(slot.shareId);
+    return out;
+  }
+
+  /// Each of shares `had` station `station` of workspace `ws` is lent no longer: its `gone` owed (kept before
+  /// anything else of it is let go), its being told and its slots let go.
+  private poolWithdraw(ws: string, station: string, had: Set<string>): void {
+    const key = targetKey({ workspace: ws, station });
+    for (const id of had) {
+      if (this.externalAllowed(id, ws, station)) continue;
+      this.owe(id, key);
+      delete this.pool.told[id]?.[key];
+      this.dropHostedSlots(id, station, ws);
+    }
+  }
+
+  /// `heard` kept within POOL_HEARD_MOST, the stations heard longest ago let go.
+  private trimHeard(): void {
+    let n = Object.values(this.pool.heard).reduce((a, by) => a + Object.keys(by).length, 0);
+    for (const ws of Object.keys(this.pool.heard)) {
+      for (const station of Object.keys(this.pool.heard[ws]!)) {
+        if (n <= POOL_HEARD_MOST) return;
+        delete this.pool.heard[ws]![station];
+        n--;
+      }
+      if (Object.keys(this.pool.heard[ws]!).length === 0) delete this.pool.heard[ws];
+    }
   }
 
   /// The pool station `station` (of `workspace`, lending to this station's workspace `as`; any where not said) this
@@ -3718,7 +3956,10 @@ export class Sharing {
   /// `Outside`): a pool station it takes leases from, a target of one of its own leases, or one still owed a `gone`.
   reachesOutside(target: string, workspace: string): boolean {
     if (this.poolHostOf(target, workspace) !== undefined) return true;
-    if (this.pool.role === "pool" && this.pool.leases.some((l) => l.targets.some((t) => t.workspace === workspace && t.station === target))) return true;
+    if (this.pool.role === "pool") {
+      const byId = this.profilesById();
+      if (this.pool.leases.some((l) => this.leaseAllowed(l, workspace, target, byId))) return true;
+    }
     const key = targetKey({ workspace, station: target });
     return Object.values(this.pool.owed).some((to) => to.includes(key));
   }
@@ -3749,7 +3990,7 @@ export class Sharing {
   private askHost(host: string, ws: string | null, request: Json): Promise<Json> {
     const link = this.rosters()?.has(host) === true ? null : this.poolLinkOf(host, typeof request?.id === "string" ? request.id : undefined, typeof request?.as === "string" ? request.as : undefined);
     if (link === null) return this.deps.ask(host, ws, request);
-    return this.deps.ask(host, link.hostWorkspace, { ...request, as: link.as });
+    return this.deps.ask(host, link.hostWorkspace, { ...request, as: link.as, ...this.poolProof() });
   }
 
   /// The lease generation of an account pool's copy (null: not one): raised as it is taken away (`drop`).
@@ -3769,7 +4010,7 @@ export class Sharing {
   /// (`from`, `pool`), any other as before.
   private tellBorrower(peer: string, id: string, request: Json): Promise<Json> {
     const lease = this.poolLease(id);
-    const target = lease?.targets.find((t) => t.station === peer);
+    const target = lease === undefined ? undefined : this.poolConcrete(lease).find((t) => t.station === peer);
     const home = this.deps.cloud.home();
     if (target === undefined || home === null || this.rosters()?.has(peer) === true) return this.deps.ask(peer, null, request);
     return this.deps.ask(peer, target.workspace, { ...request, from: home, pool: true });
@@ -3800,7 +4041,13 @@ export class Sharing {
     // the retries' backoff)
     // (not while telling: a target asking as it is told would have it told again and again)
     if (this.poolPending && this.poolTelling === null) this.kickPool();
+    const proven = ws === this.deps.cloud.home() ? await this.poolZoneHeard(peer, as, request) : false;
     if (this.pool.role !== "pool" || ws !== this.deps.cloud.home()) throw new Error(NOT_FOR_IT);
+    // A station no lease names itself is lent on the word it shows with this very ask alone, whatever was heard of it
+    // before, and only where a lease lends to it by that word (a whitelist's by its `accept_auto_chats` now).
+    const asked = typeof request?.id === "string" ? request.id : "";
+    if (!this.poolNamed(as, peer) && (!proven || !(asked !== "" ? this.externalAllowed(asked, as, peer) : this.pool.leases.some((l) => this.leaseAllowed(l, as, peer, this.profilesById()))))) throw new Error(NOT_FOR_IT);
+    if (method === "share.list") return { shares: this.poolListFor(peer, as) };
     if (method === "share.slotRenew") return this.handleSlotRenew(peer, request, as);
     const id = String(request?.id ?? "");
     // (letting go of a slot is never refused: it only frees one)
@@ -3810,6 +4057,23 @@ export class Sharing {
     if (own?.kind !== "profile") throw new Error(NOT_FOR_IT);
     if (method === "share.version") return { version: this.readState().hosted[id]?.version ?? 0, slotEpoch: this.slotEpoch };
     return this.answerProfile(peer, id, own, method, request, as);
+  }
+
+  /// What a consumer `peer` of workspace `as` may borrow of this pool now (`share.list`): each share lent to it, at
+  /// its version, by its name.
+  private poolListFor(peer: string, as: string): Json[] {
+    const out: Json[] = [];
+    const state = this.readState();
+    const own = this.shares();
+    const byId = this.profilesById();
+    for (const lease of this.pool.leases) {
+      if (!this.leaseAllowed(lease, as, peer, byId)) continue;
+      const now = own.get(lease.share_id);
+      const hosted = state.hosted[lease.share_id];
+      if (now?.kind !== "profile" || hosted === undefined || hosted.unread !== undefined) continue;
+      out.push({ id: lease.share_id, version: hosted.version, name: now.name });
+    }
+    return out;
   }
 
   /// A pool station's notice to this one, in workspace `ws` of this station's: heard only from a pool host kept for it
@@ -3933,13 +4197,30 @@ export class Sharing {
   private settlePool(): boolean {
     if (this.pool.role !== "pool") return false;
     let changed = false;
+    const byId = this.profilesById();
     for (const lease of this.pool.leases) {
-      if (this.poolRefusal(this.profiles().find((p) => p?.id === lease.profile_id)) === null) continue;
+      if (this.poolRefusal(byId.get(lease.profile_id)) === null) continue;
       const told = this.pool.told[lease.share_id];
       if (told === undefined) continue;
       for (const key of Object.keys(told)) changed = this.owe(lease.share_id, key) || changed;
       delete this.pool.told[lease.share_id];
       changed = true;
+    }
+    // (a station told of a lease, or holding a slot of it, that it lends to no longer, its whitelist off, its word
+    // ended or let go: owed its gone, its slots let go)
+    const slotsOf = new Map<string, Set<string>>();
+    for (const slot of this.hostedSlots.values()) if (slot.as !== undefined) (slotsOf.get(slot.shareId) ?? slotsOf.set(slot.shareId, new Set()).get(slot.shareId)!).add(targetKey({ workspace: slot.as, station: slot.peer }));
+    for (const lease of this.pool.leases) {
+      const id = lease.share_id;
+      const had = new Set([...Object.keys(this.pool.told[id] ?? {}), ...(slotsOf.get(id) ?? [])]);
+      for (const key of had) {
+        const t = targetOf(key);
+        if (t === null || this.leaseAllowed(lease, t.workspace, t.station, byId)) continue;
+        this.owe(id, key);
+        delete this.pool.told[id]?.[key];
+        this.dropHostedSlots(id, t.station, t.workspace);
+        changed = true;
+      }
     }
     return changed;
   }
@@ -4015,13 +4296,20 @@ export class Sharing {
         if (now?.kind !== "profile" || hosted === undefined || hosted.unread !== undefined) continue;
         if (this.poolRefusal(now.profile) !== null) continue;
         const version = hosted.version;
-        for (const t of lease.targets) {
+        for (const t of this.poolConcrete(lease)) {
           const key = targetKey(t);
           if (this.pool.told[lease.share_id]?.[key] === version || this.pool.owed[lease.share_id]?.includes(key)) continue;
           tasks.push(this.deps.ask(t.station, t.workspace, { method: "share.changed", id: lease.share_id, kind: "profile", name: now.name, version, allow: null, from: home, pool: true }).then(() => {
             (this.pool.told[lease.share_id] ??= {})[key] = version;
             dirty = true;
           }, (e) => {
+            // (a station of a whole workspace that keeps no word of this pool's, or is gone from it: no longer lent
+            // to, until it shows the cloud's word again)
+            if (e instanceof Refused && POOL_GONE_SETTLED.test(e.message) && !lease.targets.some((x) => !isZone(x) && targetKey(x) === key)) {
+              this.forgetHeard(t.workspace, t.station);
+              dirty = true;
+              return;
+            }
             pending = true;
             log.info("share", "an account pool's target could not be told of its lease", { id: lease.share_id, station: t.station.slice(0, 8), by: whoSaid(e), error: (e as Error).message });
           }));
@@ -4064,12 +4352,20 @@ export class Sharing {
     }
     const told = structuredClone(before.told);
     const owed = structuredClone(before.owed);
+    const after = { ...before, role: given.role, leases };
     const revoked: { id: string; station: string; workspace: string }[] = [];
     for (const old of before.role === "pool" ? before.leases : []) {
       const now = leases.find((l) => l.share_id === old.share_id);
-      for (const t of old.targets) {
-        if (now?.targets.some((x) => x.workspace === t.workspace && x.station === t.station)) continue;
-        const key = targetKey(t);
+      // (each it lent to, told of it or holding a slot of it, named or of a whole workspace, that it lends to no
+      // longer: owed its `gone`, a word that ended before it was let go too)
+      const had = new Map(this.poolConcrete(old, before).map((t) => [targetKey(t), t]));
+      for (const key of Object.keys(before.told[old.share_id] ?? {})) {
+        const t = targetOf(key);
+        if (t !== null) had.set(key, t);
+      }
+      for (const slot of this.hostedSlots.values()) if (slot.shareId === old.share_id && slot.as !== undefined) had.set(targetKey({ workspace: slot.as, station: slot.peer }), { workspace: slot.as, station: slot.peer });
+      for (const [key, t] of had) {
+        if (now !== undefined && this.poolLends(now, t.workspace, t.station, after)) continue;
         if (!(owed[old.share_id] ??= []).includes(key)) owed[old.share_id]!.push(key);
         delete told[old.share_id]?.[key];
         revoked.push({ id: old.share_id, station: t.station, workspace: t.workspace });
@@ -4080,15 +4376,50 @@ export class Sharing {
     for (const l of leases) {
       const to = owed[l.share_id];
       if (to === undefined) continue;
-      const left = to.filter((key) => !l.targets.some((t) => targetKey(t) === key));
+      const lent = this.poolConcrete(l, after);
+      const left = to.filter((key) => !lent.some((t) => targetKey(t) === key));
       if (left.length > 0) owed[l.share_id] = left;
       else delete owed[l.share_id];
     }
-    const local: PoolHost[] = given.role === "consumer"
-      ? given.trusted_hosts.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name ?? "", source: "local" as const, ...(h.consumer_workspace !== undefined ? { consumerWorkspace: h.consumer_workspace } : {}) }))
-      : [];
-    const members = before.hosts.filter((h) => h.source === "member" && !local.some((x) => x.station === h.station && x.workspace === h.workspace && (x.consumerWorkspace ?? null) === (h.consumerWorkspace ?? null)));
-    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: [...local, ...members], told, owed };
+    // The console's record of each workspace's pool hosts (`share.poolHosts`, by its owner: another console's stands
+    // beside it), only where `workspace_trusted_hosts` is said (an empty one too): each workspace's whole, the home
+    // one's always; one this station wrote before and the console no longer names, emptied; one it names as it stands,
+    // kept; each kept as this machine's own, never taken from another station. Not said (a console from before, or one
+    // that paused this machine): the records stand as they are.
+    const home = this.deps.cloud.home();
+    const records = structuredClone(this.poolRecords(before));
+    const owned = structuredClone(before.owned);
+    const owner = given.workspace_trusted_hosts_owner ?? POOL_DEFAULT_OWNER;
+    const wanted = new Map<string, PoolHostRecord["hosts"]>();
+    const me = this.me();
+    if (given.workspace_trusted_hosts !== undefined) {
+      if (home !== null) wanted.set(home, []);
+      for (const h of given.workspace_trusted_hosts) {
+        const ws = h.consumer_workspace ?? home;
+        if (ws === null) throw new PoolConfigError("this station is in no workspace yet");
+        const to = wanted.get(ws) ?? [];
+        if (!to.some((x) => x.station === h.station && x.workspace === h.workspace)) to.push({ station: h.station, workspace: h.workspace, name: h.name ?? "" });
+        wanted.set(ws, to);
+      }
+      for (const [ws, by] of Object.entries(records)) if (me !== null && by.consoles?.[owner]?.station === me && !wanted.has(ws)) wanted.set(ws, []);
+    }
+    const recorded: string[] = [];
+    for (const [ws, hosts] of wanted) {
+      if (me === null) throw new PoolConfigError("this station is in no workspace yet");
+      // (a machine's console is one owner's at a time: one taking it over lets another station's word of the one before
+      // stand here again)
+      owned[ws] = [owner];
+      const was = records[ws]?.consoles?.[owner];
+      if (was !== undefined && sameHosts(was.hosts, hosts)) continue;
+      if (was === undefined && hosts.length === 0) continue;
+      ((records[ws] ??= {}).consoles ??= {})[owner] = this.signedRecord(ws, "console", owner, Math.max(wall.now(), (was?.at ?? 0) + 1), hosts);
+      recorded.push(ws);
+    }
+    // This machine's own hosts (`trusted_hosts`), never told; paused by its console (`role` none, nothing said of its
+    // workspace's), it borrows from none of its workspace's consoles' record, the other stations going on.
+    const local: PoolHost[] = given.role === "consumer" ? given.trusted_hosts.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name ?? "", source: "local" as const, ...(h.consumer_workspace !== undefined ? { consumerWorkspace: h.consumer_workspace } : {}) })) : [];
+    const paused = given.revision > 0 && given.role === "none" && given.workspace_trusted_hosts === undefined;
+    const next: PoolKept = { revision: given.revision, role: given.role, leases, hosts: hostsOf({ role: given.role, records, local, paused }, home), told, owed, heard: before.heard, records, local, paused, owned, ...(before.legacyHosts !== undefined ? { legacyHosts: before.legacyHosts } : {}) };
     // Kept before it is said taken: one not written stands only as far as it takes away (what both allow, its gones
     // owed), its revision not confirmed (500), so a station started again never lends what was taken back here.
     let kept = true;
@@ -4098,7 +4429,11 @@ export class Sharing {
       kept = false;
       log.warn("share", "the account pool's config not written; only what it takes away stands", { error: (error as Error).message });
     }
-    this.pool = kept ? next : poolMeet(before, next);
+    this.pool = kept ? next : poolMeet(before, next, home, (ws, owner, r) => this.signedRecord(ws, "console", owner, r.at, r.hosts));
+    if (kept) this.poolHostsChanged(recorded);
+    // (no longer paused, no longer a pool, or a config written after one that was not: its workspace's pools asked at
+    // once, whatever changed of their records)
+    if (kept && ((before.paused && !next.paused) || (before.role === "pool" && next.role !== "pool") || before.borrowBlocked === true)) this.poolListSoon();
     this.armPoolKeep();
     for (const r of revoked) this.dropHostedSlots(r.id, r.station, r.workspace);
     if (await this.dropUntrustedPool()) this.deps.changed();
@@ -4168,6 +4503,7 @@ export class Sharing {
     const c = this.deps.cloud.state as Json;
     const state = this.readState();
     const accounts: Json[] = [];
+    const zoneSaid = new Map<Json, { named: SaidTarget[]; zone: SaidTarget[] }>();
     if (this.pool.role === "pool") {
       for (const p of this.profiles()) {
         if (!isObject(p) || typeof p.id !== "string" || (isObject(p.share) && p.share.borrowed === true)) continue;
@@ -4195,8 +4531,23 @@ export class Sharing {
           health: said,
           check_text: said !== "ok" && isObject(health.check) && typeof health.check.detail === "string" && health.check.detail !== "" ? clipped(health.check.detail, 500) : null,
           quota_summary: quotaSummary(health.quota),
-          active_targets: lease === undefined || refusal !== null || share === null ? [] : lease.targets.map((t) => ({ workspace: t.workspace, station: t.station, told_version: this.pool.told[share]?.[targetKey(t)] ?? null })),
+          active_targets: [] as SaidTarget[],
         });
+        // (the stations it lends to: those named, and those of a whole workspace heard as targets, never "*", within
+        // what the console takes: targetsSaid, and the whole state's budget below)
+        if (lease !== undefined && refusal === null && share !== null) {
+          const said = (t: PoolTarget): SaidTarget => ({ workspace: t.workspace, station: t.station, told_version: this.pool.told[share]?.[targetKey(t)] ?? null, ...(this.poolZoneLends(lease, t.workspace, t.station) ? { via_workspace: true as const } : {}) });
+          const all = this.poolConcrete(lease).map(said);
+          const named = all.filter((t) => this.poolNamedIn(lease, t));
+          const zone = all.filter((t) => !this.poolNamedIn(lease, t));
+          const account = accounts[accounts.length - 1]!;
+          account.active_targets = targetsSaid(named, zone);
+          const counts = workspaceCounts(all);
+          if (counts !== undefined) account.workspace_counts = counts;
+          const bits = namedTold(lease.targets.filter((t) => !isZone(t)).map(said));
+          if (bits !== undefined) account.named_told = bits;
+          zoneSaid.set(account, { named, zone });
+        }
       }
     }
     const borrowed: Json[] = [];
@@ -4207,20 +4558,30 @@ export class Sharing {
       if (typeof p?.runtime !== "string" || p.runtime === "") continue;
       borrowed.push({ share_id: id, host: had.host, host_workspace: had.hostWorkspace ?? null, runtime: clipped(p.runtime, 32), reachable: !this.unreachable.has(had.host) });
     }
-    return {
+    const out = {
       supported: true,
       // (this station borrows from a pool too; a Pion station says false)
       consumer_supported: true,
+      // (a lease may name a whole workspace, `station: "*"` with its `scope`: share/pool.ts)
+      workspace_targets_supported: true,
       revision: this.pool.revision,
       role: this.pool.role,
       station: typeof c?.station === "string" ? c.station : null,
       workspace: typeof c?.workspace === "string" && c.removed_at === undefined ? c.workspace : null,
       origin: typeof c?.origin === "string" ? c.origin : null,
       accounts: poolCapped(accounts, (a) => (a.active_targets.length > 0 ? 0 : a.lendable ? 1 : 2)),
-      trusted_hosts: this.pool.hosts.filter((h) => h.source === "local").map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
+      trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
       error: null,
     };
+    // (within POOL_STATE_BUDGET, every account and count kept: pool.ts `poolStateWithin`)
+    poolStateWithin(out, zoneSaid);
+    return out;
+  }
+
+  /// Whether lease `lease` names target `t` itself.
+  private poolNamedIn(lease: PoolKept["leases"][number], t: PoolTarget): boolean {
+    return lease.targets.some((x) => !isZone(x) && x.workspace === t.workspace && x.station === t.station);
   }
 
   /// GET /pool/hosts: the pool stations workspace `as` of this station's takes leases from (both sources).
@@ -4244,15 +4605,15 @@ export class Sharing {
     await this.poolSerial(async () => {
       const local = this.pool.hosts.find((h) => h.source === "local" && h.station === station && (h.consumerWorkspace ?? home) === as);
       if (local !== undefined) throw new PoolHostManaged();
-      const hosts = this.pool.hosts.filter((h) => !(h.source === "member" && h.station === station && (h.consumerWorkspace ?? home) === as));
-      hosts.push({ station, workspace, name, source: "member", consumerWorkspace: as });
-      const next = { ...this.pool, hosts };
+      const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
+      const next = this.withMemberHosts(as, [...was.filter((h) => h.station !== station), { station, workspace, name }]);
       await this.keepPool(next).catch((error) => {
         log.warn("share", "a pool host not written; not trusted", { error: (error as Error).message });
         throw new PoolNotKept();
       });
       this.pool = next;
     });
+    this.poolHostsChanged([as]);
     if (await this.dropUntrustedPool()) this.deps.changed();
     void this.reconcile();
     return this.poolHosts(as);
@@ -4268,13 +4629,241 @@ export class Sharing {
     let error: unknown = null;
     await this.poolSerial(async () => {
       if (this.pool.hosts.some((h) => mine(h) && h.source === "local")) throw new PoolHostManaged();
-      this.pool = { ...this.pool, hosts: this.pool.hosts.filter((h) => !mine(h)) };
+      const was = this.poolRecords(this.pool)[as]?.member?.hosts ?? [];
+      this.pool = this.withMemberHosts(as, was.filter((h) => h.station !== station));
       await this.keepPool(this.pool).catch((e) => void (error = e));
     });
+    this.poolHostsChanged([as]);
     if (await this.dropUntrustedPool()) this.deps.changed();
     void this.reconcile();
     if (error !== null) throw new PoolNotKept();
     return this.poolHosts(as);
+  }
+
+  /// The pool with workspace `as`'s managers' record of its pool hosts made `hosts`, by this station now.
+  private withMemberHosts(as: string, hosts: PoolHostRecord["hosts"]): PoolKept {
+    const me = this.me();
+    if (me === null) throw new PoolConfigError("this station is in no workspace yet");
+    if (hosts.length > POOL_HOSTS_MOST) throw new PoolConfigError(`a workspace's managers keep at most ${POOL_HOSTS_MOST} pool hosts`);
+    const records = structuredClone(this.poolRecords(this.pool));
+    const was = records[as]?.member;
+    (records[as] ??= {}).member = this.signedRecord(as, "member", "", Math.max(wall.now(), (was?.at ?? 0) + 1), hosts);
+    return { ...this.pool, records, hosts: hostsOf({ ...this.pool, records }, this.deps.cloud.home()) };
+  }
+
+  /// A record of workspace `ws`'s pool hosts by this station, signed with its key (pool.ts `hostRecordMessage`).
+  private signedRecord(ws: string, kind: "console" | "member", owner: string, at: number, hosts: PoolHostRecord["hosts"]): PoolHostRecord {
+    const station = this.me();
+    if (station === null || this.deps.sign === undefined) throw new PoolConfigError("this station is in no workspace yet");
+    return { at, station, hosts, sig: this.deps.sign(hostRecordMessage(ws, kind, owner, { at, station, hosts })) };
+  }
+
+  /// A pool.json from before records read while this station was not known yet: its managers' hosts made a record
+  /// once it is, told to the workspace's stations.
+  private poolLegacy(): void {
+    if ((this.pool.legacyHosts ?? []).length === 0 || this.me() === null || this.deps.sign === undefined) return;
+    const records = this.poolRecords(this.pool);
+    const made = Object.keys(records).filter((ws) => this.pool.records[ws]?.member === undefined && records[ws]!.member !== undefined);
+    // (only those made a record let go: one whose workspace is not known yet kept aside until it is)
+    const home = this.deps.cloud.home();
+    const { legacyHosts: had, ...rest } = this.pool;
+    const left = legacyHostsOf({ ...rest, records }, home);
+    if (made.length === 0 && left.length === had!.length) return;
+    this.pool = { ...rest, records, ...(left.length > 0 ? { legacyHosts: left } : {}) };
+    this.pool.hosts = hostsOf(this.pool, home);
+    void this.writePool();
+    this.poolHostsChanged(made);
+  }
+
+  /// Each workspace's records of its pool hosts (`records`); a pool.json from before them made into them (its managers'
+  /// hosts, by this station at time 0: any other station's record stands over it; its machine's own are `local`).
+  private poolRecords(pool: PoolKept): Record<string, PoolHostRecords> {
+    const legacy = pool.legacyHosts ?? [];
+    const me = this.me();
+    const home = this.deps.cloud.home();
+    if (legacy.length === 0 || me === null || this.deps.sign === undefined) return pool.records;
+    // (into each workspace with no managers' record yet, whatever else is kept of it: another station's console's)
+    const made: Record<string, PoolHostRecord["hosts"]> = {};
+    for (const h of legacy) {
+      const ws = h.consumerWorkspace ?? home;
+      if (ws === null || pool.records[ws]?.member !== undefined) continue;
+      const to = (made[ws] ??= []);
+      if (!to.some((x) => x.station === h.station && x.workspace === h.workspace)) to.push({ station: h.station, workspace: h.workspace, name: h.name });
+    }
+    if (Object.keys(made).length === 0) return pool.records;
+    const records = structuredClone(pool.records);
+    for (const [ws, hosts] of Object.entries(made)) (records[ws] ??= {}).member = this.signedRecord(ws, "member", "", 0, hosts);
+    return records;
+  }
+
+  /// Workspaces `wss`' records of their pool hosts changed here: told to each other station of each, and the pools now
+  /// trusted asked what may be borrowed.
+  private poolHostsChanged(wss: string[]): void {
+    if (wss.length === 0) return;
+    for (const ws of wss) this.poolHostsSeq.set(ws, (this.poolHostsSeq.get(ws) ?? 0) + 1);
+    const rosters = this.rosters();
+    for (const [peer, of] of rosters ?? []) {
+      if (this.deps.itself?.(peer) === true) continue;
+      for (const ws of wss) if (of.includes(ws)) (this.poolHostsUntold.get(peer) ?? this.poolHostsUntold.set(peer, new Set()).get(peer)!).add(ws);
+    }
+    this.outboundChangeSeq++;
+    for (const peer of this.poolHostsUntold.keys()) this.kickOutboundPeer(peer);
+    this.poolListSoon();
+  }
+
+  /// `share.poolHosts` of a station of workspace `ws`: its records of the workspace's pool hosts, each taken where it
+  /// stands over this station's; answered with this station's as they then are (the other takes what stands there).
+  private async heardPoolHosts(peer: string, ws: string, request: Json): Promise<Json> {
+    if (this.rosters()?.get(peer)?.includes(ws) !== true) throw new Error("not a station of that workspace");
+    const given = readHostRecords(isObject(request?.records) ? request.records : {});
+    // (a record is taken only as written by a whole station of the workspace its lock lets in, signed by it, not dated
+    // ahead of this station's clock; a console's this machine's own keeps, never)
+    const writer = (r: PoolHostRecord) => (r.station === this.me() || this.rosters()?.get(r.station)?.includes(ws) === true) && r.at <= wall.now() + POOL_RECORD_AHEAD_MS;
+    const changed = await this.poolSerial(async () => {
+      const records = structuredClone(this.poolRecords(this.pool));
+      const owned = this.pool.owned[ws] ?? [];
+      let took = false;
+      for (const [owner, r] of Object.entries(given.consoles ?? {})) {
+        if (owned.includes(owner) || !writer(r) || !hostRecordSigned(ws, "console", owner, r) || !hostRecordNewer(r, records[ws]?.consoles?.[owner])) continue;
+        ((records[ws] ??= {}).consoles ??= {})[owner] = r;
+        took = true;
+      }
+      const m = given.member;
+      if (m !== undefined && writer(m) && hostRecordSigned(ws, "member", "", m) && hostRecordNewer(m, records[ws]?.member)) {
+        (records[ws] ??= {}).member = m;
+        took = true;
+      }
+      if (!took) return false;
+      // (at most POOL_CONSOLES_MOST consoles' records, those written longest ago let go, never this machine's own)
+      const consoles = records[ws]?.consoles ?? {};
+      const others = Object.keys(consoles).filter((o) => !owned.includes(o)).sort((a, b) => consoles[a]!.at - consoles[b]!.at);
+      while (Object.keys(consoles).length > POOL_CONSOLES_MOST && others.length > 0) delete consoles[others.shift()!];
+      const next = { ...this.pool, records, hosts: hostsOf({ ...this.pool, records }, this.deps.cloud.home()) };
+      // (taken only once written: one not written is told again by the other)
+      await this.keepPool(next);
+      this.pool = next;
+      return true;
+    });
+    if (changed) {
+      log.info("share", "a workspace's pool hosts heard from another of its stations", { workspace: ws, station: peer.slice(0, 8) });
+      // (told on to the workspace's other stations, the asker answering as it stands with this one)
+      this.poolHostsChanged([ws]);
+      this.poolHostsUntold.get(peer)?.delete(ws);
+      if (await this.dropUntrustedPool()) this.deps.changed();
+      void this.reconcile();
+    }
+    return { records: this.poolRecords(this.pool)[ws] ?? {} };
+  }
+
+  /// Tells `peer` this station's records of the pool hosts of each workspace both are in still to be told
+  /// (`poolHostsUntold`), taking what stands in its answer; false: it did not answer and is told again.
+  private async tellPoolHosts(peer: string, rosters: Map<string, string[]>): Promise<boolean> {
+    const wss = this.poolHostsUntold.get(peer);
+    if (wss === undefined) return true;
+    let all = true;
+    for (const ws of [...wss]) {
+      if (rosters.get(peer)?.includes(ws) !== true) {
+        wss.delete(ws);
+        continue;
+      }
+      // (told only once its answer is taken here and nothing changed meanwhile: else told again with the retries)
+      const seq = this.poolHostsSeq.get(ws) ?? 0;
+      try {
+        const answer = await this.deps.ask(peer, ws, { method: "share.poolHosts", workspace: ws, records: this.poolRecords(this.pool)[ws] ?? {} });
+        if (isObject(answer?.records)) await this.heardPoolHosts(peer, ws, { records: answer.records });
+        if ((this.poolHostsSeq.get(ws) ?? 0) === seq) wss.delete(ws);
+        else all = false;
+      } catch (e) {
+        // (a station from before keeps no records: not told again; any other refusal, told again)
+        if (e instanceof Refused && /unknown share request/.test(e.message)) wss.delete(ws);
+        else all = false;
+      }
+    }
+    if (wss.size === 0) this.poolHostsUntold.delete(peer);
+    return all;
+  }
+
+  /// The pools this station trusts asked what it may borrow (`share.list`), soon and once for all that asked.
+  private poolListSoon(): void {
+    // (a pool borrows nothing)
+    if (this.closed || this.pool.role === "pool") return;
+    if (this.poolListing !== null) {
+      this.poolListing.again = true;
+      return;
+    }
+    const lane = { run: Promise.resolve(), again: false };
+    lane.run = (async () => {
+      do {
+        lane.again = false;
+        await this.poolListOnce().catch((e) => log.warn("share", "asking the account pools what may be borrowed failed", { error: (e as Error).message }));
+      } while (lane.again && !this.closed);
+    })().finally(() => {
+      if (this.poolListing === lane) this.poolListing = null;
+    });
+    this.poolListing = lane;
+  }
+
+  /// Once the pools were asked what may be borrowed and what that brought is in place (tests).
+  async poolListed(): Promise<void> {
+    while (this.poolListing !== null) await this.poolListing.run;
+    await this.poolTold();
+  }
+
+  /// Each pool this station trusts, for each workspace of its it is trusted for, asked what may be borrowed: a share
+  /// listed and not here (or here at another version, or not for that workspace) taken as if told of it; one of that
+  /// pool's here for that workspace and not listed taken back for it. A pool not answering, or one from before
+  /// (`unknown share request`), changes nothing; one no longer a pool lends nothing.
+  private async poolListOnce(): Promise<void> {
+    const full = new Set(this.deps.cloud.fullMemberships().map((m) => m.workspace));
+    const home = this.deps.cloud.home();
+    let failed = false;
+    for (const h of [...this.pool.hosts]) {
+      const as = h.consumerWorkspace ?? home;
+      if (as === null || !full.has(as) || this.closed) continue;
+      let listed: Json[];
+      try {
+        const answer = await this.deps.ask(h.station, h.workspace, { method: "share.list", as, ...this.poolProof() });
+        if (!Array.isArray(answer?.shares)) continue;
+        listed = answer.shares.filter((x: Json) => isShareId(x?.id) && Number.isSafeInteger(x?.version));
+      } catch (e) {
+        if (!(e instanceof Refused)) failed = true;
+        if (!(e instanceof Refused) || !e.message.includes(NOT_FOR_IT)) continue;
+        listed = [];
+      }
+      if (this.poolHostOf(h.station, h.workspace, as) === undefined) continue;
+      for (const x of listed) {
+        const had = this.readState().borrowed[x.id];
+        if (had?.pool === true && had.host === h.station && had.version === x.version && had.stale !== true && poolAses(had).includes(as)) continue;
+        try {
+          await this.heardFromPool(h.station, "share.changed", { method: "share.changed", id: x.id, kind: "profile", name: typeof x.name === "string" ? x.name : x.id, version: x.version, from: h.workspace, pool: true }, as);
+        } catch (e) {
+          log.info("share", "a share an account pool lists could not be taken", { id: x.id, host: h.station.slice(0, 8), error: (e as Error).message });
+        }
+      }
+      for (const [id, had] of Object.entries(this.readState().borrowed)) {
+        if (had.pool !== true || had.host !== h.station || !poolAses(had).includes(as) || listed.some((x) => x.id === id)) continue;
+        await this.poolSerial(() => this.poolGone(h.station, id, as));
+      }
+    }
+    // (a pool not reached asked again with a backoff, POOL_LIST_RETRY_MS doubling to POOL_LIST_RETRY_MOST_MS; all
+    // reached, the backoff starts over)
+    this.poolListRetryStop?.();
+    this.poolListRetryStop = null;
+    if (!failed) {
+      this.poolListRetryMs = POOL_LIST_RETRY_MS;
+      return;
+    }
+    const wait = this.poolListRetryMs;
+    this.poolListRetryMs = Math.min(wait * 2, POOL_LIST_RETRY_MOST_MS);
+    if (!this.closed) this.poolListRetryStop = this.time.after(wait, () => this.poolListSoon()); // timer: a retry with backoff
+  }
+
+  /// What a consumer shows an account pool with each ask: the cloud's word of the workspaces it is in (its membership
+  /// token, while unexpired) and whether it takes automatically assigned chats (share/pool.ts).
+  private poolProof(): Json {
+    const m = this.deps.cloud.membershipToken ?? null;
+    const self = this.autoSelf();
+    return { ...(m !== null && m.expiresAt * 1000 > wall.now() ? { proof: m.token } : {}), accept_auto_chats: self !== null && self.acceptAutoChats && !self.tasksOnly };
   }
 
   // ── the overview ──

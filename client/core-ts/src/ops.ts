@@ -267,8 +267,11 @@ export const PARAMS: Record<string, string> = {
   "gitIdentity.delete": "email?:string",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
-  "workspace.setL4es": "workspace:string url?:string wakeToken:string",
+  "workspace.connectL4es": "workspace:string",
+  "workspace.finishL4es": "workspace:string code:string state:string iss?:string",
   "workspace.deleteL4es": "workspace:string",
+  "workspace.addServerless": "workspace:string size?:string",
+  "workspace.deleteServerless": "workspace:string id:string force?:boolean",
   "workspace.setRelays": "workspace:string relays?:strings",
   "workspace.setWay": "workspace:string way:string on:boolean",
   "workspace.delete": "workspace:string",
@@ -1092,10 +1095,18 @@ function cloudOp(name: string, params: unknown): Request | null {
       return op("POST", () => "/v1/workspaces", p.pick(["name", "invite_code"]));
     case "workspace.rename":
       return op("PATCH", ws, p.pick(["name", "emoji", "icon"]));
-    case "workspace.setL4es":
-      return op("PUT", () => `${ws()}/l4es`, { ...p.pick(["url"]), wake_token: p.str("wakeToken") });
+    // L4ES compute (cloud l4es.ts): connecting answers the URL a browser opens to authorize still.fail there.
+    case "workspace.connectL4es":
+      return op("POST", () => `${ws()}/l4es/connect`, {});
+    // (L4ES sent the browser back: its code finished by the account that began, web/src/pages/l4es.tsx)
+    case "workspace.finishL4es":
+      return op("POST", () => `${ws()}/l4es/finish`, { code: p.str("code"), state: p.str("state"), ...p.pick(["iss"]) });
     case "workspace.deleteL4es":
       return op("DELETE", () => `${ws()}/l4es`, null);
+    case "workspace.addServerless":
+      return op("POST", () => `${ws()}/serverless-stations`, p.pick(["size"]));
+    case "workspace.deleteServerless":
+      return op("DELETE", () => `${ws()}/serverless-stations/${p.at("id")}${p.bool("force") ? "?force=1" : ""}`, null);
     case "workspace.setRelays":
       return op("PUT", () => `${ws()}/relays`, p.pick(["relays"]));
     // One way its devices reach its stations (a relay, `lan`, `tailnet`, `direct`) turned on or off (cloud setWay).

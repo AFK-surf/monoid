@@ -1,6 +1,7 @@
 #!/bin/bash
 # Waits for a pull request's checks: exit 0 when all passed, 1 at the first failure (printing the check and its link),
-# 3 when the PR got a new commit, 4 when a PR from a fork has no run yet (it needs approval), 2 when GitHub cannot be read.
+# 3 when the PR got a new commit, 4 when a PR from a fork has no run yet (it needs approval), 2 when GitHub cannot be read
+# (at the first look, or at CI_WAIT_UNREAD looks in a row, 20 by default: 10 minutes at CI_WAIT_EVERY's 30 s).
 # Usage: bash ci-wait.sh <PR number> [owner/name, default the current directory's GitHub repository]
 # Run it in the background; when it ends, look at the checks yourself before merging.
 #
@@ -23,6 +24,7 @@ if [ -z "$repo" ]; then
   [ -n "$repo" ] || repo=$(gh repo view --json nameWithOwner -q .nameWithOwner) || exit 2
 fi
 every=${CI_WAIT_EVERY:-30}
+most=${CI_WAIT_UNREAD:-20}
 
 # A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},
 # status and conclusion as REST says them (lower case).
@@ -34,11 +36,13 @@ query='query($owner: String!, $name: String!, $pr: Int!) {
         workflowRun { databaseId url workflow { name } }
         checkRuns(first: 100, filterBy: { checkType: LATEST }) { pageInfo { hasNextPage }
           nodes { id name status conclusion detailsUrl } } } } } } } } } }'
-shape='.data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
+# (an answer with errors is not taken whole, whatever data it has: a suite it left out is no run that passed)
+shape='select((.errors // []) == []) | .data.repository.pullRequest as $p | ($p.commits.nodes[0].commit) as $c | {
   sha: $p.headRefOid, cross: $p.isCrossRepository,
   more: ($c.checkSuites.pageInfo.hasNextPage or ([$c.checkSuites.nodes[].checkRuns.pageInfo.hasNextPage] | any)),
   checks: ([$c.checkSuites.nodes[].checkRuns.nodes[] | {name, link: .detailsUrl, id, bucket: (
       if .status != "COMPLETED" then "pending"
+      elif .conclusion == null then null
       elif .conclusion == "SUCCESS" then "pass"
       elif .conclusion == "SKIPPED" or .conclusion == "NEUTRAL" then "skipping"
       elif .conclusion == "CANCELLED" then "cancel"
@@ -53,22 +57,41 @@ by_graphql() {
   gh api graphql -f query="$query" -f owner="${repo%%/*}" -f name="${repo#*/}" -F pr="$pr" 2>/dev/null |
     jq -ce "$shape" 2>/dev/null
 }
+# (each call as it answered: a call that failed is no empty list nor a PR from no fork, only gh pr checks' status is
+# not read, being 8 with a check pending and 1 with one failed, its JSON said all the same)
 by_rest() {
   local sha cross c runs
   sha=$(gh pr view "$pr" -R "$repo" --json headRefOid -q .headRefOid 2>/dev/null) && [ -n "$sha" ] || return 1
-  cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>/dev/null)
-  c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>/dev/null) || c='[]'
-  [ -z "$c" ] && c='[]'
-  runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>/dev/null) || runs='[]'
-  [ -z "$runs" ] && runs='[]'
-  jq -cn --arg sha "$sha" --arg cross "$cross" --argjson c "$c" --argjson runs "$runs" \
-    '{sha: $sha, cross: ($cross == "true"), more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
+  cross=$(gh pr view "$pr" -R "$repo" --json isCrossRepository -q .isCrossRepository 2>/dev/null) || return 1
+  case "$cross" in true|false) ;; *) return 1 ;; esac
+  c=$(gh pr checks "$pr" -R "$repo" --json name,bucket,link 2>/dev/null)
+  # (it says nothing, exiting 1, both where the commit has no check yet and where it could not read them: the
+  # commit's check runs and statuses, counted, say which; only on this way, once a look at most)
+  if [ -z "$c" ]; then
+    [ "$(gh api "repos/$repo/commits/$sha/check-runs?per_page=1" --jq .total_count 2>/dev/null)/$(
+      gh api "repos/$repo/commits/$sha/status?per_page=1" --jq .total_count 2>/dev/null)" = 0/0 ] || return 1
+    c='[]'
+  fi
+  runs=$(gh run list -R "$repo" --commit "$sha" --limit 50 --json name,status,conclusion,url 2>/dev/null) || return 1
+  jq -cn --arg sha "$sha" --argjson cross "$cross" --argjson c "$c" --argjson runs "$runs" \
+    'select(($c | type) == "array") | {sha: $sha, cross: $cross, more: false, checks: [$c[] | . + {id: null}], runs: $runs}'
 }
+# A look read whole: exactly one JSON object with its commit, the checks and the runs as lists of objects, each check
+# with its bucket and each run with its status (and its conclusion once completed); else nothing, and a failed look.
+# Nothing else is judged: a gh that said nothing, no JSON, two documents or a partial answer (a REST call failing in a
+# look) read as "a check failed" before.
+whole='select(length == 1) | .[0] | select(type == "object" and (.sha | type) == "string" and .sha != ""
+  and (.cross | type) == "boolean" and (.more | type) == "boolean"
+  and (.checks | type) == "array" and all(.checks[]; type == "object" and (.bucket | type) == "string")
+  and (.runs | type) == "array" and all(.runs[]; type == "object" and (.status | type) == "string"
+    and (.status != "completed" or ((.conclusion | type) == "string" and .conclusion != ""))))'
 look() {
   local l
-  l=$(by_graphql)
-  if [ -n "$l" ] && [ "$(printf '%s' "$l" | jq -r .more)" = false ]; then printf '%s' "$l"; return 0; fi
-  by_rest
+  if l=$(by_graphql | jq -sce "$whole" 2>/dev/null) && [ "$(jq -r .more <<< "$l")" = false ]; then
+    printf '%s\n' "$l"
+    return 0
+  fi
+  by_rest 2>/dev/null | jq -sce "$whole" 2>/dev/null
 }
 # What the failed check runs said of their failure (their annotations at level failure), indented under each.
 notes() {
@@ -85,6 +108,7 @@ notes() {
 }
 
 l=$(look) || exit 2
+read_at=$SECONDS
 sha=$(jq -r .sha <<< "$l")
 echo "PR #$pr $repo at $sha"
 
@@ -122,7 +146,16 @@ while :; do
     echo "All passed: $(jq -r '[.checks[] | .bucket] | group_by(.) | map("\(.[0]) \(length)") | join(", ")' <<< "$l"); runs: $(jq -r '[.runs[].name] | join(" ")' <<< "$l")"
     exit 0
   fi
-  sleep "$every"
-  # (a look that fails is tried again at the next, as before: only the first must succeed)
-  l=$(look) || l=$(jq -c '.checks = [.checks[] | .bucket = "pending"]' <<< "$l")
+  # (a look that fails is tried again at the next, as before, but not for ever: a token gone or GitHub down would leave
+  # whoever waits on this waiting with no word)
+  unread=0
+  until sleep "$every"; next=$(look); do
+    unread=$((unread + 1))
+    if [ "$unread" -ge "$most" ]; then
+      echo "GitHub could not be read for $unread looks in a row ($((SECONDS - read_at)) s since the last one read): see that gh auth status is signed in and the repository is there, then run this again" >&2
+      exit 2
+    fi
+  done
+  l=$next
+  read_at=$SECONDS
 done

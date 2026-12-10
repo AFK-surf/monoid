@@ -13,7 +13,7 @@ import { afterEach, test } from "node:test";
 import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { type Fs, direct } from "../src/drive/fs.ts";
-import { NoLink, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { LAN_ONLY, NoLink, NotLan, PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes } from "../src/mesh/files.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { Fibers } from "../src/ops/fibers.ts";
@@ -62,6 +62,9 @@ class Mesh {
   readonly old = new Set<string>();
   /// Stations no link to which opens (mesh/peer.ts `NoLink`: its dial failed).
   readonly gone = new Set<string>();
+  /// Stations reached only through a relay or across the internet: a request that may go only on the local network
+  /// (mesh/bus.ts `LAN_ONLY`) is not sent to them (`NotLan`), as mesh/peer.ts keeps it off such a path.
+  readonly offLan = new Set<string>();
   /// Stations that answer, but whose `replica.put` gets no answer in time, as over a saturated uplink.
   readonly slow = new Set<string>();
   /// Every request, in the order asked: to which station, and what.
@@ -74,6 +77,7 @@ class Mesh {
     const fibers = new Fibers("copies", this.clock);
     const node = { id, data, store, up: true, workspaces, bus } as Node;
     bus.attach(async (to, ws, request) => {
+      if ((this.offLan.has(to) || this.offLan.has(id)) && request?.[LAN_ONLY] === true) throw new NotLan("that station is not reached directly on this station's local network");
       this.asks++;
       let m = this.asked.get(to);
       if (m === undefined) this.asked.set(to, (m = new Map()));
@@ -423,6 +427,41 @@ test("while a keeper is not reached, the next station holds the copy; once it is
   // the first back: it is brought the copy, the third hands over and lets its own go
   down.up = true;
   await down.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [first!, second!].sort());
+});
+
+test("copies go only to stations on the local network: one reached through a relay is sent nothing, said nowhere, and the next station keeps the copy", async () => {
+  const mesh = new Mesh();
+  const A = id("a");
+  const others = ["b", "c", "d"].map(id);
+  mesh.rosters.set(HOME, [A, ...others]);
+  const a = mesh.add(A, [HOME], station());
+  for (const s of others) mesh.add(s, [HOME]);
+  const [first, second] = keepers(HOME, A, [A, ...others]);
+  const third = others.find((s) => s !== first && s !== second)!;
+  mesh.offLan.add(first!);
+  for (const n of mesh.nodes.values()) await n.copies.start();
+  await mesh.settle();
+  await mesh.clock.move(60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [second!, third].sort(), "the stations on the local network hold it");
+  const toFirst = mesh.asked.get(first!) ?? new Map();
+  assert.deepEqual([...toFirst.keys()].filter((k) => k !== "replica.hello"), [], "nothing but hellos went to the one off the local network");
+  const o = (await a.copies.overview(HOME)) as Json;
+  assert.equal(o.keepers.some((k: Json) => k.station === first), false, "it is not said to keep the copy");
+  assert.equal(a.copies.history(HOME).some((r) => r.target === first), false, "nor written in the history as failing");
+  // still away from the local network once it is tried again: the copy stays where it is, and nothing more goes to it
+  await mesh.clock.move(11 * 60_000);
+  await mesh.settle();
+  assert.deepEqual(holders(mesh, HOME, A).sort(), [second!, third].sort());
+  assert.deepEqual([...(mesh.asked.get(first!) ?? new Map()).keys()].filter((k) => k !== "replica.hello"), []);
+  // on the local network again: once its mark is over, it is brought the copy and the stand-in lets its own go
+  mesh.offLan.delete(first!);
+  await mesh.clock.move(11 * 60_000);
+  await a.copies.placesChanged();
   await mesh.settle();
   await mesh.clock.move(60_000);
   await mesh.settle();

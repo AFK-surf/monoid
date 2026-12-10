@@ -340,6 +340,8 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",4) if key != "" && parts[3] == "retry" => match retry_failed(w,s,engine,db,owner,key,ask.body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,e)) => said_refusal(code,e) }
     ("POST",4) if key != "" && parts[3] == "settings" => match configure_settings(w,db,owner,key,ask.json()) {
       Ok(v) => {
+        // (a person's change takes at once: a turn under way goes on on the new run, session_actions.pion `switch_now`)
+        let _ = switch_now(db,owner,key,prop(v,"before"),prop(v,"after"))
         let _ = try_compact_to_cap(w,s,engine,db,owner,key)
         reply(200,base_codec::json_stringify(v))
       }

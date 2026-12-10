@@ -80,10 +80,7 @@ fn ClientCore::mb_workspace(self : ClientCore, ws : String) -> Option[base_codec
   if ws.length() == 0 || !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return None
   }
-  match store::get_workspace(self.db, ws) {
-    sql::SqlResult::Ok(Some(row)) => mb_parse(row.json)
-    _ => None
-  }
+  self.workspace_doc_or_none(ws)
 }
 
 /// A workspace preference as kept, only while the account may read the workspace.

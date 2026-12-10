@@ -606,6 +606,18 @@ fn run_main_with_base(w : World, args : Array[String], base : String) -> Int {
     Ok(_) => io_println(w, "PASS: terminal_hub_r4_vt_evict_order_and_cleanup")
     Err(e) => return fail(w, e)
   }
+  match test_terminal_hub_typist_behind_is_given_the_screen(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_is_given_the_screen")
+    Err(e) => return fail(w, e)
+  }
+  match test_terminal_hub_big_screen_and_taken_while_behind(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_big_screen_and_taken_while_behind")
+    Err(e) => return fail(w, e)
+  }
+  match test_terminal_hub_typist_behind_told_the_end(w, base) {
+    Ok(_) => io_println(w, "PASS: terminal_hub_typist_behind_told_the_end")
+    Err(e) => return fail(w, e)
+  }
   match test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w, base) {
     Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
     Err(e) => return fail(w, e)

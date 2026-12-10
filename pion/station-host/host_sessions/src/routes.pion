@@ -32,6 +32,7 @@ pub enum Command {
   GetSessionDetail(String)
   DeleteSession(String)
   Mcp(String, String)
+  McpScoped(String, String, String)
   Open(String)
   Entries(String)
   CloseCard(String,String)
@@ -213,7 +214,7 @@ pub enum Request {
 // What a door or another actor asks of the sessions actor, never waiting on it: refused at once when its mailbox is
 // full (a sessions actor that stalled) or stopped, the door serving its other clients meanwhile.
 fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done : host_http::Pending) -> Unit {
-  let is_mcp = command is Mcp(_,_)
+  let is_mcp = (command is Mcp(_,_)) || (command is McpScoped(_,_,_))
   if box.try_send(Request::Http(command, done)) { wake() } else {
     let words = "the station is busy or stopping; try again shortly"
     let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
@@ -221,13 +222,33 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   }
 }
 
-// Registers only `POST /mcp` (shared by the TCP agents' door and the station-owned `0600` `<data>/run/mcp.sock`).
+// Registers `POST /mcp`, `/mcp/core`, and `/mcp/x/:server` (shared by the TCP agents' door and `<data>/run/mcp.sock`).
 pub fn register_mcp(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
   routes.add("POST","/mcp",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
     host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
       dispatch_later(box, Command::Mcp(auth,body), done)
+    })
+  }))
+  routes.add("POST","/mcp/core",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      dispatch_later(box, Command::McpScoped(auth,body,"core"), done)
+    })
+  }))
+  routes.pattern("POST","/mcp/x/:server",host_http::Route::HandleJson(fn(req : host_http::Request) -> host_http::Handler {
+    let auth = req.head.header("authorization").unwrap_or("")
+    let parts = req.path.split("/")
+    let raw_srv = if parts.length() == 4 { parts[3] } else { "" }
+    let decoded = if raw_srv != "" { http::url_decode(raw_srv.replace("+", "%2B")) } else { "" }
+    let srv = if decoded != "" && !decoded.contains("/") { decoded } else { "" }
+    host_http::Handler::LaterText(fn(body : String, done : host_http::Pending) -> Unit {
+      if srv == "" {
+        let _ = done.send(host_http::Reply::{status:404,body:"{\"error\":\"unknown MCP server\"}"})
+        return
+      }
+      dispatch_later(box, Command::McpScoped(auth,body,"x:" + srv), done)
     })
   }))
 }

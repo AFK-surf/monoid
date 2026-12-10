@@ -134,7 +134,7 @@ fn cu_cmd_simpler(c : CuCmd) -> Array[CuCmd] {
 /// A run's steps drawn as the seeded runs drew them: `steps` steps (55% a message sent with a file, each file part's
 /// try 10% gone and 10% refused, each message POST 10% gone, 10% refused, 15% its answer lost; a stream dropped; the
 /// station going down or back), the station 1–400 ms late, each step followed by up to 400 ms.
-fn cu_cmds(rng : effect::Rng, steps : Int) -> Array[CuCmd] {
+fn cu_cmds(rng : prop::Rng, steps : Int) -> Array[CuCmd] {
   let out : Array[CuCmd] = [CuCmd::Seed(1 + rng.below(1000))]
   let off = [false]
   for _ in 0..<steps {
@@ -263,5 +263,5 @@ fn cu_replay(cmds : Array[CuCmd]) -> Option[prop::PropFailure] {
 }
 
 test "composer upload chaos: messages with files still going up, under faults (40 cases)" {
-  prop::check_commands("composer upload chaos", prop::config(40, max_shrink_steps=150), fn(rng : effect::Rng) -> Array[CuCmd] { cu_cmds(rng, 20) }, cu_replay, cu_cmd_show, simplify=Some(cu_cmd_simpler))
+  prop::check_commands("composer upload chaos", prop::config(40, max_shrink_steps=150), fn(rng : prop::Rng) -> Array[CuCmd] { cu_cmds(rng, 20) }, cu_replay, cu_cmd_show, simplify=Some(cu_cmd_simpler))
 }

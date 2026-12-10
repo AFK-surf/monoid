@@ -33,7 +33,8 @@ struct MdFont {
   ids : Array[String]
 }
 
-///|
+///| The font read once a thread (`#thread_local`: never shared, so never frozen as the runtime goes multi-threaded).
+#thread_local
 let g_md_font : Array[Option[MdFont]] = [None]
 
 ///|
@@ -1199,10 +1200,14 @@ struct MdKeep {
   mut used : Int
   mut turn : Int
   mut count : Int
+  /// Formulas typeset (not taken of what is kept) and the µs it took, for a chat's opening's trace (`md.math`).
+  mut drawn : Int
+  mut drawn_us : Int64
 }
 
-///|
-let g_md_keep : Array[MdKeep] = [MdKeep::{ kept: Map::new(), order: [], head: 0, used: 0, turn: 0, count: 0 }]
+///| The formulas kept, a thread's own (`#thread_local`: a write never adopts a drawing into a frozen global).
+#thread_local
+let g_md_keep : Array[MdKeep] = [MdKeep::{ kept: Map::new(), order: [], head: 0, used: 0, turn: 0, count: 0, drawn: 0, drawn_us: 0L }]
 
 ///| `s`'s length in UTF-16 units, as JavaScript counts it.
 fn md_units(s : String) -> Int {
@@ -1271,7 +1276,10 @@ pub fn math_drawing(source : String, display : Bool) -> base_codec::Json {
     None => ()
   }
   let units = md_units(source)
+  let from = clock_monotonic_us()
   let drawing = if units <= MD_SOURCE_MOST { md_typeset(source, display) } else { base_codec::Json::Null }
+  k.drawn += 1
+  k.drawn_us = k.drawn_us + (clock_monotonic_us() - from)
   let cost = units +
   (match drawing {
     base_codec::Json::Null => 0
@@ -1297,6 +1305,12 @@ pub fn math_drawing(source : String, display : Bool) -> base_codec::Json {
     md_compact(k)
   }
   drawing
+}
+
+///| Formulas typeset so far, and the µs that took (`md.math` of a chat's opening).
+pub fn math_drawn_work() -> (Int64, Int64) {
+  let k = g_md_keep[0]
+  (k.drawn.to_int64(), k.drawn_us)
 }
 
 ///| What is kept of formulas drawn (how many, their cost), for the tests.

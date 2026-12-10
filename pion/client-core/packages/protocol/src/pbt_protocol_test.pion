@@ -461,7 +461,7 @@ fn kv_run_counting(cmds : Array[KvCmd], evicted : Array[Int]) -> Option[prop::Pr
 
 test "pbt protocol: a kept value is handed out once, by its token, and the store stays bounded" {
   let evicted = [0]
-  prop::check_commands("pbt kept values", prop::config(100), fn(rng : effect::Rng) -> Array[KvCmd] {
+  prop::check_commands("pbt kept values", prop::config(100), fn(rng : prop::Rng) -> Array[KvCmd] {
     let out : Array[KvCmd] = []
     // (a third of the runs flood the store with one value of each of 150 topics first, past its bound of 96)
     if rng.below(3) == 0 {

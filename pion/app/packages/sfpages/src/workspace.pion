@@ -42,7 +42,6 @@ struct NewWorkspace {
 fn workspace_reset() -> Unit {
   new_ws_cleared()
   new_ws.responding.set("")
-  ws_menu.set(false)
 }
 
 ///|
@@ -72,11 +71,12 @@ pub fn switch_workspace(src : sfbase::Source, ws : String, closes? : () -> Unit)
 ///|
 /// The workspace sheet; compact headings may request a content-sized panel instead of the usual tall list. What it
 /// holds nodes of the window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core says now.
-pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along) -> Unit {
+/// `side`: where beside what opened it (the rail's switcher: at its right).
+pub fn open_workspaces(src : sfbase::Source, from : sf::Anchor, compact? : Bool, along? : view::Along, side? : view::Side) -> Unit {
   let compact = match compact { Some(v) => v, None => false }
   let along = match along { Some(v) => v, None => .Start }
 
-  workspace_panel(src, from, compact, along, Option::None)
+  workspace_panel(src, from, compact, along, Option::None, side?=side)
 }
 
 ///|
@@ -141,8 +141,8 @@ pub fn workspace_pull_node(button : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag]) -> Unit {
-  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, popover=true)
+fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, along : view::Along, drag : Option[WorkspaceDrag], side? : view::Side) -> Unit {
+  sf::panel_nodes(sf::t("android-misc.workspace.sheet.title"), fn(v, close) { workspaces_list(v, src, close, compact=compact, drag=drag) }, from=from, along=along, side?=side, tall=if compact { 0.0 } else { workspaces_tall }, hugs=true, popover=true)
 }
 
 ///|
@@ -155,8 +155,10 @@ fn workspace_panel(src : sfbase::Source, from : sf::Anchor, compact : Bool, alon
 /// each row is, the owner, 2026-11-21: 「workspace 会到处跑」), then signing in another account and a new one; each
 /// block made as the core lists it and let go as it lists it no more, what it says bound to what the core says of it
 /// now. As tall as what it holds up to a share of the window, the list scrolls in it (@sf.panel_list_node), its foot
-/// staying under it: more workspaces than the share holds are reached by scrolling, not cut off. Nothing while none is in view (the prefs not
-/// read yet).
+/// staying under it: more workspaces than the share holds are reached by scrolling, not cut off. Its rows put in another
+/// order by the hand (ListReorder: a mouse's drag, a finger's after a long press), kept per device
+/// (@sfbase.move_workspace_told, into the slot of the one there). Nothing while none is in view (the prefs not read
+/// yet).
 fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, compact~ : Bool, drag~ : Option[WorkspaceDrag]) -> Unit {
   if drag is Some(d) { v.continue_drag_from(d.opener) }
   // (what each workspace has waiting, as the one in use's marks say it)
@@ -197,6 +199,10 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       Some((_, _, m)) => m
       Option::None => marks_now()
     }
+  }
+  let accounts_many = fn() {
+    let xs = in_view().1
+    collections::arr_iter(xs).any(fn(x) { x.email != xs[0].email })
   }
   let blocks = fn() -> Array[String] {
     let (now, all) = in_view()
@@ -240,7 +246,19 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       b.owns(fn() { if collections::ordered_map_get_mapkey(d.rows, id) is Some((row, _)) && row.id() == b.id() { d.rows.remove(id) } }) |> ignore
     }
     let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
-    sfbase::workspace_row_node(b, fn() { w().name }, fn() { w().email }, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
+    // (in a window of its own another than this: said so; pressed, that window to the front, sfbase's
+    // switch_workspace_to)
+    let apart = fn() {
+      match sfbase::workspace_window_of(id) {
+        Some(win) => win != sfbase::current_shell()
+        None => false
+      }
+    }
+    let name = fn() { if apart() { w().name + " · " + sf::t("web-pages.chatWindow.inWindow") } else { w().name } }
+    // (the account it is of under its name only where the list holds more than one: one account's own name on every
+    // row says nothing, a row each taller for it)
+    let account = fn() { if accounts_many() { w().email } else { "" } }
+    sfbase::workspace_row_node(b, name, account, checked=in_use, lead=fn(l) { ws_mark_node(l, w) }, after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { codec::Json::Null } else { settings::field(marks(), id).unwrap_or(codec::Json::Null) } }) }, lit=lit, pick, loc="src/sfpages/workspace.pion@stillfail")
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {
     sf::style_node(h, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
@@ -260,13 +278,47 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
       sf::style_node(room, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
       // (giving way to its foot where the panel's share has not the room for all its rows: it scrolls then)
       room.shrink(.Is(1.0), loc="src/sfpages/workspace.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
-      sf::panel_list_node(room, blocks, fn(r, k) {
-        r.box(fn(b) {
-          sf::style_node(b, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
-          block(b, k)
+      // (put in another order by the hand, kept per device as the rail's were: a mouse's drag, a finger's after a long
+      // press; not while a finger pulled the list down to choose from it, nor once a switch is under way. A column of
+      // all its rows in what scrolls, not a list that makes its rows as they show (panel_list_node): one of those
+      // holds the row at the top of what shows where it is as the order changes, so a row put over it went out of
+      // sight above it)
+      let scroll = view::Scroll::new()
+      let may = fn() { drag is Option::None && held.untracked() is Option::None }
+      // (scrolling as a panel's list does: its bar along its right, faded towards an end it goes on past, as far as it
+      // does, at most ws_list_fade)
+      room.fades(.By(fn() {
+        let at = scroll.drawn(room.tree)
+        (0.0, sf::dclamp(at, 0.0, ws_list_fade), 0.0, sf::dclamp(scroll.reach() - at, 0.0, ws_list_fade))
+      }), loc="src/sfpages/workspace.pion@stillfail")
+      |> ignore
+      room.scrolls(scroll, slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(body) {
+        body.box(fn(col) {
+          sf::style_node(col, fn() { ws_list }, loc="src/sfpages/workspace.pion@stillfail")
+          let moved = ListReorder::new(col, room, scroll, blocks, pitch=ws_block_est, side=ws_block_est, measured=true, save=fn(id, to, done) {
+            guard collections::arr_get(signals::untracked(blocks), to) is Option::Some(onto) else { return done(false) }
+            sfbase::move_workspace_told(src, id, onto, done)
+          })
+          col.each(blocks, fn(k) { k }, fn(row, item) {
+            let k = item.untracked()
+            row.box(fn(b) {
+              sf::style_node(b, fn() { ws_list_row() }, loc="src/sfpages/workspace.pion@stillfail")
+              block(b, k)
+            }, loc="src/sfpages/workspace.pion@stillfail")
+            |> ignore
+            moved.row(k, row, row, row, may)
+            // (on the panel's ground while one is held or any row moves: what passes under it is not seen through)
+            row.radius(row.concentric_radius(fn() { sf::card_corner }), loc="src/sfpages/workspace.pion@stillfail").ground(.By(fn() { if moved.settling() { sf::panel_ground() } else { 0L } }), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+            // (a finger's long press lifting it: over all of the row while the hand is one, its press the row's own)
+            row.show(fn() { !sf::pointer_rests() && may() }, fn(c) {
+              c.over(.Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/sfpages/workspace.pion@stillfail") |> ignore
+              moved.cover(k, c)
+            }, loc="src/sfpages/workspace.pion@stillfail")
+          }, loc="src/sfpages/workspace.pion@stillfail")
+          moved.follow_order()
         }, loc="src/sfpages/workspace.pion@stillfail")
         |> ignore
-      }, est=ws_block_est, loc="src/sfpages/workspace.pion@stillfail")
+      })
       |> ignore
     }, loc="src/sfpages/workspace.pion@stillfail")
     |> ignore
@@ -305,6 +357,10 @@ fn workspaces_list(v : view::View, src : sfbase::Source, close : () -> Unit, com
 ///|
 /// How tall a block of the list is taken to be before it is first laid out.
 // moved to 00_init_order.pion: ws_block_est
+
+///|
+/// How far the list fades towards an end it goes on past, at most (a panel's list's).
+// moved to 00_init_order.pion: ws_list_fade
 
 ///|
 /// A workspace's mark (`w`'s, as it is now) in `parent`: the library's (@sfbase.workspace_mark_node), its mark else its
@@ -383,7 +439,7 @@ fn ws_mark_counts_node(parent : view::View, mark : () -> codec::Json) -> Unit {
 // ── the invitations ────────────────────────────────────────────────────
 
 ///|
-/// The invitations waiting for any account signed in, each with the account it is for (the rail's ＋ shows them too).
+/// The invitations waiting for any account signed in, each with the account it is for (the rail's workspace marks them too).
 pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[codec::Json], codec::Json)] {
   let out : Array[(Option[codec::Json], codec::Json)] = []
   match src.topic("workspaces", collections::ordered_map_new()).get().value {
@@ -635,50 +691,4 @@ fn make_workspace(view : view::View, src : sfbase::Source, owner : String, name 
       }
     }
   })
-}
-
-// ── on the rail ────────────────────────────────────────────────────────
-
-///|
-/// Whether the ＋'s menu is open (the frame holds the sidebar out while it is; the ＋ lit while it is).
-// kept across runs: put back by workspace_reset (reset)
-// moved to 00_init_order.pion: ws_menu
-
-///|
-pub fn workspace_menu_open() -> Bool {
-  ws_menu.get()
-}
-
-///|
-/// The ＋ over the workspaces at the rail's foot pressed (sfdesk's rail_node), `from` it: its menu (a menu of the
-/// presenters', beside it on every screen: @sf.menu): 新建 workspace, 添加另一个账号, then the invitations waiting, each
-/// joined or ignored. Modal as every menu is: a press on the ＋ while it is open is one outside it, which closes it.
-pub fn workspace_add_pressed(src : sfbase::Source, from~ : sf::Beside) -> Unit {
-  let chose = fn(go : () -> Unit) {
-    fn() {
-      ws_menu.set(false)
-      go()
-    }
-  }
-  let items : Array[Option[sf::MenuItem]] = [Some(sf::menu_item_of(sf::t("web-pages.workspace.create"), chose(fn() { open_new_workspace(src) }), icon="plus")), Some(sf::menu_item_of(sf::t("web-pages.workspace.addAccount"), chose(fn() { (src.sign_in)() }), icon="user-plus"))]
-  let pending = invitations_waiting(src)
-  if pending.length() > 0 {
-    items.push(Option::None)
-    items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.invitations"), fn() { }, heading=true)))
-    for p in pending {
-      let iv = Some(p.1)
-      let id = settings::text(iv, "id")
-      let name = settings::text(iv, "name")
-      let inviter = match settings::text(iv, "inviter") {
-        "" => sf::t("web-pages.cloud.someone")
-        x => x
-      }
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.invitedYou", args=[("inviter", inviter), ("name", name)]), fn() { }, heading=true),))
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.cloud.join"), chose(fn() { answer_invitation(src, p.0, id, true, name, fn() { }) }))))
-      items.push(Some(sf::menu_item_of(sf::t("web-pages.workspace.ignore"), chose(fn() { answer_invitation(src, p.0, id, false, name, fn() { }) })),))
-    }
-  }
-  ws_menu.set(true)
-  // (closed with nothing chosen: back, Escape, a press outside it, the ＋ too)
-  sf::menu(items, from=from, gone=fn() { ws_menu.set(false) })
 }

@@ -9,7 +9,7 @@ import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
 import { takeShare } from "./share.ts";
 import { ErrorGate, isNoise, thrownText } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
-import { stillfailWindowNavigateTarget } from "./navigate.ts";
+import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
 import { PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
@@ -17,7 +17,7 @@ import { CoreWorker } from "./core-worker.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, type DriveCall } from "./drive-held.ts";
-import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchedAhead } from "./boot.ts";
+import { bootGoesWithFirstFrame, bootMarkOut, bootWaits, fetchOptionalAsset, fetchedAhead } from "./boot.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
@@ -261,9 +261,10 @@ startWorker();
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
 (globalThis as { __mbassets?: Record<string, Uint8Array> }).__mbassets = assets;
-const fetchCarried = (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) =>
-  fetch(url).then((r) => (r.ok ? r.arrayBuffer() : null), () => null)
-    .then((b) => { if (b) assets[name] = new Uint8Array(b); });
+const fetchCarried = async (name: string, url = `/mbui/assets/${name}?b=${BUILT_AT}`) => {
+  const bytes = await fetchOptionalAsset(url);
+  if (bytes !== null) assets[name] = bytes;
+};
 const starting = fetchCarried("inter.woff2", interLatin);
 // the app's script fetched beside the host's, run only once the mark has gone (boot.ts)
 const appScript = `/mbui/app.js?b=${BUILT_AT}`;
@@ -367,11 +368,12 @@ void subscribePush();
 void navigator.permissions?.query({ name: "notifications" }).then((status) => {
   status.addEventListener("change", () => void subscribePush());
 }, () => undefined);
-function handleStillfailNavigate(opens: unknown): void {
-  if (typeof opens !== "string" || opens === "") return;
+function handleStillfailNavigate(opens: unknown): boolean {
+  if (typeof opens !== "string" || opens === "") return false;
   const h = host() as (MbHost & MbHostPush) | undefined;
-  if (!h) return;
+  if (typeof h?.noticeTapped !== "function") return false;
   h.noticeTapped(opens);
+  return true;
 }
 
 // The service worker's asks of a notice (public/sw.js), answered once the app has presented its first frame (a page
@@ -386,9 +388,13 @@ navigator.serviceWorker?.addEventListener("message", (event: MessageEvent) => {
   }
   handleStillfailNavigate(data?.stillfailNavigate);
 });
-// Browser extension share-in navigation (apps/extension/background.js openInApp posts to same-window same-origin).
+// Older extension builds still send a same-window message.
 window.addEventListener("message", (event: MessageEvent) => {
   handleStillfailNavigate(stillfailWindowNavigateTarget(event, window, location.origin));
+});
+// Acknowledge only after the app can accept the chat. An unready page lets the extension try another tab.
+window.addEventListener("stillfail.share.open", (event) => {
+  acceptExtensionNavigation(event, firstFrameDrawn, handleStillfailNavigate);
 });
 
 /// The channel the app hears the page on (pion/app's sfbase web_history.pion `web_page_channel`): the tab's own back

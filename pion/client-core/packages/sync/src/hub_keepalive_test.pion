@@ -237,3 +237,77 @@ test "hub keepalive: cold-start handshake and response head share one req_timeou
     "cold-start handshake + head must share one 30s budget and fall back to P2P at 30s (not 38s)")
   h.stop()
 }
+
+fn hub_dials(h : FakeHub) -> Int {
+  let mut n = 0
+  for call in h.calls {
+    if call.op == "ws.open" { n += 1 }
+  }
+  n
+}
+
+test "hub keepalive: a check wake with the Hub down dials at once instead of waiting out a backoff grown while away, the backoff begun anew" {
+  let h = FakeHub::new()
+  h.refuse_open = true
+  h.pool.probe_connectors("a")
+  h.drain()
+  hub_must(hub_dials(h) == 1, "the first dial")
+  // Away: the probe's backoff grows to its most (2, 5, 15, 30 s).
+  for delay in [2000, 5000, 15000, 30000] {
+    h.rt.advance(delay)
+    h.drain()
+  }
+  h.rt.advance(10000)
+  h.drain()
+  let away = hub_dials(h)
+  hub_must(away == 5, "dialled at each step of the backoff while away")
+  // Back in front, the Hub still down: one dial at once, the next after the first step, not 20 s on.
+  h.pool.note_wake(false, true)
+  h.drain()
+  hub_must(hub_dials(h) == away + 1, "the wake dials at once")
+  h.rt.advance(1999)
+  h.drain()
+  hub_must(hub_dials(h) == away + 1, "then waits the backoff's first step")
+  h.rt.advance(1)
+  h.drain()
+  hub_must(hub_dials(h) == away + 2, "the backoff begun anew")
+  // The Hub back: a wake reaches it within one round trip.
+  h.refuse_open = false
+  h.pool.note_wake(false, true)
+  h.drain()
+  hub_must(h.opened == 1, "dialled at once")
+  h.handshake()
+  h.stop()
+}
+
+test "hub keepalive: a socket its probe finds dead is dialled again at once, not after a backoff" {
+  let l = LateHub::new()
+  l.connected()
+  l.pass(HUB_PING_MS)
+  l.pass(HUB_PING_MS)
+  l.pass(HUB_PROBE_GRACE_MS)
+  hub_must(l.h.closed == 1, "two wakes with nothing heard let the socket go")
+  l.pass(0)
+  hub_must(l.h.opened == 2, "dialled again at once")
+  l.h.stop()
+}
+
+test "hub keepalive: a check wake gives up a handshake begun before the device went away and dials again at once" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.get("/overview", out)
+  h.drain()
+  hub_must(h.opened == 1, "a dial, its welcome not come")
+  h.rt.advance(3000)
+  h.drain()
+  // Away 5 s: the dial began 3 s ago, after the device went away, and is left to its own deadline.
+  h.pool.note_wake(false, true, away=5000L)
+  h.drain()
+  hub_must(h.opened == 1 && h.closed == 0, "a handshake begun since is kept")
+  // Away 1 s: the dial began before, so it is given up and dialled again at once.
+  h.pool.note_wake(false, true, away=1000L)
+  h.drain()
+  hub_must(h.closed == 1 && h.opened == 2, "the old handshake given up, dialled again at once")
+  h.handshake()
+  h.stop()
+}
