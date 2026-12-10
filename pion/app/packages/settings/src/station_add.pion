@@ -286,8 +286,8 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 /// A workspace's first station added on its page (FirstStation's, its managers'), in node `v`, by what is at hand:
 /// - where this machine can be added here (the desktop app: 添加这台 Mac), that alone first, its button the primary;
 ///   another machine's name, its field and 生成命令 folded under 添加别的电脑 until opened (or its command made);
-/// - on a phone (no terminal at hand), the desktop app on a computer first (where it is got, sent there by the system's
-///   share sheet or copied; signed in as the viewer, 添加这台 Mac there), the command folded under 用终端命令添加;
+/// - on a phone (no terminal at hand), the desktop app on a computer first (its link sent there by the system's share
+///   sheet, or copied; the page's words say why), the command folded under 用终端命令添加;
 /// - in a browser on a Mac or a PC, the desktop app over the command, which stays for Linux and servers;
 /// - else the name's field and 生成命令, then the command and the wait as 添加 station's steps have them.
 /// Under it all a station of another workspace offered, while there is one, in 添加 station's panel. Each time the page
@@ -307,11 +307,11 @@ pub fn first_station_steps_node(v : view::View, core : Core, here : Here) -> Uni
       col.show(fn() { adding.made.get() is Option::None }, fn(h) { add_this_machine_node(h, core, here, fn() { }, primary=true) }, loc="src/sfapp/settings/station_add.pion@stillfail")
       first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.addOther") })
     } else if relay == 1 {
-      relay_card_node(col, core, here, true)
+      relay_phone_node(col, core, here)
       first_folded_steps_node(col, core, here, fn() { tr("android-settings.station.byCommand") })
     } else {
       if relay == 2 {
-        relay_card_node(col, core, here, false)
+        relay_card_node(col, here)
       }
       first_command_steps_node(col, core, here)
     }
@@ -355,43 +355,52 @@ fn first_folded_steps_node(v : view::View, core : Core, here : Here, label : () 
 }
 
 ///|
-/// The desktop app offered for adding the first station from a computer (station_relay), in node `v`: what to do there
-/// (the app, signed in as the viewer, 添加这台 Mac or 添加这台电脑) and where the app is got; on a phone, that link sent
-/// to the computer by the system's share sheet, else copied; in a browser on a Mac or a PC, opened.
-fn relay_card_node(v : view::View, core : Core, here : Here, phone : Bool) -> Unit {
+/// On a phone (station_relay 1), the first station's one way in node `v`, as the desktop app's 添加这台 Mac stands
+/// there (the page's words over it say why and what to do): its download link sent to the computer by the system's
+/// share sheet (copied where there is none), a capsule in the middle; the link copied, a link under it.
+fn relay_phone_node(v : view::View, core : Core, here : Here) -> Unit {
+  let url = app_download_url()
+  let copy = fn() {
+    ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
+  }
+  v.box(fn(r) {
+    sf::style_node(r, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::button_node(r, fn() { tr("android-settings.station.relayShare") }, fn() {
+      let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", url)])
+      if !ui::share(words, "", "", Bytes::new(0)) {
+        copy()
+      }
+    }, tone=.Primary, icon="share", loc="src/sfapp/settings/station_add.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  |> ignore
+  v.box(fn(l) {
+    sf::style_node(l, fn() { centered_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::tap_text_node(l, fn() { tr("android-settings.station.relayCopy") }, copy, size=14.0, loc="src/sfapp/settings/station_add.pion@stillfail")
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// In a browser on a Mac or a PC (station_relay 2), the desktop app offered over the command on a card of its own, in
+/// node `v`: what to do there (the app, signed in as the viewer, 添加这台 Mac or 添加这台电脑) and 下载, opened.
+fn relay_card_node(v : view::View, here : Here) -> Unit {
   let url = app_download_url()
   v.box(fn(c) {
     sf::style_node(c, fn() { relay_card() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::words_node(c, fn() {
-      tr(if phone { "android-settings.station.relayTitle" } else if ui::keys_system() == 3 { "android-settings.station.webAppTitlePc" } else { "android-settings.station.webAppTitle" })
+      tr(if ui::keys_system() == 3 { "android-settings.station.webAppTitlePc" } else { "android-settings.station.webAppTitle" })
     }, fn() { step_label_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     sf::words_node(c, fn() {
       // (the account it is signed in as named where it is known, else said to be this one)
-      let same = here.email == ""
-      fill(if phone { "android-settings.station.relayNote" } else if same { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
+      fill(if here.email == "" { "android-settings.station.webAppNoteSame" } else { "android-settings.station.webAppNote" }, [("app", sf::product()), ("email", here.email)])
     }, fn() { step_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
     c.box(fn(r) {
       sf::style_node(r, fn() { relay_acts() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      // (on a line of their own each where the two do not fit: a narrow phone, longer words)
-      r.wraps(.Is(Some(ui::Space::px(.S2))), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-      if phone {
-        sf::button_node(r, fn() { tr("android-settings.station.relayShare") }, fn() {
-          let words = fill(if here.email == "" { "android-settings.station.relayShareTextSame" } else { "android-settings.station.relayShareText" }, [("app", sf::product()), ("email", here.email), ("url", url)])
-          if !ui::share(words, "", "", Bytes::new(0)) {
-            ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
-          }
-        }, tone=.Primary, icon="share", loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
-        sf::button_node(r, fn() { tr("android-settings.station.relayCopy") }, fn() {
-          ui::clipboard_set_then(url, fn(ok : Bool) { (core.say)(sf::t(if ok { "common.link.copied" } else { "common.copyFailed" })) })
-        }, tone=.Ghost, icon="copy", loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
-      } else {
-        sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(url) |> ignore }, tone=.Primary, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
-        |> ignore
-      }
+      sf::button_node(r, fn() { fill("android-settings.station.download", [("app", sf::product())]) }, fn() { ui::open_url(url) |> ignore }, tone=.Primary, icon="download", loc="src/sfapp/settings/station_add.pion@stillfail")
+      |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")

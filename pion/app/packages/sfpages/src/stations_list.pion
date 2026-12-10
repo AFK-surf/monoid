@@ -291,7 +291,9 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// wait for one who may; while the workspace is read, a line saying so.
 fn sl_first_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
   let ws = fn() { settings::workspace_view(core, here()) }
-  sf::first_one_node(b, fn() { sf::t("android-settings.station.first") }, lead=fn() { sf::t("android-settings.station.firstNote") }, art=fn(a) {
+  // (on a phone its managers add the first from a computer, the desktop app's: why and how, said in one)
+  let relayed = fn() { settings::station_relay() == 1 && settings::manages(core, here()) == Some(true) }
+  sf::first_one_node(b, fn() { sf::t("android-settings.station.first") }, lead=fn() { sf::t(if relayed() { "android-settings.station.firstNoteRelay" } else { "android-settings.station.firstNote" }) }, art=fn(a) {
     a.pick(fn() { sf::theme().dark }, fn(x, dark) {
       sf::drawable_node(x, if dark { "illus_no_station_dark" } else { "illus_no_station" }, sl_first_art_w, loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     }, loc="src/sfpages/stations_list.pion@stillfail")
