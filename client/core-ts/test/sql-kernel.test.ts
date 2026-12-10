@@ -47,6 +47,14 @@ test("every host's fingerprint is the shared vectors'", () => {
 
 test("the WASM build exports what a budget and the meter take", () => {
   assert.ok(capi, "sqlite3_progress_handler, sqlite3_stmt_status, sqlite3_db_status");
+  // (what is tested here is the core's own; the web's worker loads the root's: one version, or a build without these
+  // exports would ship with this test green)
+  const version = (at: string) =>
+    (JSON.parse(readFileSync(new URL(at, import.meta.url), "utf8")) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> });
+  const of = (p: ReturnType<typeof version>) => p.dependencies?.["@sqlite.org/sqlite-wasm"] ?? p.devDependencies?.["@sqlite.org/sqlite-wasm"];
+  const own = of(version("../package.json")), web = of(version("../../../package.json"));
+  assert.ok(own, "client/core-ts declares @sqlite.org/sqlite-wasm");
+  assert.equal(own, web, "the core's @sqlite.org/sqlite-wasm is the web's (the repository root's package.json)");
 });
 
 test("a budget interrupts an endless read by steps and by time; giving way is the native hosts' alone", () => {

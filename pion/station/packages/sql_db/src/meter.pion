@@ -42,12 +42,6 @@ pub fn preempted_error() -> SqlError {
   SqlError::{ code: sqlite_ffi::SQLITE_INTERRUPT, message: "preempted: out of its budget" }
 }
 
-/// Whether `sql` only closes a transaction or savepoint (what runs after a budget ran out).
-fn closes_tx(sql : String) -> Bool {
-  let t = sql.trim()
-  t == "COMMIT" || t == "ROLLBACK" || t == "END" || t.starts_with("RELEASE ") || t.starts_with("ROLLBACK TO ")
-}
-
 /// Whether an armed budget ran out on this connection since the call that armed it began.
 pub fn Db::preempted(self : Db) -> Bool {
   self.sticky
@@ -191,54 +185,6 @@ fn Db::preempted_by(self : Db, by : Int, t0 : Int64, fp : String) -> Preempted {
   Preempted::{ by: by_name(by), steps: self.raw.budget_steps(), ms: (clock_monotonic_us() - t0) / 1000L, fp }
 }
 
-/// `f` as a step of its own under `budget`: `BEGIN IMMEDIATE`, `f`, `COMMIT`, the budget armed throughout. Refused
-/// (`in_transaction`) while a transaction is open on the connection, which an interrupted write would roll back with
-/// it; out of its budget, the step rolled back whole.
-pub fn Db::tx_within[T](self : Db, b : Budget, f : (Db) -> Result[T, SqlError]) -> Within[T] {
-  if self.armed {
-    return Within::Refused("step_open")
-  }
-  if !self.raw.autocommit() {
-    return Within::Refused("in_transaction")
-  }
-  let spent = spent_at_start(b)
-  if spent != 0 {
-    return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
-  }
-  let t0 = clock_monotonic_us()
-  self.arm(b)
-  match self.exec("BEGIN IMMEDIATE") {
-    Ok(_) => ()
-    Err(e) => return self.begin_failed(e, t0)
-  }
-  let body = f(self)
-  let by = self.raw.budget_by()
-  if by != 0 {
-    let out = self.preempted_by(by, t0, "")
-    // (let go of before the step is ended, which the spent budget would stop again)
-    let _ = self.disarm()
-    if !self.raw.autocommit() {
-      let _ = self.exec("ROLLBACK")
-    }
-    return Within::Out(out)
-  }
-  let _ = self.disarm()
-  match body {
-    Err(e) => {
-      let _ = self.exec("ROLLBACK")
-      Within::Failed(e)
-    }
-    Ok(v) =>
-    match self.exec("COMMIT") {
-      Ok(_) => Within::Done(v)
-      Err(e) => {
-        let _ = self.rollback_if_in_tx()
-        Within::Failed(e)
-      }
-    }
-  }
-}
-
 /// One statement's rows under `budget`. Inside another's transaction only one that reads alone runs (SQLite rolls a
 /// transaction back whole when a write in it is interrupted, never when a read is): any other is refused.
 pub fn Db::all_within(self : Db, b : Budget, sql : String, params : Array[base_codec::Json]) -> Within[Array[Map[String, base_codec::Json]]] {
@@ -286,45 +232,6 @@ pub fn Db::run_within(self : Db, b : Budget, sql : String, params : Array[base_c
   match n {
     Ok(v) => Within::Done(v)
     Err(e) => if budget_stopped(e.code, by) { Within::Out(self.preempted_by(by, t0, self.print_for(sql).0.fp)) } else { Within::Failed(e) }
-  }
-}
-
-/// `f` as a read snapshot under `budget` (`BEGIN`, `f`, `COMMIT`, as `read_snapshot_err`), its end made whatever `f`
-/// did: out of its budget, every query `f` asks after that fails, the snapshot is closed, and the answer is `Out`
-/// whatever `f` made of the error (a read that swallowed it answers nothing). Refused while a transaction is open.
-pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within[T] {
-  if self.armed {
-    return Within::Refused("step_open")
-  }
-  if !self.raw.autocommit() {
-    return Within::Refused("in_transaction")
-  }
-  let spent = spent_at_start(b)
-  if spent != 0 {
-    return Within::Out(Preempted::{ by: by_name(spent), steps: 0L, ms: 0L, fp: "" })
-  }
-  let t0 = clock_monotonic_us()
-  self.arm(b)
-  match self.exec("BEGIN") {
-    Ok(_) => ()
-    Err(e) => return self.begin_failed(e, t0)
-  }
-  self.enter_schema_snapshot()
-  let res = f()
-  self.leave_schema_snapshot()
-  let by = self.raw.budget_by()
-  let out = if by != 0 { Some(self.preempted_by(by, t0, "")) } else { None }
-  // (let go of before the snapshot is ended, which the spent budget would stop again)
-  let _ = self.disarm()
-  match self.exec("COMMIT") {
-    Ok(_) => ()
-    Err(_) => {
-      let _ = self.rollback_if_in_tx()
-    }
-  }
-  match out {
-    Some(p) => Within::Out(p)
-    None => Within::Done(res)
   }
 }
 
