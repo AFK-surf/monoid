@@ -1,0 +1,131 @@
+import "base_codec"
+import "host_http"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+// station/test/share-pool-login.test.ts's shape and said cases, the same vectors (share_pool_login.pion), and what the
+// share actor and the sessions actor say each other of a pool sign-in. All names and tokens are made up.
+
+let PL_REFRESH : String = "sk-ant-ort01-RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR"
+let PL_ACCESS : String = "sk-ant-oat01-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+let PL_VERIFIER : String = "pkce-verifier-vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv"
+
+fn pl_rep(s : String, n : Int) -> String {
+  let out = StringBuilder::new()
+  for _ in 0..<n { out.write_string(s) }
+  out.to_string()
+}
+
+fn pl_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(v) => v; Err(_) => panic("not JSON: " + text) }
+}
+
+test "a pool login's requests are taken only of their shape" {
+  match parse_pool_login_start(pl_json("{\"id\":\"plg_1\",\"runtime\":\"claude\"}")) {
+    Ok(a) => debug_assert(a.id == "plg_1" && a.runtime == "claude" && a.profile_id == "" && !a.enterprise && a.code.is_none(), "a new account")
+    Err(e) => panic(e)
+  }
+  match parse_pool_login_start(pl_json("{\"id\":\"plg_1\",\"runtime\":\"agy\",\"enterprise\":true}")) { Ok(a) => debug_assert(a.enterprise, "a company's account"); Err(e) => panic(e) }
+  match parse_pool_login_start(pl_json("{\"id\":\"plg_1\",\"profile_id\":\"lin-example-com\"}")) { Ok(a) => debug_assert(a.profile_id == "lin-example-com" && a.runtime == "", "one signed in again"); Err(e) => panic(e) }
+  match parse_pool_login_start(pl_json("{\"id\":\"plg_1\",\"runtime\":\"codex\",\"code\":\"x#y\",\"code_seq\":2}")) { Ok(a) => debug_assert(a.code == Some("x#y") && a.code_seq == Some(2L), "a code with its sequence"); Err(e) => panic(e) }
+  let long_id = pl_rep("x", 129)
+  let long_code = pl_rep("x", 2049)
+  for bad in [
+    "null", "[]", "{\"id\":\"plg_1\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"profile_id\":\"p\"}", "{\"id\":\"a/b\",\"runtime\":\"claude\"}",
+    "{\"id\":\"" + long_id + "\",\"runtime\":\"claude\"}", "{\"id\":\"plg_1\",\"runtime\":\"grok\"}", "{\"id\":\"plg_1\",\"runtime\":\"kiro\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"enterprise\":true}", "{\"id\":\"plg_1\",\"runtime\":\"agy\",\"enterprise\":\"yes\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"access_token\":\"x\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"refresh_token\":\"" + PL_REFRESH + "\"}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code_seq\":1}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"\",\"code_seq\":1}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"" + long_code + "\"}", "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"c\",\"code_seq\":-1}",
+    "{\"id\":\"plg_1\",\"runtime\":\"claude\",\"code\":\"c\",\"code_seq\":1.5}", "{\"id\":\"plg_1\",\"profile_id\":\"a b\"}",
+  ] {
+    debug_assert(parse_pool_login_start(pl_json(bad)).is_err(), "refused: " + bad)
+  }
+  match parse_pool_login_code(pl_json("{\"code\":\"abc#y\",\"seq\":3}")) { Ok((c, s)) => debug_assert(c == "abc#y" && s == Some(3L), "a code and its seq"); Err(e) => panic(e) }
+  match parse_pool_login_code(pl_json("{\"code\":\"abc#y\"}")) { Ok((_, s)) => debug_assert(s.is_none(), "no seq"); Err(e) => panic(e) }
+  for bad in ["{}", "{\"code\":\"\"}", "{\"code\":1}", "{\"code\":\"c\",\"seq\":\"1\"}", "{\"code\":\"c\",\"cookie\":\"x\"}"] {
+    debug_assert(parse_pool_login_code(pl_json(bad)).is_err(), "code refused: " + bad)
+  }
+  match parse_pool_login_directive(pl_json("{\"id\":\"plg_1\",\"action\":\"cancel\"}")) { Ok(a) => debug_assert(a.action == "cancel", "a cancel"); Err(e) => panic(e) }
+  for bad in [
+    "{\"id\":\"plg_1\",\"action\":\"stop\"}", "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code\":\"c\"}", "{\"id\":\"plg_1\",\"action\":\"run\"}",
+    "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"verifier\":\"" + PL_VERIFIER + "\"}",
+  ] {
+    debug_assert(parse_pool_login_directive(pl_json(bad)).is_err(), "directive refused: " + bad)
+  }
+  // In a config: taken with the rest, normalized, refused whole as any field the contract does not name.
+  match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code\":\"c#y\",\"code_seq\":1}}") {
+    Ok(cfg) => debug_assert(base_codec::json_stringify(jget(cfg, "login")) == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"code_seq\":1,\"code\":\"c#y\"}", "its login kept: " + base_codec::json_stringify(jget(cfg, "login")))
+    Err(e) => panic(e)
+  }
+  match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[]}") { Ok(cfg) => debug_assert(jget(cfg, "login") is Null, "none said, none kept"); Err(e) => panic(e) }
+  match parse_pool_config("{\"revision\":1,\"role\":\"pool\",\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\",\"token\":\"" + PL_ACCESS + "\"}}") {
+    Ok(_) => panic("a token in a login taken")
+    Err(e) => debug_assert(e.contains("unknown field token"), e)
+  }
+}
+
+test "what a pool login says is never a credential: links over HTTP(S) alone, device codes short, token runs redacted" {
+  debug_assert(pool_said_url(Some("https://claude.com/cai/oauth/authorize?code=true&state=y")) == Some("https://claude.com/cai/oauth/authorize?code=true&state=y"), "an https link")
+  debug_assert(pool_said_url(Some("HTTP://accounts.example/x")) == Some("HTTP://accounts.example/x"), "an http link")
+  for bad in ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "https://", "https:///x", "https://a b", "https://ex\u{e4}mple.com", "ftp://x", "https://x\n", "https://" + pl_rep("a", 4096)] {
+    debug_assert(pool_said_url(Some(bad)).is_none(), "not said: " + bad)
+  }
+  debug_assert(pool_said_url(None).is_none(), "none")
+  debug_assert(pool_said_user_code(Some("ABCD-12345")) == Some("ABCD-12345"), "a device code")
+  for bad in ["", "AB CD", pl_rep("x", 65), "ABC\u{0}"] { debug_assert(pool_said_user_code(Some(bad)).is_none(), "code not said: " + bad) }
+  debug_assert(pool_said_error(None).is_none() && pool_said_error(Some("")).is_none(), "nothing to say")
+  debug_assert(pool_said_error(Some("OAuth error: invalid code")) == Some("OAuth error: invalid code"), "words kept")
+  let said = pool_said_error(Some("refresh=" + PL_REFRESH + " access " + PL_ACCESS + "\nverifier:" + PL_VERIFIER)).unwrap_or("")
+  debug_assert(said == "[redacted] access [redacted] verifier:[redacted]", said)
+  debug_assert(pool_said_error(Some(pl_rep("x", 2000))).unwrap_or("").length() <= 500, "at most 500")
+  debug_assert(pool_said_error(Some("a\u{7}b\tc")) == Some("a b c"), "control characters made spaces")
+}
+
+test "the share actor says whether it is a pool, hands each config's login on, and says the sign-in the sessions actor told it" {
+  let root = "/tmp/stillfail-pool-login-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir root")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
+  let sharing = sp_sharing(root)
+  let q = ShareEventQueue::new()
+  sharing.lending.events = Some(q)
+  sharing.pool_said_role()
+  debug_assert(!q.is_pool(), "no pool yet")
+  // A config put through the socket's route: the pool said, its login handed on as it was normalized.
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let put = "{\"revision\":2,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}}"
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config(put))), host_http::Pending::waiting(ch))
+  let first = match ch.recv() { Some(r) => r; None => panic("no answer") }
+  debug_assert(first.status == 200, first.body)
+  debug_assert(jget(pl_json(first.body), "login") is Null, "nothing said before the sessions actor tells it")
+  debug_assert(q.is_pool(), "a pool now")
+  let evs = q.drain()
+  debug_assert(evs.length() == 1, "one config handed on")
+  match evs[0] { PoolConfigured(t) => debug_assert(t == "{\"id\":\"plg_1\",\"action\":\"run\",\"runtime\":\"claude\"}", t); _ => panic("not a config") }
+  // One of an older revision: its login never handed on, the sessions actor told all the same ("").
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":1,\"role\":\"pool\",\"leases\":[],\"login\":{\"id\":\"plg_9\",\"action\":\"cancel\"}}"))), host_http::Pending::waiting(ch))
+  let _ = ch.recv()
+  match q.drain()[0] { PoolConfigured(t) => debug_assert(t == "", "stale: " + t); _ => panic("not a config") }
+  // The sign-in the sessions actor told: said, then forgotten once it ended longer than its ten minutes ago.
+  let now = host_shim::wall_ms()
+  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"needs_code\"}", -1L)
+  debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "under way: said")
+  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS + 60000L)
+  debug_assert(field_of(sharing.pool_state(None), "login") == "plg_1", "ended a while ago: said")
+  q.say_pool_login("{\"id\":\"plg_1\",\"state\":\"done\"}", now - POOL_LOGIN_KEPT_MS - 1L)
+  debug_assert(jget(sharing.pool_state(None), "login") is Null, "ended longer ago: forgotten")
+  // Out of the pool's role: said so with the put.
+  sharing.pool_asked(None, Some(base_codec::json_stringify(sp_config("{\"revision\":3,\"role\":\"none\"}"))), host_http::Pending::waiting(ch))
+  let _ = ch.recv()
+  debug_assert(!q.is_pool(), "no pool any more")
+  // Configs heard faster than they are taken: the newest 16 kept, in order.
+  for i in 0..<20 { q.push_pool_login("l" + i.to_string()) }
+  let kept = q.drain()
+  debug_assert(kept.length() == 16, "16 kept")
+  match kept[0] { PoolConfigured(t) => debug_assert(t == "l4", t); _ => panic("not a config") }
+  match kept[15] { PoolConfigured(t) => debug_assert(t == "l19", t); _ => panic("not a config") }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+fn field_of(state : base_codec::Json, k : String) -> String { jstr(jget(state, k), "id") }

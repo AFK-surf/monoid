@@ -1556,6 +1556,12 @@ export class Accounts {
     return this.pending.has(id);
   }
 
+  /// What came of a sign-in for a new profile (null: none under that id): the profile it made, or why none was.
+  pendingOf(id: string): { created: string | null; error: string | null } | null {
+    const p = this.pending.get(id);
+    return p === undefined ? null : { created: p.created, error: p.error };
+  }
+
   /// A sign-in for a new profile, dropped (DELETE /logins/:id): its command stopped, its home removed unless it made one.
   /// Gone from the list at once; a profile being made of it meanwhile takes its home away itself (`pendingSettled`).
   async dropLogin(id: string): Promise<void> {

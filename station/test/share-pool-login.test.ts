@@ -1,0 +1,558 @@
+// A pool station's subscriptions signed in from its machine's console (src/share/pool-login.ts, api/status.ts
+// `/v1/pool/logins*`, a `login` in `PUT /v1/pool/config`): the station's own sign-ins driven on its status socket, and
+// nothing said back but what a person needs in their browser. All names, accounts and tokens are made up.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { Accounts } from "../src/accounts/index.ts";
+import { checkConfig } from "../src/accounts/check.ts";
+import type { LoginJob, LoginState } from "../src/accounts/login.ts";
+import { poolLoginOf, routeOf, statusOf, statusServer } from "../src/api/status.ts";
+import { Cloud } from "../src/cloud/state.ts";
+import { ConfigFile } from "../src/ops/config.ts";
+import { Fibers } from "../src/ops/fibers.ts";
+import { Sharing } from "../src/share/index.ts";
+import { parsePoolConfig, PoolConfigError, POOL_STATE_BUDGET } from "../src/share/pool.ts";
+import { parsePoolLoginCode, parsePoolLoginDirective, parsePoolLoginStart, POOL_LOGIN_BUSY, POOL_LOGIN_KEPT_MS, POOL_NOT_POOL, PoolLoginRefused, PoolLogins, type PoolLoginDeps, saidError, saidUrl, saidUserCode } from "../src/share/pool-login.ts";
+import { exe, script, temp, upon } from "./accounts-fakes.ts";
+import { testClock } from "./hub-fakes.ts";
+import { WINDOWS } from "../src/platform/index.ts";
+
+const SNAPSHOT_KEYS = ["id", "runtime", "profile_id", "state", "url", "user_code", "error", "started_at", "expires_at", "code_seq_applied"];
+/// What a credential would look like if any leaked: never in anything the socket says.
+const REFRESH = "sk-ant-ort01-" + "R".repeat(60);
+const ACCESS = "sk-ant-oat01-" + "A".repeat(60);
+const VERIFIER = "pkce-verifier-" + "v".repeat(50);
+
+const refused = (status: number, message?: RegExp | string) => (e: unknown) => {
+  assert.ok(e instanceof PoolLoginRefused, String(e));
+  assert.equal(e.status, status, e.message);
+  if (typeof message === "string") assert.equal(e.message, message);
+  else if (message) assert.match(e.message, message);
+  return true;
+};
+
+test("a pool login's requests are taken only of their shape", () => {
+  assert.deepEqual(parsePoolLoginStart({ id: "plg_1", runtime: "claude" }), { id: "plg_1", runtime: "claude" });
+  assert.deepEqual(parsePoolLoginStart({ id: "plg_1", runtime: "agy", enterprise: true }), { id: "plg_1", runtime: "agy", enterprise: true });
+  assert.deepEqual(parsePoolLoginStart({ id: "plg_1", profile_id: "lin-example-com" }), { id: "plg_1", profile_id: "lin-example-com" });
+  assert.deepEqual(parsePoolLoginStart({ id: "plg_1", runtime: "codex", code: "x#y", code_seq: 2 }), { id: "plg_1", runtime: "codex", code: "x#y", code_seq: 2 });
+  for (const bad of [
+    null, [], { id: "plg_1" }, { id: "plg_1", runtime: "claude", profile_id: "p" }, { id: "a/b", runtime: "claude" }, { id: "x".repeat(129), runtime: "claude" },
+    { id: "plg_1", runtime: "grok" }, { id: "plg_1", runtime: "kiro" }, { id: "plg_1", runtime: "claude", enterprise: true }, { id: "plg_1", runtime: "agy", enterprise: "yes" },
+    { id: "plg_1", runtime: "claude", access_token: "x" }, { id: "plg_1", runtime: "claude", refresh_token: REFRESH }, { id: "plg_1", runtime: "claude", code_seq: 1 },
+    { id: "plg_1", runtime: "claude", code: "", code_seq: 1 }, { id: "plg_1", runtime: "claude", code: "x".repeat(2049) }, { id: "plg_1", runtime: "claude", code: "c", code_seq: -1 },
+    { id: "plg_1", runtime: "claude", code: "c", code_seq: 1.5 }, { id: "plg_1", profile_id: "a b" },
+  ]) assert.throws(() => parsePoolLoginStart(bad), refused(400), JSON.stringify(bad));
+  assert.deepEqual(parsePoolLoginCode({ code: "abc#y" }), { code: "abc#y" });
+  assert.deepEqual(parsePoolLoginCode({ code: "abc#y", seq: 3 }), { code: "abc#y", seq: 3 });
+  for (const bad of [{}, { code: "" }, { code: 1 }, { code: "c", seq: "1" }, { code: "c", cookie: "x" }]) assert.throws(() => parsePoolLoginCode(bad), refused(400), JSON.stringify(bad));
+  // A config's login: a code always with its sequence; a cancel by id alone.
+  assert.deepEqual(parsePoolLoginDirective({ id: "plg_1", action: "cancel" }), { id: "plg_1", action: "cancel" });
+  assert.deepEqual(parsePoolLoginDirective({ id: "plg_1", action: "run", runtime: "copilot" }), { id: "plg_1", action: "run", runtime: "copilot" });
+  for (const bad of [{ id: "plg_1", action: "stop" }, { id: "plg_1", action: "run", runtime: "claude", code: "c" }, { id: "plg_1", action: "run" }, { id: "plg_1", action: "run", runtime: "claude", verifier: VERIFIER }]) {
+    assert.throws(() => parsePoolLoginDirective(bad), refused(400), JSON.stringify(bad));
+  }
+  // In a config: taken with the rest, refused whole as any field the contract does not name.
+  const taken = parsePoolConfig({ revision: 1, role: "pool", leases: [], login: { id: "plg_1", action: "run", runtime: "claude", code: "c#y", code_seq: 1 } });
+  assert.deepEqual(taken.login, { id: "plg_1", action: "run", runtime: "claude", code: "c#y", code_seq: 1 });
+  assert.equal(parsePoolConfig({ revision: 1, role: "pool", leases: [] }).login, undefined);
+  assert.throws(() => parsePoolConfig({ revision: 1, role: "pool", login: { id: "plg_1", action: "run", runtime: "claude", token: ACCESS } }), (e: unknown) => e instanceof PoolConfigError && /unknown field token/.test(e.message));
+  // The routes the status socket answers.
+  assert.equal(routeOf("POST", "/v1/pool/logins"), "poolLogin");
+  assert.equal(routeOf("GET", "/v1/pool/logins/plg_1"), "poolLogin");
+  assert.equal(routeOf("POST", "/v1/pool/logins/plg_1/code"), "poolLogin");
+  assert.equal(routeOf("DELETE", "/v1/pool/logins/plg_1"), "poolLogin");
+  assert.equal(routeOf("GET", "/v1/pool/logins"), null);
+  assert.equal(routeOf("PUT", "/v1/pool/logins/plg_1"), null);
+  assert.equal(routeOf("POST", "/v1/pool/logins/plg_1/other"), null);
+  assert.deepEqual(poolLoginOf("GET", "/v1/pool/logins/plg%3A1"), { kind: "get", id: "plg:1" });
+  assert.equal(poolLoginOf("GET", "/v1/pool/logins/%E0%A4%A"), null);
+});
+
+test("what a pool login says is never a credential: links over HTTP(S) alone, device codes short, token runs redacted", () => {
+  assert.equal(saidUrl("https://claude.com/cai/oauth/authorize?code=true&state=y"), "https://claude.com/cai/oauth/authorize?code=true&state=y");
+  assert.equal(saidUrl("HTTP://accounts.example/x"), "HTTP://accounts.example/x");
+  for (const bad of ["javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "https://", "https:///x", "https://a b", "https://exämple.com", "ftp://x", "https://x\n", "https://" + "a".repeat(4096), 1, null]) assert.equal(saidUrl(bad), null, String(bad));
+  assert.equal(saidUserCode("ABCD-12345"), "ABCD-12345");
+  for (const bad of ["", "AB CD", "x".repeat(65), "ABC\u0000", 5]) assert.equal(saidUserCode(bad), null, String(bad));
+  assert.equal(saidError(null), null);
+  assert.equal(saidError("OAuth error: invalid code"), "OAuth error: invalid code");
+  const said = saidError(`refresh=${REFRESH} access ${ACCESS}\nverifier:${VERIFIER}`)!;
+  assert.equal(said, "[redacted] access [redacted] verifier:[redacted]");
+  assert.ok(saidError("x".repeat(2000))!.length <= 500);
+  assert.equal(saidError("a\u0007b\tc"), "a b c");
+});
+
+/// The accounts a pool login drives, stood in for: each sign-in's job, what was asked of them.
+class FakeAccounts {
+  jobs = new Map<string, LoginJob>();
+  pendings = new Map<string, { created: string | null; error: string | null }>();
+  profiles: any[] = [];
+  submitted: { key: string; code: string }[] = [];
+  dropped: string[] = [];
+  cancelled: string[] = [];
+  started: string[] = [];
+  made = 0;
+  pool = true;
+  at = 1_000_000;
+  /// What submitCode does with a code (undefined: takes it, the job verifying).
+  refuse: (code: string) => string | undefined = () => undefined;
+  job(key: string, state: LoginState, more: Partial<LoginJob> = {}): LoginJob {
+    const j: LoginJob = { profile: key, state, url: null, userCode: null, error: null, startedAt: this.at, expiresAt: this.at + 15 * 60_000, ...more };
+    this.jobs.set(key, j);
+    return j;
+  }
+  deps(): PoolLoginDeps {
+    return {
+      isPool: () => this.pool,
+      now: () => this.at,
+      profile: (id) => this.profiles.find((p) => p.id === id),
+      newLogin: async (input) => {
+        const key = `login-${++this.made}`;
+        this.started.push(JSON.stringify(input));
+        this.pendings.set(key, { created: null, error: null });
+        return { id: key, job: this.job(key, "starting", { runtime: input.access === "agy-enterprise" ? "agy" : (input.runtime as any) }) };
+      },
+      startLogin: async (id) => {
+        this.started.push(`profile:${id}`);
+        return this.job(id, "starting");
+      },
+      dropLogin: async (key) => {
+        this.dropped.push(key);
+        this.pendings.delete(key);
+        const j = this.jobs.get(key);
+        if (j && j.state !== "done" && j.state !== "failed") j.state = "cancelled";
+      },
+      cancel: (key) => {
+        this.cancelled.push(key);
+        const j = this.jobs.get(key);
+        if (j) j.state = "cancelled";
+      },
+      job: (key) => (this.jobs.has(key) ? { ...this.jobs.get(key)! } : null),
+      pending: (key) => this.pendings.get(key) ?? null,
+      submitCode: async (key, code) => {
+        this.submitted.push({ key, code });
+        const why = this.refuse(code);
+        if (why !== undefined) throw new Error(why);
+        const j = this.jobs.get(key)!;
+        j.state = "verifying";
+        return { ...j };
+      },
+    };
+  }
+}
+
+test("only a pool station signs in for its console; a new account by id once, another refused while one is under way", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  a.pool = false;
+  await assert.rejects(logins.start({ id: "plg_1", runtime: "claude" }), refused(409, POOL_NOT_POOL));
+  assert.throws(() => logins.get("plg_1"), refused(409, POOL_NOT_POOL));
+  await assert.rejects(logins.code("plg_1", "c"), refused(409, POOL_NOT_POOL));
+  await assert.rejects(logins.cancel("plg_1"), refused(409, POOL_NOT_POOL));
+  assert.equal(a.started.length, 0, "nothing started off a pool");
+  a.pool = true;
+  const first = await logins.start({ id: "plg_1", runtime: "claude" });
+  assert.deepEqual(Object.keys(first), SNAPSHOT_KEYS);
+  assert.deepEqual(first, { id: "plg_1", runtime: "claude", profile_id: null, state: "starting", url: null, user_code: null, error: null, started_at: a.at, expires_at: a.at + 15 * 60_000, code_seq_applied: 0 });
+  assert.deepEqual(a.started, [JSON.stringify({ runtime: "claude" })]);
+  // Its link once the command printed it.
+  a.jobs.get("login-1")!.state = "needs_code";
+  a.jobs.get("login-1")!.url = "https://claude.com/cai/oauth/authorize?code=true&state=y";
+  assert.equal((await logins.start({ id: "plg_1", runtime: "claude" })).url, "https://claude.com/cai/oauth/authorize?code=true&state=y");
+  assert.equal(a.started.length, 1, "the same id again starts nothing");
+  // Another while it waits: refused, saying the one under way.
+  await assert.rejects(logins.start({ id: "plg_2", runtime: "codex" }), (e: unknown) => refused(409, POOL_LOGIN_BUSY)(e) && (e as PoolLoginRefused).login?.id === "plg_1");
+  // Two asked at once: one starts, the other is refused.
+  const b = new FakeAccounts();
+  const both = new PoolLogins(b.deps());
+  const got = await Promise.allSettled([both.start({ id: "plg_a", runtime: "claude" }), both.start({ id: "plg_b", runtime: "codex" })]);
+  assert.deepEqual(got.map((r) => r.status), ["fulfilled", "rejected"]);
+  assert.equal(b.started.length, 1);
+  // A company's Google account: the Antigravity CLI's sign-in for one.
+  const c = new FakeAccounts();
+  await new PoolLogins(c.deps()).start({ id: "plg_c", runtime: "agy", enterprise: true });
+  assert.deepEqual(c.started, [JSON.stringify({ access: "agy-enterprise" })]);
+  // What the accounts refuse is the pool's refusal with its status; a config's is said failed, its put never failed.
+  const d = new FakeAccounts();
+  const deps = d.deps();
+  deps.newLogin = async () => { throw Object.assign(new Error(`cannot start ${ACCESS}`), { status: 400 }); };
+  const refusing = new PoolLogins(deps);
+  await assert.rejects(refusing.start({ id: "plg_d", runtime: "codex" }), refused(400, "cannot start [redacted]"));
+  await refusing.configured({ id: "plg_d", action: "run", runtime: "codex" });
+  assert.deepEqual([refusing.said()!.state, refusing.said()!.error], ["failed", "cannot start [redacted]"]);
+});
+
+test("a code is typed in once by its sequence; one not taken counts, the sign-in still waiting", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  await logins.start({ id: "plg_1", runtime: "claude" });
+  // Not waiting for one yet: refused, nothing typed in.
+  await assert.rejects(logins.code("plg_1", "c#y", 1), refused(409, /not waiting/));
+  await assert.rejects(logins.code("plg_9", "c#y", 1), refused(404));
+  assert.equal(a.submitted.length, 0);
+  a.jobs.get("login-1")!.state = "needs_code";
+  // One the command would not take: counted as applied, why said, the sign-in still waiting for the next.
+  a.refuse = (code) => (code === "bad" ? `Invalid code ${REFRESH}` : undefined);
+  await assert.rejects(logins.code("plg_1", "bad", 1), (e: unknown) => refused(400)(e) && (e as PoolLoginRefused).login?.state === "needs_code" && (e as PoolLoginRefused).login?.code_seq_applied === 1);
+  const after = logins.get("plg_1");
+  assert.equal(after.state, "needs_code");
+  assert.equal(after.error, "Invalid code [redacted]");
+  assert.equal(after.code_seq_applied, 1);
+  // The same sequence again: nothing typed in again, answered as it stands.
+  assert.equal((await logins.code("plg_1", "bad", 1)).code_seq_applied, 1);
+  assert.equal(a.submitted.length, 1);
+  // The next: typed in, the error gone.
+  const next = await logins.code("plg_1", "good#y", 2);
+  assert.deepEqual([next.state, next.error, next.code_seq_applied], ["verifying", null, 2]);
+  assert.deepEqual(a.submitted.map((s) => s.code), ["bad", "good#y"]);
+  // Replayed, older or the same: never typed in again.
+  for (const seq of [1, 2]) await logins.code("plg_1", "good#y", seq);
+  assert.equal(a.submitted.length, 2);
+  // A project asked after the code (needs_project) takes the next the same way; with no sequence, the next one.
+  a.jobs.get("login-1")!.state = "needs_project";
+  assert.equal((await logins.code("plg_1", "my-gcp-project")).code_seq_applied, 3);
+  // A code given with the start applies at once.
+  const b = new FakeAccounts();
+  const other = new PoolLogins(b.deps());
+  await other.start({ id: "plg_2", runtime: "claude" });
+  b.jobs.get("login-1")!.state = "needs_code";
+  assert.equal((await other.start({ id: "plg_2", runtime: "claude", code: "c#y", code_seq: 5 })).code_seq_applied, 5);
+  assert.deepEqual(b.submitted, [{ key: "login-1", code: "c#y" }]);
+});
+
+test("a profile signed in again is only a subscription of this station's that the pool may lend", async () => {
+  const a = new FakeAccounts();
+  a.profiles = [
+    { id: "lin-example-com", runtime: "claude", access: { kind: "subscription" } },
+    { id: "copilot-sub", runtime: "copilot", access: { kind: "subscription" } },
+    { id: "borrowed", runtime: "claude", access: { kind: "subscription" }, share: { borrowed: true, host: "h" } },
+    { id: "keyed", runtime: "claude", access: { kind: "anthropic-api", key: "sk-made-up" } },
+    { id: "grok-sub", runtime: "grok", access: { kind: "subscription" } },
+    { id: "machine", runtime: "codex", access: { kind: "subscription" }, machine: true },
+  ];
+  const logins = new PoolLogins(a.deps());
+  await assert.rejects(logins.start({ id: "p1", profile_id: "nobody" }), refused(404));
+  await assert.rejects(logins.start({ id: "p1", profile_id: "borrowed" }), refused(409, /borrowed/));
+  await assert.rejects(logins.start({ id: "p1", profile_id: "keyed" }), refused(409, /only a subscription/));
+  await assert.rejects(logins.start({ id: "p1", profile_id: "grok-sub" }), refused(409, /only claude, codex, agy, copilot/));
+  await assert.rejects(logins.start({ id: "p1", profile_id: "machine" }), refused(409, /machine/));
+  assert.equal(a.started.length, 0, "none of them started");
+  const s = await logins.start({ id: "p1", profile_id: "lin-example-com" });
+  assert.deepEqual([s.runtime, s.profile_id, s.state], ["claude", "lin-example-com", "starting"]);
+  assert.deepEqual(a.started, ["profile:lin-example-com"]);
+  // Cancelled: the profile's sign-in stopped, its home (the profile's own) never removed.
+  assert.equal((await logins.cancel("p1"))!.state, "cancelled");
+  assert.deepEqual([a.cancelled, a.dropped], [["lin-example-com"], []]);
+  const again = await logins.start({ id: "p2", profile_id: "copilot-sub" });
+  assert.equal(again.runtime, "copilot");
+});
+
+test("a new account says verifying until its profile is made, done with it, failed where it could not be", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  await logins.start({ id: "plg_1", runtime: "codex" });
+  const j = a.jobs.get("login-1")!;
+  Object.assign(j, { state: "needs_approval", url: "https://auth.openai.com/codex/device", userCode: "ABCD-12345" });
+  assert.deepEqual([logins.get("plg_1").url, logins.get("plg_1").user_code], ["https://auth.openai.com/codex/device", "ABCD-12345"]);
+  j.state = "done";
+  const making = logins.get("plg_1");
+  assert.deepEqual([making.state, making.profile_id, making.url, making.user_code], ["verifying", null, null, null]);
+  a.pendings.get("login-1")!.created = "lin-example-com";
+  const done = logins.get("plg_1");
+  assert.deepEqual([done.state, done.profile_id], ["done", "lin-example-com"]);
+  // Kept as it ended though the accounts let the sign-in go.
+  a.jobs.delete("login-1");
+  a.pendings.delete("login-1");
+  assert.deepEqual([logins.get("plg_1").state, logins.get("plg_1").profile_id], ["done", "lin-example-com"]);
+  // A profile that could not be saved: failed, saying why.
+  const b = new FakeAccounts();
+  const other = new PoolLogins(b.deps());
+  await other.start({ id: "plg_2", runtime: "claude" });
+  b.jobs.get("login-1")!.state = "done";
+  b.pendings.get("login-1")!.error = "could not save the profile";
+  assert.deepEqual([other.get("plg_2").state, other.get("plg_2").error], ["failed", "could not save the profile"]);
+  // A command's error is said redacted, never its output's tokens.
+  const c = new FakeAccounts();
+  const third = new PoolLogins(c.deps());
+  await third.start({ id: "plg_3", runtime: "claude" });
+  Object.assign(c.jobs.get("login-1")!, { state: "failed", error: `exit 1: ${ACCESS} ${VERIFIER}`, url: "javascript:alert(1)" });
+  const failed = third.get("plg_3");
+  assert.deepEqual([failed.error, failed.url], ["exit 1: [redacted] [redacted]", null]);
+});
+
+test("an ended sign-in is said ten minutes, then forgotten; one cancelled has its home removed, and a cancel is idempotent", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  assert.equal(await logins.cancel("plg_0"), null, "one not known: answered alike");
+  await logins.start({ id: "plg_1", runtime: "claude" });
+  a.jobs.get("login-1")!.state = "needs_code";
+  const gone = await logins.cancel("plg_1");
+  assert.equal(gone!.state, "cancelled");
+  assert.deepEqual(a.dropped, ["login-1"], "the new account's sign-in dropped, its home with it");
+  assert.equal((await logins.cancel("plg_1"))!.state, "cancelled");
+  assert.equal(logins.said()!.state, "cancelled");
+  a.at += POOL_LOGIN_KEPT_MS;
+  assert.equal(logins.said()!.id, "plg_1", "said for its ten minutes");
+  a.at += 1;
+  assert.equal(logins.said(), null, "then forgotten");
+  assert.throws(() => logins.get("plg_1"), refused(404));
+  // Another may start once one ended, without waiting for it to be forgotten.
+  await logins.start({ id: "plg_2", runtime: "claude" });
+  a.jobs.get("login-2")!.state = "failed";
+  assert.equal((await logins.start({ id: "plg_3", runtime: "codex" })).id, "plg_3");
+  // One that failed before making a profile, cancelled after: its home removed (accounts' dropLogin), once more.
+  a.jobs.get("login-3")!.state = "failed";
+  await logins.cancel("plg_3");
+  assert.ok(a.dropped.includes("login-3"));
+});
+
+test("a sign-in past its deadline gives way to another", async () => {
+  const a = new FakeAccounts();
+  const logins = new PoolLogins(a.deps());
+  await logins.start({ id: "plg_1", runtime: "claude" });
+  a.jobs.get("login-1")!.state = "needs_code";
+  a.at += 15 * 60_000;
+  const next = await logins.start({ id: "plg_2", runtime: "codex" });
+  assert.equal(next.id, "plg_2");
+  assert.deepEqual(a.dropped, ["login-1"]);
+});
+
+test("a config's login drives the same sign-in; a station leaving the pool's role ends the one under way", async () => {
+  const a = new FakeAccounts();
+  a.profiles = [{ id: "keyed", runtime: "claude", access: { kind: "anthropic-api", key: "sk-made-up" } }];
+  const logins = new PoolLogins(a.deps());
+  await logins.configured({ id: "plg_1", action: "run", runtime: "claude" });
+  await logins.configured({ id: "plg_1", action: "run", runtime: "claude" });
+  assert.equal(a.started.length, 1, "put again as it stands: started once");
+  a.jobs.get("login-1")!.state = "needs_code";
+  // A code put before it waits for one is kept until it does; then typed in once however often it is put.
+  a.jobs.get("login-1")!.state = "starting";
+  await logins.configured({ id: "plg_1", action: "run", runtime: "claude", code: "c#y", code_seq: 1 });
+  assert.equal(a.submitted.length, 0);
+  a.jobs.get("login-1")!.state = "needs_code";
+  for (let i = 0; i < 3; i++) await logins.configured({ id: "plg_1", action: "run", runtime: "claude", code: "c#y", code_seq: 1 });
+  assert.deepEqual(a.submitted, [{ key: "login-1", code: "c#y" }]);
+  assert.equal(logins.said()!.code_seq_applied, 1);
+  // A bad code put: counted, said, never typed in again by the next puts.
+  a.jobs.get("login-1")!.state = "needs_code";
+  a.refuse = () => "Invalid code";
+  for (let i = 0; i < 3; i++) await logins.configured({ id: "plg_1", action: "run", runtime: "claude", code: "bad", code_seq: 2 });
+  assert.equal(a.submitted.length, 2);
+  assert.deepEqual([logins.said()!.state, logins.said()!.error, logins.said()!.code_seq_applied], ["needs_code", "Invalid code", 2]);
+  // Another id while it waits: not started, the one under way said.
+  await logins.configured({ id: "plg_2", action: "run", runtime: "codex" });
+  assert.equal(logins.said()!.id, "plg_1");
+  // A cancel put: ended.
+  await logins.configured({ id: "plg_1", action: "cancel" });
+  assert.equal(logins.said()!.state, "cancelled");
+  // One that cannot start is said failed, why, in place of the one ended.
+  await logins.configured({ id: "plg_3", action: "run", profile_id: "keyed" });
+  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_3", "failed", "only a subscription is signed in for the pool"]);
+  // Out of the pool's role: the one under way ended; a login put meanwhile said failed.
+  await logins.configured({ id: "plg_4", action: "run", runtime: "claude" });
+  a.jobs.get("login-2")!.state = "needs_code";
+  a.pool = false;
+  await logins.configured(undefined);
+  assert.deepEqual([logins.said()!.id, logins.said()!.state], ["plg_4", "cancelled"]);
+  assert.ok(a.dropped.includes("login-2"));
+  await logins.configured({ id: "plg_5", action: "run", runtime: "claude" });
+  assert.deepEqual([logins.said()!.id, logins.said()!.state, logins.said()!.error], ["plg_5", "failed", POOL_NOT_POOL]);
+  assert.equal(a.started.length, 2);
+});
+
+// ── through a real station's accounts and status socket ──
+
+const POOL_STATION = "a".repeat(64);
+function poolCloud(): Cloud {
+  return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+    peersCurrent: true,
+    lock: null,
+    get state() {
+      return { station: POOL_STATION, workspace: "pool-ws", workspace_name: "Pool", origin: "https://cloud.example", peers: [{ id: POOL_STATION, name: "pool" }], revocations: [], joined: [] } as any;
+    },
+    membershipToken: null,
+    listen() {
+      return () => {};
+    },
+  })) as Cloud;
+}
+
+function onSocket(path: string, method: string, url: string, body?: string): Promise<{ status: number; text: string; json: any }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ socketPath: path, method, path: url, headers: body === undefined ? {} : { "content-type": "application/json" } }, (res) => {
+      let text = "";
+      res.on("data", (b) => (text += b));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text, json: text.startsWith("{") ? JSON.parse(text) : text }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+/// A stand-in `claude auth login`: prints its PKCE verifier and its link, takes the pasted code, prints a would-be token
+/// where a code is wrong, and writes its credentials (made up) once the right one is in.
+const fakeClaude = () => `#!/bin/sh
+echo "Opening browser to sign in…"
+echo "debug: code_verifier=${VERIFIER}"
+echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=y&code_challenge=public-challenge"
+printf "Paste code here if prompted > "
+while read code; do
+  if [ "$code" = "good-code#y" ]; then
+    dir="\${CLAUDE_CONFIG_DIR:-$HOME/.claude}"; mkdir -p "$dir"
+    printf '{"claudeAiOauth":{"accessToken":"${ACCESS}","refreshToken":"${REFRESH}","expiresAt":9999999999999}}' > "$dir/.credentials.json"
+    echo "Login successful"; exit 0
+  fi
+  echo "OAuth error: invalid code refresh_token=${REFRESH}"; exit 1
+done
+exit 1
+`;
+
+test("a pool station's console signs a new account in on its status socket, and nothing it says is a credential", { skip: WINDOWS ? "a POSIX stand-in CLI" : false }, async () => {
+  const dir = temp("pool-login");
+  script(join(dir, "claude"), fakeClaude());
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ profiles: [] }));
+  mkdirSync(join(dir, "agent", "skills"), { recursive: true });
+  const config = new ConfigFile(dir);
+  config.check = checkConfig;
+  const { Store } = await import("../src/store/store.ts");
+  const store = Store.open(":memory:", null);
+  const accounts = new Accounts({
+    data: dir, store, config, machine: null, checkOnStart: false,
+    loginCommands: { claude: exe(join(dir, "claude")), codex: "codex" },
+    check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  const viewer = { sub: "monoid-machine", email: "monoid-machine@localhost", name: "Monoid Machine", role: "owner", workspace: "", device: "status.sock" };
+  const sharing = new Sharing({
+    data: dir, config, cloud: poolCloud(), ask: async () => { throw new Error("no peers here"); }, agentHome: () => join(dir, "agent"), env: {},
+    claudeToken: async () => { throw new Error("nothing is lent here"); }, codexRenewRunning: async () => false,
+    status: async () => ({ check: null, quota: null }), changed: () => {},
+    poolLogins: {
+      newLogin: (input) => accounts.newLogin(input, viewer),
+      startLogin: (id) => accounts.startLogin(id, viewer),
+      dropLogin: (key) => accounts.dropLogin(key),
+      cancel: (key) => accounts.logins.cancel(key),
+      job: (key) => accounts.logins.get(key),
+      pending: (key) => accounts.pendingOf(key),
+      submitCode: (key, code) => accounts.logins.submitCode(key, code),
+    },
+  });
+  accounts.start();
+  const fibers = new Fibers("pool-login-status", testClock().clock);
+  const sock = join(mkdtempSync(join(tmpdir(), "pool-login-sock-")), "status.sock");
+  const status = () => statusOf({ version: "0.1.9", cloud: null, reached: true, running: [], processes: new Map(), waiting: [] });
+  const s = statusServer(status, () => () => {}, fibers, () => ({ state: () => sharing.poolState(), put: (c) => sharing.putPoolConfig(c), logins: sharing.poolLogins }));
+  await new Promise<void>((resolve) => s.server.listen(sock, resolve));
+  const said: string[] = [];
+  const ask = async (method: string, url: string, body?: unknown) => {
+    const r = await onSocket(sock, method, url, body === undefined ? undefined : JSON.stringify(body));
+    said.push(r.text);
+    return r;
+  };
+  const waitState = (key: string, state: LoginState) => upon((wake) => accounts.logins.changes(wake), () => accounts.logins.get(key)?.state === state, `${key} ${state}`);
+  try {
+    // Off a pool: every request refused alike, its body not read.
+    for (const [m, u, b] of [["POST", "/v1/pool/logins", { id: "plg_1", runtime: "claude" }], ["GET", "/v1/pool/logins/plg_1"], ["POST", "/v1/pool/logins/plg_1/code", "{not json"], ["DELETE", "/v1/pool/logins/plg_1"]] as const) {
+      const r = await ask(m, u, b);
+      assert.deepEqual([r.status, r.json.error], [409, POOL_NOT_POOL], `${m} ${u}`);
+    }
+    assert.equal((await ask("GET", "/v1/pool/state")).json.login, null);
+    assert.equal((await ask("PUT", "/v1/pool/config", { revision: 1, role: "pool", leases: [] })).status, 200);
+    // Asked of its shape.
+    assert.equal((await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "claude", refresh_token: REFRESH })).status, 400);
+    assert.equal((await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "grok" })).status, 400);
+    const started = await ask("POST", "/v1/pool/logins", { id: "plg_1", runtime: "claude" });
+    assert.equal(started.status, 200);
+    assert.deepEqual(Object.keys(started.json), SNAPSHOT_KEYS);
+    const key = [...accounts.loginsView()].map((l: any) => l.id).find((id: string) => accounts.hasPending(id))!;
+    await waitState(key, "needs_code");
+    const waiting = await ask("GET", "/v1/pool/logins/plg_1");
+    assert.equal(waiting.json.state, "needs_code");
+    assert.match(waiting.json.url, /^https:\/\/claude\.com\/cai\/oauth\/authorize\?/);
+    assert.equal((await ask("GET", "/v1/pool/logins/plg_9")).status, 404);
+    const busy = await ask("POST", "/v1/pool/logins", { id: "plg_2", runtime: "claude" });
+    assert.deepEqual([busy.status, busy.json.error, busy.json.login.id], [409, POOL_LOGIN_BUSY, "plg_1"]);
+    // A code Claude's own check refuses (no `#`): counted, said, the sign-in still waiting for the next.
+    const half = await ask("POST", "/v1/pool/logins/plg_1/code", { code: "good-code", seq: 1 });
+    assert.deepEqual([half.status, half.json.login.state, half.json.login.code_seq_applied], [400, "needs_code", 1]);
+    assert.equal((await ask("POST", "/v1/pool/logins/plg_1/code", { code: "good-code", seq: 1 })).json.code_seq_applied, 1, "the same seq again answered as it stands");
+    // The code the browser showed, through the config the console puts: the sign-in done, the profile made.
+    const put = await ask("PUT", "/v1/pool/config", { revision: 2, role: "pool", leases: [], login: { id: "plg_1", action: "run", runtime: "claude", code: "good-code#y", code_seq: 2 } });
+    assert.equal(put.status, 200);
+    assert.equal(put.json.login.code_seq_applied, 2);
+    const made = await upon((wake) => config.listen(wake), () => (config.raw().profiles ?? [])[0], "the profile made");
+    // (the profile is the sign-in's once its save went through: a few turns after config.json changed)
+    while (accounts.pendingOf(key)?.created !== made.id) await new Promise((r) => setImmediate(r));
+    const done = (await ask("GET", "/v1/pool/state")).json;
+    assert.equal(done.login.state, "done");
+    assert.deepEqual([done.login.id, done.login.profile_id, done.login.url], ["plg_1", made.id, null]);
+    assert.ok(done.accounts.some((acc: any) => acc.profile_id === made.id), "the new account in the pool's accounts at once");
+    assert.ok(existsSync(join(dir, made.home, ".credentials.json")) || existsSync(join(dir, made.home, ".claude", ".credentials.json")), "its credentials stay in its home");
+    // Put again as it stands: nothing typed in again, nothing started.
+    await ask("PUT", "/v1/pool/config", { revision: 2, role: "pool", leases: [], login: { id: "plg_1", action: "run", runtime: "claude", code: "good-code#y", code_seq: 2 } });
+    assert.equal((config.raw().profiles ?? []).length, 1);
+    // Signed in again, then a bad code: its error redacted; then the station out of the pool's role ends it.
+    const again = await ask("POST", "/v1/pool/logins", { id: "plg_3", profile_id: made.id });
+    assert.deepEqual([again.status, again.json.profile_id], [200, made.id]);
+    await waitState(made.id, "needs_code");
+    await ask("POST", "/v1/pool/logins/plg_3/code", { code: "wrong#y", seq: 1 });
+    await waitState(made.id, "failed");
+    const failed = (await ask("GET", "/v1/pool/logins/plg_3")).json;
+    assert.equal(failed.state, "failed");
+    assert.doesNotMatch(failed.error, /sk-ant/);
+    const third = await ask("POST", "/v1/pool/logins", { id: "plg_4", runtime: "claude" });
+    const key4 = [...accounts.loginsView()].map((l: any) => l.id).find((id: string) => id !== key && accounts.hasPending(id))!;
+    await waitState(key4, "needs_code");
+    assert.equal(third.status, 200);
+    await ask("PUT", "/v1/pool/config", { revision: 3, role: "none", leases: [] });
+    assert.equal(accounts.logins.get(key4)?.state ?? "cancelled", "cancelled");
+    assert.equal(accounts.hasPending(key4), false, "its sign-in dropped with its home");
+    assert.equal((await ask("GET", "/v1/pool/state")).json.login.state, "cancelled");
+    // Nothing said on the socket was ever a credential, a verifier or the command's output.
+    const all = said.join("\n");
+    for (const secret of [ACCESS, REFRESH, VERIFIER, "sk-ant", "refreshToken", "accessToken", "Paste code here"]) assert.ok(!all.includes(secret), `said ${secret}`);
+  } finally {
+    s.close();
+    await fibers.close();
+    await sharing.close();
+    await accounts.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the pool's state keeps within its budget with a sign-in said, the sign-in always kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-login-budget-"));
+  const long = (n: number) => "x".repeat(n);
+  const profiles = Array.from({ length: 512 }, (_, i) => ({ id: `claude-${i}`, name: long(200), runtime: "claude", access: { kind: "subscription" }, home: `homes/claude-${i}`, env: {} }));
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ profiles }));
+  mkdirSync(join(dir, "agent", "skills"), { recursive: true });
+  const config = new ConfigFile(dir);
+  const a = new FakeAccounts();
+  const sharing = new Sharing({
+    data: dir, config, cloud: poolCloud(), ask: async () => { throw new Error("no peers here"); }, agentHome: () => join(dir, "agent"), env: {},
+    claudeToken: async () => { throw new Error("nothing is lent here"); }, codexRenewRunning: async () => false,
+    status: async () => ({ check: null, quota: null }), changed: () => {},
+    poolHealth: () => ({ check: { state: "failed", detail: long(500) }, quota: null }),
+    poolLogins: a.deps(),
+  });
+  try {
+    await sharing.putPoolConfig({ revision: 1, role: "pool", leases: [], trusted_hosts: [] });
+    await sharing.poolLogins!.start({ id: "plg_1", runtime: "claude" });
+    Object.assign(a.jobs.get("login-1")!, { state: "needs_code", url: `https://claude.com/cai/oauth/authorize?${long(4000)}`, error: null });
+    const st = await sharing.poolState();
+    assert.ok(Buffer.byteLength(JSON.stringify(st)) <= POOL_STATE_BUDGET, `${Buffer.byteLength(JSON.stringify(st))} bytes`);
+    assert.equal(st.accounts[0].check_text, null, "over its budget before: cut down");
+    assert.equal(st.accounts.length, 512, "every account kept");
+    assert.equal(st.login.id, "plg_1");
+    assert.equal(st.login.url.length > 4000, true, "its link whole");
+  } finally {
+    await sharing.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,0 +1,273 @@
+import "base_codec"
+import "host_shim"
+import "station_common"
+
+// A pool station's subscriptions signed in from its machine's console (station/src/share/pool-login.ts): the requests
+// as the status socket takes them (`/v1/pool/logins*`, a config's `login`), what is ever said of a sign-in (its link
+// over HTTP(S) alone, a short device code, why it failed with every run of a token's characters redacted), and what the
+// share actor and the sessions actor say each other of it through `ShareEventQueue` (share_status.pion): whether this
+// station is a pool now, the sign-in as the sessions actor says it, and each config's `login` handed on. The sign-ins
+// themselves are host_sessions' (pool_logins.pion).
+
+pub let POOL_LOGIN_KEPT_MS : Int64 = 600000L
+pub let POOL_LOGIN_CODE_MOST : Int = 2048
+pub let POOL_NOT_POOL : String = "machine is not a pool host"
+pub let POOL_LOGIN_BUSY : String = "pool_login_busy"
+let POOL_LOGIN_URL_MOST : Int = 4096
+let POOL_LOGIN_USER_CODE_MOST : Int = 64
+let POOL_LOGIN_ERROR_MOST : Int = 500
+let POOL_LOGIN_TOKEN_RUN : Int = 40
+let POOL_LOGIN_DIRECTIVES_MOST : Int = 16
+
+// The runtimes a pool lends and so signs in (pool-login.ts `POOL_LOGIN_RUNTIMES`).
+pub fn pool_login_runtime(r : String) -> Bool { r == "claude" || r == "codex" || r == "agy" || r == "copilot" }
+
+// A sign-in asked for (pool-login.ts `PoolLoginStart`, a config's `PoolLoginDirective` with its `action`): a new
+// account of `runtime`, or `profile_id` signed in again ("" for none), with a code to apply at once.
+pub struct PoolLoginAsk {
+  pub id : String
+  pub action : String
+  pub runtime : String
+  pub profile_id : String
+  pub enterprise : Bool
+  pub code : Option[String]
+  pub code_seq : Option[Int64]
+}
+
+fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
+  match j {
+    Obj(fields) => {
+      for kv in fields {
+        let (k, _) = kv
+        if !keys.contains(k) { return Err(what + ": unknown field " + k) }
+      }
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+fn pl_get(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j, k).unwrap_or(base_codec::json_null()) }
+
+// `[0-9A-Za-z_.:-]{1,128}` (`@+` too and 256 long for a profile's).
+fn pl_is_id(s : String, profile : Bool) -> Bool {
+  let most = if profile { 256 } else { 128 }
+  if s.length() < 1 || s.length() > most { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 46 || c == 58 || c == 45 || (profile && (c == 64 || c == 43))
+    if !ok { return false }
+  }
+  true
+}
+
+fn pl_seq(v : base_codec::Json, what : String) -> Result[Int64, String] {
+  match v {
+    Num(n, _) if n >= 0.0 && n <= 9007199254740991.0 && n.to_int64().to_double() == n => Ok(n.to_int64())
+    _ => Err(what + " must be a non-negative integer")
+  }
+}
+
+// A code of 1 to POOL_LOGIN_CODE_MOST UTF-16 units (as JavaScript counts them).
+fn pl_code(v : base_codec::Json) -> Result[String, String] {
+  match v {
+    Str(s) if s.length() >= 1 && station_common::truncate_utf16(s, POOL_LOGIN_CODE_MOST) == s => Ok(s)
+    _ => Err("code must be a string of 1 to " + POOL_LOGIN_CODE_MOST.to_string() + " characters")
+  }
+}
+
+fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[PoolLoginAsk, String] {
+  let id = match pl_get(o, "id") { Str(s) if pl_is_id(s, false) => s; _ => return Err(what + ": id must be an id of at most 128 characters") }
+  let rt_j = pl_get(o, "runtime")
+  let pf_j = pl_get(o, "profile_id")
+  if (rt_j is Null) == (pf_j is Null) { return Err(what + ": give runtime (a new account) or profile_id (one signed in again)") }
+  let runtime = match rt_j { Null => ""; Str(r) if pool_login_runtime(r) => r; _ => return Err(what + ": runtime must be one of claude, codex, agy, copilot") }
+  let profile_id = match pf_j { Null => ""; Str(p) if pl_is_id(p, true) => p; _ => return Err(what + ": profile_id must be a profile id") }
+  let enterprise = match pl_get(o, "enterprise") {
+    Null => false
+    Bool(b) => b
+    _ => return Err(what + ": enterprise must be a boolean")
+  }
+  if enterprise && runtime != "agy" { return Err(what + ": enterprise is only for a new agy account") }
+  let code_seq = match pl_get(o, "code_seq") { Null => None; v => Some(pl_seq(v, what + ": code_seq")?) }
+  let code = match pl_get(o, "code") {
+    Null => {
+      if code_seq.is_some() { return Err(what + ": code_seq goes with a code") }
+      None
+    }
+    v => {
+      let c = pl_code(v)?
+      if need_seq && code_seq.is_none() { return Err(what + ": a code goes with its code_seq") }
+      Some(c)
+    }
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq })
+}
+
+// `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
+pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
+  match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq"], "pool login")?
+  pl_start_of(body, "pool login", false)
+}
+
+// `POST /v1/pool/logins/:id/code`'s body: the code and its sequence (pool-login.ts `parsePoolLoginCode`).
+pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[Int64]), String] {
+  match body { Obj(_) => (); _ => return Err("a pool login's code is a JSON object") }
+  pl_only(body, ["code", "seq"], "pool login code")?
+  let code = pl_code(pl_get(body, "code"))?
+  match pl_get(body, "seq") {
+    Null => Ok((code, None))
+    v => Ok((code, Some(pl_seq(v, "seq")?)))
+  }
+}
+
+// A config's `login` (pool-login.ts `parsePoolLoginDirective`).
+pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
+  match v { Obj(_) => (); _ => return Err("login must be an object") }
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq"], "login")?
+  match pl_get(v, "action") {
+    Str("cancel") => match pl_get(v, "id") {
+      Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None })
+      _ => Err("login: id must be an id of at most 128 characters")
+    }
+    Str("run") => pl_start_of(v, "login", true)
+    _ => Err("login: action must be run or cancel")
+  }
+}
+
+// A sign-in asked for, as JSON (a config's `login` normalized, handed on to the sessions actor).
+pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
+  let f : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(a.id)), ("action", base_codec::json_str(a.action))]
+  if a.runtime != "" { f.push(("runtime", base_codec::json_str(a.runtime))) }
+  if a.profile_id != "" { f.push(("profile_id", base_codec::json_str(a.profile_id))) }
+  if a.enterprise { f.push(("enterprise", base_codec::json_bool(true))) }
+  match a.code_seq { Some(n) => f.push(("code_seq", base_codec::json_int64(n))); None => () }
+  match a.code { Some(c) => f.push(("code", base_codec::json_str(c))); None => () }
+  base_codec::json_obj(f)
+}
+
+fn pl_printable(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c <= 0x20 || c >= 0x7f { return false }
+  }
+  true
+}
+
+// A link said only where it is one a browser opens over HTTP(S), printable ASCII alone, at most 4096 long
+// (pool-login.ts `saidUrl`).
+pub fn pool_said_url(u : Option[String]) -> Option[String] {
+  let s = match u { Some(x) => x; None => return None }
+  if s.length() > POOL_LOGIN_URL_MOST || !pl_printable(s) { return None }
+  let lower = station_common::ascii_lower(if s.length() > 8 { s.slice(0, 8) } else { s })
+  let rest = if lower.starts_with("https://") { 8 } else if lower.starts_with("http://") { 7 } else { 0 }
+  if rest == 0 || s.length() == rest || s.code_unit_at(rest) == 47 { return None }
+  Some(s)
+}
+
+// A device code said only where it is a short printable one (pool-login.ts `saidUserCode`).
+pub fn pool_said_user_code(c : Option[String]) -> Option[String] {
+  match c {
+    Some(s) if s.length() >= 1 && s.length() <= POOL_LOGIN_USER_CODE_MOST && pl_printable(s) => Some(s)
+    _ => None
+  }
+}
+
+fn pl_token_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45 || c == 46 || c == 126 || c == 43 || c == 47 || c == 61 || c == 37
+}
+
+// Why a sign-in failed, as said (pool-login.ts `saidError`): control characters made spaces, every run of 40 or more of
+// a token's characters said as `[redacted]`, at most 500 UTF-16 units long.
+pub fn pool_said_error(e : Option[String]) -> Option[String] {
+  let s = match e { Some(x) if x != "" => x; _ => return None }
+  let raw = s.to_bytes()
+  let out = StringBuilder::new()
+  let mut run_start = -1
+  for i in 0..<raw.length() {
+    let c = raw[i].to_int() & 0xFF
+    if pl_token_char(c) {
+      if run_start < 0 { run_start = i }
+      continue
+    }
+    if run_start >= 0 {
+      out.write_string(if i - run_start >= POOL_LOGIN_TOKEN_RUN { "[redacted]" } else { station_common::slice_bytes_str(raw, run_start, i) })
+      run_start = -1
+    }
+    if c < 0x20 || c == 0x7f { out.write_byte((32).to_byte()) } else { out.write_byte(raw[i]) }
+  }
+  if run_start >= 0 {
+    out.write_string(if raw.length() - run_start >= POOL_LOGIN_TOKEN_RUN { "[redacted]" } else { station_common::slice_bytes_str(raw, run_start, raw.length()) })
+  }
+  Some(station_common::truncate_utf16(out.to_string(), POOL_LOGIN_ERROR_MOST))
+}
+
+// ── between the share actor and the sessions actor (ShareEventQueue, share_status.pion) ──
+
+// Whether this station is a pool now (the share actor says it as its pool's role changes).
+pub fn ShareEventQueue::is_pool(self : ShareEventQueue) -> Bool {
+  let st = self.inner.lock()
+  let v = st.pool_is
+  self.inner.unlock()
+  v
+}
+
+pub fn ShareEventQueue::set_pool(self : ShareEventQueue, v : Bool) -> Unit {
+  let st = self.inner.lock()
+  st.pool_is = v
+  self.inner.unlock()
+}
+
+// The sign-in as the sessions actor says it now ("": none), and when it ended (-1: under way).
+pub fn ShareEventQueue::say_pool_login(self : ShareEventQueue, text : String, ended_at : Int64) -> Unit {
+  let st = self.inner.lock()
+  st.pool_said = text
+  st.pool_said_ended = ended_at
+  self.inner.unlock()
+}
+
+// `GET /v1/pool/state`'s `login`: what the sessions actor said, forgotten POOL_LOGIN_KEPT_MS after it ended.
+pub fn ShareEventQueue::pool_login_said(self : ShareEventQueue, now : Int64) -> base_codec::Json {
+  let st = self.inner.lock()
+  let text = st.pool_said
+  let ended = st.pool_said_ended
+  self.inner.unlock()
+  if text == "" || (ended >= 0L && now - ended > POOL_LOGIN_KEPT_MS) { return base_codec::json_null() }
+  match base_codec::json_parse(text) { Ok(j) => j; Err(_) => base_codec::json_null() }
+}
+
+// A config put: its `login` ("" for none) handed on, the oldest let go past POOL_LOGIN_DIRECTIVES_MOST.
+fn ShareEventQueue::push_pool_login(self : ShareEventQueue, text : String) -> Unit {
+  let st = self.inner.lock()
+  if st.pool_logins.length() >= POOL_LOGIN_DIRECTIVES_MOST {
+    let kept : Array[String] = []
+    for i in 1..<st.pool_logins.length() { kept.push(st.pool_logins[i]) }
+    st.pool_logins.clear()
+    for k in kept { st.pool_logins.push(k) }
+  }
+  st.pool_logins.push(text)
+  self.inner.unlock()
+}
+
+fn Sharing::pool_said_role(self : Sharing) -> Unit {
+  match self.lending.events { Some(q) => q.set_pool(self.pool_role() == "pool"); None => () }
+}
+
+// What a config put hands the sessions actor (pool-login.ts `configured`): its `login` unless the put was of an older
+// revision ("": none), the sessions actor woken.
+fn Sharing::pool_configured(self : Sharing, login : String) -> Unit {
+  match self.lending.events {
+    Some(q) => {
+      q.set_pool(self.pool_role() == "pool")
+      q.push_pool_login(login)
+      self.wake_sessions()
+    }
+    None => ()
+  }
+}
+
+// (the wall clock, as the sessions actor dates a sign-in by: profile_logins.pion)
+fn Sharing::pool_login_now(self : Sharing) -> base_codec::Json {
+  match self.lending.events { Some(q) => q.pool_login_said(host_shim::wall_ms()); None => base_codec::json_null() }
+}

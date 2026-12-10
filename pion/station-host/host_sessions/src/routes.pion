@@ -52,6 +52,8 @@ pub enum Command {
   PostLogin(String)
   DeleteLogin(String)
   SubmitLoginCode(String, String)
+  // A pool sign-in's request on the status socket (pool_logins.pion): which (start, get, code, cancel), its id, its body.
+  PoolLogin(String, String, String)
   PostMachineProfile(String)
   // `/git-identities` on the station's own door: its method, query and body.
   GitIdentities(String, String, String)
@@ -220,6 +222,25 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
     let body = if is_mcp { base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(words))])) } else { words }
     let _ = done.send(host_http::Reply::{status:503,body:body})
   }
+}
+
+// The local status socket's pool sign-ins (`/v1/pool/logins*`, api/status.ts), the sessions actor's (pool_logins.pion).
+pub fn register_pool_logins(routes : host_http::Routes, box : host_runtime::Mailbox[Request]) -> Unit {
+  routes.add("POST","/v1/pool/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("start", "", text), done) })
+  }))
+  routes.pattern("GET","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("get", id, ""), done) })
+  }))
+  routes.pattern("DELETE","/v1/pool/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("cancel", id, ""), done) })
+  }))
+  routes.pattern("POST","/v1/pool/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let id = http::url_decode(req.path.split("/")[4].replace("+","%2B"))
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PoolLogin("code", id, text), done) })
+  }))
 }
 
 // Registers `POST /mcp`, `/mcp/core`, and `/mcp/x/:server` (shared by the TCP agents' door and `<data>/run/mcp.sock`).

@@ -417,6 +417,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if url_changed || tick_changed {
           publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
         }
+        // (the console's sign-in on this pool station told the share actor as it moves: pool_logins.pion)
+        profiles.pool_login_publish(owner.borrow.share_events)
         // (the system cards whose request no longer waits closed, the requests whose day ended let go: system_cards.pion)
         let recheck_seq = SYSTEM_CARDS_RECHECK_SEQ.load()
         if recheck_seq != seen_recheck_seq {
@@ -1023,6 +1025,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   SubmitLoginCode(id, body) => {
                     let (rep, changed) = profile_logins.submit_code(id, body)
                     if changed { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    rep
+                  }
+                  PoolLogin(kind, id, body) => {
+                    let rep = profiles.pool_login_route(host_upkeep::config_lang(w, data), owner.borrow.share_events, kind, id, body)
+                    if rep.status == 200 && kind != "get" { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins) }
+                    profiles.pool_login_publish(owner.borrow.share_events)
                     rep
                   }
                   PostMachineProfile(body) => {

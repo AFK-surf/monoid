@@ -72,6 +72,9 @@ struct ProfileLogins {
   mut next_event : Int64
   mut next_run_id : Int64
   mut dirty : Bool
+  // The console's sign-in on this pool station (pool_logins.pion), and what was last told the share actor of it.
+  mut pool_login : Option[PoolLoginEntry]
+  mut pool_said : String
 }
 
 fn open_profile_logins(
@@ -95,6 +98,8 @@ fn open_profile_logins(
     next_event: PROFILE_LOGIN_EVENTS,
     next_run_id: 0L,
     dirty: false,
+    pool_login: None,
+    pool_said: "",
   }
 }
 

@@ -83,6 +83,7 @@ import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
 import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { clipped, emptyPool, hostRecordNewer, hostsOf, isZone, legacyHostsOf, POOL_GONE_SETTLED, POOL_HEARD_MOST, poolCapped, PoolNotKept, isShareId, isStationId, isWorkspaceId, parsePoolConfig, POOL_CONSUMER_ASKS, POOL_HOST_TELLS, type PoolConfig, type PoolHost, type PoolHostRecord, type PoolHostRecords, PoolConfigError, type PoolKept, poolHealth, quotaSummary, readHostRecords, readPoolKept, hostRecordMessage, hostRecordSigned, POOL_CONSOLES_MOST, POOL_DEFAULT_OWNER, POOL_HOSTS_MOST, POOL_RECORD_AHEAD_MS, workspaceCounts, namedTold, type PoolTarget, poolStateWithin, type SaidTarget, targetKey, targetOf, targetsSaid } from "./pool.ts";
 import { ultraOf } from "../accounts/ultra.ts";
+import { type PoolLoginDeps, PoolLogins } from "./pool-login.ts";
 import { verifyMembership } from "../mesh/credential.ts";
 
 type Json = any;
@@ -225,6 +226,8 @@ export type SharingDeps = {
   /// A profile's check and allowance as the accounts last found them, never asked anew (the account pool's state,
   /// share/pool.ts).
   poolHealth?: (profileId: string) => { check: Json; quota: Json };
+  /// The accounts' sign-ins a pool station's console drives (pool-login.ts; none: no pool sign-in here).
+  poolLogins?: Omit<PoolLoginDeps, "isPool" | "now" | "profile">;
 };
 
 /// `dir`: of a skill, its directory's device and inode (`dev:ino`), by which it is found again once renamed.
@@ -596,9 +599,13 @@ export class Sharing {
   /// Each account pool copy's lease generation here, raised as the copy is taken away (`poolStands`).
   private poolGen = new Map<string, number>();
 
+  /// The console's sign-ins on this pool station (pool-login.ts), none where the accounts are not given.
+  readonly poolLogins: PoolLogins | null;
+
   constructor(deps: SharingDeps) {
     this.deps = deps;
     this.time = new Fibers("share", deps.clock);
+    this.poolLogins = deps.poolLogins === undefined ? null : new PoolLogins({ ...deps.poolLogins, isPool: () => this.pool.role === "pool", now: () => this.time.now(), profile: (id) => this.profiles().find((p) => p?.id === id) });
     this.program = new MemoryProgram(this.root, {
       ...(deps.binary === undefined ? {} : { binary: deps.binary }),
     });
@@ -1107,6 +1114,7 @@ export class Sharing {
     this.poolKeepStop = null;
     this.poolListRetryStop?.();
     this.poolListRetryStop = null;
+    await this.poolLogins?.close();
     await this.time.close();
     await this.program.close();
     // (the links' turn, files alone, done; a pass still asking other stations is not waited for, its watches refused)
@@ -4327,10 +4335,21 @@ export class Sharing {
   /// PUT /v1/pool/config on the local status socket (api/status.ts): the desired state the machine's agent puts, taken
   /// whole (one of an older revision is not: what stands is answered), its effects at once: a target taken off a lease
   /// refused from now and told it is gone, a pool host no longer trusted dropped with what it lent.
+  /// Its `login` then (pool-login.ts `configured`), unless the put was of an older revision; the station out of the
+  /// pool's role ends a sign-in under way whatever came of the put.
   async putPoolConfig(given: PoolConfig): Promise<Json> {
     if (given.role === "pool") await this.notePoolLogins();
     // (one at a time: a put of an older revision that waited never goes over one taken meanwhile)
-    await this.poolSerial(() => this.putPoolConfigNow(given));
+    let login: PoolConfig["login"];
+    try {
+      await this.poolSerial(async () => {
+        const stale = given.revision < this.pool.revision;
+        await this.putPoolConfigNow(given);
+        if (!stale) login = given.login;
+      });
+    } finally {
+      await this.poolLogins?.configured(login);
+    }
     return this.poolState();
   }
 
@@ -4573,6 +4592,8 @@ export class Sharing {
       trusted_hosts: this.pool.local.map((h) => ({ station: h.station, workspace: h.workspace, name: h.name })),
       borrowed_leases: poolCapped(borrowed, () => 0),
       error: null,
+      // (the console's sign-in on this pool station, as pool-login.ts says it: never a credential)
+      login: this.poolLogins?.said() ?? null,
     };
     // (within POOL_STATE_BUDGET, every account and count kept: pool.ts `poolStateWithin`)
     poolStateWithin(out, zoneSaid);

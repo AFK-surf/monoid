@@ -53,6 +53,8 @@ pub enum ShareEvent {
   HostRecovered(String)
   // Incoming peer `share.status` for a hosted profile: (profile_id, recheck, restricted_reason, peer_request).
   HostStatusAsk(String, Bool, String, host_mesh::PeerRequest)
+  // A pool config put (share_pool_login.pion): its `login` as JSON text, "" for none.
+  PoolConfigured(String)
 }
 
 pub fn ShareHandle::is_host_unreachable(self : ShareHandle, host : String) -> Bool {
@@ -77,6 +79,12 @@ pub struct ShareEventState {
   borrow_unavailable : Map[String, Bool]
   host_recovered : Map[String, Bool]
   status_asks : Array[(String, Bool, String, host_mesh::PeerRequest)]
+  // The account pool's sign-ins (share_pool_login.pion): whether this station is a pool now, each config's `login`
+  // handed on, and the sign-in as the sessions actor says it, with when it ended (-1: under way).
+  mut pool_is : Bool
+  pool_logins : Array[String]
+  mut pool_said : String
+  mut pool_said_ended : Int64
 }
 
 // Non-blocking coalescing queue from Sharing actor to sessions actor (prevents bidirectional channel deadlock).
@@ -92,6 +100,10 @@ pub fn ShareEventQueue::new() -> ShareEventQueue {
       borrow_unavailable: Map::new(),
       host_recovered: Map::new(),
       status_asks: [],
+      pool_is: false,
+      pool_logins: [],
+      pool_said: "",
+      pool_said_ended: -1L,
     }),
   }
 }
@@ -139,6 +151,8 @@ pub fn ShareEventQueue::drain(self : ShareEventQueue) -> Array[ShareEvent] {
     out.push(ShareEvent::HostStatusAsk(pid, recheck, restricted, req))
   }
   st.status_asks.clear()
+  for text in st.pool_logins { out.push(ShareEvent::PoolConfigured(text)) }
+  st.pool_logins.clear()
   self.inner.unlock()
   out
 }
