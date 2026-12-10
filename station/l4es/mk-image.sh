@@ -8,8 +8,9 @@
 #   station/l4es/mk-image.sh <out dir>
 #
 # Writes <out dir>/monoid-station-<sha256>.erofs.zst (sha256: of that file) and <out dir>/monoid-station.json, the
-# manifest the cloud reads (`{file, sha256, verity: {root_hash, salt, data_blocks}}`, cloud/src/l4es.ts). Needs a
-# Linux host with sudo, curl, zstd, erofs-utils (mkfs.erofs, fsck.erofs) and cryptsetup's veritysetup.
+# manifest the cloud reads (`{file, sha256, verity: {root_hash, salt, data_blocks}}`, cloud/src/l4es.ts). Needs Linux
+# (root, or sudo), curl, zstd, erofs-utils 1.8 or later (mkfs.erofs, fsck.erofs with --xattrs: Debian 13's, not Ubuntu
+# 24.04's 1.7) and cryptsetup's veritysetup; CI runs it in a Debian 13 container.
 set -euo pipefail
 
 # L4ES's standard x86_64 image l4es-debian-aaa7192-r7 (AFK-surf/l4h-sandbox publish-image.yml): the sha256 of the
@@ -19,12 +20,14 @@ BASE_DATA_BLOCKS=289038
 BASE_URL=https://images.l4es.dev/$BASE_SHA256
 
 here=$(cd "$(dirname "$0")" && pwd)
+sudo=sudo
+[ "$(id -u)" -ne 0 ] || sudo=
 # (Debian keeps veritysetup in /usr/sbin, off a user's PATH)
 PATH=$PATH:/usr/sbin:/sbin
 out=$(realpath -m "${1:?usage: mk-image.sh <out dir>}")
 mkdir -p "$out"
 work=$(mktemp -d)
-trap 'sudo rm -rf "$work"' EXIT
+trap '$sudo rm -rf "$work"' EXIT
 
 curl -fsSL --retry 3 "$BASE_URL" -o "$work/base"
 echo "$BASE_SHA256  $work/base" | sha256sum -c --quiet -
@@ -35,19 +38,19 @@ else
 fi
 # (the EROFS alone: the verity tree after its data blocks is the base's own)
 truncate -s $((BASE_DATA_BLOCKS * 4096)) "$work/base.img"
-sudo fsck.erofs --extract="$work/root" --preserve --xattrs "$work/base.img"
+$sudo fsck.erofs --extract="$work/root" --preserve --xattrs "$work/base.img"
 rm -f "$work/base.img"
 for f in fusermount3 juicefs curl; do
-  sudo chroot "$work/root" sh -c "command -v $f" > /dev/null || { echo "mk-image.sh: the base image has no $f" >&2; exit 1; }
+  $sudo chroot "$work/root" sh -c "command -v $f" > /dev/null || { echo "mk-image.sh: the base image has no $f" >&2; exit 1; }
 done
-sudo install -m 755 "$here/monoid-station-start" "$work/root/usr/local/bin/monoid-station-start"
-sudo install -m 644 "$here/monoid-station.service" "$work/root/etc/systemd/system/monoid-station.service"
-sudo install -d -m 755 "$work/root/var/lib/stillfail"
-sudo chroot "$work/root" systemctl enable monoid-station.service
+$sudo install -m 755 "$here/monoid-station-start" "$work/root/usr/local/bin/monoid-station-start"
+$sudo install -m 644 "$here/monoid-station.service" "$work/root/etc/systemd/system/monoid-station.service"
+$sudo install -d -m 755 "$work/root/var/lib/stillfail"
+$sudo chroot "$work/root" systemctl enable monoid-station.service
 
 # (-T0: every timestamp the epoch, so one tree makes one image)
-sudo mkfs.erofs --quiet -zlz4hc -b4096 -T0 -Lsbxsystem "$work/image" "$work/root"
-sudo chown "$(id -u):$(id -g)" "$work/image"
+$sudo mkfs.erofs --quiet -zlz4hc -b4096 -T0 -Lsbxsystem "$work/image" "$work/root"
+$sudo chown "$(id -u):$(id -g)" "$work/image"
 size=$(stat -c %s "$work/image")
 [ $((size % 4096)) -eq 0 ] || { echo "mk-image.sh: the EROFS image is not whole 4 KiB blocks ($size bytes)" >&2; exit 1; }
 data_blocks=$((size / 4096))

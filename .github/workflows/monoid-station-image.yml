@@ -19,8 +19,15 @@ jobs:
       # (whole: the put imports scripts/ and shared/, and the node action is .github's)
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
-      - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zstd erofs-utils cryptsetup-bin
-      - run: bash station/l4es/mk-image.sh "$RUNNER_TEMP/image"
+      # (in Debian 13, as L4ES builds its images: its erofs-utils extracts with xattrs, Ubuntu 24.04's cannot)
+      - run: |
+          docker run --rm --privileged -v "$PWD/station/l4es:/l4es:ro" -v "$RUNNER_TEMP:/out" debian:trixie bash -c '
+            set -e
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl zstd erofs-utils cryptsetup-bin > /dev/null
+            bash /l4es/mk-image.sh /out/image
+            chown -R '"$(id -u):$(id -g)"' /out/image
+          '
       - env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: node scripts/l4es-image-put.ts "$RUNNER_TEMP/image"
