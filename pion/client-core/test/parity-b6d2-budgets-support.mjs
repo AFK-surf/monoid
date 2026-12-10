@@ -230,6 +230,11 @@ export async function coldRuntime(dir, accounts, files, request, onStarted, stor
         const id = handles.size + 1;
         handles.set(id, db);
         value = { id };
+      } else if (op === "sql.turn") {
+        // (a turn that held the core asks the shell's meter, which this host keeps none of: held.pion)
+        value = { top: [], lost: false };
+      } else if (op === "sql.meter") {
+        value = { entries: [], other: {} };
       } else {
         const db = handles.get(args.id);
         if (!db) throw new Error("unknown handle " + args.id);

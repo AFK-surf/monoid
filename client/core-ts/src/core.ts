@@ -1168,8 +1168,18 @@ export class Core {
     this.receive(client, message);
   }
 
-  /// A message from a UI. Answers and values go out through `Host.emit`.
+  /// A message from a UI. Answers and values go out through `Host.emit`; one that held the core long is told
+  /// (store.ts `heldTurn`).
   receive(client: ClientId, message: ClientMessage): void {
+    const t0 = this.inner.host.monotonicMs();
+    try {
+      this.#receive(client, message);
+    } finally {
+      this.inner.store.heldTurn(() => (message.kind === "call" ? `call:${message.call}` : message.kind === "subscribe" ? `subscribe:${message.subscribe.topic}` : message.kind), t0);
+    }
+  }
+
+  #receive(client: ClientId, message: ClientMessage): void {
     const inner = this.inner;
     switch (message.kind) {
       case "subscribe": {

@@ -55,6 +55,10 @@ test("local network addresses: private, link-local, loopback and unique-local; n
   assert.equal(onLan([{ selected: true, relay: "https://relay.example/", ip: null }, { selected: false, ip: "192.168.1.2:1" }]), false, "a relay chosen");
   assert.equal(onLan([{ selected: true, ip: "35.1.2.3:1" }]), false, "direct across the internet");
   assert.equal(onLan([]), false, "no path said");
+  // (a mesh scope's own way names neither relay nor address: its underlay may go through our relays)
+  assert.equal(onLan([{ selected: true, relay: null, ip: null }]), false, "a scope's way alone is not local");
+  assert.equal(onLan([{ selected: true, relay: null, ip: null }, { selected: false, relay: null, ip: "127.0.0.1:4000" }]), true, "beside a direct local way it is");
+  assert.equal(onLan([{ selected: true }, { selected: false, relay: "https://relay.example/" }, { selected: false, ip: "35.1.2.3:1" }]), false, "beside a relay and a public address it is not");
 });
 
 test("a request that may go only on the local network is not sent through a relay, nor direct across the internet; others are", async () => {
@@ -80,6 +84,13 @@ test("a request that may go only on the local network is not sent through a rela
     const across = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "refused");
     assert.ok(across instanceof NotLan, "direct across the internet is not the local network");
     assert.deepEqual(heard, ["replica.hello"], "nothing of the refused requests reached the other station");
+    // (a mesh scope's own way chosen: refused alone, sent where the connection also has a way direct on the LAN)
+    paths = [{ selected: true, relay: null, ip: null }];
+    const scoped = await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }).then(() => null, (e: Error) => e), "refused");
+    assert.ok(scoped instanceof NotLan, "a scope's way alone is not the local network");
+    paths = [{ selected: true, relay: null, ip: null }, { selected: false, relay: null, ip: "127.0.0.1:4000" }];
+    assert.deepEqual(await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }), "sent beside a local way"), { ok: true });
+    heard.pop();
     paths = [{ selected: true, ip: "192.168.1.20:7000" }];
     assert.deepEqual(await given(call(target.id(), "ws", { method: "replica.put", [LAN_ONLY]: true }), "sent on the local network"), { ok: true });
     assert.deepEqual(heard, ["replica.hello", "replica.put"], "on the local network it goes, on the same connection");

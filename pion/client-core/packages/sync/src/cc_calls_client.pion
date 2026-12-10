@@ -48,7 +48,7 @@ fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientRepor
   ClientReports::{ on: None, shell: sh, generation: 0L, random_fallback: 0L, current: None, calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), station_traces: Map::new(), enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
-fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
+pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
   self.client_reports.record(name, attrs)
 }
 

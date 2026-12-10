@@ -158,14 +158,31 @@ export const LOCK_ENDED = "lock_unconfirmed";
 /// station's rates are shown) only the open sessions' live events.
 export type EventsFor = { host: boolean; logs: [string, number][]; logins?: string[]; spare?: string[] | null };
 
-/// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs, logins and spare filter.
+/// The sessions asked for before, beyond those shown, a stream asks again as it opens for one more: going back to a
+/// chat just left opens nothing (a session at rest is told nothing, one at work its live events).
+export const OPEN_KEPT = 4;
+/// The most `open=` a station takes (station/src/api/routes/events.ts).
+export const OPEN_MOST = 16;
+
+/// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs and logins, and the live
+/// events of every session `wants` asks (one let go of left on it).
 function covers(open: EventsFor, wants: EventsFor): boolean {
+  const spare = open.spare ?? null;
+  const asked = wants.spare ?? null;
   return (
     open.host === wants.host &&
     equal(open.logs, wants.logs) &&
     equal(open.logins ?? [], wants.logins ?? []) &&
-    equal(open.spare ?? null, wants.spare ?? null)
+    (spare === null || asked === null ? spare === asked : asked.every((key) => spare.includes(key)))
   );
+}
+
+/// The sessions shown, then of those asked last the latest `OPEN_KEPT` (never past `OPEN_MOST` with those shown).
+function openWithKept(shown: string[], recent: string[]): string[] {
+  const out = [...new Set(shown)];
+  const most = out.length + Math.min(OPEN_KEPT, OPEN_MOST - out.length);
+  for (const key of recent) if (out.length < most && !out.includes(key)) out.push(key);
+  return out.sort();
 }
 
 /// A read of a station's history (sync.ts `#history`): its path, how much of a batch it takes, and what its answer
@@ -205,6 +222,8 @@ export class Link {
   /// The stream open now (or opening), and what it was opened for; the one it replaces, until it is open.
   events: { fiber: Fiber.Fiber<void, never>; wants: EventsFor } | null = null;
   replaced: Fiber.Fiber<void, never> | null = null;
+  /// The sessions shown, the latest first (`OPEN_MOST`): those a stream opened asks again (`openWithKept`).
+  recentOpen: string[] = [];
   /// When the open stream last gave anything; null while none is open.
   heard: number | null = null;
   /// Whether the open stream came by the Hub (`via: "hub"`), which keeps it alive by its own WebSocket's pings (the
@@ -873,7 +892,9 @@ export class Links {
     const link = this.#links.get(address);
     if (!link || !this.reachable(address)) return;
     const wants = this.#wants(address);
+    if (wants.spare) link.recentOpen = [...new Set([...wants.spare, ...link.recentOpen])].slice(0, OPEN_MOST);
     if (!anew && link.events && covers(link.events.wants, wants)) return;
+    if (wants.spare) wants.spare = openWithKept(wants.spare, link.recentOpen);
     // Handed over from a stream that is open and alive (wanted for more or less now): it kept the records current until
     // the new one opens, so the new one reads nothing again (it goes on from the old one's last event, `since`; a
     // station that cannot tell all after it says `missed`, and is read afresh). One quiet past a keepalive may have died

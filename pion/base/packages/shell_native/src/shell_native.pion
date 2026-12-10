@@ -8,6 +8,7 @@ import "shell"
 
 extern "C" fn bsh_start(dir : Ptr) -> Int
 extern "C" fn bsh_stop() -> Unit
+extern "C" fn bsh_set_waiting(word : Ptr) -> Unit
 extern "C" fn bsh_attached() -> Int
 extern "C" fn bsh_free(ptr : Ptr) -> Unit
 extern "C" fn bsh_wait(ms : Int64, out_len : Ptr) -> Ptr
@@ -68,6 +69,15 @@ pub fn decode_ask_envelope(raw_json : String) -> shell::AskResult {
     Some(other) =>
     return shell::AskResult::Err(shell::ShellError::{ message: base_codec::json_stringify(other) })
     None => ()
+  }
+  match base_codec::json_get(parsed, "preempted") {
+    Some(p) =>
+    return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + base_codec::json_stringify(p) })
+    None => ()
+  }
+  match base_codec::json_get(parsed, "refused") {
+    Some(base_codec::Json::Str(why)) => return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + why })
+    _ => ()
   }
   match base_codec::json_get(parsed, "value") {
     Some(v) => shell::AskResult::Ok(v)
@@ -140,6 +150,12 @@ pub fn open(rt : effect::Runtime, data_dir : String) -> Result[shell::Shell, Str
     return Err("bsh_start failed for data_dir: " + data_dir)
   }
   Ok(shell::Shell::with_hooks(rt, 0.to_int64(), native_calls, native_asks, random_bytes, native_pump))
+}
+
+/// Where the host counts what waits for this thread (an aligned 64-bit word, read atomically, alive as long as any
+/// shell): a statement run under a budget that gives way (`yield`) is interrupted while it is above 0.
+pub fn set_waiting(word : Ptr) -> Unit {
+  bsh_set_waiting(word)
 }
 
 /// Stop the native shell started by `open` (or detach a shared one): queued and late answers of it are

@@ -774,6 +774,8 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.live = false
   self.archive_forget_where(fn(_st : String) -> Bool { true })
   self.run_epoch += 1L
+  // (the account's gates and what waits for them: nothing read again on a core stopped)
+  self.limited_forget()
   self.restore_check_seqs.clear()
   self.status_reset()
   self.clear_client_spans()

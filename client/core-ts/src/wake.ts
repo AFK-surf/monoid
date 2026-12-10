@@ -199,6 +199,9 @@ export class WakingHost<Message = never> implements HostOf<Message> {
   readonly openDb?: HostOf<Message>["openDb"];
   readonly memoryDb?: HostOf<Message>["memoryDb"];
   readonly deleteDb?: HostOf<Message>["deleteDb"];
+  readonly sqlMeter?: HostOf<Message>["sqlMeter"];
+  readonly sqlTurn?: HostOf<Message>["sqlTurn"];
+  readonly sqlStrict?: HostOf<Message>["sqlStrict"];
   readonly report?: HostOf<Message>["report"];
   readonly legacyRead?: HostOf<Message>["legacyRead"];
   readonly secureGet?: HostOf<Message>["secureGet"];
@@ -231,6 +234,9 @@ export class WakingHost<Message = never> implements HostOf<Message> {
     if (inner.openDb) this.openDb = (name) => inner.openDb!(name);
     if (inner.memoryDb) this.memoryDb = () => inner.memoryDb!();
     if (inner.deleteDb) this.deleteDb = (name) => inner.deleteDb!(name);
+    if (inner.sqlMeter) this.sqlMeter = (take) => inner.sqlMeter!(take);
+    if (inner.sqlTurn) this.sqlTurn = (ms) => inner.sqlTurn!(ms);
+    if (inner.sqlStrict) this.sqlStrict = (steps) => inner.sqlStrict!(steps);
     if (inner.report) this.report = (error) => inner.report!(error);
     if (inner.legacyRead) this.legacyRead = (range) => inner.legacyRead!(range);
     // So is what the system keeps sealed; a read may wait on the person, never on a UI coming back.

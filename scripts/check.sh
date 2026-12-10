@@ -457,6 +457,10 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^scripts/(native\.ts|plan\.sh)$|^test/native-pion-closure\.test\.ts$|(^|/)pion\.toml$|^pion/station-test-harness/build\.sh$|^pion/(station|station-host|cli)/scripts/build\.sh$|^pion/station-main/scripts/ci_plan_pion_station_main\.py$'; then
     step "natives: every Pion part's key holds what its binary builds from" node --test test/native-pion-closure.test.ts
   fi
+  # (each station part's key held to the change's merge base with main: the root's tests run it too, when they run)
+  if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/station-pion-bundle\.test\.ts$'; then
+    step "natives: the station parts' keys as at the merge base with main" node --test test/station-pion-bundle.test.ts
+  fi
   if [ $tests_ran = 0 ] && touches '^scripts/native\.ts$|^test/native-rustup-lock\.test\.ts$'; then
     step "natives: rustup toolchain and target setup serialized across workers" node --test test/native-rustup-lock.test.ts
   fi
