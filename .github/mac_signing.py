@@ -125,16 +125,17 @@ def signing_env(opened, env=None):
 SUBMIT_AGAIN_AFTER = (5, 12)
 
 
-def submitted(args, wait=time.sleep):
-    """notarytool submit's verdict (its JSON), the command run again where it failed without one, after each of
-    SUBMIT_AGAIN_AFTER's seconds; a failure with a verdict, or the last, ends this process as `run` does."""
+def submitted(args, wait=time.sleep, key='status', run_cmd=subprocess.run):
+    """notarytool submit's answer (its JSON, holding `key`: the verdict's status with --wait, the submission's id
+    without), the command run again where it failed without one, after each of SUBMIT_AGAIN_AFTER's seconds; a failure
+    with an answer, or the last, ends this process as `run` does."""
     for again in (*SUBMIT_AGAIN_AFTER, None):
-        result = subprocess.run(args, capture_output=True, text=True)
+        result = run_cmd(args, capture_output=True, text=True)
         try:
             verdict = json.loads(result.stdout)
         except ValueError:
             verdict = None
-        if isinstance(verdict, dict) and verdict.get('status'):
+        if isinstance(verdict, dict) and verdict.get(key):
             return verdict
         if not result.returncode:
             raise SystemExit(f'mac_signing: notarytool submit said no verdict: {result.stdout!r}')
@@ -147,6 +148,41 @@ def submitted(args, wait=time.sleep):
         wait(again)
 
 
+# What Apple's notary says when it has decided; any other status (In Progress) is no verdict yet.
+VERDICTS = ('Accepted', 'Invalid', 'Rejected')
+
+
+def verdict_of(path, auth, until=None, run_cmd=subprocess.run, clock=time.time):
+    """Apple's verdict on `path`: submitted once (its id printed at once), then waited for, until `until` (epoch
+    seconds; STILLFAIL_NOTARY_UNTIL, the job's end less what follows the verdict) at most. Not decided by then: this
+    process ends saying it was still waiting, and on which submission, never submitting again (the submission stays
+    Apple's, its verdict asked for later by its id). Without `until`, waited for as long as Apple takes."""
+    sent = submitted(['xcrun', 'notarytool', 'submit', path, *auth, '--output-format', 'json'], key='id', run_cmd=run_cmd)
+    sid = sent['id']
+    began = clock()
+    print(f'notarytool: submitted {sid} for {Path(path).name}', flush=True)
+    wait = ['xcrun', 'notarytool', 'wait', sid, *auth, '--output-format', 'json']
+    left = None if until is None else int(until - began)
+    if left is not None and left < 1:
+        raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid}: no time left to wait (the Mac beta is left for the next round)")
+    try:
+        result = run_cmd(wait + ([] if left is None else ['--timeout', f'{left}s']), capture_output=True, text=True,
+                         timeout=None if left is None else left + 15)
+        try:
+            verdict = json.loads(result.stdout)
+        except ValueError:
+            verdict = {}
+    except subprocess.TimeoutExpired:
+        verdict = {}
+    status = verdict.get('status') if isinstance(verdict, dict) else None
+    took = int(clock() - began)
+    if status not in VERDICTS:
+        print(f'notarytool: {sid} {status or "no verdict"} after {took} s', flush=True)
+        raise SystemExit(f"mac_signing: Apple's notary has not answered for {sid} after {took} s: the Mac beta is left for the next round")
+    print(f'notarytool: {sid} {status} after {took} s', flush=True)
+    return {**verdict, 'id': sid}
+
+
 def notarize(app, staple=True, best_effort_staple=False):
     """Sends `app` to Apple's notary service, waits for its verdict (its log printed when not Accepted) and staples the
     ticket to it, so Gatekeeper lets it open downloaded, offline too. In `run`'s keychain (STILLFAIL_NOTARY_PROFILE)."""
@@ -155,17 +191,18 @@ def notarize(app, staple=True, best_effort_staple=False):
         raise SystemExit('mac_signing: notarize runs under `mac_signing.py run` (no STILLFAIL_NOTARY_PROFILE)')
     auth = ['--keychain-profile', profile, '--keychain', os.environ['STILLFAIL_SIGNING_KEYCHAIN']]
     is_dmg = Path(app).suffix.lower() == '.dmg'
+    until = os.environ.get('STILLFAIL_NOTARY_UNTIL')
+    until = int(until) if until else None
     if is_dmg:
-        verdict = submitted(['xcrun', 'notarytool', 'submit', app, *auth, '--wait', '--output-format', 'json'])
+        verdict = verdict_of(app, auth, until)
     else:
         with tempfile.TemporaryDirectory(prefix='stillfail-notarize-', dir=os.environ.get('RUNNER_TEMP')) as directory:
             archive = str(Path(directory) / (Path(app).stem + '.zip'))
             run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, archive])
-            verdict = submitted(['xcrun', 'notarytool', 'submit', archive, *auth, '--wait', '--output-format', 'json'])
-    print(f"notarytool: {verdict.get('id')} {verdict.get('status')}", flush=True)
+            verdict = verdict_of(archive, auth, until)
     if verdict.get('status') != 'Accepted':
         subprocess.run(['xcrun', 'notarytool', 'log', verdict.get('id', ''), *auth])
-        raise SystemExit(f'mac_signing: Apple did not notarize {app}: {verdict.get("status")}')
+        raise SystemExit(f'mac_signing: Apple said no to {app}: {verdict.get("status")} ({verdict.get("id")})')
     # (staple validates what it stapled: "The staple and validate action worked!". Validating again asked Apple's
     # CloudKit once more, and a connection it dropped failed main's beta with the app notarized and stapled, run
     # 39682975188)

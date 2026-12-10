@@ -45,6 +45,9 @@ if [ -n "$monoid" ]; then
   until=$((began + ${MONOID_BUDGET_S:-210}))
   grace=$(($(date +%s) + ${MONOID_GRACE_S:-75}))
   [ "$grace" -ge "$until" ] || until=$grace
+  # (and no later than its own wait on Apple may end, STILLFAIL_NOTARY_UNTIL, set by pipeline.yml's desktop)
+  notary=$((${STILLFAIL_NOTARY_UNTIL:-$until} + 10))
+  [ "$notary" -ge "$until" ] || until=$notary
   # (by its own status file, not kill -0: a child that ended stays a zombie until waited for)
   while [ ! -s "$ended" ] && [ "$(date +%s)" -lt "$until" ]; do sleep 1; done
   if [ ! -s "$ended" ]; then

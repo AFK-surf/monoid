@@ -238,6 +238,13 @@ printf "$product-feed" > "$RELEASE_DIR/mac/beta/latest.json"
   assert.throws(() => process.kill(hungPid, 0), "monoid's own child (notarytool's place) is gone before the pair returns");
   assert.equal(existsSync(hung.out("monoid-desktop.status")), false);
 
+  // monoid's never ending, its budget long but the job's notary bound (STILLFAIL_NOTARY_UNTIL) near: stopped by then.
+  const t1 = Date.now();
+  const bound = run({ HANG_MONOID: "1", MONOID_BUDGET_S: "600", MONOID_GRACE_S: "600", STILLFAIL_NOTARY_UNTIL: String(Math.floor(Date.now() / 1000) - 8) });
+  assert.equal(bound.result.status, 0, bound.result.stdout + bound.result.stderr);
+  assert.ok(Date.now() - t1 < 20_000, `stopped by the notary bound, not its own budget (${Date.now() - t1} ms)`);
+  assert.match(bound.result.stdout, /::warning::monoid's beta Mac app was stopped after \d+ s, not done/);
+
   // MONOID_CI off: still.fail's alone, nothing of monoid's.
   const alone = run({}, "off");
   assert.equal(alone.result.status, 0, alone.result.stderr);
