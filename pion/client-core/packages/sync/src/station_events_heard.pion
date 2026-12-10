@@ -51,6 +51,21 @@ pub fn StationEvents::heard_needs_refresh(self : StationEvents) -> Bool {
   self.cursor.busy() || self.cursor.has_owed()
 }
 
+/// Why a stream come back resumed reads the viewer's marks again, as the stream-opened hook decides it
+/// (`cc_station_hooks.pion`): the first of its cursor taken up from a core before (`restored`), no viewer the marks
+/// written down are known for (`no_viewer`), a whole read of them owed (`pending`); none where it reads none.
+pub fn StationEvents::marks_read_cause(self : StationEvents) -> Option[String] {
+  if self.cursor.restored {
+    Some("restored")
+  } else if self.shared_viewer.is_none() {
+    Some("no_viewer")
+  } else if self.marks_pending {
+    Some("pending")
+  } else {
+    None
+  }
+}
+
 /// Take and clear `cursor.restored` when a resumed stream opens (`link.ts` `restored = false`).
 pub fn StationEvents::take_restored(self : StationEvents) -> Bool {
   let was = self.cursor.restored
