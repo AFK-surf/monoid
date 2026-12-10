@@ -928,7 +928,7 @@ claude)
   exec "$(dirname "$0")/claude-real" "$@" ;;
 codex)
   if [ "$1" = "login" ] && [ "$2" = "status" ]; then
-    echo "$CODEX_HOME" >> "$FAKE_OUT/codex-status.log"
+    echo "$(/bin/date +%s%3N) [$*] ppid=$PPID $CODEX_HOME" >> "$FAKE_OUT/codex-status.log"
     if [ -f "$CODEX_HOME/signed-out" ] || [ ! -f "$CODEX_HOME/auth.json" ]; then echo "out $CODEX_HOME" >> "$FAKE_OUT/codex-said.log"; echo "Not logged in"; exit 1; fi
     echo "in $CODEX_HOME" >> "$FAKE_OUT/codex-said.log"
     echo "Logged in using ChatGPT"; exit 0
@@ -1119,19 +1119,26 @@ const case5 = lane(async () => {
     const { owner, view } = s;
     const checks = () => (existsSync(join(s.out, "codex-status.log")) ? readFileSync(join(s.out, "codex-status.log"), "utf8").split("\n").filter((l) => l.endsWith("/homes/cx")).length : 0);
     const usageAsked = () => chatgpt.count((u) => u.startsWith("/backend-api/wham/usage"));
+    // (what a count that fails says: each status command run, when and as what, the station's last words, the allowance
+    // reads asked)
+    const said = async () => [
+      existsSync(join(s.out, "codex-status.log")) ? readFileSync(join(s.out, "codex-status.log"), "utf8") : "(no status run)",
+      String(await s.run().err()).slice(-4000),
+      JSON.stringify(chatgpt.asked.map((x) => x.url)),
+    ].join("\n---\n");
 
     // "a login its allowance's reading finds over is checked again, once, and the check says to sign in"
     assert.equal((await owner("POST", "/profiles/cx/check"))[0], 200);
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
-    assert.equal(checks(), 1);
+    assert.equal(checks(), 1, await said());
     usage = [401, { error: { code: "token_revoked" } }];
     await owner("POST", "/profiles/cx/quota");
     await given("checked again", async () => (await view("cx")).check?.state === "login", async () => JSON.stringify([await view("cx"), checks(), chatgpt.asked.map((a) => a.url)]));
-    await given("checked again, once", () => checks() === 2, s.run().err);
+    await given("checked again, once", () => checks() === 2, said);
     assert.ok(!("signedOut" in (await view("cx")).quota), "not kept");
     await owner("POST", "/profiles/cx/quota");
     assert.equal((await owner("POST", "/profiles/cx/quota"))[0], 200);
-    assert.equal(checks(), 2, "said already: reading it again does not check it again");
+    assert.equal(checks(), 2, `said already: reading it again does not check it again\n${await said()}`);
 
     // "a revoked Codex login stays in the account check until the provider accepts it again" (all but the models its
     // check read, which a Codex subscription's check here reads of no app-server)
